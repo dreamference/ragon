@@ -1,5 +1,5 @@
 {
-  "comment": "What the Ragon UI may say to `ragon app-server`, enforced by `ragon web` (ragon-rs/web/src/policy.rs) and by the desktop app's main process. Both run every case in ragon-rs/web/vectors/, so the two cannot drift (specs/DREAMFERENCE_RAGON_ASK.md \u00a72.3). It lives in this crate, not in desktop/bridge/, because the launcher's build copies ragon-rs/ into the Codex export and nothing outside it. A request in `airgappedRefusedRequests` is allowed only while `/airgapped` is off for the thread it names (`threadId`; the configured level when it names none), as the launcher resolves it; at `on` it is refused, with its reason from `airgappedRefusalReasons` when it has one. A prompt in `repoPrompts` starts a phone Work thread only in a checkout `ragon web` made under `$CODEX_HOME/chat-repos/`, with `repoThreadParams` replacing the thread's sandbox and approval policy.",
+  "comment": "What the Ragon UI may say to `ragon app-server`, enforced by `ragon web` (ragon-rs/web/src/policy.rs) and by the desktop app's main process. Both run every case in ragon-rs/web/vectors/, so the two cannot drift (specs/DREAMFERENCE_RAGON_ASK.md \u00a72.3). It lives in this crate, not in desktop/bridge/, because the launcher's build copies ragon-rs/ into the Codex export and nothing outside it. A request in `airgappedRefusedRequests` is allowed only while `/airgapped` is off for the thread it names (`threadId`; the configured level when it names none), as the launcher resolves it; at `on` it is refused, with its reason from `airgappedRefusalReasons` when it has one. A prompt in `repoPrompts` starts a phone Work thread only in a checkout `ragon web` made under `$CODEX_HOME/chat-repos/`, with `repoThreadParams` replacing the thread's sandbox and approval policy. A request in `projectRootRequests` may carry only `roots` the source accepts: in `ragon web`, a folder it made for the served account under `ragon-projects/<account>/` (src/project_folders.rs); roots in any other shape are refused.",
   "allowedRequests": [
     "initialize",
     "account/read",
@@ -94,6 +94,10 @@
     "thread/start",
     "thread/resume",
     "thread/fork"
+  ],
+  "projectRootRequests": [
+    "project/create",
+    "project/update"
   ],
   "droppedThreadFields": [
     "baseInstructions",
@@ -372,6 +376,7 @@
         "inputs": "inputs",
         "nonce": "uuid",
         "stepUp": "secret?",
+        "nodeName": "text:256?",
         "ask": "uuid?",
         "confirm": "text:256?",
         "confirmTarget": "text:256?"
@@ -416,19 +421,27 @@
         "node": "nodeId",
         "action": "action",
         "inputs": "inputs",
-        "words": "text:2048"
+        "words": "text:2048",
+        "review": "text:256?",
+        "undo": "uuid?"
       },
       "admin/askCancel": {
-        "ticket": "uuid"
+        "ticket": "uuid?",
+        "review": "text:256?",
+        "intent": "bool?"
       },
       "admin/v1/askReview": {
         "node": "nodeId",
         "action": "action",
         "inputs": "inputs",
-        "words": "text:2048"
+        "words": "text:2048",
+        "review": "text:256?",
+        "undo": "uuid?"
       },
       "admin/v1/askCancel": {
-        "ticket": "uuid"
+        "ticket": "uuid?",
+        "review": "text:256?",
+        "intent": "bool?"
       },
       "admin/v1/operation": {
         "node": "nodeId",
@@ -438,6 +451,7 @@
         "node": "nodeId",
         "page": "name",
         "focus": "id?",
+        "pendingReview": "id?",
         "rowKind": "one:account|invitation|group|removedAccount|tag|userKey|adminKey?",
         "rowId": "text:256?",
         "question": "text:4000"
@@ -2605,7 +2619,7 @@
           {
             "field": "level",
             "equals": "off",
-            "risk": "risky"
+            "risk": "danger"
           }
         ],
         "long": false,

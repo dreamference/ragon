@@ -84,7 +84,7 @@ def test_the_second_node_of_the_probe_row_has_no_address_so_its_read_runs_out(se
     assert not record.get("address_fixed") and not record.get("address")
 
 
-def held_member(home):
+def held_member(home, wipe_token=None):
     """The record the rig keeps for its real second node, as ask_conformance_node.py writes it."""
     record = {
         "node": "00000000-0000-4000-8000-0000000000aa",
@@ -94,6 +94,8 @@ def held_member(home):
         "address_fixed": True,
         "ssh_port": 2222,
     }
+    if wipe_token:
+        record["wipe_token"] = wipe_token
     stage_a.member_record(home).write_text(json.dumps(record), encoding="utf-8")
     return record
 
@@ -146,8 +148,16 @@ def test_a_forge_on_row_gets_a_running_forge_and_the_next_row_does_not(seeded, a
 def test_a_forge_on_row_is_not_staged_when_docker_has_nothing_to_run(seeded, ask_docker):
     home, values = seeded
     ask_docker.images = []
+    ask_docker.can_pull = False
     with pytest.raises(NotStagedError, match="no docker"):
         stage(home, CASES["45"], values)
+
+
+def test_a_forge_on_row_pulls_a_stand_in_when_the_daemon_has_no_image(seeded, ask_docker):
+    home, values = seeded
+    ask_docker.images = []  # the rig's own daemon starts empty
+    stage(home, CASES["45"], values)
+    assert ("pull", "busybox") in ask_docker.calls and ask_docker.up
 
 
 def test_a_real_forge_container_is_never_removed_by_the_rig(seeded, ask_docker):

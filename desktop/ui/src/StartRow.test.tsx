@@ -18,7 +18,7 @@ const beta: StartProject = { id: "p2", name: "Beta", hasFolder: false };
 type Props = Parameters<typeof StartRow>[0];
 function props(over: Partial<Props> = {}): Props {
   return {
-    mode: "local", onMode: vi.fn(), nodes: [], onNode: vi.fn(), projects: [alpha, beta], project: null, folder: "",
+    mode: "local", onMode: vi.fn(), nodes: [], onNode: vi.fn(), onLocation: vi.fn(), projects: [alpha, beta], project: null, folder: "",
     onChoose: vi.fn(), onNewProject: vi.fn(), onAddFolder: vi.fn(), ...over,
   };
 }
@@ -89,6 +89,14 @@ describe("StartRow", () => {
     click(host.querySelector(".location-chip"));
     click(item("Node: Box"));
     expect(p.onNode).toHaveBeenCalledWith("box-1");
+  });
+  it("asks for the nodes when the location menu opens, not before or on closing", () => {
+    const p = props();
+    render(p);
+    expect(p.onLocation).not.toHaveBeenCalled();
+    click(host.querySelector(".location-chip"));
+    click(host.querySelector(".location-chip"));
+    expect(p.onLocation).toHaveBeenCalledTimes(1);
   });
   it("hides Worktree when mode is null", () => {
     render(props({ mode: null }));

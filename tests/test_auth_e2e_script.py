@@ -86,7 +86,7 @@ def _fake(tmp_path: Path, fail: str = "") -> tuple[dict[str, str], Path, Path]:
     """A PATH with the fake ssh first, its call log, and an evidence folder with the person steps."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    (bin_dir / "ssh").write_text(FAKE_SSH)
+    (bin_dir / "ssh").write_text(FAKE_SSH, encoding="utf-8")
     (bin_dir / "ssh").chmod(0o755)
     calls = tmp_path / "ssh-calls.log"
     evidence = tmp_path / "evidence"
@@ -117,7 +117,7 @@ def _real(tmp_path: Path, fail: str = "") -> tuple[subprocess.CompletedProcess[s
         "--any-time",
         env=env,
     )
-    return done, calls.read_text(), evidence
+    return done, calls.read_text(encoding="utf-8"), evidence
 
 
 def _helper() -> ModuleType:
@@ -206,7 +206,7 @@ def test_a_dry_run_touches_no_machine(tmp_path: Path) -> None:
 
 
 def test_the_script_has_a_cleanup_trap_for_the_test_user() -> None:
-    text = SCRIPT.read_text()
+    text = SCRIPT.read_text(encoding="utf-8")
     assert "trap 'rc=$?; cleanup; exit $rc' EXIT" in text
     assert "ragon-admin node user remove $TEST_USER" in text
 
@@ -219,14 +219,14 @@ def test_a_green_fake_run_writes_masked_evidence_and_removes_the_user(tmp_path: 
         assert (evidence / f"{step}.log").is_file(), step
     for node in ("prim", "sec"):
         assert (evidence / f"E14-{node}.log").is_file()
-    assert "--- exit: 0" in (evidence / "E5.log").read_text()
+    assert "--- exit: 0" in (evidence / "E5.log").read_text(encoding="utf-8")
     for driven in ("E1", "E8"):
-        assert "RESULT=pass" in (evidence / f"{driven}.env").read_text()
-    sdk = (evidence / "E6.log").read_text()
+        assert "RESULT=pass" in (evidence / f"{driven}.env").read_text(encoding="utf-8")
+    sdk = (evidence / "E6.log").read_text(encoding="utf-8")
     assert "Bearer ***" in sdk and "sk-ragon-***" in sdk and "eyJ***" in sdk
     for secret in ("abc.def-ghi", "AbC123_x", "eyJhbGc.eyJzdWIi"):
         assert secret not in sdk
-    summary = (evidence / "summary.txt").read_text()
+    summary = (evidence / "summary.txt").read_text(encoding="utf-8")
     assert "ragon-admin 0.9.9-test" in summary and "passed" in summary and "at: 20" in summary
     assert "window: any time (--any-time" in summary
     # The user is created on the primary, removed on exit, and the run folders go on both nodes.
@@ -275,7 +275,7 @@ def test_e0d_reads_the_password_without_a_tty(tmp_path: Path) -> None:
 
 
 def test_e8_expects_the_session_cookie_the_sign_in_link_sets() -> None:
-    text = HELPER.read_text()
+    text = HELPER.read_text(encoding="utf-8")
     assert 'startswith("ragon_session=")' in text
     assert "ragon_device=" not in text.split("def cmd_web", 1)[0].split("def session_cookie", 1)[-1]
 
@@ -284,13 +284,13 @@ def test_a_red_fake_run_still_removes_the_test_user(tmp_path: Path) -> None:
     done, calls, evidence = _real(tmp_path, fail=" device ")
     assert done.returncode == 1
     assert "[FAIL] E5:" in done.stdout and "RED" in done.stdout
-    assert "--- exit: 7" in (evidence / "E5.log").read_text()
+    assert "--- exit: 7" in (evidence / "E5.log").read_text(encoding="utf-8")
     assert "node user remove e2e-" in calls
 
 
 def test_a_stale_driven_pass_does_not_carry_over(tmp_path: Path) -> None:
     env, _, evidence = _fake(tmp_path, fail=" pty ")
-    (evidence / "E1.env").write_text("RESULT=pass\n")
+    (evidence / "E1.env").write_text("RESULT=pass\n", encoding="utf-8")
     done = _run(
         "--primary",
         "prim",
@@ -363,10 +363,10 @@ def test_changes_to_ragon_web_carry_its_origin_and_reads_do_not(
 def test_the_first_run_screen_answers_the_line_prompts_and_the_sdk_python_is_the_operators() -> (
     None
 ):
-    source = HELPER.read_text()
+    source = HELPER.read_text(encoding="utf-8")
     for prompt in ("Choose 1-4: ", "Username: ", "Confirm password: ", "[y/N] "):
         assert prompt in source, prompt
-    script = SCRIPT.read_text()
+    script = SCRIPT.read_text(encoding="utf-8")
     assert 'SDK="${AUTH_E2E_SDK_PYTHON:-python3} -I $RUN/auth_e2e_node.py sdk $RUN"' in script
 
 
@@ -406,13 +406,13 @@ def test_a_hung_node_command_fails_its_step_at_the_step_timeout(tmp_path: Path) 
     )
     # The E14 unauthenticated check runs the command on both nodes: the hung call is logged with exit 124.
     assert "[FAIL] E14:" in done.stdout
-    logs = [log.read_text() for log in evidence.glob("E14-*.log")]
+    logs = [log.read_text(encoding="utf-8") for log in evidence.glob("E14-*.log")]
     assert logs and all("--- exit: 124" in log for log in logs)
     assert done.returncode != 0
 
 
 def test_every_node_command_goes_through_the_step_timeout() -> None:
-    text = SCRIPT.read_text()
+    text = SCRIPT.read_text(encoding="utf-8")
     assert "STEP_TIMEOUT_S=${AUTH_E2E_STEP_TIMEOUT_S:-600}" in text
     on_line = next(line for line in text.splitlines() if line.startswith("on() {"))
     assert "timeout --foreground -k 15" in on_line and " ssh " in on_line
@@ -635,8 +635,8 @@ def test_without_the_owner_step_e11_is_not_run_and_the_gate_stays_green(tmp_path
     done = _gate(tmp_path, "--evidence", str(evidence), env=env)
     assert done.returncode == 0, done.stdout + done.stderr
     assert "[not run] E11:" in done.stdout and "discord_gate_setup.sh" in done.stdout
-    assert "not run 1" in (evidence / "summary.txt").read_text()
-    assert "pair discord" not in calls.read_text()
+    assert "not run 1" in (evidence / "summary.txt").read_text(encoding="utf-8")
+    assert "pair discord" not in calls.read_text(encoding="utf-8")
 
 
 def test_a_required_e11_that_was_not_run_fails_the_gate(tmp_path: Path) -> None:
@@ -652,13 +652,15 @@ def test_a_broken_owner_step_fails_e11(tmp_path: Path) -> None:
     env, _, evidence = _fake(tmp_path)
     secrets = tmp_path / "no-secrets"
     secrets.mkdir()
-    (secrets / "discord-test-bot-token").write_text("x\n")
+    (secrets / "discord-test-bot-token").write_text("x\n", encoding="utf-8")
     (secrets / "discord-test-bot-token").chmod(0o644)
-    (secrets / "discord-test.json").write_text('{"guild": "1", "channel": "2", "bridge_bot": "3"}')
+    (secrets / "discord-test.json").write_text(
+        '{"guild": "1", "channel": "2", "bridge_bot": "3"}', encoding="utf-8"
+    )
     (secrets / "discord-test.json").chmod(0o600)
     done = _gate(tmp_path, "--evidence", str(evidence), env=env)
     assert "[FAIL] E11:" in done.stdout and done.returncode == 1
-    assert "x\n" not in (evidence / "E11.log").read_text()
+    assert "x\n" not in (evidence / "E11.log").read_text(encoding="utf-8")
 
 
 def _with_fake_bot(tmp_path: Path, rc: int) -> Path:
@@ -666,12 +668,15 @@ def _with_fake_bot(tmp_path: Path, rc: int) -> Path:
     scripts = tmp_path / "scripts"
     scripts.mkdir()
     for name in ("auth_e2e.sh", "auth_e2e_node.py"):
-        (scripts / name).write_text((SCRIPT.parent / name).read_text())
+        (scripts / name).write_text(
+            (SCRIPT.parent / name).read_text(encoding="utf-8"), encoding="utf-8"
+        )
     (scripts / "auth_e2e_discord.py").write_text(
         "import sys\n"
         "if sys.argv[1:] == ['--check']: sys.exit(0)\n"
         "print('bot got', sys.stdin.read().strip() or 'nothing', 'tag', sys.argv[1])\n"
-        f"sys.exit({rc})\n"
+        f"sys.exit({rc})\n",
+        encoding="utf-8",
     )
     return scripts / "auth_e2e.sh"
 
@@ -700,12 +705,18 @@ def test_a_set_up_e11_pipes_the_pairing_to_the_bot_and_a_person_file_does_not_co
         check=False,
         env=env,
     )
-    pair = [line for line in calls.read_text().splitlines() if "ragon pair discord" in line]
+    pair = [
+        line
+        for line in calls.read_text(encoding="utf-8").splitlines()
+        if "ragon pair discord" in line
+    ]
     assert len(pair) == 1 and pair[0].startswith("prim\t") and "RAGON_HOME=" in pair[0]
-    log = (evidence / "E11.log").read_text()
+    log = (evidence / "E11.log").read_text(encoding="utf-8")
     assert "bot got" in log and "tag" in log
     if rc == 0:
-        assert "[pass] E11:" in done.stdout and "DRIVEN_BY" in (evidence / "E11.env").read_text()
+        assert "[pass] E11:" in done.stdout and "DRIVEN_BY" in (evidence / "E11.env").read_text(
+            encoding="utf-8"
+        )
     else:
         # The person's stale E11.env was removed: a failing bot fails the gate.
         assert "[FAIL] E11:" in done.stdout and not (evidence / "E11.env").exists()
@@ -748,13 +759,13 @@ def test_e7_with_a_client_drives_the_packaged_app_and_stages_the_user_there(tmp_
     )
     assert any(line.startswith("cli\t") and "command -v xvfb-run" in line for line in lines)
     assert sum("rm -rf /tmp/ragon-auth-e2e." in line for line in lines) == 3
-    assert "RESULT=pass" in (evidence / "E7.env").read_text()
+    assert "RESULT=pass" in (evidence / "E7.env").read_text(encoding="utf-8")
 
 
 def test_the_release_version_defaults_to_the_primarys(tmp_path: Path) -> None:
     env, calls, evidence = _fake(tmp_path)
     _gate(tmp_path, "--client", "cli", "--evidence", str(evidence), env=env)
-    assert "RAGON_GATE_VERSION=0.9.9-test" in calls.read_text()
+    assert "RAGON_GATE_VERSION=0.9.9-test" in calls.read_text(encoding="utf-8")
 
 
 def test_a_client_without_the_app_or_a_display_blocks_the_run(tmp_path: Path) -> None:
@@ -805,7 +816,7 @@ def _local_read(
             stdout = json.dumps({"id": 2, "result": {"account": account}}) + "\n"
             return subprocess.CompletedProcess(argv, 0, stdout, "")
         if turn_text:
-            Path(argv[argv.index("-o") + 1]).write_text(turn_text)
+            Path(argv[argv.index("-o") + 1]).write_text(turn_text, encoding="utf-8")
         return subprocess.CompletedProcess(argv, turn_code, "", stderr)
 
     monkeypatch.setattr(helper.subprocess, "run", fake_run)
@@ -818,7 +829,7 @@ def test_e15_sends_one_turn_after_the_account_read(
 ) -> None:
     calls = _local_read(tmp_path, monkeypatch, 0, "pong")
     assert [call[:2] for call in calls] == [["ragon", "app-server"], ["ragon", "exec"]]
-    config = (tmp_path / "local-read-home" / "config.toml").read_text()
+    config = (tmp_path / "local-read-home" / "config.toml").read_text(encoding="utf-8")
     assert 'chatgpt_base_url = "http://localhost:8000/backend-api/"' in config
 
 
@@ -844,3 +855,20 @@ def test_e15_fails_when_the_turn_is_refused_or_silent(
     with pytest.raises(Exception) as caught:
         _local_read(tmp_path, monkeypatch, code, text, stderr)
     assert type(caught.value).__name__ == helper.Failed.__name__
+
+
+@pytest.mark.parametrize(
+    ("record", "branch", "ok"),
+    [
+        ({"status": "no-change", "result": {"last_message": "ok"}}, False, True),
+        ({"status": "no-change", "result": {"last_message": ""}}, False, False),
+        ({"status": "running"}, True, False),
+        ({"status": "failed", "result": {"last_message": "ok"}}, True, False),
+        ({"status": "done", "result": {"branch": "night/x"}}, True, True),
+        ({"status": "done"}, False, False),
+    ],
+)
+def test_e10_checks_the_expected_terminal_outcome(
+    record: dict[str, Any], branch: bool, ok: bool
+) -> None:
+    assert _helper().night_outcome_ok(record, branch)[0] is ok

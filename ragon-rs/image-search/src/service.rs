@@ -210,4 +210,84 @@ mod tests {
         assert!(same_secret(b"abc", b"abc"));
         assert!(!same_secret(b"abd", b"abc") && !same_secret(b"ab", b"abc") && !same_secret(b"", b"abc"));
     }
+
+    fn service(dir: &std::path::Path, secret: &str) -> Service {
+        Service {
+            search: ImageSearch {
+                store: std::sync::Arc::new(crate::store::Store::open(dir).unwrap()),
+                searxng: crate::upstream::Searxng::new("http://127.0.0.1:9"),
+                embedder: None,
+                ranker: None,
+                fetcher: Default::default(),
+            },
+            secret: secret.into(),
+            detail: "embedder: cpu".into(),
+        }
+    }
+
+    fn request(method: &str, target: &str, headers: &[(&str, &str)]) -> Head {
+        Head {
+            method: method.into(),
+            target: target.into(),
+            headers: headers.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+        }
+    }
+
+    #[test]
+    fn get_routes_answer_health_status_and_unknown_images() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = service(dir.path(), "s");
+        let get = |t: &str| svc.handle(&request("GET", t, &[]), &mut std::io::empty());
+        assert_eq!((get("/health").status, get("/health").body), (200, br#"{"status":"ok"}"#.to_vec()));
+        assert_eq!(get("/status?x=1").body, br#"{"detail":"embedder: cpu"}"#.to_vec());
+        for t in ["/nope", "/images/", "/images/zz.jpg", "/images/0123456789ABCDEF.jpg", "/images/0123456789abcdef.png"] {
+            assert_eq!(get(t).status, 404, "{t}");
+        }
+        assert_eq!(get("/images/0123456789abcdef.jpg").status, 404);
+        assert_eq!(get("/images/0123456789abcdef.json").status, 404);
+        assert_eq!(svc.handle(&request("PUT", "/health", &[]), &mut std::io::empty()).status, 501);
+    }
+
+    #[test]
+    fn a_stored_image_is_served_with_its_meta_host_and_cache_header() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = service(dir.path(), "s");
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(4, 4).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let id = svc.search.store.persist("https://www.Example.test/a.png", &png.into_inner(), "t", None).unwrap();
+        let jpg = svc.handle(&request("GET", &format!("/images/{id}.jpg"), &[]), &mut std::io::empty());
+        assert_eq!((jpg.status, jpg.content_type), (200, "image/jpeg"));
+        assert_eq!(jpg.cache_control, Some("public, max-age=604800, immutable"));
+        let meta = svc.handle(&request("GET", &format!("/images/{id}.json"), &[]), &mut std::io::empty());
+        let meta: Value = serde_json::from_slice(&meta.body).unwrap();
+        assert_eq!(meta["host"], "example.test");
+        assert_eq!(meta["title"], "t");
+    }
+
+    #[test]
+    fn post_search_checks_path_token_and_length_before_searching() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = service(dir.path(), "tok");
+        let post = |t: &str, h: &[(&str, &str)]| svc.handle(&request("POST", t, h), &mut std::io::empty()).status;
+        assert_eq!(post("/other", &[(AUTH_HEADER, "tok")]), 404);
+        assert_eq!(post("/search", &[]), 403);
+        assert_eq!(post("/search", &[(AUTH_HEADER, "wrong")]), 403);
+        let open = service(dir.path(), "");
+        let status = open.handle(&request("POST", "/search", &[(AUTH_HEADER, "")]), &mut std::io::empty()).status;
+        assert_eq!(status, 403, "an empty secret refuses every search");
+        for len in ["-1", "abc", "1048577"] {
+            assert_eq!(post("/search", &[(AUTH_HEADER, "tok"), ("content-length", len)]), 400, "{len}");
+        }
+        // No body: no queries.
+        assert_eq!(post("/search", &[(AUTH_HEADER, "tok")]), 400);
+        let mut body = &b"{\"queries\": 5}"[..];
+        let h = request("POST", "/search", &[(AUTH_HEADER, "tok"), ("Content-Length", "14")]);
+        assert_eq!(svc.handle(&h, &mut body).status, 500);
+    }
+
+    #[test]
+    fn long_error_messages_are_cut_to_200_chars() {
+        assert_eq!(truncated(&"é".repeat(300)).chars().count(), 200);
+        assert_eq!(truncated("short"), "short");
+    }
 }

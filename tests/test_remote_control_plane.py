@@ -126,7 +126,7 @@ def test_a_request_without_a_token_sends_no_authorization(monkeypatch):
 def test_a_request_checks_the_node_ca_against_the_boxs_certificate(monkeypatch):
     ca = RemoteCertificateAuthority.ca_certificate()
     ca.parent.mkdir(parents=True, exist_ok=True)
-    ca.write_text("the node's certificate authority")
+    ca.write_text("the node's certificate authority", encoding="utf-8")
     seen = {}
 
     class Context:

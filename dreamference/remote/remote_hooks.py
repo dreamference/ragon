@@ -60,6 +60,9 @@ from dreamference.remote.remote_tunnel import RemoteTunnel
 LOG: Final[logging.Logger] = logging.getLogger(__name__)
 
 RECORD_KEY: Final[str] = "hooks_name"
+# What lego writes beside a name: the leaf and chain, the key, the issuer, its record, and the optional
+# `--pem` and `--pfx` bundles.
+LEGO_SUFFIXES: Final[frozenset[str]] = frozenset({"crt", "key", "issuer.crt", "json", "pem", "pfx"})
 SETTINGS_FILE: Final[str] = "hooks.json"
 CERT_FILE: Final[str] = "hooks_cert.pem"
 KEY_FILE: Final[str] = "hooks_key.pem"
@@ -254,11 +257,17 @@ class RemoteHooks:
         except (OSError, UnicodeError):
             LOG.error("❌ lego's certificate for the hooks name could not be copied.")
             return False
-        cls.make_secret()
-        RemoteSettings.write_private(
-            SETTINGS_FILE,
-            json.dumps({"enabled": True, "name": name, "port": HOOKS_PORT}, sort_keys=True) + "\n",
-        )
+        try:
+            cls.make_secret()
+            RemoteSettings.write_private(
+                SETTINGS_FILE,
+                json.dumps({"enabled": True, "name": name, "port": HOOKS_PORT}, sort_keys=True)
+                + "\n",
+            )
+        except OSError:
+            LOG.error("❌ the hooks listener's secret or setting could not be written.")
+            cls.remove_node_files()
+            return False
         return True
 
     @classmethod
@@ -288,6 +297,12 @@ class RemoteHooks:
 
     # -- DNS ---------------------------------------------------------------------------------------
 
+    @staticmethod
+    def certificate_files(name: str, staging: bool) -> list[Path]:
+        """The files lego keeps for exactly `name` (not those of a longer name that starts with it)."""
+        found = RemotePublicCertificate.folder(staging).glob(f"certificates/{name}.*")
+        return [path for path in found if path.name[len(name) + 1 :] in LEGO_SUFFIXES]
+
     @classmethod
     def remove_certificate(cls, name: str) -> bool:
         """Deletes lego's certificate files for the hooks name (the ACME account stays).
@@ -300,7 +315,7 @@ class RemoteHooks:
         """
         left = False
         for staging in (False, True):
-            for path in RemotePublicCertificate.folder(staging).glob(f"certificates/{name}.*"):
+            for path in cls.certificate_files(name, staging=staging):
                 try:
                     path.unlink()
                 except OSError:
@@ -433,10 +448,7 @@ class RemoteHooks:
             return False
         journal = record.get(JOURNAL)
         if journal is None:
-            if held or any(
-                any(RemotePublicCertificate.folder(stage).glob(f"certificates/{name}.*"))
-                for stage in (False, True)
-            ):
+            if held or any(cls.certificate_files(name, staging=stage) for stage in (False, True)):
                 _say("Existing hooks certificate state has no cleanup record; choose a fresh name.")
                 return False
             record[JOURNAL] = {"name": name, "marker": secrets.token_hex(16), "removed": {}}

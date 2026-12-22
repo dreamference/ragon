@@ -274,7 +274,7 @@ def test_the_container_reaches_the_issuer_by_its_address_and_trusts_its_ca(
     ca = tmp_path / "ca.pem"
     monkeypatch.setattr(ForgeOauthClient, "ca_file", classmethod(lambda c: None))
     assert ForgeOauthClient.container_arguments() == ([("primary.local", "192.168.1.5")], [], {})
-    ca.write_text("pem")
+    ca.write_text("pem", encoding="utf-8")
     monkeypatch.setattr(ForgeOauthClient, "ca_file", classmethod(lambda c: ca))
     _hosts, mounts, env = ForgeOauthClient.container_arguments()
     assert mounts == [(str(ca), "/etc/ragon-ca/ca.pem")]
@@ -294,7 +294,7 @@ def test_the_ca_is_the_pinned_one_on_a_secondary(monkeypatch, tmp_path):
     from dreamference.node.node_settings import NodeSettings
 
     pinned = tmp_path / "pinned.pem"
-    pinned.write_text("pem")
+    pinned.write_text("pem", encoding="utf-8")
     monkeypatch.setattr(NodeSettings, "pinned_primary", classmethod(lambda c: "p-1"))
     monkeypatch.setattr(AccountsSecondary, "ca_path", classmethod(lambda c, node_id: pinned))
     assert ForgeOauthClient.ca_file() == pinned

@@ -179,3 +179,19 @@ def test_restore_refuses_when_a_section_has_no_applier_and_changes_nothing():
     with pytest.raises(ValueError, match=MESSAGES["fleet.file.cannot_apply"]):
         FleetFile.restore(blob, PASS, {"settings": applied.append})
     assert applied == []
+
+
+def test_a_file_sealed_by_0_9_10_opens_with_a_passphrase_that_is_not_normalised(monkeypatch):
+    """0.9.10 keyed the file from the passphrase as typed; NFC folding must not lock it out."""
+    import unicodedata
+
+    from dreamference.admin import fleet_file
+
+    typed = unicodedata.normalize("NFD", "caf\u00e9 horse battery staple")
+    assert typed != unicodedata.normalize("NFC", typed)
+    with monkeypatch.context() as legacy:
+        legacy.setattr(fleet_file.unicodedata, "normalize", lambda _form, text: text)
+        blob = FleetFile.seal(STATE, typed)
+    assert FleetFile.open(blob, typed) == STATE
+    with pytest.raises(ValueError):
+        FleetFile.open(blob, "another passphrase entirely")

@@ -285,7 +285,7 @@ def write_rollout(home: Path, turns: list[dict]) -> Path:
         lines.append(
             _record("event_msg", {"type": "task_complete"}, f"2020-10-21T10:{n:02d}:30.000Z")
         )
-    path.write_text("".join(json.dumps(line) + "\n" for line in lines))
+    path.write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
     return path
 
 
@@ -595,7 +595,7 @@ def _session(tmp_path: Path, scenario: dict, ragon: str, *extra: str) -> tuple[i
     from askevals import session
 
     path = tmp_path / "scenario.json"
-    path.write_text(json.dumps(scenario))
+    path.write_text(json.dumps(scenario), encoding="utf-8")
     out = tmp_path / "out"
     status = session.main(
         [
@@ -740,14 +740,28 @@ def test_runs_live_under_the_cache_and_the_socket_in_the_runtime_folder(tmp_path
         Path(argv[4]).touch()
         return _Forwarder()
 
-    # a short folder: macOS's per-user temp folder alone is longer than a Unix socket's limit
-    runtime = Path(tempfile.mkdtemp(prefix="ae", dir="/tmp"))
-    monkeypatch.setenv("XDG_RUNTIME_DIR", str(runtime))
     monkeypatch.setattr(RUNNER.subprocess, "Popen", popen)
-    _, path = RUNNER.start_forwarder(18000)
-    assert Path(path).parent == runtime and len(path.encode()) < 104  # a Unix socket's limit
-    assert started[0][3:] == ["unix", path, "127.0.0.1", "18000"]
-    shutil.rmtree(runtime, ignore_errors=True)
+    with tempfile.TemporaryDirectory(prefix="ae-rt-", dir="/tmp") as short_runtime:
+        monkeypatch.setenv("XDG_RUNTIME_DIR", short_runtime)
+        _, path = RUNNER.start_forwarder(18000)
+        assert (
+            Path(path).parent.resolve() == Path(short_runtime).resolve()
+            and len(path.encode()) < RUNNER.UNIX_SOCKET_LIMIT
+        )
+        assert started[0][3:] == ["unix", path, "127.0.0.1", "18000"]
+
+    # Over-long XDG_RUNTIME_DIR (such as Darwin DARWIN_USER_TEMP_DIR under /private/var/folders)
+    # falls back to a short private folder under /tmp so AF_UNIX sun_path never overflows.
+    long_runtime = tmp_path / ("runtime-" + "x" * 100)
+    long_runtime.mkdir()
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(long_runtime))
+    _, fallback_path = RUNNER.start_forwarder(18000)
+    try:
+        assert len(fallback_path.encode()) < RUNNER.UNIX_SOCKET_LIMIT
+        assert Path(fallback_path).parent.parent.resolve() == Path("/tmp").resolve()
+        assert started[1][3:] == ["unix", fallback_path, "127.0.0.1", "18000"]
+    finally:
+        RUNNER._stop(None, None, fallback_path)
 
 
 def test_the_plan_lists_every_scenario_and_runs_nothing(capsys):
@@ -788,10 +802,10 @@ def _night(tmp_path, **extra):
         pytest.skip("scripts/swe_bench_ab.sh is a Linux bash/systemd night runner")
     calls = tmp_path / "calls.txt"
     fake = tmp_path / "python"
-    fake.write_text(f'#!/bin/bash\necho "$*" >> "{calls}"\n')
+    fake.write_text(f'#!/bin/bash\necho "$*" >> "{calls}"\n', encoding="utf-8")
     fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
     task_list = tmp_path / "list.txt"
-    task_list.write_text("acme__widget-1\n")
+    task_list.write_text("acme__widget-1\n", encoding="utf-8")
     folder = tmp_path / "night"
     folder.mkdir()
     env = {
@@ -830,9 +844,44 @@ def test_a_switched_on_slot_runs_before_the_arms_and_holds_the_gate(tmp_path):
     arms = [i for i, c in enumerate(calls) if "swe-bench run " in c]
     assert len(slot) == 1 and arms and slot[0] < arms[0]
     line = calls[slot[0]]
-    assert "--reps 1,2,3" in line and "--model-port 18000" in line
+    assert "--reps 1,2,3 " in line and "--model-port 18000" in line
     assert "--hold-gate night A, assistant evals" in line
     assert "--ragon " + str(Path.home() / ".local/share/dreamference/ragon/bin/ragon") in line
+
+    # Also verify Darwin hosts where GNU/BSD `timeout` is absent from PATH.
+    no_timeout_bin = tmp_path / "no-timeout-bin"
+    no_timeout_bin.mkdir()
+    for tool in (
+        "bash",
+        "cat",
+        "cut",
+        "date",
+        "dirname",
+        "git",
+        "mkdir",
+        "paste",
+        "python3",
+        "rm",
+        "seq",
+        "sha256sum",
+        "shasum",
+        "touch",
+    ):
+        found = shutil.which(tool)
+        if found:
+            (no_timeout_bin / tool).symlink_to(found)
+    fallback_dir = tmp_path / "fallback"
+    fallback_dir.mkdir()
+    fallback_calls = _night(
+        fallback_dir,
+        ASK_EVALS="1",
+        ASK_EVALS_REPS="3",
+        PATH=str(no_timeout_bin),
+    )
+    fallback_slot = [i for i, c in enumerate(fallback_calls) if "ask_evals/run.py" in c]
+    fallback_arms = [i for i, c in enumerate(fallback_calls) if "swe-bench run " in c]
+    assert len(fallback_slot) == 1 and fallback_arms and fallback_slot[0] < fallback_arms[0]
+    assert "--reps 1,2,3 " in fallback_calls[fallback_slot[0]]
 
 
 def test_a_slot_that_times_out_never_stops_the_night(tmp_path):
@@ -847,7 +896,8 @@ def test_a_slot_that_times_out_never_stops_the_night(tmp_path):
         "shift\n"
         '"$@"; rc=$?\n'
         '[[ "$*" == *ask_evals/run.py* ]] && exit 124\n'
-        "exit $rc\n"
+        "exit $rc\n",
+        encoding="utf-8",
     )
     fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
     calls = _night(tmp_path, ASK_EVALS="1", PATH=f"{bin_dir}:{os.environ['PATH']}")
@@ -884,7 +934,8 @@ def test_a_stopped_run_opens_the_gate_and_removes_its_socket(tmp_path, monkeypat
         "    else os.kill(os.getpid(), signal.SIGTERM)\n"
         ")\n"
         "sys.exit(run.main(['--only', 's8-', '--no-jail', '--no-model', '--hold-gate', 'x',\n"
-        f"    '--out', {str(tmp_path / 'o.jsonl')!r}, '--runs', {str(tmp_path / 'runs')!r}]))\n"
+        f"    '--out', {str(tmp_path / 'o.jsonl')!r}, '--runs', {str(tmp_path / 'runs')!r}]))\n",
+        encoding="utf-8",
     )
     result = subprocess.run(
         [sys.executable, str(script)], capture_output=True, text=True, timeout=60, check=False

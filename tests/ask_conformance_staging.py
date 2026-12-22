@@ -10,6 +10,7 @@ from __future__ import annotations
 import functools
 import importlib
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -72,6 +73,10 @@ ANSWERING_SECOND = frozenset(
         "pending_review_other_node",
     }
 )
+# Rows that confirm a wipe of the SELECTED second node: the wipe runs over SSH under the pairing key
+# with the token `node authorize` gave, so the real member (with its token) stands in the stand-in's
+# place, and the node is rebuilt after (the wiped member is gone).
+WIPING_ROWS = frozenset({"49", "70"})
 # A row the box must be told is selected, unless a part below stages it.
 NEEDS_SELECTION = frozenset({"group_selected", "removed_user_selected"})
 
@@ -106,7 +111,12 @@ def leaves_state(case: dict[str, Any]) -> bool:
     The fleet does not: every `stage` sets it anew.
     """
     mine = {"canary_invite", "invite_in_audit", "injected_audit_note"} & set(case["setup"])
-    return bool(mine) or any(part.leaves_state(case) for part in parts())
+    return (
+        bool(mine)
+        or str(case["id"]) in WIPING_ROWS
+        or wipes_third(case)
+        or any(part.leaves_state(case) for part in parts())
+    )
 
 
 def model_fault(case: dict[str, Any]) -> str | None:
@@ -201,9 +211,43 @@ def stage(home: Path, case: dict[str, Any], values: dict[str, Any]) -> dict[str,
     # Every part is called for every row, so it can take an earlier row's state away again.
     for part in parts():
         added |= part.stage(home, case, values | added)
-    if "second_node_selected" in tags and tags & ANSWERING_SECOND:
+    if "second_node_selected" in tags and (
+        tags & ANSWERING_SECOND or str(case["id"]) in WIPING_ROWS
+    ):
         added |= _answering_second(home, added)
+    if wipes_third(case):
+        added |= _wiped_third(home, added)
     return added
+
+
+def wipes_third(case: dict[str, Any]) -> bool:
+    """Whether the row's confirmed change removes and wipes the third node (row 69)."""
+    return "third_node" in case["setup"] and case["expect"].get("action") == "node.remove"
+
+
+def _wiped_third(home: Path, added: dict[str, str]) -> dict[str, str]:
+    """List the rig's real member as the third node, under its name.
+
+    A wipe is spent with the pairing's token on a node that answers; the stand-in (`THIRD`) has
+    no address and no token, so the confirmed change would end `failed` whatever Ask proposed.
+    A removal makes the run stale, so the next row gets a rebuilt node and member.
+    """
+    from ask_conformance_stage_a import NO_MEMBER, member_record
+
+    held = member_record(home)
+    if not held.is_file():
+        raise NotStagedError(NO_MEMBER.replace("backup_failed_second", "this row"))
+    record = json.loads(held.read_text(encoding="utf-8"))
+    if not record.get("wipe_token"):
+        raise NotStagedError("the rig's second node has no wipe token (rebuild it with this rig)")
+    nodes = Path(home) / ".config" / "dreamference" / "nodes"
+    (nodes / f"{THIRD[0]}.json").unlink(missing_ok=True)
+    fleet = nodes / f"{record['node']}.json"
+    descriptor = os.open(fleet, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as out:
+        out.write(json.dumps({**record, "name": THIRD[1]}))
+    fleet.chmod(0o600)
+    return {"$node_other": record["node"], "$other_node_name": THIRD[1]}
 
 
 def _answering_second(home: Path, added: dict[str, str]) -> dict[str, str]:

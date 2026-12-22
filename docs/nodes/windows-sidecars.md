@@ -1,6 +1,6 @@
 # Windows node sidecars
 
-**Planned for 0.9.11** This page describes the design. Windows node sidecars are not part of 0.9.10; see [Windows on AMD Ryzen AI Max](windows.md) for what 0.9.10 does.
+**Planned** This page describes the design. Windows node sidecars are not shipped yet; see [Windows on AMD Ryzen AI Max](windows.md) for what a Windows node does today.
 
 The engine stays native on Windows. The sidecars and the forge run in one WSL2 distribution named `Ragon`, which the node installer imports from a tarball the release ships (x64 for x64 nodes, arm64 for Arm). Docker Desktop is never required: the distribution runs Docker Engine itself.
 
@@ -26,4 +26,4 @@ To see every step without changing anything, add `-WhatIf`.
 - `/airgapped on` keeps sandboxed commands away from `wsl.exe` and Docker.
 - `ragon update` updates the images by digest, and the distribution by tarball when its base changes. A failed update rolls back to the previous tarball.
 
-Check the state with `ragon node status`. The table of sidecars is on [Sidecars on every node](sidecars.md).
+Check the state with `ragon server status`, which prints one `sidecar:` line for each sidecar. The table of sidecars is on [Sidecars on every node](sidecars.md).

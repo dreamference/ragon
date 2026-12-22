@@ -420,9 +420,7 @@ class AdminSignalServerActions:
         """`signal.trust`: trusts the verified new safety number for an untrusted identity."""
         inst, flags = cls._name_flags(inputs)
         identity = str(inputs.get("identity") or "").strip()
-        if not identity or identity not in cls.untrusted_identities(
-            inputs.get("name") if isinstance(inputs.get("name"), str) else None
-        ):
+        if not identity or identity not in cls.untrusted_identities(inst if flags else None):
             return cls._refused("That Signal identity has no pending safety-number change.")
         ok, summary, _ = cls._run_signal_cli(["trust", *flags], stdin_text="y\n")
         return {

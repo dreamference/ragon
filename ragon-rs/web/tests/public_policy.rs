@@ -40,7 +40,14 @@ impl Drop for Scratch {
 }
 
 fn scratch(tag: &str) -> Scratch {
-    let dir = std::env::temp_dir().join(format!("pw8-{tag}-{}", auth::random_hex(16)));
+    // A UNIX socket path holds 103 bytes on macOS, which its per-user temp directory leaves too little
+    // room for, so the scratch sits in /tmp wherever there is one.
+    let base = if cfg!(windows) || !std::path::Path::new("/tmp").is_dir() {
+        std::env::temp_dir()
+    } else {
+        std::path::PathBuf::from("/tmp")
+    };
+    let dir = base.join(format!("pw8-{tag}-{}", auth::random_hex(16)));
     std::fs::create_dir(&dir).unwrap();
     Scratch(dir)
 }
@@ -61,6 +68,11 @@ impl PublicAuth for PublicSession {
         let (cookie, bearer) = matches.next()?;
         if matches.next().is_some() { return None; }
         public::VerifiedSession::new(&auth::sha256_hex(cookie), bearer)
+    }
+    /// A socket held to nothing but the public message size: the sign-in's own holds are
+    /// tests/public_signin_ws.rs's.
+    fn socket(&self, _request: &axum::extract::Request) -> Option<public::PublicSocket> {
+        Some(public::PublicSocket { message_max: 1 << 20, check: Arc::new(|| Box::pin(async { true })), ended: Box::pin(std::future::pending()), session_gone: Arc::new(|| false) })
     }
 }
 

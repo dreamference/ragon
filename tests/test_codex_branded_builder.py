@@ -22,10 +22,27 @@ from dreamference.runner.codex_branded_builder import (
 )
 from dreamference.runner.codex_installer import CodexInstaller
 
-RUSTC_WORKS = (
-    shutil.which("rustc") is not None
-    and subprocess.run(["rustc", "--version"], capture_output=True).returncode == 0
-)
+
+def _rustc_works() -> bool:
+    """Whether the `rustc` first on PATH runs; asking never creates a `.rustup` in the real home.
+
+    It can be a standalone compiler or a rustup proxy. A proxy without a toolchain home would create
+    one, so it is then given an empty temporary one (and fails there).
+    """
+    if shutil.which("rustc") is None:
+        return False
+    home = Path(os.environ.get("RUSTUP_HOME") or Path.home() / ".rustup")
+    with tempfile.TemporaryDirectory() as empty:
+        env = dict(os.environ)
+        if not home.is_dir():
+            env.update(RUSTUP_HOME=empty, RUSTUP_AUTO_INSTALL="0")
+        return subprocess.run(["rustc", "--version"], env=env, capture_output=True).returncode == 0
+
+
+# These run at collection, before any test has its own home.
+# A rustup proxy finds its toolchain under the real home, so a test that compiles is given this.
+RUSTUP_HOME: str = os.environ.get("RUSTUP_HOME") or str(Path.home() / ".rustup")
+RUSTC_WORKS = _rustc_works()
 SUBMODULE_PRESENT = Path(CODEX_SUBMODULE_DIR, "codex-rs").is_dir()
 
 
@@ -133,12 +150,16 @@ def test_every_patch_applies_to_the_pinned_submodule_and_leaves_it_untouched(tmp
 
 @pytest.mark.skipif(not SUBMODULE_PRESENT, reason="codex submodule not checked out")
 @pytest.mark.skipif(not RUSTC_WORKS, reason="needs a working rustc")
-def test_the_daemons_install_url_refuses_an_issuer_without_transport_protection(tmp_path):
+def test_the_daemons_install_url_refuses_an_issuer_without_transport_protection(
+    tmp_path, monkeypatch
+):
     # Attack (review 2026-11-30): the launcher names a plain-http gate in
     # CODEX_APP_SERVER_LOGIN_ISSUER, and the daemon pipes whatever that gate's install script says to
     # /bin/sh, so a script on the network path would run. The patched `install_url` and its own
     # unit test (the two Rust items pulled out of the exported source, no other crate needed) are
     # compiled and run: https and loopback are used, every other issuer gives "".
+    if Path(RUSTUP_HOME).is_dir():
+        monkeypatch.setenv("RUSTUP_HOME", RUSTUP_HOME)
     assert CodexBrandedBuilder.prepare_source(str(tmp_path / "src"))
     daemon = tmp_path / "src" / "codex-rs" / "app-server-daemon" / "src"
     update_loop = (daemon / "update_loop.rs").read_text(encoding="utf-8")
@@ -1003,9 +1024,9 @@ def test_ragon_admin_and_the_web_commands_are_linked_onto_path_for_the_models_sh
 
     # A real file of that name belongs to someone else and is left alone.
     Path(builder.ADMIN_PATH_LINK).unlink()
-    Path(builder.ADMIN_PATH_LINK).open("w").write("mine")  # noqa: SIM115
+    Path(builder.ADMIN_PATH_LINK).open("w", encoding="utf-8").write("mine")  # noqa: SIM115
     builder.CodexBrandedBuilder.link_onto_path()
-    assert Path(builder.ADMIN_PATH_LINK).open().read() == "mine"  # noqa: SIM115
+    assert Path(builder.ADMIN_PATH_LINK).open(encoding="utf-8").read() == "mine"  # noqa: SIM115
 
 
 def test_ragon_is_not_linked_onto_path_before_it_is_built(tmp_path, monkeypatch):
@@ -1590,7 +1611,7 @@ def test_a_held_build_lock_is_waited_for_and_said_so(tmp_path, monkeypatch, caps
             raise BlockingIOError
 
     monkeypatch.setattr(fcntl, "flock", flock)
-    with Path(tmp_path / ".build.lock").open("w") as lock:
+    with Path(tmp_path / ".build.lock").open("w", encoding="utf-8") as lock:
         CodexBrandedBuilder._lock_exclusive(lock)
     assert calls == [fcntl.LOCK_EX | fcntl.LOCK_NB, fcntl.LOCK_EX]
     assert "Another ragon build is running" in capsys.readouterr().out
@@ -2485,3 +2506,33 @@ def test_the_automations_export_excludes_the_standalone_ragon_crates_from_the_wo
         "ragon/safegit",
     ):
         assert f'"{crate}"' in text
+
+
+def test_the_export_has_one_workspace_root(stand_in_codex):
+    # desk and safegit carry their own `[workspace]` table for standalone builds; in the export
+    # that made several workspace roots and cargo refused every build.
+    crate = Path(builder_module.RAGON_CRATE_DIR)
+    for name in ("desk", "safegit", "other"):
+        (crate / name).mkdir()
+        (crate / name / "Cargo.toml").write_text(
+            f'# note\n[workspace]\n\n[package]\nname = "{name}"\n', encoding="utf-8"
+        )
+    export = stand_in_codex / "export"
+    assert CodexBrandedBuilder.prepare_source(str(export))
+    ragon = export / "codex-rs" / "ragon"
+    for name in ("desk", "safegit"):
+        text = (ragon / name / "Cargo.toml").read_text(encoding="utf-8")
+        assert "[workspace]" not in text
+        assert f'name = "{name}"' in text
+    assert "[workspace]" in (ragon / "other" / "Cargo.toml").read_text(encoding="utf-8")
+
+
+def test_a_standalone_rustc_works_without_a_rustup_home(tmp_path, monkeypatch):
+    # rustup is installed elsewhere and has no home; the compiler on PATH does not need it.
+    bin_dir = tmp_path / "bin"
+    _write_python_standin(bin_dir, "rustup", "raise SystemExit(1)\n")
+    _write_python_standin(bin_dir, "rustc", "print('rustc 1.0.0')\n")
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("RUSTUP_HOME", str(tmp_path / "no-such-home"))
+    assert _rustc_works()
+    assert not (tmp_path / "no-such-home").exists()

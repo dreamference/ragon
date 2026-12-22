@@ -10,6 +10,10 @@
 //!   nothing but the health check, pending codes are kept under their SHA-256 (a listing shows no
 //!   code), and devices are kept as hashes. Signing in needs a code, and writing one needs the
 //!   user's own shell: the sandbox cannot write this folder.
+//! - **The desktop app** writes a code of its own (`app-logins/`) and redeems it from its main
+//!   process with a header no link can carry, from this machine only. Its session opens the
+//!   automations list and the monitor's state and nothing else (server.rs, `app_call`), and lasts
+//!   as long as the app and its sign-in do (app_session.rs).
 //! - **Another device:** `ragon web pair` writes an 8-digit code valid for ten minutes, for one
 //!   device. The device enters it on `/pair` and gets a long-lived device cookie; only its hash is
 //!   kept, in `devices.json`. `ragon web revoke <device>` ends it.
@@ -42,6 +46,15 @@ pub const PAIRING_ATTEMPTS: u32 = 10;
 pub const SESSION_COOKIE: &str = "ragon_session";
 /// The cookie a paired device holds.
 pub const DEVICE_COOKIE: &str = "ragon_device";
+
+/// The header the desktop app's main process redeems its own code with. A link cannot carry a
+/// header, so a code issued for the app is worth nothing in a browser's address bar.
+pub const APP_HEADER: &str = "x-ragon-app";
+/// The cookie of the desktop app's session: another name than [`SESSION_COOKIE`], because it is
+/// another credential, which opens the app's own calls and nothing else (server.rs, `app_call`).
+pub const APP_COOKIE: &str = "ragon_app_session";
+/// The folder of the codes the desktop app issues for itself (desktop/electron/src/automations.ts).
+pub const APP_LOGINS: &str = "app-logins";
 
 /// The state folder: `<home>/web`, private to the user.
 pub fn state_dir(codex_home: &Path) -> PathBuf {
@@ -229,6 +242,7 @@ fn take_code_outcome(dir: &Path, code: &str) -> CodeOutcome {
     if code.is_empty() || !code.chars().all(|c| c.is_ascii_alphanumeric()) {
         return CodeOutcome::Unknown;
     }
+    sweep_taken(dir, PAIRING_LIFETIME);
     let path = dir.join(sha256_hex(code));
     // Several requests may each delete the same file (a Windows delete only marks it, and APFS lets
     // concurrent unlinks of one name all succeed), so a rename to a name of this request's own takes
@@ -258,6 +272,25 @@ fn take_code_outcome(dir: &Path, code: &str) -> CodeOutcome {
     }
 }
 
+/// Best effort: removes `.taken-*` files a failed read or remove left behind, once they are older
+/// than `max_age` (a claimed file keeps the modification time of when its code was issued, so an
+/// older one is past every code lifetime).
+fn sweep_taken(dir: &Path, max_age: Duration) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let stale_name = entry.path().extension().and_then(|e| e.to_str()).is_some_and(|e| e.starts_with("taken-"));
+        let old = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age > max_age);
+        if stale_name && old {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
 fn take_code(dir: &Path, code: &str) -> bool {
     take_code_outcome(dir, code) == CodeOutcome::Valid
 }
@@ -271,6 +304,13 @@ pub fn issue_login_code(state: &Path) -> std::io::Result<String> {
 
 pub fn take_login_code(state: &Path, code: &str) -> bool {
     take_code(&state.join("logins"), code)
+}
+
+/// Takes a code the desktop app issued for itself. The app keeps its codes in a folder of their
+/// own: a `ragon web` older than the app's session would trade any code in `logins` for a session
+/// of the whole UI, and this way it never finds the app's.
+pub fn take_app_code(state: &Path, code: &str) -> bool {
+    take_code(&state.join(APP_LOGINS), code)
 }
 
 /// `ragon web pair`: a fresh 8-digit pairing code.
@@ -599,6 +639,26 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ragon-web-auth-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir
+    }
+
+    #[test]
+    fn a_stale_claimed_file_is_swept_at_the_next_take() {
+        let dir = scratch("sweeptaken");
+        std::fs::create_dir_all(&dir).unwrap();
+        let stale = dir.join("deadbeef.taken-0123abcd");
+        std::fs::write(&stale, "{}").unwrap();
+        let other = dir.join("keep.txt");
+        std::fs::write(&other, "x").unwrap();
+        sweep_taken(&dir, Duration::from_secs(3600));
+        assert!(stale.exists(), "a recent claimed file is kept");
+        std::thread::sleep(Duration::from_millis(1100));
+        sweep_taken(&dir, Duration::from_secs(1));
+        assert!(!stale.exists(), "an old claimed file is removed");
+        assert!(other.exists(), "other files are left alone");
+        let fresh = dir.join("cafe.taken-1");
+        std::fs::write(&fresh, "{}").unwrap();
+        take_code(&dir, "nothing");
+        assert!(fresh.exists(), "a take keeps a recent claimed file");
     }
 
     #[test]

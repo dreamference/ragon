@@ -175,6 +175,46 @@ mod tests {
     use super::*;
     use std::collections::VecDeque;
 
+    fn peer(name: &str, label: &str) -> (String, String) {
+        (name.to_string(), label.to_string())
+    }
+
+    #[test]
+    fn dns_name_accepts_only_dotted_ldh_labels_within_the_length_limits() {
+        assert!(dns_name("ragon-1.overlay.example"));
+        assert!(!dns_name("single"));
+        assert!(!dns_name("a..b"));
+        assert!(!dns_name("-a.example"));
+        assert!(!dns_name("a-.example"));
+        assert!(!dns_name("a_b.example"));
+        assert!(!dns_name(&format!("{}.example", "a".repeat(64))));
+        assert!(dns_name(&format!("{}.example", "a".repeat(63))));
+        assert!(!dns_name(&format!("{}.{}", "a".repeat(63).repeat(2), "b".repeat(63).repeat(2))));
+    }
+
+    #[test]
+    fn assignment_names_one_exact_peer_and_is_uncertain_on_any_ambiguity() {
+        let wanted = "ragon-1";
+        assert!(matches!(assignment(&[], wanted), Assignment::Absent));
+        let other = peer("other", "other.overlay.example");
+        assert!(matches!(assignment(&[other.clone()], wanted), Assignment::Absent));
+        // Case and one trailing dot are normalised; the label comes back lower case.
+        match assignment(&[other.clone(), peer("RAGON-1", "Ragon-1.Overlay.Example.")], wanted) {
+            Assignment::Named(label) => assert_eq!(label, "ragon-1.overlay.example"),
+            _ => panic!("expected a named peer"),
+        }
+        // Two peers with the wanted name.
+        let twice = [peer("ragon-1", "ragon-1.a.example"), peer("ragon-1", "ragon-1-b.a.example")];
+        assert!(matches!(assignment(&twice, wanted), Assignment::Uncertain));
+        // Another peer already holds the wanted DNS label.
+        let taken = [peer("impostor", "ragon-1.overlay.example")];
+        assert!(matches!(assignment(&taken, wanted), Assignment::Uncertain));
+        // A blank or padded name, or a label that is no DNS name, makes the whole read uncertain.
+        for bad in [peer("", "x.example"), peer(" ragon-1", "ragon-1.example"), peer("ragon-1", "nodot")] {
+            assert!(matches!(assignment(&[bad], wanted), Assignment::Uncertain));
+        }
+    }
+
     #[test]
     fn primary_spends_one_local_key_then_retains_the_confirmed_peer_on_rerun() {
         struct Inventory {

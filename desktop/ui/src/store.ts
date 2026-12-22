@@ -17,6 +17,7 @@ import type { TurnError } from "./protocol/v2/TurnError";
 import type { TurnPlanStep } from "./protocol/v2/TurnPlanStep";
 import type { TurnStatus } from "./protocol/v2/TurnStatus";
 
+import { isAdvisorHook } from "./advisor";
 import { isAskThread } from "./ask";
 import { turnErrorText } from "./composer";
 import { isContextText, withoutContext } from "./projects";
@@ -96,6 +97,8 @@ export interface WorkState {
   queues: Record<string, QueuedSubmission[]>;
   /** Each thread's goal (`thread/goal/get`, `thread/goal/updated`, `thread/goal/cleared`). */
   goals: Record<string, ThreadGoal | null>;
+  /** The advisor's hook runs in flight (run id -> thread id): the Advisor line says "waiting" while one runs. */
+  advisorRuns: Record<string, string>;
 }
 
 export const initialState: WorkState = {
@@ -106,6 +109,7 @@ export const initialState: WorkState = {
   selected: null,
   requests: [],
   notices: [],
+  advisorRuns: {},
   queues: {},
   goals: {},
 };
@@ -244,7 +248,7 @@ function onNotification(state: WorkState, notification: ServerNotification): Wor
       return withThread(state, threadId, (view) => {
         const back = view.thread.status.type === "systemError" && status.type !== "systemError" && status.type !== "active";
         const changed = { ...view, thread: { ...view.thread, status }, pause: null };
-        return back ? { ...changed, activeTurnId: null, stale: true, lostTurnId: view.activeTurnId } : changed;
+        return back ? { ...changed, activeTurnId: null, stale: true, lostTurnId: view.activeTurnId ?? view.lostTurnId ?? null } : changed;
       });
     }
     case "thread/name/updated": {
@@ -361,10 +365,16 @@ function onNotification(state: WorkState, notification: ServerNotification): Wor
     }
     case "error":
       return onError(state, notification.params);
+    case "hook/started": {
+      const { threadId, run } = notification.params;
+      return isAdvisorHook(run.statusMessage) ? { ...state, advisorRuns: { ...state.advisorRuns, [run.id]: threadId } } : state;
+    }
     case "hook/completed": {
       // A hook's warning or error is said to the user (a snapshot hook that could not keep the
       // folder's Undo is the case that matters: a change then has no way back). Stop, feedback and
       // context entries are for the model, not the window.
+      const { [notification.params.run.id]: _ended, ...advisorRuns } = state.advisorRuns;
+      state = _ended === undefined ? state : { ...state, advisorRuns };
       const said = notification.params.run.entries.filter((entry) => (entry.kind === "warning" || entry.kind === "error") && entry.text.trim() !== "");
       if (said.length === 0) return state;
       const fresh = said.map((entry) => entry.text.trim());
@@ -426,7 +436,15 @@ function onError(state: WorkState, params: ErrorNotification): WorkState {
   const said = turnErrorText(error.message);
   const line = { message: said, retrying: willRetry };
   if (willRetry) return view.thread.status.type === "systemError" ? withThread(state, threadId, (known) => ({ ...known, pause: line })) : state;
-  if (turnId !== "") return withThread(state, threadId, (known) => ({ ...withTurn(known, turnId, (turn) => ({ ...turn, error })), pause: null }));
+  if (turnId !== "") {
+    // On a thread that stands on systemError nothing more will come for the turn (no turn/completed
+    // follows a failed reopen): it is settled as failed and the thread no longer runs it.
+    const dead = view.thread.status.type === "systemError";
+    return withThread(state, threadId, (known) => {
+      const marked = withTurn(known, turnId, (turn) => ({ ...turn, error, status: dead && turn.status === "inProgress" ? "failed" as const : turn.status }));
+      return { ...marked, pause: null, activeTurnId: dead && known.activeTurnId === turnId ? null : marked.activeTurnId };
+    });
+  }
   if (view.thread.status.type === "systemError") return withThread(state, threadId, (known) => ({ ...known, pause: line }));
   const notices = [...state.notices.filter((message) => message !== said), said].slice(-5);
   return { ...withThread(state, threadId, (known) => ({ ...known, pause: null })), notices };
@@ -451,17 +469,17 @@ export function rowMark(view: ThreadView | undefined, listed: Thread): "paused" 
 
 /**
  * A thread as the server answered it, laid over what this window holds of it (`mergedTurns`). Read
- * again after a pause (`settled`), the turn that was running when the thread came back
+ * again after a pause, the turn that was running when the thread came back
  * (`lostTurnId`) and that the answer does not list was lost with its node: it is shown interrupted,
  * not running for ever. A turn that started since (held input delivered on return) runs on.
  */
-function laidOver(state: WorkState, answered: Thread, settled = false): WorkState {
+function laidOver(state: WorkState, answered: Thread): WorkState {
   const known = state.threads[answered.id];
   const thread = withLastActivity(answered, known?.thread ?? null);
   const fresh = emptyView(thread);
   const merged = known ? mergedTurns(fresh.turns, known.turns) : fresh.turns;
   const listed = new Set(fresh.turns.map((turn) => turn.id));
-  const lost = settled ? known?.lostTurnId : null;
+  const lost = known?.lostTurnId;
   const turns = lost ? merged.map((turn) => (turn.id === lost && !listed.has(turn.id) && turn.status === "inProgress" ? { ...turn, status: "interrupted" as const } : turn)) : merged;
   const view = { ...fresh, turns, activeTurnId: activeTurn(turns), usage: known?.usage ?? null, pause: known?.pause ?? null };
   return { ...state, threads: { ...state.threads, [thread.id]: view } };
@@ -499,9 +517,9 @@ export function reduce(state: WorkState, action: Action): WorkState {
       // An answer without a thread changes nothing: thrown here, in the render, it would empty the
       // whole window (the e2e stand-in once answered thread/resume so, and the composer vanished).
       if (!action.thread?.id) return state;
-      return { ...laidOver(state, action.thread, state.threads[action.thread.id]?.stale === true), selected: action.thread.id };
+      return { ...laidOver(state, action.thread), selected: action.thread.id };
     case "reread":
-      return action.thread?.id && state.threads[action.thread.id] ? laidOver(state, action.thread, true) : state;
+      return action.thread?.id && state.threads[action.thread.id] ? laidOver(state, action.thread) : state;
     case "select":
       return { ...state, selected: action.threadId };
     case "notification":

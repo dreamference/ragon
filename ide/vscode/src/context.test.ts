@@ -1,6 +1,8 @@
-import { readFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, test } from "vitest";
-import { MAX_OPEN_TABS, MAX_OPEN_TABS_BYTES, MAX_SELECTION_CHARS, MAX_SELECTION_RANGES, applyContext, collectContext, pathInside, renderContext, type EditorApi, type IdeContext } from "./context";
+import { MAX_OPEN_TABS, MAX_OPEN_TABS_BYTES, MAX_SELECTION_CHARS, MAX_SELECTION_RANGES, applyContext, canonicalPath, collectContext, pathInside, renderContext, type EditorApi, type IdeContext } from "./context";
 
 type Json = unknown;
 
@@ -178,5 +180,53 @@ describe("the collector with a requested root (red-team D8)", () => {
     expect(pathInside("/w/a/../b/x", "/w/a")).toBe(false);
     for (const junk of [undefined, null, 7, "", {}]) expect(pathInside(junk, "/w/a")).toBe(false);
     expect(pathInside("/w/a/x", "")).toBe(false);
+  });
+
+  test("canonicalPath, pathInside and collectContext reconcile symlinked and case-variant roots while blocking symlink escapes", () => {
+    const scratch = mkdtempSync(join(tmpdir(), "ragon-ctx-"));
+    try {
+      const realWs = join(scratch, "MyProject");
+      const linkWs = join(scratch, "link-project");
+      const outside = join(scratch, "outside");
+      mkdirSync(join(realWs, "src"), { recursive: true });
+      mkdirSync(outside, { recursive: true });
+      writeFileSync(join(realWs, "src", "a.ts"), "ok");
+      writeFileSync(join(outside, "secret.ts"), "no");
+      symlinkSync(realWs, linkWs, "dir");
+      symlinkSync(join(outside, "secret.ts"), join(realWs, "escape.ts"));
+
+      const canonicalWs = (realpathSync.native ?? realpathSync)(realWs);
+      expect(canonicalPath(linkWs)).toBe(canonicalWs);
+      expect(pathInside(join(linkWs, "src", "a.ts"), canonicalWs)).toBe(true);
+      expect(pathInside(join(canonicalWs, "src", "a.ts"), linkWs)).toBe(true);
+      expect(pathInside(join(linkWs, "src", "unsaved.ts"), canonicalWs)).toBe(true);
+      expect(pathInside(join(realWs, "escape.ts"), canonicalWs)).toBe(false);
+
+      const folderUri = { fsPath: linkWs, toString: () => `file://${linkWs}` };
+      const docUri = { fsPath: join(linkWs, "src", "a.ts"), toString: () => `file://${linkWs}/src/a.ts` };
+      const sel = { start: at(0, 0), end: at(0, 2) };
+      const api: EditorApi = {
+        window: {
+          activeTextEditor: { document: { uri: docUri, offsetAt: (p) => p.character, getText: () => "ok" }, selection: sel, selections: [sel] },
+          tabGroups: { all: [{ tabs: [{ label: "a.ts", input: { uri: docUri } }] }] },
+        },
+        languages: { getDiagnostics: () => [] },
+        workspace: {
+          asRelativePath: () => "src/a.ts",
+          workspaceFolders: [{ uri: folderUri }],
+          getWorkspaceFolder: () => ({ uri: folderUri }),
+        },
+      };
+      expect(collectContext(api, canonicalWs)?.activeFile?.descriptor.path).toBe("src/a.ts");
+
+      const lowerWs = join(scratch, "myproject");
+      if (existsSync(lowerWs)) {
+        expect(canonicalPath(lowerWs)).toBe(canonicalWs);
+        expect(pathInside(join(lowerWs, "src", "a.ts"), canonicalWs)).toBe(true);
+        expect(collectContext(api, lowerWs)?.activeFile?.descriptor.path).toBe("src/a.ts");
+      }
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
   });
 });

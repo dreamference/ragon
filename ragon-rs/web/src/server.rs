@@ -58,6 +58,10 @@ pub(crate) const BROWSER_DEVICE_COOKIE: &str = "ragon_browser_device";
 #[derive(Clone)]
 struct BrowserDevice(String);
 
+/// Set by `guard` on a request it let in on the desktop app's session.
+#[derive(Clone, Copy)]
+struct AppSession;
+
 pub(crate) const DEVICE_COOKIE_MAX_AGE: u64 = 400 * 24 * 60 * 60;
 
 /// Sent with every response. The UI build carries its own copy as a `<meta>` tag, whose rules this
@@ -117,6 +121,8 @@ pub struct Server {
     sessions: Mutex<HashSet<String>>,
     pub(crate) public_requests: crate::public::ForwardedSessions,
     bridge_sessions: Mutex<HashSet<String>>,
+    /// The desktop app's sessions. Never in `sessions`: they are no owner session.
+    pub(crate) app_sessions: crate::app_session::AppSessions,
     /// Account sign-in cookies (`ragon_browser_device`) the accounts service confirmed for the
     /// request in hand: `guard` checks each request's cookie live and records it here, so the
     /// handlers' synchronous [`Server::owner_session`] sees the same answer (hash -> when).
@@ -210,6 +216,7 @@ impl Server {
             sessions: Mutex::new(HashSet::new()),
             public_requests: Default::default(),
             bridge_sessions: Mutex::new(HashSet::new()),
+            app_sessions: crate::app_session::AppSessions::new(),
             verified_browsers: Mutex::new(HashMap::new()),
             pairing_failures: AtomicU32::new(0),
             busy: Mutex::new(HashMap::new()),
@@ -481,6 +488,24 @@ impl Server {
         })
     }
 
+    /// Whether the request comes from a program on this machine itself: a loopback peer, and no
+    /// front in between (a front connects from loopback too). An unknown peer is not this machine.
+    fn from_this_machine(&self, peer: Option<std::net::IpAddr>, headers: &HeaderMap) -> bool {
+        peer.is_some_and(|peer| peer.to_canonical().is_loopback()) && !self.through_proxy(headers)
+    }
+
+    /// Whether the request carries the desktop app's session: from this machine, and still that of
+    /// the sign-in it was given to (app_session.rs). It is no owner session: `guard` asks for it on
+    /// [`app_call`]'s routes only.
+    async fn app_session(&self, peer: Option<std::net::IpAddr>, headers: &HeaderMap) -> bool {
+        if !self.from_this_machine(peer, headers) {
+            return false;
+        }
+        let keys: Vec<String> = auth::cookies(header_str(headers, header::COOKIE), auth::APP_COOKIE).map(auth::sha256_hex).collect();
+        // The app sends one cookie; several are not the app.
+        matches!(keys.as_slice(), [key] if crate::app_session::admits(self, key).await)
+    }
+
     /// Whether the caller is a phone bridge: a `bridge=1` session (`ragon chat`) or a Signal bridge device.
     pub fn is_bridge_caller(&self, headers: &HeaderMap) -> bool {
         self.bridge_session(headers)
@@ -692,6 +717,9 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/bridge.js", get(bridge_js))
         .route("/ws", get(websocket))
         .route("/api/upload", post(upload).layer(DefaultBodyLimit::disable()))
+        .route("/api/projects/folder", post(project_folder).delete(project_folder_remove))
+        .route("/api/projects/own", get(project_own))
+        .route("/api/projects/file", post(project_file).layer(DefaultBodyLimit::disable()))
         .route("/api/transcribe", post(transcribe).layer(DefaultBodyLimit::disable()))
         .route("/api/apps", get(not_built))
         .route("/images/{*path}", get(image))
@@ -732,7 +760,6 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/api/auth/login", post(auth_login))
         .route("/api/auth/refresh", post(auth_refresh))
         .route("/api/auth/session", post(auth_session).delete(auth_logout))
-        .route("/api/auth/browser-session", get(auth_browser_session))
         .route("/api/auth/device", post(auth_device))
         .route("/api/auth/authorize", post(auth_authorize))
         .route("/pair.css", get(pair_css))
@@ -804,14 +831,28 @@ async fn guard(State(server): State<Arc<Server>>, mut request: Request, next: Ne
     // The bridge's other calls (the air-gap level, its chat settings, Night Shift from the phone,
     // the sync notices) open to a binding key only, never to a person's JWT.
     let bridge_call = bridge_only_path(path) || bridge_automations_route(request.method(), path);
+    // One Accounts lookup per request decides both: the served account's own credential opens the
+    // route, and a phone bridge's binding key of another account (AUTH §14.6) is told so at the
+    // socket: 403, not the sign-in page's 401, so the bridge stops retrying and tells its chat
+    // once. A failed lookup, an unknown or revoked key and a person's JWT of another account keep
+    // the 401.
     if (matches!(path, "/ws" | "/api/transcribe" | "/api/upload" | "/api/ask/files" | "/api/ask/file") || bridge_call)
         && !server.authenticated(path, headers)
         && let Some(token) = crate::web_login::bearer(header_str(headers, header::AUTHORIZATION))
         && !same_owner_token(&server, token)
-        && let Some(identity) = server.verify_served(token).await
-        && (!bridge_call || identity.is_binding())
+        && let Some(identity) = server.login.verify(token).await
     {
-        return secured(next.run(request).await);
+        match server.served_account() {
+            Some(served) if served == identity.user_id => {
+                if !bridge_call || identity.is_binding() {
+                    return secured(next.run(request).await);
+                }
+            }
+            Some(_) if path == "/ws" && identity.is_binding() => {
+                return secured(json_response(StatusCode::FORBIDDEN, json!({ "error": "wrong_account", "error_description": WRONG_ACCOUNT.trim_end() })));
+            }
+            _ => {}
+        }
     }
     // Admin routes take a Bearer only, never a cookie: they judge the credential themselves. So do
     // the emergency page's: at the node itself, on a secondary, with a code minted by sudo.
@@ -820,7 +861,8 @@ async fn guard(State(server): State<Arc<Server>>, mut request: Request, next: Ne
     }
     // `/api/sync/pair` answers 404 while the hub is off, and pairs an agent only with a code.
     // Nothing here hands a browser a way in but the account sign-in (`/api/auth/login`): `/login`
-    // mints only a phone bridge's session, which opens no page of the UI below.
+    // mints only a phone bridge's session, which opens no page of the UI below, and the desktop
+    // app's, which opens `app_call`'s routes alone.
     let public = matches!(
         path,
         "/login" | "/pair.css" | "/ragon-app-icon.png" | "/signin" | "/signin.js" | "/device" | "/codex/device" | "/oauth/authorize" | "/api/auth/login" | "/api/auth/refresh" | "/api/auth/device" | "/api/auth/authorize" | "/api/auth/session" | "/api/sync/pair" | "/api/telegram/launch-pair" | "/ragon/v1/ca.pem"
@@ -828,7 +870,10 @@ async fn guard(State(server): State<Arc<Server>>, mut request: Request, next: Ne
         || (path == "/bridge.js" && server.front_host_ok(headers));
     // A person's browser gets the UI only with an account sign-in. A bridge's session or a Signal
     // bridge's device cookie is a program's credential: it keeps its routes, never a page.
+    let peer = request.extensions().get::<axum::extract::ConnectInfo<std::net::SocketAddr>>().map(|info| info.0.ip());
+    let app = app_call(request.method(), path) && server.app_session(peer, headers).await;
     let refused = !public
+        && !app
         && (!server.authenticated(path, headers) || (ui_page(path) && server.machine_credential_only(headers)));
     if refused {
         // A browser paired before sign-in replaced pairing carries a device cookie that opens
@@ -851,6 +896,9 @@ async fn guard(State(server): State<Arc<Server>>, mut request: Request, next: Ne
     }
     if let Some(device) = browser {
         request.extensions_mut().insert(device);
+    }
+    if app {
+        request.extensions_mut().insert(AppSession);
     }
     secured(next.run(request).await)
 }
@@ -887,6 +935,9 @@ pub const SERVED_ACCOUNT: &str = "served-account.json";
 /// What `ragon web pair` answers a Signal bridge on a home with an account.
 pub const BRIDGE_PAIRS_THROUGH_ITS_ACCOUNT: &str =
     "A Signal bridge pairs through your Ragon account now: run `ragon signal setup` (or `ragon signal migrate` for a bridge paired before).\n";
+
+/// What the desktop app is told when it is not signed in to the account this server serves.
+pub const APP_OTHER_ACCOUNT: &str = "Sign in to the app with the account this machine's ragon web serves.";
 
 /// What a valid credential of another account gets (AUTH §14.6).
 pub const WRONG_ACCOUNT: &str = "This ragon web belongs to another account: its threads and files are not yours to open.\n";
@@ -928,6 +979,19 @@ fn bridge_automations_route(method: &Method, path: &str) -> bool {
             crate::automations::valid_owner_segment(segment) && valid_bridge_automation_id(id)
         }
         _ => false,
+    }
+}
+
+/// Everything the desktop app's session opens (desktop/electron/src/automations.ts
+/// `allowedRoute`, monitor.ts): the automations list and its edits, and the node monitor's state.
+fn app_call(method: &Method, path: &str) -> bool {
+    match path {
+        "/api/automations" => matches!(*method, Method::GET | Method::POST),
+        "/api/monitor/status" => *method == Method::GET,
+        _ => {
+            matches!(*method, Method::PATCH | Method::DELETE)
+                && path.strip_prefix("/api/automations/").is_some_and(valid_bridge_automation_id)
+        }
     }
 }
 
@@ -1391,7 +1455,24 @@ fn refuse_watch(server: &Server, headers: &HeaderMap) -> Option<Response> {
     })
 }
 
-async fn websocket(State(server): State<Arc<Server>>, browser: Option<axum::Extension<BrowserDevice>>, headers: HeaderMap, upgrade: WebSocketUpgrade) -> Response {
+async fn websocket(
+    State(server): State<Arc<Server>>,
+    browser: Option<axum::Extension<BrowserDevice>>,
+    from_public: Option<axum::Extension<crate::public::FromPublic>>,
+    public: Option<axum::Extension<crate::public::PublicSocketSlot>>,
+    headers: HeaderMap,
+    upgrade: WebSocketUpgrade,
+) -> Response {
+    // An internet session's socket is held to the session and to the public limits (PW-30, PW-31,
+    // §8: 1 MiB messages, five sockets per account); from the public listener without that hold,
+    // no socket (fail closed).
+    let public = match from_public {
+        Some(_) => match public.and_then(|slot| slot.take()) {
+            Some(hold) => Some(hold),
+            None => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        },
+        None => None,
+    };
     let device_token = server
         .paired_device_name(&headers)
         .and_then(|_| auth::device_cookie(&server.config.state_dir, header_str(&headers, header::COOKIE)).map(|(token, _)| token.to_string()));
@@ -1403,9 +1484,11 @@ async fn websocket(State(server): State<Arc<Server>>, browser: Option<axum::Exte
     };
     let bridge = server.is_bridge_caller(&headers) || binding;
     let watch = server.watch_device(&headers);
-    upgrade
-        .max_message_size(64 << 20)
-        .on_upgrade(move |socket| crate::relay::run_tab_with_bridge(socket, server, device_token, browser.map(|d| d.0.0), bridge, watch))
+    let upgrade = match &public {
+        Some(hold) => upgrade.max_message_size(hold.message_max).max_frame_size(hold.message_max),
+        None => upgrade.max_message_size(64 << 20),
+    };
+    upgrade.on_upgrade(move |socket| crate::relay::run_tab_held(socket, server, device_token, browser.map(|d| d.0.0), bridge, watch, public))
 }
 
 /// The air-gap level, for clients that cannot read the user's configuration: the Signal bridge runs
@@ -1570,6 +1653,7 @@ async fn night_add(State(server): State<Arc<Server>>, headers: HeaderMap, body: 
 async fn automations_route(
     State(server): State<Arc<Server>>,
     browser: Option<axum::Extension<BrowserDevice>>,
+    app: Option<axum::Extension<AppSession>>,
     headers: HeaderMap,
     method: Method,
     uri: axum::http::Uri,
@@ -1598,6 +1682,8 @@ async fn automations_route(
             auth::Scope::Watch => crate::automations::Caller::watch_device(device.id, served_account),
             auth::Scope::Control => crate::automations::Caller::control_device(device.id, served_account),
         }
+    } else if app.is_some() {
+        crate::automations::Caller::control_device("desktop-app".to_string(), served_account)
     } else if let Some(device) = browser {
         crate::automations::Caller::control_device(auth::sha256_hex(&device.0.0), served_account)
     } else if bridge_automations_route(&method, uri.path())
@@ -1737,11 +1823,47 @@ pub fn thread_airgapped_on(thread: Option<&str>, cwd: Option<&std::path::Path>) 
         })
 }
 
+/// The desktop app's sign-in: its own code, redeemed with [`auth::APP_HEADER`] by the app's main
+/// process on this machine, for a session that opens [`app_call`]'s routes and no page. A request
+/// a browser made (it names its origin or its fetch site) is refused, and the code is spent. The
+/// app keeps the answer open for as long as it runs: closing it ends the session.
+async fn app_login(server: &Arc<Server>, peer: Option<std::net::IpAddr>, headers: &HeaderMap, code: &str) -> Response {
+    let valid = auth::take_app_code(&server.config.state_dir, code);
+    let browser = [header::ORIGIN.as_str(), "sec-fetch-site", "sec-fetch-mode"].iter().any(|name| headers.contains_key(*name));
+    if !valid || browser || !server.from_this_machine(peer, headers) {
+        return json_response(StatusCode::UNAUTHORIZED, json!({ "error": "invalid_code", "error_description": "This code does not sign the app in." }));
+    }
+    let token = auth::random_hex(32);
+    let Some(body) = crate::app_session::open(server, auth::sha256_hex(&token)).await else {
+        // Where no scheduler runs, the app keeps its automations itself, signed in or not.
+        if !server.automations.installed() {
+            return json_response(StatusCode::SERVICE_UNAVAILABLE, json!({ "error": "no scheduler" }));
+        }
+        return json_response(StatusCode::FORBIDDEN, json!({ "error": "wrong_account", "error_description": APP_OTHER_ACCOUNT }));
+    };
+    let mut response = Response::new(body);
+    response.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    if let Ok(value) = HeaderValue::from_str(&format!("{}={token}; HttpOnly; SameSite=Strict; Path=/api/", auth::APP_COOKIE)) {
+        response.headers_mut().insert(header::SET_COOKIE, value);
+    }
+    response
+}
+
 /// A phone bridge's sign-in (`/login?code=…&bridge=1`): trades the one-time code for its session cookie.
-async fn login(State(server): State<Arc<Server>>, headers: HeaderMap, Query(query): Query<HashMap<String, String>>) -> Response {
+async fn login(
+    State(server): State<Arc<Server>>,
+    headers: HeaderMap,
+    extensions: axum::http::Extensions,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
     let code = query.get("code").map(String::as_str).unwrap_or_default();
+    if headers.contains_key(auth::APP_HEADER) {
+        let peer = extensions.get::<axum::extract::ConnectInfo<std::net::SocketAddr>>().map(|info| info.0.ip());
+        return app_login(&server, peer, &headers, code).await;
+    }
     let valid = auth::take_login_code(&server.config.state_dir, code);
-    // A one-time code signs in a phone bridge (`ragon chat`, ask_client.rs) and nothing else: a
+    // Without the app's header a one-time code signs in a phone bridge (`ragon chat`,
+    // ask_client.rs) and nothing else, and a code issued for the app signs in nobody: a
     // person's browser signs in with the account's username and password (`/`), never with a
     // link from the terminal. An old `ragon web open` link lands on the sign-in page, and its
     // code is spent either way.
@@ -1869,29 +1991,6 @@ async fn auth_session(State(server): State<Arc<Server>>, headers: HeaderMap, raw
     let refresh = field(&body, "refresh_token").unwrap_or_default();
     let told = server.attach_login(&headers, token, refresh, identity.clone());
     json_response(StatusCode::OK, json!({ "username": identity.username, "role": identity.role, "app_servers": told }))
-}
-
-/// The account session the server holds, for the page of this machine's own sign-in (`ragon web
-/// open`), which holds no token of its own. Only this machine's session cookie opens it (a paired
-/// device's does not), and only a same-origin request: a cross-site page cannot read the answer.
-/// A GET carries no `Origin` in some browsers, so the fetch metadata `Sec-Fetch-Site` stands in.
-async fn auth_browser_session(State(server): State<Arc<Server>>, headers: HeaderMap) -> Response {
-    let same_origin = match header_str(&headers, header::ORIGIN) {
-        Some(origin) => server.addresses.origin_ok(Some(origin)),
-        None => headers.get("sec-fetch-site").and_then(|value| value.to_str().ok()) == Some("same-origin"),
-    };
-    let refuse = |status, error: &str| (status, [(header::CACHE_CONTROL, "no-store")], json!({ "error": error }).to_string()).into_response();
-    // A phone bridge's session is a program's: it never receives the account's credentials.
-    if !server.owner_session(&headers) || server.machine_credential_only(&headers) {
-        return refuse(StatusCode::UNAUTHORIZED, "invalid_token");
-    }
-    if !same_origin {
-        return refuse(StatusCode::FORBIDDEN, "cross_origin");
-    }
-    match server.login.browser_session().await {
-        Some(set) => (StatusCode::OK, [(header::CONTENT_TYPE, "application/json"), (header::CACHE_CONTROL, "no-store")], set.to_string()).into_response(),
-        None => refuse(StatusCode::NOT_FOUND, "no_account_session"),
-    }
 }
 
 /// End only the account session bound to this cookie, even after its access token expires.
@@ -2097,6 +2196,137 @@ async fn upload(State(server): State<Arc<Server>>, Query(query): Query<HashMap<S
     json_response(StatusCode::OK, answer)
 }
 
+/// A refusal of the project routes, as the page shows it: a code and a sentence for the user.
+fn project_refusal(refusal: &crate::project_folders::Refusal) -> Response {
+    use crate::project_folders::Refusal;
+    let status = match refusal {
+        Refusal::Taken(_) => StatusCode::CONFLICT,
+        Refusal::NotOwn => StatusCode::FORBIDDEN,
+        Refusal::TooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
+        Refusal::Io(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        Refusal::NoName | Refusal::BadPath(_) => StatusCode::BAD_REQUEST,
+    };
+    json_response(status, json!({ "error": refusal.code(), "message": refusal.message() }))
+}
+
+/// The project routes are the owner's page's: never a watch device's or a phone bridge's.
+fn refuse_project_caller(server: &Server, headers: &HeaderMap) -> Option<Response> {
+    refuse_watch(server, headers).or_else(|| {
+        server
+            .is_bridge_caller(headers)
+            .then(|| json_response(StatusCode::FORBIDDEN, json!({ "error": "bridge", "message": "A phone bridge makes no projects." })))
+    })
+}
+
+/// The served account's folder segment (project_folders.rs).
+fn project_account(server: &Server) -> String {
+    crate::project_folders::account_segment(&server.config.state_dir, &server.config.codex_home)
+}
+
+/// A new project's own folder, from its name (`{"name"}`): answers `{"path"}`, the root the page
+/// then sends in `project/create`, or a refusal (a name the account already has: 409 `taken`).
+async fn project_folder(State(server): State<Arc<Server>>, headers: HeaderMap, body: axum::body::Bytes) -> Response {
+    if let Some(refused) = refuse_project_caller(&server, &headers) {
+        return refused;
+    }
+    let name = serde_json::from_slice::<serde_json::Value>(&body)
+        .ok()
+        .and_then(|value| value.get("name").and_then(serde_json::Value::as_str).map(str::to_string))
+        .unwrap_or_default();
+    if name.chars().count() > 200 {
+        return project_refusal(&crate::project_folders::Refusal::NoName);
+    }
+    match crate::project_folders::create(&server.config.codex_home, &project_account(&server), &name) {
+        Ok(path) => json_response(StatusCode::OK, json!({ "path": path.to_string_lossy() })),
+        Err(refusal) => project_refusal(&refusal),
+    }
+}
+
+/// Takes back a folder [`project_folder`] made when the project itself could not be made: only one
+/// of this account's project folders, and only while it is empty (`remove_dir` refuses any other).
+async fn project_folder_remove(State(server): State<Arc<Server>>, headers: HeaderMap, Query(query): Query<HashMap<String, String>>) -> Response {
+    if let Some(refused) = refuse_project_caller(&server, &headers) {
+        return refused;
+    }
+    let folder = query.get("folder").map(String::as_str).unwrap_or_default();
+    let Some(folder) = crate::project_folders::own_folder(&server.config.codex_home, &project_account(&server), folder) else {
+        return project_refusal(&crate::project_folders::Refusal::NotOwn);
+    };
+    match std::fs::remove_dir(&folder) {
+        Ok(()) => json_response(StatusCode::OK, json!({ "removed": true })),
+        Err(_) => json_response(StatusCode::OK, json!({ "removed": false })),
+    }
+}
+
+/// Whether `?folder=` is one of this account's project folders (files may be added to it).
+async fn project_own(State(server): State<Arc<Server>>, Query(query): Query<HashMap<String, String>>) -> Response {
+    let folder = query.get("folder").map(String::as_str).unwrap_or_default();
+    let own = crate::project_folders::own_folder(&server.config.codex_home, &project_account(&server), folder).is_some();
+    json_response(StatusCode::OK, json!({ "own": own }))
+}
+
+/// One file into a project's own folder: `?folder=<the project's folder>&path=<relative path>`,
+/// the bytes as the body (at most 25 MB). The folders on the way are made; a name already there
+/// is numbered. Answers the relative path written.
+async fn project_file(State(server): State<Arc<Server>>, Query(query): Query<HashMap<String, String>>, request: Request) -> Response {
+    use crate::project_folders::Refusal;
+    if let Some(refused) = refuse_project_caller(&server, request.headers()) {
+        return refused;
+    }
+    let account = project_account(&server);
+    let Some(folder) = crate::project_folders::own_folder(
+        &server.config.codex_home,
+        &account,
+        query.get("folder").map(String::as_str).unwrap_or_default(),
+    ) else {
+        return project_refusal(&Refusal::NotOwn);
+    };
+    let relative = query.get("path").map(String::as_str).unwrap_or_default();
+    let parts = match crate::project_folders::relative_parts(relative) {
+        Ok(parts) => parts,
+        Err(refusal) => return project_refusal(&refusal),
+    };
+    let declared = header_str(request.headers(), header::CONTENT_LENGTH).and_then(|value| crate::ascii_uint::<u64>(value));
+    if declared.is_some_and(|length| length > crate::project_folders::FILE_LIMIT) {
+        return project_refusal(&Refusal::TooLarge(relative.to_string()));
+    }
+    let (path, shown, mut file) = loop {
+        let (path, shown) = match crate::project_folders::file_target(&folder, &parts) {
+            Ok(target) => target,
+            Err(refusal) => return project_refusal(&refusal),
+        };
+        // `create_new` never follows a link put there since the check, nor overwrites a file.
+        match tokio::fs::OpenOptions::new().write(true).create_new(true).open(&path).await {
+            Ok(file) => break (path, shown, file),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return project_refusal(&Refusal::Io(err.to_string())),
+        }
+    };
+    let mut stream = request.into_body().into_data_stream();
+    let mut written: u64 = 0;
+    let failed = loop {
+        let Some(chunk) = stream.next().await else { break None };
+        let Ok(chunk) = chunk else { break Some(Refusal::BadPath(relative.to_string())) };
+        written += chunk.len() as u64;
+        if written > crate::project_folders::FILE_LIMIT {
+            break Some(Refusal::TooLarge(relative.to_string()));
+        }
+        if let Err(err) = file.write_all(&chunk).await {
+            break Some(Refusal::Io(err.to_string()));
+        }
+    };
+    let failed = match failed {
+        None => file.flush().await.err().map(|err| Refusal::Io(err.to_string())),
+        some => some,
+    };
+    drop(file);
+    if let Some(refusal) = failed {
+        let _ = tokio::fs::remove_file(&path).await;
+        return project_refusal(&refusal);
+    }
+    json_response(StatusCode::OK, json!({ "path": shown, "bytes": written }))
+}
+
 /// Serves until `shutdown` resolves, on every address in `binds`.
 pub async fn serve(
     server: Arc<Server>,
@@ -2157,6 +2387,7 @@ pub async fn serve_with(
     }));
     shutdown.await;
     let _ = stop.send(());
+    server.app_sessions.stop();
     for task in tasks {
         let _ = task.await;
     }
@@ -2238,9 +2469,6 @@ mod tests {
         let bridge = with(format!("{session}=tossed; {session}={}", server.new_session_with(true)));
         assert!(server.bridge_session(&bridge));
         assert!(server.is_bridge_caller(&bridge));
-        // A phone bridge's session is not handed the account's credentials (rel11 sec 2).
-        let refused = auth_browser_session(State(server.clone()), bridge.clone()).await;
-        assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
 
         let (_, token) = auth::add_device(&state_dir, "signal-bridge").unwrap();
         let phone = with(format!("{device}=tossed; {device}={token}"));

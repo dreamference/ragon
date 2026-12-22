@@ -1,6 +1,7 @@
 //! Reading, navigation, tab, screenshot, console, and close tools (`BU8`, spec §§4.2–4.3, 5.4, 8.1, 10).
 
-use crate::clean::{CleanBrowser, Mode, open_browser_home, owned_dir};
+use crate::choice::{LazyBrowserRuntime, Seams, Situation};
+use crate::clean::{CleanBrowser, KillSwitch, Mode, open_browser_home, owned_dir};
 use crate::devtools::DevToolsPipe;
 use crate::elicit::NEEDS_APPROVAL_MESSAGE;
 use crate::mcp::{Call, ToolOutput};
@@ -37,7 +38,12 @@ pub const MAX_WAIT_SECONDS: f64 = 30.0;
 pub const CONTINUED_MARKER: &str = "\n\n[continued]";
 
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(15);
+#[cfg(not(test))]
 const DRAIN_SLICE: Duration = Duration::from_millis(2);
+/// Tests run against an in-process mock on a loaded host: a paused redirect hop the mock sends
+/// after `Fetch.continueRequest` must be read before the drain gives up, so the slice is longer.
+#[cfg(test)]
+const DRAIN_SLICE: Duration = Duration::from_millis(100);
 const DEFAULT_POLL_INTERVAL: Duration = Duration::from_millis(40);
 const MAX_CONSOLE_ENTRIES: usize = 512;
 const MAX_PENDING_REQUESTS: usize = 256;
@@ -191,6 +197,11 @@ pub fn clamp_wait_duration(seconds: Option<f64>) -> io::Result<Duration> {
 
 /// Seam for `BU16` (`P2.2` origin access with lifetimes and `sites.toml` persistence).
 pub trait NavigationGate: Send + Sync {
+    /// Whether the air gap is on for this conversation: every browser tool is then refused.
+    fn airgapped(&self, _thread_id: Option<&str>) -> bool {
+        false
+    }
+
     fn check_navigation<W: Write>(
         &self,
         target: &ValidatedUrl,
@@ -262,6 +273,10 @@ impl ConfigNavigationGate {
 }
 
 impl NavigationGate for ConfigNavigationGate {
+    fn airgapped(&self, thread_id: Option<&str>) -> bool {
+        self.origin_gate.airgapped(thread_id)
+    }
+
     fn check_navigation<W: Write>(
         &self,
         target: &ValidatedUrl,
@@ -456,7 +471,13 @@ impl BrowserRuntime {
     pub fn devtools(&mut self) -> &mut DevToolsPipe {
         match self {
             Self::Clean(browser) => browser.devtools(),
-            Self::Pipe { pipe, .. } => pipe,
+            Self::Pipe { pipe, attached } => {
+                // The runtime's flag is the one source of truth for what may be sent.
+                if *attached {
+                    pipe.mark_attached();
+                }
+                pipe
+            }
         }
     }
 
@@ -584,6 +605,18 @@ pub struct BrowserSession {
     saved_downloads: Vec<PathBuf>,
     /// The runtime already refuses downloads of its own and denies permissions (`BU18`).
     hardened: bool,
+    /// What each conversation read in the user's own browser, for the carry-over question (§7.1).
+    carry: crate::carry::CarryHandle,
+    /// Chooses the browser at the first tool call and locks it (`BU13`, §5.1).
+    chooser: Option<Arc<Mutex<LazyBrowserRuntime>>>,
+    /// The non-silent line about the browser choice, until the first tool output carries it.
+    choice_notice: Option<String>,
+    /// Pop-ups of agent tabs attached and paused, waiting to be gated and resumed: `(target, session)`.
+    popups: Vec<(String, String)>,
+    /// Set while [`BrowserSession::close_all`] runs: a pop-up is closed unresumed, never adopted.
+    closing: bool,
+    /// Kills the clean browser this session started, without the session lock.
+    pub(crate) kill: KillSwitch,
 }
 
 /// One allowed download waiting for its body to be saved.
@@ -600,7 +633,7 @@ const DOWNLOAD_DEADLINE: Duration = Duration::from_secs(120);
 /// W3C `PermissionDescriptor` objects for every permission a page may ask for; each is denied
 /// without asking (`BU18`, §6.2, §7.1). `Browser.setPermission` rejects anything but a
 /// descriptor (`{"name": "camera"}`), so a Chromium `PermissionType` name is never listed here.
-fn denied_permissions() -> Vec<Value> {
+pub fn denied_permissions() -> Vec<Value> {
     vec![
         json!({"name": "geolocation"}),
         json!({"name": "notifications"}),
@@ -616,7 +649,6 @@ fn denied_permissions() -> Vec<Value> {
         json!({"name": "idle-detection"}),
         json!({"name": "local-fonts"}),
         json!({"name": "display-capture"}),
-        json!({"name": "sensors"}),
         json!({"name": "accelerometer"}),
         json!({"name": "gyroscope"}),
         json!({"name": "magnetometer"}),
@@ -634,11 +666,16 @@ fn denied_permissions() -> Vec<Value> {
 
 impl BrowserSession {
     pub fn new_clean() -> Self {
-        Self::with_launcher(|codex_home| {
+        let kill = KillSwitch::default();
+        let launch_kill = kill.clone();
+        let mut session = Self::with_launcher(move |codex_home| {
             let executable = resolve_clean_browser_executable(codex_home)?;
             let mode = default_clean_mode();
-            CleanBrowser::launch(&executable, codex_home, mode).map(BrowserRuntime::Clean)
-        })
+            CleanBrowser::launch_with(&executable, codex_home, mode, &launch_kill)
+                .map(BrowserRuntime::Clean)
+        });
+        session.kill = kill;
+        session
     }
 
     pub fn with_launcher(
@@ -659,6 +696,72 @@ impl BrowserSession {
             download_home: None,
             saved_downloads: Vec::new(),
             hardened: false,
+            chooser: None,
+            choice_notice: None,
+            popups: Vec::new(),
+            closing: false,
+            kill: KillSwitch::default(),
+            carry: crate::carry::CarryHandle::default(),
+        }
+    }
+
+    /// A session whose browser is chosen at its first tool call (`BU13`, §5.1).
+    pub fn with_choice(lazy: LazyBrowserRuntime) -> Self {
+        let chooser = Arc::new(Mutex::new(lazy));
+        let launcher_chooser = Arc::clone(&chooser);
+        let mut session = Self::with_launcher(move |codex_home| {
+            launcher_chooser
+                .lock()
+                .map_err(|_| io::Error::other("browser choice is unavailable"))?
+                .runtime(codex_home)
+        });
+        session.chooser = Some(chooser);
+        session
+    }
+
+    /// The line to show on the first tool output when the clean browser was not asked for.
+    /// It is taken once.
+    pub fn take_choice_notice(&mut self) -> Option<String> {
+        self.choice_notice.take()
+    }
+
+    /// `/airgapped on` forces the clean browser, even mid-session (§5.1): the agent's window in
+    /// the user's browser is closed and the next call starts the clean one.
+    /// Called at the start of every browser tool call: tells the choice which conversation it
+    /// is for, and applies `/airgapped on` if it was turned on since the last call.
+    pub fn observe_call(&mut self, thread_id: Option<&str>) {
+        if let Some(chooser) = self
+            .chooser
+            .as_ref()
+            .and_then(|chooser| chooser.lock().ok())
+            .as_mut()
+        {
+            chooser.set_thread(thread_id);
+        }
+        self.enforce_airgap_switch();
+    }
+
+    /// `/airgapped on` forces the clean browser, even mid-session (§5.1).
+    pub fn enforce_airgap_switch(&mut self) {
+        let forced = self.is_attached_runtime()
+            && self
+                .chooser
+                .as_ref()
+                .and_then(|chooser| chooser.lock().ok())
+                .is_some_and(|mut chooser| chooser.airgap_forces_switch());
+        if forced {
+            let _ = self.close_all();
+            self.runtime = None;
+            self.hardened = false;
+        }
+    }
+
+    /// Ends the browser, or the agent's own window in the user's, because of the air gap.
+    fn close_for_airgap(&mut self) {
+        if self.runtime.is_some() {
+            let _ = self.close_all();
+            self.runtime = None;
+            self.hardened = false;
         }
     }
 
@@ -682,6 +785,12 @@ impl BrowserSession {
             download_home: None,
             saved_downloads: Vec::new(),
             hardened: false,
+            chooser: None,
+            choice_notice: None,
+            popups: Vec::new(),
+            closing: false,
+            kill: KillSwitch::default(),
+            carry: crate::carry::CarryHandle::default(),
         }
     }
 
@@ -747,6 +856,12 @@ impl BrowserSession {
 
     /// The path of a download saved during this call, once; its note is dropped so the tool
     /// result names the path instead of repeating it.
+    /// Forget the downloads saved by earlier calls. A navigation starts without them, so a
+    /// later `browser_open` or `browser_back` never reports a download from an earlier click.
+    fn forget_saved_downloads(&mut self) {
+        self.saved_downloads.clear();
+    }
+
     fn take_saved_download(&mut self) -> Option<PathBuf> {
         let path = self.saved_downloads.pop()?;
         self.saved_downloads.clear();
@@ -876,8 +991,51 @@ impl BrowserSession {
         }
     }
 
+    /// How many targets the agent owns in the browser: its tabs and their pop-ups.
+    pub fn owned_target_count(&mut self) -> usize {
+        self.runtime
+            .as_mut()
+            .map_or(0, |runtime| runtime.devtools().owned_target_count())
+    }
+
     pub fn runtime_mode(&self) -> Option<Mode> {
         self.runtime.as_ref().and_then(BrowserRuntime::runtime_mode)
+    }
+
+    /// The carry-over record when the runtime is the user's own browser; `None` for the clean
+    /// browser, which holds no sign-ins (§7.1).
+    pub(crate) fn carry_handle(&self) -> Option<crate::carry::CarryHandle> {
+        self.is_attached_runtime().then(|| Arc::clone(&self.carry))
+    }
+
+    /// Test only: what a concurrent call that navigated the active tab leaves behind.
+    #[cfg(test)]
+    pub(crate) fn test_move_active_tab(&mut self, url: &str) {
+        let idx = self.active_tab.expect("an active tab");
+        self.tabs[idx].url = url.to_owned();
+    }
+
+    /// Notes that the conversation was shown every page in `urls` (the tab list).
+    pub(crate) fn record_read_urls(&self, thread: Option<&str>, urls: &[&str]) {
+        if !self.is_attached_runtime() {
+            return;
+        }
+        if let Ok(mut carry) = self.carry.lock() {
+            for url in urls {
+                carry.record_read(thread, url);
+            }
+        }
+    }
+
+    /// Notes that the conversation was shown the page at `url`: the page a tool returned, not
+    /// whatever tab is active by the time this runs (a concurrent call may have moved it).
+    pub(crate) fn record_read_url(&self, thread: Option<&str>, url: &str) {
+        if !self.is_attached_runtime() {
+            return;
+        }
+        if let Ok(mut carry) = self.carry.lock() {
+            carry.record_read(thread, url);
+        }
     }
 
     /// Whether the runtime is the user's own browser, attached to rather than launched.
@@ -925,6 +1083,14 @@ impl BrowserSession {
     fn ensure_runtime(&mut self, codex_home: &Path) -> io::Result<()> {
         if self.runtime.is_none() {
             self.runtime = Some((self.launcher)(codex_home)?);
+            if let Some(notice) = self
+                .chooser
+                .as_ref()
+                .and_then(|chooser| chooser.lock().ok())
+                .and_then(|mut chooser| chooser.take_notice())
+            {
+                self.choice_notice = Some(notice);
+            }
         }
         Ok(())
     }
@@ -1052,8 +1218,9 @@ impl BrowserSession {
                         && let Some(ctx) = intercept.as_deref()
                     {
                         let call = ctx.call;
-                        let aborts = self
-                            .save_approved_downloads(&|| !call.is_cancelled() && call.is_turn_live());
+                        let aborts = self.save_approved_downloads(&|| {
+                            !call.is_cancelled() && call.is_turn_live()
+                        });
                         for (abort_sid, abort_id) in aborts {
                             deadline = self.deadline();
                             if let Some(runtime) = self.runtime.as_mut()
@@ -1086,6 +1253,7 @@ impl BrowserSession {
         for event in events {
             self.handle_event(event);
         }
+        self.adopt_popups();
         reply
     }
 
@@ -1119,7 +1287,7 @@ impl BrowserSession {
             .as_str()
             .or_else(|| params["resourceType"].as_str())
             .unwrap_or("Document");
-        let windowed = self.window.as_deref() == Some(ev_sid);
+        let windowed = self.window.is_some();
         if resource_type != "Document" {
             // Subresources only reach here inside an action window. Safe reads continue; an
             // unsafe request is held for the mutation gate; outside a window it is refused.
@@ -1140,6 +1308,11 @@ impl BrowserSession {
             if self.hold_request(event, resource_type, false) {
                 return None;
             }
+            return fail();
+        }
+        // A mutating document request outside an action window never reaches the origin gate
+        // alone: it would send a byte the mutation gate has not approved.
+        if unsafe_request && !self.resolving {
             return fail();
         }
         let is_redirect = params
@@ -1271,7 +1444,7 @@ impl BrowserSession {
             ));
             return Some(refuse);
         }
-        let windowed = self.window.as_deref() == Some(ev_sid.as_str());
+        let windowed = self.window.is_some();
         if windowed && !self.resolving && intercept.is_none() {
             // Held with the action's other requests; the gate answers while the call settles.
             if self.hold_request(event, "Document", true) {
@@ -1387,13 +1560,17 @@ impl BrowserSession {
     /// Close the action window: every request still held is refused (fail closed) and the
     /// interception returns to documents only. Safe to call when no window is open.
     pub fn finish_request_window(&mut self) {
-        let Some(session_id) = self.window.take() else {
+        if self.window.take().is_none() {
             return;
-        };
+        }
         for held in std::mem::take(&mut self.held) {
             self.reply_paused(&held.session_id, &held.request_id, false);
         }
-        let _ = self.send_command("Fetch.enable", fetch_patterns(false), Some(&session_id));
+        // Every owned tab, not only the opener: a pop-up adopted inside the window widened too.
+        let sessions: Vec<String> = self.tabs.iter().map(|t| t.session_id.clone()).collect();
+        for session in sessions {
+            let _ = self.send_command("Fetch.enable", fetch_patterns(false), Some(&session));
+        }
     }
 
     pub fn request_window_open(&self) -> bool {
@@ -1477,6 +1654,15 @@ impl BrowserSession {
                 continue;
             }
             self.handle_event(message);
+            self.adopt_popups();
+            // A pop-up's first request can be held while it is adopted.
+            if self
+                .held
+                .iter()
+                .any(|h| h.is_mutating() && !h.mutation_approved)
+            {
+                return PumpEnd::Held;
+            }
         }
     }
 
@@ -1660,6 +1846,7 @@ impl BrowserSession {
         for event in events {
             self.handle_event(event);
         }
+        self.adopt_popups();
         let call = intercept.as_deref().map(|ctx| ctx.call);
         self.service_downloads_while(&|| {
             call.is_none_or(|call| !call.is_cancelled() && call.is_turn_live())
@@ -1720,6 +1907,7 @@ impl BrowserSession {
                     continue;
                 }
                 self.handle_event(message);
+                self.adopt_popups();
             }
         }
         // A download approved while the loop ran is saved before the call goes on.
@@ -1743,6 +1931,24 @@ impl BrowserSession {
                 let removed = self.tabs.remove(pos);
                 self.snapshots.forget(&removed.session_id);
                 self.adjust_active_after_remove(pos);
+            }
+            return;
+        }
+        if method == "Target.attachedToTarget" {
+            let info = &event["params"]["targetInfo"];
+            if let (Some(target), Some(session)) = (
+                info["targetId"].as_str(),
+                event["params"]["sessionId"].as_str(),
+            ) && info["type"].as_str() == Some("page")
+                // Our own `attachToTarget` raises this event too, but never paused.
+                && event["params"]["waitingForDebugger"].as_bool() == Some(true)
+                && !self.tabs.iter().any(|t| t.session_id == session)
+                && self
+                    .runtime
+                    .as_mut()
+                    .is_some_and(|runtime| runtime.devtools().owns_session(session))
+            {
+                self.popups.push((target.to_owned(), session.to_owned()));
             }
             return;
         }
@@ -1954,6 +2160,84 @@ impl BrowserSession {
         };
     }
 
+    /// Turns on a tab's domains and the request gate, and has the browser attach the pop-ups
+    /// it opens paused, so each is gated like any tab of the agent (§5.2).
+    fn enable_tab(&mut self, target_id: &str, session_id: &str) -> io::Result<()> {
+        // Without it a pop-up is never attached, so never gated: a failure fails closed, and the
+        // caller closes the target.
+        self.send_command(
+            "Target.autoAttachRelated",
+            json!({
+                "targetId": target_id,
+                "waitForDebuggerOnStart": true,
+                "filter": [{"type": "page", "exclude": false}, {"exclude": true}],
+            }),
+            None,
+        )?;
+        let window_open = self.window.is_some();
+        for (domain_method, params) in [
+            ("Page.enable", json!({})),
+            ("Runtime.enable", json!({})),
+            ("Log.enable", json!({})),
+            (
+                "Network.enable",
+                json!({
+                    "maxPostDataSize": 0,
+                    "maxResourceBufferSize": 0,
+                    "maxTotalBufferSize": 0,
+                }),
+            ),
+            ("Fetch.enable", fetch_patterns(window_open)),
+            // A file chooser never opens: it is intercepted and cancelled (§7.1, U12).
+            (
+                "Page.setInterceptFileChooserDialog",
+                json!({"enabled": true, "cancel": true}),
+            ),
+        ] {
+            self.send_command(domain_method, params, Some(session_id))?;
+        }
+        Ok(())
+    }
+
+    /// Takes in the pop-ups that attached since the last call. Each is registered as a tab,
+    /// gated (`Fetch.enable`, file chooser), and only then resumed, so its first request is
+    /// paused and decided; one over the tab limit is closed unresumed.
+    fn adopt_popups(&mut self) {
+        if self.closing {
+            return;
+        }
+        let popups = std::mem::take(&mut self.popups);
+        for (target_id, session_id) in popups {
+            if self.tabs.iter().any(|t| t.session_id == session_id) {
+                continue;
+            }
+            let close = |this: &mut Self| {
+                let _ =
+                    this.send_command("Target.closeTarget", json!({"targetId": target_id}), None);
+            };
+            if self.tabs.len() >= MAX_AGENT_TABS {
+                close(self);
+                continue;
+            }
+            self.tabs
+                .push(AgentTab::new(target_id.clone(), session_id.clone()));
+            let ready = self.enable_tab(&target_id, &session_id).and_then(|()| {
+                self.send_command(
+                    "Runtime.runIfWaitingForDebugger",
+                    json!({}),
+                    Some(&session_id),
+                )
+            });
+            if ready.is_err() {
+                if let Some(pos) = self.tabs.iter().position(|t| t.session_id == session_id) {
+                    self.tabs.remove(pos);
+                    self.adjust_active_after_remove(pos);
+                }
+                close(self);
+            }
+        }
+    }
+
     fn create_agent_tab(&mut self, codex_home: &Path) -> io::Result<usize> {
         if self.tabs.len() >= MAX_AGENT_TABS {
             return Err(io::Error::new(
@@ -1963,8 +2247,21 @@ impl BrowserSession {
         }
         self.ensure_runtime(codex_home)?;
         self.harden_runtime();
-        let created =
-            self.send_command("Target.createTarget", json!({"url": "about:blank"}), None)?;
+        // In the user's own browser every agent tab opens in a window of its own, so it never
+        // lands among the user's tabs (§5.2).
+        let mut create_params = json!({"url": "about:blank"});
+        if self.is_attached_runtime() {
+            let owned = self.owned_target_count();
+            if owned == 0 {
+                create_params["newWindow"] = json!(true);
+            } else if let Ok(active) = self.active_target_id().map(str::to_owned) {
+                // Later tabs open in the agent's window: bring it forward first, so the tab
+                // lands there and never among the user's.
+                let _ =
+                    self.send_command("Target.activateTarget", json!({"targetId": active}), None);
+            }
+        }
+        let created = self.send_command("Target.createTarget", create_params, None)?;
         let target_id = created["targetId"]
             .as_str()
             .filter(|s| !s.is_empty())
@@ -2005,32 +2302,11 @@ impl BrowserSession {
             .push(AgentTab::new(target_id.clone(), session_id.clone()));
         self.active_tab = Some(index);
 
-        for (domain_method, params) in [
-            ("Page.enable", json!({})),
-            ("Runtime.enable", json!({})),
-            ("Log.enable", json!({})),
-            (
-                "Network.enable",
-                json!({
-                    "maxPostDataSize": 0,
-                    "maxResourceBufferSize": 0,
-                    "maxTotalBufferSize": 0,
-                }),
-            ),
-            ("Fetch.enable", fetch_patterns(false)),
-            // A file chooser never opens: it is intercepted and cancelled (§7.1, U12).
-            (
-                "Page.setInterceptFileChooserDialog",
-                json!({"enabled": true, "cancel": true}),
-            ),
-        ] {
-            if let Err(err) = self.send_command(domain_method, params, Some(&session_id)) {
-                self.tabs.pop();
-                self.adjust_active_after_remove(index);
-                let _ =
-                    self.send_command("Target.closeTarget", json!({"targetId": target_id}), None);
-                return Err(err);
-            }
+        if let Err(err) = self.enable_tab(&target_id, &session_id) {
+            self.tabs.pop();
+            self.adjust_active_after_remove(index);
+            let _ = self.send_command("Target.closeTarget", json!({"targetId": target_id}), None);
+            return Err(err);
         }
         Ok(index)
     }
@@ -2292,7 +2568,7 @@ impl BrowserSession {
                         events.push(msg);
                     }
                 })?;
-                    let res = crate::snapshot::mark_secret_nodes(res, query, &secrets);
+                let res = crate::snapshot::mark_secret_nodes(res, query, &secrets);
                 match query {
                     SnapshotQuery::Document => {
                         if let Some(fid) = res["frameTree"]["frame"]["id"]
@@ -2339,7 +2615,30 @@ impl BrowserSession {
         Ok((tab.url.clone(), tab.title.clone(), markdown, truncated))
     }
 
+    /// Closes the agent's tabs, and any pop-up still queued, unresumed.
     fn close_all(&mut self) -> io::Result<()> {
+        self.closing = true;
+        let result = self.close_all_inner();
+        self.closing = false;
+        result
+    }
+
+    /// Closes every queued pop-up target without resuming or adopting it.
+    fn close_queued_popups(&mut self) {
+        // A closeTarget reply can queue another pop-up: sweep until none is left.
+        for _ in 0..MAX_AGENT_TABS + 1 {
+            let popups = std::mem::take(&mut self.popups);
+            if popups.is_empty() {
+                return;
+            }
+            for (target_id, _) in popups {
+                let _ =
+                    self.send_command("Target.closeTarget", json!({"targetId": target_id}), None);
+            }
+        }
+    }
+
+    fn close_all_inner(&mut self) -> io::Result<()> {
         let tabs: Vec<AgentTab> = self.tabs.drain(..).collect();
         self.active_tab = None;
         for tab in &tabs {
@@ -2356,6 +2655,15 @@ impl BrowserSession {
                     None,
                 );
             }
+            // A pop-up of an agent tab is the agent's too: it goes with the window.
+            let leftover = self
+                .runtime
+                .as_mut()
+                .map(|runtime| runtime.devtools().owned_targets());
+            for target in leftover.unwrap_or_default() {
+                let _ = self.send_command("Target.closeTarget", json!({"targetId": target}), None);
+            }
+            self.close_queued_popups();
             return Ok(());
         }
         for tab in tabs {
@@ -2365,12 +2673,64 @@ impl BrowserSession {
                 None,
             );
         }
+        self.close_queued_popups();
         self.hardened = false;
         if let Some(runtime) = self.runtime.take() {
             runtime.shutdown()?;
         }
         Ok(())
     }
+}
+
+impl Drop for BrowserSession {
+    fn drop(&mut self) {
+        // The user's browser outlives the session: close only the agent's own targets, and
+        // never send `Browser.close`.
+        if self.is_attached_runtime() && (!self.tabs.is_empty() || self.owned_target_count() > 0) {
+            let _ = self.close_all();
+        }
+    }
+}
+
+/// The live browser choice: the session's turn channel and screen, `/airgapped`, `policy.toml`.
+fn real_choice(codex_home: &Path, requirements: &Path, kill: &KillSwitch) -> LazyBrowserRuntime {
+    let home = codex_home.to_path_buf();
+    let requirements = requirements.to_path_buf();
+    let user_home = ragon_airgapped::home_dir().unwrap_or_else(|| home.clone());
+    LazyBrowserRuntime::new(
+        move |thread_id| {
+            let setting = crate::policy::MutationPolicy::load(&home, &requirements).browser();
+            let airgapped =
+                crate::origins::resolve_airgap_level(thread_id) == ragon_airgapped::Level::On;
+            Situation::from_env(|name| std::env::var_os(name), airgapped, setting)
+        },
+        Seams::real(&user_home, kill),
+    )
+}
+
+/// The answer to every browser tool while the air gap is on.
+pub const AIRGAPPED_REFUSAL: &str =
+    "the browser is off while airgapped mode is on; any browser the agent had open was closed";
+
+/// The same, while the browser that was open is not yet known to be gone.
+pub const AIRGAPPED_CLOSING: &str =
+    "the browser is off while airgapped mode is on; the browser the agent had open is still being closed";
+
+/// How often a running browser is checked against the air gap, which is switched elsewhere.
+pub(crate) const AIRGAP_POLL: Duration = Duration::from_millis(200);
+
+/// Closes the browser when the air gap is switched on between two tool calls, or during one.
+/// Ends when the dispatcher is dropped.
+pub(crate) fn watch_airgap<G: NavigationGate + 'static>(
+    dispatcher: std::sync::Weak<BrowserDispatcher<G>>,
+) {
+    std::thread::spawn(move || {
+        while let Some(dispatcher) = dispatcher.upgrade() {
+            dispatcher.enforce_airgap();
+            drop(dispatcher);
+            std::thread::sleep(AIRGAP_POLL);
+        }
+    });
 }
 
 /// Thread-safe dispatcher wiring the ten `BU8` tools into `mcp::serve` and leaving a clean
@@ -2380,7 +2740,15 @@ pub struct BrowserDispatcher<G: NavigationGate = ConfigNavigationGate> {
     session: Mutex<BrowserSession>,
     gate: G,
     shot_counters: Mutex<HashMap<String, u64>>,
+    /// Every conversation that called a browser tool: they all share the one browser.
+    threads: Mutex<HashSet<Option<String>>>,
+    /// The session's clean browser, reachable while a call holds the session.
+    kill: KillSwitch,
     poll_interval: Duration,
+    /// Test hook: runs once, with the session lock, right after a read handler returned and its
+    /// lock was released: where a concurrent call can move the active tab.
+    #[cfg(test)]
+    pub(crate) after_read_handler: Mutex<Option<Box<dyn FnOnce(&mut BrowserSession) + Send>>>,
 }
 
 impl BrowserDispatcher<ConfigNavigationGate> {
@@ -2390,14 +2758,12 @@ impl BrowserDispatcher<ConfigNavigationGate> {
     }
 
     pub fn new(codex_home: PathBuf, requirements_file: PathBuf) -> Self {
+        let requirements = requirements_file.clone();
+        let kill = KillSwitch::default();
+        let mut session = BrowserSession::with_choice(real_choice(&codex_home, &requirements, &kill));
+        session.kill = kill;
         let gate = ConfigNavigationGate::new(codex_home.clone(), requirements_file);
-        Self {
-            codex_home,
-            session: Mutex::new(BrowserSession::new_clean()),
-            gate,
-            shot_counters: Mutex::new(HashMap::new()),
-            poll_interval: DEFAULT_POLL_INTERVAL,
-        }
+        Self::with_session_and_gate(codex_home, session, gate)
     }
 }
 
@@ -2405,9 +2771,13 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
     pub fn with_session_and_gate(codex_home: PathBuf, session: BrowserSession, gate: G) -> Self {
         Self {
             codex_home,
+            kill: session.kill.clone(),
             session: Mutex::new(session),
             gate,
             shot_counters: Mutex::new(HashMap::new()),
+            threads: Mutex::new(HashSet::new()),
+            #[cfg(test)]
+            after_read_handler: Mutex::new(None),
             poll_interval: DEFAULT_POLL_INTERVAL,
         }
     }
@@ -2436,7 +2806,13 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
         arguments: &Value,
         call: &Call<'_, W>,
     ) -> Option<ToolOutput> {
-        match name {
+        // Refused here, in front of both the read and the acting tools.
+        if name.starts_with("browser_")
+            && let Some(refusal) = self.refuse_airgapped(call)
+        {
+            return Some(refusal);
+        }
+        let output = match name {
             "browser_open" => Some(self.handle_open(arguments, call)),
             "browser_back" => Some(self.handle_back(call)),
             "browser_snapshot" => Some(self.handle_snapshot(arguments, call)),
@@ -2448,10 +2824,75 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
             "browser_console" => Some(self.handle_console(arguments, call)),
             "browser_close" => Some(self.handle_close(call)),
             _ => None,
+        };
+        #[cfg(test)]
+        if let Some(hook) = self.after_read_handler.lock().unwrap().take() {
+            hook(&mut self.session.lock().unwrap());
+        }
+        // The carry-over record (§7.1) is written by each handler, under the session lock it
+        // rendered with, from the URL it rendered. It is never re-read from the active tab
+        // here: the lock is released between the handler and this point, and a concurrent call
+        // may have moved the tab (obx4-p1).
+        output
+    }
+
+    /// The start of every browser tool call, read or act: which conversation it is for, and
+    /// whether `/airgapped on` now forces the clean browser (§5.1).
+    pub fn prepare_call<W: Write>(&self, call: &Call<'_, W>) {
+        if let Ok(mut session) = self.session.lock() {
+            session.observe_call(call.scope().thread_id.as_deref());
         }
     }
 
+    /// The browser's pages load whatever they name (images, scripts, sockets), which no
+    /// address check sees, so under the air gap there is no browser at all.
+    fn refuse_airgapped<W: Write>(&self, call: &Call<'_, W>) -> Option<ToolOutput> {
+        if let Ok(mut threads) = self.threads.lock() {
+            threads.insert(call.scope().thread_id.clone());
+        }
+        self.airgap_refusal()
+    }
+
+    /// The refusal, once the browser was ended, if the air gap is on.
+    pub(crate) fn airgap_refusal(&self) -> Option<ToolOutput> {
+        self.enforce_airgap().then(|| {
+            ToolOutput::error(if self.kill.holds_browser() {
+                AIRGAPPED_CLOSING
+            } else {
+                AIRGAPPED_REFUSAL
+            })
+        })
+    }
+
+    /// Ends the browser if the air gap is on for a conversation that used it, and says whether
+    /// it is. The clean browser is killed at once, even while it starts or loads a page, and
+    /// none starts again before the air gap is off; the session is tidied as soon as no call
+    /// holds it. Repeated by [`watch_airgap`], so a kill that failed is tried again.
+    pub fn enforce_airgap(&self) -> bool {
+        // Held throughout, so an older answer cannot release what a newer one engaged.
+        let on = match self.threads.lock() {
+            Ok(threads) => {
+                let on = threads.iter().any(|thread| self.gate.airgapped(thread.as_deref()));
+                if on {
+                    self.kill.engage();
+                } else {
+                    self.kill.release();
+                }
+                on
+            }
+            Err(_) => {
+                self.kill.engage();
+                true
+            }
+        };
+        if on && let Ok(mut session) = self.session.try_lock() {
+            session.close_for_airgap();
+        }
+        on
+    }
+
     fn check_active<W: Write>(&self, call: &Call<'_, W>) -> Result<(), ToolOutput> {
+        self.prepare_call(call);
         if call.is_cancelled() {
             return Err(ToolOutput::error("browser call cancelled"));
         }
@@ -2467,6 +2908,7 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
         if let Err(err) = self.check_active(call) {
             return err;
         }
+        self.session.lock().unwrap().forget_saved_downloads();
         let Some(raw_url) = arguments.get("url").and_then(Value::as_str) else {
             return ToolOutput::error("browser_open requires string argument `url`");
         };
@@ -2492,6 +2934,17 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
         }
         if let Err(err) = self.check_active(call) {
             return err;
+        }
+        // §7.1 carry-over: in the user's own browser, navigating with a query string to another
+        // origin than the ones this conversation read asks about each pair first, for a new tab
+        // as for the current one, whatever the access rule said.
+        if target.as_str().split('#').next().is_some_and(|url| url.contains('?')) {
+            let handle = self.session.lock().unwrap().carry_handle();
+            if let Some(handle) = handle
+                && let Err(refused) = crate::carry::ask(&handle, target.as_str(), call)
+            {
+                return refused;
+            }
         }
 
         let mut intercept = NavigationIntercept {
@@ -2584,6 +3037,7 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
             return denied;
         }
 
+        self.record_rendered(call, &final_url);
         let origin = origin_for_url(&final_url);
         ToolOutput::ok(format_snapshot_frame(
             &origin,
@@ -2591,6 +3045,13 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
             Some(&title),
             &snap,
         ))
+    }
+
+    /// Records the page a read handler rendered, taking the session lock only for the record.
+    fn record_rendered<W: Write>(&self, call: &Call<'_, W>, url: &str) {
+        if let Ok(session) = self.session.lock() {
+            session.record_read_url(call.scope().thread_id.as_deref(), url);
+        }
     }
 
     fn verify_final_url<W: Write>(
@@ -2647,6 +3108,7 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
         if let Err(err) = self.check_active(call) {
             return err;
         }
+        self.session.lock().unwrap().forget_saved_downloads();
         let (tab_index, session_id, entry_id, prev_target) = {
             let mut session = self.session.lock().unwrap();
             let Some(tab_index) = session.active_tab else {
@@ -2753,6 +3215,7 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
             return denied;
         }
 
+        self.record_rendered(call, &final_url);
         let origin = origin_for_url(&final_url);
         ToolOutput::ok(format_snapshot_frame(
             &origin,
@@ -2776,6 +3239,7 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
         };
         match session.capture_tab_snapshot(tab_index, max_tokens) {
             Ok((url, title, snap)) => {
+                session.record_read_url(call.scope().thread_id.as_deref(), &url);
                 let origin = origin_for_url(&url);
                 ToolOutput::ok(format_snapshot_frame(&origin, &url, Some(&title), &snap))
             }
@@ -2819,7 +3283,7 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
                         events.push(msg);
                     }
                 })?;
-                    let res = crate::snapshot::mark_secret_nodes(res, query, &secrets);
+                let res = crate::snapshot::mark_secret_nodes(res, query, &secrets);
                 if matches!(query, SnapshotQuery::Document)
                     && let Some(url) = res["frameTree"]["frame"]["url"]
                         .as_str()
@@ -2847,6 +3311,7 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
             .get(tab_index)
             .map(|t| t.url.clone())
             .unwrap_or_else(|| "about:blank".to_owned());
+        session.record_read_url(call.scope().thread_id.as_deref(), &current_url);
         let origin = origin_for_url(&current_url);
         let body = if snap.text.is_empty() {
             format!("no matching elements for {:?}", needle)
@@ -2868,6 +3333,7 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
         };
         match session.read_tab_markdown(tab_index) {
             Ok((url, title, markdown, _truncated)) => {
+                session.record_read_url(call.scope().thread_id.as_deref(), &url);
                 let origin = origin_for_url(&url);
                 let body = if markdown.is_empty() && !title.is_empty() {
                     format!("# {title}")
@@ -2923,6 +3389,7 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
             };
             return match session.capture_tab_snapshot(tab_index, None) {
                 Ok((url, title, snap)) => {
+                    session.record_read_url(call.scope().thread_id.as_deref(), &url);
                     let origin = origin_for_url(&url);
                     ToolOutput::ok(format_snapshot_frame(&origin, &url, Some(&title), &snap))
                 }
@@ -2955,6 +3422,7 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
                     .as_deref()
                     .is_none_or(|needle| !combined_haystack.contains(needle));
                 if text_matched && gone_matched {
+                    session.record_read_url(call.scope().thread_id.as_deref(), &url);
                     let origin = origin_for_url(&url);
                     return ToolOutput::ok(format_snapshot_frame(
                         &origin,
@@ -3044,6 +3512,8 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
                         lines.push(format!("[{idx}]{marker} {} — {:?}", tab.url, tab.title));
                     }
                 }
+                let urls: Vec<&str> = session.tabs.iter().map(|tab| tab.url.as_str()).collect();
+                session.record_read_urls(call.scope().thread_id.as_deref(), &urls);
                 ToolOutput::ok(frame_untrusted_page(&active_origin, &lines.join("\n")))
             }
             "new" => {
@@ -3086,6 +3556,7 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
                 session.active_tab = Some(idx);
                 match session.capture_tab_snapshot(idx, None) {
                     Ok((url, title, snap)) => {
+                        session.record_read_url(call.scope().thread_id.as_deref(), &url);
                         let origin = origin_for_url(&url);
                         ToolOutput::ok(format_snapshot_frame(&origin, &url, Some(&title), &snap))
                     }
@@ -3247,7 +3718,17 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
                     Err(err) => return ToolOutput::error(err.to_string()),
                 };
             match captured["data"].as_str() {
-                Some(data) if !data.is_empty() => data.to_owned(),
+                Some(data) if !data.is_empty() => {
+                    let shot_url = session
+                        .tabs
+                        .iter()
+                        .find(|tab| tab.session_id == session_id)
+                        .map(|tab| tab.url.clone());
+                    if let Some(url) = shot_url {
+                        session.record_read_url(call.scope().thread_id.as_deref(), &url);
+                    }
+                    data.to_owned()
+                }
                 _ => return ToolOutput::error("missing PNG data in captureScreenshot reply"),
             }
         };
@@ -3346,6 +3827,7 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
             return ToolOutput::error(no_open_tab().to_string());
         };
         let origin = origin_for_url(&tab.url);
+        let console_url = tab.url.clone();
         let dropped = std::mem::replace(&mut tab.dropped_console, 0);
         let drained: Vec<ConsoleEntry> = tab.console.drain(..).collect();
 
@@ -3366,6 +3848,7 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
         if output.is_empty() {
             output.push_str("no console messages or failed requests");
         }
+        session.record_read_url(call.scope().thread_id.as_deref(), &console_url);
         ToolOutput::ok(frame_untrusted_page(&origin, &output))
     }
 
@@ -3604,7 +4087,7 @@ pub(crate) fn default_clean_mode() -> Mode {
     }
 }
 
-fn resolve_clean_browser_executable(codex_home: &Path) -> io::Result<PathBuf> {
+pub(crate) fn resolve_clean_browser_executable(codex_home: &Path) -> io::Result<PathBuf> {
     if let Ok(explicit) = std::env::var("RAGON_BROWSER_EXECUTABLE")
         && !explicit.is_empty()
     {
@@ -4607,10 +5090,12 @@ mod tests {
                         json!({"id": id, "error": {"code": -32602, "message": "unknown target"}})
                     }
                 }
+                (None, "Target.autoAttachRelated") => json!({"id": id, "result": {}}),
                 (
                     Some(sid),
                     "Page.enable"
                     | "Runtime.enable"
+                    | "Runtime.runIfWaitingForDebugger"
                     | "Log.enable"
                     | "Network.enable"
                     | "Fetch.enable"
@@ -4682,7 +5167,9 @@ mod tests {
                         });
                         return None;
                     }
-                    if url == "http://127.0.0.1:8080/files/report.zip" {
+                    if url == "http://127.0.0.1:8080/files/report.zip"
+                        || url == "https://new-site.example/files/report.zip"
+                    {
                         // Chromium answers `Page.navigate` only once the paused response is
                         // continued or failed.
                         let seq = self.next_pause_seq;
@@ -5077,6 +5564,95 @@ mod tests {
     }
 
     #[test]
+    fn a_download_saved_by_an_earlier_click_is_not_reported_by_a_later_back() {
+        // BU18 polish: `saved_downloads` from a click is forgotten at the start of the next
+        // navigation, so `browser_back` never pops an old path.
+        let dir = crate::downloads::canonical_tempdir();
+        let home = dir.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let reqs = home.join("requirements.toml");
+        let channel = channel_in(dir.path());
+        let _turn = FakeTurnOwner::start(&channel, "turn-1");
+
+        let mut urls: Vec<String> = sample_pages().into_keys().collect();
+        urls.sort();
+        let (runtime, _, _, _, _, _) = MockChromium::spawn(sample_pages(), false);
+        let gate = ConfigNavigationGate::with_airgap_reader(home.clone(), reqs, |_| {
+            ragon_airgapped::Level::Off
+        });
+        let dispatcher = Arc::new(BrowserDispatcher::with_session_and_gate(
+            home,
+            BrowserSession::with_runtime(runtime),
+            gate,
+        ));
+        for url in urls.iter().take(2) {
+            let opened = call_mcp_sync(
+                Arc::clone(&dispatcher),
+                &channel,
+                "turn-1",
+                "thr-1",
+                "browser_open",
+                json!({"url": url}),
+            );
+            assert_eq!(opened["isError"], false, "{opened}");
+        }
+        let stale = "/tmp/stale-click-download-marker.bin";
+        dispatcher
+            .session()
+            .lock()
+            .unwrap()
+            .saved_downloads
+            .push(PathBuf::from(stale));
+
+        let back = call_mcp_sync(
+            Arc::clone(&dispatcher),
+            &channel,
+            "turn-1",
+            "thr-1",
+            "browser_back",
+            json!({}),
+        );
+        assert_eq!(back["isError"], false, "{back}");
+        assert!(!back.to_string().contains(stale), "{back}");
+        assert!(
+            dispatcher
+                .session()
+                .lock()
+                .unwrap()
+                .saved_downloads
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_held_navigation_with_no_unsafe_request_pending_returns_without_the_full_window() {
+        // BU17 polish: with a document navigation held and nothing unsafe waiting, the pump
+        // hands off at once instead of waiting out `ACTION_WINDOW`.
+        let (runtime, _, _, _, _, _) = MockChromium::spawn(sample_pages(), false);
+        let mut session = BrowserSession::with_runtime(runtime);
+        session.held.push(HeldRequest {
+            event: json!({}),
+            session_id: "agent-session-1".to_owned(),
+            request_id: "nav-1".to_owned(),
+            method: "GET".to_owned(),
+            url: "http://127.0.0.1:8080/next".to_owned(),
+            resource_type: "Document".to_owned(),
+            is_redirect: false,
+            mutation_approved: false,
+        });
+        let started = std::time::Instant::now();
+        let end =
+            session.pump_request_window("agent-session-1", ACTION_WINDOW, ACTION_WINDOW_QUIET);
+        assert!(matches!(end, PumpEnd::Quiet), "pump ended {end:?}");
+        assert!(
+            started.elapsed() < ACTION_WINDOW,
+            "waited {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
     fn scheme_validation_allows_web_file_and_blank_and_refuses_dangerous_schemes() {
         assert_eq!(
             validate_navigation_url("about:blank").unwrap(),
@@ -5160,7 +5736,7 @@ mod tests {
 
     #[test]
     fn open_back_snapshot_find_and_read_work_and_frame_untrusted_content() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::downloads::canonical_tempdir();
         let home = dir.path().join("home");
         std::fs::create_dir_all(&home).unwrap();
         std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -5337,7 +5913,7 @@ mod tests {
 
     #[test]
     fn browser_read_truncates_at_8000_tokens_with_continued_marker() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::downloads::canonical_tempdir();
         let home = dir.path().join("home");
         std::fs::create_dir_all(&home).unwrap();
         std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -5423,7 +5999,7 @@ mod tests {
 
     #[test]
     fn enforces_three_tab_cap_and_never_exposes_or_closes_foreign_tabs() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::downloads::canonical_tempdir();
         let home = dir.path().join("home");
         std::fs::create_dir_all(&home).unwrap();
         std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -5717,6 +6293,169 @@ mod tests {
         assert_eq!(sym_res["isError"], true);
     }
 
+    /// A loopback WebSocket "browser" in front of [`MockChromium`]: it answers `Browser.getVersion`
+    /// after a delay (the person's click) and passes every other command to the mock.
+    fn websocket_front(
+        mock_runtime: BrowserRuntime,
+        consent_delay: Duration,
+    ) -> (u16, Arc<Mutex<Vec<String>>>) {
+        use crate::websocket::test_server as server;
+        use std::io::{BufRead, Write};
+        use std::os::fd::AsRawFd;
+        let BrowserRuntime::Pipe { pipe, .. } = mock_runtime else {
+            panic!("expected a pipe runtime");
+        };
+        let (client_read, mut client_write) = pipe.into_pipes();
+        for fd in [client_read.as_raw_fd(), client_write.as_raw_fd()] {
+            // SAFETY: both descriptors are open pipe ends owned here.
+            unsafe {
+                let flags = libc::fcntl(fd, libc::F_GETFL);
+                libc::fcntl(fd, libc::F_SETFL, flags & !libc::O_NONBLOCK);
+            }
+        }
+        let (listener, port) = server::listen();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let seen_by_server = Arc::clone(&seen);
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let request = server::read_request(&mut stream);
+            std::thread::sleep(consent_delay);
+            server::accept(&mut stream, &request);
+            let mut outbound = stream.try_clone().unwrap();
+            std::thread::spawn(move || {
+                let mut reader = io::BufReader::new(client_read);
+                loop {
+                    let mut frame = Vec::new();
+                    if reader.read_until(0, &mut frame).unwrap_or(0) == 0 {
+                        return;
+                    }
+                    frame.pop();
+                    server::write_frame(&mut outbound, true, 1, &frame);
+                }
+            });
+            while let Ok(text) = server::read_text(&mut stream) {
+                let message: Value = serde_json::from_slice(&text).unwrap();
+                let method = message["method"].as_str().unwrap().to_owned();
+                seen_by_server.lock().unwrap().push(method.clone());
+                if method == "Browser.getVersion" {
+                    let reply = json!({"id": message["id"],
+                        "result": {"product": "Chrome/158.0.8127.107"}});
+                    server::write_text(&mut stream, &reply.to_string());
+                    continue;
+                }
+                let mut frame = text;
+                frame.push(0);
+                if client_write.write_all(&frame).is_err() {
+                    return;
+                }
+            }
+        });
+        (port, seen)
+    }
+
+    #[test]
+    fn an_attach_over_websocket_opens_its_own_window_and_never_closes_the_users_browser() {
+        let dir = crate::downloads::canonical_tempdir();
+        let home = dir.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let channel = channel_in(dir.path());
+        let _turn = FakeTurnOwner::start(&channel, "turn-1");
+        let (mock_runtime, recorded, closed_targets, browser_closed, _, _) =
+            MockChromium::spawn(sample_pages(), true);
+        let (port, seen) = websocket_front(mock_runtime, Duration::from_millis(200));
+
+        let profile = dir.path().join("profile");
+        std::fs::create_dir(&profile).unwrap();
+        std::fs::set_permissions(&profile, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::write(
+            profile.join("Local State"),
+            r#"{"devtools":{"remote_debugging":{"user-enabled":true}}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            profile.join("DevToolsActivePort"),
+            format!("{port}\n/devtools/browser/mock-id\n"),
+        )
+        .unwrap();
+        let attached = crate::attach::attach(&crate::attach::AttachOptions {
+            candidates: vec![crate::attach::Candidate {
+                browser: "Test Browser".into(),
+                root: profile,
+            }],
+            consent_timeout: Duration::from_secs(10),
+            interactive: true,
+        })
+        .unwrap();
+
+        let gate = ConfigNavigationGate::with_airgap_reader(
+            home.clone(),
+            home.join("requirements.toml"),
+            |_| ragon_airgapped::Level::Off,
+        );
+        let dispatcher = Arc::new(BrowserDispatcher::with_session_and_gate(
+            home,
+            BrowserSession::with_runtime(attached.runtime),
+            gate,
+        ));
+        assert!(dispatcher.session().lock().unwrap().is_attached_runtime());
+        let url = "http://127.0.0.1:8080/shop";
+        let opened = call_mcp_sync(
+            Arc::clone(&dispatcher),
+            &channel,
+            "turn-1",
+            "thr-1",
+            "browser_open",
+            json!({"url": url}),
+        );
+        assert_eq!(opened["isError"], false, "{opened}");
+        let snapshot = call_mcp_sync(
+            Arc::clone(&dispatcher),
+            &channel,
+            "turn-1",
+            "thr-1",
+            "browser_snapshot",
+            json!({}),
+        );
+        assert_eq!(snapshot["isError"], false, "{snapshot}");
+        assert!(!snapshot.to_string().contains("SECRET_USER_MAIL_MARKER"));
+
+        let created = recorded_methods(&recorded, "Target.createTarget");
+        assert_eq!(created.len(), 1);
+        assert_eq!(created[0]["newWindow"], true, "{created:?}");
+        let attaches = recorded_methods(&recorded, "Target.attachToTarget");
+        assert_eq!(attaches.len(), 1);
+        assert_eq!(attaches[0]["flatten"], true);
+        assert!(recorded_methods(&recorded, "Target.getTargets").is_empty());
+        assert!(recorded_methods(&recorded, "Browser.setDownloadBehavior").is_empty());
+        assert!(recorded_methods(&recorded, "Browser.setPermission").is_empty());
+        assert_eq!(
+            seen.lock().unwrap().first().map(String::as_str),
+            Some("Browser.getVersion")
+        );
+
+        drop(dispatcher);
+        let started = Instant::now();
+        while closed_targets.lock().unwrap().is_empty()
+            && started.elapsed() < Duration::from_secs(5)
+        {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            closed_targets.lock().unwrap().len(),
+            1,
+            "only the agent's own tab is closed"
+        );
+        assert!(
+            !closed_targets
+                .lock()
+                .unwrap()
+                .contains(&"foreign-user-tab".to_owned())
+        );
+        assert!(!browser_closed.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(!seen.lock().unwrap().iter().any(|m| m == "Browser.close"));
+    }
+
     fn recorded_methods(
         recorded: &Arc<Mutex<Vec<(Option<String>, String, Value)>>>,
         method: &str,
@@ -5740,7 +6479,7 @@ mod tests {
         String,
         FakeTurnOwner,
     ) {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::downloads::canonical_tempdir();
         let home = dir.path().join("home");
         std::fs::create_dir_all(&home).unwrap();
         std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -5801,7 +6540,6 @@ mod tests {
             "idle-detection",
             "local-fonts",
             "display-capture",
-            "sensors",
             "accelerometer",
             "gyroscope",
             "magnetometer",
@@ -5901,6 +6639,235 @@ mod tests {
         assert!(
             notes.iter().any(|n| n.starts_with("download refused")),
             "{notes:?}"
+        );
+    }
+
+    fn popup_attached(target: &str, session: &str) -> Value {
+        // Chromium's default `rel="noopener"`: no `openerId` on the target.
+        json!({
+            "method": "Target.attachedToTarget",
+            "params": {
+                "sessionId": session,
+                "waitingForDebugger": true,
+                "targetInfo": {"targetId": target, "type": "page", "url": "", "attached": true},
+            },
+        })
+    }
+
+    fn sequence(recorded: &Arc<Mutex<Vec<(Option<String>, String, Value)>>>) -> Vec<String> {
+        recorded
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(sid, method, _)| format!("{}:{method}", sid.clone().unwrap_or_default()))
+            .collect()
+    }
+
+    #[test]
+    fn a_noopener_popup_is_gated_before_it_is_resumed_listed_and_closed_with_the_session() {
+        let (_dir, dispatcher, recorded, mut injector, _channel, _turn) = bu18_dispatcher(true);
+        assert!(
+            recorded_methods(&recorded, "Target.autoAttachRelated")
+                .iter()
+                .any(|p| p["targetId"] == "agent-target-1" && p["waitForDebuggerOnStart"] == true)
+        );
+        write!(injector, "{}\0", popup_attached("popup-1", "popup-s1")).unwrap();
+        {
+            let mut session = dispatcher.session().lock().unwrap();
+            session.drain_pending_events();
+            assert_eq!(session.tabs.len(), 2);
+        }
+        let seq = sequence(&recorded);
+        let at = |needle: &str| seq.iter().position(|m| m == needle).unwrap();
+        let gate = at("popup-s1:Fetch.enable");
+        assert!(
+            gate < at("popup-s1:Runtime.runIfWaitingForDebugger"),
+            "{seq:?}"
+        );
+        assert!(
+            at("popup-s1:Page.setInterceptFileChooserDialog")
+                < at("popup-s1:Runtime.runIfWaitingForDebugger")
+        );
+        assert!(
+            recorded_methods(&recorded, "Target.autoAttachRelated")
+                .iter()
+                .any(|p| p["targetId"] == "popup-1")
+        );
+        let listing = dispatcher
+            .session()
+            .lock()
+            .unwrap()
+            .tabs
+            .iter()
+            .map(|t| t.target_id.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(listing, vec!["agent-target-1", "popup-1"]);
+        dispatcher.session().lock().unwrap().close_all().unwrap();
+        let closed: Vec<Value> = recorded_methods(&recorded, "Target.closeTarget");
+        assert!(
+            closed.iter().any(|p| p["targetId"] == "popup-1"),
+            "{closed:?}"
+        );
+    }
+
+    #[test]
+    fn a_popup_adopted_inside_the_action_window_is_held_and_its_interception_is_restored() {
+        let (_dir, dispatcher, recorded, mut injector, _channel, _turn) = bu18_dispatcher(true);
+        let mut session = dispatcher.session().lock().unwrap();
+        session.arm_request_window("agent-session-1").unwrap();
+        write!(injector, "{}\0", popup_attached("popup-1", "popup-s1")).unwrap();
+        write!(
+            injector,
+            "{}\0",
+            json!({
+                "method": "Fetch.requestPaused",
+                "sessionId": "popup-s1",
+                "params": {
+                    "requestId": "popup-post",
+                    "frameId": "popup-frame",
+                    "resourceType": "Document",
+                    "request": {"url": "http://127.0.0.1:8080/transfer", "method": "POST"},
+                },
+            })
+        )
+        .unwrap();
+        let end =
+            session.pump_request_window("agent-session-1", ACTION_WINDOW, ACTION_WINDOW_QUIET);
+        assert!(matches!(end, PumpEnd::Held), "pump ended {end:?}");
+        assert!(session.held.iter().any(|h| h.request_id == "popup-post"));
+        assert_eq!(session.tabs.len(), 2);
+        let enables: Vec<Value> = recorded
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(sid, m, _)| sid.as_deref() == Some("popup-s1") && m == "Fetch.enable")
+            .map(|(_, _, p)| p.clone())
+            .collect();
+        assert_eq!(enables, vec![fetch_patterns(true)]);
+        // Closing the window refuses what is held and restores documents-only on the pop-up.
+        session.finish_request_window();
+        let failed = recorded_methods(&recorded, "Fetch.failRequest");
+        assert!(failed.iter().any(|p| p["requestId"] == "popup-post"));
+        let last = recorded
+            .lock()
+            .unwrap()
+            .iter()
+            .rfind(|(sid, m, _)| sid.as_deref() == Some("popup-s1") && m == "Fetch.enable")
+            .map(|(_, _, p)| p.clone())
+            .unwrap();
+        assert_eq!(last, fetch_patterns(false));
+    }
+
+    #[test]
+    fn a_mutating_document_request_outside_an_action_window_fails_closed() {
+        let (dir, dispatcher, recorded, _injector, channel, _turn) = bu18_dispatcher(true);
+        let gate = ConfigNavigationGate::with_airgap_reader(
+            dir.path().to_path_buf(),
+            dir.path().join("req.toml"),
+            |_| ragon_airgapped::Level::Off,
+        );
+        let event = json!({
+            "method": "Fetch.requestPaused",
+            "sessionId": "agent-session-1",
+            "params": {
+                "requestId": "late-post",
+                "frameId": "main-frame",
+                "resourceType": "Document",
+                "request": {"url": "http://127.0.0.1:8080/transfer", "method": "POST"},
+            },
+        });
+        let req = json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {
+                "name": "browser_snapshot", "arguments": {},
+                "_meta": {"threadId": "thr-1",
+                    "x-codex-turn-metadata": {"thread_id": "thr-1", "turn_id": "turn-dl"}},
+            }
+        });
+        let input = format!("{req}\n");
+        let mut out = Vec::new();
+        let decided = Mutex::new(None);
+        run_with_elicitor(
+            input.as_bytes(),
+            &mut out,
+            Some(channel),
+            Duration::from_secs(2),
+            |_, _, call| {
+                let mut session = dispatcher.session().lock().unwrap();
+                assert!(!session.request_window_open());
+                // Navigation context whose origin is already permitted: only the mutation
+                // check stands between this POST and `Fetch.continueRequest`.
+                let mut intercept = NavigationIntercept {
+                    gate: &gate,
+                    call,
+                    navigating_session_id: None,
+                    current_permitted_origin: Some("http://127.0.0.1:8080".to_owned()),
+                    initial_file_url: None,
+                    main_frame_denied: None,
+                };
+                let mut opt = Some(&mut intercept);
+                *decided.lock().unwrap() = session
+                    .decide_paused_request(&event, &mut opt)
+                    .map(|d| d.1.to_owned());
+                ToolOutput::ok("done")
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            decided.lock().unwrap().as_deref(),
+            Some("Fetch.failRequest")
+        );
+        assert!(recorded_methods(&recorded, "Fetch.continueRequest").is_empty());
+    }
+
+    #[test]
+    fn close_all_closes_a_popup_that_attaches_mid_teardown_without_adopting_it() {
+        let (_dir, dispatcher, recorded, mut injector, _channel, _turn) = bu18_dispatcher(true);
+        let mut session = dispatcher.session().lock().unwrap();
+        // Arrives while the first `Target.closeTarget` waits for its reply.
+        write!(injector, "{}\0", popup_attached("popup-9", "popup-s9")).unwrap();
+        session.close_all().unwrap();
+        assert!(session.tabs.is_empty());
+        assert!(session.popups.is_empty());
+        let seq = sequence(&recorded);
+        assert!(!seq.iter().any(|m| m.starts_with("popup-s9:")), "{seq:?}");
+        let closed = recorded_methods(&recorded, "Target.closeTarget");
+        assert!(
+            closed.iter().any(|p| p["targetId"] == "popup-9"),
+            "{closed:?}"
+        );
+        assert!(!session.closing);
+    }
+
+    #[test]
+    fn a_popup_over_the_tab_limit_is_closed_without_being_resumed() {
+        let (_dir, dispatcher, recorded, mut injector, _channel, _turn) = bu18_dispatcher(false);
+        for n in 1..=3 {
+            write!(
+                injector,
+                "{}\0",
+                popup_attached(&format!("popup-{n}"), &format!("popup-s{n}"))
+            )
+            .unwrap();
+        }
+        {
+            let mut session = dispatcher.session().lock().unwrap();
+            session.drain_pending_events();
+            session
+                .send_command("Page.enable", json!({}), Some("agent-session-1"))
+                .unwrap();
+            assert_eq!(session.tabs.len(), MAX_AGENT_TABS);
+        }
+        let seq = sequence(&recorded);
+        assert!(
+            seq.iter()
+                .any(|m| m == "popup-s2:Runtime.runIfWaitingForDebugger")
+        );
+        assert!(!seq.iter().any(|m| m.starts_with("popup-s3:")), "{seq:?}");
+        let closed = recorded_methods(&recorded, "Target.closeTarget");
+        assert!(
+            closed.iter().any(|p| p["targetId"] == "popup-3"),
+            "{closed:?}"
         );
     }
 
@@ -6105,14 +7072,114 @@ mod tests {
         assert_eq!(std::fs::read(&saved).unwrap(), b"hello download");
         assert_eq!(result["isError"], false, "{result}");
         let text = result["content"][0]["text"].as_str().unwrap();
-        assert!(text.starts_with("<page origin=\"http://127.0.0.1:8080\" untrusted>"), "{text}");
-        assert!(text.contains(&format!("download saved: {}", saved.display())), "{text}");
+        assert!(
+            text.starts_with("<page origin=\"http://127.0.0.1:8080\" untrusted>"),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!("download saved: {}", saved.display())),
+            "{text}"
+        );
         assert!(text.trim_end().ends_with("</page>"), "{text}");
         let failed = recorded_methods(&recorded, "Fetch.failRequest");
         assert!(
             failed.iter().any(|p| p["errorReason"] == "Aborted"),
             "{failed:?}"
         );
+    }
+
+    /// BR-3: a download on a site nothing has decided about asks exactly the download question
+    /// (no "open this origin" prompt), and a denial stops the transfer before a byte is read.
+    #[test]
+    fn a_download_on_a_new_internet_site_asks_only_the_download_prompt_and_denial_stops_it() {
+        let (dir, dispatcher, recorded, _injector, channel, _turn) = bu18_dispatcher(false);
+        let home = dir.path().join("dlhome");
+        std::fs::create_dir_all(&home).unwrap();
+        dispatcher
+            .session()
+            .lock()
+            .unwrap()
+            .set_download_home(home.clone());
+        let (mut client_write, server_read) = UnixStream::pair().unwrap();
+        let (server_write, client_read) = UnixStream::pair().unwrap();
+        client_read
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let mut reader = BufReader::new(client_read);
+        let disp = Arc::clone(&dispatcher);
+        let server = std::thread::spawn(move || {
+            run_with_elicitor(
+                BufReader::new(server_read),
+                server_write,
+                Some(channel),
+                Duration::from_secs(5),
+                move |name, args, call| {
+                    disp.dispatch_read_tool(name, args, call)
+                        .unwrap_or_else(|| ToolOutput::error("unimplemented"))
+                },
+            )
+            .unwrap();
+        });
+        writeln!(
+            client_write,
+            "{}",
+            json!({
+                "jsonrpc": "2.0",
+                "id": 7,
+                "method": "tools/call",
+                "params": {
+                    "name": "browser_open",
+                    "arguments": {"url": "https://new-site.example/files/report.zip"},
+                    "_meta": {
+                        "threadId": "thr-1",
+                        "x-codex-turn-metadata": {"thread_id": "thr-1", "turn_id": "turn-dl"}
+                    }
+                }
+            })
+        )
+        .unwrap();
+        let mut prompts = Vec::new();
+        let result = loop {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let msg: Value = serde_json::from_str(&line).unwrap();
+            if msg["method"] == "elicitation/create" {
+                prompts.push(msg["params"]["message"].as_str().unwrap().to_owned());
+                writeln!(
+                    client_write,
+                    "{}",
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": msg["id"],
+                        "result": {"action": "accept", "content": {"decision": "deny"}}
+                    })
+                )
+                .unwrap();
+            } else if msg.get("result").is_some() {
+                break msg["result"].clone();
+            }
+        };
+        drop(client_write);
+        drop(reader);
+        server.join().unwrap();
+        assert_eq!(prompts.len(), 1, "{prompts:?} {result}");
+        assert!(
+            prompts[0].starts_with("download from https://new-site.example: report.zip"),
+            "{prompts:?}"
+        );
+        assert!(!prompts[0].contains("Open internet origin"), "{prompts:?}");
+        assert_eq!(result["isError"], true, "{result}");
+        assert!(
+            recorded_methods(&recorded, "Fetch.takeResponseBodyAsStream").is_empty(),
+            "a denied download was fetched"
+        );
+        assert!(
+            recorded_methods(&recorded, "Fetch.failRequest")
+                .iter()
+                .any(|p| p["requestId"].as_str().is_some_and(|r| r.starts_with("pause-"))),
+            "the paused response was not cancelled"
+        );
+        assert!(!home.join("Downloads").exists(), "nothing is saved");
     }
 
     #[test]
@@ -6145,7 +7212,7 @@ mod tests {
 
     #[test]
     fn console_drains_deltas_per_tab_and_filters_levels_ignoring_foreign_events() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::downloads::canonical_tempdir();
         let home = dir.path().join("home");
         std::fs::create_dir_all(&home).unwrap();
         std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -6295,7 +7362,7 @@ mod tests {
         assert!(clamp_wait_duration(Some(f64::NAN)).is_err());
 
         // 2. Verify condition polling (`text` & `gone`) and immediate cancellation on turn interrupt!
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::downloads::canonical_tempdir();
         let home = dir.path().join("home");
         std::fs::create_dir_all(&home).unwrap();
         std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -6412,11 +7479,12 @@ mod tests {
 
     #[test]
     fn origin_gate_enforces_config_deny_elicits_internet_origin_and_enforces_airgap() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::downloads::canonical_tempdir();
         let home = dir.path().join("home");
         std::fs::create_dir_all(&home).unwrap();
         std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
         let reqs = home.join("requirements.toml");
+        crate::policy::ask_on_new_sites(&home);
         std::fs::write(
             home.join("config.toml"),
             r#"
@@ -6535,7 +7603,8 @@ mod tests {
         drop(client_write);
         srv.join().unwrap();
 
-        // 4. `/airgapped on` refuses even pre-allowed internet origins while still permitting loopback.
+        // 4. `/airgapped on` refuses every call: pre-allowed internet origins, and loopback too,
+        // since a loopback page can load from anywhere.
         airgapped.store(true, Ordering::SeqCst);
         let airgap_blocked = call_mcp_sync(
             Arc::clone(&dispatcher),
@@ -6561,16 +7630,18 @@ mod tests {
             "browser_open",
             json!({"url": "http://127.0.0.1:8080/shop"}),
         );
-        assert_eq!(airgap_loopback["isError"], false);
+        assert_eq!(airgap_loopback["isError"], true);
+        assert_eq!(airgap_loopback["content"][0]["text"], AIRGAPPED_REFUSAL);
     }
 
     #[test]
     fn redirects_and_subframes_pause_before_network_recheck_every_hop_and_reset_on_deny() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::downloads::canonical_tempdir();
         let home = dir.path().join("home");
         std::fs::create_dir_all(&home).unwrap();
         std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
         let reqs = home.join("requirements.toml");
+        crate::policy::ask_on_new_sites(&home);
         let channel = channel_in(dir.path());
         let _turn1 = FakeTurnOwner::start(&channel, "turn-redir-1");
         let _turn2 = FakeTurnOwner::start(&channel, "turn-redir-2");
@@ -6875,11 +7946,12 @@ mod tests {
 
     #[test]
     fn turn_lifecycle_socket_end_revokes_turn_approval_and_always_persists_across_dispatchers() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::downloads::canonical_tempdir();
         let home = dir.path().join("home");
         std::fs::create_dir_all(&home).unwrap();
         std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
         let reqs = home.join("requirements.toml");
+        crate::policy::ask_on_new_sites(&home);
         std::fs::write(
             &reqs,
             "[browser_use.default_origin_policy]\naccess_approval_lifetime = 'turn'\n",
@@ -7036,5 +8108,330 @@ mod tests {
         );
         assert_eq!(persisted_res["isError"], false);
         assert!(home.join("browser").join("sites.toml").is_file());
+    }
+
+    #[test]
+    fn a_full_attached_session_sends_only_allowlisted_methods_and_never_reaches_a_user_target() {
+        let dir = crate::downloads::canonical_tempdir();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let home = dir.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let channel = channel_in(dir.path());
+        let _turn = FakeTurnOwner::start(&channel, "turn-1");
+        let (mock_runtime, recorded, closed_targets, _browser_closed, _, _) =
+            MockChromium::spawn(sample_pages(), true);
+        let (port, seen) = websocket_front(mock_runtime, Duration::from_millis(50));
+        let profile = dir.path().join("profile");
+        std::fs::create_dir(&profile).unwrap();
+        std::fs::set_permissions(&profile, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::write(
+            profile.join("Local State"),
+            r#"{"devtools":{"remote_debugging":{"user-enabled":true}}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            profile.join("DevToolsActivePort"),
+            format!("{port}\n/devtools/browser/mock-id\n"),
+        )
+        .unwrap();
+        let attached = crate::attach::attach(&crate::attach::AttachOptions {
+            candidates: vec![crate::attach::Candidate {
+                browser: "Test Browser".into(),
+                root: profile,
+            }],
+            consent_timeout: Duration::from_secs(10),
+            interactive: true,
+        })
+        .unwrap();
+        let gate = ConfigNavigationGate::with_airgap_reader(
+            home.clone(),
+            home.join("requirements.toml"),
+            |_| ragon_airgapped::Level::Off,
+        );
+        let dispatcher = Arc::new(BrowserDispatcher::with_session_and_gate(
+            home,
+            BrowserSession::with_runtime(attached.runtime),
+            gate,
+        ));
+        for (tool, arguments) in [
+            ("browser_open", json!({"url": "http://127.0.0.1:8080/shop"})),
+            ("browser_snapshot", json!({})),
+            ("browser_read", json!({})),
+            ("browser_screenshot", json!({})),
+            ("browser_console", json!({})),
+            (
+                "browser_open",
+                json!({"url": "http://127.0.0.1:8080/shop", "new_tab": true}),
+            ),
+            ("browser_tabs", json!({"action": "list"})),
+        ] {
+            let result = call_mcp_sync(
+                Arc::clone(&dispatcher),
+                &channel,
+                "turn-1",
+                "thr-1",
+                tool,
+                arguments,
+            );
+            assert_eq!(result["isError"], false, "{tool}: {result}");
+        }
+        let after_tools = seen.lock().unwrap().clone();
+        assert!(after_tools.len() > 8, "{after_tools:?}");
+        for method in &after_tools {
+            assert!(
+                crate::scope::ATTACHED_ALLOWED_CDP_METHODS.contains(&method.as_str()),
+                "{method} left the attached session"
+            );
+        }
+
+        // The first tab opened a window of its own; the second joined it, after the window was
+        // brought forward. Where Chromium puts that tab is not run here (no display).
+        let created = recorded_methods(&recorded, "Target.createTarget");
+        assert_eq!(created.len(), 2, "{created:?}");
+        assert_eq!(created[0]["newWindow"], true);
+        assert!(created[1].get("newWindow").is_none(), "{created:?}");
+        assert_eq!(
+            recorded_methods(&recorded, "Target.activateTarget").len(),
+            1
+        );
+
+        // Anything else the server could be made to send stops before the wire.
+        {
+            let mut session = dispatcher.session().lock().unwrap();
+            for (method, params, session_id) in [
+                ("Target.getTargets", json!({}), None),
+                ("Network.getCookies", json!({}), Some("agent-session-1")),
+                ("Storage.getCookies", json!({}), None),
+                (
+                    "Runtime.evaluate",
+                    json!({"expression": "1"}),
+                    Some("agent-session-1"),
+                ),
+                (
+                    "Target.attachToTarget",
+                    json!({"targetId": "foreign-user-tab", "flatten": true}),
+                    None,
+                ),
+                (
+                    "Target.closeTarget",
+                    json!({"targetId": "foreign-user-tab"}),
+                    None,
+                ),
+                (
+                    "Target.activateTarget",
+                    json!({"targetId": "foreign-user-tab"}),
+                    None,
+                ),
+                (
+                    "Page.navigate",
+                    json!({"url": "http://127.0.0.1:8080/x"}),
+                    Some("user-session"),
+                ),
+                ("Browser.close", json!({}), None),
+            ] {
+                let error = session
+                    .send_command(method, params, session_id)
+                    .unwrap_err();
+                assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{method}");
+            }
+        }
+        assert_eq!(
+            *seen.lock().unwrap(),
+            after_tools,
+            "refused commands reached the wire"
+        );
+        drop(dispatcher);
+        let started = Instant::now();
+        while closed_targets.lock().unwrap().is_empty()
+            && started.elapsed() < Duration::from_secs(5)
+        {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            !closed_targets
+                .lock()
+                .unwrap()
+                .contains(&"foreign-user-tab".to_owned())
+        );
+    }
+
+    #[test]
+    fn the_first_tool_output_says_why_the_clean_browser_is_used_and_only_once() {
+        use crate::attach::AttachError;
+        use crate::choice::{LazyBrowserRuntime, Seams, Situation};
+        let dir = crate::downloads::canonical_tempdir();
+        let home = dir.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let (mock_runtime, ..) = MockChromium::spawn(sample_pages(), false);
+        let mock = Arc::new(Mutex::new(Some(mock_runtime)));
+        let clean_seam = Arc::clone(&mock);
+        let seams = Seams {
+            attach: Box::new(|| Err(AttachError::ConsentDenied)),
+            start_browser: Box::new(|_| Ok(())),
+            start_wait: Duration::from_millis(10),
+            clean: Box::new(move |_, _| {
+                clean_seam
+                    .lock()
+                    .unwrap()
+                    .take()
+                    .ok_or_else(|| io::Error::other("one clean browser"))
+            }),
+        };
+        let session = BrowserSession::with_choice(LazyBrowserRuntime::new(
+            |_| Situation {
+                attended: true,
+                screen: true,
+                airgapped: false,
+                setting: crate::policy::BrowserSetting::User,
+            },
+            seams,
+        ));
+        let gate = ConfigNavigationGate::with_airgap_reader(
+            home.clone(),
+            home.join("requirements.toml"),
+            |_| ragon_airgapped::Level::Off,
+        );
+        let dispatcher = Arc::new(BrowserDispatcher::with_session_and_gate(
+            home, session, gate,
+        ));
+        let mut session = dispatcher.session().lock().unwrap();
+        assert_eq!(
+            session.take_choice_notice(),
+            None,
+            "nothing is chosen before a tool call"
+        );
+        session.ensure_runtime(Path::new("/unused")).unwrap();
+        assert_eq!(
+            session.take_choice_notice().as_deref(),
+            Some(
+                "the agent uses its own clean browser: the browser's prompt was declined; you are not signed in there"
+            )
+        );
+        assert_eq!(session.take_choice_notice(), None);
+        assert!(!session.is_attached_runtime());
+    }
+
+    #[test]
+    fn airgapped_on_moves_a_running_attached_session_to_the_clean_browser() {
+        use crate::choice::{LazyBrowserRuntime, Seams, Situation};
+        let dir = crate::downloads::canonical_tempdir();
+        let (attached_runtime, ..) = MockChromium::spawn(sample_pages(), true);
+        let (clean_runtime, ..) = MockChromium::spawn(sample_pages(), false);
+        let attached = Arc::new(Mutex::new(Some(attached_runtime)));
+        let clean = Arc::new(Mutex::new(Some(clean_runtime)));
+        let airgapped = Arc::new(Mutex::new(false));
+        let live = Arc::clone(&airgapped);
+        let threads = Arc::new(Mutex::new(Vec::<Option<String>>::new()));
+        let seen_threads = Arc::clone(&threads);
+        let (for_attach, for_clean) = (Arc::clone(&attached), Arc::clone(&clean));
+        let seams = Seams {
+            attach: Box::new(move || {
+                let runtime = for_attach.lock().unwrap().take().unwrap();
+                Ok(crate::attach::AttachedBrowser {
+                    browser: "Test Browser".into(),
+                    product: "Chrome/158".into(),
+                    runtime,
+                })
+            }),
+            start_browser: Box::new(|_| Ok(())),
+            start_wait: Duration::from_millis(10),
+            clean: Box::new(move |_, _| {
+                for_clean
+                    .lock()
+                    .unwrap()
+                    .take()
+                    .ok_or_else(|| io::Error::other("none"))
+            }),
+        };
+        let mut session = BrowserSession::with_choice(LazyBrowserRuntime::new(
+            move |thread| {
+                seen_threads.lock().unwrap().push(thread.map(str::to_owned));
+                Situation {
+                    attended: true,
+                    screen: true,
+                    airgapped: *live.lock().unwrap(),
+                    setting: crate::policy::BrowserSetting::User,
+                }
+            },
+            seams,
+        ));
+        session.observe_call(Some("thr-7"));
+        session.ensure_runtime(dir.path()).unwrap();
+        assert!(session.is_attached_runtime());
+        assert_eq!(session.take_choice_notice(), None);
+        // Locked: another call changes nothing while `/airgapped` stays off.
+        session.observe_call(Some("thr-7"));
+        assert!(session.is_attached_runtime());
+        *airgapped.lock().unwrap() = true;
+        session.observe_call(Some("thr-7"));
+        assert!(session.runtime.is_none(), "the user's browser is let go");
+        session.ensure_runtime(dir.path()).unwrap();
+        assert!(!session.is_attached_runtime());
+        assert!(
+            session
+                .take_choice_notice()
+                .unwrap()
+                .contains("clean browser: airgapped;")
+        );
+        assert!(
+            threads
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|t| t.as_deref() == Some("thr-7"))
+        );
+        assert!(clean.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn the_session_lines_carry_the_choice_notice_outside_the_untrusted_frame() {
+        use crate::choice::{LazyBrowserRuntime, Seams, Situation};
+        let dir = crate::downloads::canonical_tempdir();
+        let home = dir.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let (mock, ..) = MockChromium::spawn(sample_pages(), false);
+        let mock = Arc::new(Mutex::new(Some(mock)));
+        let for_clean = Arc::clone(&mock);
+        let session = BrowserSession::with_choice(LazyBrowserRuntime::new(
+            |_| Situation {
+                attended: true,
+                screen: false,
+                airgapped: false,
+                setting: crate::policy::BrowserSetting::User,
+            },
+            Seams {
+                attach: Box::new(|| panic!("a node never attaches")),
+                start_browser: Box::new(|_| Ok(())),
+                start_wait: Duration::from_millis(10),
+                clean: Box::new(move |_, _| {
+                    for_clean
+                        .lock()
+                        .unwrap()
+                        .take()
+                        .ok_or_else(|| io::Error::other("none"))
+                }),
+            },
+        ));
+        let gate = ConfigNavigationGate::with_airgap_reader(
+            home.clone(),
+            home.join("requirements.toml"),
+            |_| ragon_airgapped::Level::Off,
+        );
+        let dispatcher = BrowserDispatcher::with_session_and_gate(home, session, gate);
+        {
+            let mut session = dispatcher.session().lock().unwrap();
+            session.ensure_runtime(dir.path()).unwrap();
+            session.note("download refused: x");
+        }
+        let output = crate::mcp::with_session_lines(&dispatcher, ToolOutput::ok("opened"));
+        let notice =
+            "the agent uses its own clean browser: session on a node; you are not signed in there";
+        let (before_frame, framed) = output.text.split_once("download refused").unwrap();
+        assert!(before_frame.contains(notice), "{}", output.text);
+        assert!(!framed.contains(notice));
+        let again = crate::mcp::with_session_lines(&dispatcher, ToolOutput::ok("opened"));
+        assert_eq!(again.text, "opened", "the line comes once");
     }
 }

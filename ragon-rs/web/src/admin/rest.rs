@@ -29,6 +29,10 @@ pub(super) struct Confirmation {
     action: String,
     node_id: String,
     target: String,
+    /// The node's name as the administrator typed it, for a protection switched off
+    /// (`typed_node_name`); never part of the target comparison.
+    #[serde(default)]
+    node_name: Option<String>,
 }
 
 pub(super) struct Submission {
@@ -92,6 +96,11 @@ impl Submission {
 
     pub fn confirmation_supplied(&self) -> bool {
         self.confirmation.is_some()
+    }
+
+    /// The node name typed into the confirmation, if any.
+    pub fn typed_node_name(&self) -> Option<&str> {
+        self.confirmation.as_ref().and_then(|c| c.node_name.as_deref())
     }
 
     pub fn confirmation_tuple(&self) -> Option<(&str, &str, &str)> {
@@ -282,6 +291,17 @@ pub(super) async fn command(
                     node,
                     StatusCode::FORBIDDEN,
                     "review_refused",
+                );
+            }
+            // Advisor mode (`ask::ACTING_ENV` off): nothing runs from an Ask review.
+            Ok(Some(_)) if !server.admin.parts().ask_acting => {
+                return refusal(
+                    server,
+                    caller,
+                    &operation.id,
+                    node,
+                    StatusCode::FORBIDDEN,
+                    super::ask::ADVISOR_REFUSED,
                 );
             }
             Ok(Some(_)) if caller.key.is_some() => {
@@ -685,5 +705,54 @@ mod radix_plus_tests {
             let uri: Uri = bad.parse().unwrap();
             assert!(query_inputs(&uri, &specs).is_none(), "{bad}");
         }
+    }
+}
+
+#[cfg(test)]
+mod query_tests {
+    use super::*;
+
+    fn inputs(query: &str, specs: Value) -> Option<Map<String, Value>> {
+        query_inputs(&format!("/x?{query}").parse::<Uri>().unwrap(), &specs)
+    }
+
+    #[test]
+    fn query_values_are_typed_by_their_spec() {
+        let specs = json!({ "on": "bool", "n": "int:1-9?", "p": "port", "s": "text" });
+        let got = inputs("on=true&n=4&p=8080&s=hi", specs).unwrap();
+        assert_eq!(got["on"], json!(true));
+        assert_eq!(got["n"], json!(4));
+        assert_eq!(got["p"], json!(8080));
+        assert_eq!(got["s"], json!("hi"));
+    }
+
+    #[test]
+    fn a_query_that_does_not_fit_its_spec_is_refused() {
+        let specs = json!({ "on": "bool", "n": "port", "s": "text" });
+        assert!(inputs("on=yes", specs.clone()).is_none());
+        assert!(inputs("n=eighty", specs.clone()).is_none());
+        assert!(inputs("unknown=1", specs.clone()).is_none());
+        assert!(inputs("s=a&s=b", specs).is_none());
+    }
+
+    #[test]
+    fn a_list_field_collects_repeats_in_order() {
+        let got = inputs("id=a&id=b", json!({ "id": "list:text" })).unwrap();
+        assert_eq!(got["id"], json!(["a", "b"]));
+        assert!(inputs("", json!({ "id": "list:text" })).unwrap().is_empty());
+    }
+
+    #[test]
+    fn error_fields_keep_eight_short_id_like_entries_and_drop_the_rest() {
+        let ok = json!({ "field": "name", "reason": "too long" });
+        assert_eq!(error_fields(&json!([ok.clone()])), Some(json!([ok.clone()])));
+        let bad = json!({ "field": "a/b", "reason": "x" });
+        assert_eq!(error_fields(&json!([bad, ok.clone()])), Some(json!([ok.clone()])));
+        assert_eq!(error_fields(&json!([{ "field": "a", "reason": "" }])), None);
+        assert_eq!(error_fields(&json!([{ "field": "a".repeat(65), "reason": "x" }])), None);
+        assert_eq!(error_fields(&json!("nope")), None);
+        assert_eq!(error_fields(&json!([])), None);
+        let many = Value::Array(vec![ok; 12]);
+        assert_eq!(error_fields(&many).unwrap().as_array().unwrap().len(), 8);
     }
 }

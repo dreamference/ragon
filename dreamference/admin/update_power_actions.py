@@ -24,6 +24,7 @@ from dreamference.admin.root_ticket_error import RootTicketError
 from dreamference.node.node_api_route import NodeApiRoute
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_reboot_record import NodeRebootRecord
+from dreamference.node.node_settings import NodeSettings
 
 Handler = Callable[[Mapping[str, Any]], dict[str, Any]]
 ReleaseChecker = Callable[[str], dict[str, Any]]
@@ -326,6 +327,35 @@ class AdminUpdatePowerActions:
         return failed
 
     @classmethod
+    def _set_aside_backup(cls, binary_path: Path) -> tuple[Path, Path, dict[str, Any]] | None:
+        """Moves the recorded rollback backup aside while an update may replace it."""
+        prior = cls._read_state_json(UPDATE_PREV_FILE)
+        backup = Path(str(prior.get("backupPath") or ""))
+        if not str(prior.get("backupPath") or "") or not backup.is_file():
+            return None
+        kept = backup.with_name(f"{backup.name}.keep")
+        try:
+            backup.replace(kept)
+        except OSError:
+            return None
+        return backup, kept, prior
+
+    @classmethod
+    def _settle_aside_backup(
+        cls, aside: tuple[Path, Path, dict[str, Any]] | None, *, keep_new: bool
+    ) -> None:
+        """An update that changed nothing leaves the older release as the rollback target."""
+        if aside is None:
+            return
+        backup, kept, prior = aside
+        with contextlib.suppress(OSError):
+            if keep_new and backup.is_file():
+                kept.unlink()
+                return
+            kept.replace(backup)
+            cls._write_state_json(UPDATE_PREV_FILE, prior)
+
+    @classmethod
     def _invoke_ragon_update(cls, binary: str) -> tuple[bool, str]:
         if cls.UPDATE_RUNNER is not None:
             return cls.UPDATE_RUNNER(binary)
@@ -353,10 +383,12 @@ class AdminUpdatePowerActions:
         del inputs
         binary = cls._ragon_executable()
         prev_ver = cls._installed_version()
+        aside = cls._set_aside_backup(Path(binary))
         cls._stash_current_binary(Path(binary), prev_ver)
         ok, summary = cls._invoke_ragon_update(binary)
         new_ver = cls._installed_version() if ok else prev_ver
         changed = ok and new_ver != prev_ver
+        cls._settle_aside_backup(aside, keep_new=changed)
         restart_needed = list(RESTART_GROUPS) if ok else []
         cls._write_state_json(
             UPDATE_STATUS_FILE,
@@ -419,9 +451,15 @@ class AdminUpdatePowerActions:
                     "fields": {"which": which, "restarted": restarted, "changed": bool(restarted)},
                 }
             restarted.append(unit)
+        summary = f"Restarted {which} ({', '.join(restarted)})."
+        if units == RESTART_GROUP_UNITS["web"]:
+            # From 0.9.11 only the primary serves the web UI: say where it is now (one line).
+            elsewhere = NodeSettings.web_elsewhere_line()
+            if elsewhere is not None:
+                summary = f"{summary} {elsewhere}"
         return {
             "ok": True,
-            "summary": f"Restarted {which} ({', '.join(restarted)}).",
+            "summary": summary,
             "fields": {"which": which, "units": restarted, "changed": True},
         }
 

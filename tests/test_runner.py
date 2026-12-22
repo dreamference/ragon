@@ -190,12 +190,14 @@ def test_agents_name_the_model_the_server_runs_not_the_configured_one(tmp_path, 
         draft_model="qwen3.8-27b-dflash2-draft",
     )
 
-    cont = json.loads(ContinueRunner(config=config).ensure_continue_config().read_text())
+    cont = json.loads(
+        ContinueRunner(config=config).ensure_continue_config().read_text(encoding="utf-8")
+    )
     assert cont["models"][0]["model"] == "served/other-model"
     assert cont["tabAutocompleteModel"]["model"] == "served/other-model"
-    assert (
-        "Model ID: served/other-model" in ClineRunner(config=config).ensure_clinerules().read_text()
-    )
+    assert "Model ID: served/other-model" in ClineRunner(
+        config=config
+    ).ensure_clinerules().read_text(encoding="utf-8")
 
 
 def test_readiness_waiter_needs_health_and_a_completion(monkeypatch):

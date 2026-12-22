@@ -155,3 +155,10 @@ def test_each_audited_action_has_the_catalogues_risk():
     policy = json.loads(path.read_text("utf-8"))["adminActions"]["actions"]
     for action, risk in NodeApiFallback.ACTIONS.values():
         assert policy[action].get("risk") == risk
+
+
+def test_a_status_reply_nested_too_deep_to_read_is_a_refusal_not_a_crash(wire, capsys):
+    _seen, answer = wire
+    answer((200, b"[" * 100_000))
+    assert NodeRemote.status("member") == 1
+    assert "it answered 200" in capsys.readouterr().out

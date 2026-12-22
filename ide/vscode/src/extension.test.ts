@@ -33,6 +33,7 @@ const SIGNED_OUT = {
   accounts: true,
   setup: false,
   local: true,
+  passwordLogin: true,
   node: "box",
   primary: "box",
   company: false,

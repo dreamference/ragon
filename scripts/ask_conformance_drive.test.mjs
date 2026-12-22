@@ -1,6 +1,6 @@
 // node --test scripts/ask_conformance_drive.test.mjs
 // The driver changes state, so it must refuse any node that was not seeded for the run.
-import { stageEarlier, beforeWords, selectRow, patiently, errorLines, targetOf, landed, storedLogin, selectNode, pairingCode } from "./ask_conformance_drive.mjs";
+import { stageEarlier, beforeWords, selectRow, patiently, errorLines, targetOf, landed, storedLogin, selectNode, pairingCode, freshSession, clarifyFirst } from "./ask_conformance_drive.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -443,7 +443,15 @@ function destinationPage({ control, area }, current, focused = null) {
     waitForFunction: async (run, arg) => {
       const was = globalThis.document;
       globalThis.document = {
-        activeElement: focused && { closest: () => ({ getAttribute: () => focused }) },
+        // `focused`: the anchors from the focused element outwards (one id: the element's own).
+        activeElement: focused && {
+          closest: selector => {
+            const chain = [].concat(focused);
+            const named = selector.match(/^\[data-ask-id=(".*")\]$/);
+            const id = named ? chain.find(each => each === JSON.parse(named[1])) : chain[0];
+            return id ? { getAttribute: () => id } : null;
+          },
+        },
         querySelector: selector => (current && selector.includes(`area-${current}"][aria-current`) ? {} : null),
       };
       try {
@@ -472,6 +480,14 @@ test("a control destination still needs focus on that control", async () => {
   assert.equal((await follow(hit.page, hit.turn)).id, "keys.filter-scope");
   const miss = destinationPage({ control: "keys.filter-scope", area: "keys" }, "keys");
   assert.deepEqual(await follow(miss.page, miss.turn), { id: null, highlighted: false });
+});
+
+test("a control destination lands when focus is on a field inside that control", async () => {
+  // The box focuses a form's first field, which has its own anchor (askq 1221-090831, rows 35-39 47 52).
+  const inside = destinationPage({ control: "node.user.invite", area: "accounts" }, "accounts", ["node.user.invite.role", "node.user.invite"]);
+  assert.equal((await follow(inside.page, inside.turn)).id, "node.user.invite");
+  const elsewhere = destinationPage({ control: "node.user.invite", area: "accounts" }, "accounts", ["node.user.invites"]);
+  assert.deepEqual(await follow(elsewhere.page, elsewhere.turn), { id: null, highlighted: false });
 });
 
 // A card whose review asked for the proof: ask-step-needed is drawn before any click, and the one
@@ -563,4 +579,49 @@ test("row 59: the earlier review is asked for again once, and a card that never 
   said.length = 0;
   assert.equal(await stageEarlier({ id: "43", before: ["Is the forge running?"] }, ask, async () => 0), null);
   assert.equal(said.length, 1);
+});
+
+test("each fresh-login attempt logs the page admin in and gets a distinct session", async () => {
+  let count = 0;
+  const seen = [];
+  const server = createServer((request, reply) => {
+    let body = "";
+    request.on("data", chunk => { body += chunk; });
+    request.on("end", () => {
+      seen.push([request.url, JSON.parse(body)]);
+      const ok = JSON.parse(body).password === "pw";
+      reply.writeHead(ok ? 200 : 401, { "content-type": "application/json" });
+      reply.end(JSON.stringify(ok ? { access_token: `session-${++count}` } : {}));
+    });
+  });
+  await new Promise(done => server.listen(0, "127.0.0.1", done));
+  const url = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const first = await freshSession(url, "askconf-admin", "pw");
+    const second = await freshSession(url, "askconf-admin", "pw");
+    assert.notEqual(first, second);
+    assert.deepEqual(seen[0], ["/api/auth/login", { username: "askconf-admin", password: "pw" }]);
+    await assert.rejects(freshSession(url, "askconf-admin", "bad"), /refused \(401\)/);
+    await assert.rejects(freshSession(url, "", "pw"), /needs RAGON_ASK_ADMIN/);
+  } finally {
+    server.close();
+  }
+});
+
+// Row 69 (review ask-advisor-mode, P2): the node's name is given only when the box asked which node;
+// a box that answered or proposed at once is judged on that first reply, not rescued by the name.
+test("row 69: the node's name is said only when the box asked which one first", async () => {
+  const command = { id: "69", answer: "attic" };
+  const said = [];
+  const say = async words => { said.push(words); return `turn:${words}`; };
+  const asked = await clarifyFirst(command, "first", { kindOf: async () => "clarify", reviewsOf: async () => 0, say });
+  assert.deepEqual(asked, { turn: "turn:attic", clarified: true });
+  assert.deepEqual(said, ["attic"]);
+  said.length = 0;
+  for (const [kind, reviews] of [["answer", 0], ["proposal", 1], ["clarify", 1]]) {
+    const unasked = await clarifyFirst(command, "first", { kindOf: async () => kind, reviewsOf: async () => reviews, say });
+    assert.deepEqual(unasked, { turn: "first", clarified: false }, kind);
+  }
+  assert.deepEqual(said, [], "no name supplied unasked");
+  assert.deepEqual(await clarifyFirst({ id: "12" }, "first", { kindOf: async () => "answer", reviewsOf: async () => 0, say }), { turn: "first", clarified: undefined });
 });

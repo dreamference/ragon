@@ -17,6 +17,7 @@ import { needsNodeChoice, otherNodeChoices, pickable } from "./nodechoice";
 import { copyText } from "./clipboard";
 import { StartRow, type StartNode } from "./StartRow";
 import { Composer, PermissionPicker, type ComposerAttachment } from "./ComposerView";
+import { advisorLine } from "./advisor";
 import { PromptHistory, collaborationMode, reviewTarget, composeInput, effortChoices, effortFor, hasEffortLevels, isLongPaste, isServed, keyAnswer, mentionPath, modelFallbackLine, parseShell, parseSlash, pasteLabel, rememberModel, servedModels, turnErrorText, turnModel, userTexts, type SlashCommand } from "./composer";
 import { Icon, RagonMark } from "./icons";
 import { revertQuestion, underDirectory } from "./diff";
@@ -143,7 +144,7 @@ import { latestFindings } from "./findings";
 import { threadContext, withThreadContext } from "./tonight";
 import { NightCards } from "./NightCards";
 import { tasksOf, tieTask } from "./nightthread";
-import { ProjectDialog } from "./ProjectDialog";
+import { ProjectDialog, giveFolder } from "./ProjectDialog";
 import { ProjectPage } from "./ProjectPage";
 import { contextItem, contextStamp, isContextText, isRemoved, knowledgeCollection, movedBefore, ordered, needsFolder, canComposeHere, startsWithoutFolder, looksLikeFilesTask, primaryFolder, projectContext, secondaryFolders, shownProjects, withMetadata, REMOVED_KEY, type KnowledgeFile } from "./projects";
 import { ElicitationCard } from "./ElicitationCard";
@@ -231,6 +232,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const [profiles, setProfiles] = useState<PermissionProfileSummary[]>([]);
   const [profile, setProfile] = useState(":workspace");
   const [airgap, setAirgap] = useState<bridge.Airgapped | null>(null);
+  // The Advisor line (advisor.ts): `ragon advise --status`, read when the server is ready and after a consult; "waiting" while one runs.
+  const [advisor, setAdvisor] = useState<bridge.AdvisorStatus | null>(null);
+  const [advising, setAdvising] = useState(false);
   /** The node monitor's state (MONITORING §5.1), read every 30 s; null until the first answer. */
   const [monitor, setMonitor] = useState<bridge.MonitorChip | null>(null);
   useEffect(() => {
@@ -306,9 +310,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     let active = true;
     setConnectedAdmin(previous => previous?.principal === principal
       ? { ...previous, attempt: connectAttempt, transport: undefined } : undefined);
-    const send = HOST === "electron" ? bridge.adminMessage : webAdminMessage;
-    void connectAdmin(send, adminAccounts === true)
-      .then(transport => { if (active) setConnectedAdmin({ principal, attempt: connectAttempt, transport, ask: connectAsk(send, transport), lastSuccess: Date.now() }); })
+    // The host's send goes to connectAdmin alone: its gate is then on every Admin message, Ask's included.
+    void connectAdmin(HOST === "electron" ? bridge.adminMessage : webAdminMessage, adminAccounts === true)
+      .then(transport => { if (active) setConnectedAdmin({ principal, attempt: connectAttempt, transport, ask: connectAsk(transport), lastSuccess: Date.now() }); })
       .catch(() => {
         if (active) setConnectedAdmin(previous => ({
           principal, attempt: connectAttempt, transport: null,
@@ -378,7 +382,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   // Projects (projects.ts): the server's, the dialog that makes or edits one, the project a new thread
   // or question starts in, and the open project menu.
   const [serverProjects, setServerProjects] = useState<Project[]>([]);
-  const [projectDialog, setProjectDialog] = useState<{ project: Project | null; folder: string | null } | null>(null);
+  const [projectDialog, setProjectDialog] = useState<{ project: Project | null } | null>(null);
+  /** Knowledge files removed in the project dialog, counted: the project's page reads its files again. */
+  const [knowledgeChanges, setKnowledgeChanges] = useState(0);
   const [newProject, setNewProject] = useState<string | null>(null);
   const [projectMenu, setProjectMenu] = useState<string | null>(null);
   /** The thread being exported (exportthread.ts) and the home folder its paths are redacted against. */
@@ -1003,6 +1009,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     if (state.server !== "ready") return;
     let current = true;
     bridge.airgapped(state.selected).then((level) => current && setAirgap(level)).catch(notice);
+    bridge.advisorStatus().then((status) => current && setAdvisor(status)).catch(() => current && setAdvisor(null));
     return () => {
       current = false;
     };
@@ -1100,7 +1107,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   // paused never reached this window, so it is read again (store.ts `stale`). Others are read when
   // opened. The router answers reads with the pause sentence until it has delivered the held input,
   // so a failed read is tried again a few times, silently; the thread stays stale until one works.
-  const staleId = selectedView?.stale ? selectedView.thread.id : null;
+  const staleId = selectedView?.stale && selectedView.thread.status.type !== "systemError" ? selectedView.thread.id : null;
   useEffect(() => {
     if (!staleId || state.server !== "ready") return;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -1695,6 +1702,19 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       notice(error);
     }
     if (done.length) archiveUndo(`Archive ${project.name}'s chats`, done);
+  };
+
+  /** A project made with no folder gets one of its own (Add folder), and the next thread starts there. */
+  const addProjectFolder = async (project: Project) => {
+    try {
+      const folder = await giveFolder(client, project);
+      await loadProjects();
+      setNewProject(project.id);
+      setNewCwd(folder);
+      dispatch({ type: "select", threadId: null });
+    } catch (error) {
+      notice(error instanceof bridge.ProjectFolderError ? error.message : error);
+    }
   };
 
   /** A project's metadata changed (Remove from the sidebar, Restore), the change undoable. */
@@ -2696,7 +2716,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         case "permissions":
           return setInfo({ title: "Permissions", body: <PermissionsInfo choices={choices} profile={profile} onChoose={(id) => { setProfile(id); setInfo(null); }} /> });
         case "status":
-          return setInfo({ title: "Status", body: <StatusInfo model={chosenModel ?? servedModel} effort={effort} hasEffort={hasEffortLevels(models.find((entry) => entry.id === (chosenModel ?? servedModel)) ?? models[0] ?? null)} profile={choices.find((choice) => choice.id === profile)?.label ?? profile} cwd={selected?.thread.cwd ?? composeRoot} airgap={airgap} usage={contextUse(selected?.usage ?? null)} threadId={threadId} followUp={prefs.followUp} /> });
+          return setInfo({ title: "Status", body: <StatusInfo model={chosenModel ?? servedModel} effort={effort} hasEffort={hasEffortLevels(models.find((entry) => entry.id === (chosenModel ?? servedModel)) ?? models[0] ?? null)} advisor={advisorLine(advisor, advising || Object.values(state.advisorRuns).includes(threadId ?? ""))} profile={choices.find((choice) => choice.id === profile)?.label ?? profile} cwd={selected?.thread.cwd ?? composeRoot} airgap={airgap} usage={contextUse(selected?.usage ?? null)} threadId={threadId} followUp={prefs.followUp} /> });
         case "skills":
           return setExtensions("skills");
         case "apps":
@@ -2781,6 +2801,17 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         case "hooks":
           setSettingsPage("hooks");
           return setSettingsOpen(true);
+        case "advisor": {
+          if (!args) return setInfo({ title: "Advisor", body: <p>Ask it something: <code>/advisor &lt;question&gt;</code>. Advisor: {advisorLine(advisor, false).text}.</p> });
+          setAdvising(true);
+          try {
+            const answer = await bridge.advise(args, selected?.thread.cwd ?? composeRoot);
+            return setInfo({ title: "Advisor", body: answer.ok ? <pre className="info-pre">{answer.text}</pre> : <p>{answer.reason}</p> });
+          } finally {
+            setAdvising(false);
+            bridge.advisorStatus().then(setAdvisor).catch(() => setAdvisor(null));
+          }
+        }
         case "airgapped": {
           const words = args.split(/\s+/).filter(Boolean);
           if (words[0] === "default" && (words[1] === "on" || words[1] === "off")) {
@@ -3095,10 +3126,11 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   // Hooks stay above the start-up page's early return: one after it ends the page with React error 310 once the server is ready.
   /** The other nodes this client could use (Home's location menu shows them only when there are some). */
   const [otherNodes, setOtherNodes] = useState<StartNode[]>([]);
-  useEffect(() => {
+  /** Asked for when the location menu opens: nothing browses the network at start-up (electron nodes.ts). */
+  const findNodes = () => {
     if (HOST !== "electron") return;
     bridge.nodes.list().then((list) => setOtherNodes(otherNodeChoices(list.nodes))).catch(() => setOtherNodes([]));
-  }, []);
+  };
   if (adminOpen && allowed) {
     const modes = <ModeSwitch view="admin" admin select={selectMode} />;
     if (!adminTransport) {
@@ -3179,14 +3211,15 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         dispatch({ type: "select", threadId: null });
       }}>
         <Icon name="folderTree" size={14} />{project.name}
-        {needsFolder(project, where) ? <span className="planned-note" title="This project has no folder: add one in Edit project before starting work in it."> no folder</span> : null}
+        {needsFolder(project, where) ? <span className="planned-note" title="This project has no folder: Add folder, in its menu, gives it one."> no folder</span> : null}
         <span className="menu-anchor">
           <button className="icon project-action" title="Project" aria-label={`Project ${project.name}`} aria-haspopup="menu"
             onClick={(event) => { event.stopPropagation(); setProjectMenu(projectMenu === project.id ? null : project.id); }}><Icon name="more" size={12} /></button>
           {projectMenu === project.id ? (
             <span className="menu" role="menu" aria-label={`Project ${project.name}`} onClick={(event) => { event.stopPropagation(); setProjectMenu(null); }}>
               <button role="menuitem" onClick={() => { setNewProject(project.id); const primary = primaryFolder(project); if (where === "work" && primary) setNewCwd(primary); dispatch({ type: "select", threadId: null }); }}>{where === "ask" ? "New question in this project" : "New chat in this project"}</button>
-              <button role="menuitem" onClick={() => setProjectDialog({ project, folder: null })}>Edit project…</button>
+              <button role="menuitem" onClick={() => setProjectDialog({ project })}>Edit project…</button>
+              {needsFolder(project, where) ? <button role="menuitem" onClick={() => void addProjectFolder(project)}>Add folder</button> : null}
               <button role="menuitem" onClick={() => void archiveProjectChats(project)}>Archive chats</button>
               <button role="menuitem" onClick={() => { if (newProject === project.id) setNewProject(null); void setProjectMetadata(project, { [REMOVED_KEY]: "1" }, `Remove ${project.name}`); }}>Remove from the sidebar</button>
             </span>
@@ -3376,8 +3409,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             <h2 className="section-label">Questions</h2>
             {asks.length === 0 ? <p className="empty small">{found ? "Nothing matches." : "No questions yet."}</p> : null}
             {asks.filter((thread) => found || !prefs.pinnedThreads.includes(thread.id)).map((thread) => threadRow(thread, askTitle(thread)))}
-            {found ? null : listedProjects.filter((project) => project.roots.length === 0 || askOfProject(project.id).length > 0).map((project) => projectSection(project, askOfProject(project.id).filter((thread) => !prefs.pinnedThreads.includes(thread.id)), "ask"))}
-            {found ? null : <button className="nav-row new-project-button" onClick={() => setProjectDialog({ project: null, folder: null })}><Icon name="folderTree" />New project</button>}
+            {found ? null : listedProjects.map((project) => projectSection(project, askOfProject(project.id).filter((thread) => !prefs.pinnedThreads.includes(thread.id)), "ask"))}
+            {found ? null : <button className="nav-row new-project-button" onClick={() => setProjectDialog({ project: null })}><Icon name="folderTree" />New project</button>}
           </>
         ) : (
           <>
@@ -3438,7 +3471,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
                 <button className={`icon order-toggle${prefs.threadOrder === "chronological" ? " on" : ""}`} aria-pressed={prefs.threadOrder === "chronological"} aria-label="Chronological"
                   title={prefs.threadOrder === "chronological" ? "List chats by project" : "List every chat by date, across projects"}
                   onClick={() => updatePrefs({ threadOrder: prefs.threadOrder === "chronological" ? "projects" : "chronological" })}><Icon name="clock" size={14} /></button>
-                <button className="icon" aria-label="Add new project" title="Add new project" onClick={() => setProjectDialog({ project: null, folder: newCwd.trim() || null })}><Icon name="plus" size={14} /></button>
+                <button className="icon" aria-label="Add new project" title="Add new project" onClick={() => setProjectDialog({ project: null })}><Icon name="plus" size={14} /></button>
               </div>
             )}
             {found || prefs.threadOrder === "chronological" ? null : listedProjects.map((project) => projectSection(project, workThreads.filter((thread) => thread.projectId === project.id && !prefs.pinnedThreads.includes(thread.id) && !sectioned.has(thread.id)), "work"))}
@@ -3451,8 +3484,6 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
                     onClick={(event) => { event.stopPropagation(); pinProject(project.cwd); }}><Icon name="pin" size={12} /></button>
                   {HOST === "electron" && bridge.git.available() ? <button className="icon project-action" title="New permanent worktree: a project of its own, never cleaned up" aria-label="New permanent worktree"
                     onClick={(event) => { event.stopPropagation(); void permanentWorktree(project.cwd); }}><Icon name="gitFork" size={12} /></button> : null}
-                  <button className="icon project-action" title="Make a project of this folder: more folders, instructions, knowledge files" aria-label="Make a project of this folder"
-                    onClick={(event) => { event.stopPropagation(); setProjectDialog({ project: null, folder: project.cwd }); }}><Icon name="plus" size={12} /></button>
                 </h2>
                 {project.threads.filter((thread) => !prefs.pinnedThreads.includes(thread.id) && !sectioned.has(thread.id)).map((thread) => threadRow(thread, workLabel(thread)))}
               </section>
@@ -3481,7 +3512,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         ) : null}
         <span className="sidebar-spacer" />
         {HOST === "web" ? <a className="devices-link" href="/devices">Pair a phone or another device</a> : null}
-        <SidebarFoot node={nodeLine} airgapped={airgap ? { level: airgap.level, source: airgap.source } : null}>
+        <SidebarFoot node={nodeLine} airgapped={airgap ? { level: airgap.level, source: airgap.source } : null} advisor={advisor ? advisorLine(advisor, advising || Object.values(state.advisorRuns).includes(state.selected ?? "")) : null}>
           <StatusButton lines={statusLines({
             working: workingCount(state), monitor: monitor ?? null, airgap: airgap ? { level: airgap.level, source: airgap.source } : null, usage,
             onCompress: selected ? () => client.request("thread/compact/start", { threadId: selected.thread.id }).catch(notice) : null,
@@ -3662,9 +3693,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
               versions={versionsAt(prefs.messageVersions, selected.thread.id, index)} onVersion={(threadId) => void openThread(threadId)} />
           )) : view === "ask" ? (
             startingProject ? (
-              <ProjectPage key={startingProject.id} project={startingProject} title={askTitle} notice={notice}
+              <ProjectPage key={startingProject.id} project={startingProject} title={askTitle} notice={notice} knowledgeChanges={knowledgeChanges}
                 questions={askThreads(Object.values(state.threads).map((entry) => entry.thread), askRoot).filter((thread) => thread.projectId === startingProject.id)}
-                onOpen={(id) => void openThread(id)} onEdit={() => setProjectDialog({ project: startingProject, folder: null })} onLeave={() => setNewProject(null)} />
+                onOpen={(id) => void openThread(id)} onEdit={() => setProjectDialog({ project: startingProject })} onLeave={() => setNewProject(null)} />
             ) : <div className="empty ask-empty">
               <RagonMark size={56} />
               <h1>Ask Ragon</h1>
@@ -3746,7 +3777,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         ) : null}
         {canCompose && !selected ? (
           <StartRow mode={view === "work" && !selected && newBranches && HOST === "electron" && bridge.git.available() ? newChoice.mode : null}
-            onMode={(mode) => setNewChoice({ ...newChoice, mode })} nodes={otherNodes}
+            onMode={(mode) => setNewChoice({ ...newChoice, mode })} nodes={otherNodes} onLocation={findNodes}
             onNode={(choice) => void bridge.nodes.use(choice).then(() => bridge.relaunchApp()).catch(notice)}
             projects={listedProjects.map((project) => ({ id: project.id, name: project.name, hasFolder: primaryFolder(project) !== null }))}
             project={startingProject ? { id: startingProject.id, name: startingProject.name, hasFolder: primaryFolder(startingProject) !== null } : null}
@@ -3758,10 +3789,15 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
               const primary = primaryFolder(chosen);
               if (view === "work" && primary) setNewCwd(primary);
             }}
-            onNewProject={() => setProjectDialog({ project: null, folder: null })}
+            onNewProject={() => setProjectDialog({ project: null })}
             onNewTaskInFolder={view === "work" && bridge.git.available() ? () => setTaskFolderOpen(true) : undefined}
             needsFiles={looksLikeFilesTask(draft)}
-            onAddFolder={() => setProjectDialog({ project: startingProject, folder: null })} />
+            onAddFolder={() => {
+              if (startingProject) void addProjectFolder(startingProject);
+              // Only the desktop app has a folder chooser, and choosing one moves to Work: elsewhere a new project brings the folder.
+              else if (HOST === "electron" && view === "work") void openFolderDialog();
+              else setProjectDialog({ project: null });
+            }} />
         ) : null}
         {canCompose && fallbackLine ? <p className="turn-note model-fallback" role="status">{fallbackLine}</p> : null}
         {canCompose && !composerHere && selected ? (
@@ -3809,7 +3845,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             </>}
             incognito={view === "ask" && !selected && bridge.incognito.available() ? { on: incognitoNext, toggle: () => setIncognitoNext((on) => !on) } : null}
             onAttach={() => fileInput.current?.click()}
-            onWorkInProject={() => setProjectDialog({ project: null, folder: null })}
+            onWorkInProject={() => setProjectDialog({ project: null })}
             trailing={<>
             {canDictate ? (
               <button className={`icon mic${dictation === "recording" ? " recording" : ""}`} onClick={() => void toggleDictation()}
@@ -3969,15 +4005,11 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       ) : null}
       {exporting ? <ExportDialog client={client} thread={exporting.thread} title={exporting.title} home={exporting.home} notice={notice} onClose={() => setExporting(null)} /> : null}
       {projectDialog ? (
-        <ProjectDialog client={client} project={projectDialog.project} folder={projectDialog.folder} notice={notice} onClose={() => setProjectDialog(null)}
+        <ProjectDialog client={client} project={projectDialog.project} names={serverProjects.map((each) => each.name)} notice={notice} onClose={() => setProjectDialog(null)}
+          onKnowledgeChange={() => setKnowledgeChanges((count) => count + 1)}
           onSaved={(saved) => {
             setProjectDialog(null);
             void loadProjects();
-            if (projectDialog.project && projectDialog.project.id === newProject && view === "work") {
-              // A folder added to the project the next thread starts in: the message box appears at once.
-              const added = primaryFolder(saved);
-              if (added) setNewCwd(added);
-            }
             if (!projectDialog.project) {
               // A new project is where the next thread (or question) starts.
               setNewProject(saved.id);
@@ -4083,13 +4115,14 @@ function PermissionsInfo(props: { choices: ReturnType<typeof permissionChoices>;
   );
 }
 
-function StatusInfo(props: { model: string | null; effort: string | null; hasEffort?: boolean; profile: string; cwd: string | null; airgap: bridge.Airgapped | null; usage: ReturnType<typeof contextUse>; threadId: string | null; followUp: string }) {
+function StatusInfo(props: { model: string | null; effort: string | null; hasEffort?: boolean; profile: string; cwd: string | null; airgap: bridge.Airgapped | null; advisor: { state: string; text: string }; usage: ReturnType<typeof contextUse>; threadId: string | null; followUp: string }) {
   const rows: [string, string][] = [
     ["Model", props.model ?? "unknown"],
     ...(props.hasEffort === false ? [] : [["Reasoning effort", props.effort ?? "the model's default"] as [string, string]]),
     ["Permissions", props.profile],
     ["Folder", props.cwd ?? "none yet"],
     ["Airgapped", props.airgap ? `${props.airgap.level} (${props.airgap.source})` : "unknown"],
+    ["Advisor", props.advisor.text],
     ["Context", props.usage ? `${props.usage.percent}% (${props.usage.used.toLocaleString()} of ${props.usage.window.toLocaleString()} tokens)` : "no turn yet"],
     ["Follow-ups", props.followUp === "queue" ? "queue for the next turn" : "steer the running turn"],
     ["Chat", props.threadId ?? "none yet"],

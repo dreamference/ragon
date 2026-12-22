@@ -25,6 +25,10 @@ after(async () => {
   if (cacheDir) await rm(cacheDir, { recursive: true, force: true });
 });
 
+// The review card stays covered: these renderers run with the app's Ask action switch on (a built app has it off).
+const actionsOn = page => page.route("**/src/admin/askSwitch.ts", route => route.fulfill({ contentType: "text/javascript",
+  body: "export const ASK_ACTIONS_IN_APP = true;\nexport const ASK_IN_APP = true;\n" }));
+
 async function openAdmin({ host = "web", locale = "en-US", viewport = { width: 1280, height: 800 }, clock = false, heading = "Fleet overview" } = {}) {
   const context = await browser.newContext({ bypassCSP: true, locale, viewport });
   const page = await context.newPage();
@@ -40,6 +44,7 @@ async function openAdmin({ host = "web", locale = "en-US", viewport = { width: 1
     if (/^\/(api|ragon)\//.test(url.pathname)) return route.abort();
     return route.continue();
   });
+  await actionsOn(page);
   await page.addInitScript(host => {
     window.ragonWindowType = host;
     localStorage.setItem("ragon.account.token", "sample-session");
@@ -145,10 +150,13 @@ test("desktop panel: shortcut, focus return, roles, limits, untrusted text and t
     await leaked.getByText("Part of the answer looked like a secret and was withheld.").waitFor();
     assert.equal(await panel.getByText(/sk-ragon-/).count(), 0);
 
-    // Take me there: the destination is labelled from the page and focuses the field with a highlight.
+    // An answer with its one page link (no navigate kind): the words, then a button labelled from the page;
+    // the page does not change until the button is pressed, which focuses the field with a highlight.
     const there = await ask(page, "Where is the invite role setting?");
-    assert.equal(await there.getAttribute("data-kind"), "navigate");
-    assert.equal(await there.getAttribute("data-reply"), "destination");
+    assert.equal(await there.getAttribute("data-kind"), "answer");
+    assert.equal(await there.getAttribute("data-reply"), "answer");
+    await there.getByText("The invite role is on Accounts.").waitFor();
+    assert.equal(await page.locator("[data-ask-highlight]").count(), 0, "Ask never changes the page by itself");
     await there.getByRole("button", { name: "Go to Accounts → Role" }).click();
     await page.getByRole("heading", { name: "Accounts on Primary" }).waitFor();
     await page.locator("[data-ask-highlight]").waitFor();
@@ -462,6 +470,7 @@ test("the Electron renderer gets the same box", async () => {
   try {
     await page.route("**/*", route => new URL(route.request().url()).origin === origin && !/^\/(api|ragon)\//.test(new URL(route.request().url()).pathname)
       ? route.continue() : route.abort());
+    await actionsOn(page);
     await page.addInitScript(() => {
       window.ragonWindowType = "electron";
       localStorage.setItem("ragon.prefs", JSON.stringify({ welcomed: true }));

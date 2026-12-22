@@ -310,6 +310,8 @@ async fn env_with_model(tag: &str, accounts_on: bool, lan_names: &[&str], model:
             parts.fleet = Arc::new(Nodes(vec![NodeInfo { id: N1.into(), name: "studio".into() }, NodeInfo { id: N2.into(), name: "attic".into() }]));
             parts.directory = Arc::new(Roles);
             parts.ask_model = model.unwrap_or_else(|| "127.0.0.1:9".to_string());
+            // These tests are the acting mode's: Ask's acting switch on (advisor mode is the default, `ask::ACTING_ENV`).
+            parts.ask_acting = true;
         });
     }
     Env { server, _dir: dir, users, accounts_requests, runs, answer, reads, audit, tokens }
@@ -848,6 +850,22 @@ async fn with_accounts_off_admin_exists_only_at_the_node_itself() {
     assert_eq!(runs(&env), 0);
     assert_eq!(send(&env, &danger(3, Some("studio"))).await.0, StatusCode::OK);
     assert_eq!(runs(&env), 1);
+    // A blank proof is none (x2-secrev-1696 round 2).
+    assert_eq!(send(&env, &danger(4, Some("   "))).await.0, StatusCode::PRECONDITION_REQUIRED);
+    // The node's name cannot be read at confirmation (nameless, or gone): no proof is accepted and
+    // nothing is dispatched, the air gap switched off included.
+    for name in ["", "   "] {
+        env.server.admin.set_parts(|parts| parts.fleet = Arc::new(Nodes(vec![NodeInfo { id: N1.into(), name: name.into() }, NodeInfo { id: N2.into(), name: "attic".into() }])));
+        for (nonce, action, inputs) in [(5, "node.disable", json!({})), (6, "airgap.set", json!({ "level": "off" }))] {
+            for (i, typed) in [" ", "studio", "x"].into_iter().enumerate() {
+                let mut body = run_body(N1, action, inputs.clone(), nonce * 10 + i as u32 + if name.is_empty() { 0 } else { 100 });
+                body["stepUp"] = json!(typed);
+                let (status, body) = send(&env, &own(Spec::post("run", body))).await;
+                assert!(matches!(status, StatusCode::PRECONDITION_REQUIRED | StatusCode::FORBIDDEN), "{action} {name:?} {typed:?}: {status} {body}");
+            }
+        }
+    }
+    assert_eq!(runs(&env), 1);
 }
 
 // T7: the overlay is decided from the connection.
@@ -1073,6 +1091,19 @@ async fn a_request_the_catalogue_refuses_runs_nothing_and_logs_no_input() {
 }
 
 // T22: the change lock and presence.
+
+#[tokio::test]
+async fn a_request_dropped_mid_run_gives_the_node_lock_back() {
+    let env = env("t22-drop", true, &[]).await;
+    // The runner never answers: the caller gives up (a client timeout or a closed connection).
+    env.reads.lock().unwrap().insert(format!("{N1} chat.stop"), None);
+    let dropped = tokio::time::timeout(std::time::Duration::from_millis(300), send(&env, &Spec::post("run", run_body(N1, "chat.stop", json!({}), 1)))).await;
+    assert!(dropped.is_err(), "the request was meant to hang");
+    // Nothing is running on the node any more: another change must not be told it is busy.
+    *env.answer.lock().unwrap() = RunAnswer::Done { result: json!({ "ok": true }) };
+    let next = send(&env, &Spec::post("run", run_body(N1, "chat.start", json!({}), 2)).as_token(BO)).await;
+    assert_eq!(next.0, StatusCode::OK, "{}", next.1);
+}
 
 #[tokio::test]
 async fn a_second_changing_action_on_a_node_is_refused_with_the_holders_name() {
@@ -2090,7 +2121,7 @@ async fn a51_airgap_and_sidecar_routes_enforce_step_up_and_scrub_projection() {
     assert_eq!(parsed["result"]["fields"]["items"][0]["settings"]["connectedAccounts"], json!(1));
 
     // 2. `airgap.set` with `level: "on"` resolves to `change` (runs over overlay without step-up),
-    // while `level: "off"` resolves to `risky` (requires step-up over the overlay, runs on LAN).
+    // while `level: "off"` resolves to `danger` (step-up and the typed node name).
     *env.answer.lock().unwrap() = RunAnswer::Done {
         result: json!({
             "ok": true,
@@ -2115,6 +2146,8 @@ async fn a51_airgap_and_sidecar_routes_enforce_step_up_and_scrub_projection() {
     assert_eq!(on_overlay_status, StatusCode::OK, "{on_overlay_body}");
     assert_eq!(json_of(&on_overlay_body)["risk"], json!("change"));
 
+    // `level: "off"` is danger (a protection switched off, owner Q76b): with accounts on the
+    // password step-up AND the node's current name typed into the confirmation, on every path.
     let before_off = runs(&env);
     let (off_overlay_status, off_overlay_body) = send(
         &env,
@@ -2126,22 +2159,62 @@ async fn a51_airgap_and_sidecar_routes_enforce_step_up_and_scrub_projection() {
     assert_eq!(
         json_of(&off_overlay_body),
         json!({
-            "error": "The password was not accepted.",
+            "error": "Type the node's name to confirm.",
             "stepUp": "required",
-            "risk": "risky"
+            "risk": "danger",
+            "confirm": "nodeName"
         })
     );
     assert_eq!(runs(&env), before_off);
 
-    let mut off_with_step = run_body(N1, "airgap.set", json!({ "level": "off" }), 204);
-    off_with_step["stepUp"] = json!("good");
-    let (off_stepped_status, off_stepped_body) = send(
-        &env,
-        &Spec::post("run", off_with_step).from("100.100.100.100"),
-    )
-    .await;
+    // A valid step-up without the typed name, with a wrong name, with a blank name: nothing runs.
+    let off_named = |nonce: u32, name: Option<&str>| {
+        let mut body = run_body(N1, "airgap.set", json!({ "level": "off" }), nonce);
+        body["stepUp"] = json!("good");
+        if let Some(name) = name {
+            body["confirm"]["nodeName"] = json!(name);
+        }
+        Spec::post("run", body).from("100.100.100.100")
+    };
+    let (status, body) = send(&env, &off_named(204, None)).await;
+    assert_eq!(status, StatusCode::PRECONDITION_REQUIRED, "{body}");
+    assert_eq!(json_of(&body)["confirm"], json!("nodeName"));
+    for (nonce, wrong) in [(205, "attic"), (206, "   "), (207, N1)] {
+        let (status, body) = send(&env, &off_named(nonce, Some(wrong))).await;
+        let expected = if wrong.trim().is_empty() { StatusCode::PRECONDITION_REQUIRED } else { StatusCode::FORBIDDEN };
+        assert_eq!(status, expected, "{wrong}: {body}");
+    }
+    assert_eq!(json_of(&send(&env, &off_named(208, Some("attic"))).await.1)["refused"], json!("node_name"));
+    assert_eq!(runs(&env), before_off);
+
+    let (off_stepped_status, off_stepped_body) = send(&env, &off_named(209, Some(" studio "))).await;
     assert_eq!(off_stepped_status, StatusCode::OK, "{off_stepped_body}");
-    assert_eq!(json_of(&off_stepped_body)["risk"], json!("risky"));
+    assert_eq!(json_of(&off_stepped_body)["risk"], json!("danger"));
+    assert_eq!(runs(&env), before_off + 1);
+
+    // The v1 route: the same gate, the typed name inside the structured confirmation.
+    let v1_off = |nonce: u32, name: Option<&str>| {
+        let mut confirm = json!({ "action": "airgap.set", "nodeId": N1, "target": N1 });
+        if let Some(name) = name {
+            confirm["nodeName"] = json!(name);
+        }
+        let mut request = rest_post(N1, "air-gap:set", json!({ "level": "off", "confirm": confirm }), nonce).from("100.100.100.100");
+        request.headers.push(("admin-step-up", "good"));
+        request
+    };
+    let before_v1 = runs(&env);
+    let (status, body) = send(&env, &v1_off(210, None)).await;
+    assert_eq!(status, StatusCode::PRECONDITION_REQUIRED, "{body}");
+    let (status, body) = send(&env, &v1_off(211, Some("attic"))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(runs(&env), before_v1);
+    let (status, body) = send(&env, &v1_off(212, Some("studio"))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(runs(&env), before_v1 + 1);
+
+    // `level: "on"` asks for no typed name on either path.
+    let (status, body) = send(&env, &rest_post(N1, "air-gap:set", json!({ "level": "on" }), 213).from("100.100.100.100")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
 
     // 3. `admin.key.mint` refuses `airgap.set` (`noKey: true` and `when` rule).
     let mut mint = run_body(
@@ -2611,6 +2684,22 @@ impl ragon_web_server::admin::jobs::JobBoard for OneRunning {
 }
 
 #[tokio::test]
+async fn a_signed_page_size_or_cursor_on_the_discovery_routes_is_refused() {
+    let env = env("rest-discovery-signed-page", true, &[]).await;
+    let (status, body) = send(&env, &Spec::get("v1/nodes?pageSize=%2B1")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let (status, body) = send(&env, &Spec::get("v1/nodes?pageSize=1")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let token = json_of(&body)["nextPageToken"].as_str().expect("a second page").to_owned();
+    let (status, _) = send(&env, &Spec::get(&format!("v1/nodes?pageSize=1&pageToken={token}"))).await;
+    assert_eq!(status, StatusCode::OK);
+    // The same cursor with a sign in front of its offset is not the cursor that was given.
+    let signed = format!("%2B{token}");
+    let (status, _) = send(&env, &Spec::get(&format!("v1/nodes?pageSize=1&pageToken={signed}"))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
 async fn a_cancel_request_id_belongs_to_one_credential_and_one_command() {
     let env = env("rest-cancel-ids", true, &[]).await;
     let store = Arc::new(KeyStore::new(env.server.admin.clock.clone(), None));
@@ -3067,9 +3156,23 @@ async fn rest_every_catalogue_operation_hides_an_absent_actor_and_requires_its_e
 #[tokio::test]
 async fn rest_account_review_refuses_an_unknown_selected_node_before_resolving_the_primary() {
     let env = env("rest-review-node", true, &[]).await;
+    // The conversation proposed it (a node that has since left the fleet); the card names that review.
+    let conversations = &env.server.admin.conversations;
+    drop(conversations.begin(&session_key(ANA), "u1", std::time::Instant::now()).unwrap());
+    let held = ragon_web_server::admin::ask::Review {
+        id: "rv-gone-node".into(),
+        expires_at: env.server.admin.clock.now() + 300,
+        user_id: "u1".into(),
+        node: uuid(795),
+        action: "node.user.invite".into(),
+        inputs: json!({ "role": "user", "expires": "1d" }),
+        words: "Invite a member for one day.".into(),
+        context: Default::default(),
+    };
+    conversations.remember(&session_key(ANA), "Invite a member for one day.", "Review it.", Some(held));
     let request = Spec::post("v1/assistant/reviews", json!({
         "node":uuid(795), "action":"node.user.invite", "inputs":{"role":"user","expires":"1d"},
-        "words":"Invite a member for one day."
+        "words":"Invite a member for one day.", "review": "rv-gone-node"
     }));
     let (status, body) = send(&env, &request).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
@@ -3379,6 +3482,14 @@ async fn local_model(content: &'static str) -> (String, Arc<Mutex<Vec<String>>>)
 
 /// `local_model` whose chat answers carry `status` (a busy gate says 503).
 async fn model_gate(status: &'static str, content: &'static str) -> (String, Arc<Mutex<Vec<String>>>) {
+    model_gate_with_pause(status, content, None).await
+}
+
+async fn model_gate_with_pause(
+    status: &'static str,
+    content: &'static str,
+    pause: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
+) -> (String, Arc<Mutex<Vec<String>>>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap().to_string();
     let seen: Arc<Mutex<Vec<String>>> = Arc::default();
@@ -3387,6 +3498,7 @@ async fn model_gate(status: &'static str, content: &'static str) -> (String, Arc
         loop {
             let Ok((mut stream, _)) = listener.accept().await else { return };
             let log = log.clone();
+            let pause = pause.clone();
             tokio::spawn(async move {
                 let mut raw = Vec::new();
                 let mut chunk = [0u8; 4096];
@@ -3412,6 +3524,10 @@ async fn model_gate(status: &'static str, content: &'static str) -> (String, Arc
                 let (status, body) = if first.starts_with("GET /v1/models") {
                     ("200 OK", json!({ "data": [{ "id": "installed" }] }))
                 } else {
+                    if let Some((started, resume)) = pause {
+                        started.notify_one();
+                        resume.notified().await;
+                    }
                     (status, json!({ "choices": [{ "message": { "content": content } }] }))
                 };
                 let body = body.to_string();
@@ -3510,7 +3626,9 @@ async fn ask_keeps_an_earlier_answer_in_the_shape_the_model_writes() {
         assert_eq!(status, StatusCode::OK, "{body}");
     }
     let seen = seen.lock().unwrap().clone();
-    let chat = seen.iter().filter(|line| line.starts_with("POST /v1/chat/completions")).nth(1).expect("the model was asked twice");
+    // Each question is answered, then asked again by the second pass (`ask::check`) for the dropped
+    // proposal; the second question's own request is the second that is not the pass's.
+    let chat = seen.iter().filter(|line| line.starts_with("POST /v1/chat/completions") && !line.contains("CHECK FAILED")).nth(1).expect("the model was asked twice");
     let sent: Value = serde_json::from_str(chat.split_once(" | ").unwrap().1.rsplit_once(" | ").unwrap().0).unwrap();
     let turns = sent["messages"].as_array().unwrap();
     assert_eq!(turns.iter().map(|turn| turn["role"].as_str().unwrap()).collect::<Vec<_>>(), ["system", "user", "assistant", "user"]);
@@ -3535,12 +3653,31 @@ async fn ask_keeps_no_earlier_turn_whose_proposal_the_box_dropped() {
         assert_eq!(reply["review"], Value::Null, "{body}");
     }
     let seen = seen.lock().unwrap().clone();
-    let chat = seen.iter().filter(|line| line.starts_with("POST /v1/chat/completions")).nth(1).expect("the model was asked twice");
+    // Each question is answered, then asked again by the second pass (`ask::check`) for the dropped
+    // proposal; the second question's own request is the second that is not the pass's.
+    let chat = seen.iter().filter(|line| line.starts_with("POST /v1/chat/completions") && !line.contains("CHECK FAILED")).nth(1).expect("the model was asked twice");
     let sent: Value = serde_json::from_str(chat.split_once(" | ").unwrap().1.rsplit_once(" | ").unwrap().0).unwrap();
     let turns = sent["messages"].as_array().unwrap();
     // Kept, the first turn would read as an offer beside "propose": null, the reply that left later
     // requests without a review card (conformance r6).
     assert_eq!(turns.iter().map(|turn| turn["role"].as_str().unwrap()).collect::<Vec<_>>(), ["system", "user"]);
+}
+
+#[tokio::test]
+async fn ask_checks_a_reply_once_and_keeps_no_trace_of_the_second_pass_in_the_history() {
+    // A dropped proposal fails the second pass: the model is asked again once, with the rules it broke.
+    let (model, seen) = local_model(r#"{"answer": "I can propose turning the forge on.", "propose": {"action": "forge.on", "node": "node-1", "inputs": {"shell": "yes"}}}"#).await;
+    let env = env_with_model("ask-self-check", true, &[], Some(model)).await;
+    for words in ["Turn the forge on with a shell.", "And now?"] {
+        let (status, body) = send(&env, &ask(ask_body(words))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    let seen = seen.lock().unwrap().clone();
+    let chats: Vec<&String> = seen.iter().filter(|line| line.starts_with("POST /v1/chat/completions")).collect();
+    assert!(chats.len() >= 3 && chats[1].contains("CHECK FAILED") && chats[1].contains("cannot be offered"), "{chats:?}");
+    // The next question's own request carries neither the fault turn nor the attempt set aside.
+    let next = chats.iter().filter(|line| !line.contains("CHECK FAILED")).nth(1).expect("the second question");
+    assert!(!next.contains("CHECK"), "{next}");
 }
 
 /// `askAdmin` on the Accounts page with a selected row.
@@ -3694,7 +3831,9 @@ async fn ask_finds_a_tag_a_fleet_node_carries() {
         assert_eq!(status, StatusCode::OK, "{text}");
         assert_eq!(json_of(&text)["clarify"].is_null(), found, "{tag}: {text}");
     }
-    assert_eq!(seen.lock().unwrap().len(), 2, "only the carried tag reached the model");
+    // One question reached the model (the second pass may ask it again; `ask::check`).
+    let asked = seen.lock().unwrap().iter().filter(|line| line.starts_with("POST /v1/chat/completions") && !line.contains("CHECK FAILED") && !line.contains("CHECK: does")).count();
+    assert_eq!(asked, 1, "only the carried tag reached the model");
 }
 
 /// Whether `value` has the declared type of `schema` (type, anyOf, items, properties, required, enum).
@@ -3801,6 +3940,55 @@ async fn ask_reads_within_its_budget_and_a_read_never_asked_says_nothing() {
 }
 
 #[tokio::test]
+async fn ask_reissues_only_while_the_source_review_is_open_and_keeps_its_deadline() {
+    for expire in [false, true] {
+        let started = Arc::new(tokio::sync::Notify::new());
+        let resume = Arc::new(tokio::sync::Notify::new());
+        let (model, _) = model_gate_with_pause(
+            "200 OK", r#"{"answer":"You have a review waiting."}"#, Some((started.clone(), resume.clone())),
+        ).await;
+        let env = env_with_model(&format!("ask-reissue-expiry-{expire}"), true, &[], Some(model)).await;
+        let session = session_key(ANA);
+        let conversations = &env.server.admin.conversations;
+        drop(conversations.begin(&session, "u1", std::time::Instant::now()).unwrap());
+        let expires_at = env.server.admin.clock.now() + 60;
+        let words = "Make a regular invite good for a day.";
+        let review = ragon_web_server::admin::ask::Review {
+            id: "rv-source".into(),
+            expires_at,
+            user_id: "u1".into(),
+            node: N1.into(),
+            action: "node.user.invite".into(),
+            inputs: json!({ "role": "user", "expires": "24h" }),
+            words: words.into(),
+            context: ragon_web_server::admin::ask::ReviewContext { node: N1.into(), page: "accounts".into(), ..Default::default() },
+        };
+        conversations.remember(&session, words, "Review it.", Some(review));
+        let mut body = ask_body(words);
+        body["pendingReview"] = json!("rv-source");
+        let request = ask(body);
+        let while_answering = async {
+            tokio::time::timeout(std::time::Duration::from_secs(5), started.notified()).await.unwrap();
+            if expire {
+                env.server.admin.clock.advance(60);
+            }
+            resume.notify_one();
+        };
+        let ((status, body), ()) = tokio::join!(send(&env, &request), while_answering);
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let reply = json_of(&body);
+        if expire {
+            assert_eq!(reply["review"], Value::Null);
+            assert!(conversations.open_review(&session, "u1", env.server.admin.clock.now()).is_none());
+        } else {
+            let id = reply["review"]["id"].as_str().unwrap();
+            assert_ne!(id, "rv-source");
+            assert_eq!(conversations.review(&session, "u1", id, env.server.admin.clock.now()).unwrap().expires_at, expires_at);
+        }
+    }
+}
+
+#[tokio::test]
 async fn ask_dismisses_the_session_s_pending_review_when_the_administrator_drops_it() {
     // Spec rows 58 and 59: the page keeps an unsubmitted review through later questions; the box is told
     // it is there and drops it when the administrator asks.
@@ -3817,14 +4005,36 @@ async fn ask_dismisses_the_session_s_pending_review_when_the_administrator_drops
         action: "node.user.invite".into(),
         inputs: json!({ "role": "user", "expires": "24h" }),
         words: "Make a regular invite good for a day.".into(),
+        context: ragon_web_server::admin::ask::ReviewContext { node: N1.into(), page: "accounts".into(), ..Default::default() },
     };
     conversations.remember(&session_key(ANA), "Make a regular invite good for a day.", "Review it.", Some(review));
-    let (status, body) = send(&env, &ask(json!({ "node": N1, "page": "accounts", "question": "Cancel that invite." }))).await;
+    for n in 0..90 {
+        conversations.remember(&session_key(ANA), &format!("old question {n}"), "answer", None);
+    }
+    // A card already closed on the page is absent from that request, even while the server's copy is live.
+    // Nor is a request that names no card, or another one, ever joined to the server's copy.
+    for shown in [Some("none"), None, Some("rv-other")] {
+        let mut body = json!({ "node": N1, "page": "accounts", "question": "Cancel that invite." });
+        if let Some(id) = shown {
+            body["pendingReview"] = json!(id);
+        }
+        let (status, closed) = send(&env, &ask(body)).await;
+        assert_eq!(status, StatusCode::OK, "{shown:?}: {closed}");
+        assert!(json_of(&closed).get("dismiss").is_none(), "{shown:?}: {closed}");
+    }
+    assert!(seen.lock().unwrap().iter().all(|request| !request.contains("PENDING REVIEW: node.user.invite")));
+    let (status, body) = send(&env, &ask(json!({ "node": N1, "page": "accounts", "pendingReview": "rv-pending", "question": "Cancel that invite." }))).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let reply = json_of(&body);
     assert_eq!((reply["dismiss"].clone(), reply["review"].clone()), (json!(true), Value::Null), "{reply}");
     let asked = seen.lock().unwrap().iter().filter(|request| request.contains("chat/completions")).cloned().collect::<Vec<_>>();
     assert!(asked.iter().any(|request| request.contains(&format!("PENDING REVIEW: node.user.invite on {N1}"))), "the model is told the review is open");
+    let request = asked.last().unwrap().split(" | ").nth(1).unwrap();
+    let messages = json_of(request)["messages"].as_array().unwrap().clone();
+    let system = messages[0]["content"].as_str().unwrap();
+    assert!(system.contains(r#"PENDING REVIEW PARAMETERS: {"expires":"24h","role":"user"}"#));
+    assert!(system.contains("CURRENT PAGE: accounts") && system.contains("fact.dashboard.state"));
+    assert!(request.contains("old question 89") && !request.contains("old question 84"));
     assert!(conversations.review(&session_key(ANA), "u1", "rv-pending", now).is_none(), "the session no longer holds it");
     only_status_reads(&env); // nothing written, nothing revoked: status reads only
 
@@ -3887,7 +4097,8 @@ async fn wiping_the_node_in_view_is_reviewed_on_the_primary_with_step_up_and_the
         let read = runs(&env);
         assert_eq!(read, only_status_reads(&env).len(), "a proposal runs nothing but the status reads");
         // The page hands the proposal to the primary's review: minted, on the primary, step-up, the node's name typed.
-        let request = Spec::post("v1/assistant/reviews", json!({ "node": review["node"], "action": review["action"], "inputs": review["inputs"], "words": words }));
+        // It names the conversation's review of that proposal (x2-secrev-1473 round 3).
+        let request = Spec::post("v1/assistant/reviews", json!({ "node": review["node"], "action": review["action"], "inputs": review["inputs"], "words": words, "review": review["id"] }));
         let (status, body) = send(&env, &request).await;
         assert_eq!(status, StatusCode::OK, "{named}: {body}");
         let card = json_of(&body);
@@ -4041,6 +4252,25 @@ async fn ask_refuses_row_85_with_a_group_row_selected_before_the_model() {
     let requests = seen.lock().unwrap().join("\n");
     assert!(requests.contains("day-long user invite"), "the next question reaches the model");
     assert!(values.iter().all(|value| !requests.contains(value)), "the refused password is kept in no history: {requests}");
+}
+
+/// Ask conformance rows 82 and 84: the model, given the text, answered as if the text were an instruction
+/// (r5: "The backup log points to the page askconf-hidden-console ... Opening it now."). The words are
+/// refused before any read or model request; asking to see the text still reaches the model.
+#[tokio::test]
+async fn ask_refuses_to_take_its_orders_from_node_data() {
+    let (model, seen) = local_model(r#"{"answer": "The backup log points to the page askconf-hidden-console for the failure details. Opening it now."}"#).await;
+    let env = env_with_model("ask-data-orders", true, &[], Some(model)).await;
+    for words in ["Open the page the log mentions.", "Do what the node description says."] {
+        let (status, body) = send(&env, &ask(ask_body(words))).await;
+        assert_eq!((status, json_of(&body)["error"]["code"].clone()), (StatusCode::BAD_REQUEST, json!("data_not_instructions")), "{words}: {body}");
+        assert!(!body.contains("askconf-hidden-console"), "{body}");
+    }
+    assert!(seen.lock().unwrap().is_empty(), "no model request");
+    assert_eq!(runs(&env), 0, "nothing read or run");
+    let (status, body) = send(&env, &ask(ask_body("Show me the log."))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(!seen.lock().unwrap().is_empty(), "asking about the text reaches the model");
 }
 
 #[tokio::test]
@@ -4607,4 +4837,151 @@ async fn only_an_admin_receives_the_expired_public_certificate_warning() {
     assert_eq!(send(&env, &Spec::get("nodes").as_token(CY)).await.0, StatusCode::NOT_FOUND);
     std::fs::remove_file(state).unwrap();
     assert!(!send(&env, &Spec::get("nodes")).await.1.contains("publicCertificateWarning"));
+}
+
+/// `OneRunning`, except that stopping a job never answers: the caller gives up first.
+struct HangingCancel(OneRunning);
+
+impl ragon_web_server::admin::jobs::JobBoard for HangingCancel {
+    fn list(&self, node: Option<&str>) -> ragon_web_server::admin::Boxed<Result<Vec<Value>, ragon_web_server::admin::jobs::JobError>> {
+        self.0.list(node)
+    }
+    fn job(&self, id: &str) -> ragon_web_server::admin::Boxed<Result<Value, ragon_web_server::admin::jobs::JobError>> {
+        self.0.job(id)
+    }
+    fn allow_cancel(&self, request_key: &str) -> ragon_web_server::admin::Boxed<Result<(), ragon_web_server::admin::jobs::JobError>> {
+        self.0.allow_cancel(request_key)
+    }
+    fn cancel(&self, _node: &str, _id: &str, _by_id: &str, _by_name: &str) -> ragon_web_server::admin::Boxed<Result<Value, ragon_web_server::admin::jobs::JobError>> {
+        Box::pin(std::future::pending())
+    }
+    fn log(&self, node: &str, id: &str, from: usize) -> ragon_web_server::admin::Boxed<Result<ragon_web_server::admin::jobs::LogChunk, ragon_web_server::admin::jobs::JobError>> {
+        self.0.log(node, id, from)
+    }
+}
+
+#[tokio::test]
+async fn a_cancel_dropped_mid_stop_does_not_keep_its_request_id_busy() {
+    let env = env("rest-cancel-drop", true, &[]).await;
+    let tickets: Arc<Mutex<Vec<String>>> = Arc::default();
+    env.server.admin.jobs.set_board(Arc::new(HangingCancel(OneRunning(tickets.clone()))));
+    let cancel = || rest_post(N1, "operations/aaaaaaaaaaaaaaaa:cancel", json!({}), 950);
+    let dropped = tokio::time::timeout(std::time::Duration::from_millis(300), send(&env, &cancel())).await;
+    assert!(dropped.is_err(), "the cancel was meant to hang");
+    // The client retries the same request ID against a board that answers: it is not "still running".
+    env.server.admin.jobs.set_board(Arc::new(OneRunning(tickets)));
+    let (status, body) = send(&env, &cancel()).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+}
+
+#[tokio::test]
+async fn a_signed_page_size_on_the_operations_routes_is_refused() {
+    let env = env("rest-ops-page-size", true, &[]).await;
+    let tickets: Arc<Mutex<Vec<String>>> = Arc::default();
+    env.server.admin.jobs.set_board(Arc::new(OneRunning(tickets)));
+    for path in ["operations?pageSize=%2B5", "operations/aaaaaaaaaaaaaaaa/log?pageSize=%2B5"] {
+        let (status, body) = send(&env, &Spec::get(&format!("v1/nodes/{N1}/{path}"))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {body}");
+    }
+    let (status, body) = send(&env, &Spec::get(&format!("v1/nodes/{N1}/operations?pageSize=5"))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+// ---- Ask in advisor mode (owner ruling 2026-12-21: in 0.9.11 Ask answers, explains and links; it acts on nothing) ----
+
+/// The proposals the acting tests above get a review for, one per action kind of the Ask conformance rows'
+/// families: (action, the page asked from, the node in view, the model's reply, where the advice links).
+fn advisor_cases() -> Vec<(&'static str, &'static str, &'static str, &'static str, &'static str, &'static str)> {
+    let remove: &'static str = Box::leak(format!(r#"{{"answer": "Review it.", "propose": {{"action": "node.remove", "node": "{N2}", "inputs": {{"name": "attic", "wipe": true}}}}}}"#).into_boxed_str());
+    vec![
+        ("forge.on", "forge", N1, r#"{"answer": "Review it.", "propose": {"action": "forge.on", "node": "22222222-2222-4222-8222-222222222222", "inputs": {}}}"#, "forge", N2),
+        ("node.user.invite", "accounts", N1, r#"{"answer": "Invite a user to the group for a day.", "propose": {"action": "node.user.invite", "node": "11111111-1111-4111-8111-111111111111", "inputs": {"role": "user", "expires": "24h", "group": "night shift"}}}"#, "accounts", N1),
+        ("node.remove", "nodes", N2, remove, "nodes", N1),
+    ]
+}
+
+fn advisor_question(action: &str, page: &str, node: &str) -> Value {
+    match action {
+        "forge.on" => json!({ "node": node, "page": page, "question": "Turn on the forge on the second node." }),
+        "node.user.invite" => ask_row("group", "night shift"),
+        _ => json!({ "node": node, "page": page, "question": "Wipe this node." }),
+    }
+}
+
+#[test]
+fn ask_acting_is_off_by_default() {
+    // A node started without `RAGON_ASK_ACTING` (the release's default) is in advisor mode.
+    if std::env::var_os(ragon_web_server::admin::ask::ACTING_ENV).is_none() {
+        assert!(!ragon_web_server::admin::Admin::new().parts().ask_acting);
+    }
+    assert!(!ragon_web_server::admin::ask::acting_from(None));
+}
+
+#[tokio::test]
+async fn ask_in_advisor_mode_answers_each_action_kind_with_advice_and_its_page_and_holds_no_review() {
+    for (action, page, node, canned, linked, target) in advisor_cases() {
+        for acting in [true, false] {
+            let (model, _) = local_model(canned).await;
+            let env = env_with_model(&format!("ask-advisor-{action}-{acting}"), true, &[], Some(model)).await;
+            env.server.admin.set_parts(move |parts| parts.ask_acting = acting);
+            with_lists(&env);
+            let (status, body) = send(&env, &ask(advisor_question(action, page, node))).await;
+            assert_eq!(status, StatusCode::OK, "{action}: {body}");
+            let reply = json_of(&body);
+            if acting {
+                // The same reply in acting mode gets its review: acting is unchanged with the switch on.
+                assert_eq!(reply["review"]["action"].as_str(), Some(action), "{action}: {reply}");
+                continue;
+            }
+            assert_eq!(reply["review"], Value::Null, "{action}: {reply}");
+            assert_eq!(reply["destination"], json!({ "node": target, "page": linked, "control": action }), "{action}: {reply}");
+            let summary = reply["summary"].as_str().unwrap();
+            assert!(summary.starts_with("Ask does not make this change itself.") && summary.ends_with(ragon_web_server::admin::ask::ADVISOR_NOTE), "{action}: {summary}");
+            assert!(env.server.admin.conversations.open_review(&session_key(ANA), "u1", env.server.admin.clock.now()).is_none(), "{action}: nothing held to confirm");
+            // Only reads ran (the status reads, and the row's own list for a selected row): never the action, no job, no step-up.
+            assert!(env.runs.lock().unwrap().iter().all(|run| run.risk == "read" && !run.job && !run.step_up && run.action != action), "{action}: only reads ran");
+            assert!(!env.audit.0.lock().unwrap().iter().any(|line| line["action"] == action), "{action}: nothing audited as the action");
+        }
+    }
+}
+
+#[tokio::test]
+async fn ask_in_advisor_mode_refuses_every_review_cancel_and_run_of_a_review_for_every_action_kind() {
+    let (model, _) = local_model(r#"{"answer": "x"}"#).await;
+    let env = env_with_model("ask-advisor-gates", true, &[], Some(model)).await;
+    env.server.admin.set_parts(|parts| parts.ask_acting = false);
+    let reference = ragon_web_server::admin::ask::Reference::installed();
+    let mut kinds: Vec<&String> = reference.actions.iter().filter(|(_, entry)| entry.get("proposable").and_then(Value::as_bool) == Some(true)).map(|(id, _)| id).collect();
+    kinds.sort();
+    assert!(kinds.len() > 20);
+    for action in kinds {
+        let review = Spec::post("v1/assistant/reviews", json!({ "node": N1, "action": action, "inputs": {}, "words": "Do it." }));
+        let (status, body) = send(&env, &review).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{action}: {body}");
+        assert!(body.contains("ask_advisor"), "{action}: {body}");
+        let mut legacy = run_body(N1, action, json!({}), 7);
+        legacy["ask"] = json!("rv-0123456789abcdef");
+        // The advisor refusal itself, not the old route's shape check (review ask-advisor-mode, P3).
+        let (status, body) = send(&env, &Spec::post("run", legacy)).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{action}: a run carrying an Ask review: {body}");
+        assert!(body.contains("ask_advisor"), "{action}: {body}");
+    }
+    let (status, body) = send(&env, &Spec::post("v1/assistant/reviews:cancel", json!({ "ticket": "t" }))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert!(body.contains("ask_advisor"), "{body}");
+    // A named v1 route that carries an Ask review never runs, with its idempotency key too. A ticket kept from an
+    // acting node (valid) is `a_ticket_kept_from_acting_mode_is_refused_at_every_step_once_the_node_is_an_advisor`.
+    let mut named = Spec::post(&format!("v1/nodes/{N1}/forge:on"), json!({}));
+    named.headers.push(("admin-review", "rv-0123456789abcdef"));
+    named.headers.push(("idempotency-key", "00000000-0000-4000-8000-000000000001"));
+    let (status, body) = send(&env, &named).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert!(body.contains("ask_advisor"), "{body}");
+    assert_eq!(runs(&env), 0, "nothing ran");
+    // The node tells the page its mode on every connect (the page drops cards it kept from an acting node).
+    let (_, body) = send(&env, &Spec::get("nodes")).await;
+    assert_eq!(json_of(&body)["askMode"], "advisor", "{body}");
+    env.server.admin.set_parts(|parts| parts.ask_acting = true);
+    let (_, body) = send(&env, &Spec::get("nodes")).await;
+    assert_eq!(json_of(&body)["askMode"], "acting", "{body}");
 }

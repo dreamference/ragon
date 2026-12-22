@@ -128,3 +128,32 @@ it("reads the move's own answer from a finished v1 operation: moved, rolled back
   expect(readMoveJob({ ...record, state: "failed", result: null }, "p", "job")).toEqual({ state: "failed" });
   expect(readMoveJob({ ...record, result: { summary: "x", changed: true } }, "p", "job")).toEqual({ state: "done" });
 });
+
+describe("move page shows node names, never the ids", () => {
+  const name = (id: string) => nodes.find(n => n.id === id)?.name ?? id;
+  const running = { phase: "running" as const, target: "n-new", job: "job1" };
+
+  it("names the nodes in the picker and while it runs", () => {
+    const picker = render(h(MoveBody, { state: choose(nodes, "n-old"), primary: "old", name, onPick: noop, onStart: noop, onBack: noop, onProof: noop }));
+    expect(picker).toContain(">new</option>");
+    expect(picker).not.toContain(">n-new</option>");
+    const wait = render(h(MoveBody, { state: running, primary: "old", name, onPick: noop, onStart: noop, onBack: noop, onProof: noop }));
+    expect(wait).toContain("Moving the primary to new…");
+  });
+
+  it("names the nodes in the end lines", async () => {
+    const moved: MoveResult = { ok: true, summary: "", primary: "n-new", steps: [], manual: [] };
+    const back: MoveResult = { ok: false, summary: "", primary: "n-old", steps, manual: [] };
+    expect(ended(moved, "n-old", "n-new", name)).toMatchObject({ line: "new is the primary now. Open Admin mode on new to continue." });
+    expect(ended(back, "n-old", "n-new", name)).toMatchObject({ line: "The move failed and was rolled back. old is still the primary." });
+    const lost = await follow(mockMove({ down: true }), "n-old", { ...running, since: 0, misses: 3 }, RECONNECT_MS, name);
+    expect(lost).toMatchObject({ phase: "lost", line: expect.stringContaining("old has not answered") });
+    expect((lost as { line: string }).line).not.toContain("n-");
+  });
+
+  it("offers Back after a refused request, so a wrong password does not end the page", () => {
+    const html = render(h(MoveBody, { state: { phase: "failed", line: "The primary did not accept the request." }, primary: "old", onPick: noop, onStart: noop, onBack: noop, onProof: noop }));
+    expect(html).toContain("The primary did not accept the request.");
+    expect(html).toContain(">Back</button>");
+  });
+});

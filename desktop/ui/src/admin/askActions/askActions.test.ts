@@ -18,6 +18,9 @@ import type {
   Result,
   StepUpRequired,
 } from "../transport";
+
+// The acting paths stay covered: these tests run with the app's Ask action switch on (askSwitch.test.ts has it off).
+vi.mock("../askSwitch", () => ({ ASK_ACTIONS_IN_APP: true, ASK_IN_APP: true }));
 import { AskConfirm } from "./AskConfirm";
 import {
   askReady,
@@ -120,7 +123,7 @@ describe("the Ask box's confirmation on the trusted page", () => {
     expect((sent[1].request.ask as { idempotencyKey?: string } | undefined)?.idempotencyKey)
       .toBe((sent[0].request.ask as { idempotencyKey?: string } | undefined)?.idempotencyKey);
     expect(done).toEqual({
-      outcome: { ok: true, summary: "removed", undo: { node: NODE, action: "node.user.restore", inputs: { name: "ana" }, words: "Undo: Remove" } },
+      outcome: { ok: true, summary: "removed", undo: { node: NODE, action: "node.user.restore", inputs: { name: "ana" }, words: "Undo: Remove", undo: TICKET } },
       once: { code: "fixture-once-value" },
     });
     expect(JSON.stringify("outcome" in done && done.outcome)).not.toContain("fixture-once-value");
@@ -172,7 +175,7 @@ describe("the Ask box's confirmation on the trusted page", () => {
     expect(cancelCalls).toBe(0);
     expect(order1Outcomes).toEqual([{
       ok: true, summary: "User ana removed.",
-      undo: { node: NODE, action: "node.user.restore", inputs: { name: "ana" }, words: "Undo: Remove user" },
+      undo: { node: NODE, action: "node.user.restore", inputs: { name: "ana" }, words: "Undo: Remove user", undo: TICKET },
     }]);
 
     // Order 2a: Cancel is delayed and server already spent the ticket -> pending until acknowledged, reconciles bound job receipt, NEVER says cancelled.
@@ -278,12 +281,13 @@ describe("the production transport and AskActionPort adapter", () => {
     const seen: Record<string, unknown>[] = [];
     const transport = await connectAdmin(async message => {
       const fields = message as Record<string, unknown>;
-      if (fields.type === "admin/nodes") return { status: 200, body: { primary: NODE, nodes: [{ id: NODE, name: "studio" }, { id: NODE2, name: "attic" }] } };
+      if (fields.type === "admin/nodes") return { status: 200, body: { primary: NODE, askMode: "acting", nodes: [{ id: NODE, name: "studio" }, { id: NODE2, name: "attic" }] } };
       if (fields.type === "admin/catalogue") return {
         status: 200,
         body: {
           actions: {
             "node.user.remove": { risk: "danger" },
+            "node.user.restore": { risk: "risky" },
             "chat.stop": { risk: "risky" },
             "dashboard.summary": { risk: "read" },
             "fleet.run": { risk: "read", inputs: { action: "action:fleet", inputs: "inputs", tag: "name?", nodes: "list:pick:node.list?" } },
@@ -344,6 +348,25 @@ describe("the production transport and AskActionPort adapter", () => {
     await expect(port.cancel({ ticket: TICKET })).resolves.toBeUndefined();
   });
 
+  it("ends a ticketless card's conversation review by its id; a review already gone counts as ended", async () => {
+    let state = "cancelled";
+    const { seen, transport } = await connect(message => message.type === "admin/v1/askCancel"
+      ? { status: 200, body: { ok: true, cancelled: state === "cancelled", state } }
+      : { status: 200, body: review() });
+    const port = createAskActionPort(transport);
+    await expect(port.discard("rv-0123456789abcdef")).resolves.toBeUndefined();
+    const sent = seen.filter(message => message.type === "admin/v1/askCancel");
+    expect(sent.at(-1)).toEqual({ type: "admin/v1/askCancel", review: "rv-0123456789abcdef" });
+    await expect(port.discard("rv-0123456789abcdef", true)).resolves.toBeUndefined();
+    expect(seen.at(-1)).toEqual({ type: "admin/v1/askCancel", review: "rv-0123456789abcdef", intent: true });
+    await expect(port.cancel({ ticket: TICKET }, "rv-0123456789abcdef")).resolves.toBeUndefined();
+    expect(seen.at(-1)).toEqual({ type: "admin/v1/askCancel", review: "rv-0123456789abcdef", ticket: TICKET, intent: true });
+    state = "unknown";
+    await expect(port.discard("rv-0123456789abcdef")).resolves.toBeUndefined();
+    state = "used";
+    await expect(port.discard("rv-0123456789abcdef")).rejects.toMatchObject({ state: "used" });
+  });
+
   it("X1 (7): maps a browser File upload to its declared catalogue upload kind, passes vetAdminMessage, and rejects bad uploads before send", async () => {
     const { seen, transport } = await connect(() => ({ status: 200, body: { ok: true, result: { ok: true, summary: "Imported." } } }));
     const file = new File(['{"users":[]}'], "users.json", { type: "application/json" });
@@ -387,7 +410,7 @@ describe("the production transport and AskActionPort adapter", () => {
       stepUp: true,
       confirm: { kind: "object", phrase: "ana" },
       pageInputs: ["passphrase"],
-      undo: { action: "node.user.restore", node: NODE, inputs: { name: "ana" } },
+      undo: { action: "node.user.restore", node: NODE, inputs: { name: "ana" }, undoOf: TICKET },
     });
     if ("refused" in ticket) throw new Error("expected ticket");
     expect(await port.execute({ node: NODE, action: "node.user.remove", inputs: { name: "ana" } }, ticket, " ana ")).toEqual({ stepUp: "required", risk: "danger" });
@@ -395,6 +418,13 @@ describe("the production transport and AskActionPort adapter", () => {
     await port.cancel(ticket);
     expect(seen.map(item => item.type)).toEqual(["admin/v1/askReview", "admin/v1/askReview", "admin/run", "admin/stepUp", "admin/run", "admin/v1/askCancel"]);
     expect(seen[4]).toMatchObject({ type: "admin/run", ask: TICKET, confirm: "ana", stepUp: "bound-step-token" });
+    // The undo names the spent ticket it reverses; a conversation's card names its review (x2-secrev-1473 round 3).
+    await port.review(ticket.undo!, "Undo that.");
+    await port.review({ node: NODE, action: "node.user.remove", inputs: { name: "ana" }, review: { id: "rv-1", expiresAt: "2026-12-20T08:00:00Z" } }, "Remove the user ana.");
+    expect(seen[6]).toMatchObject({ type: "admin/v1/askReview", action: "node.user.restore", inputs: { name: "ana" }, undo: TICKET });
+    expect(seen[6]).not.toHaveProperty("review");
+    expect(seen[7]).toMatchObject({ type: "admin/v1/askReview", action: "node.user.remove", review: "rv-1" });
+    expect(seen[7]).not.toHaveProperty("undo");
   });
 
   it("posts askReview and askCancel to the official v1 assistant REST routes in the browser", async () => {
@@ -498,7 +528,7 @@ describe("the production transport and AskActionPort adapter", () => {
       const parsedBody = typeof init.body === "string" && init.body.length > 0 ? JSON.parse(init.body) : null;
       calls.push({ url, method: init.method ?? "GET", headers, body: parsedBody });
       if (url === "/api/admin/nodes") {
-        return { status: 200, headers: new Headers({ "content-type": "application/json" }), json: async () => ({ primary: NODE, nodes: [{ id: NODE, name: "studio" }, { id: NODE2, name: "attic" }] }) };
+        return { status: 200, headers: new Headers({ "content-type": "application/json" }), json: async () => ({ primary: NODE, askMode: "acting", nodes: [{ id: NODE, name: "studio" }, { id: NODE2, name: "attic" }] }) };
       }
       if (url === "/api/admin/catalogue") {
         return {
@@ -617,7 +647,7 @@ describe("the production transport and AskActionPort adapter", () => {
 
   it("rv4 (production operation parser and job outcomes): decodes failed fleet.run, interrupted diag.bundle, unknown state, and nonterminal operations through production transport", async () => {
     const jobReply = (record: Record<string, unknown>) => async (message: Record<string, unknown>) => {
-      if (message.type === "admin/nodes") return { status: 200, body: { primary: NODE, nodes: [{ id: NODE, name: "studio" }] } };
+      if (message.type === "admin/nodes") return { status: 200, body: { primary: NODE, askMode: "acting", nodes: [{ id: NODE, name: "studio" }] } };
       if (message.type === "admin/catalogue") {
         return {
           status: 200,
@@ -787,7 +817,7 @@ describe("the production transport and AskActionPort adapter", () => {
       const headers = Object.fromEntries(new Headers(init.headers as HeadersInit | undefined).entries());
       calls.push({ url, method: init.method ?? "GET" });
       if (url === "/api/admin/nodes") {
-        return { status: 200, headers: new Headers({ "content-type": "application/json" }), json: async () => ({ primary: NODE, nodes: [{ id: NODE, name: "studio" }] }) };
+        return { status: 200, headers: new Headers({ "content-type": "application/json" }), json: async () => ({ primary: NODE, askMode: "acting", nodes: [{ id: NODE, name: "studio" }] }) };
       }
       if (url === "/api/admin/catalogue") {
         return {

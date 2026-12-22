@@ -52,8 +52,13 @@ for label in ai.dreamference.ragon-forge ai.dreamference.ragon-forge-backup; do
         exit 2
     }
     mkdir -p "$target"
-    render "$here/$label.plist" > "$out"
-    if command -v plutil > /dev/null; then plutil -lint "$out" > /dev/null; fi
+    # Render beside the target and lint that copy: a template that fails the lint must not replace
+    # the plist an earlier install left, which launchd loads at the next boot.
+    staged="$out.new.$$"
+    trap 'rm -f "$staged"' EXIT
+    render "$here/$label.plist" > "$staged"
+    if command -v plutil > /dev/null; then plutil -lint "$staged" > /dev/null; fi
+    mv -f "$staged" "$out"
     if [[ "$dry" == "1" ]]; then
         echo "rendered $out (not loaded: dry run)"
         continue

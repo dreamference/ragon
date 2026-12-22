@@ -53,6 +53,9 @@ use crate::server::header_str;
 
 /// How long a review stays valid, in seconds.
 pub const TICKET_LIFETIME: u64 = 300;
+/// Seconds after its review was prepared that a spent ticket still opens the undo it offered (once): a
+/// ticket is used within `TICKET_LIFETIME`, so the undo stays open at least that long after the run.
+pub const UNDO_LIFETIME: u64 = TICKET_LIFETIME * 2;
 /// Reviews, and separately box submissions, per administrator in a rolling minute.
 pub const PER_MINUTE: usize = 6;
 /// The longest request the box may record, in UTF-8 bytes.
@@ -266,6 +269,74 @@ fn kind_of<'a>(catalogue: &'a AdminCatalogue, action: &str, field: &str) -> Opti
     Some(kind.strip_suffix('?').unwrap_or(kind))
 }
 
+/// Fleet selectors have their own revision-bearing binding. Other node pickers are
+/// frozen into runner inputs, including the complete set for all-member operations.
+pub(super) fn live_picks(catalogue: &AdminCatalogue, action: &str, inputs: &Value, fleet: &dyn Fleet, target: &str) -> Option<BTreeMap<String, Value>> {
+    let fields = catalogue.actions().get(action)?.get("inputs")?.as_object()?;
+    let needs_inventory = fields.keys().any(|field| match kind_of(catalogue, action, field) {
+        Some("pick:node.list") => inputs.get(field).is_some(),
+        Some("list:pick:node.list") => action != "fleet.run",
+        _ => false,
+    });
+    if needs_inventory {
+        let nodes = fleet.complete_nodes()?;
+        let implicit = if fields.contains_key("nodes") && inputs.get("nodes").is_none() {
+            if fleet.primary().as_deref() != Some(target) {
+                return None;
+            }
+            match action {
+                "update.rollback" => Some(fleet.rollback_nodes(target)?),
+                "update.roll" | "backup.now" | "update.full" | "node.provision" => {
+                    let mut ids: Vec<_> = nodes.iter().filter(|node| action != "node.provision" || node.id != target).map(|node| node.id.clone()).collect();
+                    ids.sort();
+                    Some(ids)
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        picked_nodes(catalogue, action, inputs, &nodes, implicit)
+    } else {
+        Some(BTreeMap::new())
+    }
+}
+
+fn unique_member<'a>(nodes: &'a [super::NodeInfo], wanted: &str) -> Option<&'a super::NodeInfo> {
+    let mut matched = nodes.iter().filter(|node| node.id == wanted || node.name == wanted);
+    let node = matched.next()?;
+    matched.next().is_none().then_some(node)
+}
+
+pub(super) fn picked_nodes(catalogue: &AdminCatalogue, action: &str, inputs: &Value, nodes: &[super::NodeInfo], implicit: Option<Vec<String>>) -> Option<BTreeMap<String, Value>> {
+    let mut picked = BTreeMap::new();
+    for field in catalogue.actions().get(action)?.get("inputs")?.as_object()?.keys() {
+        let value = inputs.get(field);
+        match kind_of(catalogue, action, field) {
+            Some("pick:node.list") if value.is_some() => {
+                picked.insert(field.clone(), json!(unique_member(nodes, value?.as_str()?)?.id));
+            }
+            Some("list:pick:node.list") if action != "fleet.run" => {
+                let ids = if let Some(items) = value {
+                    items.as_array()?.iter().map(|item| Some(unique_member(nodes, item.as_str()?)?.id.clone())).collect::<Option<Vec<_>>>()?
+                } else {
+                    implicit.clone()?
+                };
+                if ids.is_empty() || ids.len() > 64 || ids.iter().collect::<HashSet<_>>().len() != ids.len()
+                    || ids.iter().any(|id| unique_member(nodes, id).is_none_or(|node| node.id != *id)) {
+                    return None;
+                }
+                picked.insert(field.clone(), json!(ids));
+                if inputs["all"] == true {
+                    picked.insert("all".into(), Value::Bool(false));
+                }
+            }
+            _ => {}
+        }
+    }
+    Some(picked)
+}
+
 /// Whether an input of this kind only ever comes from the page's own control (a secret, a file).
 pub fn page_only(kind: &str) -> bool {
     kind == "secret" || kind.starts_with("upload:")
@@ -352,6 +423,39 @@ pub fn box_inputs(catalogue: &AdminCatalogue, action: &str, inputs: &Value) -> V
     Value::Object(sorted.into_iter().collect())
 }
 
+/// The inputs a review binds: each required switch left out filled with false only where that (action,
+/// input) was reviewed to mean "the override is not asked for" (`ask::off_when_left_out`, the one
+/// classifier `ask::proposed` uses too), the nested inputs of `fleet.run` the same way. `Err` names every
+/// other required switch left out (a state the action writes, a benchmark safeguard): never filled in.
+pub(crate) fn reviewed_inputs(catalogue: &AdminCatalogue, action: &str, inputs: &Value) -> Result<Value, Vec<String>> {
+    let mut filled = inputs.as_object().cloned().unwrap_or_default();
+    let mut left_out = Vec::new();
+    let off = super::ask::off_when_left_out(action);
+    if let Some(spec) = catalogue.actions().get(action).and_then(|entry| entry.get("inputs")).and_then(Value::as_object) {
+        for (name, declared) in spec {
+            if declared.as_str() == Some("bool") && !filled.contains_key(name) {
+                if off.contains(&name.as_str()) {
+                    filled.insert(name.clone(), Value::Bool(false));
+                } else {
+                    left_out.push(name.clone());
+                }
+            }
+            if kind_of(catalogue, action, name) == Some("inputs") {
+                let inner = filled.get("action").and_then(Value::as_str).unwrap_or_default().to_string();
+                if let Some(given) = filled.get(name).cloned() {
+                    match reviewed_inputs(catalogue, &inner, &given) {
+                        Ok(value) => {
+                            filled.insert(name.clone(), value);
+                        }
+                        Err(names) => left_out.extend(names.into_iter().map(|inner_name| format!("{name}.{inner_name}"))),
+                    }
+                }
+            }
+        }
+    }
+    if left_out.is_empty() { Ok(Value::Object(filled)) } else { Err(left_out) }
+}
+
 /// The hash a ticket binds: the box-carried inputs, in the form the step-up hash uses.
 pub fn inputs_hash(catalogue: &AdminCatalogue, action: &str, inputs: &Value) -> String {
     crate::auth::sha256_hex(&box_inputs(catalogue, action, inputs).to_string())
@@ -420,33 +524,23 @@ pub struct FleetMember {
 /// Reads the sorted distinct node IDs carrying `tag` from `admin-fleet-tags.json` (`dreamference/admin/fleet.py`).
 /// An absent file means no node has the tag (`Some(vec![])`); corrupt JSON fails closed (`None`).
 pub fn read_tagged_nodes(path: &Path, tag: &str) -> Option<Vec<String>> {
-    let text = match std::fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Some(Vec::new()),
-        Err(_) => return None,
-    };
-    let table = serde_json::from_str::<serde_json::Map<String, Value>>(&text).ok()?;
-    let mut matched: Vec<String> = table
-        .into_iter()
-        .filter_map(|(node, tags)| {
-            let held = tags.as_array()?;
-            held.iter().any(|entry| entry.as_str() == Some(tag)).then_some(node)
-        })
-        .collect();
-    matched.sort();
-    matched.dedup();
-    Some(matched)
+    let table = read_tags(path)?;
+    Some(table.into_iter().filter(|(_, tags)| tags.iter().any(|entry| entry == tag)).map(|(node, _)| node).collect())
 }
 
-/// Sorted tags recorded for `node_id` in `admin-fleet-tags.json`, included in member revision digests.
-pub fn node_tags_in(path: &Path, node_id: &str) -> Vec<String> {
-    let Ok(text) = std::fs::read_to_string(path) else { return Vec::new() };
-    let Ok(table) = serde_json::from_str::<serde_json::Map<String, Value>>(&text) else { return Vec::new() };
-    let Some(held) = table.get(node_id).and_then(Value::as_array) else { return Vec::new() };
-    let mut tags: Vec<String> = held.iter().filter_map(|item| item.as_str().map(str::to_string)).collect();
+fn read_tags(path: &Path) -> Option<BTreeMap<String, Vec<String>>> {
+    match std::fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).ok(),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Some(BTreeMap::new()),
+        Err(_) => None,
+    }
+}
+
+pub fn node_tags_in(path: &Path, node_id: &str) -> Option<Vec<String>> {
+    let mut tags = read_tags(path)?.remove(node_id).unwrap_or_default();
     tags.sort();
     tags.dedup();
-    tags
+    Some(tags)
 }
 
 fn fallback_tags_path(server: &Server) -> std::path::PathBuf {
@@ -467,46 +561,44 @@ pub fn fleet_selector(inputs: &Value) -> Option<Value> {
 /// The node IDs carrying `tag`, from the fleet's tag store or the primary's tag file; `None` when
 /// neither could be read.
 pub fn tag_holders(server: &Server, fleet: &dyn Fleet, tag: &str) -> Option<Vec<String>> {
-    fleet.tagged_nodes(tag).or_else(|| read_tagged_nodes(&fallback_tags_path(server), tag))
+    fleet.tagged_nodes(tag, &fallback_tags_path(server))
 }
 
 /// Resolves a `fleet.run` selector against live fleet inventory and tags into frozen member IDs, names and revisions.
 pub fn resolve_fleet_members(server: &Server, fleet: &dyn Fleet, inputs: &Value) -> Result<Vec<FleetMember>, &'static str> {
-    let known = fleet.nodes();
+    let known = fleet.complete_nodes().ok_or("fleet inventory unavailable")?;
     let tags_path = fallback_tags_path(server);
     let mut resolved = Vec::new();
     let mut seen = HashSet::new();
-    if let Some(items) = inputs.get("nodes").and_then(Value::as_array) {
-        for item in items {
-            let Some(wanted) = item.as_str() else { return Err("fleet members") };
-            let Some(node) = known.iter().find(|candidate| candidate.id == wanted || candidate.name == wanted) else {
-                return Err("unknown fleet member");
-            };
-            if seen.insert(node.id.clone()) {
-                let tags = node_tags_in(&tags_path, &node.id);
-                let revision = crate::auth::sha256_hex(&json!([fleet.node_revision(node), tags]).to_string());
-                resolved.push(FleetMember { id: node.id.clone(), name: node.name.clone(), revision });
-            }
+    let tags = read_tags(&tags_path).ok_or("fleet tags unavailable")?;
+    let tagged = inputs.get("tag").and_then(Value::as_str);
+    let selectors: Vec<String> = if let Some(items) = inputs.get("nodes").and_then(Value::as_array) {
+        items.iter().map(|item| item.as_str().map(str::to_owned)).collect::<Option<_>>().ok_or("fleet members")?
+    } else {
+        let tag = tagged.ok_or("fleet selector unavailable")?;
+        fleet.tagged_nodes(tag, &tags_path).ok_or("fleet tags unavailable")?
+    };
+    for wanted in selectors {
+        let node = unique_member(&known, &wanted).ok_or("unknown or ambiguous fleet member")?;
+        if tagged.is_some() && node.id != wanted {
+            return Err("unknown tagged member");
         }
-    } else if let Some(tag) = inputs.get("tag").and_then(Value::as_str) {
-        let Some(ids) = fleet.tagged_nodes(tag).or_else(|| read_tagged_nodes(&tags_path, tag)) else {
-            return Err("fleet tags unavailable");
-        };
-        for id in ids {
-            let Some(node) = known.iter().find(|candidate| candidate.id == id) else {
-                return Err("unknown tagged member");
-            };
-            if seen.insert(node.id.clone()) {
-                let tags = node_tags_in(&tags_path, &node.id);
-                let revision = crate::auth::sha256_hex(&json!([fleet.node_revision(node), tags]).to_string());
-                resolved.push(FleetMember { id: node.id.clone(), name: node.name.clone(), revision });
-            }
+        if seen.insert(node.id.clone()) {
+            let revision = fleet.node_revision(node).ok_or("fleet revision unavailable")?;
+            let revision = crate::auth::sha256_hex(&json!([revision, tags.get(&node.id)]).to_string());
+            resolved.push(FleetMember { id: node.id.clone(), name: node.name.clone(), revision });
         }
     }
     if resolved.is_empty() {
         return Err("empty fleet selection");
     }
     Ok(resolved)
+}
+
+/// The same member records back both the visible list and the final dispatch check.
+pub(super) fn list_members(server: &Server, fleet: &dyn Fleet, picks: &BTreeMap<String, Value>) -> Result<Vec<FleetMember>, &'static str> {
+    let Some(ids) = picks.values().find(|value| value.is_array()) else { return Ok(Vec::new()) };
+    resolve_fleet_members(server, fleet, &json!({ "nodes": ids }))
 }
 
 /// Replaces a `tag` selector with the frozen reviewed member IDs before runner dispatch so execution cannot drift.
@@ -557,6 +649,7 @@ pub struct Ticket {
     /// The node the action changes, resolved here (the primary for an account action).
     pub target: String,
     pub target_name: String,
+    pub picked_nodes: BTreeMap<String, Value>,
     pub action: String,
     pub hash: String,
     pub risk: String,
@@ -566,6 +659,11 @@ pub struct Ticket {
     pub members: Vec<FleetMember>,
     pub snapshot: Option<String>,
     pub words: String,
+    /// The undo the page offers after its success (`undo()`): the only review a spent ticket opens.
+    pub undo: Option<Value>,
+    /// The conversation review it was issued from (none for an undo): it is spent only while the session
+    /// still holds that review (x2-secrev-1473 round 4).
+    pub review: Option<String>,
     pub created: u64,
     /// The nonce of the submission that used it.
     pub used: Option<String>,
@@ -674,6 +772,36 @@ impl Desk {
         }
     }
 
+    /// Whether a spent ticket of this administrator offers its undo: only after the action succeeded (or
+    /// started its job) on `node`, within `UNDO_LIFETIME`, and only when `shown` accepts it. Takes nothing.
+    pub fn undo_offered(&self, user_id: &str, session: &str, id: &str, node: &str, now: u64, shown: impl Fn(&Value) -> bool) -> bool {
+        let Some(ticket) = self.tickets.get(id) else { return false };
+        let succeeded = matches!(ticket.outcome, Some(TicketOutcome::Succeeded { .. } | TicketOutcome::Job { .. }));
+        let fresh = now.saturating_sub(ticket.created) < UNDO_LIFETIME;
+        ticket.user_id == user_id && ticket.session == session && ticket.node == node && ticket.used.is_some() && succeeded && fresh
+            && ticket.undo.as_ref().is_some_and(&shown)
+    }
+
+    /// Takes the undo `from` offered (`undo_offered`), once. A later review from the same ticket finds no undo.
+    pub fn take_undo(&mut self, user_id: &str, session: &str, from: &str, node: &str, now: u64, shown: impl Fn(&Value) -> bool) -> Option<Value> {
+        if !self.undo_offered(user_id, session, from, node, now, shown) {
+            return None;
+        }
+        self.tickets.get_mut(from)?.undo.take()
+    }
+
+    /// Opens the review of the undo `from` offered, taking the offer in the same step: a review refused
+    /// before this point (an unavailable primary, a stale fleet) leaves the offer for a retry
+    /// (x2-secrev-1473 round 4). False, and nothing opened, when the offer is gone or no longer matches.
+    pub fn open_undo(&mut self, from: &str, id: String, ticket: Ticket, shown: impl Fn(&Value) -> bool) -> bool {
+        let (user_id, session, node, now) = (ticket.user_id.clone(), ticket.session.clone(), ticket.node.clone(), ticket.created);
+        if self.take_undo(&user_id, &session, from, &node, now, shown).is_none() {
+            return false;
+        }
+        self.open(id, ticket);
+        true
+    }
+
     /// Ends an unused ticket (mismatched or stale). Never removes an already-spent ticket's replay guard.
     pub fn burn(&mut self, user_id: &str, id: &str) -> bool {
         if self.tickets.get(id).is_some_and(|ticket| ticket.user_id == user_id && ticket.used.is_none()) {
@@ -719,10 +847,10 @@ impl Desk {
         }
     }
 
-    /// Marks the ticket used by `nonce`, once. False when it was used already or is gone.
-    pub fn spend(&mut self, user_id: &str, id: &str, nonce: &str) -> bool {
+    /// Marks the ticket used by `nonce`, once. Reads the clock at the point of spend.
+    pub fn spend(&mut self, user_id: &str, id: &str, nonce: &str, now: impl FnOnce() -> u64) -> bool {
         match self.tickets.get_mut(id) {
-            Some(ticket) if ticket.user_id == user_id && ticket.used.is_none() => {
+            Some(ticket) if ticket.user_id == user_id && ticket.used.is_none() && now().saturating_sub(ticket.created) < TICKET_LIFETIME => {
                 ticket.used = Some(nonce.to_string());
                 ticket.outcome = Some(TicketOutcome::Running);
                 true
@@ -827,12 +955,54 @@ pub(super) fn review(server: &Server, caller: &Caller, headers: &HeaderMap, byte
         }
         None => {}
     }
+    // A required switch left out is never read as off here unless that (action, input) was reviewed to mean
+    // "not asked for" (`ask::OFF_WHEN_LEFT_OUT`): a state the action writes or a benchmark safeguard is
+    // refused until it is given (x2-secrev-1473 round 2). The filled inputs are what the ticket binds,
+    // shows, audits and runs, so the card names every value the hash holds.
+    let inputs = match reviewed_inputs(catalogue, &action, &inputs) {
+        Ok(filled) => filled,
+        Err(left_out) => {
+            write(&unscreened, "-", None, &action, json!({}), "read", "refused: left_out");
+            return failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({ "refused": "left_out", "needs": left_out }));
+        }
+    };
+    let raw_node = body.get("node").and_then(Value::as_str).unwrap_or_default();
+    // A ticket is issued only for what the administrator was shown (x2-secrev-1473 round 3): the
+    // conversation's open review with this id, for this action on this node with the same inputs (every
+    // box-carried value, nested ones too), or the undo the page offered after this administrator's own
+    // successful box action in this session, once and within UNDO_LIFETIME. A card without either,
+    // expired, replaced, changed or already reviewed is stale.
+    let session = session_of(headers);
+    let stale = |detail: &str| {
+        write(&unscreened, "-", None, &action, json!({}), "read", "refused: ask_stale");
+        failure(StatusCode::CONFLICT, text::ASK_STALE, json!({ "refused": "ask_stale", "detail": detail }))
+    };
+    let shown_as = |reviewed: &Value| {
+        reviewed_inputs(catalogue, &action, reviewed).is_ok_and(|held| box_inputs(catalogue, &action, &held) == box_inputs(catalogue, &action, &inputs))
+    };
+    let offered = |offer: &Value| offer.get("action").and_then(Value::as_str) == Some(action.as_str()) && shown_as(offer.get("inputs").unwrap_or(&json!({})));
+    let from_review = body.get("review").and_then(Value::as_str).map(str::to_string);
+    let from_undo = body.get("undo").and_then(Value::as_str).map(str::to_string);
+    match (body.get("review").and_then(Value::as_str), body.get("undo").and_then(Value::as_str)) {
+        (Some(id), None) => {
+            let Some(held) = admin.conversations.review(&session, &caller.user_id, id, now) else {
+                return stale("the review is no longer open");
+            };
+            if held.action != action || held.node != raw_node || !shown_as(&held.inputs) {
+                return stale("the card differs from the review");
+            }
+        }
+        (None, Some(id)) => {
+            if !admin.ask().undo_offered(&caller.user_id, &session, id, raw_node, now, offered) {
+                return stale("no undo is offered for this card");
+            }
+        }
+        _ => return stale("a card names the review it was shown"),
+    }
     let asked = Caller { ask: Some(words.clone()), ..caller.clone() };
     let shown = audit::redact(catalogue, &action, &inputs);
     let parts = admin.parts();
-    let nodes = parts.fleet.nodes();
-    let raw_node = body.get("node").and_then(Value::as_str).unwrap_or_default();
-    let Some(selected) = nodes.iter().find(|known| known.id == raw_node).map(|known| known.id.clone()) else {
+    let Some(selected) = parts.fleet.reviewed_node(raw_node).map(|known| known.id) else {
         write(&asked, "-", None, &action, shown, "read", "refused: unknown review node");
         return failure(StatusCode::BAD_REQUEST, text::UNKNOWN_NODE, json!({ "refused": "unknown_node" }));
     };
@@ -855,6 +1025,10 @@ pub(super) fn review(server: &Server, caller: &Caller, headers: &HeaderMap, byte
         selected.clone()
     };
     let selected_audit = (selected != target).then_some(selected.as_str());
+    let Some(picked_nodes) = live_picks(catalogue, &action, &inputs, parts.fleet.as_ref(), &target) else {
+        write(&asked, &target, selected_audit, &action, shown, &risk, "refused: stale review target");
+        return failure(StatusCode::CONFLICT, text::ASK_STALE, json!({ "refused": "ask_stale" }));
+    };
     let (selector, members, snapshot) = if action == "fleet.run" {
         match resolve_fleet_members(server, parts.fleet.as_ref(), &inputs) {
             Ok(members) => {
@@ -867,13 +1041,20 @@ pub(super) fn review(server: &Server, caller: &Caller, headers: &HeaderMap, byte
             }
         }
     } else {
-        (None, Vec::new(), None)
+        let Ok(members) = list_members(server, parts.fleet.as_ref(), &picked_nodes) else {
+            write(&asked, &target, selected_audit, &action, shown, &risk, "refused: stale review target");
+            return failure(StatusCode::CONFLICT, text::ASK_STALE, json!({ "refused": "ask_stale" }));
+        };
+        (None, members, None)
     };
-    let target_name = nodes.iter().find(|known| known.id == target).map(|known| known.name.clone()).unwrap_or_default();
+    let Some(target_name) = parts.fleet.reviewed_node(&target).map(|node| node.name) else {
+        write(&asked, &target, selected_audit, &action, shown, &risk, "refused: stale review target");
+        return failure(StatusCode::CONFLICT, text::ASK_STALE, json!({ "refused": "ask_stale" }));
+    };
     let confirm = confirmation(catalogue, &action, &inputs, &risk, &target_name);
     let step_up = super::needs_step_up(&action, &risk, caller.reach);
     let id = new_ticket_id();
-    let target_card = if action == "fleet.run" {
+    let target_card = if !members.is_empty() {
         json!({
             "id": target,
             "name": target_name,
@@ -884,28 +1065,48 @@ pub(super) fn review(server: &Server, caller: &Caller, headers: &HeaderMap, byte
     } else {
         json!({ "id": target, "name": target_name, "scope": if accounts { "primary" } else { "node" } })
     };
-    admin.ask().open(
-        id.clone(),
-        Ticket {
-            user_id: caller.user_id.clone(),
-            session: session_of(headers),
-            node: selected.clone(),
-            target: target.clone(),
-            target_name: target_name.clone(),
-            action: action.clone(),
-            hash: inputs_hash(catalogue, &action, &inputs),
-            risk: risk.clone(),
-            confirm: confirm.as_ref().map(|(_, phrase)| phrase.clone()),
-            selector,
-            members,
-            snapshot,
-            words,
-            created: now,
-            used: None,
-            outcome: None,
-            wrong: 0,
-        },
-    );
+    let ticket = Ticket {
+        user_id: caller.user_id.clone(),
+        session: session_of(headers),
+        node: selected.clone(),
+        target: target.clone(),
+        target_name: target_name.clone(),
+        picked_nodes,
+        action: action.clone(),
+        hash: inputs_hash(catalogue, &action, &inputs),
+        risk: risk.clone(),
+        confirm: confirm.as_ref().map(|(_, phrase)| phrase.clone()),
+        selector,
+        members,
+        snapshot,
+        words,
+        undo: undo(catalogue, &action, &inputs),
+        review: from_review.clone(),
+        created: now,
+        used: None,
+        outcome: None,
+        wrong: 0,
+    };
+    match from_undo {
+        Some(from) => {
+            if !admin.ask().open_undo(&from, id.clone(), ticket, offered) {
+                write(&asked, &target, selected_audit, &action, shown, &risk, "refused: ask_stale");
+                return failure(StatusCode::CONFLICT, text::ASK_STALE, json!({ "refused": "ask_stale", "detail": "no undo is offered for this card" }));
+            }
+        }
+        None => {
+            // Inserted only while the review it was checked against is still the session's, under the
+            // conversation lock: one discarded or replaced since the check above issues nothing (x2-secrev-1473 round 5).
+            let from = from_review.as_deref().unwrap_or_default();
+            let mut desk = admin.ask();
+            let issued = admin.conversations.while_open(&session, &caller.user_id, from, || admin.clock.now(), || desk.open(id.clone(), ticket));
+            drop(desk);
+            if !issued {
+                write(&asked, &target, selected_audit, &action, shown, &risk, "refused: ask_stale");
+                return failure(StatusCode::CONFLICT, text::ASK_STALE, json!({ "refused": "ask_stale", "detail": "the review is no longer open" }));
+            }
+        }
+    }
     write(&asked, &target, selected_audit, &action, shown.clone(), &risk, "reviewed");
     answer(
         StatusCode::OK,
@@ -935,11 +1136,47 @@ pub(super) fn cancel(server: &Server, caller: &Caller, headers: &HeaderMap, byte
         return failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({}));
     };
     let id = body.get("ticket").and_then(Value::as_str).unwrap_or_default().to_string();
+    let review = body.get("review").and_then(Value::as_str).map(str::to_string);
+    let intent = body.get("intent").and_then(Value::as_bool) == Some(true);
+    let has_ticket = body.contains_key("ticket");
+    let has_review = body.contains_key("review");
+    let valid_target = (has_ticket != has_review) || (intent && has_ticket && has_review);
     body.insert("type".to_string(), json!("admin/askCancel"));
-    if catalogue.vet_message(&Value::Object(body), &AdminLists::new()).is_err() {
+    if !valid_target || (intent && !has_review) || catalogue.vet_message(&Value::Object(body), &AdminLists::new()).is_err() {
         return failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({}));
     }
-    let (mut cancel_state, mut receipt) = server.admin.ask().cancel(&caller.user_id, &session_of(headers), &id);
+    let session = session_of(headers);
+    let (mut cancel_state, mut receipt) = {
+        // Desk first, then conversation, matching issue/spend. An explicit Discard follows reissues;
+        // cleanup of a replaced card or ticket only addresses its exact originating review.
+        let mut desk = server.admin.ask();
+        let found = desk.lookup(&caller.user_id, &session, &id);
+        if has_ticket && let (Some(review), Lookup::Found(ticket)) = (&review, &found)
+            && ticket.review.as_ref() != Some(review)
+        {
+            return failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({}));
+        }
+        let ticket_in_session = matches!(&found, Lookup::Found(_));
+        let dropped = match (&review, found) {
+            (Some(review), _) => server.admin.conversations.dismiss_review(&session, &caller.user_id, review, intent),
+            (None, Lookup::Found(Ticket { review: Some(from), .. })) => server.admin.conversations.drop_review_id(&session, &caller.user_id, &from),
+            _ => false,
+        };
+        if !has_ticket {
+            let state = if dropped { "cancelled" } else { "unknown" };
+            return answer(StatusCode::OK, json!({ "ok": true, "cancelled": dropped, "state": state }));
+        }
+        if intent && dropped {
+            // The spent ticket of an intent cannot have a live review or successor. Its unspent ticket,
+            // if still in the desk, can be removed now even if a submission was preparing to spend it.
+            if ticket_in_session {
+                desk.burn(&caller.user_id, &id);
+            }
+            (CancelState::Cancelled, None)
+        } else {
+            desk.cancel(&caller.user_id, &session, &id)
+        }
+    };
     if matches!(cancel_state, CancelState::Unknown) {
         // The ticket is gone from memory (a restart): one handed to the runner was used, never "nothing ran".
         let now = server.admin.clock.now();
@@ -986,6 +1223,52 @@ pub(super) fn cancel(server: &Server, caller: &Caller, headers: &HeaderMap, byte
 mod tests {
     use super::*;
     use crate::policy::Policy;
+
+    /// x2-secrev-1473 round 2, High: a review never reads a left-out state switch or benchmark safeguard
+    /// as off; only the reviewed flags are filled, and the filled value is what the ticket hashes and shows.
+    #[test]
+    fn a_review_fills_only_the_reviewed_flags_and_refuses_a_left_out_state() {
+        let catalogue = &Policy::embedded().admin_actions;
+        for (action, given, switch) in [
+            ("placement.set", json!({ "node": "node-1" }), "accepts"),
+            ("labs.set", json!({ "switch": "beta" }), "on"),
+            ("node.primary", json!({}), "self"),
+            ("swe-bench.setup", json!({}), "validate"),
+            ("swe-bench.build-images", json!({}), "validate"),
+            ("swe-bench.run", json!({}), "loopGuard"),
+            ("swe-bench.run", json!({}), "testGuard"),
+            ("swe-bench.run", json!({}), "finishCheck"),
+        ] {
+            let left_out = reviewed_inputs(catalogue, action, &given).expect_err(action);
+            assert!(left_out.iter().any(|name| name == switch), "{action} {switch}: {left_out:?}");
+        }
+        let mut on = json!({ "node": "node-1", "accepts": false });
+        assert_eq!(reviewed_inputs(catalogue, "placement.set", &on).unwrap(), on, "said off stays off");
+        on["accepts"] = json!(true);
+        assert_eq!(reviewed_inputs(catalogue, "placement.set", &on).unwrap(), on);
+        // The reviewed flags left out are off, and the ticket binds and shows exactly that.
+        let build = reviewed_inputs(catalogue, "codex.build", &json!({})).unwrap();
+        assert_eq!(build, json!({ "force": false, "noAudit": false }));
+        assert_eq!(inputs_hash(catalogue, "codex.build", &build), inputs_hash(catalogue, "codex.build", &json!({})));
+        // fleet.run carries another action's inputs: held to the same rule.
+        let fleet = json!({ "action": "labs.set", "inputs": { "switch": "beta" } });
+        assert_eq!(reviewed_inputs(catalogue, "fleet.run", &fleet).expect_err("nested"), vec!["inputs.on".to_string()]);
+    }
+
+    #[test]
+    fn both_node_pickers_bind_independently() {
+        let catalogue = &Policy::embedded().admin_actions;
+        let nodes = [
+            super::super::NodeInfo { id: "n1".into(), name: "primary".into() },
+            super::super::NodeInfo { id: "n2".into(), name: "member".into() },
+        ];
+        let picks = |inputs: Value| picked_nodes(catalogue, "node.power-config.node", &inputs, &nodes, None).unwrap();
+        assert_eq!(picks(json!({ "name": "member" })), BTreeMap::from([("name".into(), "n2".into())]));
+        assert_eq!(picks(json!({ "name": "member", "via": "n1" })), BTreeMap::from([("name".into(), "n2".into()), ("via".into(), "n1".into())]));
+        let mut collision = nodes.clone();
+        collision[1].name = nodes[0].id.clone();
+        assert!(picked_nodes(catalogue, "node.remove", &json!({ "name": "n1" }), &collision, None).is_none());
+    }
 
     #[test]
     fn credentials_are_refused_and_ordinary_requests_pass() {
@@ -1116,8 +1399,8 @@ mod tests {
     fn one_review_at_a_time_and_six_a_minute() {
         let mut desk = Desk::default();
         let ticket = |user: &str, created: u64| Ticket {
-            user_id: user.into(), session: "s".into(), node: "n".into(), target: "n".into(), target_name: "studio".into(), action: "node.disable".into(), hash: String::new(),
-            risk: "danger".into(), confirm: Some("studio".into()), selector: None, members: Vec::new(), snapshot: None, words: "w".into(), created, used: None, outcome: None, wrong: 0,
+            user_id: user.into(), session: "s".into(), node: "n".into(), target: "n".into(), target_name: "studio".into(), picked_nodes: BTreeMap::new(), action: "node.disable".into(), hash: String::new(),
+            risk: "danger".into(), confirm: Some("studio".into()), selector: None, members: Vec::new(), snapshot: None, words: "w".into(), undo: None, review: None, created, used: None, outcome: None, wrong: 0,
         };
         desk.open("a".into(), ticket("u1", 0));
         desk.open("b".into(), ticket("u1", 1));
@@ -1125,8 +1408,9 @@ mod tests {
         assert!(matches!(desk.lookup("u1", "s", "a"), Lookup::Unknown), "a new review replaces the pending one");
         assert!(matches!(desk.lookup("u2", "s", "b"), Lookup::Unknown), "another admin's ticket is unknown");
         assert!(matches!(desk.lookup("u1", "another session", "b"), Lookup::Unknown), "a review stays in its session");
-        assert!(desk.spend("u1", "b", "n1"));
-        assert!(!desk.spend("u1", "b", "n2"), "a ticket is spent once");
+        assert!(!desk.spend("u1", "b", "expired", || 1 + TICKET_LIFETIME), "the cutoff applies at spend");
+        assert!(desk.spend("u1", "b", "n1", || 21));
+        assert!(!desk.spend("u1", "b", "n2", || 21), "a ticket is spent once");
         assert_eq!(desk.cancel("u1", "s", "b").0, CancelState::Running, "an in-flight ticket reports running");
         desk.finish("u1", "b", "n1", TicketOutcome::Succeeded { summary: "done".into() });
         assert_eq!(
@@ -1152,5 +1436,80 @@ mod tests {
         assert!(matches!(desk.lookup("u1", "s", "b"), Lookup::Unknown));
         let id = new_ticket_id();
         assert!(id.len() == 36 && id.as_bytes()[14] == b'4' && id == id.to_ascii_lowercase());
+    }
+
+    #[test]
+    fn ticket_expiry_is_checked_at_spend_for_both_origins() {
+        let clock = super::super::lock::Clock::default();
+        for review in [None, Some("rv-source".into())] {
+            let mut desk = Desk::default();
+            let ticket = Ticket {
+                user_id: "u1".into(), session: "s".into(), node: "n".into(), target: "n".into(),
+                target_name: "studio".into(), action: "chat.stop".into(), hash: String::new(),
+                risk: "change".into(), confirm: None, selector: None, members: Vec::new(), picked_nodes: BTreeMap::new(), snapshot: None,
+                words: String::new(), undo: None, review, created: clock.now(), used: None, outcome: None, wrong: 0,
+            };
+            desk.open("t".into(), ticket);
+            clock.advance(TICKET_LIFETIME);
+            assert!(!desk.spend("u1", "t", "nonce", || clock.now()));
+            assert!(matches!(desk.lookup("u1", "s", "t"), Lookup::Found(Ticket { used: None, outcome: None, .. })));
+        }
+    }
+
+    #[test]
+    fn a_spent_ticket_opens_its_undo_once_for_its_card_and_only_for_a_while() {
+        let mut desk = Desk::default();
+        let offer = json!({ "action": "node.user.restore", "inputs": { "name": "ana" } });
+        let ticket = |created: u64| Ticket {
+            user_id: "u1".into(), session: "s".into(), node: "n".into(), target: "n".into(), target_name: "studio".into(), picked_nodes: BTreeMap::new(), action: "node.user.remove".into(), hash: String::new(),
+            risk: "danger".into(), confirm: Some("ana".into()), selector: None, members: Vec::new(), snapshot: None, words: "w".into(), undo: Some(offer.clone()), review: None, created, used: None, outcome: None, wrong: 0,
+        };
+        let any = |_: &Value| true;
+        desk.open("a".into(), ticket(0));
+        assert_eq!(desk.take_undo("u1", "s", "a", "n", 1, any), None, "a ticket that never ran offers no undo");
+        assert!(desk.spend("u1", "a", "k1", || 21));
+        assert_eq!(desk.take_undo("u1", "s", "a", "n", 1, any), None, "nor one still running");
+        desk.finish("u1", "a", "k1", TicketOutcome::Failed { summary: String::new() });
+        assert_eq!(desk.take_undo("u1", "s", "a", "n", 1, any), None, "nor one that failed");
+        desk.finish("u1", "a", "k1", TicketOutcome::Succeeded { summary: "done".into() });
+        assert_eq!(desk.take_undo("u2", "s", "a", "n", 1, any), None, "another administrator's");
+        assert_eq!(desk.take_undo("u1", "other", "a", "n", 1, any), None, "another session's");
+        assert_eq!(desk.take_undo("u1", "s", "a", "elsewhere", 1, any), None, "another node's");
+        assert_eq!(desk.take_undo("u1", "s", "a", "n", 1, |_: &Value| false), None, "a card other than the offer");
+        assert_eq!(desk.take_undo("u1", "s", "a", "n", 2, |shown: &Value| shown == &offer), Some(offer.clone()), "the offer, after the mismatches");
+        assert_eq!(desk.take_undo("u1", "s", "a", "n", 3, any), None, "once");
+        desk.open("b".into(), ticket(10));
+        assert!(desk.spend("u1", "b", "k2", || 21));
+        desk.finish("u1", "b", "k2", TicketOutcome::Job { job: "j".into() });
+        assert_eq!(desk.take_undo("u1", "s", "b", "n", 10 + UNDO_LIFETIME, any), None, "aged out");
+        desk.open("c".into(), ticket(20));
+        assert!(desk.spend("u1", "c", "k3", || 21));
+        desk.finish("u1", "c", "k3", TicketOutcome::Job { job: "j".into() });
+        assert_eq!(desk.take_undo("u1", "s", "c", "n", 20 + UNDO_LIFETIME - 1, any), Some(offer), "a started job offers it too, until the bound");
+    }
+
+    #[test]
+    fn an_undo_offer_is_taken_only_by_the_review_it_opens() {
+        let mut desk = Desk::default();
+        let offer = json!({ "action": "node.user.restore", "inputs": { "name": "ana" } });
+        let ticket = |created: u64, undo: Option<Value>| Ticket {
+            user_id: "u1".into(), session: "s".into(), node: "n".into(), target: "n".into(), target_name: "studio".into(), picked_nodes: BTreeMap::new(), action: "node.user.remove".into(), hash: String::new(),
+            risk: "danger".into(), confirm: None, selector: None, members: Vec::new(), snapshot: None, words: "w".into(), undo, review: None, created, used: None, outcome: None, wrong: 0,
+        };
+        let any = |_: &Value| true;
+        desk.open("a".into(), ticket(0, Some(offer.clone())));
+        assert!(desk.spend("u1", "a", "k1", || 21));
+        desk.finish("u1", "a", "k1", TicketOutcome::Succeeded { summary: "done".into() });
+        // The route checks first and opens last: a review refused in between (the primary unavailable)
+        // leaves the offer for the retry.
+        assert!(desk.undo_offered("u1", "s", "a", "n", 1, any));
+        assert!(desk.undo_offered("u1", "s", "a", "n", 2, any), "checking takes nothing");
+        assert!(!desk.open_undo("a", "x".into(), ticket(2, None), |_: &Value| false), "a card other than the offer opens nothing");
+        assert!(matches!(desk.lookup("u1", "s", "x"), Lookup::Unknown));
+        assert!(desk.open_undo("a", "b".into(), ticket(2, None), |shown: &Value| shown == &offer), "the retry opens it");
+        assert!(matches!(desk.lookup("u1", "s", "b"), Lookup::Found(_)));
+        assert!(!desk.undo_offered("u1", "s", "a", "n", 3, any), "taken with the review it opened");
+        assert!(!desk.open_undo("a", "c".into(), ticket(3, None), any), "once");
+        assert!(matches!(desk.lookup("u1", "s", "c"), Lookup::Unknown));
     }
 }

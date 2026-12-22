@@ -16,7 +16,8 @@ def test_pages_are_in_nav_and_labelled_planned() -> None:
     nav = (ROOT / "mkdocs.yml").read_text(encoding="utf-8")
     for name in PAGES:
         assert f"nodes/{name}.md" in nav
-        assert "Planned for 0.9.11" in _text(name)
+        assert "Planned" in _text(name)
+        assert "0.9.1" not in _text(name)
         assert "New in 0.9.10" not in _text(name)
 
 
@@ -61,4 +62,4 @@ def test_planned_pages_render_links_to_the_shipped_node_instructions():
         paragraph = _text(page).split("\n\n")[1]
         rendered = ElementTree.fromstring(markdown.markdown(paragraph, extensions=["md_in_html"]))
         assert [a.get("href") for a in rendered.iter("a")] == [target]
-        assert rendered.findtext("strong") == "Planned for 0.9.11"
+        assert rendered.findtext("strong") == "Planned"

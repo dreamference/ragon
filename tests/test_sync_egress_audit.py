@@ -15,7 +15,7 @@ import pytest
 
 from dreamference.audit import EgressAudit, StraceParser, SyncEgressAudit
 from dreamference.audit.egress_verdict import FAIL, PASS, TRACE_FAILED
-from dreamference.audit.sync_egress_audit import EXEC_ID, THREAD_ID
+from dreamference.audit.sync_egress_audit import EXEC_ID, PAIRING_CODE, THREAD_ID
 from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
 
 PORT = 41234
@@ -64,7 +64,7 @@ def test_the_device_holds_an_interactive_thread_and_an_exec_session(tmp_path):
     SyncEgressAudit.rollout(str(tmp_path), THREAD_ID, "vscode", "hello")
     files = sorted(Path(tmp_path, "sessions/2015/10/22").iterdir())
     assert [file.name for file in files] == [f"rollout-2020-10-22T10-00-00-{THREAD_ID}.jsonl"]
-    first = json.loads(files[0].read_text().splitlines()[0])
+    first = json.loads(files[0].read_text(encoding="utf-8").splitlines()[0])
     assert first["type"] == "session_meta" and first["payload"]["source"] == "vscode"
     assert THREAD_ID != EXEC_ID
 
@@ -86,15 +86,18 @@ def test_sync_egress_audit_trace_pairs_a_device_and_traces_its_agent_with_the_no
         f"echo \"$HOME|$DREAMFERENCE_VLLM_HOST|$*\" >> '{calls}'\n"
         'case "$1 $2" in\n'
         "  'web serve') mkdir -p \"$CODEX_HOME/web\"; echo '{}' > \"$CODEX_HOME/web/server.json\"; exec sleep 30 ;;\n"
-        "  'web pair') echo 'Pairing code: 1234 5678' ;;\n"
+        "  'web pair') echo 'type this code: 1234 5678' ;;\n"
         '  \'sync agent\') hub="$(dirname "$HOME")/node/.ragon/sync/hub/rollouts"; mkdir -p "$hub";'
         f" echo '{{}}' > \"$hub/{THREAD_ID}.json\" ;;\n"
-        "esac\nexit 0\n"
+        "esac\nexit 0\n",
+        encoding="utf-8",
     )
     ragon.chmod(ragon.stat().st_mode | stat.S_IEXEC)
     strace = tmp_path / "strace"
     # The stand-in strace runs what follows its `-o <file>` argument.
-    strace.write_text('#!/bin/sh\nwhile [ "$1" != -o ]; do shift; done; shift 2; exec "$@"\n')
+    strace.write_text(
+        '#!/bin/sh\nwhile [ "$1" != -o ]; do shift; done; shift 2; exec "$@"\n', encoding="utf-8"
+    )
     strace.chmod(strace.stat().st_mode | stat.S_IEXEC)
     monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
     work = tmp_path / "work"
@@ -102,7 +105,7 @@ def test_sync_egress_audit_trace_pairs_a_device_and_traces_its_agent_with_the_no
     with patch.object(EgressAudit, "free_port", return_value=PORT):
         _, port, published, exec_held, outputs = SyncEgressAudit.trace(str(ragon), str(work))
     assert (port, published, exec_held) == (PORT, True, True)
-    lines = calls.read_text().splitlines()
+    lines = calls.read_text(encoding="utf-8").splitlines()
     commands = [line.split("|")[2] for line in lines]
     assert commands == [
         f"web serve --port {PORT}",
@@ -117,7 +120,9 @@ def test_sync_egress_audit_trace_pairs_a_device_and_traces_its_agent_with_the_no
         homes[0].endswith("/node") and homes[3].endswith("/device") and homes[4].endswith("/device")
     )
     assert lines[4].split("|")[1] == "http://127.0.0.1:8000"
-    assert (work / "node/.config/dreamference/node-id").read_text().strip() == "audit-node"
+    assert (work / "node/.config/dreamference/node-id").read_text(
+        encoding="utf-8"
+    ).strip() == "audit-node"
     assert Path(
         work, f"device/.ragon/sessions/2015/10/22/rollout-2020-10-22T10-00-00-{EXEC_ID}.jsonl"
     ).is_file()
@@ -174,7 +179,7 @@ def test_a_cycle_cut_off_at_the_timeout_is_a_failed_trace_and_leaves_nothing_run
         "sh", ["-c", f"sleep 30 & echo $! > '{child}'; wait"], {**os.environ, "HOME": str(tmp_path)}
     )
     assert said.startswith(sync_egress_audit.TIMED_OUT)
-    pid = int(child.read_text())
+    pid = int(child.read_text(encoding="utf-8"))
     time.sleep(0.2)
     with pytest.raises(ProcessLookupError):
         os.kill(pid, 0)
@@ -261,3 +266,10 @@ def test_sync_egress_audit_trace_retries_the_kill_when_the_hub_is_already_gone(t
         _, _, published, exec_held, outputs = SyncEgressAudit.trace("ragon", str(work))
     assert len(kills) == 2 and (published, exec_held) == (False, True)
     assert set(outputs) == {"hub", "pair", "agent"}
+
+
+def test_the_code_pattern_matches_what_web_pair_prints() -> None:
+    """The stand-ins above print the line themselves; the real one is in the web crate."""
+    source = (Path(__file__).parent.parent / "ragon-rs/web/src/cli.rs").read_text()
+    assert "type this code: {} {}" in source
+    assert PAIRING_CODE.search("then type this code: 1234 5678").groups() == ("1234", "5678")

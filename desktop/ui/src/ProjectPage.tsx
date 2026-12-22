@@ -3,7 +3,7 @@
 // the collection knowledge.ts keeps), and its questions. Editing stays in the project dialog
 // (ProjectDialog.tsx); adding files here goes through the same main-process call.
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import * as bridge from "./bridge";
 import { humanBytes } from "./SettingsDialog";
@@ -34,20 +34,28 @@ export function ProjectPage(props: {
   onEdit: () => void;
   onLeave: () => void;
   notice: (error: unknown) => void;
+  /** Counts the changes made to knowledge files elsewhere (Edit project, over this page): each reads them again. */
+  knowledgeChanges?: number;
 }) {
   const [files, setFiles] = useState<KnowledgeFile[] | null>(null);
   const [collection, setCollection] = useState<bridge.DocsCollection | null>(null);
   const id = props.project.id;
+  const changes = props.knowledgeChanges ?? 0;
+  const seen = useRef(changes);
   const readStatus = () => bridge.docs.status().then((status) => setCollection(status.collections.find((entry) => entry.name === knowledgeCollection(id)) ?? null)).catch(() => {});
   useEffect(() => {
     let current = true;
     if (!bridge.knowledge.available()) return setFiles([]);
-    bridge.knowledge.list(id).then((found) => current && setFiles(found)).catch(() => current && setFiles([]));
+    bridge.knowledge.list(id).then((found) => current && setFiles(found)).catch(() => current && setFiles((known) => known ?? []));
     void readStatus();
+    // A change is indexed in the background, as added files are: its state is read again once that had time.
+    const later = changes === seen.current ? null : setTimeout(() => void readStatus(), 1500);
+    seen.current = changes;
     return () => {
       current = false;
+      if (later) clearTimeout(later);
     };
-  }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [id, changes]); // eslint-disable-line react-hooks/exhaustive-deps
   /** Files added: listed at once; the collection's state once the main process has had it indexed. */
   const addFiles = () => bridge.knowledge.add(id).then((found) => {
     setFiles(found);

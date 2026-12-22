@@ -988,4 +988,53 @@ mod tests {
         assert_eq!(b64(&[1, 2, 3, 250]), "AQID-g");
         assert_eq!(b64_to_hex("AQID-g").as_deref(), Some("010203fa"));
     }
+
+    #[test]
+    fn names_compare_by_pep_503_and_only_any_platform_python_3_wheels_are_pure() {
+        assert_eq!(normalize("Foo_Bar.baz"), "foo-bar-baz");
+        assert_eq!(normalize("a--b__c..d-_."), "a-b-c-d-");
+        assert_eq!(normalize("Ünï"), "ünï");
+        assert_eq!(normalize(""), "");
+        assert!(is_pure_python("pkg-1.0-py3-none-any.whl"));
+        assert!(is_pure_python("pkg-1.0-py2.py3-none-any.whl"));
+        assert!(is_pure_python("pkg-1.0-cp3.py312-none-any.whl"));
+        assert!(!is_pure_python("pkg-1.0-py3-none-manylinux1_x86_64.whl"));
+        assert!(!is_pure_python("pkg-1.0-cp312-cp312-any.whl"));
+        assert!(!is_pure_python("pkg-1.0-py3-abi3-any.whl"));
+        assert!(!is_pure_python("pkg-1.0-py2-none-any.whl"));
+        assert!(!is_pure_python("pkg.whl"));
+        assert!(!is_pure_python("none-any.whl"));
+    }
+
+    #[test]
+    fn headers_stop_at_the_first_blank_line_and_return_the_first_value() {
+        let text = "Name: a\nVersion:  1.0 \nName: b\n\nName: body\nSummary: x\n";
+        assert_eq!(header(text, "Name").as_deref(), Some("a"));
+        assert_eq!(header(text, "Version").as_deref(), Some("1.0"));
+        assert_eq!(header(text, "Summary"), None);
+        assert_eq!(header(text, "Nam"), None, "a key is whole, followed by a colon");
+        assert_eq!(header("", "Name"), None);
+    }
+
+    #[test]
+    fn record_lines_split_on_quoted_commas_and_are_checked_strictly() {
+        assert_eq!(split_csv("a,b,c"), ["a", "b", "c"]);
+        assert_eq!(split_csv(r#""a,b",x,"say ""hi""""#), ["a,b", "x", r#"say "hi""#]);
+        assert_eq!(split_csv("p,,"), ["p", "", ""]);
+        assert_eq!(split_csv(""), [""]);
+
+        let ok = parse_record("a.py,sha256=AQID,3\n\n  \nd/RECORD,,\n").unwrap();
+        assert_eq!(ok.len(), 2);
+        assert_eq!(ok["a.py"].as_deref(), Some("010203"));
+        assert_eq!(ok["d/RECORD"], None);
+        let quoted = parse_record("\"a,b.py\",sha256=AQID,3\n").unwrap();
+        assert!(quoted.contains_key("a,b.py"));
+
+        let err = |text: &str| parse_record(text).unwrap_err();
+        assert!(err("only-a-path\n").contains("malformed"));
+        assert!(err("a.py,nohashsign,3\n").contains("malformed"));
+        assert!(err("a.py,md5=AQID,3\n").contains("md5") && err("a.py,md5=AQID,3\n").contains("only sha256"));
+        assert!(err("a.py,sha256=A*B,3\n").contains("unreadable digest"));
+        assert!(err("a.py,sha256=AQID,3\na.py,sha256=AQID,3\n").contains("twice"));
+    }
 }

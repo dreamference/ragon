@@ -482,6 +482,27 @@ function formatTomlScalarOrValue(key: string, value: unknown): string {
   return stringifyToml({ [key]: value }).trimEnd();
 }
 
+/** The line after the array that starts at `lines[index]` (its value begins at `column` of the trimmed line): brackets inside strings and comments do not count. */
+function arrayEnd(lines: string[], index: number, column: number): number {
+  let depth = 0;
+  let quote: string | null = null;
+  for (let at = index; at < lines.length; at += 1) {
+    const text = at === index ? lines[at].trim().slice(column) : lines[at];
+    for (let i = 0; i < text.length; i += 1) {
+      const ch = text[i];
+      if (quote) {
+        if (quote === '"' && ch === "\\") i += 1;
+        else if (ch === quote) quote = null;
+      } else if (ch === '"' || ch === "'") quote = ch;
+      else if (ch === "#") break;
+      else if (ch === "[") depth += 1;
+      else if (ch === "]" && --depth === 0) return at + 1;
+    }
+    quote = null;
+  }
+  return lines.length;
+}
+
 /**
  * Updates only the top-level keys present in `updates` inside `rawToml`, preserving comments,
  * blank lines, key ordering and unknown keys byte-for-byte (§3.1, §6.3).
@@ -519,9 +540,8 @@ export function patchTomlPreservingFormat(rawToml: string, updates: Record<strin
         } else if (rhs.startsWith("'''") && !rhs.slice(3).includes("'''")) {
           while (end < lines.length && !lines[end].includes("'''")) end += 1;
           if (end < lines.length) end += 1;
-        } else if (rhs.startsWith("[") && !rhs.includes("]")) {
-          while (end < lines.length && !lines[end].includes("]")) end += 1;
-          if (end < lines.length) end += 1;
+        } else if (rhs.startsWith("[")) {
+          end = arrayEnd(lines, index, trimmed.length - trimmed.slice(match[0].length).trimStart().length);
         }
         if (removals.has(key)) {
           placed.add(key);
@@ -534,6 +554,10 @@ export function patchTomlPreservingFormat(rawToml: string, updates: Record<strin
           index = end;
           continue;
         }
+        // A value that spans lines stays as it is: its inner lines are not keys or tables of this file.
+        out.push(...lines.slice(index, end));
+        index = end;
+        continue;
       }
     }
     out.push(line);
@@ -1015,8 +1039,10 @@ function issueWebLoginCode(codexHome: string): { code: string; target: string } 
   const code = crypto.randomBytes(16).toString("hex");
   const hash = crypto.createHash("sha256").update(code, "utf8").digest("hex");
   const expires = Math.floor(Date.now() / 1000) + LOGIN_CODE_LIFETIME_SECS;
-  const target = path.join(codexHome, "web", "logins", hash);
-  atomicWrite(target, JSON.stringify({ expires }));
+  // A folder of the app's own (ragon-rs/web/src/auth.rs `take_app_code`): a ragon web older than the
+  // app's session trades any code in `web/logins` for a session of its whole UI, and never sees this one.
+  const target = path.join(codexHome, "web", "app-logins", hash);
+  atomicWrite(target, JSON.stringify({ expires, purpose: "app" }));
   return { code, target };
 }
 
@@ -1061,53 +1087,177 @@ function loopbackRequest(
   });
 }
 
-let cachedSession: { codexHome: string; port: number; cookie: string } | null = null;
+const APP_HEADER = "X-Ragon-App";
+const APP_COOKIE = "ragon_app_session";
 
-async function signInLocalWeb(codexHome: string, port: number): Promise<string | null> {
+interface AppSession {
+  codexHome: string;
+  port: number;
+  cookie: string;
+  /** The sign-in's request, left open: `ragon web` ends the session when it closes. */
+  request: http.ClientRequest;
+}
+
+let cachedSession: AppSession | null = null;
+let signingIn: { codexHome: string; port: number; result: Promise<AppSession | null> } | null = null;
+
+/** Ends the app's session with `ragon web`: on quitting, and before another one is asked for. */
+export function closeLocalWebSession(): void {
+  const held = cachedSession;
+  cachedSession = null;
+  held?.request.destroy();
+}
+
+/** `ragon web` runs here and gave the app no session: said to the user, never papered over with the local store. */
+export class LocalWebRefused extends Error {}
+
+/** It refused the app's account: signed out, another account, or a sign-in that ran out while the app was idle. */
+class LocalWebNeedsSignIn extends LocalWebRefused {}
+
+/** Renews the app's own sign-in where it only ran out (`ragon login status` does); main.ts gives it. */
+export type RenewSignIn = () => Promise<unknown>;
+const RENEW_AT_MOST_EVERY_MS = 60_000;
+let renewedAt = -Infinity;
+
+/** What the refusal's body says for a person, else the status. */
+function refusalReason(status: number, body: string): string {
+  try {
+    const said = (JSON.parse(body) as JsonObject).error_description;
+    if (typeof said === "string" && said) return said;
+  } catch {
+    // Not JSON: the status says it.
+  }
+  return `ragon web did not sign the app in (${status}). Restart ragon web, or update it.`;
+}
+
+/** The app's cookie, only when the answer sets that one cookie and no other. */
+function appCookie(headers: http.IncomingHttpHeaders): string | null {
+  const set = headers["set-cookie"] ?? [];
+  const pair = set.length === 1 ? (set[0]?.split(";")[0]?.trim() ?? "") : "";
+  return pair.startsWith(`${APP_COOKIE}=`) && pair.length > APP_COOKIE.length + 1 ? pair : null;
+}
+
+/** Redeems `code`. A session is answered at once, with its connection left open; anything else is read to its end. */
+function redeemCode(port: number, code: string): Promise<{ request: http.ClientRequest; cookie: string } | { status: number; body: string }> {
+  return new Promise((resolve, reject) => {
+    const request = http.request(
+      {
+        hostname: "127.0.0.1",
+        port,
+        path: `/login?code=${code}`,
+        agent: false,
+        headers: { Host: `127.0.0.1:${port}`, Connection: "close", [APP_HEADER]: "1" },
+        timeout: 5_000,
+      },
+      (res) => {
+        const status = res.statusCode ?? 0;
+        res.on("error", reject);
+        if (status === 200) {
+          const cookie = appCookie(res.headers);
+          if (!cookie) {
+            request.destroy();
+            resolve({ status, body: "" });
+            return;
+          }
+          // From here on the connection is only held, not waited for, and keeps no process alive.
+          request.setTimeout(0);
+          res.socket.unref();
+          res.on("close", () => {
+            if (cachedSession?.request === request) cachedSession = null;
+          });
+          res.resume();
+          resolve({ request, cookie });
+          return;
+        }
+        const chunks: Buffer[] = [];
+        res.on("data", (chunk: Buffer) => chunks.push(chunk));
+        res.on("end", () => resolve({ status, body: Buffer.concat(chunks).toString("utf8") }));
+      },
+    );
+    request.on("timeout", () => request.destroy(new Error("timeout")));
+    request.on("error", reject);
+    request.end();
+  });
+}
+
+/**
+ * The app's session from `ragon web` on this machine. Null when there is no `ragon web` to ask: it
+ * never ran, nothing listens on its port, this node is a secondary, whose `ragon web` only
+ * redirects (307) to the primary, or it runs no scheduler (503). Throws `LocalWebRefused` when it
+ * is there and gives none.
+ */
+async function signInLocalWeb(codexHome: string, port: number): Promise<AppSession | null> {
   if (!fs.existsSync(path.join(codexHome, "web", "token"))) return null;
   let issued: { code: string; target: string };
   try {
     issued = issueWebLoginCode(codexHome);
-  } catch {
-    return null;
+  } catch (err) {
+    throw new LocalWebRefused(`the app could not write its sign-in code for ragon web: ${err instanceof Error ? err.message : String(err)}`);
   }
   try {
-    const res = await loopbackRequest(port, "GET", `/login?code=${issued.code}`, {});
-    const rawSetCookie = res.headers["set-cookie"];
-    const cookies = Array.isArray(rawSetCookie) ? rawSetCookie : rawSetCookie ? [rawSetCookie] : [];
-    const found = cookies.map((entry) => entry.split(";")[0]?.trim() ?? "").find((entry) => entry.includes("="));
-    if (!found) {
-      try {
-        fs.unlinkSync(issued.target);
-      } catch {
-        // Already removed or redeemed.
-      }
-    }
-    return found || null;
-  } catch {
-    try {
-      fs.unlinkSync(issued.target);
-    } catch {
-      // Ignore cleanup race.
-    }
-    return null;
+    const answer = await redeemCode(port, issued.code);
+    if ("cookie" in answer) return { codexHome, port, ...answer };
+    if (answer.status === 307 || answer.status === 503) return null;
+    const reason = refusalReason(answer.status, answer.body);
+    throw answer.status === 403 ? new LocalWebNeedsSignIn(reason) : new LocalWebRefused(reason);
+  } catch (err) {
+    if (err instanceof LocalWebRefused) throw err;
+    const message = err instanceof Error ? err.message : String(err);
+    if (message.includes("ECONNREFUSED")) return null;
+    throw new LocalWebRefused(`ragon web did not answer the app's sign-in: ${message}`);
+  } finally {
+    // Spent by a `ragon web` that knows it; never left behind by one that does not.
+    fs.rmSync(issued.target, { force: true });
+  }
+}
+
+/** [`signInLocalWeb`], once more after `renew` when the app's own sign-in may only have run out. */
+async function signInRenewed(codexHome: string, port: number, renew?: RenewSignIn): Promise<AppSession | null> {
+  try {
+    return await signInLocalWeb(codexHome, port);
+  } catch (err) {
+    if (!(err instanceof LocalWebNeedsSignIn) || !renew || performance.now() - renewedAt < RENEW_AT_MOST_EVERY_MS) throw err;
+    renewedAt = performance.now();
+    // Whether it renewed anything, the second answer says.
+    await renew().catch(() => {});
+    return signInLocalWeb(codexHome, port);
   }
 }
 
 /**
  * A signed-in session with this machine's `ragon web`: the port it serves on (`server.json`) and
- * a cookie from a one-time login code. `fresh` drops the cached cookie first (after a 401).
+ * the cookie of the app's session. Null without a `ragon web`, `LocalWebRefused` when it gives none.
+ * `fresh` drops the session at hand first (after a 401).
  */
-export async function localWebSession(codexHome: string, fresh = false): Promise<{ port: number; cookie: string } | null> {
+export async function localWebSession(codexHome: string, fresh = false, renew?: RenewSignIn): Promise<{ port: number; cookie: string } | null> {
   const port = runningWebPort(codexHome);
-  if (fresh) cachedSession = null;
-  if (cachedSession && cachedSession.codexHome === codexHome && cachedSession.port === port) {
+  if (cachedSession && !fresh && cachedSession.codexHome === codexHome && cachedSession.port === port) {
     return { port, cookie: cachedSession.cookie };
   }
-  const cookie = await signInLocalWeb(codexHome, port);
-  if (!cookie) return null;
-  cachedSession = { codexHome, port, cookie };
-  return { port, cookie };
+  // One sign-in for callers that ask together: a second one's connection would be held by nobody.
+  if (!signingIn || signingIn.codexHome !== codexHome || signingIn.port !== port) {
+    closeLocalWebSession();
+    const asked = { codexHome, port, result: signInRenewed(codexHome, port, renew) };
+    signingIn = asked;
+    const done = () => {
+      if (signingIn === asked) signingIn = null;
+    };
+    asked.result = asked.result.then(
+      (session) => {
+        done();
+        closeLocalWebSession();
+        // Closed while it was being handed over: the next call signs in again.
+        if (session && !session.request.destroyed) cachedSession = session;
+        return session;
+      },
+      (err: unknown) => {
+        done();
+        throw err;
+      },
+    );
+  }
+  const session = await signingIn.result;
+  return session && { port, cookie: session.cookie };
 }
 
 function allowedRoute(method: unknown, routePath: unknown): { method: AutomationHttpMethod; routePath: string } {
@@ -1128,7 +1278,10 @@ function allowedRoute(method: unknown, routePath: unknown): { method: Automation
 /**
  * Answers an `automations/request` IPC call from the desktop window: tries this machine's
  * `ragon web` `/api/automations` first, and falls back to the local `$CODEX_HOME` store when
- * `ragon web` is not running or has no scheduler handler installed (503).
+ * `ragon web` is not running or has no scheduler handler installed (503). `renew` renews the app's own
+ * sign-in when `ragon web` wants one (main.ts). A `ragon web` that runs
+ * and refuses the app is an error the window shows: an automation written past it could be one its
+ * scheduler never runs.
  */
 export async function automationsRequest(
   codexHome: string,
@@ -1136,48 +1289,49 @@ export async function automationsRequest(
   rawMethod: unknown,
   rawPath: unknown,
   body?: unknown,
+  renew?: RenewSignIn,
 ): Promise<unknown> {
   const { method, routePath } = allowedRoute(rawMethod, rawPath);
-  const port = runningWebPort(codexHome);
-  let cookie = cachedSession && cachedSession.codexHome === codexHome && cachedSession.port === port ? cachedSession.cookie : null;
-  if (!cookie) {
-    cookie = await signInLocalWeb(codexHome, port);
-    if (cookie) cachedSession = { codexHome, port, cookie };
-  }
+  const session = await localWebSession(codexHome, false, renew);
 
-  if (cookie) {
+  if (session) {
     const serialized = body !== undefined ? JSON.stringify(body) : undefined;
-    const callOnce = (sessionCookie: string) =>
+    const callOnce = ({ port, cookie }: { port: number; cookie: string }) =>
       loopbackRequest(
         port,
         method,
         routePath,
         {
-          Cookie: sessionCookie,
+          Cookie: cookie,
           Origin: `http://127.0.0.1:${port}`,
           ...(serialized !== undefined ? { "Content-Type": "application/json" } : {}),
         },
         serialized,
       );
     try {
-      let res = await callOnce(cookie);
+      let res = await callOnce(session);
       if (res.status === 401) {
-        cachedSession = null;
-        const fresh = await signInLocalWeb(codexHome, port);
-        if (fresh) {
-          cachedSession = { codexHome, port, cookie: fresh };
-          res = await callOnce(fresh);
-        }
+        const fresh = await localWebSession(codexHome, true, renew);
+        if (fresh) res = await callOnce(fresh);
       }
-      if (res.status !== 503 && res.status !== 0 && res.status !== 401) {
-        const parsed = JSON.parse(res.body || "{}") as JsonObject;
-        if (res.status >= 200 && res.status < 300) return parsed;
+      if (res.status !== 503 && res.status !== 0) {
+        const ok = res.status >= 200 && res.status < 300;
+        let parsed: JsonObject = {};
+        try {
+          parsed = JSON.parse(res.body || "{}") as JsonObject;
+        } catch (err) {
+          // A refusal may be plain text; an answer may not.
+          if (ok) throw err;
+        }
+        if (ok) return parsed;
         throw new Error(typeof parsed.error === "string" ? parsed.error : `ragon web refused (${res.status})`);
       }
     } catch (err) {
-      if (err instanceof Error && !(err.message.includes("ECONNREFUSED") || err.message === "timeout" || err.message.includes("ECONNRESET"))) {
-        throw err;
-      }
+      // Only a refused connection proves the node never saw the request. A POST that timed out or was
+      // reset may have been applied, and the local store would create the automation a second time.
+      const unsent = err instanceof Error && err.message.includes("ECONNREFUSED");
+      const dropped = err instanceof Error && (err.message === "timeout" || err.message.includes("ECONNRESET"));
+      if (!unsent && !(dropped && method !== "POST")) throw err;
     }
   }
 

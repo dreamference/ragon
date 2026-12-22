@@ -244,7 +244,7 @@ def test_the_probe_script_runs_a_folder_or_image_name_as_data(seed, tmp_path):
         f"{definition}\nhub={hub}\ndocker() {{ return 1; }}\nsg() {{ return 1; }}\n"
         + "\n".join(line for line in generated.splitlines() if line.startswith(("[ -d", "( docker")))
     )  # fmt: skip
-    (tmp_path / "probe.sh").write_text(script)
+    (tmp_path / "probe.sh").write_text(script, encoding="utf-8")
     run_dir = tmp_path / "run"
     run_dir.mkdir()
     result = subprocess.run(
@@ -405,5 +405,5 @@ def test_node_serve_admin_executable_prefers_the_linked_program(tmp_path, monkey
     suffix = ".exe" if os.name == "nt" else ""
     linked = tmp_path / ".local" / "bin" / f"ragon-admin{suffix}"
     linked.parent.mkdir(parents=True)
-    linked.write_text("")
+    linked.write_text("", encoding="utf-8")
     assert NodeServe.admin_executable() == str(linked)

@@ -68,7 +68,7 @@ def test_the_trace_runs_login_status_refresh_and_logout_with_the_revoke_last(tmp
 
     home = tmp_path / "home"
     home.mkdir()
-    (home / "auth.json").write_text(json.dumps({"tokens": {"access_token": "x"}}))
+    (home / "auth.json").write_text(json.dumps({"tokens": {"access_token": "x"}}), encoding="utf-8")
     with patch("subprocess.run", fake_run):
         _, codes = AuthTrace.trace(
             "ragon", {"CODEX_HOME": str(home), "RAGON_API_KEY": "k"}, str(tmp_path)
@@ -77,5 +77,5 @@ def test_the_trace_runs_login_status_refresh_and_logout_with_the_revoke_last(tmp
     assert ran[-1][-1] == "logout"
     assert ran[0][0] == "login" and "--create" in ran[0]
     # The refresh step made the stored access token stale.
-    stale = json.loads((home / "auth.json").read_text())["tokens"]["access_token"]
+    stale = json.loads((home / "auth.json").read_text(encoding="utf-8"))["tokens"]["access_token"]
     assert stale.endswith(".") and stale != "x"

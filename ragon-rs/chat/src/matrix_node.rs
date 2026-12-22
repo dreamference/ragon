@@ -24,6 +24,8 @@ use crate::{
 pub(crate) const NOT_CONFIGURED: i32 = 78;
 const SETUP_REPORTED: &str = ".matrix-awaiting-setup";
 const PERIOD: Duration = Duration::from_secs(2);
+/// Polls in a row that find no enrollment before a running service is stopped for it.
+const MISSES: u32 = 3;
 
 pub(crate) fn matches(args: &[String]) -> bool {
     args.first().is_some_and(|s| s == "serve") && args.get(1).is_some_and(|s| s == "--matrix-node")
@@ -248,10 +250,24 @@ async fn changed<F: Future<Output = Option<Peer>>>(
     discover: &impl Fn() -> F,
     current: &Peer,
 ) {
+    // One failed look (a state file read while it is rewritten, a status call that timed out) is not
+    // a lost enrollment: killing a running homeserver for it would restart it for nothing. A different
+    // identity or missing setup files change it at once; only no answer waits for `MISSES` in a row.
+    let mut missed = 0;
     loop {
         tokio::time::sleep(PERIOD).await;
-        if discover().await.as_ref() != Some(current) || !matches!(args.provisioned(), Ok(true)) {
+        if !matches!(args.provisioned(), Ok(true)) {
             return;
+        }
+        match discover().await {
+            Some(seen) if &seen == current => missed = 0,
+            Some(_) => return,
+            None => {
+                missed += 1;
+                if missed >= MISSES {
+                    return;
+                }
+            }
         }
     }
 }
@@ -826,5 +842,150 @@ mod tests {
             result = tokio::time::timeout(Duration::from_secs(40), check) => result.unwrap(),
         }
         serving.abort();
+    }
+
+    fn words(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn only_serve_matrix_node_selects_the_node_service() {
+        assert!(matches(&words(&["serve", "--matrix-node"])));
+        assert!(matches(&words(&["serve", "--matrix-node", "bridge"])));
+        assert!(!matches(&words(&["serve"])));
+        assert!(!matches(&words(&["serve", "--matrix"])));
+        assert!(!matches(&words(&["--matrix-node", "serve"])));
+        assert!(!matches(&[]));
+    }
+
+    #[test]
+    fn the_node_arguments_name_a_service_a_port_and_absolute_folders() {
+        let ok = Args::parse(&words(&["serve", "--matrix-node", "bridge", "8448", "/d", "/s"])).unwrap();
+        assert_eq!((ok.health, ok.data.clone(), ok.state.clone()), (8448, PathBuf::from("/d"), PathBuf::from("/s/sidecars-state.json")));
+        let home = Args::parse(&words(&["serve", "--matrix-node", "homeserver", "1", "/d", "/s", "/bin/hs"])).unwrap();
+        assert_eq!(home.health, 1);
+        assert!(matches!(home.service, Service::Homeserver(ref p) if p == Path::new("/bin/hs")));
+        let err = |list: &[&str]| Args::parse(&words(list)).err();
+        assert_eq!(err(&["serve", "--matrix-node", "bridge", "8448", "/d"]), Some("Missing Matrix node arguments"));
+        assert_eq!(err(&[]), Some("Missing Matrix node arguments"));
+        for port in ["0", "65536", "-1", "x", ""] {
+            assert_eq!(err(&["serve", "--matrix-node", "bridge", port, "/d", "/s"]), Some("Invalid Matrix port"), "{port:?}");
+        }
+        for bad in [
+            &["serve", "--matrix-node", "bridge", "1", "/d", "/s", "extra"][..],
+            &["serve", "--matrix-node", "homeserver", "1", "/d", "/s"],
+            &["serve", "--matrix-node", "homeserver", "1", "/d", "/s", "relative/hs"],
+            &["serve", "--matrix-node", "homeserver", "1", "/d", "/s", "/hs", "x"],
+            &["serve", "--matrix-node", "other", "1", "/d", "/s"],
+        ] {
+            assert_eq!(err(bad), Some("Invalid Matrix service arguments"), "{bad:?}");
+        }
+        assert_eq!(err(&["serve", "--matrix-node", "bridge", "1", "d", "/s"]), Some("Matrix needs absolute service paths"));
+        assert_eq!(err(&["serve", "--matrix-node", "bridge", "1", "/d", "s"]), Some("Matrix needs absolute service paths"));
+    }
+
+    #[test]
+    fn a_service_is_provisioned_only_when_every_one_of_its_files_is_a_regular_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let args = |kind: &[&str]| {
+            let mut list = vec!["serve", "--matrix-node", kind[0], "1", tmp.path().to_str().unwrap(), "/s"];
+            list.extend_from_slice(&kind[1..]);
+            Args::parse(&words(&list)).unwrap()
+        };
+        let bridge = args(&["bridge"]);
+        let home = args(&["homeserver", "/hs"]);
+        assert!(!bridge.provisioned().unwrap() && !home.provisioned().unwrap());
+        std::fs::write(tmp.path().join("matrix.json"), "{}").unwrap();
+        assert!(bridge.provisioned().unwrap());
+        std::fs::write(tmp.path().join("tls.crt"), "").unwrap();
+        std::fs::write(tmp.path().join("tls.key"), "").unwrap();
+        assert!(!home.provisioned().unwrap(), "the registration token is still missing");
+        std::fs::create_dir(tmp.path().join("registration-token")).unwrap();
+        assert!(home.provisioned().is_err(), "a folder where a file belongs is an error, not absence");
+        std::fs::remove_dir(tmp.path().join("registration-token")).unwrap();
+        std::fs::write(tmp.path().join("registration-token"), "t").unwrap();
+        assert!(home.provisioned().unwrap());
+    }
+
+    #[test]
+    fn the_overlay_address_must_sit_in_the_enrolled_range_and_the_name_must_be_a_host_name() {
+        let parse = |ip: [u8; 4], name: &str| Peer::parse(&json!({"overlay_up": true, "overlay_ip": Ipv4Addr::from(ip), "overlay_name": name}), 9);
+        assert!(parse([100, 64, 0, 1], "a.b").is_some());
+        assert!(parse([100, 127, 255, 254], "a.b").is_some());
+        assert!(parse([100, 63, 0, 1], "a.b").is_none(), "just below the range");
+        assert!(parse([100, 128, 0, 1], "a.b").is_none(), "just above the range");
+        assert!(parse([101, 64, 0, 1], "a.b").is_none());
+        let peer = parse([100, 64, 0, 1], "Node-1.Example.INVALID").unwrap();
+        assert_eq!((peer.name.as_str(), peer.client_port, peer.ip), ("node-1.example.invalid", 9, Ipv4Addr::new(100, 64, 0, 1)));
+        for bad in ["nodot", "", ".a", "a.", "a..b", "-a.b", "a-.b", "a.-b", "a_b.c", "a b.c", "1.2.3.4", "é.b"] {
+            assert!(parse([100, 64, 0, 1], bad).is_none(), "{bad:?}");
+        }
+        let label = "a".repeat(63);
+        assert!(parse([100, 64, 0, 1], &format!("{label}.b")).is_some());
+        assert!(parse([100, 64, 0, 1], &format!("{}.b", "a".repeat(64))).is_none());
+        let long = format!("{label}.{label}.{label}.{}", "a".repeat(61));
+        assert_eq!(long.len(), 253);
+        assert!(parse([100, 64, 0, 1], &long).is_some());
+        assert!(parse([100, 64, 0, 1], &format!("{long}a")).is_none());
+        for body in [json!({}), json!({"overlay_up": "true", "overlay_ip": "100.64.0.1", "overlay_name": "a.b"}), json!({"overlay_up": true, "overlay_ip": "nope", "overlay_name": "a.b"}), json!({"overlay_up": true, "overlay_ip": "100.64.0.1"})] {
+            assert!(Peer::parse(&body, 9).is_none(), "{body}");
+        }
+    }
+
+    #[test]
+    fn a_service_port_is_read_only_from_an_enabled_running_loopback_card() {
+        let card = |extra: Value| {
+            let mut c = json!({"id": "m", "enabled": true, "state": "running", "bind": "loopback", "ports": {"http": 8008}});
+            for (k, v) in extra.as_object().unwrap() {
+                c[k] = v.clone();
+            }
+            json!([{"id": "other", "enabled": true, "state": "running", "bind": "loopback", "ports": {"http": 1}}, c])
+        };
+        assert_eq!(running_port(&card(json!({})), "m", "http").map(NonZeroU16::get), Some(8008));
+        assert_eq!(running_port(&card(json!({})), "other", "http").map(NonZeroU16::get), Some(1));
+        for change in [json!({"enabled": false}), json!({"state": "stopped"}), json!({"bind": "all"}), json!({"ports": {"http": 0}}), json!({"ports": {"http": 70000}}), json!({"ports": {"http": "80"}}), json!({"ports": {}})] {
+            assert_eq!(running_port(&card(change.clone()), "m", "http"), None, "{change}");
+        }
+        assert_eq!(running_port(&card(json!({})), "m", "other"), None);
+        assert_eq!(running_port(&card(json!({})), "missing", "http"), None);
+        assert_eq!(running_port(&json!({"m": {}}), "m", "http"), None, "a map is not a card list");
+    }
+
+    #[tokio::test]
+    async fn one_failed_enrollment_probe_does_not_restart_the_running_homeserver() {
+        use std::{fs, os::unix::fs::PermissionsExt, sync::atomic::{AtomicUsize, Ordering}};
+        let tmp = tempfile::tempdir().unwrap();
+        for file in ["tls.crt", "tls.key", "registration-token"] {
+            fs::write(tmp.path().join(file), "fixture").unwrap();
+        }
+        let script = tmp.path().join("server");
+        fs::write(&script, "#!/bin/sh\nprintf '%s\\n' \"$$\" >> \"$0.log\"\nexec sleep 90\n").unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+        let health = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap().local_addr().unwrap().port();
+        let args = Args { service: Service::Homeserver(script.clone()), health, data: tmp.path().into(), state: tmp.path().join("sidecars-state.json") };
+        let environment = Environment { home: tmp.path().join("web"), codex_home: tmp.path().join("web/.ragon"), ragon: tmp.path().join("unused"), accounts: None };
+        let peer = Peer { ip: Ipv4Addr::new(100, 64, 0, 8), name: "matrix.invalid".into(), client_port: health };
+        // The enrollment answers once to start, then misses one poll (a state file read mid-rewrite, a
+        // status call that timed out), then answers again.
+        let calls = AtomicUsize::new(0);
+        let discover = || {
+            let n = calls.fetch_add(1, Ordering::SeqCst);
+            std::future::ready((n != 1).then(|| peer.clone()))
+        };
+        let log = tmp.path().join("server.log");
+        let watch = async {
+            tokio::time::sleep(Duration::from_secs(9)).await;
+            let starts = fs::read_to_string(&log).unwrap_or_default().lines().count();
+            assert_eq!(starts, 1, "a single missed probe must not kill and restart the homeserver");
+        };
+        tokio::select! {
+            result = drive_with_peer(&args, &environment, discover) => panic!("the node stopped: {result:?}"),
+            () = watch => {}
+        }
+        if let Ok(text) = fs::read_to_string(&log) {
+            for pid in text.lines() {
+                let _ = std::process::Command::new("kill").arg(pid).status();
+            }
+        }
     }
 }

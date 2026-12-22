@@ -1,0 +1,253 @@
+//! Gaps in the 0.9.11 job plumbing: the jobs folder override, the `job-list` projection, signalling
+//! a job's processes, the runner wake-up and the new `server job` flags.
+#![cfg(unix)]
+
+use std::collections::BTreeSet;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use ragon_supervisor::footprint::{Footprint, SIGKILL, signal_job, signal_job_with};
+use ragon_supervisor::job_cli;
+use ragon_supervisor::job_exec::Sandbox;
+use ragon_supervisor::job_runner::{RunningJob, Runner, Spawner};
+use ragon_supervisor::job_socket::Wake;
+use ragon_supervisor::jobs::{self, NodePolicy, Store};
+use ragon_supervisor::json::{self, Value};
+
+const SUPERVISOR: &str = env!("CARGO_BIN_EXE_ragon-supervisor");
+const JOB: &str = "20261201-0000-001";
+
+fn temp(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("rsj-plumb-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// A jobs folder holding one record for [`JOB`].
+fn jobs_with_record(dir: &std::path::Path) {
+    let record = json::parse(&format!(r#"{{"id": "{JOB}", "status": "done"}}"#)).unwrap();
+    Store::new(dir).write(&record).unwrap();
+}
+
+/// `ragon-supervisor server job <args>` with the given environment; returns (exit code, stdout, stderr).
+fn job(args: &[&str], env: &[(&str, &std::path::Path)], clear: &[&str]) -> (i32, String, String) {
+    let mut cmd = Command::new(SUPERVISOR);
+    cmd.args(["server", "job"]).args(args);
+    for k in clear {
+        cmd.env_remove(k);
+    }
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    let out = cmd.output().unwrap();
+    (out.status.code().unwrap_or(-1), String::from_utf8_lossy(&out.stdout).into(), String::from_utf8_lossy(&out.stderr).into())
+}
+
+/// The environment goes to a subprocess: the harness's own threads never see it change.
+#[test]
+fn jobs_dir_env_overrides_and_empty_is_ignored() {
+    let root = temp("env");
+    let (over, codex) = (root.join("over"), root.join("codex"));
+    jobs_with_record(&over);
+    jobs_with_record(&codex.join("jobs"));
+    let empty = std::path::Path::new("");
+    // RAGON_JOBS_DIR names the folder (it wins over CODEX_HOME, which has the record too).
+    let (code, out, _) = job(&["status", JOB], &[("RAGON_JOBS_DIR", &over), ("CODEX_HOME", &root.join("none"))], &[]);
+    assert_eq!((code, out.contains(JOB)), (0, true));
+    // An empty override is ignored: the folder is the CODEX_HOME one (the Mac node's is fixed).
+    if !cfg!(target_os = "macos") {
+        let (code, out, _) = job(&["status", JOB], &[("RAGON_JOBS_DIR", empty), ("CODEX_HOME", &codex)], &[]);
+        assert_eq!((code, out.contains(JOB)), (0, true), "empty override falls through to CODEX_HOME/jobs");
+        let (code, _, err) = job(&["status", JOB], &[("RAGON_JOBS_DIR", empty), ("CODEX_HOME", &root.join("none"))], &[]);
+        assert_eq!(code, 1, "{err}");
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn list_entry_projects_the_listed_keys_and_prune_after() {
+    let record = json::parse(
+        r#"{"id": "20261201-0000-001", "status": "done", "command": "make", "finished": "2026-11-25T10:00:00Z",
+            "exit_code": 0, "secret_token": "hidden"}"#,
+    )
+    .unwrap();
+    let entry = job_cli::list_entry(&record);
+    assert_eq!(entry.get("id").and_then(Value::as_str), Some("20261201-0000-001"));
+    assert_eq!(entry.get("status").and_then(Value::as_str), Some("done"));
+    assert!(entry.get("secret_token").is_none(), "only the listed keys are shown");
+    assert!(entry.get("branch").is_some_and(Value::is_null), "a missing key is null, not absent");
+    assert_eq!(entry.get("prune_after").and_then(Value::as_str), Some("2026-12-09T10:00:00Z"));
+    // A running job has no prune time.
+    let running = json::parse(r#"{"id": "x", "status": "running"}"#).unwrap();
+    assert!(job_cli::list_entry(&running).get("prune_after").is_some_and(Value::is_null));
+}
+
+/// The reserved ids (0: the caller's own group, 1: init, negatives) are never signalled; asserted on
+/// a recording backend, so a regression cannot reach a real process.
+#[test]
+fn signal_job_never_targets_the_reserved_ids() {
+    let record = |pgid: i32, pids: &[i32]| {
+        let mut sent = Vec::new();
+        signal_job_with(pgid, &pids.iter().copied().collect(), SIGKILL, |target, sig| sent.push((target, sig)));
+        sent
+    };
+    assert!(record(0, &[0, 1, -4]).is_empty(), "group 0 and pids 0, 1, -4 are skipped");
+    assert!(record(1, &[1]).is_empty());
+    assert!(record(-9, &[]).is_empty());
+    assert_eq!(record(1234, &[0, 1, 77]), vec![(-1234, SIGKILL), (77, SIGKILL)], "group first, then the listed pids");
+}
+
+#[test]
+fn signal_job_kills_the_group_and_the_listed_pids() {
+    // A child leading its own group dies by the group signal.
+    let mut grouped = Command::new("sleep").arg("60").process_group(0).stderr(Stdio::null()).spawn().unwrap();
+    let pgid = grouped.id() as i32;
+    signal_job(pgid, &BTreeSet::new(), SIGKILL);
+    assert_eq!(grouped.wait().unwrap().signal(), Some(SIGKILL));
+    // A child that left the group is still caught through the pid list.
+    let mut loose = Command::new("sleep").arg("60").process_group(0).stderr(Stdio::null()).spawn().unwrap();
+    let pid = loose.id() as i32;
+    signal_job(0, &[pid].into_iter().collect(), SIGKILL);
+    assert_eq!(loose.wait().unwrap().signal(), Some(SIGKILL));
+}
+
+#[test]
+fn footprint_total_sums_the_job_pids() {
+    struct Fake;
+    impl Footprint for Fake {
+        fn pids(&self, pgid: i32, leader: i32) -> BTreeSet<i32> {
+            [pgid, leader, 7].into_iter().collect()
+        }
+        fn bytes(&self, pid: i32) -> u64 {
+            pid as u64 * 100
+        }
+    }
+    // pids {3, 5, 7} (a pgid equal to the leader counts once)
+    assert_eq!(Fake.total(3, 5), 1500);
+    assert_eq!(Fake.total(5, 5), 1200);
+}
+
+#[test]
+fn wake_is_remembered_consumed_and_times_out() {
+    let wake = Wake::default();
+    wake.notify();
+    let t = Instant::now();
+    wake.wait_timeout(Duration::from_secs(5));
+    assert!(t.elapsed() < Duration::from_secs(2), "a pending notify returns at once");
+    let t = Instant::now();
+    wake.wait_timeout(Duration::from_millis(150));
+    assert!(t.elapsed() >= Duration::from_millis(100), "the notify was consumed");
+    let wake = Arc::new(Wake::default());
+    let other = Arc::clone(&wake);
+    let h = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(100));
+        other.notify();
+    });
+    let t = Instant::now();
+    wake.wait_timeout(Duration::from_secs(10));
+    assert!(t.elapsed() < Duration::from_secs(5), "a notify from another thread wakes the wait");
+    h.join().unwrap();
+}
+
+/// A job that never ends by itself: reports its start, and records the kill.
+struct Hanging {
+    killed: Arc<AtomicBool>,
+}
+
+impl RunningJob for Hanging {
+    fn try_wait(&mut self) -> std::io::Result<Option<i32>> {
+        Ok(self.killed.load(Ordering::SeqCst).then_some(137))
+    }
+    fn memory_tripped(&mut self) -> bool {
+        false
+    }
+    fn kill(&mut self) -> std::io::Result<()> {
+        self.killed.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+    fn peak_memory(&mut self) -> Option<u64> {
+        None
+    }
+}
+
+struct HangingSpawner {
+    started: std::sync::mpsc::Sender<()>,
+    killed: Arc<AtomicBool>,
+}
+
+impl Spawner for HangingSpawner {
+    fn spawn(&self, _argv: &[String], _memory: u64, _log: &std::path::Path) -> std::io::Result<Box<dyn RunningJob>> {
+        let _ = self.started.send(());
+        Ok(Box::new(Hanging { killed: Arc::clone(&self.killed) }))
+    }
+}
+
+/// Stop behaviour with a started job: the runner runs until `stop` is set, then kills the job and
+/// records it failed with the service-stopped note. Waits are bounded. (The wake itself is covered
+/// by `wake_is_remembered_consumed_and_times_out`.)
+#[test]
+fn run_with_wake_stop_kills_a_started_job_and_records_it() {
+    let root = temp("wake");
+    let store = Store::new(&root);
+    let node = NodePolicy { airgap: "off".into(), can_airgap: true, xcode_select: None };
+    let request = json::parse(&format!(
+        r#"{{"id": "{JOB}", "repo": "demo", "commit": "{}", "command": ["sleep", "600"], "memory": "1G"}}"#,
+        "a".repeat(40)
+    ))
+    .unwrap();
+    store.submit(&request, &node, "2026-12-01T00:00:00Z").unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let killed = Arc::new(AtomicBool::new(false));
+    let spawner = HangingSpawner { started: tx, killed: Arc::clone(&killed) };
+    let mut runner = Runner::new(store.clone(), spawner, Vec::new(), Sandbox::None);
+    let stop = Arc::new(AtomicBool::new(false));
+    let wake = Arc::new(Wake::default());
+    let (s, w) = (Arc::clone(&stop), Arc::clone(&wake));
+    let h = std::thread::spawn(move || {
+        // Synchronize on the job having started, then request the stop.
+        let started = rx.recv_timeout(Duration::from_secs(20)).is_ok();
+        s.store(true, Ordering::SeqCst);
+        w.notify();
+        started
+    });
+    let t = Instant::now();
+    runner.run_with_wake(&stop, &wake);
+    assert!(h.join().unwrap(), "the queued job was started by the runner");
+    assert!(t.elapsed() < Duration::from_secs(25), "the runner returned after stop");
+    assert!(killed.load(Ordering::SeqCst), "shutdown killed the running job");
+    assert!(runner.active_ids().is_empty());
+    let record = store.read(JOB).unwrap();
+    assert_eq!(jobs::status_of(&record), "failed");
+    assert!(
+        record.get("note").and_then(Value::as_str).is_some_and(|n| n.contains("the node's service stopped")),
+        "{}",
+        record.to_json()
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn new_job_flags_report_their_own_errors() {
+    let root = temp("flags");
+    jobs_with_record(&root);
+    let dir = root.to_str().unwrap();
+    let run = |extra: &[&str]| {
+        let mut args = vec!["exec", "--jobs-dir", dir];
+        args.extend_from_slice(extra);
+        job(&args, &[], &[])
+    };
+    // A valid id, so a pass could only come from the flag's own diagnostic.
+    let (code, _, err) = run(&["--job-uid", "root", JOB]);
+    assert!(code == 2 && err.contains("--job-uid needs a number"), "{code} {err}");
+    let (code, _, err) = run(&[JOB, "--socket"]);
+    assert!(code == 2 && err.contains("--socket needs a value"), "{code} {err}");
+    let (code, _, err) = run(&[JOB, "--xcode-select"]);
+    assert!(code == 2 && err.contains("--xcode-select needs a value"), "{code} {err}");
+    let (code, _, err) = run(&["--sandbox", "chroot", JOB]);
+    assert!(code == 2 && err.contains("unknown sandbox \"chroot\" (none, unelevated or seatbelt)"), "{code} {err}");
+    let _ = std::fs::remove_dir_all(&root);
+}

@@ -265,7 +265,7 @@ impl AppServer {
             None => false,
         };
         if !running {
-            *child = Some(self.spawn()?);
+            *child = Some(self.spawn().await?);
         }
         let deadline = tokio::time::Instant::now() + START_TIMEOUT;
         loop {
@@ -294,7 +294,7 @@ impl AppServer {
         }
     }
 
-    fn spawn(&self) -> Result<Running, String> {
+    async fn spawn(&self) -> Result<Running, String> {
         prepare_socket_dir(&self.socket).map_err(|err| format!("could not prepare {}: {err}", self.socket.display()))?;
         let mut command = Command::new(&self.launch.ragon);
         let listen = listen_url(&self.socket).map_err(|err| format!("could not prepare {}: {err}", self.socket.display()))?;
@@ -306,8 +306,10 @@ impl AppServer {
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        let mut child =
-            command.spawn().map_err(|err| format!("could not start {} app-server: {err}", self.launch.ragon.display()))?;
+        // A `ragon` just replaced by an update can be briefly "text file busy".
+        let mut child = crate::admin::warm_worker::retry_text_file_busy(|| command.spawn())
+            .await
+            .map_err(|err| format!("could not start {} app-server: {err}", self.launch.ragon.display()))?;
         let stderr = child.stderr.take().map(|stderr| tokio::spawn(keep_stderr(stderr, self.launch.log.clone(), self.stderr.clone())));
         Ok(Running { child, stderr })
     }
@@ -603,6 +605,28 @@ mod tests {
         assert!(err.contains("exited"), "{err}");
         assert!(err.contains("model server missing"), "{err}");
         assert!(err.contains(log.to_str().unwrap()), "{err}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Linux refuses to run a file somebody still holds open for writing: an update that has just
+    /// replaced `ragon`, or another thread's fork that inherited the writer of a test's script.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_ragon_still_open_for_writing_is_started_once_it_is_closed() {
+        let root = scratch("busy");
+        let script = root.join("ragon");
+        std::fs::write(&script, "#!/bin/sh\necho 'it ran' >&2\nexit 3\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let writer = std::fs::OpenOptions::new().append(true).open(&script).unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            drop(writer);
+        });
+        let server = AppServer::new(root.join("run").join("s.sock"), launch(script.to_str().unwrap(), root.join("log")));
+        let err = server.connect().await.err().expect("the script exits");
+        assert!(err.contains("it ran"), "{err}");
+        release.join().unwrap();
         let _ = std::fs::remove_dir_all(root);
     }
 

@@ -325,6 +325,7 @@ Any other unknown path gets the vendor's 404 error JSON: `{"error": {"message": 
 - A secondary **pins** the primary's node id in its node config (`[node] primary = "<node id>"`). It uses the advertisement only to find the primary's address; an advertisement with another id is ignored.
 - `ragon-admin node primary` shows the choice; `ragon-admin node primary <node id>` changes it. On the primary itself, `ragon-admin node primary --self` makes the node the primary.
 - Setting a node up (as primary, or when it pins a primary) creates its service account on the primary (§13).
+- Only the primary serves the web UI (owner 2026-12-20, [ASK](./DREAMFERENCE_RAGON_ASK.md) §4.6): a secondary's `ragon web` sends every browser to the primary's page, found by the pinned id at each request.
 
 **The upgrade to 0.9.9.** The coordinator makes one node the primary and every other node a secondary (owner 2026-11-19); that is an operations step, not product code. During development a test primary and a test secondary are used, and the test primary's store is wiped before the real primary is set (§17).
 
@@ -462,6 +463,8 @@ Nothing is stored in clear except usernames, names and counters. Access tokens a
 ## 10. The gate check: 0.9.9 serves and counts, 1.0 refuses
 
 Every model route (`/v1/responses`, `/v1/chat/completions`, `/v1/embeddings`, the Responses WebSocket) is checked the same way (owner 2026-11-19). The gate reads the credential before it rewrites the request head (`rewrite_head`, `dreamference/vllm_server/model_gate_service.py:378-408`) and adds `user=<name>` and the client kind to its request log line, beside the job header (`JOB_HEADER`, `:137`). Identifying the user in the log is the 1.0 goal.
+
+**Share scope.** The gate does not trust the client's `X-Ragon-Share-Scope`: for a request with a valid credential it forwards a hash of the caller's identity and the client's value (so callers never share a prefix-cache scope and one caller keeps its per-repository scopes); a request with no credential, while enforcement is off, is forwarded as it came.
 
 **Carriers.** `Authorization: Bearer <token or key>` and the `api-key: <key>` header (owner 2026-11-19). A credential in the URL query is refused with the 401 shape and never logged.
 
@@ -793,6 +796,8 @@ The plan is `backlog/plan-auth-1.md`. Its rows form five lanes that run in paral
 - **Live.** A nightly run of the compatibility tests against a real gate, and the end-to-end gate of §17.
 
 ## 19. Out of scope, and the 3.0 list
+
+0.9.11 adds [enterprise sign-in](./DREAMFERENCE_ENTERPRISE_AUTH.md) with one outside OpenID Connect provider, decided by the owner on 2026-12-16. It builds on the client contract in §5 and brings three hardening items forward from 3.0 into 0.9.11: lockout and rate limits, refresh-token rotation with signing-key rollover, and a local password policy when enterprise sign-in is on.
 
 Not in 0.9.9 or version 1.0:
 - sign-in with an outside identity provider;

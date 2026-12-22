@@ -175,4 +175,95 @@ mod tests {
             assert_eq!(hits[0].url, url);
         }
     }
+    fn built(engine: Catalog, term: &str, pageno: u32) -> Option<reqwest::Request> {
+        let ctx = EngineCtx::new(Default::default()).unwrap();
+        engine
+            .request(&test_query(term, pageno), &ctx)
+            .unwrap()
+            .map(|r| r.build().unwrap())
+    }
+    fn pair(request: &reqwest::Request, key: &str) -> Option<String> {
+        request
+            .url()
+            .query_pairs()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.into_owned())
+    }
+    #[test]
+    fn community_paging_is_one_based_for_docker_zero_based_for_hacker_news_and_first_page_only_for_hugging_face()
+     {
+        let docker = built(Catalog::Docker, "nginx", 3).unwrap();
+        assert_eq!(pair(&docker, "page").as_deref(), Some("3"));
+        let news = built(Catalog::HackerNews, "rust", 3).unwrap();
+        assert_eq!(pair(&news, "page").as_deref(), Some("2"));
+        let news_first = built(Catalog::HackerNews, "rust", 0).unwrap();
+        assert_eq!(pair(&news_first, "page").as_deref(), Some("0"));
+        for engine in [Catalog::Models, Catalog::Datasets, Catalog::Spaces] {
+            assert!(built(engine, "bert", 2).is_none());
+        }
+        let models = built(Catalog::Models, "bert", 1).unwrap();
+        assert_eq!(models.url().path(), "/api/models");
+        assert_eq!(pair(&models, "search").as_deref(), Some("bert"));
+        assert_eq!(
+            built(Catalog::Datasets, "x", 1).unwrap().url().path(),
+            "/api/datasets"
+        );
+        assert_eq!(
+            built(Catalog::Spaces, "x", 1).unwrap().url().path(),
+            "/api/spaces"
+        );
+    }
+    #[test]
+    fn community_rows_with_unsafe_ids_are_dropped_and_official_images_lose_the_library_prefix() {
+        let docker = Catalog::Docker
+            .parse(
+                r#"{"results":[
+                {"repo_name":"library/redis","is_official":true,"short_description":"a"},
+                {"repo_name":"acme/tool","is_official":false,"short_description":"b"},
+                {"repo_name":"../evil","short_description":"c"},
+                {"repo_name":"a b","short_description":"d"}]}"#,
+            )
+            .unwrap();
+        let urls: Vec<_> = docker.iter().map(|h| h.url.as_str()).collect();
+        assert_eq!(
+            urls,
+            [
+                "https://hub.docker.com/_/redis",
+                "https://hub.docker.com/r/acme/tool"
+            ]
+        );
+        let news = Catalog::HackerNews
+            .parse(
+                r#"{"hits":[{"objectID":"12","title":"ok"},{"objectID":"1x","title":"bad"},
+                {"objectID":"","title":"empty"},{"objectID":"13","title":"  "}]}"#,
+            )
+            .unwrap();
+        assert_eq!(news.len(), 1);
+        assert_eq!(news[0].url, "https://news.ycombinator.com/item?id=12");
+        let models = Catalog::Models
+            .parse(r#"[{"id":"a/b","pipeline_tag":"fill-mask"},{"id":"a/../b"},{"id":""}]"#)
+            .unwrap();
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].content, "fill-mask");
+        assert!(matches!(
+            Catalog::Models.parse(r#"{"id":"a"}"#),
+            Err(EngineError::Parse(_))
+        ));
+        assert!(matches!(
+            Catalog::Docker.parse(r#"{"results":{}}"#),
+            Err(EngineError::Parse(_))
+        ));
+    }
+    #[test]
+    fn community_datasets_show_at_most_six_tags_and_spaces_show_the_sdk() {
+        let sets = Catalog::Datasets
+            .parse(r#"[{"id":"o/d","tags":["a","b","c","d","e","f","g",1]}]"#)
+            .unwrap();
+        assert_eq!(sets[0].content, "a, b, c, d, e, f");
+        let spaces = Catalog::Spaces
+            .parse(r#"[{"id":"o/s","sdk":"gradio","tags":["x"]}]"#)
+            .unwrap();
+        assert_eq!(spaces[0].url, "https://huggingface.co/spaces/o/s");
+        assert_eq!(spaces[0].content, "gradio");
+    }
 }

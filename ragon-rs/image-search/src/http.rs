@@ -97,6 +97,15 @@ fn serve_connection(service: &Service, stream: TcpStream) {
     let _ = writer.shutdown(std::net::Shutdown::Write);
 }
 
+/// One of the open connections, given back when its handler ends or panics.
+struct Slot(Arc<AtomicUsize>);
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 /// Serves until the process ends.
 pub fn serve(listener: TcpListener, service: Arc<Service>) -> io::Result<()> {
     let open = Arc::new(AtomicUsize::new(0));
@@ -108,10 +117,11 @@ pub fn serve(listener: TcpListener, service: Arc<Service>) -> io::Result<()> {
             continue;
         }
         open.fetch_add(1, Ordering::SeqCst);
-        let (service, open) = (service.clone(), open.clone());
+        let (service, slot) = (service.clone(), Slot(open.clone()));
         std::thread::spawn(move || {
+            // Dropped on a panic too, so a request that crashes its handler still frees its slot.
+            let _slot = slot;
             serve_connection(&service, stream);
-            open.fetch_sub(1, Ordering::SeqCst);
         });
     }
     Ok(())

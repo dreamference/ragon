@@ -1,5 +1,6 @@
 """The real transport: https only, no redirects, bounded body and time (PUBLIC_WEB row PW3)."""
 
+import http.client
 import urllib.error
 import urllib.request
 from typing import Any, Final
@@ -31,7 +32,7 @@ class UrllibTransport:
                 return AcmeResponse(reply.status, _lower(reply.headers), reply.read(MAX_BODY + 1))
         except urllib.error.HTTPError as error:
             return AcmeResponse(error.code, _lower(error.headers), error.read(MAX_BODY + 1))
-        except (urllib.error.URLError, OSError) as error:
+        except (urllib.error.URLError, OSError, http.client.HTTPException) as error:
             raise AcmeError(f"the authority could not be reached: {error}") from error
 
 

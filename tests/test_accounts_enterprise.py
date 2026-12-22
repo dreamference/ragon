@@ -295,6 +295,10 @@ def test_switching_off_refuses_a_sign_in_under_way(node):
         ({"exp": None}, "no-exp"),
         ({"exp": True}, "no-exp"),
         ({"iat": None}, "no-iat"),
+        ({"exp": float("nan")}, "no-exp"),
+        ({"exp": float("inf")}, "no-exp"),
+        ({"iat": float("nan")}, "no-iat"),
+        ({"nbf": float("nan")}, "no-nbf"),
     ],
 )
 def test_wrong_claims_are_refused(node, claims, reason):
@@ -675,7 +679,7 @@ def test_the_secret_is_never_an_argument():
 
 def test_a_ca_file_must_be_a_certificate(node, tmp_path):
     bad = tmp_path / "ca.pem"
-    bad.write_text("not a certificate")
+    bad.write_text("not a certificate", encoding="utf-8")
 
     assert AccountsEnterpriseAdmin.run(parse("ca", str(bad)), node.store) == 1
     assert AccountsEnterpriseAdmin.run(parse("ca"), node.store) == 1

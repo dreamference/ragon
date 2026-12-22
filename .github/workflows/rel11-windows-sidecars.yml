@@ -81,3 +81,66 @@ jobs:
             "::endgroup::"
           }
           if ($failed) { throw "cargo test failed in: $($failed -join ', ')" }
+      # The voice sidecar (audit row 152): built from sidecars/voice and run for real, then the SC11
+      # speech cases (check.wav, check.webm, the multipart upload) go to the live process. The
+      # runner account's environment names the pinned model file and a vcpkg checkout; a missing
+      # one fails the job, it is never skipped.
+      - name: Voice sidecar, built and run
+        shell: powershell
+        run: |
+          foreach ($name in 'RAGON_VOICE_MODEL_FILE', 'RAGON_VCPKG_ROOT') {
+            if (-not [Environment]::GetEnvironmentVariable($name)) { throw "$name is not set on the runner" }
+          }
+          $work = Join-Path $env:RUNNER_TEMP "voice-$env:GITHUB_RUN_ID"
+          & sidecars/voice/build.ps1 -ModelFile $env:RAGON_VOICE_MODEL_FILE -Stage "$work\stage" -VcpkgRoot $env:RAGON_VCPKG_ROOT -Build "$work\build"
+          if ($LASTEXITCODE -ne 0) { throw "voice build failed" }
+          # A job-specific free port: a voice service already on a fixed port could answer for a child that died.
+          $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
+          $listener.Start()
+          $port = $listener.LocalEndpoint.Port
+          $listener.Stop()
+          $proc = Start-Process "$work\stage\bin\voice\ragon-voice.exe" -ArgumentList '--port', "$port", '--model', "$work\stage\models\ggml-small.bin", '--device', 'cpu' -PassThru -NoNewWindow
+          try {
+            Start-Sleep -Seconds 20
+            if ($proc.HasExited) { throw "ragon-voice exited with $($proc.ExitCode) before readiness" }
+            python tests/speech_conformance.py --sidecar "http://127.0.0.1:$port"
+            if ($LASTEXITCODE -ne 0) { throw "speech_conformance failed with exit $LASTEXITCODE" }
+            if ($proc.HasExited) { throw "ragon-voice exited with $($proc.ExitCode) during conformance" }
+          } finally {
+            Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+          }
+
+  # b-msg-11 (tracker #32) and b-side-06 (tracker #42): the messenger bridges and the supervised
+  # sidecars on Windows, as a NON-BLOCKING extra (the job above stays the gate). Its crates are not in
+  # SIDECAR_CRATES yet because their tests are not known green on Windows; this job finds out.
+  sidecars-unrun:
+    needs: sidecars
+    if: ${{ always() }}
+    runs-on: [self-hosted, windows, rel11-win]
+    continue-on-error: true
+    timeout-minutes: 90
+    env:
+      CARGO_TERM_COLOR: never
+      UNRUN_CRATES: ragon-rs/signal ragon-rs/chat ragon-rs/model-transfer ragon-rs/node-monitor
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Messenger and supervised sidecar crates on Windows (non-blocking, trackers 32 and 42)
+        shell: powershell
+        continue-on-error: true
+        env:
+          CARGO_TARGET_DIR: ${{ runner.workspace }}\..\target-rel11
+        run: |
+          Add-Content -Path $env:GITHUB_PATH -Value (Join-Path $env:USERPROFILE ".cargo\bin")
+          $env:PATH = (Join-Path $env:USERPROFILE ".cargo\bin") + ";" + $env:PATH
+          if (Test-Path ragon-rs/Cargo.toml) { Move-Item ragon-rs/Cargo.toml ragon-rs/Cargo.toml.launcher -Force }
+          $failed = @()
+          foreach ($crate in $env:UNRUN_CRATES -split ' ') {
+            if (-not (Test-Path "$crate/Cargo.toml")) { "skip $crate (not on this branch)"; continue }
+            "::group::cargo test $crate"
+            cargo test --release --no-fail-fast --manifest-path "$crate/Cargo.toml"
+            if ($LASTEXITCODE -ne 0) { $failed += $crate }
+            "::endgroup::"
+          }
+          if ($failed) { throw "cargo test failed in: $($failed -join ', ')" }

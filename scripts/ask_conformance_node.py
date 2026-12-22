@@ -32,6 +32,7 @@ import argparse
 import contextlib
 import getpass
 import http.client
+import io
 import json
 import os
 import shlex
@@ -203,6 +204,14 @@ def start(home: Path, serve: str, log: Path, admin: Path | None = None) -> subpr
     return server
 
 
+def write_private(path: Path, text: str) -> None:
+    """Write a record that holds a one-time token: owner-only from the first byte, whatever the umask."""
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as out:
+        out.write(text)
+    path.chmod(0o600)
+
+
 def ask(url: str, path: str, token: str = "", body: dict[str, str] | None = None) -> Any:  # noqa: ANN401 (any JSON)
     """One JSON request to the node."""
     if not url.startswith(("http://", "https://")):
@@ -334,8 +343,12 @@ def sshd_config(member: Path, port: int) -> tuple[Path, str]:
     return config, " ".join(public[:2])
 
 
-def authorize(home: Path, member: Path, admin: Path, primary_id: str, member_id: str) -> None:
-    """Pair as `ragon-admin node add` does: the member pins the primary and authorises its key."""
+def authorize(home: Path, member: Path, admin: Path, primary_id: str, member_id: str) -> str:
+    """Pair as `ragon-admin node add` does: the member pins the primary and authorises its key.
+
+    Returns the one-time wipe token the member printed, which `node add` keeps in the record:
+    without it a confirmed `node.remove` with `wipe` fails on a record that has none.
+    """
     with as_home(home):
         public = NodePairing.ensure_key()
         if public is None:
@@ -346,12 +359,18 @@ def authorize(home: Path, member: Path, admin: Path, primary_id: str, member_id:
         installed = member / ".local" / "bin" / "ragon-admin"
         installed.parent.mkdir(parents=True)
         installed.symlink_to(admin)  # where NodeServe.admin_executable finds a node's install
-        if not NodeServe.authorize(decorated):
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed):
+            authorised = NodeServe.authorize(decorated)
+        kept: dict[str, Any] = {}
+        sys.stderr.write(NodePairing.keep_wipe_token(kept, printed.getvalue()))
+        if not authorised:
             raise RuntimeError("the second node did not authorise the primary's key")
     # sshd takes HOME from the account, which both nodes share: the key line names the member's.
     keys = member / ".ssh" / "authorized_keys"
     lines = keys.read_text(encoding="utf-8").splitlines()
     keys.write_text("".join(f'environment="HOME={member}",{line}\n' for line in lines))
+    return str(kept.get("wipe_token", ""))
 
 
 def told_id(stdout: str) -> str | None:
@@ -391,7 +410,7 @@ def second_node(options: argparse.Namespace, values: dict[str, str]) -> dict[str
     primary_id = (home / ".config" / "dreamference" / "node-id").read_text(encoding="utf-8").strip()
     # The pairing's own steps print what they do; this script's output is the values only.
     with contextlib.redirect_stdout(sys.stderr):
-        authorize(home, member, options.member_admin.resolve(), primary_id, member_id)
+        wipe_token = authorize(home, member, options.member_admin.resolve(), primary_id, member_id)
     port = free_port()
     sshd, host_key = sshd_config(member, port)
     with as_home(home):
@@ -407,8 +426,9 @@ def second_node(options: argparse.Namespace, values: dict[str, str]) -> dict[str
         "address": LOOPBACK,
         "address_fixed": True,
         "ssh_port": port,
+        "wipe_token": wipe_token,
     }
-    stage_a.member_record(home).write_text(json.dumps(record), encoding="utf-8")
+    write_private(stage_a.member_record(home), json.dumps(record))
     # Its own log: sshd's lines (this account's name, key fingerprints) stay out of the node's.
     start(member, f"{options.sshd} -D -e -f {shlex.quote(str(sshd))}", member_log(options.log))
     answers(home, record, member_id, options.wait)

@@ -24,7 +24,7 @@ def hook_text() -> str:
     Returns:
         str: The hook's text.
     """
-    return (RUNNER_DIR / "job-started.ps1").read_text()
+    return (RUNNER_DIR / "job-started.ps1").read_text(encoding="utf-8")
 
 
 def ps_array(text: str, name: str) -> list[str]:
@@ -54,8 +54,8 @@ def test_the_hook_admits_only_push_and_manual_runs_of_its_own_workflow() -> None
 
 def test_the_hooks_hold_a_shared_lock_that_box_level_proofs_wait_for() -> None:
     started = hook_text()
-    completed = (RUNNER_DIR / "job-completed.ps1").read_text()
-    lock = (RUNNER_DIR / "box-lock.ps1").read_text()
+    completed = (RUNNER_DIR / "job-completed.ps1").read_text(encoding="utf-8")
+    lock = (RUNNER_DIR / "box-lock.ps1").read_text(encoding="utf-8")
     for text in (started, completed):
         assert '. (Join-Path $PSScriptRoot "box-lock.ps1")' in text
     assert 'Enter-SharedBoxLock -Name "ci-$env:RUNNER_NAME"' in started
@@ -76,31 +76,35 @@ def test_the_hooks_hold_a_shared_lock_that_box_level_proofs_wait_for() -> None:
 
 
 def test_the_workflow_never_runs_on_a_pull_request_and_only_on_rel11_branches() -> None:
-    flow = yaml.safe_load(WORKFLOW.read_text())
+    flow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
     triggers = flow[True]
     assert set(triggers) == {"push", "workflow_dispatch"}
     assert triggers["push"] == {"branches": ["rel11/**"]}
     assert flow["permissions"] == {"contents": "read"}
-    (job,) = flow["jobs"].values()
-    assert job["runs-on"] == ["self-hosted", "windows", "rel11-win"]
-    assert job["timeout-minutes"] <= 180
-    checkout = job["steps"][0]
-    assert checkout["uses"].startswith("actions/checkout@")
-    assert checkout["with"]["persist-credentials"] is False
-    assert "secrets." not in WORKFLOW.read_text()
+    assert set(flow["jobs"]) == {"sidecars", "sidecars-unrun"}
+    # Every job, the non-blocking extra too, stays on the box's runner with a bounded run and a
+    # checkout that keeps no credentials.
+    for job in flow["jobs"].values():
+        assert job["runs-on"] == ["self-hosted", "windows", "rel11-win"]
+        assert job["timeout-minutes"] <= 180
+        checkout = job["steps"][0]
+        assert checkout["uses"].startswith("actions/checkout@")
+        assert checkout["with"]["persist-credentials"] is False
+    assert flow["jobs"]["sidecars-unrun"]["continue-on-error"] is True
+    assert "secrets." not in WORKFLOW.read_text(encoding="utf-8")
 
 
 def test_no_other_workflow_reaches_the_rel11_runner() -> None:
     others = [
         path.name
         for path in (ROOT / ".github" / "workflows").glob("*.yml")
-        if path != WORKFLOW and "rel11-win" in path.read_text()
+        if path != WORKFLOW and "rel11-win" in path.read_text(encoding="utf-8")
     ]
     assert others == []
 
 
 def test_the_setup_keeps_the_runner_unprivileged_and_the_token_off_the_command_line() -> None:
-    text = (RUNNER_DIR / "setup.ps1").read_text()
+    text = (RUNNER_DIR / "setup.ps1").read_text(encoding="utf-8")
     assert "is an administrator; refusing" in text
     assert "Add-LocalGroupMember -Group Users -Member $Account" in text
     assert "Administrators -Member" not in text
@@ -118,10 +122,19 @@ def test_the_setup_keeps_the_runner_unprivileged_and_the_token_off_the_command_l
 def test_a_second_instance_keeps_the_first_able_to_log_on() -> None:
     # Registering another instance sets a new password for the shared account; every other
     # service that logs on as it gets the new one too, through CIM rather than a command line.
-    text = (RUNNER_DIR / "setup.ps1").read_text()
+    text = (RUNNER_DIR / "setup.ps1").read_text(encoding="utf-8")
     assert '$_.StartName -eq ".\\$Account" -and $_.Name -ne $service' in text
     assert (
         "Invoke-CimMethod -InputObject $_ -MethodName Change -Arguments @{ StartPassword = $password }"
         in text
     )
     assert "sc.exe" not in text
+
+
+def test_the_setup_never_clears_the_folder_of_another_runner_service() -> None:
+    # A second instance named differently but left on the default folder would remove the first
+    # instance's live runner folder: the set-up refuses first.
+    text = (RUNNER_DIR / "setup.ps1").read_text()
+    guard = text.index("is the folder of the runner service")
+    assert guard < text.index("Remove-Item -Recurse -Force $RunnerDir")
+    assert "$_.Name -ne $service -and $_.PathName" in text

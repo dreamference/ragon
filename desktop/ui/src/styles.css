@@ -423,7 +423,7 @@ textarea.personal { width: 100%; font-family: var(--font-code); font-size: 12.5p
 kbd { display: inline-block; font-family: var(--font-code); font-size: 11.5px; padding: 1px 6px; border: 1px solid var(--line-strong); border-bottom-width: 2px; border-radius: 5px; background: var(--raised); color: var(--muted); margin-right: 4px; white-space: nowrap; }
 /* Settings as a page of the main window (R17): its navigation where the sidebar is, the page where the thread is. The left edge leaves room for the rail. */
 .settings-view { position: fixed; top: 0; right: 0; bottom: 0; left: var(--rail-width, 0px); z-index: 25; display: grid; grid-template-columns: 280px 1fr; background: var(--canvas); }
-.settings-view .settings-sidebar { position: static; transform: none; width: auto; box-shadow: none; gap: 6px; }
+.settings-view .settings-sidebar { flex-direction: column; position: static; transform: none; width: auto; box-shadow: none; gap: 6px; }
 .settings-sidebar h2 { margin: 6px 8px 2px; font-size: 16px; }
 .settings-home { margin-bottom: 4px; }
 .settings-search { margin: 4px 4px 8px; }
@@ -888,7 +888,18 @@ html.quick-page body { margin: 0; background: var(--canvas); }
 .hunk-editor textarea { width: 100%; box-sizing: border-box; font-family: var(--font-code); font-size: 13px; line-height: 1.4; color: var(--text); background: var(--canvas); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); padding: 6px 8px; resize: vertical; tab-size: 4; }
 .hunk-editor .buttons { display: flex; gap: 8px; align-items: center; margin-top: 6px; }
 /* Projects (projects.ts, ProjectDialog.tsx): the dialog's folders and files, and the project a new thread starts in. */
-.dialog.project-dialog { width: min(560px, calc(100vw - 32px)); }
+.dialog.project-dialog { width: min(560px, calc(100vw - 32px)); max-height: calc(90vh - 16px); overflow: auto; }
+.project-dialog .field { margin-top: 14px; }
+.project-dialog .optional { color: var(--muted); font-weight: 400; }
+.project-context { margin-top: 16px; border: 1px solid var(--line); border-radius: var(--radius-md); padding: 10px 12px 12px; transition: border-color 120ms var(--ease), background 120ms var(--ease); }
+.project-context.dragging { border-color: var(--accent); background: var(--accent-soft); }
+.project-context-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+.project-context-items { list-style: none; margin: 0 0 8px; padding: 0; max-height: 180px; overflow: auto; }
+.project-context-items li { display: flex; align-items: center; gap: 8px; padding: 3px 0; min-width: 0; }
+.project-context-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.project-drop { display: block; width: 100%; padding: 14px 8px; border: 1px dashed var(--line); border-radius: var(--radius-md); background: transparent; color: var(--muted); text-align: center; cursor: pointer; }
+.project-drop:hover, .project-drop:focus-visible { color: var(--text); border-color: var(--muted); }
+.project-buttons { display: flex; gap: 8px; justify-content: flex-end; margin-top: 18px; }
 .project-dialog h3 { font-size: 13px; font-weight: 600; margin: 16px 0 6px; }
 .project-folders, .project-files { list-style: none; margin: 0 0 8px; padding: 0; }
 .project-folders li, .project-files li { display: flex; align-items: center; gap: 8px; padding: 4px 0; min-width: 0; }
@@ -1056,7 +1067,7 @@ html.quick-page body { margin: 0; background: var(--canvas); }
 .new-tab-menu { left: 0; right: auto; min-width: 140px; }
 .tab-body .terminal-host { height: 100%; }
 /* Files from answers (AskFiles.tsx, DESKTOP §16 B30). */
-.ask-files { width: min(640px, 92vw); max-height: 80vh; display: flex; flex-direction: column; }
+.dialog.ask-files { width: min(640px, 92vw); max-height: 80vh; display: flex; flex-direction: column; }
 .ask-files-list { overflow: auto; display: flex; flex-direction: column; gap: 12px; }
 .ask-files-list h3 { margin: 0 0 4px; font-size: 13px; font-weight: 600; color: var(--muted); }
 .ask-file { display: flex; gap: 8px; align-items: center; width: 100%; padding: 4px 6px; border: none; border-radius: var(--radius-sm); background: transparent; color: var(--text); font: inherit; text-align: left; }
@@ -1247,6 +1258,8 @@ html.quick-page body { margin: 0; background: var(--canvas); }
 .status-dot-inline { width: 7px; height: 7px; border-radius: 50%; background: var(--ok, #3c9d6a); flex: none; }
 .node-status.warn .status-dot-inline { background: var(--warn, #d9922e); }
 .airgap-mark { display: inline-flex; align-items: center; gap: 4px; flex: none; }
+.advisor-line { flex: none; }
+.advisor-line.waiting { font-style: italic; }
 .sidebar-foot .menu { top: auto; bottom: calc(100% + 6px); right: 0; }
 @media (max-width: 760px) { .rail { display: none; } }
 .section-toggle { display: inline-flex; align-items: center; gap: 6px; border: none; background: none; padding: 0; color: inherit; font: inherit; cursor: pointer; }
@@ -1315,6 +1328,12 @@ html.quick-page body { margin: 0; background: var(--canvas); }
 .work > .page { grid-column: 2 / -1; grid-row: 1; align-self: start; height: 100%; height: 100dvh; box-sizing: border-box; z-index: 5; position: relative; background: var(--canvas); overflow: auto; padding: 56px 32px 40px; min-width: 0; }
 .page > h3 { max-width: 760px; margin: 24px auto 6px; font-size: 13px; font-weight: 500; color: var(--muted); }
 .page > table, .page > .night-report, .page > .notice, .page > .night-context { max-width: 760px; margin-left: auto; margin-right: auto; width: 100%; }
+/* While a page fills the main column the chat pane steps aside: left in the flow it would be auto-placed into a second grid row under the sidebar. Its title row's Back, Forward and sidebar buttons (R25) and the toasts stay, over the page. */
+.work:has(> .page) > .thread-pane { display: contents; }
+.work:has(> .page) > .thread-pane > :not(.bar):not(.toasts) { display: none; }
+.work:has(> .page) > .thread-pane > .bar { grid-column: 2; grid-row: 1; align-self: start; justify-self: start; z-index: 6; }
+.work:has(> .page) > .thread-pane > .bar > :not(.menu-toggle):not(.sidebar-toggle):not(.nav-button) { display: none; }
+.work:has(> .page) > .thread-pane > :is(.bar, .toasts) { visibility: visible; }
 .page-close { position: absolute; top: 12px; right: 16px; }
 .page-hero { max-width: 760px; margin: 0 auto 24px; text-align: center; }
 .page-hero h2 { margin: 8px 0 4px; font-size: 18px; font-weight: 600; }
@@ -1368,7 +1387,7 @@ button.pill { border-radius: var(--radius-pill); padding: 6px 16px; }
 .work.plain-work { grid-template-columns: var(--sidebar) minmax(290px, 2fr) minmax(0, 3fr); }
 .work.plain-work.sidebar-hidden { grid-template-columns: 0 minmax(290px, 2fr) minmax(0, 3fr); }
 .desk-pane { min-width: 0; min-height: 0; border-left: 1px solid var(--line); background: var(--canvas); }
-.desk-view-switch { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.desk-view-switch { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; height: 28px; padding-block: 0; }
 .desk-columns { height: 100%; display: grid; grid-template-columns: minmax(105px, 1fr) minmax(0, 2.4fr) minmax(120px, 1.15fr); }
 .desk-files.file-tree { width: auto; min-width: 0; border-right: 1px solid var(--line); }
 .desk-files .tree-body { overflow: auto; }

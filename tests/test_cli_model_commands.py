@@ -38,7 +38,7 @@ def test_main_model_set_saves_the_model_and_not_the_environment_token(
 ):
     monkeypatch.setenv("HF_TOKEN", "hf_from_the_environment")
     assert _run(config_path, "main-model", "set", DEFAULT_MODEL_ALIAS) == 0
-    saved = tomllib.loads(config_path.read_text())
+    saved = tomllib.loads(config_path.read_text(encoding="utf-8"))
     assert saved == {"model": DEFAULT_MODEL_ALIAS}
     out = capsys.readouterr().out
     assert f"Main model set to '{DEFAULT_MODEL_ALIAS}'" in out
@@ -106,7 +106,7 @@ def test_model_download_refuses_a_model_that_is_not_offered(config_path, downloa
 def test_dreamference_cli_controller_handle_model_download_without_a_model_says_how(
     config_path, downloads, capsys
 ):
-    config_path.write_text('model = ""\n')
+    config_path.write_text('model = ""\n', encoding="utf-8")
     assert _run(config_path, "model", "download") == 0
     assert "No model specified" in capsys.readouterr().out
     assert downloads == []

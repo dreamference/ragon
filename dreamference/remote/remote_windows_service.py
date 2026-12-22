@@ -54,6 +54,9 @@ _NAME_LABEL: Final[str] = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 _DNS: Final[re.Pattern[str]] = re.compile(rf"{_NAME_LABEL}(?:\.{_NAME_LABEL})+")
 _USER: Final[re.Pattern[str]] = re.compile(r"[a-z_][a-z0-9_-]{0,31}")
 _PORT_MAX: Final[int] = 0xFFFF
+# A longer port or pid is no netstat line, and thousands of digits would overrun int()'s limit.
+_PORT_DIGITS_MAX: Final[int] = 5
+_PID_DIGITS_MAX: Final[int] = 10
 _PATH_MAX: Final[int] = 200
 _DNS_MAX: Final[int] = 253
 _ASCII_PRINTABLE_MIN: Final[int] = 32
@@ -398,8 +401,11 @@ class RemoteWindowsService:
             local = fields[1]
             host, separator, port_text = local.rpartition(":")
             host = host.strip("[]")
-            if not separator or not all(
-                t.isascii() and t.isdigit() for t in (port_text, fields[4])
+            if (
+                not separator
+                or not all(t.isascii() and t.isdigit() for t in (port_text, fields[4]))
+                or len(port_text) > _PORT_DIGITS_MAX
+                or len(fields[4]) > _PID_DIGITS_MAX
             ):
                 raise WindowsServiceError(f"unreadable netstat line: {raw.strip()[:80]}")
             port = int(port_text)

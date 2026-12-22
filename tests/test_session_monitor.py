@@ -28,7 +28,7 @@ def test_the_launcher_dispatches_monitor_before_it_looks_for_a_model():
     ).group(1)
     assert '"monitor"' in without_model and '"monitor"' in subcommands
     assert launcher.index('user_args[index] == "monitor"') < launcher.index(
-        "if !needs_model(&user_args, subcommand)"
+        "if !needs_model(command, &user_args, subcommand)"
     )
     assert 'ragon-monitor = { path = "monitor" }' in (REPO / "ragon-rs" / "Cargo.toml").read_text(
         encoding="utf-8"

@@ -19,7 +19,7 @@ FILE = ROOT / ".github" / "workflows" / "launcher-macos.yml"
 
 
 def workflow() -> dict:
-    data = yaml.safe_load(FILE.read_text())
+    data = yaml.safe_load(FILE.read_text(encoding="utf-8"))
     assert isinstance(data, dict)
     return data
 
@@ -37,7 +37,7 @@ def test_it_uses_a_hosted_mac_runner_and_the_variable_gate():
     job = workflow()["jobs"]["launcher"]
     assert job["runs-on"] == "macos-15"
     assert "vars.LAUNCHER_MACOS_CI == 'true'" in job["if"]
-    assert "self-hosted" not in FILE.read_text().split("jobs:")[1]
+    assert "self-hosted" not in FILE.read_text(encoding="utf-8").split("jobs:")[1]
 
 
 def test_it_tests_the_launcher_and_the_supervisor_in_the_export_never_in_codex():
@@ -88,6 +88,7 @@ set -eu
 [[ "$PWD" == "$MAC_NIGHTLY_DIR/export" ]]
 [[ "${RAGON_TEST_PYTHONPATH:-}" == "$MAC_NIGHTLY_DIR/clone" ]]
 [[ "${RAGON_TEST_PYTHON:-}" == "$MAC_NIGHTLY_DIR/venv/bin/python" ]]
+[[ "${RAGON_SOURCE_CHECKOUT:-}" == "$MAC_NIGHTLY_DIR/clone" ]]
 [[ -f "$MAC_NIGHTLY_DIR/dependencies-ready" ]]
 echo "fixture ready"
 """,
@@ -100,6 +101,7 @@ echo "fixture ready"
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.delenv("RAGON_TEST_PYTHON", raising=False)
     monkeypatch.delenv("RAGON_TEST_PYTHONPATH", raising=False)
+    monkeypatch.delenv("RAGON_SOURCE_CHECKOUT", raising=False)
     script = ROOT / "scripts" / "qa" / "mac_nightly_launcher.sh"
     subprocess.run(["bash", str(script), "--inner"], check=True, timeout=10)
 

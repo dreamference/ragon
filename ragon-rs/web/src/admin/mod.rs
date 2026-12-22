@@ -20,6 +20,7 @@ pub mod alerts;
 pub mod ask;
 mod arrival;
 pub mod ask_actions;
+pub mod ask_pages;
 mod audit;
 pub mod emergency;
 pub mod hop;
@@ -43,6 +44,7 @@ mod text;
 pub mod warm_worker;
 mod wire_json;
 
+use std::collections::BTreeMap;
 use std::net::IpAddr;
 use std::net::SocketAddr;
 use std::path::Path;
@@ -119,6 +121,9 @@ pub struct Parts {
     pub audit: Arc<dyn AuditSink>,
     /// Where the Ask Ragon box reaches the node's own model: its gate on loopback (`ask::MODEL_ADDR`).
     pub ask_model: String,
+    /// Ask's acting path (proposal, review, confirm, cancel, run of a review): off by default, the 0.9.11
+    /// advisor mode (`ask::ACTING_ENV`, read once at start). Off, the box only answers, explains and links.
+    pub ask_acting: bool,
     /// The emergency page's actions on a secondary (row A31).
     pub emergency: Arc<dyn emergency::Emergency>,
 }
@@ -308,6 +313,8 @@ enum ClaimPhase {
 /// the confirmation names, and the member the review was made from.
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 struct AskBinding {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    picked_nodes: BTreeMap<String, Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     selected: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -473,6 +480,7 @@ impl Admin {
                 directory: Arc::new(seams::NoDirectory),
                 audit,
                 ask_model: ask::MODEL_ADDR.to_string(),
+                ask_acting: ask::acting_from_env(),
                 emergency: Arc::new(emergency::NoEmergency),
             }),
             state: Arc::new(Mutex::new(lock::State::default())),
@@ -492,6 +500,9 @@ impl Admin {
 
     fn v1_intent_key(&self, state_dir: &Path) -> [u8; 32] {
         *self.v1_key.get_or_init(|| {
+            // A state directory not made yet must not leave a key that lives only in this process:
+            // after a restart every bound request id would read as a changed intent.
+            let _ = std::fs::create_dir_all(state_dir);
             let path = state_dir.join("admin-v1-intent.key");
             if let Ok(existing) = std::fs::read(&path)
                 && existing.len() == 32
@@ -929,13 +940,9 @@ fn risk_rank(risk: &str) -> usize {
     RISKS.iter().position(|known| *known == risk).unwrap_or(0)
 }
 
-/// Whether `[accounts] enabled` is off in the user's configuration (accounts are on when it says nothing).
+/// Whether accounts are on, by the one reader the desktop app's session uses too (app_session.rs).
 fn accounts_enabled(server: &Server) -> bool {
-    let Some(text) = server.config.user_config.as_deref().and_then(|path| std::fs::read_to_string(path).ok()) else { return true };
-    toml::from_str::<toml::Table>(&text)
-        .ok()
-        .and_then(|table| table.get("accounts")?.get("enabled")?.as_bool())
-        .unwrap_or(true)
+    crate::app_session::accounts_on(server.config.user_config.as_deref())
 }
 
 /// Asks the accounts service who the token is, now: no cache, so a demotion, a removal or a
@@ -1065,6 +1072,34 @@ impl Drop for AskRunning<'_> {
     }
 }
 
+/// The change locks one request holds: let go when the request ends or is dropped before it handed them to a job.
+struct HeldLocks<'a> {
+    admin: &'a Admin,
+    nodes: &'a [String],
+    held: std::sync::atomic::AtomicBool,
+}
+
+impl HeldLocks<'_> {
+    fn let_go(&self) {
+        if self.held.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            let mut state = self.admin.state();
+            for each in self.nodes {
+                state.release(each, None);
+            }
+        }
+    }
+
+    fn keep(&self) {
+        self.held.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl Drop for HeldLocks<'_> {
+    fn drop(&mut self) {
+        self.let_go();
+    }
+}
+
 /// Gives back a v1 memory claim that never got its answer when the request ends (also when its
 /// connection drops mid-run); the durable phase then answers an identical retry.
 struct UnansweredNonce<'a> {
@@ -1076,6 +1111,23 @@ struct UnansweredNonce<'a> {
 impl Drop for UnansweredNonce<'_> {
     fn drop(&mut self) {
         self.admin.state().forget_unanswered(&self.actor, &self.nonce);
+    }
+}
+
+/// Runs the unsent claim's rollback if an asynchronous admission is cancelled.
+struct OnDrop<F: FnOnce()>(Option<F>);
+
+impl<F: FnOnce()> OnDrop<F> {
+    fn disarm(mut self) {
+        self.0.take();
+    }
+}
+
+impl<F: FnOnce()> Drop for OnDrop<F> {
+    fn drop(&mut self) {
+        if let Some(rollback) = self.0.take() {
+            rollback();
+        }
     }
 }
 
@@ -1489,6 +1541,10 @@ async fn dispatch_request(State(server): State<Arc<Server>>, request: Request) -
                 let Ok(bytes) = axum::body::to_bytes(body, BODY_CAP).await else {
                     return refuse(StatusCode::PAYLOAD_TOO_LARGE, text::BAD_REQUEST, "body too large");
                 };
+                if matches!(op.id.as_str(), "askReview" | "askCancel") && !server.admin.parts().ask_acting {
+                    // Advisor mode: Ask has no review to make or cancel; refused before anything is read or recorded.
+                    return failure(StatusCode::FORBIDDEN, text::ASK_ADVISOR, json!({ "refused": ask::ADVISOR_REFUSED }));
+                }
                 if op.id == "askReview" {
                     let Ok(_) = wire_json::object(&bytes) else {
                         let unscreened = Caller { ask: Some(String::new()), ..caller.clone() };
@@ -1702,7 +1758,7 @@ async fn assistant(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, o
 /// confirms it with its own typed confirmation. Nothing runs here.
 async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, bytes: &[u8]) -> ask::Reply {
     let deadline = tokio::time::Instant::now() + ask::ANSWER_BUDGET;
-    let ask::Asked { node, page, focus: control, row, words } = match ask::question_of(bytes) {
+    let ask::Asked { node, page, focus: control, row, words, pending_review } = match ask::question_of(bytes) {
         Ok(fields) => fields,
         Err(refused) => return refused,
     };
@@ -1755,7 +1811,12 @@ async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, b
         (Some(row), Some(known)) if row.kind == "group" => known.clone().unwrap_or_default(),
         _ => groups.unwrap_or_default(),
     };
-    question.pending = server.admin.conversations.open_review(&session, &caller.user_id, now);
+    // The page identifies the review it still displays ("none" when it shows none). A request that names no
+    // review, or one the session does not hold, has none pending. Its parameters always come from the node.
+    let acting = server.admin.parts().ask_acting;
+    question.pending = pending_review
+        .filter(|_| acting)
+        .and_then(|id| server.admin.conversations.review(&session, &caller.user_id, &id, now));
     if let (Some(row), Some(known)) = (row, known) {
         match ask::row_checked(known.as_deref(), &row.id) {
             ask::RowCheck::Found => question.row = Some(row),
@@ -1772,28 +1833,61 @@ async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, b
         bearer: if caller.owner { None } else { web_login::bearer(header_str(headers, header::AUTHORIZATION)).map(str::to_string) },
         deadline: Some(deadline),
     };
-    let (mut reply, kept) = ask::answer(&model, reference, &server.policy.admin_actions, &question, &history).await;
-    if reply.body.get("dismiss") == Some(&Value::Bool(true)) {
+    // Checked once more before it is shown, and asked again once when it fails (`[ask] self_check`).
+    let settings = ask::check::Settings { acting, ..ask::check::Settings::read(server.config.user_config.as_deref()) };
+    let (mut reply, mut kept) = ask::check::answer(&model, reference, &server.policy.admin_actions, &question, &history, settings).await;
+    if !acting {
+        // Advisor mode: a proposal becomes its advisory reply here, in code, whatever the model wrote; no
+        // review is made, so nothing can be confirmed or sent. The session keeps the advice, not the proposal.
+        reply = ask::as_advice(reference, reply);
+        if kept.is_some() {
+            kept = Some(ask::history_turn(&reply));
+        }
+    }
+    if reply.body.get("dismiss") == Some(&Value::Bool(true))
+        || reply.body.get("refused") == Some(&Value::Bool(true))
+        || reply.body.get("needs").is_some()
+    {
         server.admin.conversations.drop_review(&session);
     }
     if reply.status == 200 {
         let review = reply.proposal.clone().map(|proposed| ask::Review {
             id: format!("rv-{}", crate::auth::random_hex(16)),
-            expires_at: now + ask::REVIEW_LIFETIME_S,
+            expires_at: if reply.reissued_from.is_some() {
+                question.pending.as_ref().map_or(now, |source| source.expires_at)
+            } else {
+                now + ask::REVIEW_LIFETIME_S
+            },
             user_id: caller.user_id.clone(),
             node: proposed.node,
             action: proposed.action,
             inputs: proposed.inputs,
             words: question.words.clone(),
+            context: ask::ReviewContext::of(&question),
         });
-        if let Some(review) = &review {
-            reply.body["review"] = review.wire();
-        }
+        let wire = review.as_ref().map(ask::Review::wire);
         // Kept as the object the model writes, so later answers keep its shape (citations, `go`, `propose`).
-        // A proposal the box dropped keeps no pair; like any new question it still ends the earlier review.
-        match kept {
-            Some(said) => server.admin.conversations.remember(&session, &question.words, &said, review),
-            None => server.admin.conversations.drop_review(&session),
+        // A held review offered again is kept only while the session still holds it: one discarded, cancelled
+        // or confirmed while the model answered stays ended, and the card is not shown (x2-secrev-1473 round 5).
+        let kept = match (kept, reply.reissued_from.clone()) {
+            (said, Some(from)) => {
+                let said = said.unwrap_or_else(|| ask::history_turn(&reply));
+                server.admin.conversations.remember_reissue(&session, &caller.user_id, &question.words, &said, review, &from, || server.admin.clock.now())
+            }
+            (Some(said), None) => {
+                server.admin.conversations.remember(&session, &question.words, &said, review);
+                true
+            }
+            (None, None) => {
+                server.admin.conversations.drop_review(&session);
+                true
+            }
+        };
+        if !kept {
+            return ask::review_ended();
+        }
+        if let Some(wire) = wire {
+            reply.body["review"] = wire;
         }
     }
     reply
@@ -1940,6 +2034,14 @@ async fn step_up_route(server: &Arc<Server>, caller: &Caller, headers: &HeaderMa
         return failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({}));
     };
     let text_of = |field: &str| body.get(field).and_then(Value::as_str).map(str::to_string);
+    // Advisor mode: Ask has nothing to step up for. A step-up naming an Ask review (`Admin-Review`, even a
+    // malformed one, or `ask` on the old route) is refused before the password is read: nothing is checked,
+    // counted against the lock-out or minted, whatever the review is (a card kept from an acting node).
+    let tagged = !matches!(rest::one_header(headers, "admin-review"), Ok(None)) || body.contains_key("ask");
+    if !unlock && tagged && !admin.parts().ask_acting {
+        write("-", name, &format!("refused: {}", ask::ADVISOR_REFUSED));
+        return failure(StatusCode::FORBIDDEN, text::ASK_ADVISOR, json!({ "refused": ask::ADVISOR_REFUSED }));
+    }
     let Some(typed) = text_of("password") else {
         write("-", name, "refused: bad request");
         return failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({}));
@@ -2036,7 +2138,10 @@ fn nodes(server: &Server) -> Response {
             json!({ "id": node.id, "name": node.name, "lock": lock })
         })
         .collect();
-    let mut body = json!({ "nodes": list, "primary": fleet.primary(), "here": state.here(now) });
+    // Ask's mode on this node (`ask::ACTING_ENV`), read at every connect: the page drops any review card it
+    // still holds when the node says `advisor` (a card kept from before a restart never sends).
+    let ask_mode = if server.admin.parts().ask_acting { "acting" } else { "advisor" };
+    let mut body = json!({ "nodes": list, "primary": fleet.primary(), "here": state.here(now), "askMode": ask_mode });
     drop(state);
     if let Some((folder, name)) = server.public_certificate.get() {
         if let Some(warning) = crate::public_cert::banner(folder, name, now) {
@@ -2891,6 +2996,14 @@ fn is_destructive(action: &str, risk: &str) -> bool {
 /// Whether the request needs the password again (step-up): every destructive action, and a risky
 /// one over the overlay. The run checks this and the Ask review card announces it, so the card never
 /// promises a confirmation that the node then refuses with `step-up required`.
+/// A protection switched off: the confirmation also asks for the node's current name, typed (owner
+/// Q76b). One list, read by the execution gate in `run`.
+const TYPED_NODE_NAME: &[(&str, &str, &str)] = &[("airgap.set", "level", "off")];
+
+pub(crate) fn typed_node_name(action: &str, inputs: &Value) -> bool {
+    TYPED_NODE_NAME.iter().any(|(id, field, value)| *id == action && inputs.get(*field).and_then(Value::as_str) == Some(*value))
+}
+
 pub(crate) fn needs_step_up(action: &str, risk: &str, reach: Reach) -> bool {
     is_destructive(action, risk) || (risk == "risky" && reach == Reach::Overlay)
 }
@@ -2910,6 +3023,12 @@ async fn run(
         admin.write(caller, Record { node: "-", action: "admin/run", inputs: json!({}), risk: "read", step_up: false, result: "refused: invalid_json".to_string(), job: None });
         return failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({}));
     };
+    // Advisor mode: a run that carries an Ask review never runs, whatever the review says, on either route.
+    // Checked first, so this refusal is the one the old route answers too (not its shape check below).
+    if body.contains_key("ask") && !parts.ask_acting {
+        admin.write(caller, Record { node: "-", action: "admin/run", inputs: json!({}), risk: "read", step_up: false, result: format!("refused: {}", ask::ADVISOR_REFUSED), job: None });
+        return failure(StatusCode::FORBIDDEN, text::ASK_ADVISOR, json!({ "refused": ask::ADVISOR_REFUSED }));
+    }
     // Ask box reviews execute only on the official named v1 operations, never on unversioned `admin/run`.
     // `confirm` as an object is the target confirmation v1 takes; a string is an Ask phrase.
     let legacy_confirm = body.get("confirm").filter(|v| v.is_object() && submission.is_none());
@@ -2987,7 +3106,18 @@ async fn run(
     }
     let shown = audit::redact(catalogue, &action, &inputs);
     let raw_node = body.get("node").and_then(Value::as_str).unwrap_or_default();
+    let burn_missing_target = || {
+        let Some(id) = ask_id.as_deref() else { return false };
+        let mut desk = admin.ask();
+        matches!(desk.lookup(&caller.user_id, &session, id), ask_actions::Lookup::Found(ticket)
+            if (ticket.node == raw_node || ticket.target == raw_node) && ticket.action == action)
+            && desk.burn(&caller.user_id, id)
+    };
     let Some(node) = parts.fleet.nodes().into_iter().find(|known| known.id == raw_node).map(|known| known.id) else {
+        if burn_missing_target() {
+            admin.write_targeted_receipt(caller, None, receipt_id, Record { node: "-", action: &action, inputs: shown, risk: "read", step_up: false, result: "refused: ask: stale review".into(), job: None });
+            return failure(StatusCode::CONFLICT, text::ASK_STALE, json!({ "refused": "ask_stale" }));
+        }
         admin.write_targeted_receipt(caller, None, receipt_id, Record { node: "-", action: &action, inputs: shown, risk: "read", step_up: false, result: "refused: unknown_node".to_string(), job: None });
         return failure(StatusCode::NOT_FOUND, text::UNKNOWN_NODE, json!({}));
     };
@@ -2999,6 +3129,10 @@ async fn run(
             return failure(StatusCode::SERVICE_UNAVAILABLE, text::NOT_READY, json!({}));
         }
         let Some(primary_id) = authoritative_primary(parts.fleet.as_ref()) else {
+            if burn_missing_target() {
+                admin.write_targeted_receipt(caller, None, receipt_id, Record { node: &node, action: &action, inputs: shown, risk: &risk, step_up: false, result: "refused: ask: stale review".into(), job: None });
+                return failure(StatusCode::CONFLICT, text::ASK_STALE, json!({ "refused": "ask_stale" }));
+            }
             admin.write_targeted_receipt(caller, None, receipt_id, Record { node: &node, action: &action, inputs: shown, risk: &risk, step_up: false, result: "refused: primary_unavailable".to_string(), job: None });
             return failure(StatusCode::SERVICE_UNAVAILABLE, text::NOT_READY, json!({}));
         };
@@ -3189,7 +3323,8 @@ async fn run(
             match ticket {
                 None => None,
                 Some(ticket) => {
-                    let target_name = parts.fleet.nodes().into_iter().find(|known| known.id == target_node).map(|known| known.name).unwrap_or_default();
+                    let nodes = parts.fleet.nodes();
+                    let target_name = nodes.iter().find(|known| known.id == target_node).map(|known| known.name.as_str()).unwrap_or_default();
                     let node_ok = ticket.node == node || (is_accounts_action(&action) && ticket.target == node);
                     if node_ok && ticket.action == action && ticket.target == target_node && ticket.node != target_node {
                         selected_owned = Some(ticket.node.clone());
@@ -3218,7 +3353,11 @@ async fn run(
                             }
                         }
                         let expired = admin.clock.now().saturating_sub(ticket.created) >= ask_actions::TICKET_LIFETIME;
-                        if expired || ticket.risk != risk || ticket.target != target_node || ticket.target_name != target_name {
+                        let stale_picks = ask_actions::live_picks(catalogue, &action, &inputs, parts.fleet.as_ref(), &target_node).as_ref() != Some(&ticket.picked_nodes);
+                        // A later answer, a discard or another confirm ended the review this ticket was
+                        // issued from: the ticket ends with it (x2-secrev-1473 round 4).
+                        let superseded = ticket.review.as_deref().is_some_and(|from| !admin.conversations.holds_review(&session, &caller.user_id, from));
+                        if expired || superseded || ticket.risk != risk || ticket.target != target_node || ticket.target_name != target_name || stale_picks {
                             admin.ask().burn(&caller.user_id, id);
                             return refuse_with_selected(selected_owned.as_deref(), StatusCode::CONFLICT, text::ASK_STALE, "ask: stale review", json!({ "refused": "ask_stale" }));
                         }
@@ -3264,13 +3403,32 @@ async fn run(
     } else if destructive {
         return refuse(StatusCode::PRECONDITION_REQUIRED, text::BAD_REQUEST, "confirmation_required", json!({ "code": "confirmation_required" }));
     }
+    // A protection switched off (owner Q76b) is confirmed by typing the node's current name on every
+    // path: an Ask ticket's phrase is that name (checked above; a recovered one ran already), the owner's step-up is that name
+    // (below); every other caller types it into the structured confirmation, checked here before the
+    // step-up is spent so a wrong name never burns the password proof.
+    if typed_node_name(&action, &inputs) && ask.is_none() && recovered.is_none() && !(caller.owner && needs_step_up && !confirmed_key) {
+        let name = parts.fleet.nodes().into_iter().find(|known| known.id == node).map(|known| known.name).unwrap_or_default();
+        match checked.and_then(rest::Submission::typed_node_name).map(str::trim).filter(|typed| !typed.is_empty()) {
+            None => return refuse(StatusCode::PRECONDITION_REQUIRED, text::NODE_NAME_WRONG, "node name required", json!({ "stepUp": "required", "risk": risk, "confirm": "nodeName" })),
+            Some(typed) if name.trim().is_empty() || !crate::auth::same_secret(typed, name.trim()) => {
+                return refuse(StatusCode::FORBIDDEN, text::NODE_NAME_WRONG, "node name", json!({ "refused": "node_name" }));
+            }
+            Some(_) => {}
+        }
+    }
     // A ticket lost by a restart is replaced by what its claim kept (the intent digest proves the same
     // ticket, inputs, target and typed confirmation): pinned members, snapshot and the selected member.
-    let exec_inputs = match (&ask, &recovered) {
+    let mut exec_inputs = match (&ask, &recovered) {
         (Some((_, ticket)), _) if action == "fleet.run" => ask_actions::pinned_fleet_inputs(&inputs, &ticket.members),
         (None, Some(binding)) if action == "fleet.run" => ask_actions::pinned_fleet_inputs(&inputs, &binding.members()),
         _ => inputs.clone(),
     };
+    if let Some(picks) = ask.as_ref().map(|(_, ticket)| &ticket.picked_nodes).or_else(|| recovered.as_ref().map(|binding| &binding.picked_nodes)) {
+        for (field, id) in picks {
+            exec_inputs[field] = id.clone();
+        }
+    }
     let mut request = RunRequest { node: target_node.clone(), action: action.clone(), inputs: exec_inputs, risk: risk.clone(), job: runs_as_job, step_up: false, request_key, admin_id: caller.user_id.clone(), admin_name: caller.username.clone() };
     let mut claimed = if remember {
         admin.state().peek_for(&receipt_actor, &nonce, &node, &intent, request.job, now, keep)
@@ -3421,11 +3579,15 @@ async fn run(
         let asked_risk = if destructive && submission.is_none() { "danger" } else { risk.as_str() };
         let given = body.get("stepUp").and_then(Value::as_str).filter(|given| !given.is_empty());
         if caller.owner {
-            // Accounts off, at the node itself: the node's own name stands for the password.
+            // Accounts off, at the node itself: the node's own name stands for the password. A blank
+            // proof is no proof, and a node whose name cannot be read now (gone from the fleet, or
+            // nameless) accepts none: nothing runs (x2-secrev-1696 round 2).
             let name = parts.fleet.nodes().into_iter().find(|known| known.id == node).map(|known| known.name).unwrap_or_default();
-            match given {
+            match given.map(str::trim).filter(|typed| !typed.is_empty()) {
                 None => return refuse(StatusCode::PRECONDITION_REQUIRED, text::NODE_NAME_WRONG, "step-up required", json!({ "stepUp": "required", "risk": asked_risk, "confirm": "nodeName" })),
-                Some(typed) if !crate::auth::same_secret(typed.trim(), &name) => return refuse(StatusCode::FORBIDDEN, text::NODE_NAME_WRONG, "node name", json!({ "refused": "node_name" })),
+                Some(typed) if name.trim().is_empty() || !crate::auth::same_secret(typed, name.trim()) => {
+                    return refuse(StatusCode::FORBIDDEN, text::NODE_NAME_WRONG, "node name", json!({ "refused": "node_name" }));
+                }
                 Some(_) => {}
             }
         } else {
@@ -3463,6 +3625,7 @@ async fn run(
     let mut prior_phase = ClaimPhase::Reserved;
     if v1_durable {
         let binding = ask.as_ref().map(|(_, ticket)| AskBinding {
+            picked_nodes: ticket.picked_nodes.clone(),
             selected: selected_owned.clone(),
             members: if action == "fleet.run" {
                 ticket.members.iter().map(|member| (member.id.clone(), member.name.clone(), member.revision.clone())).collect()
@@ -3516,6 +3679,8 @@ async fn run(
                 jobs::release_ended(server, std::slice::from_ref(&record));
             }
         }
+    }
+    if changing {
         let holder = lock::Holder { user_id: caller.user_id.clone(), username: caller.username.clone(), action: action.clone(), since: now, job: None };
         let taken = admin.state().take_all(&locked, holder);
         if let Err((busy, held)) = taken {
@@ -3529,12 +3694,9 @@ async fn run(
             return answer(StatusCode::CONFLICT, json!({ "error": message, "busy": true, "holder": { "admin": held.username, "action": held.action, "since": audit::stamp(held.since) } }));
         }
     }
-    let release = || {
-        let mut state = admin.state();
-        for each in &locked {
-            state.release(each, None);
-        }
-    };
+    // A request dropped mid-run (its caller gave up or the connection closed) must not keep the lock.
+    let held = HeldLocks { admin, nodes: &locked, held: std::sync::atomic::AtomicBool::new(true) };
+    let release = || held.let_go();
     // On disk before anything is handed to the runner: this key (and, for the box, this ticket) may have run.
     let ticket_key = ask.as_ref().map(|(id, _)| ticket_digest(&caller.user_id, id));
     let mut ticket_inserted = false;
@@ -3549,21 +3711,68 @@ async fn run(
             }
         }
     }
+    // The accounts service is independent of the desk. Read it after all job waits,
+    // change-lock acquisition and durable claim I/O. If admission is cancelled, undo
+    // this unsent dispatch before releasing the change locks.
+    let rollback_unsent = || {
+        if v1_durable {
+            let ticket = ticket_key.clone().filter(|_| ticket_inserted).map(|digest| (digest, TicketChange::Remove));
+            if admin.set_v1_phase(state_dir, &request.request_key, prior_phase, None, ticket, now).is_err() {
+                eprintln!("ragon web: an unsent submission's claim could not be written back");
+            }
+        }
+        release();
+    };
+    let authorized = if ask.is_some() {
+        let undo = OnDrop(Some(&rollback_unsent));
+        let live = admit(server, headers, caller.reach, &action).await;
+        undo.disarm();
+        live.is_ok_and(|who| who.user_id == caller.user_id && who.username == caller.username && who.owner == caller.owner && who.key.is_none())
+    } else {
+        true
+    };
+    let mut stale = false;
     let spent = match &ask {
-        Some((id, _)) => admin.ask().spend(&caller.user_id, id, &nonce),
+        Some((id, ticket)) => {
+            let live = admin.parts();
+            let fleet = live.fleet.as_ref();
+            let mut desk = admin.ask();
+            let target_current = fleet.reviewed_node(&ticket.target).is_some_and(|node| node.name == ticket.target_name)
+                && (ticket.node == ticket.target || fleet.reviewed_node(&ticket.node).is_some());
+            // The review a spent ticket came from must still be the conversation's, and ends here: it never
+            // issues a second ticket.
+            let current = ticket.review.as_deref().is_none_or(|from| admin.conversations.holds_review(&session, &caller.user_id, from));
+            stale = !authorized || !target_current || !current
+                || (is_accounts_action(&action) && fleet.primary().as_ref() != Some(&ticket.target))
+                || (action == "fleet.run" && ask_actions::resolve_fleet_members(server, fleet, &inputs).as_ref().ok() != Some(&ticket.members))
+                || (action != "fleet.run" && ask_actions::list_members(server, fleet, &ticket.picked_nodes).as_ref().ok() != Some(&ticket.members))
+                || ask_actions::live_picks(catalogue, &action, &inputs, fleet, &target_node).as_ref() != Some(&ticket.picked_nodes)
+                || resolve(server, caller, &action, &inputs) != effective
+                || admin.clock.now().saturating_sub(ticket.created) >= ask_actions::TICKET_LIFETIME;
+            if stale {
+                desk.burn(&caller.user_id, id);
+                false
+            } else {
+                // One decision under the conversation lock: the review still held, the ticket spent and the
+                // review ended together, so a discard or a later answer never falls in between (x2-secrev-1473 round 5).
+                match ticket.review.as_deref() {
+                    Some(from) => admin.conversations.spend_review(&session, &caller.user_id, from, || desk.spend(&caller.user_id, id, &nonce, || admin.clock.now())),
+                    None => desk.spend(&caller.user_id, id, &nonce, || admin.clock.now()),
+                }
+            }
+        }
         None => true,
     };
     if !spent {
-        release();
+        rollback_unsent();
         if remember {
             admin.state().forget(&receipt_actor, &nonce);
         }
-        if v1_durable {
-            // Nothing was sent: back to the phase the key had, and the ticket record only if this request wrote it.
-            let ticket = ticket_key.clone().filter(|_| ticket_inserted).map(|digest| (digest, TicketChange::Remove));
-            if admin.set_v1_phase(state_dir, &request.request_key, prior_phase, None, ticket, now).is_err() {
-                eprintln!("ragon web: a refused submission's claim could not be written back");
-            }
+        if stale {
+            return refuse(StatusCode::CONFLICT, text::ASK_STALE, "ask: stale review", json!({ "refused": "ask_stale" }));
+        }
+        if ask.as_ref().is_some_and(|(_, ticket)| admin.clock.now().saturating_sub(ticket.created) >= ask_actions::TICKET_LIFETIME) {
+            return refuse(StatusCode::CONFLICT, text::ASK_STALE, "ask: stale review", json!({ "refused": "ask_stale" }));
         }
         return refuse(StatusCode::CONFLICT, text::ASK_USED, "ask: replay", json!({ "refused": "ask_replay" }));
     }
@@ -3624,6 +3833,8 @@ async fn run(
                 release();
             } else {
                 admin.state().bind_group(&locked, &job);
+                // A job holds it now; the job's end lets it go.
+                held.keep();
             }
             if let Some((id, _)) = &ask {
                 admin.ask().finish(&caller.user_id, id, &nonce, ask_actions::TicketOutcome::Job { job: job.clone() });
@@ -3835,6 +4046,15 @@ async fn run(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_v1_intent_key_is_kept_across_a_restart_even_when_the_state_dir_is_new() {
+        let dir = std::env::temp_dir().join(format!("ragon-v1-key-{}", rand::random::<u64>())).join("state");
+        let first = Admin::default().v1_intent_key(&dir);
+        let second = Admin::default().v1_intent_key(&dir);
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+        assert_eq!(first, second);
+    }
+
     use super::*;
 
     #[test]

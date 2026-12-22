@@ -1,16 +1,21 @@
 """Release check for pairing and applying hub decisions to a real saved session."""
 
 import asyncio
+import json
 import os
 import sqlite3
 import subprocess
+import threading
 import time
 
 import pytest
 import requests
 from remote_conform import MockModel, environment, free_port, write_config
 
+from dreamference.accounts import AccountsJwt, AccountsOauth, AccountsService, AccountsStore
 from dreamference.audit.sync_egress_audit import PAIRING_CODE
+
+USER, PASSWORD = "alice", "correct horse battery staple"
 
 
 def run_cli(binary, env, *args):
@@ -66,6 +71,34 @@ def check_actions(device, thread, rollout, phone, url, cycle):
         assert not rollout.exists()
 
 
+def accounts_service(tmp_path, node):
+    """A real accounts service with one user, whose account the node's ``ragon web`` serves."""
+    store = AccountsStore(tmp_path / "accounts.db", primary_name="box", audit_sink=lambda _l: None)
+    signer = AccountsJwt(tmp_path / "key.pem", AccountsService.issuer("box"), "node-1", "box")
+    store.create_user(USER, PASSWORD)
+    oauth = AccountsOauth(store, signer, log=lambda _l: None)
+    service = AccountsService.server(oauth, port=0)
+    threading.Thread(target=service.serve_forever, daemon=True).start()
+    state = node / "codex" / "web"
+    state.mkdir(parents=True, mode=0o700)
+    (state / "served-account.json").write_text(
+        json.dumps({"user_id": store.user_by_name(USER)["user_id"], "username": USER})
+    )
+    return service
+
+
+def sign_in(phone, base, url):
+    """The browser's way in: nothing before the account sign-in, the thread after it."""
+    assert phone.get(url, timeout=5).status_code in (401, 404)
+    signed_in = phone.post(
+        base + "/api/admin/v1/access/logins",
+        json={"username": USER, "password": PASSWORD, "remember_device": True},
+        timeout=30,
+    )
+    assert signed_in.status_code == 200 and "ragon_browser_device" in phone.cookies
+    assert phone.get(url, timeout=5).status_code == 200
+
+
 @pytest.mark.installed_binary
 def test_sync_cli_applies_hub_actions_to_saved_session(tmp_path):
     binary = os.environ.get("RAGON_E2E_RAGON")
@@ -95,9 +128,11 @@ def test_sync_cli_applies_hub_actions_to_saved_session(tmp_path):
     def cycle():
         run_cli(binary, device_env, "sync", "agent", "--once")
 
+    service = accounts_service(tmp_path, node)
+    accounts_port = str(service.server_address[1])
     server = subprocess.Popen(
-        [binary, "web", "serve", "--port", port],
-        env=node_env,
+        [binary, "web", "serve", "--port", port, "--accounts-port", accounts_port],
+        env={**node_env, "RAGON_ACCOUNTS_URL": f"http://127.0.0.1:{accounts_port}"},
         cwd=node,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
@@ -114,17 +149,11 @@ def test_sync_cli_applies_hub_actions_to_saved_session(tmp_path):
         with requests.Session() as phone:
             phone.trust_env = False
             phone.headers["Origin"] = base
-            pair = phone.post(
-                base + "/pair",
-                data={"name": "phone", "code": code()},
-                allow_redirects=False,
-                timeout=5,
-            )
-            assert pair.is_redirect and "ragon_device" in phone.cookies
             url = f"{base}/api/sync/threads/{thread}"
-            assert phone.get(url, timeout=5).status_code == 200
+            sign_in(phone, base, url)
             check_actions(device, thread, rollout, phone, url, cycle)
     finally:
+        service.shutdown()
         server.terminate()
         try:
             server.wait(timeout=10)

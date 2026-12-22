@@ -246,12 +246,17 @@ pub fn lan_names() -> Vec<String> {
     names.extend(windows_lan_address());
     // The label the node advertises and its certificate covers, not the raw NetBIOS name.
     #[cfg(windows)]
-    let hostname: Result<String, ()> = Ok(node_label());
-    #[cfg(not(windows))]
-    let hostname = std::fs::read_to_string("/etc/hostname");
-    if let Ok(host) = hostname {
-        let host = host.trim().to_ascii_lowercase();
+    {
+        let host = node_label().to_ascii_lowercase();
         if !host.is_empty() {
+            names.push(format!("{host}.local"));
+            names.push(host);
+        }
+    }
+    // Elsewhere: `/etc/hostname` when it holds a clean label, else the kernel's host name.
+    #[cfg(not(windows))]
+    for candidate in unix_host_candidates() {
+        if let Some(host) = clean_local_host_label(&candidate) {
             names.push(format!("{host}.local"));
             names.push(host);
         }
@@ -305,7 +310,7 @@ fn lan_ipv6(ip: std::net::Ipv6Addr) -> Option<String> {
 
 /// A machine's host name as one LAN label: a trailing `.` and `.local` are cut; an empty, loopback,
 /// numeric, IP, spaced or multi-label name gives nothing.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(not(windows), test))]
 fn clean_local_host_label(raw: &str) -> Option<String> {
     let trimmed = raw.trim().to_ascii_lowercase();
     let without_dot = trimmed.strip_suffix('.').unwrap_or(&trimmed);
@@ -323,6 +328,28 @@ fn clean_local_host_label(raw: &str) -> Option<String> {
         return None;
     }
     Some(label.to_string())
+}
+
+/// `/etc/hostname` when it holds a clean label, else `gethostname`.
+#[cfg(not(windows))]
+fn unix_host_candidates() -> Vec<String> {
+    if let Ok(etc_host) = std::fs::read_to_string("/etc/hostname")
+        && clean_local_host_label(&etc_host).is_some()
+    {
+        return vec![etc_host];
+    }
+    posix_hostname().into_iter().collect()
+}
+
+#[cfg(unix)]
+fn posix_hostname() -> Option<String> {
+    let mut buf = [0u8; 256];
+    let rc = unsafe { libc::gethostname(buf.as_mut_ptr().cast::<libc::c_char>(), buf.len()) };
+    if rc != 0 {
+        return None;
+    }
+    let end = buf.iter().position(|&b| b == 0)?;
+    std::str::from_utf8(&buf[..end]).ok().map(str::to_owned)
 }
 
 /// `gethostname` and the Bonjour name (`scutil --get LocalHostName`), which may differ.
@@ -779,6 +806,13 @@ pub async fn run_cli_with_runner_gate(
     }
     let state = environment.state_dir();
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    // On a secondary the web UI is the primary's (primary_only.rs): opening, pairing and the status
+    // point there instead of at this node's own server, which only sends browsers on.
+    if matches!(words.first().copied(), Some("open" | "pair" | "status"))
+        && let crate::primary_only::Role::Secondary(primary) = crate::primary_only::role(&environment.home)
+    {
+        return on_secondary(words[0], &primary, words.contains(&"--no-browser") || words.contains(&"--print-url"));
+    }
     match words.first().copied() {
         Some("serve") => serve_command(&args[1..], &environment, runner_gate).await,
         Some("start") => start(&args[1..], &environment),
@@ -1079,6 +1113,14 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
     let forward_wanted = crate::accounts_forward::wanted(cfg!(windows), lan);
     let (accounts_addr, accounts_url) =
         start_sign_in(&environment.home, &environment.codex_home, forward_wanted, &accounts_addr, std::env::var("RAGON_ACCOUNTS_URL").ok()).await;
+    // A secondary serves no page (primary_only.rs): browsers are sent to the primary's, and only the
+    // automations API the primary dispatches work through stays (credential required, as before).
+    // The accounts forwarder above stays too (a Windows node's gate signs in through it), and so do
+    // the scheduler and the server record.
+    let secondary = match crate::primary_only::role(&environment.home) {
+        crate::primary_only::Role::Secondary(primary) => Some(primary),
+        _ => None,
+    };
     let state = environment.state_dir();
     // Under a node's supervisor (RAGON_NODE_DIR set) the sidecars' ports and states come from its
     // state file, read by the server at each request (node_sidecars.rs).
@@ -1091,7 +1133,12 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
         public_names: ragon_airgapped::user_config_file()
             .and_then(|path| std::fs::read_to_string(path).ok())
             .map(|text| crate::telegram_app::front_authorities(&text))
-            .unwrap_or_default(),
+            .unwrap_or_default()
+            .into_iter()
+            // The internet page's names (PUBLIC_WEB PW3, PW-22), so the shared router answers to them behind
+            // the public sign-in (`public_front`).
+            .chain(crate::public_wiring::page_names(&environment.home))
+            .collect(),
         socket: app_server::socket_for(&environment.codex_home, &environment.home, &state),
         launch: Launch { ragon: environment.ragon.clone(), env: environment.child_env.clone(), log: app_server_log(&state, node_dir.is_some()) },
         images_dir: node_dir
@@ -1144,7 +1191,13 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
         &server_file(&state),
         &json!({ "pid": std::process::id(), "port": port, "lan": lan, "urls": urls, "https_urls": https_urls }).to_string(),
     );
-    eprintln!("Ragon web server on {}", urls.join(", "));
+    if let Some(primary) = &secondary {
+        let id = primary.clone();
+        let page = tokio::task::spawn_blocking(move || crate::primary_only::find(&id)).await.ok().flatten();
+        eprintln!("{}", crate::primary_only::secondary_line(primary, page.as_ref()));
+    } else {
+        eprintln!("Ragon web server on {}", urls.join(", "));
+    }
     if !https_urls.is_empty() {
         eprintln!("HTTPS with the node's certificate on {}", https_urls.join(", "));
     }
@@ -1171,16 +1224,27 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
     };
     // The public page (PUBLIC_WEB PW3): only when `ragon-admin web public enable` recorded it; a page
     // that cannot start is said once and the LAN server serves on without it.
-    let public = match crate::public_wiring::start(
-        &environment.home,
-        std::sync::Arc::new(server::public_airgap_on),
-    )
-    .await
-    {
-        Ok(running) => running,
-        Err(reason) => {
-            eprintln!("The public page is not served: {reason}");
-            None
+    // Never on a secondary: the public page is a page too.
+    let public = if secondary.is_some() {
+        None
+    } else {
+        // The internet sign-in in front of this server's router; 401 everywhere when it cannot be built.
+        let front = crate::public_front::front(server.clone(), &environment.home).unwrap_or_else(|reason| {
+            eprintln!("The public sign-in is not served: {reason}");
+            crate::public_wiring::Front::deny()
+        });
+        match crate::public_wiring::start(
+            &environment.home,
+            std::sync::Arc::new(server::public_airgap_on),
+            front,
+        )
+        .await
+        {
+            Ok(running) => running,
+            Err(reason) => {
+                eprintln!("The public page is not served: {reason}");
+                None
+            }
         }
     };
     if let Some(running) = &public {
@@ -1205,7 +1269,10 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
             if running.staging { ", staging certificate" } else { "" }
         );
     }
-    let result = server::serve_with(server, listeners, tls, shutdown).await;
+    let result = match secondary {
+        Some(primary) => crate::primary_only::serve(listeners, tls, primary, Some(server), shutdown).await,
+        None => server::serve_with(server, listeners, tls, shutdown).await,
+    };
     let mut unrecorded = false;
     if let Some(running) = public {
         if let Err(reason) = running.stop().await {
@@ -1355,6 +1422,27 @@ fn print_login_url(state: &Path) -> i32 {
             1
         }
     }
+}
+
+/// `open`, `pair` and `status` on a secondary: the primary's page, found by its id now. `open`
+/// opens it in this machine's browser (or prints it with `--no-browser` / `--print-url`); there is
+/// no one-time link, since this node keeps no sign-in for the primary's page.
+fn on_secondary(command: &str, primary: &str, print_only: bool) -> i32 {
+    let page = crate::primary_only::find(primary);
+    let line = crate::primary_only::secondary_line(primary, page.as_ref());
+    let Some(page) = page else {
+        eprintln!("{line}");
+        return 1;
+    };
+    let url = format!("{}/", page.url);
+    match command {
+        "open" if print_only => println!("{url}"),
+        "open" if open_browser(&url) => println!("Opened the primary's web UI in your browser: {url}"),
+        "open" => println!("{line}"),
+        "pair" => println!("{} Sign in with your Ragon username and password at the primary: {url}", crate::server::PAIRING_REPLACED),
+        _ => println!("{line}"),
+    }
+    0
 }
 
 fn open(state: &Path, no_browser: bool) -> i32 {
@@ -1772,6 +1860,13 @@ mod tests {
         for name in &names {
             if let Ok(ip) = name.parse::<std::net::Ipv4Addr>() {
                 assert!(!ip.is_loopback() && !ip.is_unspecified(), "{name}");
+            }
+        }
+        #[cfg(not(windows))]
+        for candidate in unix_host_candidates() {
+            if let Some(label) = clean_local_host_label(&candidate) {
+                assert!(names.contains(&label), "missing {label} in {names:?}");
+                assert!(names.contains(&format!("{label}.local")), "missing {label}.local in {names:?}");
             }
         }
         #[cfg(target_os = "macos")]

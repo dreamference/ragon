@@ -3,19 +3,38 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { ProjectDialog } from "./ProjectDialog";
+import { ProjectDialog, giveFolder } from "./ProjectDialog";
 import type { Project } from "./protocol/v2/Project";
-import type { RpcClient } from "./rpc";
+import { RpcError, type RpcClient } from "./rpc";
 
-const bridgeMock = vi.hoisted(() => ({ desktop: false }));
+const knowledge = vi.hoisted(() => ({
+  available: vi.fn(() => true),
+  list: vi.fn(async (_id: string): Promise<{ name: string; path: string; size: number }[]> => []),
+  remove: vi.fn(async (_id: string, _name: string): Promise<{ name: string; path: string; size: number }[]> => []),
+}));
+const folders = vi.hoisted(() => {
+  class ProjectFolderError extends Error {
+    constructor(message: string, readonly code: string) {
+      super(message);
+    }
+  }
+  return {
+    ProjectFolderError,
+    create: vi.fn(async (_name: string) => "/srv/ragon-projects/ann/delta"),
+    remove: vi.fn(async (_folder: string) => undefined),
+    own: vi.fn(async (_folder: string) => false),
+    write: vi.fn(async (_folder: string, path: string, _file: Blob) => path),
+  };
+});
 vi.mock("./bridge", () => ({
-  chooseFolder: vi.fn(),
-  knowledge: { available: () => bridgeMock.desktop, list: vi.fn(async () => []), add: vi.fn(), remove: vi.fn() },
+  knowledge,
+  ProjectFolderError: folders.ProjectFolderError,
+  projectFolders: { inDesktop: () => false, create: folders.create, remove: folders.remove, own: folders.own, write: folders.write },
 }));
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 type DialogProps = Parameters<typeof ProjectDialog>[0];
 const SAMPLE: Project = {
-  id: "p1", name: "Alpha", roots: [{ path: "/work/alpha" }, { path: "/work/beta" }],
+  id: "p1", name: "Alpha", roots: [{ path: "/srv/ragon-projects/ann/alpha" }],
   metadata: { "ragon.instructions": "Be brief" }, position: 0, createdAt: 1, updatedAt: 2, recencyAt: null,
 };
 let host: HTMLDivElement;
@@ -23,7 +42,6 @@ let root: Root;
 let request: ReturnType<typeof vi.fn>;
 beforeEach(() => {
   vi.clearAllMocks();
-  bridgeMock.desktop = false;
   request = vi.fn(async () => ({ project: SAMPLE }));
   host = document.body.appendChild(document.createElement("div"));
   root = createRoot(host);
@@ -35,14 +53,14 @@ afterEach(() => {
 });
 function renderDialog(overrides: Partial<DialogProps> = {}): DialogProps {
   const props: DialogProps = {
-    client: { request } as unknown as RpcClient, project: null, folder: null,
+    client: { request } as unknown as RpcClient, project: null, names: ["Alpha"],
     onSaved: vi.fn(), onClose: vi.fn(), notice: vi.fn(), ...overrides,
   };
   act(() => root.render(<ProjectDialog {...props} />));
   return props;
 }
 function button(label: string): HTMLButtonElement {
-  const found = Array.from(host.querySelectorAll("button")).find((btn) => btn.textContent?.trim() === label);
+  const found = Array.from(host.querySelectorAll("button")).find((btn) => btn.textContent?.trim() === label || btn.getAttribute("aria-label") === label);
   if (!found) throw new Error(`no button ${label}`);
   return found;
 }
@@ -59,70 +77,254 @@ function type(label: string, value: string): void {
     el.dispatchEvent(new Event("input", { bubbles: true }));
   });
 }
+function choose(files: File[]): void {
+  const input = host.querySelector<HTMLInputElement>('input[type="file"]')!;
+  Object.defineProperty(input, "files", { configurable: true, value: files });
+  act(() => {
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+}
+
 describe("ProjectDialog", () => {
-  it("renders an empty new project", () => {
+  it("shows the owner's layout and nothing else: no path, no folder field, no long explanation", () => {
     renderDialog();
     expect(host.querySelector("h2")?.textContent).toBe("New project");
-    expect(host.textContent).toContain("No folders.");
-    expect(host.textContent).toContain("Knowledge files are added in the desktop app.");
-    expect(button("Create project")).toBeTruthy();
+    expect(field("Name").getAttribute("placeholder")).toBe("Website redesign");
+    expect(host.textContent).toContain("What do you want to work on? (optional)");
+    expect(field("What do you want to work on?").getAttribute("placeholder")).toBe("Speed up the search page");
+    expect(host.textContent).toContain("Context (optional)");
+    expect(host.textContent).toContain("Drop in files or folders, or add manually");
+    expect(host.querySelector('[aria-label="Add files"]')).toBeTruthy();
+    expect(Array.from(host.querySelectorAll(".project-buttons button"), (each) => each.textContent)).toEqual(["Cancel", "Create project"]);
+    expect(host.textContent).not.toMatch(/\/path|primary|AGENTS\.md|Knowledge files|Folders/);
+    expect(host.querySelectorAll("input:not([type=file]), textarea")).toHaveLength(2);
   });
 
-  it("prefills an edited project with primary marker", () => {
-    renderDialog({ project: SAMPLE });
-    expect(host.querySelector("h2")?.textContent).toBe("Edit project");
-    expect(field("Project name").value).toBe("Alpha");
-    expect(field("Project instructions").value).toBe("Be brief");
-    expect(host.querySelectorAll(".project-folders li")).toHaveLength(2);
-    expect(host.querySelector(".planned-note")?.textContent).toContain("primary");
-  });
-
-  it("names a new project from its first folder and lists files on desktop", async () => {
-    bridgeMock.desktop = true;
-    renderDialog({ folder: "/work/gamma" });
-    expect(field("Project name").value).toBe("gamma");
-    expect(host.textContent).toContain("Save the project first");
-  });
-
-  it("makes a folder primary and removes one", () => {
-    renderDialog({ project: SAMPLE });
-    act(() => button("Make primary").click());
-    expect(host.querySelector(".project-folders code")?.textContent).toBe("/work/beta");
-    act(() => (host.querySelector('[aria-label="Remove /work/beta"]') as HTMLButtonElement).click());
-    expect(host.querySelectorAll(".project-folders li")).toHaveLength(1);
-  });
-
-  it("refuses a blank name through notice", async () => {
+  it("creates a project from its name alone in the folder Ragon makes for it", async () => {
     const props = renderDialog();
+    type("Name", " Delta ");
     await act(async () => button("Create project").click());
-    expect(props.notice).toHaveBeenCalledWith("Give the project a name.");
-    expect(request).not.toHaveBeenCalled();
-  });
-
-  it("creates a project including a typed folder", async () => {
-    const props = renderDialog();
-    type("Project name", " Delta ");
-    type("Folder to add", "/work/delta");
-    await act(async () => button("Create project").click());
-    const [method, params] = request.mock.calls[0] as [string, { name: string; roots: { path: string }[] }];
+    expect(folders.create).toHaveBeenCalledWith("Delta");
+    const [method, params] = request.mock.calls[0] as [string, { name: string; roots: { path: string }[]; metadata: Record<string, string> }];
     expect(method).toBe("project/create");
     expect(params.name).toBe("Delta");
-    expect(params.roots).toEqual([{ path: "/work/delta" }]);
+    expect(params.roots).toEqual([{ path: "/srv/ragon-projects/ann/delta" }]);
+    expect(params.metadata).toEqual({});
     expect(props.onSaved).toHaveBeenCalledWith(SAMPLE);
   });
 
-  it("updates an existing project and reports failures", async () => {
+  it("keeps what the user wants to work on as the project's instructions", async () => {
+    renderDialog();
+    type("Name", "Delta");
+    type("What do you want to work on?", "Speed up search ");
+    await act(async () => button("Create project").click());
+    expect((request.mock.calls[0][1] as { metadata: Record<string, string> }).metadata).toEqual({ "ragon.instructions": "Speed up search" });
+  });
+
+  it("copies added files into the new project's folder after it is made", async () => {
+    renderDialog();
+    type("Name", "Delta");
+    choose([new File(["a"], "notes.md"), new File(["b"], "plan.pdf")]);
+    expect(Array.from(host.querySelectorAll(".project-context-items li"), (each) => each.textContent)).toEqual(["notes.md", "plan.pdf"]);
+    act(() => button("Remove plan.pdf").click());
+    await act(async () => button("Create project").click());
+    expect(folders.write).toHaveBeenCalledTimes(1);
+    expect(folders.write.mock.calls[0].slice(0, 2)).toEqual(["/srv/ragon-projects/ann/delta", "notes.md"]);
+  });
+
+  it("leaves out a file over the limit and says so", () => {
+    renderDialog();
+    const big = new File(["x"], "huge.iso");
+    Object.defineProperty(big, "size", { value: 26 * 1024 * 1024 });
+    choose([big]);
+    expect(host.querySelectorAll(".project-context-items li")).toHaveLength(0);
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe("huge.iso is larger than 25 MB and was left out.");
+  });
+
+  it("refuses a blank name and a name the account already has, before anything is made", async () => {
+    renderDialog();
+    await act(async () => button("Create project").click());
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe("Give the project a name.");
+    type("Name", "alpha");
+    await act(async () => button("Create project").click());
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe("You already have a project called alpha.");
+    expect(folders.create).not.toHaveBeenCalled();
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("shows the node's refusal kindly and makes no project", async () => {
+    folders.create.mockRejectedValueOnce(new folders.ProjectFolderError("You already have a project called Delta.", "taken"));
+    renderDialog();
+    type("Name", "Delta");
+    await act(async () => button("Create project").click());
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe("You already have a project called Delta.");
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("takes the empty folder back when the project could not be made", async () => {
     request.mockRejectedValueOnce(new Error("boom"));
-    const props = renderDialog({ project: SAMPLE });
-    await act(async () => button("Save").click());
-    expect(request.mock.calls[0]?.[0]).toBe("project/update");
+    const props = renderDialog();
+    type("Name", "Delta");
+    await act(async () => button("Create project").click());
+    expect(folders.remove).toHaveBeenCalledWith("/srv/ragon-projects/ann/delta");
     expect(props.notice).toHaveBeenCalledWith(expect.any(Error));
     expect(props.onSaved).not.toHaveBeenCalled();
   });
 
-  it("closes from Cancel and Close", () => {
+  it("edits a project's name and instructions and never sends its folders", async () => {
+    const props = renderDialog({ project: SAMPLE });
+    expect(host.querySelector("h2")?.textContent).toBe("Edit project");
+    expect(field("Name").value).toBe("Alpha");
+    expect(field("Instructions").value).toBe("Be brief");
+    expect(host.textContent).not.toContain("/srv");
+    await act(async () => button("Save").click());
+    const [method, params] = request.mock.calls[0] as [string, Record<string, unknown>];
+    expect(method).toBe("project/update");
+    expect(params).not.toHaveProperty("roots");
+    expect(props.onSaved).toHaveBeenCalledWith(SAMPLE);
+  });
+
+  it("offers Context on an edited project only when its folder is one Ragon made", async () => {
+    renderDialog({ project: SAMPLE });
+    await act(async () => undefined);
+    expect(host.querySelector(".project-context")).toBeNull();
+    folders.own.mockResolvedValueOnce(true);
+    act(() => root.unmount());
+    root = createRoot(host);
+    renderDialog({ project: SAMPLE });
+    await act(async () => undefined);
+    expect(folders.own).toHaveBeenLastCalledWith("/srv/ragon-projects/ann/alpha");
+    expect(host.querySelector(".project-context")).toBeTruthy();
+  });
+
+  it("lists an edited project's knowledge files and removes one", async () => {
+    const file = (name: string) => ({ name, path: `/data/${name}`, size: 12 });
+    knowledge.list.mockResolvedValueOnce([file("style.md"), file("terms.md")]);
+    knowledge.remove.mockResolvedValueOnce([file("terms.md")]);
+    const onKnowledgeChange = vi.fn();
+    renderDialog({ project: SAMPLE, onKnowledgeChange });
+    await act(async () => undefined);
+    expect(onKnowledgeChange).not.toHaveBeenCalled();
+    const names = () => Array.from(host.querySelectorAll('[aria-label="Knowledge files"] li'), (each) => each.textContent);
+    expect(knowledge.list).toHaveBeenCalledWith("p1");
+    expect(names()).toEqual(["style.md", "terms.md"]);
+    await act(async () => button("Remove style.md").click());
+    expect(knowledge.remove).toHaveBeenCalledWith("p1", "style.md");
+    expect(names()).toEqual(["terms.md"]);
+    expect(onKnowledgeChange).toHaveBeenCalledOnce();
+  });
+
+  it("says a failed removal and reports no change", async () => {
+    const failure = new Error("denied");
+    knowledge.list.mockResolvedValueOnce([{ name: "style.md", path: "/data/style.md", size: 12 }]);
+    knowledge.remove.mockRejectedValueOnce(failure);
+    const onKnowledgeChange = vi.fn();
+    const props = renderDialog({ project: SAMPLE, onKnowledgeChange });
+    await act(async () => undefined);
+    await act(async () => button("Remove style.md").click());
+    expect(props.notice).toHaveBeenCalledWith(failure);
+    expect(onKnowledgeChange).not.toHaveBeenCalled();
+  });
+
+  it("asks for no knowledge files where the page has none to offer", async () => {
+    knowledge.available.mockReturnValueOnce(false);
+    renderDialog({ project: SAMPLE });
+    await act(async () => undefined);
+    expect(knowledge.list).not.toHaveBeenCalled();
+    expect(host.querySelector('[aria-label="Knowledge files"]')).toBeNull();
+  });
+
+  it("closes from Cancel, Close and Escape", () => {
     const props = renderDialog();
     act(() => button("Cancel").click());
-    act(() => (host.querySelector('[aria-label="Close"]') as HTMLButtonElement).click());
-    expect(props.onClose).toHaveBeenCalledTimes(2);
-  });});
+    act(() => button("Close").click());
+    act(() => field("Name").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    expect(props.onClose).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe("giveFolder", () => {
+  const bare: Project = { ...SAMPLE, roots: [] };
+  const made = "/srv/ragon-projects/ann/delta";
+  const client = () => ({ request }) as unknown as RpcClient;
+  const updates = () => request.mock.calls.filter(([method]) => method === "project/update").map(([, params]) => params);
+  /** The project as the server keeps it. An update is refused before the change is made, or loses its answer after it. */
+  let stored: Project;
+  function serve(update: { refuse?: Error; loseAnswer?: Error; readFails?: boolean } = {}): void {
+    let failed = false;
+    request.mockImplementation(async (method: string, params: Partial<Project>) => {
+      if (method === "project/read") {
+        if (failed && update.readFails) throw new Error("the server went away");
+        return { project: stored };
+      }
+      failed = true;
+      if (update.refuse) throw update.refuse;
+      stored = { ...stored, ...(params.roots ? { roots: params.roots } : {}), ...(params.metadata ? { metadata: params.metadata } : {}) };
+      if (update.loseAnswer) throw update.loseAnswer;
+      return { project: stored };
+    });
+  }
+  beforeEach(() => {
+    stored = bare;
+    serve();
+  });
+
+  it("gives a project with no folder the one Ragon makes, and leaves an edit made meanwhile", async () => {
+    stored = { ...bare, metadata: { "ragon.instructions": "Edited in another window" } };
+    await expect(giveFolder(client(), bare)).resolves.toBe(made);
+    expect(folders.create.mock.calls).toEqual([["Alpha"]]);
+    expect(updates()).toEqual([{ projectId: "p1", roots: [{ path: made }] }]);
+    expect(stored.metadata).toEqual({ "ragon.instructions": "Edited in another window" });
+  });
+
+  it("makes one folder for two requests at once, and one for each project", async () => {
+    await expect(Promise.all([giveFolder(client(), bare), giveFolder(client(), bare)])).resolves.toEqual([made, made]);
+    expect(folders.create).toHaveBeenCalledOnce();
+    expect(updates()).toHaveLength(1);
+    stored = bare;
+    await Promise.all([giveFolder(client(), bare), giveFolder(client(), { ...bare, id: "p2", name: "Beta" })]);
+    expect(folders.create.mock.calls.slice(1)).toEqual([["Alpha"], ["Beta"]]);
+  });
+
+  it("keeps the folder a project has by now, though the page still shows none", async () => {
+    await giveFolder(client(), bare);
+    await expect(giveFolder(client(), bare)).resolves.toBe(made);
+    expect(folders.create).toHaveBeenCalledOnce();
+    expect(updates()).toHaveLength(1);
+  });
+
+  it("takes the next number when the name's folder is there already, and passes on any other refusal", async () => {
+    folders.create.mockRejectedValueOnce(new folders.ProjectFolderError("You already have a project called Alpha.", "taken"));
+    await giveFolder(client(), bare);
+    expect(folders.create.mock.calls).toEqual([["Alpha"], ["Alpha 2"]]);
+    stored = bare;
+    request.mockClear();
+    folders.create.mockRejectedValueOnce(new folders.ProjectFolderError("Give the project a name with at least one letter or digit.", "no-name"));
+    await expect(giveFolder(client(), bare)).rejects.toThrow("at least one letter");
+    expect(updates()).toEqual([]);
+  });
+
+  it("takes the empty folder back when the server refused the change, and can be asked again", async () => {
+    serve({ refuse: new RpcError(-32600, "refused") });
+    await expect(giveFolder(client(), bare)).rejects.toThrow("refused");
+    expect(folders.remove).toHaveBeenCalledWith(made);
+    serve();
+    await expect(giveFolder(client(), bare)).resolves.toBe(made);
+  });
+
+  it("keeps the folder of a change that was made though its answer was lost", async () => {
+    serve({ loseAnswer: new Error("the server went away") });
+    await expect(giveFolder(client(), bare)).resolves.toBe(made);
+    expect(folders.remove).not.toHaveBeenCalled();
+  });
+
+  it("deletes nothing while it is not known whether the change was made", async () => {
+    serve({ loseAnswer: new Error("the server went away"), readFails: true });
+    await expect(giveFolder(client(), bare)).rejects.toThrow("went away");
+    // Not made as far as the server says, but never refused either: it may still come.
+    stored = bare;
+    serve({ refuse: new Error("the server went away") });
+    await expect(giveFolder(client(), bare)).rejects.toThrow("went away");
+    expect(folders.remove).not.toHaveBeenCalled();
+  });
+});

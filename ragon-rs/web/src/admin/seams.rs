@@ -160,19 +160,35 @@ pub struct NodeInfo {
 pub trait Fleet: Send + Sync {
     fn nodes(&self) -> Vec<NodeInfo>;
 
+    /// One exact execution or selected node. Missing and duplicate records both deny.
+    fn reviewed_node(&self, id: &str) -> Option<NodeInfo> {
+        let mut matches = self.nodes().into_iter().filter(|node| node.id == id);
+        let node = matches.next()?;
+        matches.next().is_none().then_some(node)
+    }
+
+    /// Complete inventory for authorizing a node picker. Fallible providers must report read failures.
+    fn complete_nodes(&self) -> Option<Vec<NodeInfo>> {
+        Some(self.nodes())
+    }
+
     fn primary(&self) -> Option<String> {
         None
     }
 
-    /// Sorted distinct node IDs currently carrying `tag` in the primary's fleet tag store;
-    /// `None` when the store is not backed by this seam or could not be read.
-    fn tagged_nodes(&self, _tag: &str) -> Option<Vec<String>> {
+    /// Sorted distinct IDs from the authoritative tag store. A failed read denies the selector.
+    fn tagged_nodes(&self, tag: &str, fallback: &std::path::Path) -> Option<Vec<String>> {
+        super::ask_actions::read_tagged_nodes(fallback, tag)
+    }
+
+    /// Exact execution order from the last local update; unavailable on a remote runner.
+    fn rollback_nodes(&self, _target: &str) -> Option<Vec<String>> {
         None
     }
 
     /// Opaque revision digest of a member's inventory identity and metadata, bound into fleet reviews.
-    fn node_revision(&self, node: &NodeInfo) -> String {
-        crate::auth::sha256_hex(&serde_json::json!([node.id, node.name]).to_string())
+    fn node_revision(&self, node: &NodeInfo) -> Option<String> {
+        Some(crate::auth::sha256_hex(&serde_json::json!([node.id, node.name]).to_string()))
     }
 }
 
@@ -260,7 +276,7 @@ mod gap_tests {
         assert_eq!(fleet.nodes().len(), 1);
         assert_eq!(fleet.nodes()[0].id, "n1");
         assert_eq!(fleet.primary().as_deref(), Some("n1"));
-        assert!(fleet.tagged_nodes("any").is_none());
+        assert_eq!(fleet.tagged_nodes("any", std::path::Path::new("")), Some(Vec::new()));
     }
 
     #[test]
@@ -270,6 +286,170 @@ mod gap_tests {
         assert_eq!(a, fleet.node_revision(&node("n1", "one")));
         assert_ne!(a, fleet.node_revision(&node("n1", "two")));
         assert_ne!(a, fleet.node_revision(&node("n2", "one")));
-        assert_eq!(a.len(), 64);
+        assert_eq!(a.as_deref().map(str::len), Some(64));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request() -> RunRequest {
+        RunRequest {
+            node: "n".to_string(),
+            action: "a".to_string(),
+            inputs: serde_json::json!({}),
+            risk: "read".to_string(),
+            job: false,
+            step_up: false,
+            request_key: "k".to_string(),
+            admin_id: "id".to_string(),
+            admin_name: "name".to_string(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_primary_without_a_runner_refuses_and_remembers_nothing() {
+        let runner = NoRunner;
+        let request = request();
+        assert!(matches!(runner.run(request.clone()).await, RunAnswer::Unavailable));
+        assert!(runner.local_receipt(&request).await.is_none());
+        assert!(matches!(runner.checked_receipt(&request).await, Receipt::Miss));
+        assert_eq!(runner.durable_receipt(&request).await, DurableReceipt::None);
+        assert!(runner.reconcile_cached_job(&request, "j").await.is_ok());
+        assert!(runner.allow_inline(&request).await.is_ok());
+        assert!(runner.availability("n".to_string()).await.is_none());
+        assert!(runner.choices("n".to_string(), "list".to_string()).await.is_none());
+    }
+
+    struct Replaying;
+
+    impl Runner for Replaying {
+        fn local_receipt(&self, _request: &RunRequest) -> Boxed<Option<String>> {
+            Box::pin(async { Some("job-7".to_string()) })
+        }
+
+        fn run(&self, _request: RunRequest) -> Boxed<RunAnswer> {
+            Box::pin(async { RunAnswer::Unavailable })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_local_receipt_becomes_a_replay_or_a_bound_job() {
+        let request = request();
+        assert_eq!(Replaying.durable_receipt(&request).await, DurableReceipt::Replay("job-7".to_string()));
+        assert!(matches!(Replaying.checked_receipt(&request).await, Receipt::Job(job) if job == "job-7"));
+    }
+
+    #[test]
+    fn the_strictest_defaults_allow_nothing() {
+        assert!(!NoKeys.allows("k", "u", "h", "a"));
+        assert!(NoKeys.scoped_grant("k", "u", "h", "a").is_none());
+        assert!(NoKeys.list("u").is_empty());
+        assert!(NoKeys.list_all().is_empty());
+        assert_eq!(NoKeys.revoke("u", "k", "h"), Ok(false));
+        assert!(NoDirectory.role_of("anyone").is_none());
+    }
+
+    #[test]
+    fn a_sole_node_knows_only_itself_and_revisions_follow_the_identity() {
+        let node = NodeInfo { id: "n1".to_string(), name: "One".to_string() };
+        let fleet = SoleNode(node.clone());
+        assert_eq!(fleet.nodes(), vec![node.clone()]);
+        assert_eq!(fleet.primary().as_deref(), Some("n1"));
+        assert_eq!(fleet.tagged_nodes("any", std::path::Path::new("")), Some(Vec::new()));
+        let same = fleet.node_revision(&node);
+        assert_eq!(same, fleet.node_revision(&node.clone()));
+        let renamed = NodeInfo { name: "Two".to_string(), ..node.clone() };
+        assert_ne!(same, fleet.node_revision(&renamed));
+        let moved = NodeInfo { id: "n2".to_string(), ..node };
+        assert_ne!(same, fleet.node_revision(&moved));
+    }
+}
+#[cfg(test)]
+mod default_tests {
+    use super::*;
+
+    struct Hit(Option<String>);
+
+    impl Runner for Hit {
+        fn local_receipt(&self, _request: &RunRequest) -> Boxed<Option<String>> {
+            let job = self.0.clone();
+            Box::pin(async move { job })
+        }
+        fn run(&self, _request: RunRequest) -> Boxed<RunAnswer> {
+            Box::pin(async { RunAnswer::Unavailable })
+        }
+    }
+
+    fn request() -> RunRequest {
+        RunRequest {
+            node: "n1".into(),
+            action: "a".into(),
+            inputs: Value::Null,
+            risk: "low".into(),
+            job: false,
+            step_up: false,
+            request_key: "k".into(),
+            admin_id: "u1".into(),
+            admin_name: "ann".into(),
+        }
+    }
+
+    fn block<T>(fut: Boxed<T>) -> T {
+        tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(fut)
+    }
+
+    #[test]
+    fn a_runner_with_a_receipt_replays_it_through_both_wrappers() {
+        let runner = Hit(Some("job1".into()));
+        assert_eq!(block(runner.durable_receipt(&request())), DurableReceipt::Replay("job1".into()));
+        assert!(matches!(block(runner.checked_receipt(&request())), Receipt::Job(job) if job == "job1"));
+    }
+
+    #[test]
+    fn a_runner_without_a_receipt_misses_through_both_wrappers() {
+        let runner = Hit(None);
+        assert_eq!(block(runner.durable_receipt(&request())), DurableReceipt::None);
+        assert!(matches!(block(runner.checked_receipt(&request())), Receipt::Miss));
+    }
+
+    #[test]
+    fn runner_defaults_are_the_strictest_open_answers() {
+        let runner = NoRunner;
+        assert!(block(runner.reconcile_cached_job(&request(), "j")).is_ok());
+        assert!(block(runner.allow_inline(&request())).is_ok());
+        assert!(block(runner.availability("n1".into())).is_none());
+        assert!(block(runner.choices("n1".into(), "l".into())).is_none());
+        assert!(matches!(block(runner.run(request())), RunAnswer::Unavailable));
+    }
+
+    #[test]
+    fn no_keys_allows_nothing_and_cannot_mint() {
+        let keys = NoKeys;
+        assert!(!keys.allows("k", "u1", "h", "a"));
+        assert!(keys.scoped_grant("k", "u1", "h", "a").is_none());
+        assert!(keys.list("u1").is_empty());
+        assert!(keys.list_all().is_empty());
+        assert_eq!(keys.revoke("u1", "k", "h"), Ok(false));
+    }
+
+    #[test]
+    fn sole_node_knows_only_itself_and_revisions_follow_identity() {
+        let me = NodeInfo { id: "n1".into(), name: "one".into() };
+        let fleet = SoleNode(me.clone());
+        assert_eq!(fleet.nodes(), vec![me.clone()]);
+        assert_eq!(fleet.primary().as_deref(), Some("n1"));
+        let absent = std::path::Path::new("no-such-dir/admin-fleet-tags.json");
+        assert_eq!(fleet.tagged_nodes("t", absent), Some(vec![]), "an absent tag file tags no node");
+        let renamed = NodeInfo { id: "n1".into(), name: "uno".into() };
+        assert_eq!(fleet.node_revision(&me), fleet.node_revision(&me.clone()));
+        assert_ne!(fleet.node_revision(&me), fleet.node_revision(&renamed));
+    }
+
+    #[test]
+    fn no_directory_cannot_say_a_role() {
+        assert_eq!(NoDirectory.role_of("ann"), None);
+    }
+}
+

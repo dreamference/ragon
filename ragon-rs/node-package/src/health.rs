@@ -358,6 +358,36 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    fn state_dir() -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("ragon-health-{}-{}", std::process::id(), crate::unique_suffix()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn the_node_probe_reads_no_state_file_as_none_and_a_present_one_as_its_text() {
+        let dir = state_dir();
+        let probe = NodeProbe::new(&dir, Path::new("ragon"));
+        assert!(probe.state().unwrap().is_none());
+        std::fs::write(dir.join(STATE_FILE), r#"{"a":1}"#).unwrap();
+        let file = probe.state().unwrap().expect("state file");
+        assert_eq!(file.text, r#"{"a":1}"#);
+        // A directory in the file's place cannot be read: not an error, just no state.
+        std::fs::remove_file(dir.join(STATE_FILE)).unwrap();
+        std::fs::create_dir(dir.join(STATE_FILE)).unwrap();
+        assert!(probe.state().unwrap().is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_start_request_names_the_program_that_could_not_run() {
+        let dir = state_dir();
+        let probe = NodeProbe::new(&dir, &dir.join("no-such-ragon"));
+        let err = probe.request_start("whisper").unwrap_err();
+        assert!(err.contains("could not run") && err.contains("no-such-ragon"), "{err}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_start_request_fails_when_ragon_is_missing_or_exits_non_zero() {
@@ -368,5 +398,29 @@ mod tests {
         assert!(failing.request_start("a").unwrap_err().starts_with("ragon server sidecar start a"));
         let ok = NodeProbe::new(&dir, Path::new("/bin/true"));
         assert!(ok.request_start("a").is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_start_request_passes_the_id_and_state_dir_and_reports_a_refusal() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = state_dir();
+        let fake = dir.join("ragon");
+        let log = dir.join("args.txt");
+        let script = format!("#!/bin/sh\necho \"$@\" > '{}'\n", log.display());
+        std::fs::write(&fake, script).unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let probe = NodeProbe::new(&dir, &fake);
+        probe.request_start("whisper").unwrap();
+        let args = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(args.trim(), format!("server sidecar start whisper --state-dir {}", dir.display()));
+        let _ = std::fs::remove_file(&log);
+        let refuse = dir.join("refuse");
+        std::fs::write(&refuse, "#!/bin/sh\necho 'no such sidecar' >&2\nexit 3\n").unwrap();
+        std::fs::set_permissions(&refuse, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let refusing = NodeProbe::new(&dir, &refuse);
+        let err = refusing.request_start("bad").unwrap_err();
+        assert!(err.contains("ragon server sidecar start bad") && err.contains("no such sidecar"), "{err}");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

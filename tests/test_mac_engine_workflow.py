@@ -28,7 +28,7 @@ _spec.loader.exec_module(stage)
 
 
 def load(name: str) -> dict:
-    data = yaml.safe_load((WORKFLOWS / name).read_text())
+    data = yaml.safe_load((WORKFLOWS / name).read_text(encoding="utf-8"))
     assert isinstance(data, dict)
     return data
 
@@ -72,7 +72,7 @@ def test_the_engine_is_the_pinned_submodule_commit_fetched_without_a_token():
 
 def test_no_workflow_passes_an_engine_token():
     for name in ("mac-engine.yml", "release-build.yml", "release.yml", "release-dry-run.yml"):
-        assert "RAGON_ENGINE_READ_TOKEN" not in (WORKFLOWS / name).read_text()
+        assert "RAGON_ENGINE_READ_TOKEN" not in (WORKFLOWS / name).read_text(encoding="utf-8")
     assert "secrets" not in load("mac-engine.yml")[True]["workflow_call"]
     assert "secrets" not in load("release-build.yml")[True]["workflow_call"]
     assert "secrets" not in load("release-build.yml")["jobs"]["mac-engine"]
@@ -108,11 +108,11 @@ def test_only_the_tarball_is_uploaded_so_sha256sums_lists_it():
     assert upload["with"]["path"] == "dist/ragon-engine-macos-arm64-*.tar.gz"
     assert upload["with"]["if-no-files-found"] == "error"
     # release.yml sums every file the builds upload.
-    assert "find artifacts -type f" in (WORKFLOWS / "release.yml").read_text()
+    assert "find artifacts -type f" in (WORKFLOWS / "release.yml").read_text(encoding="utf-8")
 
 
 def test_the_job_is_codeowned():
-    owners = (ROOT / ".github" / "apps" / "CODEOWNERS").read_text()
+    owners = (ROOT / ".github" / "apps" / "CODEOWNERS").read_text(encoding="utf-8")
     assert "/.github/workflows/mac-engine.yml" in owners
 
 
@@ -165,15 +165,15 @@ def test_the_pin_names_the_staged_tarball_and_where_it_was_built():
     assert pin["asset"] == f"ragon-engine-macos-arm64-{pin['version']}.tar.gz"
     assert pin["staged_release"] == f"engine-stage-macos-{pin['version']}"
     assert pin["built_on"] == "our own Mac (Apple M5), not a GitHub runner"
-    owners = (ROOT / ".github" / "apps" / "CODEOWNERS").read_text()
+    owners = (ROOT / ".github" / "apps" / "CODEOWNERS").read_text(encoding="utf-8")
     assert "/.github/release-engine-macos.json" in owners
     assert "/scripts/mac_engine_stage.py" in owners
 
 
 def test_a_pin_without_a_sha256_is_refused(tmp_path):
-    pin = json.loads(PIN.read_text())
+    pin = json.loads(PIN.read_text(encoding="utf-8"))
     pin["tarball_sha256"] = "7aaf08cd"
-    (tmp_path / "pin.json").write_text(json.dumps(pin))
+    (tmp_path / "pin.json").write_text(json.dumps(pin), encoding="utf-8")
     with pytest.raises(SystemExit, match="tarball_sha256 is not a SHA-256"):
         stage.load_pin(tmp_path / "pin.json")
 

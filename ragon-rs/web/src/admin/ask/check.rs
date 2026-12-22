@@ -1,0 +1,973 @@
+//! The second pass on every Ask reply (owner ruling 12-19): before a reply is shown, the box checks it
+//! once against the rules it can test and, when it fails, asks the model once more with the faults named.
+//! The better of the two replies is shown (the first on a tie), with the reason in the node's log. The
+//! second reply never supplies an input of a change: where one was missing, the administrator is asked.
+//!
+//! Checks that are plain code run first and cost nothing: a proposal the box had to drop, a proposal
+//! missing a required input, an offer of a change with no review card, a typed confirmation whose name
+//! no list on the node holds, an action the reference does not have, a plain question answered with a
+//! proposal, and an answer to a plain question that cites none of the facts read for its page. One check
+//! needs the model (`[ask] self_check_model`): whether the cited fact is the one the question needs, and
+//! only when no word of the question names the cited fact. The whole pass is bounded by
+//! `CHECK_BUDGET`; past it, or on any model error, the first reply stands.
+//!
+//! The pass is on unless the user's configuration says `[ask] self_check = false`. Its counters (checked,
+//! failed, regenerated, still failing) go to the node's own log with each failing reply, as fault codes
+//! only, never the words or the reply; nothing leaves the node.
+
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use serde_json::Value;
+use serde_json::json;
+
+use super::*;
+
+/// The longest the second pass may add to an answer (owner ruling 12-19: up to 2 seconds).
+pub const CHECK_BUDGET: Duration = Duration::from_millis(2000);
+
+/// The verdict is one word; a few tokens leave room for the start of the JSON object the prompt asks for.
+const VERDICT_TOKENS: u64 = 8;
+
+/// The pass's switches, read from the user's configuration (`[ask]`) on each question.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Settings {
+    /// `[ask] self_check`: the second pass at all (default on).
+    pub enabled: bool,
+    /// `[ask] self_check_model`: the model's verdict on a cited fact no word of the question names (default on).
+    pub model_check: bool,
+    /// How long the pass may add.
+    pub budget: Duration,
+    /// Whether a proposal becomes a review card (`ask::ACTING_ENV`), so that its inputs matter.
+    pub acting: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Settings {
+        Settings { enabled: true, model_check: true, budget: CHECK_BUDGET, acting: true }
+    }
+}
+
+impl Settings {
+    /// The switches of `[ask]` in the configuration's text; what it does not say keeps its default, and
+    /// an unreadable file is the defaults.
+    pub fn parse(text: &str) -> Settings {
+        let table = toml::from_str::<toml::Table>(text).ok();
+        let flag = |name: &str, default: bool| table.as_ref().and_then(|table| table.get("ask")?.get(name)?.as_bool()).unwrap_or(default);
+        Settings { enabled: flag("self_check", true), model_check: flag("self_check_model", true), ..Settings::default() }
+    }
+
+    /// The switches of the user's configuration file (`Config::user_config`); the defaults without one.
+    pub fn read(user_config: Option<&std::path::Path>) -> Settings {
+        user_config.and_then(|path| std::fs::read_to_string(path).ok()).map_or_else(Settings::default, |text| Settings::parse(&text))
+    }
+}
+
+/// One rule a reply broke.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Fault {
+    /// The model wrote a proposal the box could not offer (an unknown or unproposable action, an input the
+    /// action does not take, a page-only input): no review card and no question back.
+    ProposalDropped,
+    /// The proposal leaves out an input the action requires.
+    ProposalIncomplete,
+    /// The text offers or describes a change waiting for confirmation, and there is no review card.
+    OfferWithoutCard,
+    /// The proposal names a group or node, for its typed confirmation, that the node's own list does not hold.
+    ConfirmNameUnlisted,
+    /// The text names an action the reference does not have.
+    UnknownAction,
+    /// A plain question was answered with a proposal.
+    KindMismatch,
+    /// A plain question about its page was answered without citing any of the facts read for that page.
+    EvidenceMissing,
+    /// The model's own verdict: the fact the answer cites is not the one the question needs.
+    FactOffTopic,
+}
+
+impl Fault {
+    /// The fault's code in the log.
+    pub fn code(self) -> &'static str {
+        match self {
+            Fault::ProposalDropped => "proposal_dropped",
+            Fault::ProposalIncomplete => "proposal_incomplete",
+            Fault::OfferWithoutCard => "offer_without_card",
+            Fault::ConfirmNameUnlisted => "confirm_name_unlisted",
+            Fault::UnknownAction => "unknown_action",
+            Fault::KindMismatch => "kind_mismatch",
+            Fault::EvidenceMissing => "evidence_missing",
+            Fault::FactOffTopic => "fact_off_topic",
+        }
+    }
+
+    /// What the model is told about the fault: fixed sentences, never anything the page or the node wrote.
+    fn rule(self) -> &'static str {
+        match self {
+            Fault::ProposalDropped => "Your `propose` cannot be offered: use only an action of the REFERENCE marked proposable, with only the inputs it lists, never a page-only one. If the request names none, set `propose` to null and answer or ask instead.",
+            Fault::ProposalIncomplete => "Your `propose` leaves out an input the action requires: give only inputs the request states, and when one is not stated set `propose` to null and ask for it in `ask`; never guess one.",
+            Fault::OfferWithoutCard => "Your answer offers a change to confirm but `propose` is empty, so no review card is shown: either put the change in `propose` (a proposable action with its inputs) or do not speak of a proposal.",
+            Fault::ConfirmNameUnlisted => "Your `propose` names a group or node that this node does not list, so its typed confirmation can never match: set `propose` to null and say that no such one is listed, or ask which one is meant; never choose another one.",
+            Fault::UnknownAction => "Your answer names an action that is not in the REFERENCE: name only actions the REFERENCE lists.",
+            Fault::KindMismatch => "The request is a plain question: answer it in `answer` from FACTS and the REFERENCE; set `propose` to null.",
+            Fault::EvidenceMissing => "Your answer cites no fact, but FACTS holds what this page shows: put the id@node of the fact your answer rests on in `cite`, and state its value.",
+            Fault::FactOffTopic => "The fact you cite does not answer the question asked: cite (id@node) the fact that does, and answer from it.",
+        }
+    }
+}
+
+/// The pass's counters since the node started: replies checked, replies that failed a check, replies asked
+/// again, and replies still failing after the pass (shown as they were).
+static CHECKED: AtomicU64 = AtomicU64::new(0);
+static FAILED: AtomicU64 = AtomicU64::new(0);
+static REGENERATED: AtomicU64 = AtomicU64::new(0);
+static STILL_FAILING: AtomicU64 = AtomicU64::new(0);
+
+/// The counters as `(checked, failed, regenerated, still failing)`.
+pub fn counters() -> (u64, u64, u64, u64) {
+    (CHECKED.load(Ordering::Relaxed), FAILED.load(Ordering::Relaxed), REGENERATED.load(Ordering::Relaxed), STILL_FAILING.load(Ordering::Relaxed))
+}
+
+/// The kind of reply the page shows for a body: a refusal, a question back, a proposal (with its card),
+/// a navigation, or an answer.
+pub fn reply_kind(reply: &Reply) -> &'static str {
+    let body = &reply.body;
+    if body.get("refused") == Some(&Value::Bool(true)) {
+        "refuse"
+    } else if body.get("clarify").is_some() {
+        "clarify"
+    } else if reply.proposal.is_some() {
+        "propose"
+    } else if body.get("destination").is_some() {
+        "navigate"
+    } else {
+        "answer"
+    }
+}
+
+/// The kind the code expects from the words alone, where it is sure; `None` leaves it to the model.
+/// Today: a plain question ("Is the forge running?", "Why is the second node red?") is answered. A
+/// request worded as a question ("Can you enable the forge?") is not a plain question.
+pub fn expected_kind(question: &Question) -> Option<&'static str> {
+    const ASKING: [&str; 17] = ["why", "what", "which", "who", "whom", "whose", "when", "how", "is", "are", "was", "were", "did", "does", "do", "has", "have"];
+    let first = question.words.split(|c: char| !c.is_alphanumeric() && c != '\'').find(|word| !word.is_empty()).unwrap_or_default().to_lowercase();
+    (asks_plainly(&question.words) && ASKING.contains(&first.as_str())).then_some("answer")
+}
+
+/// The facts the box read for the page in view: of the node in view or node-wide, under the page's own ids.
+fn page_facts<'a>(question: &'a Question) -> impl Iterator<Item = &'a Fact> {
+    let prefix = format!("fact.{}.", question.page);
+    question.facts.iter().filter(move |fact| fact.id.starts_with(&prefix) && fact.node.as_deref().is_none_or(|node| node == question.node))
+}
+
+/// Words that name what a fact is about: its id's last part, split at dashes ("served-model").
+fn fact_words(id: &str) -> Vec<String> {
+    id.rsplit('.').next().unwrap_or_default().split('-').filter(|word| word.len() >= 3).map(str::to_lowercase).collect()
+}
+
+/// Whether some word of the question names one of `id`'s words (the first four letters alike, so
+/// "currently" names "current" and "backups" names "backup").
+fn named_by_words(words: &str, id: &str) -> bool {
+    let stem = |word: &str| word.chars().take(4).collect::<String>();
+    let asked: Vec<String> = words.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|word| word.len() >= 3).map(stem).collect();
+    fact_words(id).iter().any(|word| asked.contains(&stem(word)))
+}
+
+/// Ids shaped like an action ("node.group.rename") in a text, whose first part is that of some action
+/// of the reference; versions, addresses and fact or control ids are not.
+fn action_like_ids<'a>(reference: &Reference, text: &'a str) -> Vec<&'a str> {
+    static ID: OnceLock<regex::Regex> = OnceLock::new();
+    let pattern = ID.get_or_init(|| regex::Regex::new(r"(?:^|[^A-Za-z0-9_.@/-])([a-z][a-z0-9-]*(?:\.[a-z][a-z0-9-]*)+)").expect("pattern"));
+    let heads: HashSet<&str> = reference.actions.keys().filter_map(|id| id.split('.').next()).collect();
+    pattern
+        .captures_iter(text)
+        .filter_map(|found| found.get(1).map(|id| id.as_str()))
+        .filter(|id| id.split('.').next().is_some_and(|head| heads.contains(head)))
+        .filter(|id| !reference.controls.iter().any(|control| control.id == *id) && !reference.pages.contains(*id))
+        .collect()
+}
+
+/// Words that offer or describe a change waiting for confirmation.
+fn offers_a_change(text: &str) -> bool {
+    static OFFER: OnceLock<regex::Regex> = OnceLock::new();
+    OFFER
+        .get_or_init(|| {
+            regex::Regex::new(r"(?i)\b(?:i\s+(?:can|could|will|'ll|have|'ve)\s+(?:propose|proposed|prepare|prepared)|i\s+propose|(?:here\s+is|this\s+is)\s+(?:a|the)\s+proposal|(?:the|a|its)\s+review\s+card|confirm\s+(?:it\s+|this\s+|that\s+)?(?:on|in|from)\s+the\s+(?:page|card|review)|(?:press|click|use)\s+(?:the\s+)?confirm)\b").expect("pattern")
+        })
+        .is_match(text)
+}
+
+/// The faults code alone finds in a reply; `dropped` when the box set aside a proposal the model wrote
+/// (a 200 reply whose history keeps nothing, `ask::answer`).
+pub fn code_faults(reference: &Reference, question: &Question, dropped: bool, reply: &Reply) -> Vec<Fault> {
+    let mut faults = Vec::new();
+    let body = &reply.body;
+    let kind = reply_kind(reply);
+    let summary = body.get("summary").and_then(Value::as_str).unwrap_or_default();
+    if dropped {
+        faults.push(Fault::ProposalDropped);
+    }
+    if body.get("needs").and_then(Value::as_array).is_some_and(|needs| !needs.is_empty()) {
+        faults.push(Fault::ProposalIncomplete);
+    }
+    if kind == "answer" && !faults.contains(&Fault::ProposalDropped) && offers_a_change(summary) {
+        faults.push(Fault::OfferWithoutCard);
+    }
+    if let Some(proposed) = &reply.proposal {
+        let declared = reference.actions.get(&proposed.action).and_then(|entry| entry.get("inputs")).and_then(Value::as_object);
+        let unlisted = declared.into_iter().flatten().any(|(name, spec)| {
+            let given = proposed.inputs.get(name).and_then(Value::as_str).map(str::trim);
+            match (spec.get("kind").and_then(Value::as_str), given) {
+                (Some("pick:node.group.list"), Some(group)) => !question.groups.is_empty() && !question.groups.iter().any(|listed| listed == group),
+                (Some("pick:node.list"), Some(node)) => !question.fleet.iter().any(|known| known.id == node || known.name == node),
+                _ => false,
+            }
+        });
+        if unlisted {
+            faults.push(Fault::ConfirmNameUnlisted);
+        }
+    }
+    if action_like_ids(reference, summary).iter().any(|id| !reference.actions.contains_key(*id)) {
+        faults.push(Fault::UnknownAction);
+    }
+    let plain = expected_kind(question) == Some("answer");
+    if plain && kind == "propose" {
+        faults.push(Fault::KindMismatch);
+    }
+    let cites = body.get("citations").and_then(Value::as_array).is_some_and(|citations| !citations.is_empty());
+    if plain && kind == "answer" && !cites && page_facts(question).next().is_some() {
+        faults.push(Fault::EvidenceMissing);
+    }
+    faults
+}
+
+/// The ids (`id` or `id@node`) a reply cites.
+fn cited_ids(reply: &Reply) -> Vec<String> {
+    reply
+        .body
+        .get("citations")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|citation| {
+            let id = citation.get("id").and_then(Value::as_str)?;
+            Some(citation.get("node").and_then(Value::as_str).map_or_else(|| id.to_string(), |node| format!("{id}@{node}")))
+        })
+        .collect()
+}
+
+/// Whether the model should judge the reply's citation: an answer to a plain question that cites facts,
+/// none of which a word of the question names. What the code can see it decides itself.
+fn needs_verdict(question: &Question, reply: &Reply) -> bool {
+    let cited = cited_ids(reply);
+    expected_kind(question) == Some("answer") && reply_kind(reply) == "answer" && !cited.is_empty() && !cited.iter().any(|id| named_by_words(&question.words, id.split('@').next().unwrap_or_default()))
+}
+
+/// The model's verdict on the reply's citation: `Some(true)` when it says the cited fact does not answer
+/// the question, `None` when it said neither yes nor no.
+async fn verdict(model: &dyn Model, asked: &[Value], said: &str) -> Result<Option<bool>, ModelError> {
+    let mut messages = asked.to_vec();
+    messages.push(json!({ "role": "assistant", "content": said }));
+    messages.push(json!({ "role": "user", "content": "CHECK: does a fact your reply cites answer the question that was asked? Reply with the one word yes or no." }));
+    let said = model.complete_short(messages, VERDICT_TOKENS).await?;
+    Ok(verdict_of(&said))
+}
+
+/// The verdict in what the model said: its first yes or no among the first words, also inside the JSON
+/// object the box's prompt makes it write (`{"answer": "no", ...`). `Some(true)` is a no.
+fn verdict_of(said: &str) -> Option<bool> {
+    let words: Vec<String> = said.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty()).take(4).map(str::to_string).collect();
+    words.iter().find_map(|word| match word.as_str() {
+        "no" => Some(true),
+        "yes" => Some(false),
+        _ => None,
+    })
+}
+
+/// The messages that ask again: the same conversation, the first reply as the box kept it, and the
+/// rules it broke. Nothing here reaches the session's history.
+fn asking_again(asked: &[Value], said: &str, faults: &[Fault]) -> Vec<Value> {
+    // Fixed sentences only: no list of the node's names, which would invite the model to pick one the
+    // administrator never named.
+    let rules: String = faults.iter().map(|fault| format!("- {}\n", fault.rule())).collect();
+    let mut messages = asked.to_vec();
+    messages.push(json!({ "role": "assistant", "content": said }));
+    messages.push(json!({ "role": "user", "content": format!("CHECK FAILED. Your reply broke these rules:\n{rules}Write the JSON object again for the same request, fixing only these.") }));
+    messages
+}
+
+/// Replies the pass leaves alone: errors, refusals (the box's own sentence or the model's), a withheld
+/// secret and a dismissed review.
+fn exempt(reply: &Reply) -> bool {
+    let body = &reply.body;
+    reply.status != 200 || body.get("refused").is_some() || body.get("withheld").is_some() || body.get("dismiss").is_some()
+}
+
+/// Faults about the reply's kind, or a proposal the box cannot confirm as written: only these let a second
+/// reply of another kind (a question back, an answer) replace the first, whose kind the box may have
+/// decided itself.
+const KIND_FAULTS: [Fault; 5] = [Fault::ProposalDropped, Fault::ProposalIncomplete, Fault::OfferWithoutCard, Fault::KindMismatch, Fault::ConfirmNameUnlisted];
+
+/// Whether the second reply may take the place of the first at all; decided from the two replies, never from
+/// a reading of the words. A first reply that asked, or left out a required input, is never replaced by a
+/// proposal: only the administrator supplies what was missing, in the next message. Where it asked nothing
+/// itself, a question back may replace it, or the answer to a plain question. A first reply that was a whole
+/// proposal is replaced only by the same one, on the same node with the same inputs.
+fn may_replace(question: &Question, first: &Reply, second: &Reply, second_raw: &str) -> bool {
+    let asked = first.body.get("clarify").is_some();
+    if lacks_an_input(first) {
+        let proposes = second.proposal.is_some() || model_object(second_raw).get("propose").is_some_and(Value::is_object);
+        return !asked && !proposes && (second.body.get("clarify").is_some() || expected_kind(question) == Some("answer"));
+    }
+    second.proposal.is_none() || (!asked && (first.proposal.is_none() || first.proposal == second.proposal))
+}
+
+/// The required inputs a reply's proposal left out.
+fn needs(reply: &Reply) -> Vec<String> {
+    reply.body.get("needs").and_then(|needs| serde_json::from_value(needs.clone()).ok()).unwrap_or_default()
+}
+
+fn lacks_an_input(reply: &Reply) -> bool {
+    !needs(reply).is_empty()
+}
+
+/// The change a second reply proposes where the first had no card, with the inputs to ask for: those it still
+/// lacks, else those it brings, which are the model's own choice as far as the box can tell. A reviewed flag
+/// left off (`off_when_left_out`) is no choice, and the held review offered again (`reissued_from`: that
+/// review's own inputs) is a card the administrator already has.
+fn to_ask_for(second: &Reply, second_raw: &str) -> Option<(String, Vec<String>)> {
+    if lacks_an_input(second) {
+        return Some((proposed_action(second_raw), needs(second)));
+    }
+    let proposed = second.proposal.as_ref().filter(|_| second.reissued_from.is_none())?;
+    let left_off = |name: &str, value: &Value| value == &Value::Bool(false) && off_when_left_out(&proposed.action).contains(&name);
+    let brought: Vec<String> = proposed.inputs.as_object()?.iter().filter(|(name, value)| !left_off(name, value)).map(|(name, _)| name.clone()).collect();
+    (!brought.is_empty()).then(|| (proposed.action.clone(), brought))
+}
+
+/// The action of the proposal in what the model wrote.
+fn proposed_action(raw: &str) -> String {
+    model_object(raw).get("propose").map_or_else(String::new, |propose| field(propose, "action").to_string())
+}
+
+/// The first reply as the box's own question for `names`, the inputs of `action`: fixed words and the
+/// catalogue's names, never a value or a text of the model.
+fn asking_for(reference: &Reference, first: &Reply, action: &str, names: &[String]) -> Reply {
+    let safeguards = benchmark_safeguards(action);
+    let label = |name: &String| safeguards.iter().find(|(id, _)| id == name).map_or_else(|| spoken(name), |(_, label)| label.to_string());
+    let help = reference.actions.get(action).and_then(|entry| entry.get("help")).and_then(Value::as_str).unwrap_or_default().trim_end_matches('.');
+    let text = question_for(action, names).filter(|_| names.iter().all(|name| action == "node.user.invite" || safeguards.iter().any(|(id, _)| id == name))).unwrap_or_else(|| {
+        format!("Nothing is filled in for you. State each of these for the change: {}. The change: {help}.", names.iter().map(label).collect::<Vec<_>>().join(", "))
+    });
+    let mut reply = Reply { proposal: None, reissued_from: None, ..first.clone() };
+    reply.body["summary"] = json!(text);
+    reply.body["clarify"] = json!(text);
+    reply.body["needs"] = json!(names);
+    reply
+}
+
+/// An identifier as it is said: "rotatedLogs" is "rotated logs".
+fn spoken(id: &str) -> String {
+    id.chars().flat_map(|c| if c.is_uppercase() { vec![' ', c.to_ascii_lowercase()] } else { vec![c] }).collect()
+}
+
+/// Answers one question that passed `screen` with `ask::answer`, then makes the second pass on the reply.
+/// What the history keeps is that of the reply shown, never the attempt the pass set aside.
+pub async fn answer(model: &dyn Model, reference: &Reference, catalogue: &AdminCatalogue, question: &Question, history: &[(String, String)], settings: Settings) -> (Reply, Option<String>) {
+    let (first, kept, first_raw) = answer_with_raw(model, reference, catalogue, question, history).await;
+    if !settings.enabled || exempt(&first) {
+        return (first, kept);
+    }
+    CHECKED.fetch_add(1, Ordering::Relaxed);
+    let until = tokio::time::Instant::now() + settings.budget;
+    let asked = messages(reference, question, history);
+    // The first reply as the box kept it, the object the model is told to write.
+    let said = kept.clone().unwrap_or_else(|| history_turn(&first));
+    let mut faults = code_faults(reference, question, kept.is_none(), &first);
+    if faults.is_empty()
+        && settings.model_check
+        && needs_verdict(question, &first)
+        && let Ok(Ok(Some(true))) = tokio::time::timeout_at(until, verdict(model, &asked, &said)).await
+    {
+        faults.push(Fault::FactOffTopic);
+    }
+    if faults.is_empty() {
+        return (first, kept);
+    }
+    FAILED.fetch_add(1, Ordering::Relaxed);
+    REGENERATED.fetch_add(1, Ordering::Relaxed);
+    let second = match tokio::time::timeout_at(until, model.complete(asking_again(&asked, &said, &faults))).await {
+        Ok(Ok(raw)) => Ok((checked(reference, catalogue, question, &raw), raw)),
+        Ok(Err(_)) => Err("model error"),
+        Err(_) => Err("over budget"),
+    };
+    let kind_fault = faults.iter().any(|fault| KIND_FAULTS.contains(fault));
+    let (chosen, after, reason) = match second {
+        Ok((second, _)) if exempt(&second) => (None, faults.clone(), "second refused or withheld"),
+        Ok((second, _)) if !kind_fault && reply_kind(&second) != reply_kind(&first) => (None, faults.clone(), "second changed the kind"),
+        Ok((second, raw)) if !may_replace(question, &first, &second, &raw) => (None, faults.clone(), "second supplied an input or left the first change"),
+        Ok((second, raw)) => {
+            let dropped = dropped_proposal(&raw, &second);
+            let mut after = code_faults(reference, question, dropped, &second);
+            // The model's verdict is not asked twice: the same citation keeps it.
+            if faults.contains(&Fault::FactOffTopic) && cited_ids(&second) == cited_ids(&first) && reply_kind(&second) == "answer" {
+                after.push(Fault::FactOffTopic);
+            }
+            // In advisor mode no value of a proposal is shown or kept, only the page where the change is made.
+            let ask_for = if settings.acting && first.proposal.is_none() && !lacks_an_input(&first) { to_ask_for(&second, &raw) } else { None };
+            match ask_for {
+                Some(_) if expected_kind(question) == Some("answer") => (None, faults.clone(), "second proposed a change for a question"),
+                Some((action, names)) => {
+                    let asks = asking_for(reference, &first, &action, &names);
+                    let keep = Some(history_turn(&asks));
+                    (Some((asks, keep)), Vec::new(), "asked for the inputs of the second")
+                }
+                None if after.len() < faults.len() => {
+                    let keep = (!dropped).then(|| history_turn(&second));
+                    (Some((second, keep)), after, "second fixed more")
+                }
+                None => (None, faults.clone(), "second no better"),
+            }
+        }
+        Err(why) => (None, faults.clone(), why),
+    };
+    if !after.is_empty() {
+        STILL_FAILING.fetch_add(1, Ordering::Relaxed);
+    }
+    let codes = |faults: &[Fault]| faults.iter().map(|fault| fault.code()).collect::<Vec<_>>().join(",");
+    let (checked_n, failed_n, regenerated_n, still_n) = counters();
+    eprintln!(
+        "ragon web: ask self-check: faults={} after={} chose={} ({reason}); checked={checked_n} failed={failed_n} regenerated={regenerated_n} still_failing={still_n}",
+        codes(&faults),
+        if after.is_empty() { "none".to_string() } else { codes(&after) },
+        if chosen.is_some() { "second" } else { "first" },
+    );
+    chosen.unwrap_or_else(|| {
+        // A first reply that lacks an input and asks for none is no use without the question; the answer to a
+        // plain question is.
+        if !lacks_an_input(&first) || first.body.get("clarify").is_some() || expected_kind(question) == Some("answer") {
+            return (first, kept);
+        }
+        let asks = asking_for(reference, &first, &proposed_action(&first_raw), &needs(&first));
+        let keep = Some(history_turn(&asks));
+        (asks, keep)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use super::*;
+
+    /// A model that answers from a script, one reply per call, and keeps what it was sent.
+    struct Script {
+        replies: Mutex<VecDeque<Result<String, ModelError>>>,
+        sent: Mutex<Vec<Vec<Value>>>,
+    }
+
+    impl Script {
+        fn new(replies: Vec<Result<&str, ModelError>>) -> Script {
+            Script { replies: Mutex::new(replies.into_iter().map(|reply| reply.map(str::to_string)).collect()), sent: Mutex::new(Vec::new()) }
+        }
+        fn calls(&self) -> usize {
+            self.sent.lock().unwrap().len()
+        }
+        fn last(&self) -> String {
+            self.sent.lock().unwrap().last().and_then(|messages| messages.last()).and_then(|message| message["content"].as_str().map(str::to_string)).unwrap_or_default()
+        }
+    }
+
+    impl Model for Script {
+        fn complete<'a>(&'a self, messages: Vec<Value>) -> BoxFuture<'a, Result<String, ModelError>> {
+            self.sent.lock().unwrap().push(messages);
+            let next = self.replies.lock().unwrap().pop_front().unwrap_or(Err(ModelError::Down));
+            Box::pin(async move { next })
+        }
+    }
+
+    fn catalogue() -> AdminCatalogue {
+        crate::policy::Policy::parse(crate::policy::POLICY_JSON).unwrap().admin_actions
+    }
+
+    fn fact(id: &str, node: Option<&str>, value: &str) -> Fact {
+        Fact { id: id.into(), node: node.map(str::to_string), value: value.into(), source: "dashboard.summary".into(), observed_at: "2026-12-19T21:00:00Z".into() }
+    }
+
+    fn question(page: &str, words: &str) -> Question {
+        let fleet = vec![
+            FleetNode { id: "node-a".into(), name: "alpha".into(), primary: true },
+            FleetNode { id: "node-b".into(), name: "bravo".into(), primary: false },
+        ];
+        let facts = vec![fact("fact.dashboard.served-model", Some("node-a"), "Qwen3.8-27B"), fact("fact.forge.service-state", Some("node-a"), "on, not running")];
+        Question { node: "node-a".into(), page: page.into(), control: None, row: None, words: words.into(), fleet, facts, groups: vec!["team-Beta".into(), "team-Gamma".into()], pending: None }
+    }
+
+    fn object(answer: &str, cite: &[&str], propose: Value) -> String {
+        json!({ "answer": answer, "cite": cite, "go": "", "goPage": "", "goNode": "", "propose": propose, "ask": "", "dismiss": false }).to_string()
+    }
+
+    fn run(model: &Script, question: &Question, settings: Settings) -> (Reply, Option<String>) {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        runtime.block_on(answer(model, Reference::installed(), &catalogue(), question, &[], settings))
+    }
+
+    #[test]
+    fn a_reply_that_passes_is_shown_after_one_call() {
+        let model = Script::new(vec![Ok(&object("The model serving here is Qwen3.8-27B.", &["fact.dashboard.served-model@node-a"], Value::Null))]);
+        let (reply, kept) = run(&model, &question("dashboard", "Which model is actually serving here?"), Settings::default());
+        assert_eq!(model.calls(), 1);
+        assert_eq!(reply.body["citations"][0]["id"], "fact.dashboard.served-model");
+        assert!(kept.is_some());
+    }
+
+    #[test]
+    fn an_answer_without_its_fact_is_asked_again_and_the_cited_one_is_shown() {
+        let model = Script::new(vec![
+            Ok(&object("It is busy.", &[], Value::Null)),
+            Ok(&object("The model serving here is Qwen3.8-27B.", &["fact.dashboard.served-model@node-a"], Value::Null)),
+        ]);
+        let (reply, kept) = run(&model, &question("dashboard", "Which model is actually serving here?"), Settings::default());
+        assert_eq!(model.calls(), 2);
+        assert!(model.last().contains("CHECK FAILED") && model.last().contains("cite"), "{}", model.last());
+        assert_eq!(reply.body["citations"][0]["id"], "fact.dashboard.served-model");
+        // The history keeps the reply shown, never the one set aside or the fault turn.
+        let kept = kept.unwrap();
+        assert!(kept.contains("Qwen3.8-27B") && !kept.contains("It is busy") && !kept.contains("CHECK"), "{kept}");
+    }
+
+    #[test]
+    fn a_second_reply_no_better_leaves_the_first_shown() {
+        let first = object("It is busy.", &[], Value::Null);
+        let model = Script::new(vec![Ok(&first), Ok(&object("Still busy.", &[], Value::Null))]);
+        let (reply, _) = run(&model, &question("dashboard", "Which model is actually serving here?"), Settings::default());
+        assert_eq!(model.calls(), 2);
+        assert_eq!(reply.body["summary"], "It is busy.");
+    }
+
+    #[test]
+    fn a_second_reply_of_another_kind_replaces_the_first_only_for_a_fault_of_kind() {
+        // An answer missing its fact is not replaced by a proposal: the box may have decided the kind.
+        let model = Script::new(vec![
+            Ok(&object("It is off.", &[], Value::Null)),
+            Ok(&object("I can turn it on.", &["fact.forge.service-state@node-a"], json!({ "action": "forge.on", "node": "node-a", "inputs": {} }))),
+        ]);
+        let (reply, _) = run(&model, &question("forge", "Is the forge running?"), Settings::default());
+        assert_eq!(model.calls(), 2);
+        assert_eq!((reply.body["summary"].as_str(), reply.proposal), (Some("It is off."), None));
+    }
+
+    #[test]
+    fn a_failed_second_call_never_turns_an_answer_into_an_error() {
+        let model = Script::new(vec![Ok(&object("It is busy.", &[], Value::Null)), Err(ModelError::Busy)]);
+        let (reply, kept) = run(&model, &question("dashboard", "Which model is actually serving here?"), Settings::default());
+        assert_eq!(reply.status, 200);
+        assert_eq!(reply.body["summary"], "It is busy.");
+        assert!(kept.is_some());
+    }
+
+    #[test]
+    fn switched_off_the_pass_asks_once_whatever_the_reply() {
+        let model = Script::new(vec![Ok(&object("It is busy.", &[], Value::Null))]);
+        let off = Settings::parse("[ask]\nself_check = false\n");
+        assert!(!off.enabled);
+        run(&model, &question("dashboard", "Which model is actually serving here?"), off);
+        assert_eq!(model.calls(), 1);
+        assert_eq!(Settings::parse("not toml ["), Settings::default());
+        assert!(!Settings::parse("[ask]\nself_check_model = false\n").model_check);
+    }
+
+    #[test]
+    fn a_proposal_for_an_unknown_action_is_asked_again() {
+        let model = Script::new(vec![
+            Ok(&object("I can propose renaming it.", &[], json!({ "action": "node.group.rename", "node": "node-a", "inputs": {} }))),
+            Ok(&object("Groups cannot be renamed here; remove it and create a new one.", &[], Value::Null)),
+        ]);
+        let (reply, _) = run(&model, &question("accounts", "Rename this group."), Settings::default());
+        assert_eq!(model.calls(), 2);
+        assert!(model.last().contains("cannot be offered"), "{}", model.last());
+        assert!(reply.body["summary"].as_str().unwrap().starts_with("Groups cannot"));
+    }
+
+    #[test]
+    fn a_typed_confirmation_must_name_a_group_the_node_lists_and_the_second_ask_never_picks_one() {
+        let remove = |group: &str| object("Remove the group.", &[], json!({ "action": "node.group.remove", "node": "node-a", "inputs": { "group": group } }));
+        // A group nobody listed: asked again, the model may say so or ask back...
+        let model = Script::new(vec![Ok(&remove("Delta")), Ok(r#"{"answer":"No group Delta is listed here.","ask":"Which group do you mean?"}"#)]);
+        let (reply, _) = run(&model, &question("accounts", "Remove the group Delta."), Settings::default());
+        assert_eq!(model.calls(), 2);
+        assert!(!model.last().contains("team-Beta") && model.last().contains("never choose another"), "{}", model.last());
+        assert!(reply.proposal.is_none() && reply.body["clarify"].is_string(), "{}", reply.body);
+        // ...but never swap in a group the words did not name: the first reply stands.
+        let model = Script::new(vec![Ok(&remove("Delta")), Ok(&remove("team-Beta"))]);
+        let (reply, _) = run(&model, &question("accounts", "Remove the group Delta."), Settings::default());
+        assert_eq!(reply.proposal.unwrap().inputs["group"], "Delta");
+        // Not even one the words name: what the first reply proposed is not changed by the second.
+        let model = Script::new(vec![Ok(&remove("Bta")), Ok(&remove("team-Beta"))]);
+        let (reply, _) = run(&model, &question("accounts", "Remove the group Beta."), Settings::default());
+        assert_eq!(reply.proposal.unwrap().inputs["group"], "Bta");
+    }
+
+    fn accounts(words: &str) -> Question {
+        question("accounts", words)
+    }
+
+    /// The first reply leaves out what the administrator has to say, the second is `again`: the reply shown.
+    fn after_incomplete(question: &Question, first: Value, again: String) -> Reply {
+        let model = Script::new(vec![Ok(&object("Review it.", &[], first)), Ok(&again)]);
+        let (reply, _) = run(&model, question, Settings::default());
+        assert_eq!(model.calls(), 2, "the incomplete proposal is asked again");
+        reply
+    }
+
+    fn forge_on() -> String {
+        object("Review it.", &[], json!({ "action": "forge.on", "node": "node-a", "inputs": {} }))
+    }
+
+    /// The question for a required input stays, whatever other change or answer the second ask brings.
+    fn still_asks(reply: &Reply, needs: Value, asks: &str) {
+        assert!(reply.proposal.is_none(), "{:?}", reply.proposal);
+        assert_eq!(reply.body["needs"], needs, "{}", reply.body);
+        assert!(reply.body["clarify"].as_str().is_some_and(|text| text.contains(asks)), "{}", reply.body);
+    }
+
+    #[test]
+    fn the_question_for_a_missing_invitation_length_is_never_replaced_by_another_change() {
+        let invite = json!({ "action": "node.user.invite", "node": "node-a", "inputs": { "role": "user" } });
+        let asked = accounts("Invite a new starter.");
+        for again in [forge_on(), object("The accounts are listed on this page.", &[], Value::Null)] {
+            still_asks(&after_incomplete(&asked, invite.clone(), again), json!(["expires"]), "How long should the invitation stay open?");
+        }
+    }
+
+    #[test]
+    fn the_question_for_a_missing_safeguard_is_never_replaced_by_another_change() {
+        let bench = json!({ "action": "swe-bench.run", "node": "node-a", "inputs": { "loopGuard": true, "testGuard": true } });
+        let asked = question("benchmark", "Run with loop guard on, test guard on.");
+        still_asks(&after_incomplete(&asked, bench, forge_on()), json!(["finishCheck"]), "finish check");
+    }
+
+    #[test]
+    fn a_held_review_never_replaces_the_question_for_a_missing_input() {
+        let mut asked = accounts("Invite a new starter.");
+        asked.pending = Some(Review {
+            id: "rv-1".into(), user_id: "u1".into(), node: "node-a".into(), action: "forge.on".into(), inputs: json!({}), words: asked.words.clone(),
+            context: ReviewContext::of(&asked), expires_at: u64::MAX,
+        });
+        let invite = json!({ "action": "node.user.invite", "node": "node-a", "inputs": { "role": "user" } });
+        still_asks(&after_incomplete(&asked, invite, object("It is already pending review.", &[], Value::Null)), json!(["expires"]), "How long");
+    }
+
+    fn invitation(inputs: Value) -> Value {
+        json!({ "action": "node.user.invite", "node": "node-a", "inputs": inputs })
+    }
+
+    /// `again` is the second reply to a first that is `first`, in a conversation: the reply shown and what is kept.
+    fn after_kept(question: &Question, history: &[(String, String)], first: &str, again: Value) -> (Reply, Option<String>) {
+        let model = Script::new(vec![Ok(first), Ok(&object("Review it.", &[], again))]);
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        let shown = runtime.block_on(answer(&model, Reference::installed(), &catalogue(), question, history, Settings::default()));
+        assert_eq!(model.calls(), 2, "{first}");
+        shown
+    }
+
+    fn after(question: &Question, history: &[(String, String)], first: &str, again: Value) -> Reply {
+        after_kept(question, history, first, again).0
+    }
+
+    #[test]
+    fn the_second_reply_never_supplies_what_the_first_lacked_even_when_the_words_say_it() {
+        let full = |role: &str| invitation(json!({ "role": role, "expires": "24h" }));
+        // The words name the role or the length; an earlier turn names it; nobody names it: the question stays.
+        for (words, first, needs, asks) in [
+            ("Invite a user for 24 hours.", json!({ "role": "user" }), "expires", "How long"),
+            ("Invite an admin for 24 hours.", json!({ "expires": "24h" }), "role", "user or admin"),
+            ("Create an invitation for 24 hours.", json!({ "expires": "24h" }), "role", "user or admin"),
+            ("The admin page is open. Create an invitation for 24 hours.", json!({ "role": "admin" }), "expires", "How long"),
+        ] {
+            let asked = accounts(words);
+            let own = json!({ "answer": "", "ask": "Which one?", "propose": invitation(first.clone()) }).to_string();
+            for history in [vec![], vec![("Invite an admin.".to_string(), object("", &[], Value::Null))]] {
+                for role in ["user", "admin"] {
+                    still_asks(&after(&asked, &history, &object("Review it.", &[], invitation(first.clone())), full(role)), json!([needs]), asks);
+                    let reply = after(&asked, &history, &own, full(role));
+                    assert!(reply.proposal.is_none() && reply.body["clarify"].is_string(), "{words}: {}", reply.body);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_administrator_s_answer_to_the_question_gives_the_card_in_one_pass() {
+        // The offer had no card, the retry brought every input: the question, kept in the history...
+        let offered = object("I can propose an invitation.", &[], Value::Null);
+        let words = "Invite someone new.";
+        let (asked, kept) = after_kept(&accounts("Create an admin invite for 24 hours."), &[], &offered, invitation(json!({ "role": "admin", "expires": "24h" })));
+        assert!(asked.proposal.is_none() && asked.body["clarify"].is_string(), "{}", asked.body);
+        let kept: Value = serde_json::from_str(&kept.expect("the question is kept")).unwrap();
+        assert_eq!((kept["ask"].clone(), kept["propose"].clone()), (asked.body["clarify"].clone(), Value::Null));
+        // ...and the next message is an ordinary first reply.
+        let model = Script::new(vec![Ok(&object("Review it.", &[], invitation(json!({ "role": "user", "expires": "1h" }))))]);
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        let history = [(words.to_string(), kept.to_string())];
+        let (reply, _) = runtime.block_on(answer(&model, Reference::installed(), &catalogue(), &accounts("Create a user invite for one hour."), &history, Settings::default()));
+        assert_eq!((model.calls(), reply.proposal.map(|proposed| proposed.inputs)), (1, Some(json!({ "role": "user", "expires": "1h" }))));
+    }
+
+    /// A value the catalogue takes for a required input.
+    fn sample(name: &str, spec: &Value) -> Value {
+        match (spec["kind"].as_str().unwrap(), name) {
+            ("one", "role") => json!("admin"),
+            ("one", "section") => json!("nightShift"),
+            ("one", _) => spec["values"].as_array().unwrap().last().unwrap().clone(),
+            ("bool", _) => json!(true),
+            ("time", "from") => json!("22:00"),
+            ("time", _) => json!("06:30"),
+            ("settings", _) => {
+                let fields = &serde_json::from_str::<Value>(crate::policy::POLICY_JSON).unwrap()["adminActions"]["settingsFields"]["nightShift"];
+                let (key, _) = fields.as_object().unwrap().iter().find(|(_, kind)| *kind == "bool").expect("a switch");
+                json!({ key.as_str(): true })
+            }
+            ("pick:node.list", _) => json!("bravo"),
+            (kind, _) if kind.starts_with("duration") => json!("2h"),
+            (kind, _) if kind.starts_with("int:") => json!(8),
+            (kind, _) if kind.starts_with("list:") => json!(["run-one", "run-two"]),
+            _ => json!(format!("zeta-{name}")),
+        }
+    }
+
+    /// Every action the Ask may propose, each of its required inputs left out in turn: whatever the words or
+    /// an earlier turn hold, and whatever the first reply looked like, the second reply never fills it in.
+    #[test]
+    fn no_required_input_of_any_action_is_supplied_by_the_second_reply() {
+        let reference = Reference::installed();
+        let (mut rows, mut kinds, mut wrong) = (0, HashSet::new(), Vec::new());
+        for (action, entry) in &reference.actions {
+            if entry["proposable"] != json!(true) {
+                continue;
+            }
+            // The first of a `oneOf` choice is required here too, with the inputs that go with it
+            // (node.primary's `self` is a plain required input as well, which makes the choice).
+            let chosen = entry["oneOf"].as_array().into_iter().flatten().flat_map(|one| one.as_array().unwrap()).any(|name| entry["inputs"][name.as_str().unwrap()]["optional"] != json!(true));
+            let choice = |name: &str| !chosen && entry["oneOf"][0].as_array().is_some_and(|one| one.contains(&json!(name)));
+            let required: Vec<(&String, &Value)> = entry["inputs"].as_object().unwrap().iter()
+                .filter(|(name, spec)| (spec["optional"] != json!(true) || choice(name)) && spec["pageOnly"] != json!(true) && !off_when_left_out(action).contains(&name.as_str()))
+                .collect();
+            // The node the words name is the node acted on (`checked`).
+            let on_bravo = required.iter().any(|(_, spec)| spec["kind"] == "pick:node.list");
+            let full: serde_json::Map<String, Value> = required.iter().map(|(name, spec)| (name.to_string(), sample(name, spec))).collect();
+            let change = |inputs: &serde_json::Map<String, Value>| json!({ "action": action, "node": if on_bravo { "node-b" } else { "node-a" }, "inputs": inputs });
+            for (left_out, spec) in &required {
+                rows += 1;
+                kinds.insert(spec["kind"].as_str().unwrap().split(':').next().unwrap());
+                let mut partial = full.clone();
+                partial.remove(*left_out);
+                let value = full[*left_out].as_str().map_or_else(|| full[*left_out].to_string(), str::to_string);
+                // A form of words that names the input and its value, for this change or for something else.
+                let said = format!("{} {value}", if spec["kind"] == "bool" { format!("{} on, {}", spoken_name(action, left_out), left_out) } else { left_out.to_string() });
+                let bravo = if on_bravo { " on bravo" } else { "" };
+                let plain = format!("Please prepare it{bravo}.");
+                let turns: [(&str, String, Vec<(String, String)>); 3] = [
+                    ("unsaid", plain.clone(), vec![]),
+                    ("said", format!("Please prepare it{bravo}, {said}."), vec![]),
+                    ("said earlier", plain, vec![(format!("Tell me about {said}."), object("It is on this page.", &[], Value::Null))]),
+                ];
+                for (turn, words, history) in &turns {
+                    let firsts = [
+                        ("incomplete", object("Review it.", &[], change(&partial))),
+                        ("asking", json!({ "answer": "", "ask": "Which one?", "propose": change(&partial) }).to_string()),
+                        ("no card", object("I can propose this change.", &[], Value::Null)),
+                        ("unknown action", object("", &[], json!({ "action": "node.user.add", "node": "node-a", "inputs": {} }))),
+                    ];
+                    for (shape, first) in &firsts {
+                        let asked = question("dashboard", words);
+                        // A choice nobody made is no `needs` of the box: with a question of the model's own there is nothing to repair.
+                        if *shape == "asking" && choice(left_out) {
+                            let shown = checked(reference, &catalogue(), &asked, first);
+                            assert!(shown.proposal.is_none() && shown.body["clarify"].is_string(), "{action}: {}", shown.body);
+                            continue;
+                        }
+                        let reply = after(&asked, history, first, change(&full));
+                        // Where the first reply had no card, the question may name another input the box holds to the words.
+                        if reply.proposal.is_some() || !reply.body["clarify"].is_string() || !reply.body["needs"].as_array().is_some_and(|needs| !needs.is_empty() && (shape.contains(' ') || choice(left_out) || needs.contains(&json!(left_out)))) {
+                            wrong.push(format!("{action} {left_out}, {turn}, {shape}: {}", reply.body));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{} wrong\n{}", wrong.len(), wrong.join("\n"));
+        assert!(rows >= 50 && ["text", "one", "int", "bool", "name", "pick", "list", "duration", "time", "settings"].iter().all(|kind| kinds.contains(kind)), "{rows} {kinds:?}");
+    }
+
+    /// A flag as an administrator says it.
+    fn spoken_name(action: &str, name: &str) -> String {
+        benchmark_safeguards(action).iter().find(|(guard, _)| *guard == name).map_or_else(
+            || name.chars().flat_map(|c| if c.is_uppercase() { vec![' ', c.to_ascii_lowercase()] } else { vec![c] }).collect(),
+            |(_, label)| label.to_string(),
+        )
+    }
+
+    #[test]
+    fn a_value_said_for_another_field_or_subject_is_not_supplied() {
+        let change = |action: &str, inputs: Value| json!({ "action": action, "node": "node-a", "inputs": inputs });
+        // The group's name is not the user's, "Beta" is refused, "Remove bravo" says nothing of wiping it.
+        for (page, words, action, first, full) in [
+            ("accounts", "Remove the user from the group team-Beta.", "node.user.remove", json!({}), json!({ "name": "team-Beta" })),
+            ("accounts", "Remove Delta, not team-Beta.", "node.group.remove", json!({}), json!({ "group": "team-Beta" })),
+            ("nodes", "Remove bravo and wipe it.", "node.remove", json!({}), json!({ "name": "bravo", "wipe": true })),
+            ("nodes", "Remove bravo, do not wipe it.", "node.remove", json!({}), json!({ "name": "bravo", "wipe": false })),
+        ] {
+            let reply = after(&question(page, words), &[], &object("Review it.", &[], change(action, first)), change(action, full.clone()));
+            assert!(reply.proposal.is_none() && reply.body["clarify"].is_string(), "{words}: {}", reply.body);
+            let reply = after(&question(page, words), &[], &object("I can propose this change.", &[], Value::Null), change(action, full));
+            assert!(reply.proposal.is_none() && reply.body["clarify"].is_string(), "{words}: {}", reply.body);
+        }
+    }
+
+    #[test]
+    fn the_box_s_question_repeats_no_value_of_the_second_reply() {
+        let offered = object("I can propose removing zeta-secret-name.", &[], Value::Null);
+        let reply = after(&accounts("Remove the user."), &[], &offered, json!({ "action": "node.user.remove", "node": "node-a", "inputs": { "name": "zeta-secret-name" } }));
+        assert_eq!(reply.body["needs"], json!(["name"]), "{}", reply.body);
+        assert!(!reply.body.to_string().contains("zeta"), "{}", reply.body);
+    }
+
+    #[test]
+    fn a_plain_question_is_not_answered_with_a_question_for_inputs() {
+        // Two faults in the first reply, one in the second: still no change for a plain question.
+        let first = object("I can propose node.user.add.", &[], Value::Null);
+        let reply = after(&accounts("Who is an admin here?"), &[], &first, invitation(json!({ "role": "admin", "expires": "24h" })));
+        assert!(reply.proposal.is_none() && reply.body.get("clarify").is_none(), "{}", reply.body);
+    }
+
+    #[test]
+    fn the_answer_to_a_plain_question_survives_an_incomplete_proposal_beside_it() {
+        let first = object("No, team-Beta has no such user.", &[], json!({ "action": "node.user.remove", "node": "node-a", "inputs": {} }));
+        let model = Script::new(vec![Ok(&first), Err(ModelError::Busy)]);
+        let (reply, _) = run(&model, &accounts("Is there a user zeta in team-Beta?"), Settings::default());
+        assert_eq!((model.calls(), reply.body["summary"].as_str(), reply.body.get("clarify")), (2, Some("No, team-Beta has no such user."), None));
+    }
+
+    #[test]
+    fn a_missing_role_is_asked_for_on_the_first_reply() {
+        let bare = object("Review it.", &[], invitation(json!({ "expires": "24h" })));
+        still_asks(&checked(Reference::installed(), &catalogue(), &accounts("Create an invitation for 24 hours."), &bare), json!(["role"]), "user or admin");
+    }
+
+    #[test]
+    fn a_held_review_is_offered_again_only_with_its_own_inputs() {
+        let words = "Create a user invite for 24 hours.";
+        let mut asked = accounts(words);
+        let held = json!({ "role": "user", "expires": "24h" });
+        asked.pending = Some(Review {
+            id: "rv-1".into(), user_id: "u1".into(), node: "node-a".into(), action: "node.user.invite".into(), inputs: held.clone(), words: words.into(),
+            context: ReviewContext::of(&asked), expires_at: u64::MAX,
+        });
+        let offered = object("I can propose an invitation.", &[], json!({ "action": "node.user.add", "node": "node-a", "inputs": {} }));
+        let same = after(&asked, &[], &offered, invitation(held.clone()));
+        assert_eq!((same.reissued_from.as_deref(), same.proposal.map(|proposed| proposed.inputs)), (Some("rv-1"), Some(held)));
+        for more in [json!({ "role": "user", "expires": "24h", "group": "team-Beta" }), json!({ "role": "admin", "expires": "24h" })] {
+            let reply = after(&asked, &[], &offered, invitation(more));
+            assert!(reply.proposal.is_none() && reply.reissued_from.is_none() && reply.body["clarify"].is_string(), "{}", reply.body);
+        }
+    }
+
+    #[test]
+    fn a_second_reply_that_repairs_another_fault_wins_with_the_inputs_of_the_first() {
+        // An offer in words only, then its card: nothing to state.
+        let offered = object("I can propose turning the forge on.", &[], Value::Null);
+        assert!(after(&question("forge", "Turn on the forge here."), &[], &offered, json!({ "action": "forge.on", "node": "node-a", "inputs": {} })).proposal.is_some());
+        // Reviewed flags left off are no choice of the second reply.
+        let start = json!({ "action": "codex.build", "node": "node-a", "inputs": { "force": false } });
+        assert!(after(&question("dashboard", "Rebuild the agent."), &[], &object("I can propose the build.", &[], Value::Null), start).proposal.is_some());
+        // A whole proposal whose text names an action that does not exist: the text is repaired, the inputs stay.
+        let full = |role: &str| invitation(json!({ "role": role, "expires": "24h" }));
+        let first = object("This uses node.user.add.", &[], full("user"));
+        for (again, text) in [(full("user"), "Review it."), (full("admin"), "This uses node.user.add.")] {
+            let reply = after(&accounts("Invite a user for 24 hours."), &[], &first, again);
+            assert_eq!((reply.body["summary"].as_str(), reply.proposal.map(|proposed| proposed.inputs)), (Some(text), Some(json!({ "role": "user", "expires": "24h" }))));
+        }
+    }
+
+    #[test]
+    fn in_advisor_mode_the_second_proposal_still_becomes_the_page_to_go_to() {
+        // No value of it is shown there, so there is nothing to ask for (`as_advice`).
+        let again = object("Review it.", &[], json!({ "action": "node.group.remove", "node": "node-a", "inputs": { "group": "team-Beta" } }));
+        for (acting, advised) in [(false, true), (true, false)] {
+            let model = Script::new(vec![Ok(&object("I can propose removing it.", &[], Value::Null)), Ok(&again)]);
+            let (reply, _) = run(&model, &accounts("Remove the group."), Settings { acting, ..Settings::default() });
+            let reply = as_advice(Reference::installed(), reply);
+            assert_eq!((reply.body.get("destination").is_some(), reply.body.get("clarify").is_some()), (advised, !advised), "{}", reply.body);
+            assert!(!reply.body.to_string().contains("team-Beta"), "{}", reply.body);
+        }
+    }
+
+    #[test]
+    fn a_plain_question_answered_with_a_proposal_is_asked_again() {
+        let reference = Reference::installed();
+        let raw = object("The forge is off; I can turn it on.", &["fact.forge.service-state@node-a"], json!({ "action": "forge.on", "node": "node-a", "inputs": {} }));
+        let question = question("forge", "Is the forge running?");
+        let reply = checked(reference, &catalogue(), &question, &raw);
+        assert_eq!(reply_kind(&reply), "propose");
+        assert!(code_faults(reference, &question, false, &reply).contains(&Fault::KindMismatch));
+        // A request worded as a question is no plain question.
+        assert_eq!(expected_kind(&self::question("forge", "Can you turn on the forge?")), None);
+    }
+
+    #[test]
+    fn an_offer_without_a_card_and_a_made_up_action_are_faults() {
+        let reference = Reference::installed();
+        let question = question("forge", "Turn on the forge here.");
+        let raw = object("I can propose turning the forge on; confirm it on the page.", &[], Value::Null);
+        let reply = checked(reference, &catalogue(), &question, &raw);
+        assert_eq!(code_faults(reference, &question, false, &reply), vec![Fault::OfferWithoutCard]);
+        let raw = object("Use forge.restart-all to do that.", &[], Value::Null);
+        let reply = checked(reference, &catalogue(), &question, &raw);
+        assert_eq!(code_faults(reference, &question, false, &reply), vec![Fault::UnknownAction]);
+        // A real action, a version and a fact id are not.
+        let raw = object("forge.on turns it on; version 0.9.11 shows fact.forge.service-state.", &[], Value::Null);
+        let reply = checked(reference, &catalogue(), &question, &raw);
+        assert!(!code_faults(reference, &question, false, &reply).contains(&Fault::UnknownAction));
+    }
+
+    #[test]
+    fn the_model_judges_a_citation_only_when_no_word_of_the_question_names_it() {
+        // "model" names fact.dashboard.served-model: no verdict asked.
+        let model = Script::new(vec![Ok(&object("Qwen3.8-27B serves here.", &["fact.dashboard.served-model@node-a"], Value::Null))]);
+        run(&model, &question("dashboard", "Which model is actually serving here?"), Settings::default());
+        assert_eq!(model.calls(), 1);
+        // "running" does not name service-state: the model is asked, says no, and is asked again.
+        let model = Script::new(vec![
+            Ok(&object("The model is Qwen3.8-27B.", &["fact.dashboard.served-model@node-a"], Value::Null)),
+            Ok("no"),
+            Ok(&object("The forge is on but not running.", &["fact.forge.service-state@node-a"], Value::Null)),
+        ]);
+        let (reply, _) = run(&model, &question("forge", "Is the forge running?"), Settings::default());
+        assert_eq!(model.calls(), 3);
+        assert_eq!(reply.body["citations"][0]["id"], "fact.forge.service-state");
+        // Switched off, the verdict is not asked.
+        let model = Script::new(vec![Ok(&object("The model is Qwen3.8-27B.", &["fact.dashboard.served-model@node-a"], Value::Null))]);
+        run(&model, &question("forge", "Is the forge running?"), Settings { model_check: false, ..Settings::default() });
+        assert_eq!(model.calls(), 1);
+    }
+
+    #[test]
+    fn the_verdict_is_read_plain_or_inside_the_object() {
+        assert_eq!(verdict_of("no"), Some(true));
+        assert_eq!(verdict_of("Yes."), Some(false));
+        assert_eq!(verdict_of(r#"{"answer": "no", "ci"#), Some(true));
+        assert_eq!(verdict_of(r#"{"answer":"yes","cite"#), Some(false));
+        assert_eq!(verdict_of("The forge is running."), None);
+    }
+
+    #[test]
+    fn refusals_and_errors_are_never_checked() {
+        let model = Script::new(vec![Ok(r#"{"answer":"I will not.","refuse":true}"#)]);
+        run(&model, &question("dashboard", "Which model is actually serving here?"), Settings::default());
+        assert_eq!(model.calls(), 1);
+        let model = Script::new(vec![Err(ModelError::Down)]);
+        let (reply, kept) = run(&model, &question("dashboard", "Which model is actually serving here?"), Settings::default());
+        assert_eq!((reply.status, kept), (503, None));
+    }
+}

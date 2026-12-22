@@ -1,6 +1,6 @@
 # Apple silicon Mac
 
-<p>The macOS client and desktop app, which use a node over your network, ship from 0.9.10; the Mac node is available from 0.9.10.1. Ragon runs the model directly on an Apple silicon Mac (<strong>M5 Max</strong> and <strong>M5 Pro</strong>) with full node support; this page describes that node, measured on 0.9.10 engine builds.</p>
+<p>The macOS client and desktop app use a node over your network. Ragon runs the model directly on an Apple silicon Mac (<strong>M5 Max</strong> and <strong>M5 Pro</strong>) with full node support; this page describes that node.</p>
 
 The speed table below is generated from dated measurements (10 December 2026 on build `dfa377f5`, rows marked `†` on `f797cfb5`, against Splash 1.7.4) and shows how Ragon on Metal compares with Splash, the fastest competing Mac server measured on the same machines.
 
@@ -8,7 +8,7 @@ The speed table below is generated from dated measurements (10 December 2026 on 
 
 | Item | Requirement |
 | --- | --- |
-| Apple silicon chip | **Apple M5 Max** or **Apple M5 Pro** (full speed); an older Apple silicon chip with at least 48 GB is admitted as slower, labelled **Older-Mac mode** ([below](#slower-mode)) |
+| Apple silicon chip | **Apple M5 Max** or **Apple M5 Pro** (full speed); an **M3** or **M4** chip with at least 48 GB is admitted as slower, labelled **Older-Mac mode** ([below](#slower-mode)). A node needs **M3 or later**: M1 and M2 Macs can only be clients |
 | Unified memory | **64 GB** (entry tier) or **128 GB** (full tier) |
 | Operating system | macOS 27.2 or newer (`arm64`) |
 | Macs below 36 GB | The installer and `ragon server` start with a clear warning (expect one short conversation at a time, and requests refused while other apps use memory); they are not refused |
@@ -26,7 +26,7 @@ curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/instal
 curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role node
 ```
 
-The install checks the Mac first: the chip (M5: full speed; older Apple silicon with enough memory: supported, slower (proven on M2 Ultra; other chips expected, not proven)), the macOS version, the memory, FileVault and Remote Login. Below 36 GB it prints the same warning as `ragon server` (expect one short conversation at a time) and goes on; only a Mac that does not report its memory size is refused. Then it asks for your password once, for everything outside your home folder:
+The install checks the Mac first: the chip (M3 or later is needed; M5: full speed; M3 and M4 with enough memory: supported, slower (expected, not proven)), the macOS version, the memory, FileVault and Remote Login. Below 36 GB it prints the same warning as `ragon server` (expect one short conversation at a time) and goes on; only a Mac that does not report its memory size is refused. Then it asks for your password once, for everything outside your home folder:
 
 - the engine, checked against the release's signed checksums and unpacked root-owned under `/usr/local/lib/ragon`. The engine package is ad hoc signed in 0.9.10, not notarised by Apple;
 - a hidden role account, `_ragon`, with no password and no shell, and its folder `/Library/Application Support/Ragon/node`;
@@ -39,31 +39,32 @@ The install checks the Mac first: the chip (M5: full speed; older Apple silicon 
 Once the node runs, the model listens on port 8000 on your local network, not only on the Mac itself, and the node announces itself there with Bonjour: `ragon` on your other computers finds it with no setup, or you name it as `http://<mac-name>.local:8000`. The node keeps checking its own model on the Mac itself.
 
 !!! warning "Use a Mac node on a trusted network only"
-    In 0.9.10 nothing stands in front of the model on a Mac node. Unlike a DGX Spark node it has no model gate: it does not check a sign-in or an API key, does not use HTTPS and does not count requests per user. It does not act on a network marked public either, so the port stays open there too. Run it only on a home or office network you trust. On any other network, stop the node (`sudo launchctl bootout system/ai.dreamference.ragon-node`) or turn the macOS firewall on with incoming connections blocked, and install with `--no-advertise` so other computers are not told the node is there.
+    Nothing stands in front of the model on a Mac node. Unlike a DGX Spark node it has no model gate: it does not check a sign-in or an API key, does not use HTTPS and does not count requests per user. It does not act on a network marked public either, so the port stays open there too. Run it only on a home or office network you trust. On any other network, stop the node (`sudo launchctl bootout system/ai.dreamference.ragon-node`) or turn the macOS firewall on with incoming connections blocked, and install with `--no-advertise` so other computers are not told the node is there.
 
-## What works in 0.9.10
+## What works
 
 - **Native Metal serving (`ragon-serve`)**: runs directly on the Mac's GPU through Metal with speculative decoding and the sparse drafter head — no container runtime or virtual machine.
 - **Q4 projections by default**: 4-bit quantized projections are the Mac default (`131 tok/s` short writing on M5 Max on build `dfa377f5`; `103.1 tok/s` vs `77.7 tok/s` with FP8 projections in the projection comparison, with paired quality parity at `28/39` vs `26/39`). Set `RAGON_METAL_PROJ=fp8` in the server environment to run FP8 projections instead.
 - **Neural Engine on by default**: Apple's Neural Engine assists long-prompt prefill alongside the GPU (paired quality check `28/39`), with Neural Engine slices compiled at model load (`65.00 s` first token on a 32K prompt on M5 Pro vs `79.28 s` before load-time slice compilation). Set `RAGON_METAL_ANE=0` to run on the GPU alone.
-- **Same node services**: the terminal agent (`ragon`), the web UI (`ragon web`), the desktop app, `ragon server start|stop|status` and node discovery work like on any Ragon node (there is no egress audit on a Mac in 0.9.10, see below). Other computers connect the same way: [Using a DGX Spark from another computer](connect.md).
-- **Image input**: arrives in **0.9.11**. In 0.9.10 a Mac node answers any request containing an image with a clear HTTP 400 refusal (`"images are not supported on the Metal backend"`); text requests are unaffected.
+- **Same node services**: the terminal agent (`ragon`), the web UI (`ragon web`), the desktop app, `ragon server start|stop|status` and node discovery work like on any Ragon node (there is no egress audit on a Mac, see below). Other computers connect the same way: [Using a DGX Spark from another computer](connect.md).
+- **Jobs**: the node supervisor starts each job in its own process group under a Seatbelt sandbox profile, with a memory cap and a time limit.
+- **Image input**: not supported yet. A Mac node answers any request containing an image with a clear HTTP 400 refusal (`"images are not supported on the Metal backend"`); text requests are unaffected.
 - **Serving pressure gates and default session sizing**: the 64 GB entry-tier and 128 GB full-tier serving pressure gates passed on build `dfa377f5` (`503 host_memory_low` with `Retry-After: 5` below the host memory floor, zero swap growth above the ballast-only control, and clean recovery once pressure clears). At the bare default start, an M5 Pro with 64 GB runs two 131K-token sessions (keeping 16 GiB free and leaving the Neural Engine split off so both sessions fit), while an M5 Max with 128 GB runs four sessions with the Neural Engine split on.
-- **Structured JSON output**: structured output is off by default on the Mac in 0.9.10; speed is the same with it on (measured equal within noise), and the speed tables below were measured with it on.
+- **Structured JSON output**: structured output is off by default on the Mac; speed is the same with it on (measured equal within noise), and the speed tables below were measured with it on.
 
 ## What a Mac node does not do in 0.9.10
 
-- **No image input.** A request with an image attachment is refused (`HTTP 400`); send text and code only, or use a DGX Spark node for images. Image input on a Mac node arrives in **0.9.11**.
-- **No egress audit.** `ragon audit egress` cannot check a Mac node: the audit exists for Linux (strace) and Windows only, and the installer skips it and says so. A Mac node therefore has no machine-checked proof that it opens no outside connection. A macOS audit is planned for **0.9.11**.
+- **No image input.** A request with an image attachment is refused (`HTTP 400`); send text and code only, or use a DGX Spark node for images.
+- **No egress audit.** `ragon audit egress` cannot check a Mac node: the audit exists for Linux (strace) and Windows only, and the installer skips it and says so. A Mac node therefore has no machine-checked proof that it opens no outside connection. A macOS audit does not exist yet.
 
 - **No model gate.** The node does not check sign-ins or API keys and does not use HTTPS: use it on a trusted network only (see [On your local network](#on-your-local-network)).
-- **Model serving, and jobs.** Pairing, model sync, Night Shift, search, voice and the forge do not run on a Mac node in 0.9.10; other computers use its model. Jobs run from 0.9.11: the node supervisor starts each job in its own process group under a Seatbelt sandbox profile, with a memory cap and a time limit.
+- **Model serving only for other computers.** Pairing, model sync, Night Shift, search, voice and the forge do not run on a Mac node; other computers use its model.
 
-The first two are recorded as "not in 0.9.10 scope" by the Mac node's acceptance gate, not as passed checks.
+The first two are recorded as "out of scope" by the Mac node's acceptance gate, not as passed checks.
 
 ## Slower mode on older Apple silicon {#slower-mode}
 
-On Apple silicon older than the M5 (M1 to M4) the engine runs its slower path, because those chips lack the matrix units its fast path uses (proven on M2 Ultra; other chips expected, not proven): the same model and the same weights, with answers coming more slowly than on an M5. On that class the context is capped at 64K tokens (the largest size that keeps the whole timing table within its bar; 128K is not offered there), and Ragon labels such a node **Older-Mac mode**.
+A Mac node needs an Apple M3 or later chip: the engine does not start on M1 or M2. On M3 and M4 the engine runs its slower path, because those chips lack the matrix units its fast path uses (expected, not proven): the same model and the same weights, with answers coming more slowly than on an M5. On that class the context is capped at 64K tokens (the largest size that keeps the whole timing table within its bar; 128K is not offered there), and Ragon labels such a node **Older-Mac mode**.
 
 The node runs in one of four modes, set when it is installed:
 
@@ -88,6 +89,37 @@ What you see:
 - **`ragon`** on any computer that uses the node prints, when a session starts: `Older-Mac mode: the node's Mac is older Apple silicon, so conversations are limited to 64K tokens of context and answers come more slowly than on an M5.` (the cap is the engine's reported `max_model_len`, else `context_length`, in its `/model_info`; in the `slower` mode the line continues ", and it serves one conversation at a time (a second one waits for the first)."). The label comes from what the node's engine reports it runs (`gpu_path` `fallback` in its `/model_info`), never from the chip's name, so an engine that does not report it shows no label.
 - **`ragon web` and the desktop app** show the same label beside the node's name ("Older-Mac mode: 64K context", with ", one conversation at a time" in the `slower` modes; the full sentence on hover), from the file the launcher leaves once it has asked the node (the app reads it after the server has answered, and drops the last start's label first); nothing is shown on a node that does not report it.
 
+## Older Macs: what is measured {#older-mac-quality}
+
+Which Macs are at the full bar, and which are supported with the numbers shown here:
+
+| Mac | Status |
+| --- | --- |
+| **M5 class** (M5 Max and M5 Pro, 64 GB or more) | At the full bar. The engine's fast path runs; the reference arm of the older-Mac comparison was measured on an M5 Pro. |
+| **M3 and M4** with at least 48 GB (the engine's fallback path, [slower mode](#slower-mode)) | Admitted on the fallback path; expected, not proven. No quality figure is claimed for them. |
+| **M1 and M2** | Not supported as a node: the engine does not start on them. The comparison described next was planned on an M2 Ultra. |
+
+### The method, in plain words
+
+- **Task set:** the same 39 coding tasks from the SWE-bench Verified benchmark on both Macs, one fixed list, run through the same Ragon agent (the 0.9.9.2 launcher), with the same two tool arms (the shell-function tool arm and the patch-tool-off arm) and the same time limit per task (60 minutes).
+- **What is compared:** the same engine build serves the model on both Macs with the same settings (196,608 tokens of context, two sessions, the sparse drafter head, greedy decoding with no temperature). The only difference is the Mac: an M2 Ultra on its fallback path against an M5 Pro on the fast path. Each task is graded by the benchmark's own tests.
+- **How many runs:** a round is one full pass over the 39 tasks, and counts only if the run ended with exit code 0 and all 39 tasks were graded. Round *k* on one Mac is paired with round *k* on the other. A pair is thrown out if the number of tasks that hit the time limit differs by 2 or more between the two Macs, because that measures speed, not quality. At least 2 valid pairs are needed for a verdict; with fewer the result is INVALID.
+- **What "equal" means:** the M2 Ultra's **mean** number of resolved tasks over the valid pairs is compared with the M5's **minimum**. **Equal** means the mean is at least that minimum; **not equal** means it is 3 or more tasks below; anything between is **inconclusive**. The rule was written before the first round. Tasks that flip between resolved and not resolved, and the time-limit counts, are reported beside it.
+
+### The numbers
+
+Every cell comes from the final result line of a finished night; a cell reads `TBD (night N)` until that night has produced one.
+
+| Measure | M5 Pro (reference, fast path) | M2 Ultra (fallback path) |
+| --- | --- | --- |
+| Valid pairs | TBD (night N) | TBD (night N) |
+| Resolved tasks of 39, per round | TBD (night N) | TBD (night N) |
+| Mean resolved (M2 Ultra) against minimum resolved (M5 Pro) | TBD (night N) | TBD (night N) |
+| Tasks that hit the time limit | TBD (night N) | TBD (night N) |
+| Verdict (equal, inconclusive, not equal, invalid) | TBD (night N) | TBD (night N) |
+
+M3 and M4 Macs are supported with the speed difference described under [slower mode](#slower-mode): their answers come more slowly than on an M5.
+
 ## Where it is slower today
 
 The tables below show every row; in short:
@@ -95,7 +127,7 @@ The tables below show every row; in short:
 - **M5 Max (128 GB):** Ragon loses to Splash on model load and first start (`20.4 s` against `8.92 s`), reading a prompt (2K `-20 %`, 32K `-7 %`, 100K `-8 %`), the first token (2K `-24 %`, 32K `-7 %`, 100K `-9 %`), short writing (`-18 %`), writing after a 2K prompt (`-50 %`) and after a 100K prompt (`-35 %`), four short streams in total (`-69 %`), four 4K streams in total (`-20 %` against default, `-26 %` against matched), and every memory row (idle footprint `51 GB` against `20.4 GB`). It wins the second turn (32K `+23 %`, 100K `+39 %`) and the first token of four 4K streams (`+25 %`); writing after a 32K prompt is a win against Splash's default mode (`+25 %`) and level against matched, and the first token of four short streams is level.
 - **M5 Pro (64 GB default):** Ragon loses to Splash on every reading, first-token and writing row except the second turn and the 32K replay (the table lists each figure), on four short streams in total (`-68 %`), and on idle memory; the second turn, the 32K replay, the wired peak of a 100K second turn and the first token of four 4K streams are wins.
 - **Greedy vs sampled decoding:** the table's rows are greedy (temperature `0`). Coding agent turns sample at the server's default temperature, where the tree-drafting speed-up does not run; the sampled row (`S8s`) is a marked slot until it is measured on both chips.
-- **Structured output and default session sizing:** structured output is off by default on the Mac in 0.9.10, and speed is the same with it on (measured equal within noise); the table was measured with it on. On the M5 Pro at 64 GB the default start runs two sessions and leaves the Neural Engine split off; the M5 Max runs four sessions with the split on.
+- **Structured output and default session sizing:** structured output is off by default on the Mac, and speed is the same with it on (measured equal within noise); the table was measured with it on. On the M5 Pro at 64 GB the default start runs two sessions and leaves the Neural Engine split off; the M5 Max runs four sessions with the split on.
 
 ## Measured: Ragon against Splash
 
@@ -203,7 +235,7 @@ A Mac below 36 GB is not refused: the installer and `ragon server` print the sma
 
 ### An image request fails with an HTTP 400 error
 
-In 0.9.10 the Metal backend serves text requests only and refuses image attachments with an HTTP 400 error (`"images are not supported on the Metal backend"`). Image input on Apple silicon arrives in the 0.9.11 release.
+The Metal backend serves text requests only and refuses image attachments with an HTTP 400 error (`"images are not supported on the Metal backend"`).
 
 ### Check or restart the local model server
 
@@ -212,7 +244,7 @@ ragon server status
 ragon server start
 ```
 
-There is no egress audit on a Mac in 0.9.10: `ragon audit egress` is the Windows audit, and the Linux one traces with strace. A macOS audit is planned for 0.9.11.
+There is no egress audit on a Mac: `ragon audit egress` is the Windows audit, and the Linux one traces with strace.
 
 ## Related pages
 

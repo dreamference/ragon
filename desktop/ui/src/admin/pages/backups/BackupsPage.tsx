@@ -130,6 +130,7 @@ export function BackupsPage({ node, session, transport }: { node: NodeInfo; sess
     setPending(undefined);
     setRequired(false);
     setBusy(true);
+    setProblem("");
     setRunning(item.target);
     try {
       const answer = await submit(transport, item.request, proof);

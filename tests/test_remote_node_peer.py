@@ -230,7 +230,7 @@ def test_leaving_runs_the_script_as_root_and_deletes_it(monkeypatch):
     seen = {}
 
     def run_root(cls, script, purpose, yes):
-        seen["text"] = script.read_text()
+        seen["text"] = script.read_text(encoding="utf-8")
         seen["path"] = script
         return True
 

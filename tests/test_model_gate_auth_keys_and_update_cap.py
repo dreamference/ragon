@@ -1,0 +1,128 @@
+"""The gate's key-set re-read on an unknown key id, and the cap on the update-switch answer."""
+
+import asyncio
+import base64
+import json
+
+import pytest
+
+from dreamference.vllm_server import model_gate_auth
+from dreamference.vllm_server.model_gate_auth import CACHE_TTL_S, UPDATE_PATH, ModelGateAuth
+
+
+def jwt_with(header: object) -> str:
+    raw = base64.urlsafe_b64encode(json.dumps(header).encode()).decode().rstrip("=")
+    return f"{raw}.e30.sig"
+
+
+@pytest.mark.parametrize(
+    ("token", "expected"),
+    [
+        (jwt_with({"kid": "k1"}), "k1"),
+        (jwt_with({"alg": "RS256"}), None),
+        (jwt_with({"kid": 7}), None),
+        (jwt_with({"kid": "é"}), None),
+        (jwt_with({"kid": "k" * 65}), None),
+        (jwt_with(["kid"]), None),
+        ("not-a-jwt", None),
+        ("", None),
+    ],
+)
+def test_token_kid_accepts_only_a_short_ascii_string(token, expected):
+    assert ModelGateAuth.token_kid(token) == expected
+
+
+class Fetcher:
+    """Stands in for `fetch`: records targets, answers a key set and an issuer."""
+
+    def __init__(self, kids):
+        self.kids = kids
+        self.targets: list[str] = []
+
+    async def __call__(self, target, bearer=None):
+        self.targets.append(target)
+        if target.startswith("/.well-known/jwks.json"):
+            return 200, {"keys": [{"kid": k} for k in self.kids]}
+        return 200, {"issuer": "https://accounts"}
+
+
+def make(kids, monkeypatch, clock):
+    auth = ModelGateAuth("/nonexistent", ("127.0.0.1", 1))
+    fetcher = Fetcher(kids)
+    monkeypatch.setattr(auth, "fetch", fetcher)
+    monkeypatch.setattr(model_gate_auth.time, "monotonic", lambda: clock[0])
+    return auth, fetcher
+
+
+def test_an_unknown_key_id_re_reads_inside_the_cache_naming_the_id_once_a_minute(monkeypatch):
+    clock = [1000.0]
+    auth, fetcher = make(["old"], monkeypatch, clock)
+    asyncio.run(auth.keys(jwt_with({"kid": "old"})))
+    assert fetcher.targets[0] == "/.well-known/jwks.json"  # the first read is ordinary
+    fetcher.targets.clear()
+    asyncio.run(auth.keys(jwt_with({"kid": "old"})))
+    assert fetcher.targets == []  # a held id is served from the cache
+    fetcher.kids = ["old", "new"]
+    clock[0] += 1
+    asyncio.run(auth.keys(jwt_with({"kid": "new"})))
+    assert fetcher.targets[0] == "/.well-known/jwks.json?kid=new"
+    fetcher.targets.clear()
+    clock[0] += 1
+    asyncio.run(auth.keys(jwt_with({"kid": "made-up"})))  # within a minute of the last such read
+    assert fetcher.targets == []
+    clock[0] += CACHE_TTL_S
+    asyncio.run(auth.keys(jwt_with({"kid": "a b&c"})))
+    assert fetcher.targets[0] == "/.well-known/jwks.json?kid=a%20b%26c"
+
+
+def test_the_first_read_never_names_a_key_id(monkeypatch):
+    auth, fetcher = make(["k1"], monkeypatch, [5.0])
+    asyncio.run(auth.keys(jwt_with({"kid": "k1"})))
+    assert fetcher.targets == ["/.well-known/jwks.json", "/.well-known/openid-configuration"]
+
+
+def test_a_missing_issuer_means_the_accounts_service_has_no_keys(monkeypatch):
+    auth, _fetcher = make(["k1"], monkeypatch, [5.0])
+
+    async def no_issuer(target, bearer=None):
+        return (200, {"keys": []}) if "jwks" in target else (200, {})
+
+    monkeypatch.setattr(auth, "fetch", no_issuer)
+    with pytest.raises(OSError, match="no keys"):
+        asyncio.run(auth.keys())
+    assert auth.jwks is None
+
+
+def serve_once(payload: bytes):
+    async def run(target):
+        async def handle(reader, writer):
+            await reader.readuntil(b"\r\n\r\n")
+            writer.write(payload)
+            await writer.drain()
+            writer.close()
+
+        server = await asyncio.start_server(handle, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        async with server:
+            return await ModelGateAuth("/x", ("127.0.0.1", port)).fetch(target)
+
+    return run
+
+
+def test_the_update_switch_answer_is_read_when_small():
+    body = b'{"enabled": true}'
+    head = b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % len(body)
+    status, parsed = asyncio.run(serve_once(head + body)(UPDATE_PATH))
+    assert (status, parsed) == (200, {"enabled": True})
+
+
+def test_an_update_switch_answer_over_8k_is_refused():
+    big = b"HTTP/1.1 200 OK\r\n\r\n" + b"x" * 9000
+    with pytest.raises(OSError, match="too large"):
+        asyncio.run(serve_once(big)(UPDATE_PATH))
+
+
+def test_other_paths_are_not_capped_at_8k():
+    body = json.dumps({"pad": "x" * 9000}).encode()
+    status, parsed = asyncio.run(serve_once(b"HTTP/1.1 200 OK\r\n\r\n" + body)("/other"))
+    assert status == 200 and len(parsed["pad"]) == 9000

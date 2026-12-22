@@ -629,4 +629,47 @@ mod tests {
         assert!(started.lines.iter().any(|line| line.starts_with("Skills: ragon's own skills could not be written")), "{:?}", started.lines);
         assert!(!fixture.codex_home.join("skills/from-ragon/doc").exists());
     }
+
+    #[test]
+    fn a_second_start_leaves_ragons_own_links_and_files_as_they_were() {
+        let fixture = Fixture::new("start-ragon-restart");
+        let first = start(&fixture.machine(), false, "t1");
+        assert!(first.lines.is_empty(), "{:?}", first.lines);
+        let link = fixture.codex_home.join("skills/from-ragon/doc");
+        let target = std::fs::read_link(&link).unwrap();
+        let second = start(&fixture.machine(), false, "t2");
+        assert!(second.lines.is_empty(), "{:?}", second.lines);
+        assert_eq!(std::fs::read_link(&link).unwrap(), target);
+        // Nothing was quarantined by the second start.
+        assert!(!fixture.codex_home.join("skills").join(links::QUARANTINE_DIR).exists());
+    }
+
+    #[test]
+    fn switching_the_ragon_source_off_removes_its_links_at_the_next_start() {
+        let fixture = Fixture::new("start-ragon-source-off");
+        start(&fixture.machine(), false, "t1");
+        assert!(fixture.codex_home.join("skills/from-ragon/doc/SKILL.md").is_file());
+        Settings { sources_off: ["ragon".to_string()].into(), ..Settings::default() }.save(&fixture.codex_home).unwrap();
+        let started = start(&fixture.machine(), false, "t2");
+        assert!(started.lines.is_empty(), "{:?}", started.lines);
+        assert!(!fixture.codex_home.join("skills/from-ragon/doc").exists());
+        // The written files stay: switching a source off does not delete them.
+        assert!(builtin::folder(&fixture.codex_home).join("doc/SKILL.md").is_file());
+    }
+
+    #[test]
+    fn a_state_from_before_the_desk_skills_gets_them_without_touching_the_users_own() {
+        // A 0.9.10 home: a skill of the user's own and a link set for another agent, no builtin folder.
+        let fixture = Fixture::new("start-from-0910");
+        fixture.skill(".ragon/skills/mine", "mine", "");
+        fixture.skill(".claude/skills/deploy", "deploy", "");
+        assert!(!builtin::folder(&fixture.codex_home).exists());
+        let started = start(&fixture.machine(), false, "t1");
+        assert!(started.lines.is_empty(), "{:?}", started.lines);
+        for name in builtin::names() {
+            assert!(fixture.codex_home.join("skills/from-ragon").join(name).join("SKILL.md").is_file(), "{name}");
+        }
+        assert!(fixture.home.join(".ragon/skills/mine/SKILL.md").is_file());
+        assert!(fixture.codex_home.join("skills/from-claude/deploy/SKILL.md").is_file());
+    }
 }

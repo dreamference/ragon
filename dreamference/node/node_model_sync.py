@@ -400,13 +400,16 @@ class NodeModelSync:
     @staticmethod
     def _supports_native(binary: str, key: str) -> bool:
         """Check the installed launcher's own registry and wire protocol."""
-        result = subprocess.run(
-            [binary, "node", "model-sync-version", key],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            timeout=15,
-            check=False,
-        )
+        try:
+            result = subprocess.run(
+                [binary, "node", "model-sync-version", key],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=15,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return False  # no native receiver here: the caller takes the older transfer
         return result.returncode == 0 and result.stdout.strip() == SYNC_PROTOCOL
 
     @classmethod

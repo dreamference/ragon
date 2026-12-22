@@ -383,4 +383,82 @@ mod tests {
             Err(EngineError::Parse(msg)) if msg.contains("Filter specified is not valid")
         ));
     }
+
+    #[test]
+    fn extract_error_reads_string_array_and_object_envelopes() {
+        use serde_json::json;
+        assert_eq!(
+            extract_crossref_error(&json!("  rate limited  ")).as_deref(),
+            Some("rate limited")
+        );
+        assert_eq!(extract_crossref_error(&json!("   ")), None);
+        assert_eq!(
+            extract_crossref_error(&json!(["first", {"message": "second"}, "", {"x": 1}]))
+                .as_deref(),
+            Some("first; second")
+        );
+        assert_eq!(extract_crossref_error(&json!([])), None);
+        assert_eq!(
+            extract_crossref_error(&json!({"error": "boom"})).as_deref(),
+            Some("boom")
+        );
+        assert_eq!(
+            extract_crossref_error(&json!({"message": "m", "error": "e"})).as_deref(),
+            Some("m")
+        );
+        assert_eq!(extract_crossref_error(&json!({"other": 1})), None);
+    }
+
+    #[test]
+    fn date_parts_drop_invalid_month_and_day_and_zero_year() {
+        let h = |p: Vec<Vec<Option<u32>>>| DatePartsHolder { date_parts: p };
+        assert_eq!(
+            format_date_parts(&h(vec![vec![Some(2024), Some(3), Some(9)]])).as_deref(),
+            Some("2024-03-09")
+        );
+        assert_eq!(
+            format_date_parts(&h(vec![vec![Some(2024), Some(3)]])).as_deref(),
+            Some("2024-03")
+        );
+        assert_eq!(
+            format_date_parts(&h(vec![vec![Some(2024), Some(13), Some(9)]])).as_deref(),
+            Some("2024")
+        );
+        assert_eq!(
+            format_date_parts(&h(vec![vec![Some(2024), Some(3), Some(32)]])).as_deref(),
+            Some("2024-03")
+        );
+        assert_eq!(format_date_parts(&h(vec![vec![Some(0), Some(1)]])), None);
+        assert_eq!(format_date_parts(&h(vec![vec![None]])), None);
+        assert_eq!(format_date_parts(&h(vec![])), None);
+    }
+
+    #[test]
+    fn author_and_citation_fallbacks_pick_the_available_parts() {
+        let a = |g: Option<&str>, f: Option<&str>, n: Option<&str>| CrossrefAuthor {
+            given: g.map(str::to_string),
+            family: f.map(str::to_string),
+            name: n.map(str::to_string),
+        };
+        assert_eq!(
+            format_author(&a(Some(" Ada  "), Some("Lovelace"), Some("X"))).as_deref(),
+            Some("Ada Lovelace")
+        );
+        assert_eq!(format_author(&a(None, Some("Hopper"), None)).as_deref(), Some("Hopper"));
+        assert_eq!(format_author(&a(Some("Grace"), Some("  "), None)).as_deref(), Some("Grace"));
+        assert_eq!(
+            format_author(&a(None, None, Some("ACME  Consortium"))).as_deref(),
+            Some("ACME Consortium")
+        );
+        assert_eq!(format_author(&a(Some(" "), None, Some(" "))), None);
+
+        let c = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            fallback_citation_snippet(&c(&["", "Nature"]), Some("Springer")),
+            "Nature (Springer)"
+        );
+        assert_eq!(fallback_citation_snippet(&c(&["Nature"]), Some("  ")), "Nature");
+        assert_eq!(fallback_citation_snippet(&[], Some("Springer")), "Springer");
+        assert_eq!(fallback_citation_snippet(&c(&[" "]), None), "");
+    }
 }

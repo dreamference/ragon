@@ -631,6 +631,86 @@ mod tests {
     }
 
     #[test]
+    fn bing_card_attr_needs_leading_whitespace_and_a_quote() {
+        assert_eq!(find_bing_card_attr(r#"<a m="{}">"#), Some(5));
+        assert_eq!(find_bing_card_attr("<a\tm='{}'>"), Some(5));
+        // No whitespace before `m=`, or no quote after it: not a card attribute.
+        assert_eq!(find_bing_card_attr(r#"<a data-m="{}">"#), None);
+        assert_eq!(find_bing_card_attr(r#"<a m=x>"#), None);
+        assert_eq!(find_bing_card_attr(""), None);
+    }
+
+    #[test]
+    fn bing_cards_skip_malformed_entries_and_keep_valid_ones() {
+        let html = concat!(
+            // not JSON object
+            r#"<a m="plain text">x</a>"#,
+            // broken JSON
+            r#"<a m="{&quot;murl&quot;:">x</a>"#,
+            // non-http image URL
+            r#"<a m="{&quot;murl&quot;:&quot;ftp://h/a.png&quot;,&quot;t&quot;:&quot;A&quot;}">x</a>"#,
+            // no title and no description
+            r#"<a m="{&quot;murl&quot;:&quot;https://h/b.png&quot;}">x</a>"#,
+            // valid, single-quoted attribute, no page url and no thumbnail
+            r#"<a m='{"murl":"https://h/c.png","t":"Ring &amp; moon","desc":"Ring &amp; moon"}'>x</a>"#,
+            // valid, title empty so the description becomes the title
+            r#"<a m="{&quot;murl&quot;:&quot;https://h/d.png&quot;,&quot;purl&quot;:&quot;https://p/d&quot;,&quot;turl&quot;:&quot;https://t/d.png&quot;,&quot;desc&quot;:&quot;Only desc&quot;}">x</a>"#,
+        );
+        let hits = BingImages::parse(html.as_bytes()).unwrap();
+        assert_eq!(hits.len(), 2, "{hits:?}");
+        let c = &hits[0];
+        assert_eq!(c.title, "Ring & moon");
+        // description equal to the title is not repeated
+        assert_eq!(c.content, "");
+        // page URL and thumbnail fall back to the image URL
+        assert_eq!(c.url, "https://h/c.png");
+        assert_eq!(c.img_src.as_deref(), Some("https://h/c.png"));
+        assert_eq!(c.thumbnail.as_deref(), Some("https://h/c.png"));
+        let d = &hits[1];
+        assert_eq!(d.title, "Only desc");
+        assert_eq!(d.content, "");
+        assert_eq!(d.url, "https://p/d");
+        assert_eq!(d.thumbnail.as_deref(), Some("https://t/d.png"));
+    }
+
+    #[test]
+    fn bing_cards_stop_at_an_unterminated_attribute_and_keep_earlier_hits() {
+        let html = concat!(
+            r#"<a m="{&quot;murl&quot;:&quot;https://h/a.png&quot;,&quot;t&quot;:&quot;A&quot;}">x</a>"#,
+            r#"<a m="{&quot;murl&quot;:&quot;https://h/b.png"#,
+        );
+        let hits = BingImages::parse(html.as_bytes()).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].title, "A");
+        assert!(BingImages::parse(b"<html>no cards</html>").unwrap().is_empty());
+        assert!(matches!(
+            BingImages::parse(&[0xff, 0xfe, b'<']),
+            Err(EngineError::Parse(_))
+        ));
+    }
+
+    #[test]
+    fn bing_request_maps_each_time_range_and_omits_unknown_ones() {
+        let ctx = EngineCtx::new(BTreeMap::new()).unwrap();
+        for (range, want) in [
+            ("day", Some("age-lt1440")),
+            ("month", Some("age-lt43200")),
+            ("year", Some("age-lt525600")),
+            ("decade", None),
+        ] {
+            let mut q = sample_query("saturn", 1);
+            q.time_range = Some(range.into());
+            let req = BingImages::new().request(&q, &ctx).unwrap().build().unwrap();
+            let qs = req.url().query().unwrap_or_default().to_string();
+            match want {
+                Some(w) => assert!(qs.contains(w), "{range}: {qs}"),
+                None => assert!(!qs.contains("qft"), "{range}: {qs}"),
+            }
+            assert!(qs.contains("first=1"), "{qs}");
+        }
+    }
+
+    #[test]
     fn parses_wikimedia_commons_fixture_in_relevance_index_order() {
         let hits = WikimediaCommonsImages::parse(COMMONS_FIXTURE).expect("valid commons fixture");
         assert_eq!(hits.len(), 2);

@@ -57,13 +57,19 @@ export function chipFrom(document: unknown): MonitorChip {
 /**
  * Asks `ragon web` for the monitor's status with a session cookie (the route is signed-in only,
  * ragon-rs/web/src/server.rs): signs in once more when the cookie is refused. Unknown when it
- * does not answer or there is no session.
+ * does not answer or there is no session, with the reason when `ragon web` refused one.
  */
 export async function monitorChip(fetcher: typeof fetch, session: SessionSource): Promise<MonitorChip> {
   const unknown: MonitorChip = { state: "unknown", lines: [] };
   try {
     for (const fresh of [false, true]) {
-      const signedIn = await session(fresh);
+      let signedIn: WebSession | null;
+      try {
+        signedIn = await session(fresh);
+      } catch (err) {
+        // `ragon web` runs and gives the app no session: the chip's tooltip says why.
+        return { state: "unknown", lines: [`node monitor: ${err instanceof Error ? err.message : String(err)}`.slice(0, 240)] };
+      }
       if (!signedIn) return unknown;
       const response = await fetcher(monitorUrl(signedIn.port), {
         headers: { Cookie: signedIn.cookie },

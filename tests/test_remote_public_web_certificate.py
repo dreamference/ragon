@@ -474,3 +474,16 @@ def test_running_renewal_command_sends_daily_expiry_notices_and_stops_after_reco
     rig.authority.knobs.fail_new_order = False
     assert admin.renew() == 0 and len(delivered) == 2
     assert admin.renew() == 0 and len(delivered) == 2
+
+
+def test_a_malformed_http_reply_is_an_authority_failure_not_a_crash(monkeypatch):
+    import http.client
+    import urllib.request
+
+    class Opener:
+        def open(self, request, timeout=None):
+            raise http.client.BadStatusLine("garbage")
+
+    monkeypatch.setattr(urllib.request, "build_opener", lambda *handlers: Opener())
+    with pytest.raises(AcmeError, match="could not be reached"):
+        UrllibTransport().request("GET", "https://ca.test/directory", None, {})

@@ -236,4 +236,58 @@ mod tests {
         assert_eq!(hits[0].content, "kept");
         assert_eq!(hits[1].url, "https://sr.ht/~a/nodesc");
     }
+    #[test]
+    fn learn_rows_must_stay_on_the_learn_host() {
+        let body = r#"{"results":[
+            {"url":"https://learn.microsoft.com:8443/en-us/a","title":"A"},
+            {"url":"http://learn.microsoft.com/en-us/b","title":"B"},
+            {"url":"https://learn.microsoft.com.evil.example/c","title":"C"},
+            {"url":"https://learn.microsoft.com/en-us/d","title":"D","description":"  d  "}]}"#;
+        let hits = Reference::Learn.parse(body).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].content, "d");
+    }
+    #[test]
+    fn mdn_rows_with_a_foreign_or_relative_path_are_dropped() {
+        let body = r#"{"documents":[
+            {"mdn_url":"https://evil.example/en-US/docs/A","title":"A","summary":"s"},
+            {"mdn_url":"en-US/docs/B","title":"B","summary":"s"},
+            {"mdn_url":"/en-US/docs/C","title":"  ","summary":"s"},
+            {"mdn_url":"/en-US/docs/D","title":"D","summary":"s"}]}"#;
+        let hits = Reference::Mdn.parse(body).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].url, "https://developer.mozilla.org/en-US/docs/D");
+        assert!(matches!(
+            Reference::Mdn.parse(r#"{"documents":"x"}"#),
+            Err(EngineError::Parse(_))
+        ));
+        assert!(matches!(
+            Reference::Learn.parse("not json"),
+            Err(EngineError::Parse(_))
+        ));
+    }
+    #[test]
+    fn sourcehut_needs_the_search_list_and_only_user_projects() {
+        // Without the form-adjacent list (a layout change or a block page).
+        assert!(matches!(
+            Reference::SourceHut.parse("<html><body><p>nope</p></body></html>"),
+            Err(EngineError::Parse(_))
+        ));
+        // A sidebar list that is not next to the form is not a result list.
+        let sidebar = r#"<form></form><div></div><div class="event-list"><div class="event"><h4><a href="/~a">a</a><a href="/~a/p">p</a></h4></div></div>"#;
+        assert!(matches!(
+            Reference::SourceHut.parse(sidebar),
+            Err(EngineError::Parse(_))
+        ));
+        let mut entries = String::new();
+        entries.push_str(r#"<div class="event"><h4><a href="/~a">a</a><a href="/projects/x">x</a></h4><p>skip</p></div>"#);
+        for i in 0..12 {
+            entries.push_str(&format!(r#"<div class="event"><h4><a href="/~u">u</a><a href="/~u/p{i}">p{i}</a></h4></div>"#));
+        }
+        let html = format!(r#"<form></form><div class="event-list">{entries}</div>"#);
+        let hits = Reference::SourceHut.parse(&html).unwrap();
+        assert_eq!(hits.len(), 10);
+        assert_eq!(hits[0].url, "https://sr.ht/~u/p0");
+        assert!(hits[0].content.is_empty());
+    }
 }

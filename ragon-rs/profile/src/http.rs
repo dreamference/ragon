@@ -135,6 +135,49 @@ mod tests {
             assert!(chunk_size(bad).is_err(), "{bad:?}");
         }
     }
+
+    fn serve_once(reply: &'static [u8]) -> String {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            let (mut c, _) = l.accept().unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = c.read(&mut buf);
+            c.write_all(reply).unwrap();
+        });
+        addr
+    }
+
+    fn fetch(reply: &'static [u8]) -> Result<String, String> {
+        super::get(&serve_once(reply), "/", std::time::Duration::from_secs(5))
+    }
+
+    #[test]
+    fn a_content_length_with_a_sign_is_an_error_not_a_read_to_close() {
+        let ok = fetch(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello world");
+        assert_eq!(ok.unwrap(), "hello");
+        for bad in ["+5", "-5", "5x", ""] {
+            let reply: &'static [u8] = Box::leak(
+                format!("HTTP/1.1 200 OK\r\nContent-Length: {bad}\r\n\r\nhello world").into_bytes().into_boxed_slice(),
+            );
+            assert_eq!(fetch(reply).unwrap_err(), "bad content-length", "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_chunked_body_decodes_and_a_signed_chunk_size_fails() {
+        let ok = fetch(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n1;x=1\r\n!\r\n0\r\n\r\n");
+        assert_eq!(ok.unwrap(), "hello!");
+        let bad = fetch(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n+5\r\nhello\r\n0\r\n\r\n");
+        assert_eq!(bad.unwrap_err(), "bad chunk size");
+    }
+
+    #[test]
+    fn a_non_200_status_and_a_bad_status_line_are_errors() {
+        assert_eq!(fetch(b"HTTP/1.1 503 X\r\nContent-Length: 0\r\n\r\n").unwrap_err(), "GET /: HTTP 503");
+        assert_eq!(fetch(b"garbage\r\n\r\n").unwrap_err(), "bad status line");
+    }
 }
 
 /// Feeds the body to `on_bytes` as it arrives, decoding chunked transfer.

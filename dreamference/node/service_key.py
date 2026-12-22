@@ -282,8 +282,8 @@ class ServiceKey:
         """
         path = cls.path()
         try:
-            text = path.read_text().strip()
-        except OSError:
+            text = path.read_text(encoding="utf-8").strip()
+        except (OSError, ValueError):  # unreadable, or not UTF-8 text (a UTF-16 file from Windows)
             return None
         if not is_private_path(path):
             return None
@@ -353,7 +353,9 @@ class ServiceKey:
         path = cls.path()
         path.parent.mkdir(parents=True, exist_ok=True)
         temporary = path.with_name(path.name + ".tmp")
-        descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        # A leftover file keeps its own mode under O_CREAT, so the key would land in it readable.
+        temporary.unlink(missing_ok=True)
+        descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(descriptor, "w") as handle:
             handle.write(key + "\n")
         set_windows_acl(temporary, private=True)

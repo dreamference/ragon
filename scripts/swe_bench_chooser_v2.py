@@ -410,13 +410,25 @@ def container_script(preamble: str, tests: List[str], patch: Optional[str]) -> s
         'tail -c 1500 "$WORK/setup.log"; echo',
         f'echo "{MARK} setup $code"',
         'cd "$TESTBED" || exit 3',
+        "PY_BIN=$(command -v python || command -v python3 || echo python)",
+        "run_bounded() {\n"
+        '  if command -v timeout >/dev/null 2>&1; then timeout -k 5 "$1" "${@:2}";\n'
+        '  elif command -v gtimeout >/dev/null 2>&1; then gtimeout -k 5 "$1" "${@:2}";\n'
+        '  else "$PY_BIN" -c \'\n'
+        "import subprocess, sys\n"
+        "try:\n"
+        "    sys.exit(subprocess.run(sys.argv[2:], stdin=subprocess.DEVNULL, timeout=float(sys.argv[1])).returncode)\n"
+        "except subprocess.TimeoutExpired:\n"
+        "    sys.exit(124)\n"
+        '\' "$@"; fi\n'
+        "}",
     ]
     for number in range(1, len(tests) + 1):
         test = f'"$WORK/test_{number}.py"'
         lines += [
-            f'python -m py_compile {test} > "$WORK/compile.log" 2>&1; echo "{MARK} test {number} compile $?"',
+            f'"$PY_BIN" -m py_compile {test} > "$WORK/compile.log" 2>&1; echo "{MARK} test {number} compile $?"',
             # The repository first on the path, as for a script run from /testbed itself.
-            f'PYTHONPATH="$TESTBED${{PYTHONPATH:+:$PYTHONPATH}}" timeout -k 5 {TEST_TIMEOUT_S} python {test} '
+            f'PYTHONPATH="$TESTBED${{PYTHONPATH:+:$PYTHONPATH}}" run_bounded {TEST_TIMEOUT_S} "$PY_BIN" {test} '
             '< /dev/null > "$WORK/out.log" 2>&1; code=$?',
             f'echo "{MARK} test {number} output"',
             f'tail -c {OUTPUT_KEPT_CHARS} "$WORK/out.log"; echo',

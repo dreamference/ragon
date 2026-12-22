@@ -189,7 +189,11 @@ def _image() -> str | None:
     if listing.returncode != 0:
         return None
     have = set(listing.stdout.split())
-    return next((name for name in (FORGE_IMAGE, *STAND_INS) if name in have), None)
+    found = next((name for name in (FORGE_IMAGE, *STAND_INS) if name in have), None)
+    if found is None and _docker("pull", STAND_INS[0]).returncode == 0:
+        # The rig's own daemon starts with no image at all (d1): fetch the small one.
+        found = STAND_INS[0]
+    return found
 
 
 def _ours() -> bool | None:

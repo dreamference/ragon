@@ -266,6 +266,9 @@ async fn accounts(users: Arc<Mutex<HashMap<String, Value>>>) -> String {
                                 table.remove(&token);
                                 ("401 Unauthorized", "{}".to_string())
                             } else {
+                                if let Some(role) = profile.get("nextRole") {
+                                    table.get_mut(&token).unwrap()["role"] = role.clone();
+                                }
                                 ("200 OK", profile.to_string())
                             }
                         }
@@ -362,6 +365,8 @@ async fn env(tag: &str, accounts_on: bool) -> Env {
             parts.step_up = Arc::new(Tokens);
             parts.fleet = fleet("studio", "attic", N1);
             parts.directory = Arc::new(Roles(roles));
+            // These tests are the acting mode's: Ask's acting switch on (advisor mode is the default, `ask::ACTING_ENV`).
+            parts.ask_acting = true;
         });
     }
     Env { server, _dir: Scratch(dir), accounts_addr, accounts_on, users, roles, runs, answer, gate, durable_jobs, audit }
@@ -389,6 +394,8 @@ fn restart_server(env: &mut Env) {
         parts.step_up = Arc::new(Tokens);
         parts.fleet = fleet("studio", "attic", N1);
         parts.directory = Arc::new(Roles(roles));
+        // These tests are the acting mode's: Ask's acting switch on (advisor mode is the default, `ask::ACTING_ENV`).
+        parts.ask_acting = true;
     });
     env.server = server;
 }
@@ -404,6 +411,9 @@ struct Spec {
     raw_payload: Option<(&'static str, String)>,
     body: Option<Value>,
     headers: Vec<(&'static str, String)>,
+    /// An askReview that names no review gets one seeded in its session's conversation (`seed_review`),
+    /// as the page sends the id of the proposal it shows; `unseeded()` sends it as written.
+    seed: bool,
 }
 
 impl Spec {
@@ -417,11 +427,13 @@ impl Spec {
             raw_payload: None,
             body: Some(body),
             headers: Vec::new(),
+            seed: true,
         }
     }
 
     fn get(path: &str) -> Spec {
         Spec {
+            seed: true,
             method: "GET",
             path: format!("/api/admin/{path}"),
             token: Some(ANA),
@@ -441,6 +453,11 @@ impl Spec {
     fn with_raw_body(mut self, content_type: &'static str, payload: &str) -> Spec {
         self.body = None;
         self.raw_payload = Some((content_type, payload.to_string()));
+        self
+    }
+
+    fn unseeded(mut self) -> Spec {
+        self.seed = false;
         self
     }
 
@@ -475,7 +492,63 @@ impl Spec {
     }
 }
 
+/// The session the server reads a request's Admin session from (`ask::session_of`).
+fn spec_session(spec: &Spec) -> String {
+    let mut headers = HeaderMap::new();
+    if let Some(token) = spec.token {
+        headers.insert(header::AUTHORIZATION, format!("Bearer {token}").parse().unwrap());
+    }
+    for (name, value) in &spec.headers {
+        if let (Ok(name), Ok(value)) = (header::HeaderName::from_bytes(name.as_bytes()), value.parse()) {
+            headers.append(name, value);
+        }
+    }
+    ragon_web_server::admin::ask::session_of(&headers)
+}
+
+/// Opens the conversation review an answer would have carried for this askReview (its node, action,
+/// inputs and words) in the request's session, and returns its id; `None` for a caller with no session
+/// conversation here (an API key).
+fn seed_review(server: &Server, spec: &Spec) -> Option<String> {
+    let user = match spec.token {
+        Some(token) if token == ANA || token == ANA_AGAIN => "u1",
+        Some(token) if token == BO => "u2",
+        Some(token) if token == CY => "u3",
+        None => "owner",
+        Some(_) => return None,
+    };
+    let body = spec.body.as_ref()?.as_object()?;
+    let text = |field: &str| body.get(field).and_then(Value::as_str).unwrap_or_default().to_string();
+    let session = spec_session(spec);
+    let conversations = &server.admin.conversations;
+    drop(conversations.begin(&session, user, std::time::Instant::now()));
+    let id = format!("rv-test-{}", SEEDED.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+    let review = ragon_web_server::admin::ask::Review {
+        id: id.clone(),
+        expires_at: server.admin.clock.now() + ragon_web_server::admin::ask::REVIEW_LIFETIME_S,
+        user_id: user.to_string(),
+        node: text("node"),
+        action: text("action"),
+        inputs: body.get("inputs").cloned().unwrap_or_else(|| json!({})),
+        words: text("words"),
+        context: Default::default(),
+    };
+    conversations.remember(&session, &text("words"), "Review it.", Some(review));
+    Some(id)
+}
+
+static SEEDED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 async fn send_full_to(server: Arc<Server>, spec: Spec) -> (StatusCode, HeaderMap, String) {
+    let mut spec = spec;
+    let names_one = spec.body.as_ref().is_some_and(|body| body.get("review").is_some() || body.get("undo").is_some());
+    if spec.seed && spec.method == "POST" && spec.path == "/api/admin/v1/assistant/reviews" && spec.raw_payload.is_none() && !names_one {
+        if let (Some(id), Some(Value::Object(body))) = (seed_review(&server, &spec), spec.body.clone()) {
+            let mut body = body;
+            body.insert("review".into(), json!(id));
+            spec.body = Some(Value::Object(body));
+        }
+    }
     let host = host_authority();
     let origin = origin_header();
     let mut builder = Request::builder()
@@ -549,8 +622,10 @@ fn v1_operation(action: &str) -> (&'static str, &'static str, Option<&'static st
         "matrix.stop" => ("POST", "messengers/matrix:stop", None, false),
         "signal.pair-code" => ("POST", "messengers/signal:pair-code", None, false),
         "backup.destination" => ("POST", "backups:set-destination", Some("destination"), true),
+        "update.roll" => ("POST", "updates:roll", None, false),
         "fleet.run" => ("POST", "fleet:run", Some("nodes"), false),
         "fleet.import" => ("POST", "fleet:import", None, true),
+        "airgap.set" => ("POST", "air-gap:set", None, false),
         other => panic!("unmapped test operation: {other}"),
     }
 }
@@ -706,10 +781,181 @@ async fn a_destructive_action_needs_the_typed_object_and_step_up_and_offers_the_
     let line = last_audit(&env);
     assert_eq!((line["risk"].as_str(), line["stepUp"].as_bool(), line["origin"].as_str(), line["asked"].as_str()), (Some("danger"), Some(true), Some(ORIGIN), Some(words)));
     // The undo is a new review through the same path, never a run of its own.
+    // It names the spent ticket it reverses; the conversation holds no review of it (x2-secrev-1473 round 3).
     let undo = &card["undo"];
-    let back = reviewed(&env, &review("Undo that.", N1, undo["action"].as_str().unwrap(), undo["inputs"].clone())).await;
+    let back_of = |inputs: Value, after: Option<&str>| {
+        let mut body = json!({ "node": N1, "action": undo["action"], "inputs": inputs, "words": "Undo that." });
+        if let Some(after) = after {
+            body["undo"] = json!(after);
+        }
+        Spec::post("v1/assistant/reviews", body).unseeded()
+    };
+    let (status, body) = send(&env, &back_of(undo["inputs"].clone(), None)).await;
+    assert_eq!((status, refused(&body).as_str()), (StatusCode::CONFLICT, "ask_stale"), "no undo without the spent ticket");
+    let (status, body) = send(&env, &back_of(json!({ "name": "bo" }), Some(id.as_str()))).await;
+    assert_eq!((status, refused(&body).as_str()), (StatusCode::CONFLICT, "ask_stale"), "only the undo offered: {body}");
+    let back = reviewed(&env, &back_of(undo["inputs"].clone(), Some(id.as_str()))).await;
     assert_eq!((back["action"].as_str(), back["confirm"]["phrase"].as_str()), (Some("node.user.restore"), Some("ana")));
+    // The offer opens one review: the same undo again is stale.
+    env.server.admin.clock.advance(60); // the review rate (six a minute)
+    let (status, body) = send(&env, &back_of(undo["inputs"].clone(), Some(id.as_str()))).await;
+    assert_eq!((status, refused(&body).as_str()), (StatusCode::CONFLICT, "ask_stale"), "an undo is offered once: {body}");
+    // A ticket that never ran offers no undo.
+    let (status, body) = send(&env, &back_of(undo["inputs"].clone(), Some(ticket(&back).as_str()))).await;
+    assert_eq!((status, refused(&body).as_str()), (StatusCode::CONFLICT, "ask_stale"), "{body}");
     assert_eq!(runs(&env), 1);
+}
+
+// x2-secrev-1473 round 3, High: a ticket is issued only for the card the conversation showed: its review id, its
+// action, node and every input. No id, an expired or replaced review, or a changed card is stale; nothing runs.
+
+#[tokio::test]
+async fn a_ticket_is_issued_only_for_the_review_the_conversation_showed() {
+    let env = env("conversation-bound", true).await;
+    let invite = |expires: &str| review("Invite a regular user for a day.", N1, "node.user.invite", json!({ "role": "user", "expires": expires }));
+    let stale = |(status, body): (StatusCode, String)| {
+        assert_eq!((status, refused(&body).as_str()), (StatusCode::CONFLICT, "ask_stale"), "{body}");
+    };
+    // No review named: refused.
+    stale(send(&env, &invite("1d").unseeded()).await);
+    // The id of the review the conversation holds, with the card as shown: a ticket.
+    let shown = seed_review(&env.server, &invite("1d")).unwrap();
+    let with = |spec: Spec, id: &str| {
+        let mut spec = spec.unseeded();
+        spec.body.as_mut().unwrap()["review"] = json!(id);
+        spec
+    };
+    // Another input, another action, another node: stale.
+    stale(send(&env, &with(invite("7d"), &shown)).await);
+    stale(send(&env, &with(review("Invite a regular user for a day.", N1, "node.user.invite", json!({ "role": "admin", "expires": "1d" })), &shown)).await);
+    stale(send(&env, &with(review("Stop the chat bridge here.", N1, "chat.stop", json!({})), &shown)).await);
+    stale(send(&env, &with(invite("1d").clone(), "rv-unknown")).await);
+    env.server.admin.clock.advance(60); // the review rate (six a minute)
+    let mut elsewhere = invite("1d");
+    elsewhere.body.as_mut().unwrap()["node"] = json!(N2);
+    stale(send(&env, &with(elsewhere, &shown)).await);
+    let card = reviewed(&env, &with(invite("1d"), &shown)).await;
+    assert_eq!(card["action"].as_str(), Some("node.user.invite"));
+    env.server.admin.clock.advance(60);
+    // Replaced by a later proposal: the earlier id is stale.
+    let first = seed_review(&env.server, &invite("1d")).unwrap();
+    let _later = seed_review(&env.server, &review("Stop the chat bridge here.", N1, "chat.stop", json!({}))).unwrap();
+    stale(send(&env, &with(invite("1d"), &first)).await);
+    // Expired: stale.
+    let old = seed_review(&env.server, &invite("1d")).unwrap();
+    env.server.admin.clock.advance(ragon_web_server::admin::ask::REVIEW_LIFETIME_S);
+    stale(send(&env, &with(invite("1d"), &old)).await);
+    // Another administrator's session holds no review of that id.
+    let mine = seed_review(&env.server, &invite("1d")).unwrap();
+    stale(send(&env, &with(invite("1d").as_token(BO), &mine)).await);
+    assert_eq!(runs(&env), 0);
+}
+
+#[tokio::test]
+async fn explicit_discard_follows_reissues_but_background_cleanup_is_scoped_to_its_card() {
+    let env = env("discard-reissue", true).await;
+    let stop = review("Stop the chat bridge here.", N1, "chat.stop", json!({}));
+    let session = spec_session(&stop);
+    let conversations = &env.server.admin.conversations;
+    let clock = &env.server.admin.clock;
+    let with = |id: &str| {
+        let mut spec = stop.clone().unseeded();
+        spec.body.as_mut().unwrap()["review"] = json!(id);
+        spec
+    };
+    let reissue = |from: &str, to: &str| {
+        let mut next = conversations.review(&session, "u1", from, clock.now()).unwrap();
+        next.id = to.into();
+        assert!(conversations.remember_reissue(&session, "u1", "Stop the chat bridge here.", "Review.", Some(next), from, || clock.now()));
+    };
+    let cancel = |body: Value| Spec::post("v1/assistant/reviews:cancel", body);
+    let first = seed_review(&env.server, &stop).unwrap();
+    let old_ticket = ticket(&reviewed(&env, &with(&first)).await);
+    reissue(&first, "rv-middle");
+    reissue("rv-middle", "rv-latest");
+    let latest_ticket = ticket(&reviewed(&env, &with("rv-latest")).await);
+
+    let (status, body) = send(&env, &cancel(json!({ "review": first }))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(json_of(&body)["state"], "unknown");
+    assert!(conversations.holds_review(&session, "u1", "rv-latest"));
+
+    let (status, body) = send(&env, &cancel(json!({ "review": first, "ticket": old_ticket, "intent": true }))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(json_of(&body)["state"], "cancelled");
+    assert!(!conversations.holds_review(&session, "u1", "rv-latest"));
+    let (status, body) = send(&env, &ask_run(N1, "chat.stop", json!({}), 1, &latest_ticket, Some("studio"))).await;
+    assert_eq!((status, refused(&body).as_str()), (StatusCode::CONFLICT, "ask_stale"));
+    assert_eq!(runs(&env), 0);
+
+    let fresh = seed_review(&env.server, &stop).unwrap();
+    let (status, body) = send(&env, &cancel(json!({ "review": first, "intent": true }))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(json_of(&body)["state"], "unknown");
+    assert!(conversations.holds_review(&session, "u1", &fresh));
+    reissue(&fresh, "rv-ticketless");
+    let (status, body) = send(&env, &cancel(json!({ "review": fresh, "intent": true }))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(json_of(&body)["state"], "cancelled");
+    assert!(!conversations.holds_review(&session, "u1", "rv-ticketless"));
+}
+
+// x2-secrev-1473 round 4, High: a ticket lives only while the conversation holds the review it was issued
+// from. A discard (with or without a ticket), a later answer or a confirm ends that review; an unused ticket
+// ends with it, and the review issues nothing more.
+
+#[tokio::test]
+async fn a_ticket_ends_with_its_review_and_a_discard_or_a_confirm_ends_the_review() {
+    let env = env("review-lifecycle", true).await;
+    let stop = || review("Stop the chat bridge here.", N1, "chat.stop", json!({}));
+    let with = |id: &str| {
+        let mut spec = stop().unseeded();
+        spec.body.as_mut().unwrap()["review"] = json!(id);
+        spec
+    };
+    let stale = |(status, body): (StatusCode, String)| {
+        assert_eq!((status, refused(&body).as_str()), (StatusCode::CONFLICT, "ask_stale"), "{body}");
+    };
+    let cancel_review = |id: &str| Spec::post("v1/assistant/reviews:cancel", json!({ "review": id }));
+    let state = |(status, body): (StatusCode, String)| {
+        assert_eq!(status, StatusCode::OK, "{body}");
+        json_of(&body)["state"].as_str().unwrap_or_default().to_string()
+    };
+    // Discarded after its ticket: the ticket is cancelled and its review issues nothing more.
+    let shown = seed_review(&env.server, &stop()).unwrap();
+    let card = reviewed(&env, &with(&shown)).await;
+    assert_eq!(state(send(&env, &ask_cancel(&ticket(&card))).await), "cancelled");
+    stale(send(&env, &with(&shown)).await);
+    // Discarded before any ticket: the same.
+    let shown = seed_review(&env.server, &stop()).unwrap();
+    assert_eq!(state(send(&env, &cancel_review(&shown)).await), "cancelled");
+    stale(send(&env, &with(&shown)).await);
+    assert_eq!(state(send(&env, &cancel_review(&shown)).await), "unknown", "a review already ended");
+    // One of ticket or review, never both or neither.
+    assert_eq!(send(&env, &Spec::post("v1/assistant/reviews:cancel", json!({}))).await.0, StatusCode::BAD_REQUEST);
+    let both = json!({ "ticket": ticket(&card), "review": shown });
+    assert_eq!(send(&env, &Spec::post("v1/assistant/reviews:cancel", both)).await.0, StatusCode::BAD_REQUEST);
+    env.server.admin.clock.advance(60); // the review rate (six a minute)
+    // A later answer ends the review, and the unused ticket with it: nothing runs.
+    let shown = seed_review(&env.server, &stop()).unwrap();
+    let card = reviewed(&env, &with(&shown)).await;
+    let _later = seed_review(&env.server, &review("Which version is installed here?", N1, "dashboard.summary", json!({}))).unwrap();
+    stale(send(&env, &ask_run(N1, "chat.stop", json!({}), 1, &ticket(&card), Some("studio"))).await);
+    assert_eq!(runs(&env), 0);
+    // Confirmed: it runs once, and its review issues no second ticket.
+    let shown = seed_review(&env.server, &stop()).unwrap();
+    let card = reviewed(&env, &with(&shown)).await;
+    assert_eq!(send(&env, &ask_run(N1, "chat.stop", json!({}), 2, &ticket(&card), Some("studio"))).await.0, StatusCode::OK);
+    stale(send(&env, &with(&shown)).await);
+    assert_eq!(runs(&env), 1);
+    // A review that merely expired keeps the ticket issued from it for the ticket's own lifetime.
+    env.server.admin.clock.advance(60);
+    let shown = seed_review(&env.server, &stop()).unwrap();
+    env.server.admin.clock.advance(ragon_web_server::admin::ask::REVIEW_LIFETIME_S - 10);
+    let card = reviewed(&env, &with(&shown)).await;
+    env.server.admin.clock.advance(20);
+    assert_eq!(send(&env, &ask_run(N1, "chat.stop", json!({}), 3, &ticket(&card), Some("studio"))).await.0, StatusCode::OK);
+    assert_eq!(runs(&env), 2);
 }
 
 // Every class: a read needs no typing, a risky action asks for step-up over the overlay.
@@ -729,6 +975,55 @@ async fn reads_need_no_typing_and_risky_actions_follow_the_overlay_rule() {
     let (status, _) = send(&env, &ask_run(N1, "chat.stop", json!({}), 3, &ticket(&far), Some("studio")).from(OVERLAY_PEER)).await;
     assert_eq!(status, StatusCode::PRECONDITION_REQUIRED);
     assert_eq!(runs(&env), 2);
+}
+
+// Owner Q76b: switching the air gap off removes a protection, so the Ask card asks for the typed node name and
+// a step-up, as the page's own control does; switching it on is an ordinary change, still typed on the card.
+
+#[tokio::test]
+async fn an_ask_review_of_switching_the_air_gap_off_asks_for_the_typed_node_name() {
+    let env = env("airgap-off", true).await;
+    let off = reviewed(&env, &review("Switch the air gap off.", N1, "airgap.set", json!({ "level": "off" }))).await;
+    assert_eq!((off["risk"].as_str(), off["stepUp"].as_bool()), (Some("danger"), Some(true)), "{off}");
+    assert_eq!(off["confirm"], json!({ "kind": "node", "phrase": "studio" }), "{off}");
+    assert_eq!(runs(&env), 0);
+    // Executing the OFF card: the typed phrase is the node's name (the ticket's check), with the step-up.
+    let id = ticket(&off);
+    let card = |nonce: u32, phrase: &str| {
+        ask_run(N1, "airgap.set", json!({ "level": "off" }), nonce, &id, Some(phrase))
+            .with_confirm_target("airgap.set", N1, N1)
+            .with_step_up("good")
+    };
+    let (status, body) = send(&env, &card(1, "attic")).await;
+    assert_eq!((status, refused(&body).as_str()), (StatusCode::PRECONDITION_REQUIRED, "ask_confirm"), "{body}");
+    assert_eq!(runs(&env), 0);
+    let (status, body) = send(&env, &card(2, "studio")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(runs(&env), 1);
+    // Switching it on is an ordinary change (a new review replaces a pending one, so it comes last).
+    let on = reviewed(&env, &review("Switch the air gap on.", N1, "airgap.set", json!({ "level": "on" }))).await;
+    assert_eq!(on["risk"].as_str(), Some("change"), "{on}");
+    assert_eq!(on["confirm"], json!({ "kind": "node", "phrase": "studio" }), "{on}");
+    assert_eq!(runs(&env), 1);
+}
+
+// x2-secrev-1473 round 2, High: the review route never reads a left-out state switch or benchmark safeguard
+// as off; the reviewed flags it fills in are on the card it returns, which shows every value the hash binds.
+
+#[tokio::test]
+async fn a_review_refuses_a_left_out_state_switch_and_shows_the_flags_it_fills_in() {
+    let env = env("left-out", true).await;
+    let (status, body) = send(&env, &review("Turn the benchmark guards off.", N1, "swe-bench.run", json!({}))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let body = json_of(&body);
+    assert_eq!(body["refused"], "left_out", "{body}");
+    for guard in ["loopGuard", "testGuard", "finishCheck"] {
+        assert!(body["needs"].as_array().is_some_and(|needs| needs.contains(&json!(guard))), "{guard}: {body}");
+    }
+    assert!(last_audit(&env)["result"].as_str().is_some_and(|result| result.contains("left_out")), "{}", last_audit(&env));
+    let card = reviewed(&env, &review("Rebuild the agent.", N1, "codex.build", json!({}))).await;
+    assert_eq!(card["inputs"], json!({ "force": false, "noAudit": false }), "{card}");
+    assert_eq!(runs(&env), 0);
 }
 
 // Wrong target: any difference from the review burns it and runs nothing.
@@ -789,6 +1084,146 @@ async fn a_stale_review_is_refused() {
     env.roles.lock().unwrap().insert("ana".into(), "admin".into());
     let (status, body) = send(&env, &ask_run(N1, "signal.pair-code", pair, 4, &ticket(&card), Some("ana"))).await;
     assert_eq!((status, refused(&body).as_str()), (StatusCode::CONFLICT, "ask_stale"));
+    assert_eq!(runs(&env), 0);
+}
+
+#[tokio::test]
+async fn renaming_the_picked_member_invalidates_its_review() {
+    let env = env("stale-picked-member", true).await;
+    let inputs = json!({ "name": "attic" });
+    let card = reviewed(&env, &review("Remove node attic without wiping.", N1, "node.remove", inputs.clone())).await;
+    env.server.admin.set_parts(|parts| parts.fleet = fleet("studio", "renamed", N1));
+    let attempt = |nonce| ask_run(N1, "node.remove", inputs.clone(), nonce, &ticket(&card), Some("attic"));
+    let (status, body) = send(&env, &attempt(1)).await;
+    assert_eq!((status, refused(&body).as_str()), (StatusCode::CONFLICT, "ask_stale"));
+    assert!(audit_text(&env).contains("refused: ask: stale review"));
+    let (_, body) = send(&env, &attempt(2)).await;
+    assert_eq!(refused(&body), "ask_unknown");
+    assert_eq!(runs(&env), 0);
+}
+
+#[tokio::test]
+async fn ambiguous_node_picks_require_a_new_review() {
+    let env = env("ambiguous-picked-member", true).await;
+    let inputs = json!({ "name": "attic" });
+    let spec = review("Remove node attic without wiping.", N1, "node.remove", inputs.clone());
+    let card = reviewed(&env, &spec).await;
+    env.server.admin.set_parts(|parts| parts.fleet = fleet("attic", "attic", N1));
+    let (status, body) = send(&env, &ask_run(N1, "node.remove", inputs, 1, &ticket(&card), Some("attic"))).await;
+    assert_eq!((status, refused(&body).as_str()), (StatusCode::CONFLICT, "ask_stale"));
+    let (status, body) = send(&env, &spec).await;
+    assert_eq!((status, refused(&body).as_str()), (StatusCode::CONFLICT, "ask_stale"));
+    assert_eq!(runs(&env), 0);
+}
+
+#[tokio::test]
+async fn a_disappearing_execution_node_burns_its_ticket() {
+    let env = env("missing-execution-node", true).await;
+    let card = reviewed(&env, &review("Stop the chat bridge here.", N1, "chat.stop", json!({}))).await;
+    env.server.admin.set_parts(|parts| parts.fleet = Arc::new(Nodes(vec![], N1.into())));
+    let attempt = |nonce| ask_run(N1, "chat.stop", json!({}), nonce, &ticket(&card), Some("studio"));
+    let (status, body) = send(&env, &attempt(1)).await;
+    assert_eq!((status, refused(&body).as_str()), (StatusCode::CONFLICT, "ask_stale"));
+    assert!(audit_text(&env).contains("refused: ask: stale review"));
+    env.server.admin.set_parts(|parts| parts.fleet = fleet("studio", "attic", N1));
+    let (_, body) = send(&env, &attempt(2)).await;
+    assert_eq!(refused(&body), "ask_unknown");
+    assert_eq!(runs(&env), 0);
+}
+
+#[tokio::test]
+async fn incomplete_inventory_at_spend_refuses_and_burns_the_review() {
+    struct InterruptedInventory(std::sync::atomic::AtomicBool);
+    impl Fleet for InterruptedInventory {
+        fn nodes(&self) -> Vec<NodeInfo> { fleet("studio", "attic", N1).nodes() }
+        fn primary(&self) -> Option<String> { Some(N1.into()) }
+        fn complete_nodes(&self) -> Option<Vec<NodeInfo>> {
+            self.0.swap(false, std::sync::atomic::Ordering::SeqCst).then(|| self.nodes())
+        }
+    }
+    let env = env("incomplete-inventory", true).await;
+    let inputs = json!({ "name": "attic" });
+    let spec = review("Remove node attic without wiping.", N1, "node.remove", inputs.clone());
+    let card = reviewed(&env, &spec).await;
+    env.server.admin.set_parts(|parts| parts.fleet = Arc::new(InterruptedInventory(true.into())));
+    let attempt = |nonce| ask_run(N1, "node.remove", inputs.clone(), nonce, &ticket(&card), Some("attic")).with_step_up("good");
+    let (status, body) = send(&env, &attempt(1)).await;
+    assert_eq!((status, refused(&body).as_str()), (StatusCode::CONFLICT, "ask_stale"));
+    let (_, body) = send(&env, &attempt(2)).await;
+    assert_eq!(refused(&body), "ask_unknown");
+    let (status, body) = send(&env, &spec).await;
+    assert_eq!((status, refused(&body).as_str()), (StatusCode::CONFLICT, "ask_stale"));
+    assert_eq!(runs(&env), 0);
+}
+
+#[tokio::test]
+async fn implicit_roll_and_explicit_lists_bind_the_reviewed_nodes() {
+    let env = env("roll-members", true).await;
+    let card = reviewed(&env, &review("Roll the update.", N1, "update.roll", json!({}))).await;
+    assert_eq!(card["target"]["members"].as_array().unwrap().len(), 2);
+    let mut expanded = fleet("studio", "attic", N1).nodes();
+    expanded.push(NodeInfo { id: "00000000-0000-4000-8000-000000000003".into(), name: "extra".into() });
+    env.server.admin.set_parts(|parts| parts.fleet = Arc::new(Nodes(expanded, N1.into())));
+    let attempt = ask_run(N1, "update.roll", json!({}), 1, &ticket(&card), Some("studio")).with_step_up("good");
+    let (status, body) = send(&env, &attempt).await;
+    assert_eq!((status, refused(&body).as_str()), (StatusCode::CONFLICT, "ask_stale"));
+    let inputs = json!({ "nodes": ["attic"] });
+    let card = reviewed(&env, &review("Roll the update on attic.", N1, "update.roll", inputs.clone())).await;
+    assert_eq!(card["target"]["members"][0]["id"], N2);
+    env.server.admin.set_parts(|parts| parts.fleet = fleet("studio", "renamed", N1));
+    let attempt = ask_run(N1, "update.roll", inputs, 2, &ticket(&card), Some("studio")).with_step_up("good");
+    let (status, body) = send(&env, &attempt).await;
+    assert_eq!((status, refused(&body).as_str()), (StatusCode::CONFLICT, "ask_stale"));
+    assert_eq!(runs(&env), 0);
+
+    env.server.admin.set_parts(|parts| parts.fleet = fleet("studio", "attic", N1));
+    *env.answer.lock().unwrap() = RunAnswer::Started { job: "0123456789abcdef".into(), member: false };
+    let unchanged = reviewed(&env, &review("Roll the update.", N1, "update.roll", json!({}))).await;
+    let attempt = ask_run(N1, "update.roll", json!({}), 3, &ticket(&unchanged), Some("studio")).with_step_up("good");
+    assert_eq!(send(&env, &attempt).await.0, StatusCode::ACCEPTED);
+    assert_eq!(env.runs.lock().unwrap()[0].inputs["nodes"], json!([N1, N2]));
+}
+
+#[tokio::test]
+async fn spend_rechecks_admin_after_admission() {
+    let env = env("live-admin-spend", true).await;
+    let inputs = json!({});
+    let card = reviewed(&env, &review("Stop the chat bridge.", N1, "chat.stop", inputs.clone())).await;
+    // The stand-in returns the admitted profile once, then publishes its new role.
+    env.users.lock().unwrap().get_mut(ANA).unwrap()["nextRole"] = json!("user");
+    let attempt = ask_run(N1, "chat.stop", inputs, 1, &ticket(&card), Some("studio")).with_step_up("good");
+    let (status, body) = send(&env, &attempt).await;
+    assert_eq!((status, refused(&body).as_str()), (StatusCode::CONFLICT, "ask_stale"));
+    assert_eq!(runs(&env), 0);
+}
+
+#[tokio::test]
+async fn fleet_run_refuses_ambiguous_names_at_issue_and_spend() {
+    let env = env("fleet-ambiguity", true).await;
+    let inputs = json!({ "action": "night.pause", "inputs": { "for": "1h" }, "nodes": ["studio"] });
+    let spec = review("Pause night shift on studio.", N1, "fleet.run", inputs.clone());
+    let card = reviewed(&env, &spec).await;
+    env.server.admin.set_parts(|parts| parts.fleet = fleet("studio", "studio", N1));
+    let attempt = ask_run(N1, "fleet.run", inputs, 1, &ticket(&card), Some("studio"));
+    for request in [attempt, spec] {
+        let (status, body) = send(&env, &request).await;
+        assert_eq!((status, refused(&body).as_str()), (StatusCode::CONFLICT, "ask_stale"));
+    }
+    assert_eq!(runs(&env), 0);
+}
+
+#[tokio::test]
+async fn missing_accounts_primary_burns_the_review() {
+    let env = env("primary-burn", true).await;
+    let inputs = json!({ "role": "user", "expires": "1d" });
+    let card = reviewed(&env, &review("Invite a regular user.", N2, "node.user.invite", inputs.clone())).await;
+    env.server.admin.set_parts(|parts| parts.fleet = fleet("studio", "attic", ""));
+    let attempt = |nonce| ask_run(N1, "node.user.invite", inputs.clone(), nonce, &ticket(&card), Some("studio"));
+    let (status, body) = send(&env, &attempt(1)).await;
+    assert_eq!((status, refused(&body).as_str()), (StatusCode::CONFLICT, "ask_stale"));
+    env.server.admin.set_parts(|parts| parts.fleet = fleet("studio", "attic", N1));
+    let (_, body) = send(&env, &attempt(2)).await;
+    assert_eq!(refused(&body), "ask_unknown");
     assert_eq!(runs(&env), 0);
 }
 
@@ -999,7 +1434,7 @@ async fn group_removal_node_wipe_account_purge_and_default_bools_follow_the_page
     assert_eq!(send(&env, &ask_run(N1, "node.remove", wipe.clone(), 9, &ticket(&wipe_card), Some("attic")).with_step_up("good")).await.0, StatusCode::OK);
     assert_eq!(runs(&env), 4);
     let sent = &env.runs.lock().unwrap()[3];
-    assert_eq!((sent.node.as_str(), sent.action.as_str(), sent.step_up, &sent.inputs), (N1, "node.remove", true, &wipe));
+    assert_eq!((sent.node.as_str(), sent.action.as_str(), sent.step_up, &sent.inputs), (N1, "node.remove", true, &json!({ "name": N2, "wipe": true })));
 }
 
 // Rows 72, 76, 80: a destructive action classified `risky` (group removal) needs step-up at the node and
@@ -1428,12 +1863,15 @@ async fn rv3_official_named_rest_actions_cancel_receipts_and_fleet_snapshots() {
 }
 
 #[derive(Default)]
-struct MemoryBoard(Mutex<HashMap<String, Value>>);
+struct MemoryBoard {
+    records: Mutex<HashMap<String, Value>>,
+    on_lookup: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+}
 
 impl JobBoard for MemoryBoard {
     fn list(&self, node: Option<&str>) -> Boxed<Result<Vec<Value>, JobError>> {
         let items: Vec<Value> = self
-            .0
+            .records
             .lock()
             .unwrap()
             .values()
@@ -1444,12 +1882,18 @@ impl JobBoard for MemoryBoard {
     }
 
     fn job(&self, id: &str) -> Boxed<Result<Value, JobError>> {
-        let found = self.0.lock().unwrap().get(id).cloned().ok_or(JobError::Missing);
-        Box::pin(async move { found })
+        let found = self.records.lock().unwrap().get(id).cloned().ok_or(JobError::Missing);
+        let on_lookup = self.on_lookup.lock().unwrap().take();
+        Box::pin(async move {
+            if let Some(on_lookup) = on_lookup {
+                on_lookup();
+            }
+            found
+        })
     }
 
     fn cancel(&self, _node: &str, id: &str, _by_id: &str, _by_name: &str) -> Boxed<Result<Value, JobError>> {
-        let mut map = self.0.lock().unwrap();
+        let mut map = self.records.lock().unwrap();
         let Some(entry) = map.get_mut(id) else {
             return Box::pin(async { Err(JobError::Missing) });
         };
@@ -1726,6 +2170,30 @@ async fn rv4_early_named_route_refusals_preserve_verified_review_attribution_and
 // and clients recover status/outcomes via `GET /api/admin/v1/nodes/{nodeId}/operations/{id}` (`getOperation`).
 
 #[tokio::test]
+async fn a_ticket_that_expires_during_the_job_lookup_is_never_dispatched() {
+    let env = env("final-ticket-expiry", true).await;
+    let board = Arc::new(MemoryBoard::default());
+    env.server.admin.jobs.set_board(board.clone());
+
+    let job_id = "abcdef0123456790";
+    *env.answer.lock().unwrap() = RunAnswer::Started { job: job_id.into(), member: false };
+    let inputs = json!({ "action": "night.pause", "inputs": { "for": "1h" }, "nodes": [N1] });
+    let card = reviewed(&env, &review("Pause night shift.", N1, "fleet.run", inputs.clone())).await;
+    let first = ask_run(N1, "fleet.run", inputs, 731, &ticket(&card), Some("studio"));
+    assert_eq!(send(&env, &first).await.0, StatusCode::ACCEPTED);
+
+    let next = reviewed(&env, &review("Stop the chat bridge.", N1, "chat.stop", json!({}))).await;
+    let second = ask_run(N1, "chat.stop", json!({}), 732, &ticket(&next), Some("studio"));
+    board.records.lock().unwrap().insert(job_id.into(), json!({ "id": job_id, "node": N1, "state": "done" }));
+    let clock = env.server.admin.clock.clone();
+    *board.on_lookup.lock().unwrap() = Some(Box::new(move || clock.advance(ragon_web_server::admin::ask_actions::TICKET_LIFETIME)));
+    let (status, body) = send(&env, &second).await;
+    assert_eq!((status, refused(&body).as_str()), (StatusCode::CONFLICT, "ask_stale"), "{body}");
+    assert!(board.on_lookup.lock().unwrap().is_none(), "the ticket expired during the job lookup");
+    assert_eq!(runs(&env), 1, "only the first job reached the runner");
+}
+
+#[tokio::test]
 async fn rv4_public_job_receipt_returns_location_and_operation_and_recovers_via_get_operation() {
     let env = env("rv4-public-operation", true).await;
     let board = Arc::new(MemoryBoard::default());
@@ -1756,7 +2224,7 @@ async fn rv4_public_job_receipt_returns_location_and_operation_and_recovers_via_
 
     // Populate board record and follow `Location` across `running`, `done` -> `succeeded`, `failed`, `interrupted` -> `failed`, and `unknown` -> 502.
     let op_path = format!("v1/nodes/{N1}/operations/{job_id}");
-    board.0.lock().unwrap().insert(
+    board.records.lock().unwrap().insert(
         job_id.into(),
         json!({
             "id": job_id,
@@ -1772,7 +2240,7 @@ async fn rv4_public_job_receipt_returns_location_and_operation_and_recovers_via_
     assert_eq!(rs, StatusCode::OK, "{rb}");
     assert_eq!((json_of(&rb)["state"].as_str(), json_of(&rb)["children"][0].as_str()), (Some("running"), Some("1111111111111111")));
 
-    board.0.lock().unwrap().insert(
+    board.records.lock().unwrap().insert(
         job_id.into(),
         json!({
             "id": job_id,
@@ -1793,7 +2261,7 @@ async fn rv4_public_job_receipt_returns_location_and_operation_and_recovers_via_
         (Some("succeeded"), Some("Night shift paused on 1 node."), Some(true))
     );
 
-    board.0.lock().unwrap().insert(
+    board.records.lock().unwrap().insert(
         job_id.into(),
         json!({
             "id": job_id,
@@ -1813,7 +2281,7 @@ async fn rv4_public_job_receipt_returns_location_and_operation_and_recovers_via_
         (Some("failed"), Some("operation_interrupted"), Some("Node restarted mid-operation."))
     );
 
-    board.0.lock().unwrap().insert(
+    board.records.lock().unwrap().insert(
         job_id.into(),
         json!({
             "id": job_id,
@@ -2224,4 +2692,79 @@ async fn a_step_up_for_a_box_review_is_audited_as_the_box_s_request() {
     let (status, _) = send(&env, &ask_run(N1, "node.user.remove", json!({ "name": "ana" }), 7, &id, Some("ana")).with_step_up("good")).await;
     assert!(status.is_success(), "{status}");
     assert_eq!(runs(&env), 1);
+}
+
+// Review ask-advisor-mode (P1): a card the page kept from an acting node holds a valid ticket. Once the node
+// is an advisor (`RAGON_ASK_ACTING` off), every Ask-tagged step of that card is refused with `ask_advisor`:
+// the review, its cancel, the step-up (before the password is read, so nothing is minted) and the command.
+#[tokio::test]
+async fn a_ticket_kept_from_acting_mode_is_refused_at_every_step_once_the_node_is_an_advisor() {
+    let env = env("ask-advisor-kept-ticket", true).await;
+    let inputs = json!({ "name": "ana" });
+    let card = reviewed(&env, &review("Remove the user ana.", N1, "node.user.remove", inputs.clone())).await;
+    let id = ticket(&card);
+    env.server.admin.set_parts(|parts| parts.ask_acting = false);
+    let advisor = |(status, body): (StatusCode, String)| {
+        assert_eq!((status, refused(&body)), (StatusCode::FORBIDDEN, "ask_advisor".to_string()), "{body}");
+    };
+    let step_body = |password: &str| json!({ "action": "node.user.remove", "node": N1, "inputsHash": "ab".repeat(32), "password": password });
+    // The v1 step-up naming the kept review: refused with the right password, a wrong one and a repeated header.
+    for (password, copies) in [("pw", 1), ("wrong", 1), ("pw", 2)] {
+        let mut spec = Spec::post("v1/session/step-ups", step_body(password));
+        for _ in 0..copies {
+            spec.headers.push(("admin-review", id.clone()));
+        }
+        advisor(send(&env, &spec).await);
+        assert_eq!(last_audit(&env)["result"].as_str(), Some("refused: ask_advisor"), "{password} x{copies}");
+    }
+    // The old step-up route carries the review as `ask`.
+    let mut legacy_step = step_body("pw");
+    legacy_step["ask"] = json!(id);
+    advisor(send(&env, &Spec::post("stepUp", legacy_step)).await);
+    let minted = env.audit.0.lock().unwrap().iter().any(|line| line["action"] == "node.user.remove" && line["result"] == "ok");
+    assert!(!minted, "no step-up was minted for the kept review: {}", audit_text(&env));
+    // A new review, the cancel of the kept one, and the command with the kept ticket, a key, the phrase and a token.
+    // Sent as written: seeding a later answer into the conversation would itself end the kept review.
+    advisor(send(&env, &review("Remove the user ana.", N1, "node.user.remove", inputs.clone()).unseeded()).await);
+    advisor(send(&env, &ask_cancel(&id)).await);
+    advisor(send(&env, &ask_run(N1, "node.user.remove", inputs.clone(), 7, &id, Some("ana")).with_step_up("good")).await);
+    early_refusal(&env);
+    // The old run route with the kept review.
+    let legacy_run = json!({ "node": N1, "action": "node.user.remove", "inputs": inputs.clone(), "nonce": uuid(8), "ask": id });
+    advisor(send(&env, &Spec::post("run", legacy_run)).await);
+    assert_eq!(runs(&env), 0, "nothing ran");
+    // The ticket itself was valid all along: back in acting mode the same card runs once.
+    env.server.admin.set_parts(|parts| parts.ask_acting = true);
+    let (status, body) = send(&env, &ask_run(N1, "node.user.remove", inputs, 9, &id, Some("ana")).with_step_up("good")).await;
+    assert!(status.is_success(), "{status} {body}");
+    assert_eq!(runs(&env), 1);
+}
+
+// Review ask-advisor-mode (P1, retries): a submission accepted in acting mode, retried identically (same ticket,
+// same idempotency key) after the node became an advisor, is refused with `ask_advisor`; it is not replayed.
+#[tokio::test]
+async fn an_identical_retry_of_an_acting_submission_is_refused_not_replayed_once_the_node_is_an_advisor() {
+    let env = env("ask-advisor-retry", true).await;
+    let inputs = json!({ "action": "night.pause", "inputs": { "for": "1h" }, "nodes": [N1] });
+    let card = reviewed(&env, &review("Pause night shift for an hour.", N1, "fleet.run", inputs.clone())).await;
+    let tok = ticket(&card);
+    let submit = ask_run(N1, "fleet.run", inputs, 1971, &tok, Some("studio"));
+    *env.answer.lock().unwrap() = RunAnswer::Started { job: "feedface00001971".into(), member: false };
+    assert_eq!(send(&env, &submit).await.0, StatusCode::ACCEPTED);
+    env.server.admin.set_parts(|parts| parts.ask_acting = false);
+    let (status, body) = send(&env, &submit).await;
+    assert_eq!((status, refused(&body)), (StatusCode::FORBIDDEN, "ask_advisor".to_string()), "{body}");
+    assert_eq!(runs(&env), 1);
+    assert_ne!(last_audit(&env)["result"].as_str(), Some("replayed"), "{}", last_audit(&env));
+    early_refusal(&env);
+}
+
+/// The named route refused the reviewed request itself, before replay, receipts or the run (its line names the
+/// operation on the node), not the run's own advisor check behind it (`admin/run` on `-`). Review P3: each gate
+/// has a test that fails without it.
+fn early_refusal(env: &Env) {
+    let line = last_audit(env);
+    assert_eq!(line["result"].as_str(), Some("refused: ask_advisor"), "{line}");
+    assert_eq!(line["node"].as_str(), Some(N1), "{line}");
+    assert_ne!(line["action"].as_str(), Some("admin/run"), "{line}");
 }

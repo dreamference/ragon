@@ -1,6 +1,7 @@
 """Tests for `ragon-admin cloud` actions, CLI dispatch and Docker gate cloud mounts (row 7)."""
 
 import asyncio
+import importlib
 import json
 import os
 import plistlib
@@ -17,6 +18,11 @@ from dreamference.vllm_server.model_gate import ModelGate
 from dreamference.vllm_server.model_gate_cloud import CloudTasks
 
 REPO = "https://forge.example/acme/app.git"
+
+
+def test_cloud_actions_imports_without_pwd(monkeypatch):
+    monkeypatch.setitem(sys.modules, "pwd", None)
+    importlib.reload(cloud_actions)
 
 
 def test_cloud_on_off_status_and_gate_mounts(tmp_path, monkeypatch):
@@ -205,3 +211,36 @@ def test_cli_controller_cloud_commands_and_symlink_refusal(tmp_path, monkeypatch
         (gate_dir / mgc.CLOUD_FILE).symlink_to(victim)
         assert cloud_actions.set_cloud_enabled(False)[0] == 1
         assert victim.read_text() == "keep"
+
+
+def test_a_proof_stand_gets_its_own_unit_names_and_runs_its_own_ragon_admin(monkeypatch, tmp_path):
+    monkeypatch.setenv(cloud_actions.STAND_ENV, "/stand/dir")
+    timer = cloud_actions.ConsumerTimer
+    assert timer.timer_name() == "ragon-cloud-consumer-stand.timer"
+    assert timer.service_name() == "ragon-cloud-consumer-stand.service"
+    units = timer.units()
+    assert set(units) == {timer.service_name(), timer.timer_name()}
+    service = units[timer.service_name()]
+    assert "ExecStart=/stand/dir/bin/ragon-admin cloud tick --json" in service
+    assert f"Environment=HOME={cloud_actions.Path.home()}" in service
+    monkeypatch.delenv(cloud_actions.STAND_ENV)
+    assert timer.timer_name() == cloud_actions.CONSUMER_TIMER
+    assert "ExecStart=%h/.local/bin/ragon-admin" in timer.units()[cloud_actions.CONSUMER_SERVICE]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the switch asks for the user id Windows lacks")
+def test_cloud_on_a_mac_bootstraps_into_the_gui_domain_when_a_login_exists(tmp_path, monkeypatch):
+    """A non-root caller cannot use the user domain on macOS; a login gets the gui domain."""
+    calls = _record_systemctl(monkeypatch, tmp_path / "units")
+    agent = tmp_path / "LaunchAgents" / "ai.ragon.cloud-consumer.plist"
+    monkeypatch.setattr(cloud_actions.ConsumerTimer, "agent_path", classmethod(lambda cls: agent))
+    assert cloud_actions.ConsumerTimer.switch(True, "darwin") == "on"
+    bootstrap = next(call for call in calls if call[:2] == ["launchctl", "bootstrap"])
+    assert bootstrap[2] == f"gui/{os.getuid()}"
+    bootout = next(call for call in calls if call[:2] == ["launchctl", "bootout"])
+    assert bootout[2].startswith(f"gui/{os.getuid()}/")
+    # Without a graphical login there is no gui domain: the user domain is the fallback.
+    calls = _record_systemctl(monkeypatch, tmp_path / "units", {"print": 113})
+    monkeypatch.setattr(cloud_actions.ConsumerTimer, "agent_path", classmethod(lambda cls: agent))
+    cloud_actions.ConsumerTimer.switch(True, "darwin")
+    assert next(c for c in calls if c[1] == "bootstrap")[2] == f"user/{os.getuid()}"

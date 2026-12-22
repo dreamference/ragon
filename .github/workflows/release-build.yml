@@ -1,7 +1,8 @@
 # The release pipeline's builds and tests, for every platform: the test suite, the wheel and sdist,
 # `ragon` for the GB10 (arm64 Linux) with its tools and their tests, the Linux desktop app, the Windows
 # client and desktop installer (windows.yml), the Intel/AMD Linux and macOS clients
-# (build-clients.yml) and the Mac dmgs (mac-preview.yml).
+# (build-clients.yml), the Mac dmgs (mac-preview.yml) and the editor extension's .vsix
+# (ide-extension.yml).
 #
 # Called by release.yml, which then signs and publishes what this uploads, and by
 # release-dry-run.yml, which runs the same jobs nightly on main and publishes nothing. One file for
@@ -91,6 +92,10 @@ on:
         description: "ragon-engine commit or tag for the Mac engine; empty for the commit the submodule pins"
         type: string
         default: ""
+      build_ide_extension:
+        description: "Build the VS Code family editor extension (.vsix; ide-extension.yml)"
+        type: boolean
+        default: false
       sign:
         description: "Sign and notarise the macOS builds with the Developer ID when the release environment has the Apple secrets"
         type: boolean
@@ -141,6 +146,12 @@ jobs:
         if: ${{ inputs.run_tests }}
         # `.[dev]` brings the pinned ruff and mypy the code-standard ratchets (tests/test_code_quality.py, tests/test_typing.py) need.
         run: pip install -e ".[dev]" pytest
+      # The real-binary tests of the remote area (audit rows 134-141) need these programs: the relay box's
+      # haproxy checks its generated config (tests/test_remote_public_route_real_haproxy.py), sshd takes the
+      # tunnel's reverse forward, bwrap runs a node job.
+      - name: Install the programs the remote tests run
+        if: ${{ inputs.run_tests }}
+        run: sudo apt-get install -y -q haproxy bubblewrap openssh-server
       # No GPU or Docker needed: every hardware and subprocess call in the suite is mocked.
       # `-n auto --dist worksteal`: one pytest-xdist worker per core (the `dev` extra pins it), idle workers take queued tests from busy ones.
       # makensis builds desktop/electron/windows/installer.nsi in tests/test_windows_installer.py
@@ -151,6 +162,7 @@ jobs:
       - name: Test
         if: ${{ inputs.run_tests }}
         env:
+          RAGON_REQUIRE_HAPROXY: "1"
           RAGON_TEST_MAKENSIS: makensis
         run: python -m pytest tests/ -q -n auto --dist worksteal
 
@@ -314,6 +326,12 @@ jobs:
           gunzip -c "dist/ragon-$target.gz" > desktop/electron/resources/ragon
           gunzip -c "dist/codex-code-mode-host-$target.gz" > desktop/electron/resources/codex-code-mode-host
           chmod 755 desktop/electron/resources/ragon desktop/electron/resources/codex-code-mode-host
+          # The launcher's `automations show|list` dispatch to this companion: stage the one this build made
+          # (outside resources/, which the app ships) so a test never falls back to a published copy.
+          mkdir -p "$RUNNER_TEMP/companions"
+          gunzip -c "dist/ragon-automations-$target.gz" > "$RUNNER_TEMP/companions/ragon-automations"
+          chmod 755 "$RUNNER_TEMP/companions/ragon-automations"
+          echo "RAGON_AUTOMATIONS_BIN=$RUNNER_TEMP/companions/ragon-automations" >> "$GITHUB_ENV"
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
@@ -323,6 +341,10 @@ jobs:
       # Work's UI (desktop/ui), bundled into the app by its Vite build; its tests need no Electron.
       - name: Work window frontend
         working-directory: desktop/ui
+        env:
+          # The real-launcher test (admin/accessLive.test.ts) fails, never skips, without the binary.
+          RAGON_BIN: ${{ github.workspace }}/desktop/electron/resources/ragon
+          RAGON_RELEASE_GATE: "1"
         run: |
           npm ci
           npm run typecheck
@@ -333,6 +355,9 @@ jobs:
         working-directory: desktop/electron
         env:
           RAGON_REAL_BIN: ${{ github.workspace }}/desktop/electron/resources/ragon
+          # nodes.discovery.real.test.ts fails, never skips, without the binary.
+          RAGON_BIN: ${{ github.workspace }}/desktop/electron/resources/ragon
+          RAGON_RELEASE_GATE: "1"
         run: |
           npm ci
           # Electron 42's package has no install step: the binary is fetched the first time anything
@@ -366,7 +391,18 @@ jobs:
         working-directory: desktop/electron
         shell: bash -eo pipefail {0}
         run: |
-          sudo apt-get install -y --no-install-recommends xvfb
+          # python3-pil: phase3's pictures are put together with it. bubblewrap: an office file's preview
+          # (backlog-31) converts under it with the network unshared.
+          sudo apt-get install -y --no-install-recommends xvfb bubblewrap python3-pil
+          # Ubuntu 24.04 refuses bwrap a user namespace without a profile. The one `ragon-admin host setup`
+          # installs, for bwrap alone: turning the restriction off for the machine would also take it
+          # from the packaged-app steps below, which are there to pass under it.
+          sandboxed() { bwrap --ro-bind / / --dev /dev --proc /proc --unshare-net true; }
+          if ! sandboxed; then
+            printf '%s\n' 'abi <abi/4.0>,' 'include <tunables/global>' 'profile ragon-bwrap /usr/bin/bwrap flags=(unconfined) {' '  userns,' '}' | sudo tee /etc/apparmor.d/ragon-bwrap > /dev/null
+            sudo apparmor_parser -r /etc/apparmor.d/ragon-bwrap
+            sandboxed
+          fi
           npx playwright install --with-deps chromium
           # The look and theme specs skip without RAGON_LOOK_DIR (they save pictures there): give them one.
           export RAGON_LOOK_DIR="$RUNNER_TEMP/look"
@@ -376,7 +412,7 @@ jobs:
           xvfb-run -a npm run e2e 2>&1 | tee e2e.log
           # A skipped spec guards nothing. Only the fixture-bound specs may skip here: they need
           # the release gate's own inputs (RAGON_GATE_E7_DIR, RAGON_E2E_NODE), which this job lacks.
-          if grep -E '^ +- +[0-9]+ ' e2e.log | grep -vE 'gate-signin|node-pieces|node-chat|admin-entry|web-signin|gate-forge'; then echo "playwright skipped specs that must run"; exit 1; fi
+          if grep -E '^ +- +[0-9]+ ' e2e.log | grep -vE 'gate-signin|node-pieces|node-chat|admin-entry|web-signin|gate-forge|admin-style-shots'; then echo "playwright skipped specs that must run"; exit 1; fi
       # Audit row 47: the specs above run the unpackaged main process against stand-in.ts. These five run the
       # PACKAGED app `npm run make` left (fuses flipped, asar integrity on) with the `ragon` this build made
       # (resources/ragon), under the Chromium sandbox the .deb's install gives it (the AppArmor profile that
@@ -425,7 +461,14 @@ jobs:
           sudo apt-get install -y xvfb "$deb"
           scratch=$(mktemp -d)
           mkdir -p "$scratch/.ragon"
+          # `ragon app-server` answers the app only once its model server does: a stand-in one.
+          python3 scripts/audit_model_server.py "$scratch/model-port" &
+          model=$!
+          trap 'kill "$model" 2>/dev/null || true' EXIT
+          for _ in $(seq 1 100); do [[ -s "$scratch/model-port" ]] && break; sleep 0.1; done
+          port="$(cat "$scratch/model-port")"
           HOME="$scratch" CODEX_HOME="$scratch/.ragon" RAGON_APP_AUDIT=12 ELECTRON_ENABLE_LOGGING=1 \
+            DREAMFERENCE_VLLM_HOST="http://127.0.0.1:$port" \
             timeout 120 xvfb-run -a ragon-app 2>&1 | tee "$scratch/out.log"
           test "${PIPESTATUS[0]}" -eq 0
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -543,7 +586,8 @@ jobs:
             ~/.cargo/bin/cargo test --release -p ragon-image-search -p ragon-names -p ragon-profile -p ragon-search-service
       # The sign-in and Account pages in a real Chromium against a real `ragon web` and the real
       # accounts service (ragon-rs/web/tests/browser_e2e.rs, #[ignore]d in a plain cargo test, so
-      # asked for here with --ignored; a missing browser or module fails it, never skips it).
+      # asked for here with --ignored; a missing browser or module fails it, never skips it), and the
+      # public internet front over a staging certificate (ragon-rs/web/tests/public_browser.rs).
       - name: Install the browser for the web page tests
         working-directory: desktop/electron
         run: |
@@ -554,9 +598,21 @@ jobs:
           cd "$HOME/.cache/dreamference/ragon-codex/src/codex-rs"
           RAGON_BROWSER_E2E_ROOT="$GITHUB_WORKSPACE" \
           RAGON_BROWSER_E2E_MODULES="$GITHUB_WORKSPACE/desktop/electron" \
+          RAGON_WEB_UI_DIST="$GITHUB_WORKSPACE/desktop/ui/dist" \
           CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target" \
           CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \
-            ~/.cargo/bin/cargo test --release -p ragon-web-server --test browser_e2e -- --ignored --nocapture
+            ~/.cargo/bin/cargo test --release -p ragon-web-server --test browser_e2e --test public_browser -- --ignored --nocapture
+      # The real `ragon` just built talks to the real ModelGateService (a Python MockModel behind it):
+      # `ragon relay-forward` and `ragon --remote` through the gate (audit row 137). The skip of the
+      # binary test is a failure here.
+      - name: Test remote control against the built ragon
+        env:
+          RAGON_REQUIRE_RELAY_FORWARD: "1"
+        run: |
+          pip install -e ".[dev]" pytest
+          bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
+          export RAGON_BIN="$bin/ragon" RAGON_CONFORM_RAGON="$bin/ragon"
+          python -m pytest tests/test_remote_control_t15.py -q -rs
       - name: Package
         run: |
           bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
@@ -617,6 +673,16 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  # The editor extension (specs/DREAMFERENCE_RAGON_IDE_EXTENSION.md, row I11): one platform-neutral
+  # .vsix with this release's version, built and gated by the same workflow CI runs on the
+  # extension's changes; its artifact is ragon-vscode.
+  ide-extension:
+    needs: [test]
+    if: ${{ inputs.build_ide_extension && !failure() && !cancelled() }}
+    uses: ./.github/workflows/ide-extension.yml
+    with:
+      version: ${{ inputs.version }}
+
   # The Windows client (specs/DREAMFERENCE_RAGON_WINDOWS_ARM.md, Phase 1): the same workflow that
   # runs on pushes to windows/** branches, with this release's version compiled in.
   windows:
@@ -627,13 +693,6 @@ jobs:
       version: ${{ inputs.version }}
       windows_x64_runner: ${{ inputs.windows_x64_runner }}
       windows_engine_runner: ${{ inputs.windows_engine_runner }}
-
-  # The Ragon WSL2 distribution tarballs, ragon-wsl-<amd64|arm64>.tar.gz and their manifests, which
-  # are available for Windows node installs that opt in with RAGON_ENABLE_WSL=1.
-  wsl-distribution:
-    needs: [test]
-    if: ${{ inputs.build_windows && !failure() && !cancelled() }}
-    uses: ./.github/workflows/wsl-distribution.yml
 
   # The client for machines that are not a GB10 (x86-64 Linux, macOS), built by the same workflow
   # CI runs on clients/** branches; its artifacts are named ragon-client-<target>.

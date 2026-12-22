@@ -77,6 +77,26 @@ def _verbs(calls) -> list[str]:
     return [_key(call) for call in calls if _key(call) != "whoami"]
 
 
+@pytest.mark.parametrize(
+    ("platform", "name", "who"),
+    [
+        ("darwin", "launchd.plist", None),
+        ("win32", "task.xml", '"nt service\\ragon-node","S-1-5-18"'),
+    ],
+)
+def test_a_definition_that_cannot_be_written_is_an_answer_not_a_crash(
+    monkeypatch, manager, platform, name, who
+):
+    _, answers = manager
+    if who:
+        answers["whoami"] = (0, who)
+    _on(monkeypatch, platform)
+    (AdminJobs.job_dir(JOB) / name).mkdir()  # a write to it fails with an OSError
+    answered = AdminJobs.systemctl(["start", "--no-block", UNIT])
+    assert answered.returncode == 1
+    assert answered.stderr
+
+
 def test_launchd_starts_stops_and_reads_a_job(monkeypatch, manager):
     calls, answers = manager
     _on(monkeypatch, "darwin")
@@ -383,17 +403,20 @@ def test_a_task_runs_the_job_with_the_callers_home(tmp_path):
     """
     stub = tmp_path / "stub" / "dreamference"
     stub.mkdir(parents=True)
-    (stub / "__init__.py").write_text("")
+    (stub / "__init__.py").write_text("", encoding="utf-8")
     (stub / "cli.py").write_text(
         "import json, os, sys\nfrom pathlib import Path\n"
         "def main():\n"
         "    print(json.dumps([os.environ['HOME'], os.environ['USERPROFILE'], str(Path.home()),"
-        " sys.argv, sys.flags.utf8_mode, os.environ['PYTHONUTF8']]))\n"
+        " sys.argv, sys.flags.utf8_mode, os.environ['PYTHONUTF8']]))\n",
+        encoding="utf-8",
     )
     home = tmp_path / "node home"
     decoy = home / "dreamference"
     decoy.mkdir(parents=True)
-    (decoy / "__init__.py").write_text("raise SystemExit('the node home is on sys.path')\n")
+    (decoy / "__init__.py").write_text(
+        "raise SystemExit('the node home is on sys.path')\n", encoding="utf-8"
+    )
     command = [sys.executable, *job_units.TASK_FLAGS, "-c", job_units.TASK_BOOT, str(home), JOB]
     env = {**os.environ, "PYTHONPATH": str(stub.parent), "HOME": "/profile", "USERPROFILE": "x"}
     env.pop("PYTHONUTF8", None)
@@ -478,7 +501,7 @@ def test_a_member_job_is_a_detached_process(member):
         [sys.executable, *job_units.TASK_FLAGS, "-c", job_units.TASK_BOOT, str(Path.home()), JOB]
     ]
     definition = AdminJobs.job_dir(JOB) / "process.json"
-    assert json.loads(definition.read_text()) == {"pid": 4242, "created": 777}
+    assert json.loads(definition.read_text(encoding="utf-8")) == {"pid": 4242, "created": 777}
     assert not (AdminJobs.job_dir(JOB) / "task.xml").exists()
     assert _verbs(calls) == []  # no task: it would run only while the member is signed in
     assert _state("active", "win32") == "active"
@@ -504,8 +527,16 @@ def test_a_member_job_that_cannot_start_leaves_no_definition(member):
     assert _state("inactive", "win32") == "gone"
 
 
+def test_a_member_job_whose_definition_cannot_be_written_is_stopped(member):
+    _, process = member
+    (AdminJobs.job_dir(JOB) / "process.json").mkdir()  # a write to it fails with an OSError
+    answered = AdminJobs.systemctl(["start", UNIT])
+    assert answered.returncode == 1
+    assert process["stopped"] and process["stopped"][0][:2] == (4242, 777)  # no orphan left
+
+
 def test_an_unreadable_process_definition_keeps_the_hold(member):
-    (AdminJobs.job_dir(JOB) / "process.json").write_text("{")
+    (AdminJobs.job_dir(JOB) / "process.json").write_text("{", encoding="utf-8")
     assert _state("", "win32") == "unknown"
     assert AdminJobs.systemctl(["stop", UNIT]).returncode == 1
 

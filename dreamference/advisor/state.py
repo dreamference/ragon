@@ -40,6 +40,8 @@ class AdvisorState:
         if not isinstance(data, dict):
             return cls()
         known = {k: v for k, v in data.items() if k in cls.__dataclass_fields__}
+        if not cls._typed(known):
+            return cls()
         # The file is user-writable; a value that reaches a privileged command is checked here.
         if known.get("previous_target") is not None and not valid_target(known["previous_target"]):
             known["previous_target"] = None
@@ -51,12 +53,27 @@ class AdvisorState:
         except TypeError:
             return cls()
 
+    @staticmethod
+    def _typed(known: dict[str, Any]) -> bool:
+        """Whether every recorded field has the type the state declares (a bool is no half)."""
+        half = known.get("half")
+        target = known.get("previous_target")
+        return (
+            isinstance(known.get("installed", False), bool)
+            and (half is None or (isinstance(half, int) and not isinstance(half, bool)))
+            and isinstance(known.get("peer", ""), str)
+            and isinstance(known.get("link", ""), str)
+            and (target is None or isinstance(target, str))
+        )
+
     def write(self, root: Path) -> None:
         """Writes the file atomically."""
         root.mkdir(parents=True, exist_ok=True, mode=0o700)
         tmp = root / f".state.{os.getpid()}.tmp"
         tmp.unlink(missing_ok=True)
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        fd = os.open(
+            tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600
+        )
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(json.dumps(asdict(self)))
         tmp.replace(self._path(root))

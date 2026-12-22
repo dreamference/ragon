@@ -78,13 +78,14 @@ impl Wake {
         self.cvar.notify_all();
     }
 
-    pub fn wait_timeout(&self, timeout: Duration) {
+    /// Waits up to `timeout`; true when a [`Wake::notify`] came (before or during the wait).
+    pub fn wait_timeout(&self, timeout: Duration) -> bool {
         let mut pending = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if !*pending {
             let (guard, _) = self.cvar.wait_timeout(pending, timeout).unwrap_or_else(|e| e.into_inner());
             pending = guard;
         }
-        *pending = false;
+        std::mem::take(&mut *pending)
     }
 }
 
@@ -395,6 +396,38 @@ mod tests {
         stop.store(true, Ordering::SeqCst);
         handle.join().unwrap().unwrap();
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_error_answer_round_trips_through_every_parser() {
+        let wire = answer_error("no such job\n100%");
+        assert!(wire.starts_with(b"error ") && wire.ends_with(b"\n"));
+        let want = "no such job\n100%";
+        assert_eq!(parse_json_answer(&wire).unwrap_err(), want);
+        assert_eq!(parse_unit_answer(&wire).unwrap_err(), want);
+        assert_eq!(parse_lines_answer(&wire).unwrap_err(), want);
+        assert_eq!(parse_logs_answer(&wire).unwrap_err(), want);
+    }
+
+    #[test]
+    fn answer_parsers_refuse_a_wrong_or_non_utf8_header() {
+        assert_eq!(parse_unit_answer(b"ok\n"), Ok(()));
+        assert_eq!(parse_unit_answer(b"ok"), Ok(()));
+        assert!(parse_unit_answer(b"maybe\n").unwrap_err().contains("unexpected answer: maybe"));
+        assert!(parse_json_answer(b"\xff\xfe\n").unwrap_err().contains("non-UTF-8 socket header"));
+        assert!(parse_json_answer(b"ok\n{not json").unwrap_err().contains("bad JSON answer"));
+        assert!(parse_json_answer(b"ok\n\xff").unwrap_err().contains("non-UTF-8 record"));
+        assert!(parse_lines_answer(b"ok\n\xff").unwrap_err().contains("non-UTF-8 list"));
+    }
+
+    #[test]
+    fn a_list_answer_drops_blank_lines_and_a_logs_answer_is_clamped() {
+        assert_eq!(parse_lines_answer(b"ok\nj1\n\n  \nj2\n").unwrap(), ["j1", "j2"]);
+        assert!(parse_lines_answer(b"ok\n").unwrap().is_empty());
+        assert_eq!(parse_logs_answer(b"ok 3\nabcdef").unwrap(), b"abc");
+        assert_eq!(parse_logs_answer(b"ok 99\nabc").unwrap(), b"abc");
+        assert!(parse_logs_answer(b"ok\nabc").unwrap_err().contains("unexpected logs answer"));
+        assert!(parse_logs_answer(b"ok x\nabc").unwrap_err().contains("bad logs size: x"));
     }
 
     fn temp_server(name: &str) -> (SocketServer, PathBuf) {

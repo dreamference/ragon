@@ -80,3 +80,53 @@ def test_the_proof_removes_its_scratch_folder_when_it_ends(tmp_path):
     )
     assert done.returncode == 7, done.stderr
     assert list(scratch.iterdir()) == []
+
+
+def _proof_module():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "plugin_mirror_proof_under_test", REPO_ROOT / "scripts" / "plugin_mirror_proof.py"
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_a_silent_app_server_ends_the_wait_instead_of_holding_the_proof():
+    import time
+
+    proof = _proof_module()
+    proof.RPC_WAIT_S = 0.4
+    silent = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(8)"],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        start = time.monotonic()
+        assert proof.read_answer(silent, 2) is None
+        assert time.monotonic() - start < 4
+    finally:
+        silent.kill()
+        silent.wait()
+
+
+def test_answers_read_in_turn_from_one_app_server_keep_their_order():
+    proof = _proof_module()
+    proof.RPC_WAIT_S = 5
+    talker = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "print('{\"id\": 1}'); print('{\"id\": 2}'); print('{\"id\": 3}', flush=True)",
+        ],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert [proof.read_answer(talker, n) for n in (2, 3)] == [{"id": 2}, {"id": 3}]
+    finally:
+        talker.kill()
+        talker.wait()

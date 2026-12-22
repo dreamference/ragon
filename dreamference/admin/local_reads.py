@@ -314,7 +314,7 @@ class AdminLocalReads:
         if not db_path.is_file():
             return []
         try:
-            uri = f"file:{db_path}?mode=ro"
+            uri = f"{db_path.resolve().as_uri()}?mode=ro"
             with sqlite3.connect(uri, uri=True, timeout=2.0) as conn:
                 tables = {
                     str(r[0])
@@ -639,8 +639,13 @@ class AdminLocalReads:
         if not log_dir.is_dir():
             return 0
         freed = 0
-        with contextlib.suppress(OSError):
-            for entry in log_dir.iterdir():
+        try:
+            entries = list(log_dir.iterdir())
+        except OSError:
+            return 0
+        for entry in entries:
+            # One file that is in use (Windows) or already gone must not keep the others.
+            with contextlib.suppress(OSError):
                 if (
                     entry.is_file()
                     and not entry.is_symlink()
@@ -664,6 +669,8 @@ class AdminLocalReads:
             freed = _bounded_dir_bytes(cache_tmp)
             if cache_tmp.is_dir() and not cache_tmp.is_symlink():
                 shutil.rmtree(cache_tmp, ignore_errors=True)
+                # The removal ignores its errors: count only what is really gone.
+                freed = max(0, freed - _bounded_dir_bytes(cache_tmp))
         elif kind == CLEAN_ROTATED_LOGS:
             freed = cls._clean_rotated_logs(_state_dir() / "logs")
         elif kind == CLEAN_UNUSED_IMAGES:

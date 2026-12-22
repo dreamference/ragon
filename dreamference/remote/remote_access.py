@@ -415,11 +415,26 @@ class RemoteAccess:
         relay = RemoteRelayCertificate.box_files(dns_name, run["relay"])
         if not RemoteBox.deploy(
             dns_name, facts["arch"], facts["packages"], run["secret"], relay[0], relay[1], tunnel_key,
-            ssh_to=run["ssh_to"],
+            ssh_to=run["ssh_to"], **cls._hooks_kwargs(run),
         ):  # fmt: skip
             return False
         RemoteTunnel.write_known_host(dns_name, facts["host_key"])
         return True
+
+    @classmethod
+    def _hooks_kwargs(cls, run: dict[str, Any]) -> dict[str, str]:
+        """`deploy`'s `hooks_name` argument, present only when hooks are on for this box."""
+        name = cls._hooks_name(run)
+        return {"hooks_name": name} if name else {}
+
+    @staticmethod
+    def _hooks_name(run: dict[str, Any]) -> str | None:
+        """The hooks name `remote hooks on` recorded for this same box, which a rerun must keep."""
+        existing = run.get("existing") or {}
+        name = existing.get("hooks_name")
+        if existing.get("dns_name") == run["dns_name"] and isinstance(name, str) and name:
+            return name
+        return None
 
     @classmethod
     def _stage_tunnel(cls, run: dict[str, Any]) -> bool:
@@ -432,7 +447,12 @@ class RemoteAccess:
             bool: Whether systemd started it.
         """
         print("🚇 Tunnel…")
-        if not RemoteTunnel.install(run["dns_name"]):
+        hooks = cls._hooks_name(run) is not None
+        if not (
+            RemoteTunnel.install(run["dns_name"], hooks=True)
+            if hooks
+            else RemoteTunnel.install(run["dns_name"])
+        ):
             print(f"❌ systemd did not start {TUNNEL_UNIT}: journalctl --user -u {TUNNEL_UNIT}")
             return False
         return True
@@ -482,6 +502,8 @@ class RemoteAccess:
         for kept in ("public_certificate", *RECORD_KEYS):
             if (run["existing"] or {}).get(kept):
                 record[kept] = run["existing"][kept]
+        if cls._hooks_name(run):
+            record["hooks_name"] = cls._hooks_name(run)
         enrolled = RemoteSettings.enrolled_overlay_name(run["node_id"], run["existing"])
         if (
             not enrolled
@@ -649,6 +671,7 @@ class RemoteAccess:
             relay[1],
             tunnel_key,
             ssh_to=ssh_to,
+            **cls._hooks_kwargs(run),
         ):
             return 1
         RemoteTunnel.write_known_host(dns_name, facts["host_key"])

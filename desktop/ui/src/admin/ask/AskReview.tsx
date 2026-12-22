@@ -5,7 +5,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Confirmation, Once } from "../ActionForm";
 import { en } from "../english";
-import { needsStepUp, type Action, type AdminTransport, type Inputs, type NodeInfo, type Request, type Session } from "../transport";
+import { AskModeUnknownError, needsStepUp, type Action, type AdminTransport, type Inputs, type NodeInfo, type Request, type Session } from "../transport";
 import type { AskActionPort, AskProposal, AskTicket } from "./port";
 import { pageFields, resolveProposal, reviewRows } from "./resolve";
 import { screenText, type ProposalState } from "./session";
@@ -40,9 +40,10 @@ export function TargetLine({ ticket, node, selected = node.id, t }: { ticket?: A
   </div>;
 }
 
-export function AskReview({ proposal, state, outcome, words, transport, session, actions, t, onState, openArea, openJob }: {
+export function AskReview({ proposal, state, outcome, words, transport, session, actions, t, onState, onSubmitting, openArea, openJob }: {
   proposal: AskProposal; state: ProposalState; outcome?: string; words: string; transport: AdminTransport; session: Session;
   actions?: AskActionPort; t: AskT; onState(next: "discarded" | "done", outcome?: string): void;
+  onSubmitting?(submitting: boolean): void;
   openArea(area: string, node: string): void; openJob(id: string): void;
 }) {
   const resolved = useMemo(() => resolveProposal(transport, proposal), [transport, proposal]);
@@ -53,13 +54,18 @@ export function AskReview({ proposal, state, outcome, words, transport, session,
   const [result, setResult] = useState<{ summary: string; node: string; job?: string; undo?: AskProposal; failed?: boolean }>();
   const [once, setOnce] = useState<Record<string, string>>();
   const [undo, setUndo] = useState<AskProposal>();
-  const [submitting, setSubmitting] = useState(false);
+  const [submitting, noteSubmitting] = useState(false);
+  const setSubmitting = (now: boolean) => { noteSubmitting(now); onSubmitting?.(now); };
   const [cancelling, setCancelling] = useState<"pending" | "failed">();
+  // The node's mode could not be read before a review or a run: nothing was sent; the card stays to try again.
+  const [unreached, setUnreached] = useState(false);
   const running = useRef(false);
 
   // A newer question, page or node ended this proposal: give its open ticket back to the primary.
   const open = useRef<AskTicket>(undefined);
   open.current = ticket;
+  const issued = useRef(false);
+  if (ticket) issued.current = true;
   // The cancel is awaited: a ticket already spent or running is reported as submitted, any other refusal
   // stays visible as "not confirmed"; it is never taken as cancelled.
   const [released, setReleased] = useState<"failed">();
@@ -78,8 +84,31 @@ export function AskReview({ proposal, state, outcome, words, transport, session,
       const held = open.current;
       setTicket(undefined);
       void release.current?.(held);
+    } else if ((state === "discarded" || state === "stale") && !issued.current && proposal.review && actions?.discard) {
+      // A card ended before its ticket ends the conversation's review too: its id never issues one later.
+      void end.current?.();
     }
-  }, [state, actions]);
+  }, [state, actions, proposal]);
+  // The review is taken as ended only once the primary acknowledged it (x2-secrev-1473 round 5): a failure
+  // keeps a retry on the card, never a card that reads discarded while its review is still open.
+  const ending = useRef(false);
+  const end = useRef<(intent?: boolean) => Promise<boolean>>(undefined);
+  end.current = async (intent) => {
+    const id = proposal.review?.id;
+    if (!id || !actions?.discard || issued.current) return true;
+    if (ending.current) return false;
+    ending.current = true;
+    try {
+      if (intent) await actions.discard(id, true);
+      else await actions.discard(id);
+      issued.current = true;
+      setReleased(undefined);
+      return true;
+    } catch {
+      setReleased("failed");
+      return false;
+    } finally { ending.current = false; }
+  };
 
   if (undo) {
     return <AskReview proposal={undo} state="open" words={words} {...{ transport, session, actions, t, openArea, openJob }}
@@ -97,7 +126,9 @@ export function AskReview({ proposal, state, outcome, words, transport, session,
   }
   if (state === "done") return <p className="ask-result" data-testid="ask-result">{outcome}</p>;
   const unconfirmed = released && <p className="ask-note" role="status" data-testid="ask-review-cancelling">
-    {t("admin.ask.review.cancelFailed")}</p>;
+    {t("admin.ask.review.cancelFailed")}
+    {!issued.current && proposal.review && <button type="button" data-testid="ask-review-retry-discard"
+      onClick={() => void end.current?.()}>{t("admin.ask.review.discard")}</button>}</p>;
   if (state === "stale") return <><p className="ask-note" data-testid="ask-review-stale">{t("admin.ask.review.stale")}</p>{unconfirmed}</>;
   if (state === "discarded") return <><p className="ask-note" data-testid="ask-review-discarded">{t("admin.ask.review.discarded")}</p>
     {unconfirmed}</>;
@@ -121,6 +152,18 @@ export function AskReview({ proposal, state, outcome, words, transport, session,
   async function discard() {
     if (running.current || cancelling === "pending") return;
     const held = ticket;
+    if (!held && proposal.review && actions?.discard && !issued.current) {
+      // Before its ticket: the card reads discarded only after the primary ended its review; a failure
+      // leaves the card open with the Discard button live (x2-secrev-1473 round 5).
+      setCancelling("pending");
+      const ended = await end.current?.(true);
+      setReleased(undefined);
+      if (!ended) {
+        setCancelling("failed");
+        return;
+      }
+      setCancelling(undefined);
+    }
     if (!held || !actions?.cancel) {
       setTicket(undefined);
       setStepUp(false);
@@ -129,7 +172,7 @@ export function AskReview({ proposal, state, outcome, words, transport, session,
     }
     setCancelling("pending");
     try {
-      await actions.cancel(held);
+      await actions.cancel(held, proposal.review?.id);
       setCancelling(undefined);
       setTicket(undefined);
       setStepUp(false);
@@ -151,11 +194,13 @@ export function AskReview({ proposal, state, outcome, words, transport, session,
     if (!actions || checking || running.current) return;
     setChecking(true);
     try {
+      setUnreached(false);
       const answer = await actions.review(proposal, words);
       if ("refused" in answer) setRefused(true);
       else setTicket(answer);
-    } catch {
-      setRefused(true);
+    } catch (error) {
+      if (error instanceof AskModeUnknownError) setUnreached(true);
+      else setRefused(true);
     } finally { setChecking(false); }
   }
 
@@ -193,7 +238,14 @@ export function AskReview({ proposal, state, outcome, words, transport, session,
       if (answer.once) setOnce(answer.once);
       onState("done", t("admin.ask.review.result", { node: target.name, summary }));
       setSubmitting(false);
-    } catch {
+    } catch (error) {
+      if (error instanceof AskModeUnknownError) {
+        // Nothing went out: the ticket stays and the same confirmation can be tried again.
+        running.current = false;
+        setSubmitting(false);
+        setUnreached(true);
+        return;
+      }
       setSubmitting(false);
       setTicket(undefined);
       setResult({ summary: en.failed, node: target.name, failed: true });
@@ -226,6 +278,7 @@ export function AskReview({ proposal, state, outcome, words, transport, session,
     </div>
     {cancelling && <p className="ask-note" role="status" data-testid="ask-review-cancelling">
       {t(cancelling === "pending" ? "admin.ask.review.cancelling" : "admin.ask.review.cancelFailed")}</p>}
+    {unreached && <p className="ask-note" role="status" data-testid="ask-review-unreached">{t("admin.ask.review.modeUnknown")}</p>}
     <p className="ask-note">{t("admin.ask.review.noChatConfirm")}</p>
     {ticket && <Confirmation action={action} inputs={inputs} node={target} accounts={session.accounts}
       stepUp={stepUp || ticket.stepUp === true} box busy={submitting || cancelling === "pending"} fields={fields}

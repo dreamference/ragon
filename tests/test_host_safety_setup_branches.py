@@ -77,7 +77,7 @@ def test_no_helper_installed_is_no_helper_and_runs_no_sudo(monkeypatch, real_hel
 def test_the_helper_works_only_when_sudo_runs_its_probe_without_asking(
     monkeypatch, real_helper_probe
 ):
-    real_helper_probe.write_text("#!/bin/sh\n")
+    real_helper_probe.write_text("#!/bin/sh\n", encoding="utf-8")
     seen = []
 
     def run(argv, **kwargs):
@@ -93,7 +93,7 @@ def test_the_helper_works_only_when_sudo_runs_its_probe_without_asking(
 
 
 def test_a_sudo_that_cannot_run_is_no_helper(monkeypatch, real_helper_probe):
-    real_helper_probe.write_text("#!/bin/sh\n")
+    real_helper_probe.write_text("#!/bin/sh\n", encoding="utf-8")
 
     def run(argv, **kwargs):
         raise subprocess.TimeoutExpired(argv, 10)

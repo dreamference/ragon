@@ -7,6 +7,7 @@ app-server. The same driver runs on the two nodes from `scripts/router_proof/run
 """
 
 import asyncio
+import contextlib
 import importlib.util
 import json
 from pathlib import Path
@@ -246,3 +247,78 @@ def test_run_sh_stages_every_module_the_gate_itself_stages():
     expected = {path.name for path in [*sources, *mg.CONTROL_SOURCES]}
     expected = {name for name in expected if name.startswith("model_gate_")}
     assert staged == expected
+
+
+def test_run_sh_leaves_the_nodes_alone_when_its_preflight_fails(tmp_path):
+    """A refused start (its port busy: another run's gate) must not stop that gate or delete its folder."""
+    import os
+    import shutil
+    import subprocess
+
+    bash = shutil.which("bash")  # the path: Windows would start System32's WSL `bash`
+    if bash is None:
+        return
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    log = tmp_path / "ssh.log"
+    ssh = bin_dir / "ssh"
+    ssh.write_text(
+        f'#!/bin/bash\necho "$*" >> "{log.as_posix()}"\ncase "$*" in *"sys.version_info"*) exit 1 ;; esac\nexit 0\n',
+        encoding="utf-8",
+        newline="\n",
+    )
+    ssh.chmod(0o755)
+    script = Path(__file__).resolve().parents[1] / "scripts" / "router_proof" / "run.sh"
+    command = [bash]
+    if os.name == "nt":
+        # Git's `bash.exe` puts `/usr/bin`, with its own `ssh`, in front of what it inherits, so
+        # the stand-in's folder is put first from inside.
+        command += ["-c", 'PATH="$(cygpath -u "$0"):$PATH" exec bash "$@"', str(bin_dir)]
+    done = subprocess.run(
+        [
+            *command,
+            script.as_posix(),
+            "--primary",
+            "p.example",
+            "--secondary",
+            "s.example",
+            "--model",
+            "m",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+        env=(
+            {**os.environ, "HOME": str(tmp_path)}  # Windows programs need the system's variables
+            if os.name == "nt"
+            else {"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(tmp_path)}
+        ),
+    )
+    assert done.returncode == 2, done.stdout + done.stderr
+    calls = log.read_text()
+    assert "rm -rf" not in calls
+    assert "kill" not in calls
+
+
+def test_a_dropped_link_after_the_break_still_mends_the_secondary(capsys):
+    calls = []
+
+    class Dropped(proof.Proof):
+        async def paused(self):
+            raise ConnectionResetError("the link dropped")
+
+    async def breaks():
+        calls.append("break")
+        return True
+
+    async def mends():
+        calls.append("mend")
+        return True
+
+    async def go():
+        return await proof.outage_run(Dropped(None, "m-s", 1.0), breaks, mends, None)
+
+    with contextlib.suppress(ConnectionResetError):
+        asyncio.run(go())
+    assert calls == ["break", "mend"]

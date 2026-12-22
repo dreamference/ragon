@@ -58,6 +58,17 @@ export type ResolvedProposal =
 
 const textKind = (kind: string) => !/^(bool|port|int:|pick:|secret|upload:)/.test(kind);
 
+/**
+ * A `pick:node.list` input names a fleet node by its id or, as the box proposes it (the page's form labels it and the
+ * confirmation types it that way), by the one name no other node has. The picker's cache is read per node and only for
+ * the page in view, so the fleet the resolver already holds answers instead (conformance r8 rows 49 70 75 88 "Wipe this
+ * node.": a proposal naming the second node was refused as "nothing matches" while the Nodes page showed it).
+ */
+function namesAFleetNode(transport: AdminTransport, list: string, value: Inputs[string]): boolean {
+  if (list !== "node.list" || typeof value !== "string" || value === "") return false;
+  return transport.nodes.some(item => item.id === value) || transport.nodes.filter(item => item.name === value).length === 1;
+}
+
 function validInput(transport: AdminTransport, node: NodeInfo, kind: string | string[], value: Inputs[string], picks?: readonly string[]): boolean {
   if (Array.isArray(kind)) return typeof value === "string" && kind.includes(value);
   const type = kind.replace(/\?$/, "");
@@ -66,7 +77,7 @@ function validInput(transport: AdminTransport, node: NodeInfo, kind: string | st
   if (range) return typeof value === "number" && Number.isInteger(value) && value >= range[0] && value <= range[1];
   if (type.startsWith("pick:")) {
     if (typeof value !== "string") return false;
-    return (picks ?? transport.picks(node.id, type.slice(5))).includes(value);
+    return (picks ?? transport.picks(node.id, type.slice(5))).includes(value) || namesAFleetNode(transport, type.slice(5), value);
   }
   if (type.startsWith("one:")) return typeof value === "string" && type.slice(4).split("|").includes(value);
   if (textKind(type)) {
@@ -91,6 +102,18 @@ function listedName(picks: readonly string[], value: string): string {
     return listed === said || [...listed].some((mark, at) => at > 0 && "-_. ".includes(mark) && listed.slice(at + 1) === said);
   });
   return found.length === 1 ? found[0] : value;
+}
+
+/**
+ * A `node.list` pick: the node's picker lists fleet ids, but the server's review names a removed node by its
+ * name (spec §18.3 rows 49 69 70 75 88: the name is what the confirmation types), and the page in view may never
+ * have read the picker at all. The fleet itself is the list: every node's id, and every name exactly one node
+ * carries. Without this the card said "Nothing on this node matches" for every proposed node removal (Ask r8).
+ */
+function nodePicks(transport: AdminTransport, node: string): string[] {
+  const names = transport.nodes.map(item => item.name).filter(name => name !== "");
+  const unique = names.filter(name => names.indexOf(name) === names.lastIndexOf(name));
+  return [...new Set([...transport.picks(node, "node.list"), ...transport.nodes.map(item => item.id), ...unique])];
 }
 
 /**
@@ -119,8 +142,8 @@ export function resolveProposal(transport: AdminTransport, proposal: AskProposal
     const kind = Array.isArray(field.kind) ? "" : field.kind.replace(/\?$/, "");
     if (kind.startsWith("secret") || kind.startsWith("upload:")) return { ok: false, reason: "secret", node, action };
     // A pick list is read once: the part-said name is looked up in it and the result checked against it.
-    const pickList = !Array.isArray(field.kind) && field.kind.replace(/\?$/, "").startsWith("pick:")
-      ? transport.picks(node.id, field.kind.replace(/\?$/, "").slice(5)) : undefined;
+    const list = !Array.isArray(field.kind) && field.kind.replace(/\?$/, "").startsWith("pick:") ? field.kind.replace(/\?$/, "").slice(5) : undefined;
+    const pickList = list === "node.list" ? nodePicks(transport, node.id) : list ? transport.picks(node.id, list) : undefined;
     const named = pickList && typeof value === "string" && value !== "" ? listedName(pickList, value) : value;
     if (!validInput(transport, node, field.kind, named, pickList)) return { ok: false, reason: "inputs", node, action };
     inputs[key] = named;
@@ -128,7 +151,9 @@ export function resolveProposal(transport: AdminTransport, proposal: AskProposal
   for (const [key, field] of Object.entries(action.inputs)) {
     const kind = Array.isArray(field.kind) ? "" : field.kind;
     if (kind.startsWith("secret") || kind.startsWith("upload:")) continue;
-    if (kind === "bool" && inputs[key] === undefined) inputs[key] = false;
+    // A required switch left out is never filled in here: the node's answer already carries the ones
+    // reviewed to mean "not asked for", and any other (a state the action writes, a benchmark safeguard)
+    // must be said, or there is no card (x2-secrev-1473 round 2).
     const required = !(typeof field.kind === "string" && field.kind.endsWith("?"));
     if (required && inputs[key] === undefined) return { ok: false, reason: "inputs", node, action };
   }

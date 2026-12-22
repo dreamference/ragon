@@ -44,6 +44,9 @@ export type FromView =
   | { type: "account/companyCancel" }
   | { type: "work/target" }
   | { type: "work/airgapped"; thread: string | null }
+  /** The session's Advisor line (`ragon advise --status`) and `/advisor <question>` (`ragon advise "<question>"`), advisor.ts. */
+  | { type: "work/advisor-status" }
+  | { type: "work/advise"; question: string; cwd: string | null }
   /** `/airgapped default <level>` from the composer: the level new threads start at. */
   | { type: "work/airgapped-default"; level: "off" | "on" }
   /** An attachment for an Ask thread, written into its folder (ask.ts); the bytes base64. */
@@ -199,6 +202,10 @@ export type FromView =
   | { type: "project/knowledge-list"; projectId: string }
   | { type: "project/knowledge-add"; projectId: string }
   | { type: "project/knowledge-remove"; projectId: string; name: string }
+  | { type: "project/folder-create"; name: string }
+  | { type: "project/folder-remove"; folder: string }
+  | { type: "project/folder-own"; folder: string }
+  | { type: "project/file-write"; folder: string; path: string; data: string }
   /** Settings › Pets: a picture of the user's own for the pet. */
   | { type: "dialog/open-image" }
   /** The pull-request tab (prs.ts): `gh` in the repository, when Settings › Git turns it on; refused at airgapped on. */
@@ -263,6 +270,11 @@ export interface Started {
   /** The folder Ask threads' scratch folders live in, canonical, as `ragon web` answers it too. */
   ask_root: string | null;
 }
+
+/** The Advisor line: on (a node resolves and the level is not off), off, or unknown (the launcher did not answer). */
+export interface AdvisorStatus { state: "on" | "off" | "unknown"; node: string | null; level: "auto" | "verdict" | "off" | null }
+/** What `/advisor <question>` came to: the advice, or the one line that says why there is none. */
+export type AdvisorAnswer = { ok: true; text: string } | { ok: false; reason: string };
 
 export interface Airgapped {
   level: "off" | "on";

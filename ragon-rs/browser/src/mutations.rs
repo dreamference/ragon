@@ -285,6 +285,16 @@ impl ActionGate for MutationGate {
     ) -> Result<(), ToolOutput> {
         self.window.lock().unwrap().ticket = None;
         *self.current.lock().unwrap() = Some((action.clone(), page_url.to_owned()));
+        // §7.1 carry-over, before any other question: typing, filling, selecting, a key press or
+        // a submit on another origin than the ones this conversation read, in the user's own
+        // browser. A plain click that submits nothing stays with its own gate.
+        let carries = !matches!(action, PlannedAction::Click { .. }) || classify_action(action, page_url).is_some();
+        if carries {
+            let handle = session.lock().unwrap().carry_handle();
+            if let Some(handle) = handle {
+                crate::carry::ask(&handle, page_url, call)?;
+            }
+        }
         if let Some(category) = classify_action(action, page_url) {
             let (method, target) = action_endpoint(action, page_url);
             self.decide(call, category, &method, &target, Phase::Action)?;
@@ -442,5 +452,20 @@ mod tests {
             "POST",
             "https://a.example/authorize"
         ));
+    }
+
+    #[test]
+    fn ticket_addresses_compare_without_fragment_and_fall_back_for_unparseable_urls() {
+        assert_eq!(
+            comparable_target("https://a.example/p?x=1#frag"),
+            "https://a.example/p?x=1"
+        );
+        assert_eq!(comparable_target("not a url#f"), "not a url#f");
+        let odd = Ticket::new("https://a.example", Category::Send, "post", "not a url");
+        assert!(odd.covers("https://a.example", Category::Send, "POST", "not a url"));
+        assert!(!odd.covers("https://a.example", Category::Send, "POST", "other"));
+        assert!(odd.covers("https://a.example", Category::Submit, "post", "not a url"));
+        assert!(!odd.covers("https://a.example", Category::Purchase, "post", "not a url"));
+        assert!(!odd.covers("https://b.example", Category::Send, "POST", "not a url"));
     }
 }

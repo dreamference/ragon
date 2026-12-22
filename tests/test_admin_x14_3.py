@@ -15,6 +15,7 @@ from dreamference.admin.runner import AdminRunner
 from dreamference.admin.update_power_actions import AdminUpdatePowerActions
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_reboot_record import NodeRebootRecord
+from dreamference.node.node_settings import NodeSettings
 
 LOCAL_NODE = "11111111-1111-4111-8111-111111111111"
 MEMBER_NODE = "22222222-2222-4222-8222-222222222222"
@@ -190,6 +191,21 @@ def test_update_restart_services_restart_and_node_power(
     ]
     reasons = [row["reason"] for row in NodeRebootRecord.expected(update_home)]
     assert reasons == ["reboot", "shutdown"]
+
+
+def test_restarting_the_web_on_a_secondary_says_where_the_web_ui_is_now(
+    update_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """From 0.9.11 only the primary serves the web UI: the update's web restart says so, once."""
+    monkeypatch.setattr(AdminUpdatePowerActions, "SERVICE_RESTART", lambda unit: (True, "ok"))
+    monkeypatch.setattr(
+        NodeSettings, "primary_name", classmethod(lambda cls, timeout=2: "node-7c1e0c7a")
+    )
+    assert "primary" not in _run("update.restart", {"which": "web"})["summary"]
+    NodeSettings.set_pinned_primary("7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001")
+    summary = _run("update.restart", {"which": "web"})["summary"]
+    assert summary.count("This node is not the primary") == 1 and "node-7c1e0c7a" in summary
+    assert "primary" not in _run("update.restart", {"which": "server"})["summary"]
 
 
 def test_failed_stash_keeps_the_previous_rollback_backup_intact(
@@ -379,3 +395,45 @@ def test_update_run_really_runs_ragon_update_and_reports_its_exit(
     ragon.write_text('#!/bin/sh\necho "boom"; exit 1\n')
     failed = _run("update.run", {})
     assert failed["ok"] is False and failed["summary"] == "boom"
+
+
+@pytest.mark.parametrize("update_ok", [True, False])
+def test_an_update_that_changes_nothing_keeps_the_older_rollback_backup(
+    update_home: Path, monkeypatch: pytest.MonkeyPatch, update_ok: bool
+) -> None:
+    """A second `update.run` (already current, or failed) must not overwrite the 0.9.10 backup."""
+
+    def script(version: str) -> str:
+        return (
+            f"@echo ragon {version}\r\n"
+            if sys.platform == "win32"
+            else (f"#!/bin/sh\necho 'ragon {version}'\n")
+        )
+
+    fake_bin = update_home / ("ragon.cmd" if sys.platform == "win32" else "ragon")
+    fake_bin.write_text(script("0.9.10"))
+    fake_bin.chmod(0o755)
+    monkeypatch.setattr(
+        AdminUpdatePowerActions, "_ragon_executable", staticmethod(lambda: str(fake_bin))
+    )
+
+    def first(binary: str) -> tuple[bool, str]:
+        Path(binary).write_text(script("0.9.11"))
+        return True, "Updated to 0.9.11."
+
+    monkeypatch.setattr(AdminUpdatePowerActions, "UPDATE_RUNNER", first)
+    assert _run("update.run", {})["fields"]["version"] == "0.9.11"
+
+    monkeypatch.setattr(
+        AdminUpdatePowerActions,
+        "UPDATE_RUNNER",
+        lambda _binary: (update_ok, "Already current." if update_ok else "offline"),
+    )
+    again = _run("update.run", {})
+    assert again["ok"] is update_ok
+
+    rolled = _run("update.rollback", {"nodes": [LOCAL_NODE]})
+    assert rolled["ok"] is True
+    assert rolled["fields"]["items"][0]["version"] == "0.9.10"
+    assert "0.9.10" in fake_bin.read_text()
+    assert not list(fake_bin.parent.glob(".ragon*.keep"))

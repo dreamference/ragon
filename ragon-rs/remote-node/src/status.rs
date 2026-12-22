@@ -8,7 +8,7 @@
 
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ragon_supervisor::json;
 
@@ -136,6 +136,38 @@ fn connect(host: &str, port: u16, timeout: Duration) -> Option<TcpStream> {
 }
 
 /// [`handshake`] with `system` as the system's trust store (tests hand their own CA).
+/// A socket whose reads and writes share one deadline, so a box that sends a byte at a time cannot
+/// hold the handshake past `timeout` (a per-read timeout restarts with every byte).
+struct Deadlined {
+    socket: TcpStream,
+    deadline: Instant,
+}
+
+impl Deadlined {
+    fn left(&self) -> std::io::Result<Duration> {
+        let left = self.deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() { Err(std::io::ErrorKind::TimedOut.into()) } else { Ok(left) }
+    }
+}
+
+impl std::io::Read for Deadlined {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.socket.set_read_timeout(Some(self.left()?))?;
+        self.socket.read(buf)
+    }
+}
+
+impl std::io::Write for Deadlined {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.socket.set_write_timeout(Some(self.left()?))?;
+        self.socket.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.socket.flush()
+    }
+}
+
 pub(crate) fn handshake_under(
     host: &str,
     port: u16,
@@ -144,14 +176,13 @@ pub(crate) fn handshake_under(
     timeout: Duration,
     system: impl FnOnce() -> rustls::RootCertStore,
 ) -> Handshake {
-    let Some(mut socket) = connect(host, port, timeout) else {
+    let Some(socket) = connect(host, port, timeout) else {
         return Handshake::Unreachable;
     };
     let (Some(config), Ok(name)) = (client_config(&expect, system), rustls::pki_types::ServerName::try_from(server_name.to_string())) else {
         return Handshake::Closed;
     };
-    let _ = socket.set_read_timeout(Some(timeout));
-    let _ = socket.set_write_timeout(Some(timeout));
+    let mut socket = Deadlined { socket, deadline: Instant::now() + timeout };
     let Ok(mut tls) = rustls::ClientConnection::new(Arc::new(config), name) else {
         return Handshake::Closed;
     };

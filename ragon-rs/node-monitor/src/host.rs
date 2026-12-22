@@ -804,6 +804,62 @@ mod tests {
         assert!(parse_http_response(b"HTTP/1.0 200 OK\r\n", Duration::ZERO).is_err());
         assert!(parse_http_response(b"garbage\r\n\r\n", Duration::ZERO).is_err());
     }
+
+    #[cfg(unix)]
+    fn resolver(args: &[&str], ms: u64) -> io::Result<CmdOutput> {
+        RealHost::new(PathBuf::from("/")).run_model_resolver("sh", args, Duration::from_millis(ms))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn model_resolver_returns_output_and_exit_status() {
+        let ok = resolver(&["-c", "printf hello"], 5000).unwrap();
+        assert!(ok.success);
+        assert_eq!(ok.stdout, "hello");
+        let failed = resolver(&["-c", "printf partial; exit 3"], 5000).unwrap();
+        assert!(!failed.success);
+        assert_eq!(failed.stdout, "partial");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn model_resolver_refuses_oversize_output_and_non_utf8() {
+        let big = resolver(&["-c", "head -c 40000 /dev/zero"], 5000).unwrap_err();
+        assert_eq!(big.kind(), io::ErrorKind::InvalidData);
+        assert!(resolver(&["-c", "printf '\\377'"], 5000).is_err());
+        // exactly the cap is still accepted
+        let at_cap = resolver(&["-c", "head -c 16384 /dev/zero | tr '\\0' a"], 5000).unwrap();
+        assert_eq!(at_cap.stdout.len(), 16 * 1024);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn model_resolver_times_out_and_reports_a_missing_program() {
+        let started = Instant::now();
+        let err = resolver(&["-c", "sleep 30"], 200).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        assert!(started.elapsed() < Duration::from_secs(10), "the child must be killed, not awaited");
+        let missing = RealHost::new(PathBuf::from("/"))
+            .run_model_resolver("/nonexistent/resolver", &[], Duration::from_secs(1))
+            .unwrap_err();
+        assert_eq!(missing.kind(), io::ErrorKind::NotFound);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_regular_file_refuses_symlinks_and_oversize_files() {
+        let dir = std::env::temp_dir().join(format!("rnm-regular-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("real"), "12345").unwrap();
+        std::os::unix::fs::symlink(dir.join("real"), dir.join("link")).unwrap();
+        let host = RealHost::new(dir.clone());
+        assert_eq!(host.read_regular_file("/real", 5).unwrap(), "12345");
+        assert!(host.read_regular_file("/real", 4).is_err(), "one byte over the cap");
+        assert!(host.read_regular_file("/link", 100).is_err(), "a symlink is never followed");
+        assert!(host.read_regular_file("/", 100).is_err(), "a directory is not a regular file");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 // O_PATH pins a name without opening its data. Reject symlinks before following them, and

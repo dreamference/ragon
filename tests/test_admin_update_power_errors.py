@@ -1,0 +1,307 @@
+"""Error-path tests for the 0.9.11 `update.*` and power handlers (`AdminUpdatePowerActions`)."""
+
+from __future__ import annotations
+
+import http.client
+import json
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from dreamference.admin.root_ticket import RootTicket
+from dreamference.admin.root_ticket_error import RootTicketError
+from dreamference.admin.update_power_actions import (
+    UPDATE_PREV_FILE,
+    UPDATE_ROLL_FILE,
+)
+from dreamference.admin.update_power_actions import AdminUpdatePowerActions as Act
+from dreamference.node.node_api_route import NodeApiRoute
+from dreamference.node.node_identity import NodeIdentity
+
+OWN = "11111111-1111-4111-8111-111111111111"
+PEER = "22222222-2222-4222-8222-222222222222"
+THIRD = "33333333-3333-4333-8333-333333333333"
+
+
+@pytest.fixture
+def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    h = tmp_path / "home"
+    h.mkdir()
+    monkeypatch.setenv("HOME", str(h))
+    monkeypatch.setenv("USERPROFILE", str(h))
+    monkeypatch.delenv("RAGON_ADMIN_JOB_ID", raising=False)
+    monkeypatch.setattr(NodeIdentity, "read", classmethod(lambda _c: OWN))
+    for name in (
+        "RELEASE_CHECK",
+        "UPDATE_RUNNER",
+        "SERVICE_RESTART",
+        "POWER_CALL",
+        "REMOTE_NODE_CALL",
+    ):
+        monkeypatch.setattr(Act, name, None)
+    return h
+
+
+def _job(home: Path, name: str, record: str | None) -> None:
+    folder = home / ".local" / "state" / "dreamference" / "admin-jobs" / name
+    folder.mkdir(parents=True)
+    if record is not None:
+        (folder / "record.json").write_text(record, encoding="utf-8")
+
+
+def test_update_restart_rejects_unknown_group_and_stops_on_first_failure(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    del home
+    assert Act.update_restart({"which": "everything"})["ok"] is False
+    assert Act.update_restart({})["ok"] is False
+    monkeypatch.setattr(Act, "SERVICE_RESTART", lambda unit: (False, f"nope {unit}"))
+    res = Act.update_restart({"which": "web"})
+    assert res["ok"] is False
+    assert res["summary"] == "nope ragon-web.service"
+    assert res["fields"]["restarted"] == []
+    assert res["fields"]["changed"] is False
+
+
+@pytest.mark.parametrize(
+    ("raised", "text"),
+    [(OSError("x"), "unavailable"), (subprocess.TimeoutExpired("systemctl", 30), "timed out")],
+)
+def test_restart_unit_maps_subprocess_errors(
+    raised: Exception, text: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def boom(*_a: Any, **_k: Any) -> Any:
+        raise raised
+
+    monkeypatch.setattr(Act, "SERVICE_RESTART", None)
+    monkeypatch.setattr(subprocess, "run", boom)
+    ok, detail = Act._restart_unit("ragon-web.service")
+    assert ok is False
+    assert text in detail
+
+
+def test_restart_unit_reports_stderr_of_a_failing_systemctl(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    done = subprocess.CompletedProcess([], 5, stdout="", stderr="Unit not found.\n")
+    monkeypatch.setattr(Act, "SERVICE_RESTART", None)
+    monkeypatch.setattr(subprocess, "run", lambda *_a, **_k: done)
+    assert Act._restart_unit("u") == (False, "Unit not found.")
+
+
+def test_invoke_ragon_update_summarises_output_and_maps_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(Act, "UPDATE_RUNNER", None)
+    done = subprocess.CompletedProcess([], 0, stdout="a\n\nUpdated to 0.9.11\n", stderr="")
+    monkeypatch.setattr(subprocess, "run", lambda *_a, **_k: done)
+    assert Act._invoke_ragon_update("ragon") == (True, "Updated to 0.9.11")
+    silent = subprocess.CompletedProcess([], 1, stdout="", stderr="")
+    monkeypatch.setattr(subprocess, "run", lambda *_a, **_k: silent)
+    assert Act._invoke_ragon_update("ragon") == (False, "Update failed.")
+
+    def timeout(*_a: Any, **_k: Any) -> Any:
+        raise subprocess.TimeoutExpired("ragon", 120)
+
+    monkeypatch.setattr(subprocess, "run", timeout)
+    assert Act._invoke_ragon_update("ragon") == (False, "Ragon update timed out.")
+
+    def missing(*_a: Any, **_k: Any) -> Any:
+        raise FileNotFoundError("ragon")
+
+    monkeypatch.setattr(subprocess, "run", missing)
+    assert Act._invoke_ragon_update("ragon") == (False, "Ragon binary is unavailable on this node.")
+
+
+def test_failed_update_run_records_failed_status_and_keeps_version(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(Act, "_ragon_executable", staticmethod(lambda: str(home / "missing")))
+    monkeypatch.setattr(Act, "_installed_version", classmethod(lambda _c: "0.9.10"))
+    monkeypatch.setattr(Act, "UPDATE_RUNNER", lambda _b: (False, "disk full"))
+    res = Act.update_run({})
+    assert res["ok"] is False
+    assert res["fields"] == {
+        "previousVersion": "0.9.10",
+        "version": "0.9.10",
+        "changed": False,
+        "restartNeeded": [],
+    }
+    status = json.loads((home / ".local/share/dreamference/admin/update-status.json").read_text())
+    assert status["state"] == "failed"
+    assert status["detail"] == "disk full"
+
+
+def test_state_json_reads_survive_corrupt_and_non_object_files(home: Path) -> None:
+    state = home / ".local/share/dreamference/admin"
+    state.mkdir(parents=True)
+    assert Act._read_state_json(UPDATE_ROLL_FILE) == {}
+    (state / UPDATE_ROLL_FILE).write_text("{not json", encoding="utf-8")
+    assert Act._read_state_json(UPDATE_ROLL_FILE) == {}
+    (state / UPDATE_ROLL_FILE).write_text("[1, 2]", encoding="utf-8")
+    assert Act._read_state_json(UPDATE_ROLL_FILE) == {}
+    Act._write_state_json(UPDATE_ROLL_FILE, {"nodes": [OWN]})
+    assert Act._read_state_json(UPDATE_ROLL_FILE) == {"nodes": [OWN]}
+    assert not list(state.glob("*.tmp"))
+
+
+def test_local_rollback_without_backup_is_refused_and_copy_failure_is_reported(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(Act, "_ragon_executable", staticmethod(lambda: str(home / "ragon")))
+    refused = Act._local_rollback()
+    assert refused["ok"] is False
+    assert "No previous release backup" in refused["summary"]
+    backup = home / ".ragon.rollback"
+    backup.write_text("old", encoding="utf-8")
+    Act._write_state_json(
+        UPDATE_PREV_FILE,
+        {
+            "previousVersion": "0.9.10",
+            "binaryPath": str(home / "nodir" / "ragon"),
+            "backupPath": str(backup),
+        },
+    )
+    failed = Act._local_rollback()
+    assert failed["ok"] is False
+    assert failed["summary"] == "Could not restore the previous Ragon binary."
+    assert not (home / "nodir").exists()
+
+
+def test_rollback_without_record_is_refused_and_stops_at_first_failing_node(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    del home
+    monkeypatch.setattr(NodeIdentity, "read", classmethod(lambda _c: ""))
+    assert Act.update_rollback({})["ok"] is False
+    monkeypatch.setattr(NodeIdentity, "read", classmethod(lambda _c: OWN))
+    Act._write_state_json(UPDATE_ROLL_FILE, {"nodes": [PEER, THIRD, OWN]})
+    calls: list[str] = []
+
+    def remote(nid: str, sub: str, payload: dict[str, Any]) -> dict[str, Any]:
+        del payload
+        calls.append(f"{nid}:{sub}")
+        return {"ok": False, "summary": "peer down"}
+
+    monkeypatch.setattr(
+        Act,
+        "_local_rollback",
+        classmethod(lambda _c: {"ok": True, "fields": {"version": "0.9.10"}}),
+    )
+    monkeypatch.setattr(Act, "REMOTE_NODE_CALL", remote)
+    res = Act.update_rollback({})
+    # Reverse roll order: own first (ok), then THIRD, which fails and stops the walk.
+    assert calls == [f"{THIRD}:updates:rollback"]
+    assert res["ok"] is False
+    assert res["fields"]["stoppedOn"] == THIRD
+    assert [r["ok"] for r in res["fields"]["items"]] == [True, False]
+
+
+def test_ordered_roll_nodes_puts_own_last_and_drops_blank_entries(
+    monkeypatch: pytest.MonkeyPatch, home: Path
+) -> None:
+    del home
+    assert Act._ordered_roll_nodes([OWN, " ", PEER]) == [PEER, OWN]
+    assert Act._ordered_roll_nodes([PEER]) == [PEER]
+    from dreamference.admin.local_reads import AdminLocalReads
+
+    monkeypatch.setattr(AdminLocalReads, "known_node_ids", staticmethod(list))
+    assert Act._ordered_roll_nodes(None) == [OWN]
+
+
+def test_update_roll_failure_persists_only_the_completed_nodes(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        Act, "REMOTE_NODE_CALL", lambda _n, _s, _p: {"ok": True, "fields": {"version": "0.9.11"}}
+    )
+    monkeypatch.setattr(
+        Act, "update_run", classmethod(lambda _c, _i: {"ok": False, "summary": "bad sig"})
+    )
+    res = Act.update_roll({"nodes": [OWN, PEER]})
+    assert res["ok"] is False
+    assert res["fields"]["completedNodes"] == [PEER]
+    assert res["fields"]["stoppedOn"] == OWN
+    saved = json.loads((home / ".local/share/dreamference/admin" / UPDATE_ROLL_FILE).read_text())
+    assert saved["nodes"] == [PEER]
+
+
+def test_call_remote_update_error_paths(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(Act, "REMOTE_NODE_CALL", None)
+    monkeypatch.setattr(NodeApiRoute, "credential", staticmethod(lambda _n: None))
+    assert (
+        "no readable Admin API key" in Act._call_remote_update(PEER, "updates:run", {})["summary"]
+    )
+    monkeypatch.setattr(NodeApiRoute, "credential", staticmethod(lambda _n: object()))
+
+    def conn_error(*_a: Any, **_k: Any) -> Any:
+        raise http.client.HTTPException("reset")
+
+    monkeypatch.setattr(NodeApiRoute, "send", staticmethod(conn_error))
+    got = Act._call_remote_update(PEER, "updates:run", {})
+    assert got["summary"] == f"Connection to node {PEER} failed."
+    monkeypatch.setattr(
+        NodeApiRoute,
+        "send",
+        staticmethod(lambda *_a, **_k: (409, b'{"error": {"message": "busy"}}')),
+    )
+    assert Act._call_remote_update(PEER, "updates:run", {}) == {"ok": False, "summary": "busy"}
+    monkeypatch.setattr(NodeApiRoute, "send", staticmethod(lambda *_a, **_k: (502, b"<html>")))
+    got = Act._call_remote_update(PEER, "updates:run", {})
+    assert got["summary"] == f"Node {PEER} answered HTTP 502."
+    monkeypatch.setattr(
+        NodeApiRoute,
+        "send",
+        staticmethod(lambda *_a, **_k: (200, b'{"result": {"version": "0.9.11"}}')),
+    )
+    ok = Act._call_remote_update(PEER, "updates:run", {})
+    assert ok["ok"] is True
+    assert ok["fields"] == {"version": "0.9.11"}
+
+
+def test_other_job_running_ignores_own_closed_corrupt_and_recordless_jobs(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert Act._other_job_running() is False  # no jobs folder at all
+    monkeypatch.setenv("RAGON_ADMIN_JOB_ID", "me")
+    _job(home, "me", json.dumps({"state": "running"}))
+    _job(home, "done", json.dumps({"state": "done"}))
+    _job(home, "corrupt", "{oops")
+    _job(home, "norecord", None)
+    _job(home, "list", "[]")
+    assert Act._other_job_running() is False
+    _job(home, "other", json.dumps({"state": "queued"}))
+    assert Act._other_job_running() is True
+
+
+def test_power_refuses_wrong_target_busy_node_and_missing_ticket_key(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    called: list[Any] = []
+
+    def power(*a: Any) -> tuple[bool, str]:
+        called.append(a)
+        return True, "ok"
+
+    monkeypatch.setattr(Act, "POWER_CALL", power)
+    assert Act.node_reboot({"name": PEER})["ok"] is False
+    assert Act.node_reboot({"name": ""})["ok"] is False
+    _job(home, "other", json.dumps({"state": "running"}))
+    busy = Act.node_reboot({"name": OWN})
+    assert busy["ok"] is False
+    assert called == []
+    assert "force=true" in busy["summary"]
+    assert Act.node_shutdown({"name": OWN, "force": True})["ok"] is True
+    assert called[0][1] == ["poweroff", "--force"]
+    # No injected caller: a missing signing key is refused before any root call.
+    monkeypatch.setattr(Act, "POWER_CALL", None)
+
+    def no_key(*_a: Any, **_k: Any) -> Any:
+        raise RootTicketError("node_id")
+
+    monkeypatch.setattr(RootTicket, "issue", staticmethod(no_key))
+    res = Act.node_reboot({"name": OWN, "force": True})
+    assert res["ok"] is False
+    assert "signing key" in res["summary"]

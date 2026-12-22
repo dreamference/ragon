@@ -11,6 +11,7 @@ import argparse
 import base64
 import contextlib
 import json
+import queue
 import socket
 import ssl
 import subprocess
@@ -110,9 +111,26 @@ def sign_in(home: Path, token: str) -> None:
 def read_answer(proc: subprocess.Popen, number: int) -> dict | None:
     """The frame answering request `number`, or None when the server closes or stays silent."""
     assert proc.stdout is not None
+    stdout = proc.stdout
     deadline = time.time() + RPC_WAIT_S
-    while time.time() < deadline:
-        line = proc.stdout.readline()
+    # one reader per process: readline blocks without a timeout, so a silent server would
+    # hold the proof for ever; the frames a reader took are kept for the next call
+    lines: queue.Queue[str] | None = getattr(proc, "frames", None)
+    if lines is None:
+        lines = queue.Queue()
+        proc.frames = lines  # type: ignore[attr-defined]
+
+        def pump(into: queue.Queue[str]) -> None:
+            for line in stdout:
+                into.put(line)
+            into.put("")
+
+        threading.Thread(target=pump, args=(lines,), daemon=True).start()
+    while (left := deadline - time.time()) > 0:
+        try:
+            line = lines.get(timeout=left)
+        except queue.Empty:
+            return None
         if not line:
             return None
         frame = json.loads(line)

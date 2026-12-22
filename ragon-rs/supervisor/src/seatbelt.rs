@@ -293,6 +293,8 @@ mod tests {
         assert_eq!(hidden_paths(&s).iter().filter(|p| p.starts_with("/Users")).count(), 1);
     }
 
+    // The profile is only ever written on macOS; its paths are POSIX there.
+    #[cfg(unix)]
     #[test]
     fn the_worktree_is_writable_after_the_hidden_home_and_its_git_pointer_is_not() {
         let text = profile(&sandbox(true));

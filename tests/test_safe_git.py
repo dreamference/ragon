@@ -61,7 +61,7 @@ def _script(directory: Path, name: str, marker: Path) -> str:
             return hook_path.as_posix()
         return bat_path.as_posix()
     path = directory / name
-    path.write_text(f"#!/bin/sh\necho ran-{name} >> '{marker}'\ncat\n")
+    path.write_text(f"#!/bin/sh\necho ran-{name} >> '{marker}'\ncat\n", encoding="utf-8")
     path.chmod(path.stat().st_mode | stat.S_IXUSR)
     return str(path)
 
@@ -73,8 +73,8 @@ def _hostile(tmp_path: Path) -> tuple[Path, Path]:
     tools.mkdir()
     marker = tmp_path / "marker"
     _plain(repo, "init", "-q")
-    (repo / "a.txt").write_text("one\n")
-    (repo / ".gitattributes").write_text("*.txt filter=evil diff=evil\n")
+    (repo / "a.txt").write_text("one\n", encoding="utf-8")
+    (repo / ".gitattributes").write_text("*.txt filter=evil diff=evil\n", encoding="utf-8")
     _plain(repo, "add", "-A")
     _plain(repo, "commit", "-q", "-m", "init")
     s = {
@@ -101,12 +101,12 @@ def _hostile(tmp_path: Path) -> tuple[Path, Path]:
         f'[remote "origin"]\n\turl = {repo.as_posix()}\n'
         f"\tuploadpack = {s['uploadpack']}\n\treceivepack = {s['uploadpack']}\n"
     )
-    (repo / "a.txt").write_text("one\ntwo changed\n")
+    (repo / "a.txt").write_text("one\ntwo changed\n", encoding="utf-8")
     return repo, marker
 
 
 def _ran(marker: Path) -> str:
-    return marker.read_text() if marker.exists() else ""
+    return marker.read_text(encoding="utf-8") if marker.exists() else ""
 
 
 def test_the_hostile_config_does_run_programs_without_the_hardening(tmp_path):
@@ -169,7 +169,7 @@ def test_hooks_run_by_the_owners_choice(tmp_path):
     _plain(repo, "init", "-q")
     marker = tmp_path / "marker"
     _script(repo / ".git" / "hooks", "pre-commit", marker)
-    (repo / "a.txt").write_text("x\n")
+    (repo / "a.txt").write_text("x\n", encoding="utf-8")
     SafeGit.run(["add", "-A"], repo)
     result = SafeGit.run(
         ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "m"], repo
@@ -245,10 +245,10 @@ def _hostile_system(tmp_path: Path) -> tuple[Path, Path, Path]:
     repo.mkdir(parents=True)
     marker = tmp_path / "marker"
     _plain(repo, "init", "-q")
-    (repo / "a.txt").write_text("one\n")
+    (repo / "a.txt").write_text("one\n", encoding="utf-8")
     _plain(repo, "add", "-A")
     _plain(repo, "commit", "-q", "-m", "init")
-    (repo / "a.txt").write_text("one\ntwo changed\n")
+    (repo / "a.txt").write_text("one\ntwo changed\n", encoding="utf-8")
     s = {
         name: _script(tmp_path, name, marker)
         for name in ("fsmonitor", "ssh", "pager", "cred", "external")
@@ -256,7 +256,8 @@ def _hostile_system(tmp_path: Path) -> tuple[Path, Path, Path]:
     system = tmp_path / "system-gitconfig"
     system.write_text(
         f"[core]\n\tfsmonitor = {s['fsmonitor']}\n\tsshCommand = {s['ssh']}\n\tpager = {s['pager']}\n"
-        f"[credential]\n\thelper = {s['cred']}\n[diff]\n\texternal = {s['external']}\n"
+        f"[credential]\n\thelper = {s['cred']}\n[diff]\n\texternal = {s['external']}\n",
+        encoding="utf-8",
     )
     return repo, system, marker
 
@@ -289,7 +290,7 @@ def test_the_system_config_is_read_but_a_program_it_names_loses_to_the_pins(tmp_
             SafeGit.command(["config", "--get", key], repo), capture_output=True, text=True, env=env
         )
         assert done.stdout.rstrip("\n") == pin, key
-    (system.parent / "autocrlf").write_text("[core]\n\tautocrlf = true\n")
+    (system.parent / "autocrlf").write_text("[core]\n\tautocrlf = true\n", encoding="utf-8")
     done = subprocess.run(
         SafeGit.command(["config", "--get", "core.autocrlf"], repo),
         capture_output=True,
@@ -359,11 +360,11 @@ def test_a_git_proxy_and_a_signing_key_command_in_the_checkout_never_run(tmp_pat
 def test_the_rust_helper_and_the_desktop_app_pin_the_same_keys():
     """The three copies (Rust helper, this module, the desktop app's git.ts) stay in step."""
     root = Path(__file__).resolve().parent.parent
-    rust = (root / "ragon-rs" / "safegit" / "src" / "lib.rs").read_text()
+    rust = (root / "ragon-rs" / "safegit" / "src" / "lib.rs").read_text(encoding="utf-8")
     rust_block = rust.split("pub const FIXED_CONFIG", 1)[1].split("];", 1)[0]
     assert set(re.findall(r'"([^"]+=[^"]*)"', rust_block)) == set(FIXED_CONFIG)
     assert '("GIT_PROXY_COMMAND", "")' in rust
-    ts = (root / "desktop" / "electron" / "src" / "git.ts").read_text()
+    ts = (root / "desktop" / "electron" / "src" / "git.ts").read_text(encoding="utf-8")
     ts_block = ts.split("export const SAFE_CONFIG", 1)[1].split("];", 1)[0]
     ts_keys = {pair.split("=", 1)[0] for pair in re.findall(r'"([^"]+=[^"]*)"', ts_block)}
     program_keys = {

@@ -94,7 +94,7 @@ class Client:
         return status, data if status == 200 else data2, cookies, headers
 
     def signed_in(self) -> bool:
-        return self.call("GET", "/api/auth/browser-session")[0] == 200
+        return self.call("GET", "/")[0] == 200
 
 
 @pytest.fixture(scope="module")
@@ -203,6 +203,7 @@ def test_signing_out_kills_the_old_session_cookie(world):
     # The page asks to be remembered (remember_device): only then does the node answer with the device cookie.
     browser.sign_in("t-real-out", secret, remember_device=True)
     old = dict(browser.cookies)
+    assert browser.signed_in()
     browser.call("DELETE", "/api/admin/v1/access/session")
     replay = loopback()
     replay.cookies = old
@@ -251,7 +252,7 @@ def test_no_pairing_route_exists(world):
 @needs_node
 def test_nothing_is_served_to_a_browser_without_a_session(world):
     browser = loopback()
-    for path in ("/", "/devices", "/api/auth/browser-session"):
+    for path in ("/", "/devices", "/account"):
         assert browser.call("GET", path)[0] in (401, 403, 302, 303), path
 
 

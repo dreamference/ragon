@@ -112,7 +112,7 @@ def test_drops_are_logged_and_notes_stay_outside_the_uploaded_directory(tmp_path
     assert "dropped beta: licence Proprietary" in err
     assert "dropped nodigest: the catalogue gives no source checksum" in err
     assert sorted(p.name for p in (tmp_path / "dist").iterdir()) == [mirror.ARCHIVE_NAME]
-    notes = (tmp_path / "notes" / mirror.EGRESS_NOTES_NAME).read_text()
+    notes = (tmp_path / "notes" / mirror.EGRESS_NOTES_NAME).read_text(encoding="utf-8")
     assert CATALOGUE_URL in notes and PIN in notes
     assert b"vendor.invalid" not in b"".join(mirror.read_archive(archive).values())
 
@@ -220,7 +220,7 @@ def test_verify_requires_a_manifest_and_checked_catalogue(tmp_path, manifest):
 def workflows():
     directory = Path(__file__).resolve().parents[1] / ".github/workflows"
     return [
-        yaml.safe_load((directory / name).read_text())["jobs"]
+        yaml.safe_load((directory / name).read_text(encoding="utf-8"))["jobs"]
         for name in ("release-build.yml", "release.yml")
     ]
 
@@ -667,3 +667,23 @@ def test_verify_bounds_manifest_entries_and_noncanonical_members(tmp_path):
         bad.write_bytes(subprocess.check_output(["zstd", "-qc"], input=raw.getvalue()))
         with pytest.raises(mirror.MirrorError, match="unsafe member"):
             mirror.read_archive(bad)
+
+
+def test_refresh_dates_a_given_commit_by_that_commit_not_by_the_head_of_main(tmp_path):
+    commit = "b" * 40
+    tarball_url = f"https://codeload.github.com/openai/plugins/tar.gz/{commit}"
+
+    def commit_doc(sha: str, date: str) -> bytes:
+        return json.dumps({"sha": sha, "commit": {"committer": {"date": date}}}).encode()
+
+    api = "https://api.github.com/repos/openai/plugins/commits/"
+    transport = Transport(
+        {
+            tarball_url: _upstream_tarball(commit),
+            api + "main": commit_doc("c" * 40, "2026-12-18T10:00:00Z"),
+            api + commit: commit_doc(commit, "2026-10-02T10:00:00Z"),
+        }
+    )
+    doc = mirror.refresh_pins(tmp_path / "pins.json", commit=commit, transport=transport)
+    assert doc["upstream_commit"] == commit
+    assert doc["pinned_date"] == "2026-10-02"

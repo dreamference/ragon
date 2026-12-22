@@ -136,6 +136,9 @@ pub(crate) struct LiveNames {
     primary: String,
     legacy_primary: std::sync::atomic::AtomicBool,
     staging: bool,
+    /// What TLS serves behind the public checks: built once at start, so sessions and lockouts
+    /// live as long as the page, not as long as one refresh.
+    front: Router,
     state: std::sync::RwLock<LiveRoutes>,
 }
 
@@ -147,9 +150,9 @@ struct LiveRoutes {
 }
 
 impl LiveNames {
-    pub(crate) fn open(root: PathBuf, primary: &str, staging: bool) -> Arc<Self> {
+    pub(crate) fn open(root: PathBuf, primary: &str, staging: bool, front: Router) -> Arc<Self> {
         let names = Arc::new(Self {
-            root, primary: primary.to_owned(), staging,
+            root, primary: primary.to_owned(), staging, front,
             legacy_primary: std::sync::atomic::AtomicBool::new(true),
             state: std::sync::RwLock::new(LiveRoutes {
                 stores: BTreeMap::new(), https: Router::new(), http: Router::new(),
@@ -197,7 +200,7 @@ impl LiveNames {
         }
         let names: Vec<String> = stores.keys().cloned().collect();
         let configs = names.iter().filter_map(|name| PublicConfig::new(name, !self.staging)).collect();
-        let https = crate::public::public_router_names(configs, crate::public::deny_router())
+        let https = crate::public::public_router_names(configs, self.front.clone())
             .unwrap_or_else(|| Router::new().fallback(|| async { StatusCode::FORBIDDEN }));
         let http = challenge_router_names_pending(&names, self.root.join("acme-challenge"), Some(self.root.join("acme-pending")))
             .expect("validated host names and a pending directory");
@@ -222,5 +225,36 @@ impl ResolvesServerCert for LiveNames {
     fn resolve(&self, hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
         let name = hello.server_name()?.to_ascii_lowercase();
         self.state.read().ok()?.stores.get(&name)?.resolve(hello)
+    }
+}
+
+#[cfg(test)]
+mod host_of_tests {
+    use super::*;
+
+    fn request(hosts: &[&str]) -> Request {
+        let mut builder = Request::builder().uri("/");
+        for host in hosts {
+            builder = builder.header(header::HOST, *host);
+        }
+        builder.body(axum::body::Body::empty()).unwrap()
+    }
+
+    #[test]
+    fn host_is_lowercased_and_loses_only_port_80() {
+        assert_eq!(host_of(&request(&["Example.COM"])).as_deref(), Some("example.com"));
+        assert_eq!(host_of(&request(&["example.com:80"])).as_deref(), Some("example.com"));
+        assert_eq!(host_of(&request(&["Example.com:8080"])).as_deref(), Some("example.com:8080"));
+    }
+
+    #[test]
+    fn absent_repeated_or_oversized_host_is_none() {
+        assert_eq!(host_of(&request(&[])), None);
+        assert_eq!(host_of(&request(&["a.example", "b.example"])), None);
+        let long = format!("{}.example", "a".repeat(260));
+        assert_eq!(host_of(&request(&[&long])), None);
+        let mut req = request(&[]);
+        req.headers_mut().insert(header::HOST, axum::http::HeaderValue::from_bytes(&[0xff, 0xfe]).unwrap());
+        assert_eq!(host_of(&req), None);
     }
 }

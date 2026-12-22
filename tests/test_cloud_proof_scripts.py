@@ -45,6 +45,21 @@ def test_t16_dry_run_walks_every_phase_and_records_roles_not_hosts(tmp_path):
 
 
 @needs_bash
+def test_t16_stand_prefixes_reach_every_command_of_each_role(tmp_path):
+    done = t16(tmp_path, "--repo", "https://forge.example/t/p.git", "--dry-run", "--out", str(tmp_path / "o"),
+               "--env-prefix", "export HOME=NODESTAND", "--client-env-prefix", "export HOME=CLIENTSTAND",
+               "--consumer-unit", "stand.timer")  # fmt: skip
+    assert done.returncode == 0, done.stderr
+    lines = [line for line in done.stderr.splitlines() if line.startswith("[dry-run] ")]
+    assert lines
+    for line in lines:
+        role = line.split()[1].rstrip(":")
+        want = "CLIENTSTAND" if role == "client" else "NODESTAND"
+        assert f"export HOME={want}; " in line, line
+        assert ("NODESTAND" if want == "CLIENTSTAND" else "CLIENTSTAND") not in line
+
+
+@needs_bash
 def test_t16_phases_share_their_state_without_an_out_argument(tmp_path):
     repo = ("--repo", "https://forge.example/t/p.git", "--dry-run")
     assert t16(tmp_path, *repo, "--phase", "setup").returncode == 0
@@ -125,3 +140,36 @@ def test_row4_probe_counts_only_exit_3_as_refused_and_needs_a_control(
     probe.expect("p", ["sandboxed"], allowed=allowed, control=["bare"], refusal=refusal)
     assert probe.lines[-1].split()[1] == verdict
     assert probe.close() == (0 if verdict == "PASS" else 1)
+
+
+def _fake_ssh(tmp_path, failing):
+    """A stand-in `ssh` that fails a command containing ``failing`` and answers `inactive` to the timer."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    ssh = bin_dir / "ssh"
+    ssh.write_text(
+        '#!/bin/bash\ncase "$*" in *"is-active"*) echo inactive; exit 3 ;; '
+        f"*{failing}*) exit 1 ;; esac\nexit 0\n"
+    )
+    ssh.chmod(0o755)
+    return bin_dir
+
+
+@needs_bash
+def test_t16_cleanup_fails_when_the_environment_was_not_removed(tmp_path):
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "state.env").write_text("T16_ENV=env_1\n")
+    env = {
+        "PATH": f"{_fake_ssh(tmp_path, '*environments*remove')}:/usr/bin:/bin",
+        "HOME": str(tmp_path),
+    }
+    done = subprocess.run(
+        ["bash", str(T16), "--primary", NODES[0], "--secondary", NODES[1], "--phase", "cleanup",
+         "--out", str(out)],
+        capture_output=True, text=True, timeout=60, cwd=tmp_path, check=False, env=env,
+    )  # fmt: skip
+    record = (out / "results.txt").read_text()
+    assert "T16 FAIL environment-removed" in record
+    assert "T16 PASS environment-removed" not in record
+    assert done.returncode == 1

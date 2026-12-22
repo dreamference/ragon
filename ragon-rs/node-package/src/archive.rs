@@ -372,6 +372,64 @@ mod tests {
     }
 
     #[test]
+    fn a_file_that_is_not_a_zip_or_has_no_manifest_is_refused() {
+        let dir = tmp();
+        let zip = dir.join("a.zip");
+        assert!(open(&dir.join("missing.zip")).err().unwrap().contains("could not open"));
+        std::fs::write(&zip, b"this is not a zip").unwrap();
+        assert!(open(&zip).err().unwrap().contains("not a readable zip"));
+        // A valid zip without the manifest entry.
+        use zip::write::SimpleFileOptions;
+        let mut writer = zip::ZipWriter::new(std::fs::File::create(&zip).unwrap());
+        writer.start_file("bin/x.dll", SimpleFileOptions::default()).unwrap();
+        writer.write_all(b"x").unwrap();
+        writer.finish().unwrap();
+        assert!(open(&zip).err().unwrap().contains(&format!("has no {MANIFEST}")));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_oversized_descriptor_is_refused_before_it_is_parsed() {
+        let dir = tmp();
+        let zip = dir.join("a.zip");
+        let mut files = voice_files();
+        let big = vec![b' '; (DESCRIPTOR_CAP as usize) + 1];
+        files[0].1 = &big;
+        write_zip(&zip, &files, None);
+        assert!(open(&zip).err().unwrap().contains("is larger than"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_sidecar_the_manifest_names_but_the_archive_does_not_describe_is_refused() {
+        let dir = tmp();
+        let zip = dir.join("a.zip");
+        let manifest = {
+            write_zip(&zip, &voice_files(), None);
+            let mut m = open(&zip).unwrap().manifest;
+            m.sidecars.push("ghost".into());
+            m.to_json()
+        };
+        write_zip(&zip, &voice_files(), Some(manifest));
+        assert!(open(&zip).err().unwrap().contains("describes"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_entry_that_differs_only_in_case_counts_as_a_duplicate() {
+        let dir = tmp();
+        let zip = dir.join("a.zip");
+        write_zip(&zip, &voice_files(), None);
+        let manifest = open(&zip).unwrap().manifest.to_json();
+        // The manifest lists the program once; the zip carries a second copy that Windows would merge.
+        let mut files = voice_files();
+        files.push(("BIN/VOICE/RAGON-VOICE.EXE", b"MZ other"));
+        write_zip(&zip, &files, Some(manifest));
+        assert!(open(&zip).err().unwrap().contains("twice"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn each_descriptor_needs_its_program_and_its_own_name() {
         let dir = tmp();
         let zip = dir.join("a.zip");
@@ -417,6 +475,94 @@ mod tests {
         let err = stage(&zip, &tree, &dir.join("models")).unwrap_err();
         assert!(err.contains("would replace a file of the release"), "{err}");
         assert_eq!(std::fs::read(tree.join("bin/ragon.exe")).unwrap(), b"release");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod gap_tests {
+    use super::*;
+
+    #[test]
+    fn sums_lines_accept_both_marks_and_skip_lines_without_a_name() {
+        let text = "ABC123  a.zip\r\ndef456 *b.zip\n\nlonelyword\n789abc   \n  0f  c d.zip\n";
+        let sums = parse_sums(text);
+        assert_eq!(sums.get("a.zip").map(String::as_str), Some("abc123"), "checksums are lower-cased, CRLF trimmed");
+        assert_eq!(sums.get("b.zip").map(String::as_str), Some("def456"), "the binary-mode star is dropped");
+        assert!(!sums.contains_key("lonelyword") && !sums.contains_key(""), "{sums:?}");
+        assert_eq!(sums.len(), 3, "{sums:?}");
+    }
+
+    #[test]
+    fn an_empty_sums_text_names_nothing_and_check_sums_refuses_it() {
+        assert!(parse_sums("").is_empty());
+        let dir = std::env::temp_dir().join(format!("ragon-np-gap-{}-{}", std::process::id(), crate::unique_suffix()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.zip");
+        std::fs::write(&file, b"x").unwrap();
+        let err = check_sums(&file, "", "a.zip").unwrap_err();
+        assert!(err.contains("no checksum for a.zip"), "{err}");
+        let err = check_sums(&dir.join("missing.zip"), &format!("{}  missing.zip\n", "0".repeat(64)), "missing.zip").unwrap_err();
+        assert!(err.contains("could not read"), "{err}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn read_capped_accepts_exactly_the_cap_and_refuses_one_byte_more() {
+        assert_eq!(read_capped(&b"abcd"[..], 4, "x").unwrap(), "abcd");
+        let err = read_capped(&b"abcde"[..], 4, "x").unwrap_err();
+        assert_eq!(err, "x is larger than 4 bytes");
+    }
+
+    #[test]
+    fn read_capped_refuses_text_that_is_not_utf8() {
+        let err = read_capped(&[0xff, 0xfe, 0x00][..], 16, "ragon-sidecars.json").unwrap_err();
+        assert!(err.starts_with("could not read ragon-sidecars.json"), "{err}");
+    }
+
+    #[test]
+    fn open_refuses_a_file_that_is_missing_or_not_a_zip() {
+        let dir = std::env::temp_dir().join(format!("ragon-np-gap-{}-{}", std::process::id(), crate::unique_suffix()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let err = open(&dir.join("none.zip")).err().unwrap();
+        assert!(err.contains("could not open"), "{err}");
+        let junk = dir.join("junk.zip");
+        std::fs::write(&junk, b"this is not a zip archive").unwrap();
+        let err = open(&junk).err().unwrap();
+        assert!(err.contains("not a readable zip"), "{err}");
+        assert!(verify_contents(&junk).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn open_refuses_an_archive_without_a_manifest() {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!("ragon-np-gap-{}-{}", std::process::id(), crate::unique_suffix()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.zip");
+        let mut zip = zip::ZipWriter::new(File::create(&path).unwrap());
+        zip.start_file("bin/x.exe", zip::write::SimpleFileOptions::default()).unwrap();
+        zip.write_all(b"MZ").unwrap();
+        zip.finish().unwrap();
+        let err = open(&path).err().unwrap();
+        assert!(err.contains(&format!("has no {MANIFEST}")), "{err}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn verify_contents_names_the_file_whose_bytes_changed_and_accepts_a_good_archive() {
+        use super::testing::*;
+        let dir = std::env::temp_dir().join(format!("ragon-np-gap-{}-{}", std::process::id(), crate::unique_suffix()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let zip = dir.join("a.zip");
+        write_zip(&zip, &voice_files(), None);
+        let manifest = verify_contents(&zip).unwrap();
+        assert_eq!(manifest.sidecars, vec!["voice".to_string()]);
+        let mut files = voice_files();
+        files[3].1 = b"MZ ggmX"; // same length as the listed DLL
+        write_zip(&zip, &files, Some(manifest.to_json()));
+        let err = verify_contents(&zip).unwrap_err();
+        assert!(err.contains("bin/voice/ggml.dll does not match"), "{err}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

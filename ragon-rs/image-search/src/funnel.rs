@@ -205,7 +205,9 @@ impl ImageSearch {
             Ok(scores) if scores.len() == thumbs.len() => {
                 let mut ranked: Vec<(f32, usize)> = scores.into_iter().zip(0..).collect();
                 // Stable on ties, as Python's sort is.
-                ranked.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+                // A NaN score ranks last (and keeps the order total).
+                let key = |s: f32| if s.is_nan() { f32::NEG_INFINITY } else { s };
+                ranked.sort_by(|a, b| key(b.0).total_cmp(&key(a.0)));
                 let mut slots: Vec<Option<(Candidate, Vec<u8>)>> = thumbs.into_iter().map(Some).collect();
                 ranked.into_iter().take(keep).filter_map(|(_, i)| slots[i].take()).collect()
             }
@@ -298,5 +300,44 @@ mod tests {
         let kept = collapse(vec![(cand("a"), png(0)), (cand("b"), png(1)), (cand("c"), b"junk".to_vec())]);
         let urls: Vec<&str> = kept.iter().map(|(c, _)| c.image_url.as_str()).collect();
         assert_eq!(urls, ["a", "c"]);
+    }
+
+    #[test]
+    fn a_nan_score_never_beats_a_real_one_in_the_prefilter() {
+        struct Scores(Vec<f32>);
+        impl Embedder for Scores {
+            fn score(&self, _: &str, _: &[Vec<u8>]) -> Result<Vec<f32>, String> {
+                Ok(self.0.clone())
+            }
+        }
+        let search = ImageSearch {
+            store: Arc::new(Store::open(&std::env::temp_dir().join(format!("funnel-nan-{}", std::process::id()))).unwrap()),
+            searxng: Searxng::new("http://127.0.0.1:1"),
+            embedder: Some(Box::new(Scores(vec![f32::NAN, 0.5, 0.9]))),
+            ranker: None,
+            fetcher: Fetcher::default(),
+        };
+        let thumbs: Vec<(Candidate, Vec<u8>)> = ["a", "b", "c"].iter().map(|u| (cand(u), Vec::new())).collect();
+        let kept = search.prefilter("q", thumbs, 2);
+        let urls: Vec<&str> = kept.iter().map(|(c, _)| c.image_url.as_str()).collect();
+        assert_eq!(urls, ["c", "b"]);
+    }
+
+    #[test]
+    fn shrink_bounds_the_edge_and_returns_undecodable_bytes_unchanged() {
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(THUMB_EDGE_PIXELS * 3, THUMB_EDGE_PIXELS).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let out = shrink(&png.into_inner(), 60);
+        assert!(out.starts_with(b"\xff\xd8\xff"));
+        let small = image::load_from_memory(&out).unwrap();
+        assert!(small.width() <= THUMB_EDGE_PIXELS && small.height() <= THUMB_EDGE_PIXELS);
+        assert_eq!(shrink(b"not an image", 60), b"not an image".to_vec());
+    }
+
+    #[test]
+    fn parallel_map_keeps_input_order_and_handles_empty_input() {
+        let items: Vec<usize> = (0..50).collect();
+        assert_eq!(parallel_map(&items, |i| i * 2), (0..50).map(|i| i * 2).collect::<Vec<_>>());
+        assert!(parallel_map(&[] as &[usize], |i| *i).is_empty());
     }
 }

@@ -11,7 +11,7 @@ use std::sync::Arc;
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 struct Page {
-    page_size: Option<usize>,
+    page_size: Option<String>,
     page_token: Option<String>,
 }
 
@@ -48,7 +48,12 @@ pub(super) fn paginate(uri: &Uri, actor: &str, path: &str, rows: Vec<Value>, now
 fn page(uri: &Uri, actor: &str, path: &str, mut rows: Vec<Value>, now: u64) -> Option<Value> {
     let Query(page) = Query::<Page>::try_from_uri(uri).ok()?;
     rows.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
-    page_rows(page.page_size, page.page_token.as_ref(), actor, path, rows, now)
+    // External text: a sign (`+5`) is as malformed here as on the operations routes.
+    let size = match page.page_size.as_deref() {
+        None => None,
+        Some(text) => Some(crate::ascii_uint::<usize>(text)?),
+    };
+    page_rows(size, page.page_token.as_ref(), actor, path, rows, now)
 }
 
 /// One page of `rows`, in the order given, with a cursor bound to the caller, the path and the rows.
@@ -64,12 +69,23 @@ pub(super) fn page_rows(
     if !(1..=200).contains(&size) {
         return None;
     }
-    let snapshot = rest::intent_digest("page", &json!([actor, path, size, rows]));
+    // The request id of an unreadable row's error is new on every request: it is no part of the rows' identity.
+    let stable: Vec<Value> = rows
+        .iter()
+        .map(|row| {
+            let mut row = row.clone();
+            if let Some(error) = row.get_mut("error").and_then(Value::as_object_mut) {
+                error.remove("requestId");
+            }
+            row
+        })
+        .collect();
+    let snapshot = rest::intent_digest("page", &json!([actor, path, size, stable]));
     let sign = |offset, expiry| rest::intent_digest("cursor", &json!([snapshot, offset, expiry]));
     let start = if let Some(token) = page_token {
         let mut parts = token.split('.');
-        let offset: usize = parts.next()?.parse().ok()?;
-        let expiry: u64 = parts.next()?.parse().ok()?;
+        let offset: usize = crate::ascii_uint(parts.next()?)?;
+        let expiry: u64 = crate::ascii_uint(parts.next()?)?;
         let mac = parts.next()?;
         if parts.next().is_some()
             || expiry <= now
@@ -180,4 +196,111 @@ pub(super) async fn read(
         },
     );
     answer(StatusCode::OK, result)
+}
+
+#[cfg(test)]
+mod page_tests {
+    use super::*;
+
+    fn rows(n: usize) -> Vec<Value> {
+        (0..n).map(|i| json!({"id": format!("r{i}")})).collect()
+    }
+
+    fn next_token(page: &Value) -> String {
+        page["nextPageToken"].as_str().expect("a next page").to_owned()
+    }
+
+    #[test]
+    fn page_size_outside_one_to_two_hundred_is_refused() {
+        assert!(page_rows(Some(0), None, "a", "/p", rows(3), 10).is_none());
+        assert!(page_rows(Some(201), None, "a", "/p", rows(3), 10).is_none());
+        assert!(page_rows(Some(1), None, "a", "/p", rows(3), 10).is_some());
+        assert!(page_rows(Some(200), None, "a", "/p", rows(3), 10).is_some());
+    }
+
+    #[test]
+    fn pages_walk_every_row_once_and_the_last_page_has_no_token() {
+        let all = rows(5);
+        let first = page_rows(Some(2), None, "a", "/p", all.clone(), 10).unwrap();
+        assert_eq!(first["items"], json!(all[0..2]));
+        let t1 = next_token(&first);
+        let second = page_rows(Some(2), Some(&t1), "a", "/p", all.clone(), 11).unwrap();
+        assert_eq!(second["items"], json!(all[2..4]));
+        let t2 = next_token(&second);
+        let last = page_rows(Some(2), Some(&t2), "a", "/p", all.clone(), 12).unwrap();
+        assert_eq!(last["items"], json!(all[4..5]));
+        assert!(last["nextPageToken"].is_null());
+    }
+
+    #[test]
+    fn token_expires_ten_minutes_after_it_was_issued() {
+        let all = rows(3);
+        let first = page_rows(Some(1), None, "a", "/p", all.clone(), 100).unwrap();
+        let token = next_token(&first);
+        assert!(token.split('.').nth(1) == Some("700"));
+        assert!(page_rows(Some(1), Some(&token), "a", "/p", all.clone(), 699).is_some());
+        assert!(page_rows(Some(1), Some(&token), "a", "/p", all, 700).is_none());
+    }
+
+    #[test]
+    fn token_is_bound_to_caller_path_size_and_rows() {
+        let all = rows(4);
+        let token = next_token(&page_rows(Some(2), None, "a", "/p", all.clone(), 10).unwrap());
+        let ok = |actor, path, size, r: Vec<Value>| {
+            page_rows(Some(size), Some(&token), actor, path, r, 11).is_some()
+        };
+        assert!(ok("a", "/p", 2, all.clone()));
+        assert!(!ok("b", "/p", 2, all.clone()));
+        assert!(!ok("a", "/q", 2, all.clone()));
+        assert!(!ok("a", "/p", 1, all.clone()));
+        let mut changed = all;
+        changed[3] = json!({"id": "other"});
+        assert!(!ok("a", "/p", 2, changed));
+    }
+
+    #[test]
+    fn malformed_or_forged_tokens_are_refused() {
+        let all = rows(4);
+        let token = next_token(&page_rows(Some(2), None, "a", "/p", all.clone(), 10).unwrap());
+        let mut parts = token.split('.');
+        let (off, exp, mac) = (parts.next().unwrap(), parts.next().unwrap(), parts.next().unwrap());
+        for bad in [
+            String::new(),
+            "x.y.z".to_owned(),
+            format!("{off}.{exp}"),
+            format!("{off}.{exp}.{mac}.extra"),
+            format!("3.{exp}.{mac}"),
+            format!("{off}.{}.{mac}", exp.parse::<u64>().unwrap() + 1),
+            format!("{off}.{exp}.{}", "0".repeat(mac.len())),
+            // an offset at or past the end is never valid, even when the cursor was signed for it
+            format!("4.{exp}.{mac}"),
+        ] {
+            assert!(
+                page_rows(Some(2), Some(&bad), "a", "/p", all.clone(), 11).is_none(),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn default_page_size_is_fifty_and_empty_rows_give_an_empty_page() {
+        let page = page_rows(None, None, "a", "/p", rows(60), 1).unwrap();
+        assert_eq!(page["items"].as_array().unwrap().len(), 50);
+        assert!(page["nextPageToken"].is_string());
+        let empty = page_rows(None, None, "a", "/p", Vec::new(), 1).unwrap();
+        assert_eq!(empty["items"], json!([]));
+        assert!(empty["nextPageToken"].is_null());
+    }
+
+    #[test]
+    fn paginate_sorts_by_id_and_rejects_unknown_or_bad_query() {
+        let shuffled = vec![json!({"id": "b"}), json!({"id": "a"}), json!({"id": "c"})];
+        let uri: Uri = "/x?pageSize=2".parse().unwrap();
+        let page = paginate(&uri, "a", "/x", shuffled.clone(), 1).unwrap();
+        assert_eq!(page["items"], json!([{"id": "a"}, {"id": "b"}]));
+        for q in ["/x?bogus=1", "/x?pageSize=abc", "/x?pageSize=0"] {
+            let uri: Uri = q.parse().unwrap();
+            assert!(paginate(&uri, "a", "/x", shuffled.clone(), 1).is_none(), "{q}");
+        }
+    }
 }

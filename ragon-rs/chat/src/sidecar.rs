@@ -1143,6 +1143,102 @@ mod radix_plus_tests {
         assert!(SidecarOptions::parse(&args("+8080")).is_err());
         assert!(SidecarOptions::parse(&args("\u{668}080")).is_err());
     }
+
+    #[test]
+    fn supervisor_env_airgap_accepts_only_the_on_words_in_any_case() {
+        for on in ["1", "true", " TRUE ", "On", "yes"] {
+            assert!(supervisor_env_airgapped(Some(on)), "{on:?}");
+        }
+        for off in ["", "0", "false", "off", "no", "2"] {
+            assert!(!supervisor_env_airgapped(Some(off)), "{off:?}");
+        }
+        assert!(!supervisor_env_airgapped(None));
+    }
+
+    #[test]
+    fn the_status_detail_ranks_secondary_then_unconfigured_then_airgap_then_runtime() {
+        use crate::telegram::RuntimeState as R;
+        let up = Some(&R::Answering("bot".into()));
+        assert_eq!(format_status_detail(true, true, true, up, 3), "off (secondary node)");
+        assert_eq!(format_status_detail(false, false, true, up, 3), "off");
+        assert_eq!(format_status_detail(false, true, true, up, 3), "paused (air-gapped)");
+        assert_eq!(
+            format_status_detail(false, true, false, Some(&R::PausedAirgapped), 3),
+            "paused (air-gapped)"
+        );
+        assert_eq!(
+            format_status_detail(false, true, false, up, 2),
+            "on (less private), @bot, 2 paired user(s)"
+        );
+        assert_eq!(
+            format_status_detail(false, true, false, Some(&R::Answering(String::new())), 0),
+            "on (less private), 0 paired user(s)"
+        );
+        assert_eq!(
+            format_status_detail(false, true, false, Some(&R::Retrying), 1),
+            "on (less private), retrying, 1 paired user(s)"
+        );
+        assert_eq!(
+            format_status_detail(false, true, false, Some(&R::Unauthorized), 1),
+            "refused: Telegram refused the bot token"
+        );
+        assert_eq!(
+            format_status_detail(false, true, false, None, 1),
+            "on (less private), connecting, 1 paired user(s)"
+        );
+    }
+
+    #[test]
+    fn the_web_state_dir_prefers_explicit_then_the_node_web_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let node = dir.path().join("node");
+        let home = dir.path().join("home");
+        let explicit = dir.path().join("explicit");
+        std::fs::create_dir_all(&node).unwrap();
+        assert_eq!(resolve_web_state(Some(&explicit), Some(&node), &home), explicit);
+        // No node web folder yet: falls through to the codex-home state dir.
+        assert_eq!(
+            resolve_web_state(None, Some(&node), &home),
+            resolve_web_state(None, None, &home)
+        );
+        std::fs::create_dir_all(node.join("web")).unwrap();
+        assert_eq!(
+            resolve_web_state(None, Some(&node), &home),
+            node.join("web").join(".ragon").join("web")
+        );
+    }
+
+    #[test]
+    fn running_state_reads_the_sidecars_wrapper_and_the_id_keyed_map() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |text: &str| std::fs::write(dir.path().join("sidecars.json"), text).unwrap();
+        write(r#"{"sidecars":[{"id":"x","state":"healthy"},{"id":"y","state":"stopped"}]}"#);
+        assert_eq!(sidecar_running_in_state(dir.path(), "x"), Some(true));
+        assert_eq!(sidecar_running_in_state(dir.path(), "y"), Some(false));
+        assert_eq!(sidecar_running_in_state(dir.path(), "z"), None);
+        write(r#"{"x":{"state":"starting"},"y":{"running":false,"state":"running"},"z":"up"}"#);
+        assert_eq!(sidecar_running_in_state(dir.path(), "x"), Some(true));
+        // An explicit `running` flag wins over the state word.
+        assert_eq!(sidecar_running_in_state(dir.path(), "y"), Some(false));
+        // A non-object entry is not a sidecar record.
+        assert_eq!(sidecar_running_in_state(dir.path(), "z"), None);
+        // A corrupt first file falls through to the second one.
+        write("{not json");
+        std::fs::write(
+            dir.path().join("sidecars-state.json"),
+            r#"[{"id":"x","running":true}]"#,
+        )
+        .unwrap();
+        assert_eq!(sidecar_running_in_state(dir.path(), "x"), Some(true));
+    }
+
+    #[test]
+    fn control_sidecar_refuses_other_actions_and_reports_a_missing_program() {
+        let err = control_sidecar(Path::new("/nonexistent/ragon"), None, "restart", "x").unwrap_err();
+        assert!(err.contains("invalid sidecar action"), "{err}");
+        let err = control_sidecar(Path::new("/nonexistent/ragon"), None, "stop", "x").unwrap_err();
+        assert!(err.starts_with("could not run /nonexistent/ragon"), "{err}");
+    }
 }
 
 #[cfg(test)]

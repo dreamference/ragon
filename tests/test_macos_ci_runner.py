@@ -11,6 +11,7 @@ import json
 import os
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -36,7 +37,7 @@ def workflow(name: str) -> dict:
     Returns:
         dict: The parsed workflow (PyYAML reads the `on` key as True).
     """
-    return yaml.safe_load((WORKFLOWS / name).read_text())
+    return yaml.safe_load((WORKFLOWS / name).read_text(encoding="utf-8"))
 
 
 def hook(tmp_path: Path, name: str) -> Path:
@@ -50,7 +51,10 @@ def hook(tmp_path: Path, name: str) -> Path:
         Path: The copy to run.
     """
     copy = tmp_path / name
-    copy.write_text((RUNNER_DIR / name).read_text().replace(LOCK, str(tmp_path / "mac.lock")))
+    copy.write_text(
+        (RUNNER_DIR / name).read_text(encoding="utf-8").replace(LOCK, str(tmp_path / "mac.lock")),
+        encoding="utf-8",
+    )
     return copy
 
 
@@ -78,7 +82,7 @@ def start(
     if sys.platform == "win32":
         pytest.skip("scripts/macos/ci-runner/*.sh are macOS POSIX bash runner hooks")
     event_path = tmp_path / "event.json"
-    event_path.write_text(json.dumps(payload or {"ref": ref}))
+    event_path.write_text(json.dumps(payload or {"ref": ref}), encoding="utf-8")
     environment = {
         "PATH": os.environ["PATH"],
         "GITHUB_REPOSITORY": repo,
@@ -156,9 +160,9 @@ def test_the_hook_refuses_a_pull_request_payload(tmp_path: Path) -> None:
 
 
 def test_the_hook_waits_for_a_hand_build_and_takes_over_a_stale_ci_lock(tmp_path: Path) -> None:
-    (tmp_path / "mac.lock").write_text("ci run 0 job build since earlier")
+    (tmp_path / "mac.lock").write_text("ci run 0 job build since earlier", encoding="utf-8")
     assert start(tmp_path, "push", "refs/heads/main", "release.yml").returncode == 0
-    text = (RUNNER_DIR / "job-started.sh").read_text()
+    text = (RUNNER_DIR / "job-started.sh").read_text(encoding="utf-8")
     assert "waiting for the Mac's lock" in text
     assert "deadline=$(( $(date +%s) + 3 * 3600 ))" in text
 
@@ -208,10 +212,50 @@ def test_no_workflow_that_reaches_the_mac_runs_on_a_pull_request(name: str) -> N
 
 
 def test_the_setup_keeps_the_runner_unprivileged() -> None:
-    text = (RUNNER_DIR / "setup.sh").read_text()
+    text = (RUNNER_DIR / "setup.sh").read_text(encoding="utf-8")
     assert "is an administrator; refusing" in text
     assert "<key>UserName</key><string>$USER_NAME</string>" in text
     assert 'install -o root -g wheel -m 755 "$here/job-started.sh"' in text
     assert 'chown root:wheel "$RUNNER_DIR/.env"' in text
     assert "self-hosted,macOS,ARM64,mac-mini" in text
     assert "shasum -a 256 -c" in text
+
+
+def path_dependencies(crate: str) -> set[str]:
+    """List the sibling crates a ragon-rs crate needs on disk to resolve.
+
+    Args:
+        crate: The crate's folder name under ragon-rs.
+
+    Returns:
+        set[str]: The folder names of its path dependencies, followed through each of them.
+    """
+    found, todo = set(), [crate]
+    while todo:
+        manifest = ROOT / "ragon-rs" / todo.pop() / "Cargo.toml"
+        data = tomllib.loads(manifest.read_text(encoding="utf-8"))
+        kinds = ("dependencies", "dev-dependencies", "build-dependencies")
+        tables = [
+            t.get(kind, {}) for t in (data, *data.get("target", {}).values()) for kind in kinds
+        ]
+        specs = [spec for table in tables for spec in table.values() if isinstance(spec, dict)]
+        paths = {(manifest.parent / s["path"]).resolve().name for s in specs if "path" in s}
+        todo.extend(paths - found)
+        found |= paths
+    return found
+
+
+def test_the_mac_job_runner_step_copies_every_crate_the_supervisor_needs():
+    """The step builds a copy outside the checkout, where a missing sibling crate stops cargo."""
+    steps = [s for job in workflow("build-clients.yml")["jobs"].values() for s in job["steps"]]
+    (step,) = [s for s in steps if s.get("name") == "Node job runner and its Seatbelt profile"]
+    copies = [
+        line.split() for line in step["run"].splitlines() if line.strip().startswith("cp -R ")
+    ]
+    copied = {
+        arg.removeprefix("ragon-rs/")
+        for line in copies
+        for arg in line
+        if arg.startswith("ragon-rs/")
+    }
+    assert copied == {"supervisor"} | path_dependencies("supervisor")

@@ -5,6 +5,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "fresh_machine_check.py"
 spec = importlib.util.spec_from_file_location("fresh_machine_check", SCRIPT)
 assert spec and spec.loader
@@ -47,6 +49,20 @@ def test_the_first_failing_step_stops_the_run_with_exit_one():
     assert check.main(BASE, run, lambda line: None) == 1
     assert not any("ragon update" in c for c in calls)
     assert "docker rm -f" in calls[-1]
+
+
+@pytest.mark.parametrize(
+    ("command", "label"),
+    [("apt-get", "install tools"), ("printf %s", "write stand-in"), ("nohup", "start stand-in")],
+)
+def test_setup_failure_blocks_before_steps_and_removes_container(command, label):
+    calls, run = recorder(fail_on=command)
+    lines = []
+    assert check.main(BASE, run, lines.append) == check.BLOCKED
+    assert lines == [f"BLOCKED: {label}: boom"]
+    assert command in calls[-2]
+    assert "docker rm -f" in calls[-1]
+    assert all("bash -lc" not in call for call in calls)
 
 
 def test_no_container_tool_is_blocked_not_failed():

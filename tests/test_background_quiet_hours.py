@@ -27,7 +27,9 @@ from dreamference.swe_bench.swe_bench_harness import SweBenchHarness
 
 def _config(tmp_path: Path, span: str | None) -> Path:
     path = tmp_path / "dreamference.toml"
-    path.write_text("" if span is None else f'[background]\nquiet_hours = "{span}"\n')
+    path.write_text(
+        "" if span is None else f'[background]\nquiet_hours = "{span}"\n', encoding="utf-8"
+    )
     return path
 
 
@@ -95,7 +97,7 @@ def test_the_node_file_wins_over_the_workspace_and_override(tmp_path, node_confi
     monkeypatch.chdir(tmp_path)
     local_file = _config(tmp_path, "10:00-11:00")
     monkeypatch.setenv("DREAMFERENCE_CONFIG_PATH", str(local_file))
-    node_config.write_text('[background]\nquiet_hours = "22:00-06:00"\n')
+    node_config.write_text('[background]\nquiet_hours = "22:00-06:00"\n', encoding="utf-8")
     assert BackgroundQuietHours.refusal("index", _at(23))
     assert not BackgroundQuietHours.refusal("index", _at(10))
 
@@ -109,7 +111,7 @@ def test_the_node_file_wins_over_the_workspace_and_override(tmp_path, node_confi
     ],
 )
 def test_all_real_start_paths_refuse_before_work(tmp_path, node_config, clock, config):
-    node_config.write_text(config)
+    node_config.write_text(config, encoding="utf-8")
     engine = ContextEngine(workspace_root=str(tmp_path))
     with (
         patch.object(engine, "collect_files") as collect,
@@ -126,7 +128,7 @@ def test_all_real_start_paths_refuse_before_work(tmp_path, node_config, clock, c
 
 
 def test_benchmark_smoke_rechecks_admission_before_grading(node_config, clock, capsys):
-    node_config.write_text('[background]\nquiet_hours = "22:00-06:00"')
+    node_config.write_text('[background]\nquiet_hours = "22:00-06:00"', encoding="utf-8")
     clock.return_value = _at(21, 59)
 
     def installed_version():
@@ -146,7 +148,7 @@ def test_benchmark_smoke_rechecks_admission_before_grading(node_config, clock, c
 
 
 def test_index_refresh_is_skipped_inside_the_hours(node_config, clock, tmp_path):
-    node_config.write_text('[background]\nquiet_hours = "22:00-06:00"')
+    node_config.write_text('[background]\nquiet_hours = "22:00-06:00"', encoding="utf-8")
     notes: list[str] = []
     with (
         patch.object(NightShiftRunner.index, "executable", return_value="code"),
@@ -160,7 +162,7 @@ def test_index_refresh_is_skipped_inside_the_hours(node_config, clock, tmp_path)
 
 
 def test_night_shift_rechecks_after_waiting_for_idle(node_config, clock, tmp_path, capsys):
-    node_config.write_text('[background]\nquiet_hours = "22:00-06:00"')
+    node_config.write_text('[background]\nquiet_hours = "22:00-06:00"', encoding="utf-8")
     clock.return_value = _at(21, 59)
 
     def wait(*args):
@@ -191,7 +193,9 @@ def test_night_shift_rechecks_after_waiting_for_idle(node_config, clock, tmp_pat
 
 
 def test_energy_runner_reads_and_changes_only_the_selected_node(node_config, monkeypatch):
-    node_config.write_text('[night]\nwindow = "01:00-07:00"\n[background]\nother = true\n')
+    node_config.write_text(
+        '[night]\nwindow = "01:00-07:00"\n[background]\nother = true\n', encoding="utf-8"
+    )
     monkeypatch.setattr(NodeIdentity, "read", lambda: "node-1")
     show = {"action": "energy.show", "inputs": {"node": "node-1", "period": "7d"}}
     save = {
@@ -233,14 +237,16 @@ def test_energy_runner_reads_and_changes_only_the_selected_node(node_config, mon
     answer = AdminRunner.run(save, airgapped=False)
     assert answer["ok"] and "To undo, set 22:00-06:00 UTC" in answer["summary"]
     assert BackgroundQuietHours.read() is None
-    assert "[night]" in node_config.read_text() and "other = true" in node_config.read_text()
+    assert "[night]" in node_config.read_text(
+        encoding="utf-8"
+    ) and "other = true" in node_config.read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("monitor_binary", [None, "/mock/monitor"])
 def test_quiet_hours_load_and_clear_with_telemetry_unavailable(
     node_config, monkeypatch, monitor_binary
 ):
-    node_config.write_text('[background]\nquiet_hours = "22:00-06:00"')
+    node_config.write_text('[background]\nquiet_hours = "22:00-06:00"', encoding="utf-8")
     monkeypatch.setattr(NodeIdentity, "read", lambda: "node-1")
     show = {"action": "energy.show", "inputs": {"node": "node-1", "period": "24h"}}
     clear = {

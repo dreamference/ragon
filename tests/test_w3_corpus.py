@@ -13,7 +13,7 @@ W3 = Path(__file__).parent / "data" / "sidecar_conformance" / "w3"
 sys.path.insert(0, str(W3))
 import w3_corpus  # noqa: E402
 
-MANIFEST = json.loads((W3 / "librispeech-test-clean-manifest.json").read_text())
+MANIFEST = json.loads((W3 / "librispeech-test-clean-manifest.json").read_text(encoding="utf-8"))
 
 
 def test_the_wav_conversion_follows_the_documented_convention(tmp_path):
@@ -42,7 +42,7 @@ def _synthetic_tree(root, ids):
         folder = root / speaker / chapter
         folder.mkdir(parents=True, exist_ok=True)
         (folder / f"{uid}.flac").write_bytes(f"flac{n}".encode())
-        with (folder / f"{speaker}-{chapter}.trans.txt").open("a") as handle:
+        with (folder / f"{speaker}-{chapter}.trans.txt").open("a", encoding="utf-8") as handle:
             handle.write(f"{uid} WORDS NUMBER {n}\n")
         reads[folder / f"{uid}.flac"] = [((n + i) % 20 - 10) / 10.0 for i in range(16000 * 3)]
     return reads
@@ -67,7 +67,7 @@ def test_build_draws_exactly_the_audited_ids_and_records_the_digest_bytes(tmp_pa
         assert clip["sha256"] == hashlib.sha256(data).hexdigest()
         assert len(data) == 44 + clip["seconds"] * 16000 * 2
         assert set(clip["from"]) <= set(w3_corpus.CLIP_SOURCE_IDS)
-    assert json.loads((out / "manifest.json").read_text()) == manifest
+    assert json.loads((out / "manifest.json").read_text(encoding="utf-8")) == manifest
 
 
 def test_build_refuses_an_archive_missing_an_audited_id(tmp_path):

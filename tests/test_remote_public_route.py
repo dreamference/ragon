@@ -17,11 +17,14 @@ import pytest
 
 from dreamference.remote import RemoteBox, RemotePublicRoute, RemoteTunnel
 from dreamference.remote.remote_public_route import (
+    _FORWARD_PORTS,
     PROXY_V2_SIGNATURE,
     PUBLIC_READY_MARK,
     PUBLIC_REMOVED_MARK,
+    PUBLIC_TUNNEL_PORT,
 )
 from dreamference.remote.remote_public_route_error import PublicRouteError
+from dreamference.remote.remote_settings import RemoteSettings
 from tests.remote_haproxy_standin import StandInHaproxy, client_hello, server_name_of
 
 BOX = "relay.example.org"
@@ -42,8 +45,8 @@ def _secret_file(tmp_path, monkeypatch):
 def _golden(name: str, text: str) -> None:
     path = GOLDEN / name
     if os.environ.get("RAGON_UPDATE_GOLDEN"):
-        path.write_text(text)
-    assert text == path.read_text(), f"{name} differs from its golden file"
+        path.write_text(text, encoding="utf-8")
+    assert text == path.read_text(encoding="utf-8"), f"{name} differs from its golden file"
 
 
 def _done(argv, out="", code=0, err=""):
@@ -223,7 +226,7 @@ def test_the_box_scripts_are_valid_bash(script, tmp_path):
         else RemotePublicRoute.remove_script()
     )
     path = tmp_path / f"{script}.sh"
-    path.write_text(text)
+    path.write_text(text, encoding="utf-8")
     result = subprocess.run(["bash", "-n", str(path)], capture_output=True, text=True, check=False)
     assert result.returncode == 0, result.stderr
 
@@ -427,9 +430,9 @@ def test_failed_setup_and_removal_resume_without_claiming_existing_resources(tmp
     keys = root / "var/lib/ragon-tunnel/.ssh/authorized_keys"
     for path in (config, drop, keys):
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("original")
+        path.write_text("original", encoding="utf-8")
     rules = root / "rules"
-    rules.write_text("80/tcp\n")
+    rules.write_text("80/tcp\n", encoding="utf-8")
     scripts = {
         "sshd": "exit 0",
         "id": "exit 0",
@@ -455,7 +458,7 @@ done""",
     }
     for name, script in scripts.items():
         binary = commands / name
-        binary.write_text("#!/bin/sh\n" + script + "\n")
+        binary.write_text("#!/bin/sh\n" + script + "\n", encoding="utf-8")
         binary.chmod(0o700)
     env = {
         **os.environ,
@@ -489,12 +492,12 @@ done""",
 
     (root / "invalid").touch()
     assert setup().returncode != 0
-    assert config.read_text() == "original"
+    assert config.read_text(encoding="utf-8") == "original"
     (root / "invalid").unlink()
     result = setup()
     assert result.returncode == 0, result.stderr
     assert PUBLIC_READY_MARK in result.stdout
-    assert sorted(rules.read_text().splitlines()) == ["443/tcp", "80/tcp"]
+    assert sorted(rules.read_text(encoding="utf-8").splitlines()) == ["443/tcp", "80/tcp"]
     assert setup().returncode == 0
     (root / "restart-fails").touch()
     failed = run(RemotePublicRoute.remove_script())
@@ -503,9 +506,9 @@ done""",
     result = run(RemotePublicRoute.remove_script())
     assert result.returncode == 0, result.stderr
     assert PUBLIC_REMOVED_MARK in result.stdout
-    assert rules.read_text().splitlines() == ["80/tcp"]
+    assert rules.read_text(encoding="utf-8").splitlines() == ["80/tcp"]
     assert not (root / "deleted").exists()
-    assert all(path.read_text() == "original" for path in (config, drop, keys))
+    assert all(path.read_text(encoding="utf-8") == "original" for path in (config, drop, keys))
 
 
 @pytest.mark.parametrize("destination", ["-invalid", "", "two words"])
@@ -612,7 +615,7 @@ def test_the_node_file_is_owner_only_and_replaced_atomically(_secret_file):
         assert _secret_file.parent.stat().st_mode & 0o777 == 0o700
     other = "f" * 64
     assert RemotePublicRoute.write_route_secret(other)
-    assert _secret_file.read_text() == other + "\n"
+    assert _secret_file.read_text(encoding="utf-8") == other + "\n"
     assert [p.name for p in _secret_file.parent.iterdir()] == ["route-secret"], (
         "no temporary file is left"
     )
@@ -626,7 +629,7 @@ def test_setup_puts_the_same_secret_on_the_box_and_in_the_node_file(monkeypatch,
     assert RemotePublicRoute.setup(BOX, PUBLIC, KEY)
     with tarfile.open(fileobj=io.BytesIO(calls[0][1]), mode="r:gz") as tar:
         cfg = tar.extractfile("haproxy.cfg").read().decode()
-    on_node = _secret_file.read_text().strip()
+    on_node = _secret_file.read_text(encoding="utf-8").strip()
     assert len(on_node) == 64 and cfg.count(on_node) == 2
     import os
 
@@ -658,9 +661,9 @@ def test_setup_is_false_when_the_secret_cannot_be_saved_on_the_node(monkeypatch)
 def test_each_setup_makes_a_new_secret(monkeypatch, _secret_file):
     _seam(monkeypatch)
     assert RemotePublicRoute.setup(BOX, PUBLIC, KEY)
-    first = _secret_file.read_text()
+    first = _secret_file.read_text(encoding="utf-8")
     assert RemotePublicRoute.setup(BOX, PUBLIC, KEY)
-    assert _secret_file.read_text() != first
+    assert _secret_file.read_text(encoding="utf-8") != first
 
 
 def test_the_box_installs_the_configuration_for_root_only():
@@ -690,3 +693,76 @@ def test_box_loopback_ports_of_the_features_are_distinct() -> None:
 
     ports = [BOX_TUNNEL_PORT, BOX_HOOKS_TUNNEL_PORT, PUBLIC_TUNNEL_PORT, PUBLIC_HTTP_TUNNEL_PORT]
     assert len(set(ports)) == len(ports)
+
+
+def test_setup_keeps_the_hooks_route_when_hooks_are_on(monkeypatch, _secret_file):
+    """`remote hooks on` then `web public setup`: the box keeps the hooks backend and its permitlisten."""
+    import io
+    import tarfile
+
+    from dreamference.remote.remote_settings import BOX_HOOKS_TUNNEL_PORT
+
+    hooks = "hooks.example.org"
+    monkeypatch.setattr(RemoteSettings, "read", classmethod(lambda cls: {"hooks_name": hooks}))
+    monkeypatch.setattr(RemotePublicRoute, "_tunnel_forwards_hooks", classmethod(lambda cls: True))
+    calls = _seam(monkeypatch)
+    assert RemotePublicRoute.setup(BOX, PUBLIC, KEY)
+    with tarfile.open(fileobj=io.BytesIO(calls[0][1]), mode="r:gz") as tar:
+        cfg = tar.extractfile("haproxy.cfg").read().decode()
+        keys = tar.extractfile("authorized_keys").read().decode()
+    assert f"use_backend hooks if {{ req.ssl_sni -i {hooks} }}" in cfg
+    assert f"backend hooks\n    server tunnel 127.0.0.1:{BOX_HOOKS_TUNNEL_PORT}" in cfg
+    assert f'permitlisten="127.0.0.1:{BOX_HOOKS_TUNNEL_PORT}"' in keys
+    # The hooks backend must not share the public backend's listener (it expects send-proxy-v2).
+    assert BOX_HOOKS_TUNNEL_PORT != PUBLIC_TUNNEL_PORT
+    hooks_line = cfg.split("backend hooks\n", 1)[1].splitlines()[0]
+    public_line = cfg.split("backend public\n", 1)[1].splitlines()[0]
+    assert f":{BOX_HOOKS_TUNNEL_PORT}" in hooks_line and "send-proxy" not in hooks_line
+    assert f":{PUBLIC_TUNNEL_PORT} send-proxy-v2" in public_line
+    assert keys.count("permitlisten") == len(_FORWARD_PORTS) + 1
+
+
+def test_setup_adds_no_hooks_route_when_hooks_are_off(monkeypatch, _secret_file):
+    import io
+    import tarfile
+
+    monkeypatch.setattr(RemoteSettings, "read", classmethod(lambda cls: {"dns_name": BOX}))
+    calls = _seam(monkeypatch)
+    assert RemotePublicRoute.setup(BOX, PUBLIC, KEY)
+    with tarfile.open(fileobj=io.BytesIO(calls[0][1]), mode="r:gz") as tar:
+        cfg = tar.extractfile("haproxy.cfg").read().decode()
+        keys = tar.extractfile("authorized_keys").read().decode()
+    assert "backend hooks" not in cfg and "use_backend hooks" not in cfg
+    assert keys.count("permitlisten") == len(_FORWARD_PORTS)
+
+
+def test_setup_stops_before_upload_when_the_installed_tunnel_lacks_the_hooks_forward(
+    monkeypatch, tmp_path
+):
+    """An existing hooks unit that still forwards 8444 must not get a relay pointing at 8445."""
+    from dreamference.remote.remote_settings import HOOKS_PORT
+    from dreamference.remote.remote_tunnel import RemoteTunnel
+
+    monkeypatch.setattr(
+        RemoteSettings, "read", classmethod(lambda cls: {"hooks_name": "hooks.example.org"})
+    )
+    unit = tmp_path / "tunnel.service"
+    monkeypatch.setattr(RemoteTunnel, "unit_path", classmethod(lambda cls: unit))
+    calls = _seam(monkeypatch)
+    unit.write_text(f"ExecStart=ssh -R 127.0.0.1:8444:127.0.0.1:{HOOKS_PORT}\n")
+    assert not RemotePublicRoute.setup(BOX, PUBLIC, KEY)
+    assert calls == []
+    unit.unlink()
+    assert not RemotePublicRoute.setup(BOX, PUBLIC, KEY)
+    assert calls == []
+    unit.write_text(f"ExecStart=ssh -R 127.0.0.1:8445:127.0.0.1:{HOOKS_PORT}\n")
+    assert RemotePublicRoute.setup(BOX, PUBLIC, KEY)
+
+
+def test_setup_rejects_a_public_name_equal_to_the_hooks_name(monkeypatch):
+    hooks = "hooks.example.org"
+    monkeypatch.setattr(RemoteSettings, "read", classmethod(lambda cls: {"hooks_name": hooks}))
+    monkeypatch.setattr(RemotePublicRoute, "_tunnel_forwards_hooks", classmethod(lambda cls: True))
+    calls = _seam(monkeypatch)
+    assert not RemotePublicRoute.setup(BOX, hooks, KEY)
+    assert calls == []

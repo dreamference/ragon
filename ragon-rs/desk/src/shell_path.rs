@@ -272,4 +272,19 @@ mod tests {
         assert_eq!(Platform::Unix.directories("/r"), ["/r/bin", "/r/extra/bin"]);
         assert_eq!(Platform::Windows.directories(r"C:\r"), [r"C:\r\bin", r"C:\r\Scripts", r"C:\r\extra\Scripts"]);
     }
+
+    #[test]
+    fn shell_path_refuses_bad_arguments_and_a_missing_desk_directory() {
+        let home = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().to_string_lossy().into_owned();
+        assert_eq!(run_shell_path(&[], Some(home.path())), 2, "no folder");
+        assert_eq!(run_shell_path(&[path.clone(), "--view".into()], Some(home.path())), 2, "a flag without its word");
+        assert_eq!(run_shell_path(&[path.clone(), "--mode".into(), "code".into()], Some(home.path())), 2, "an unknown flag");
+        assert_eq!(run_shell_path(&[path.clone(), "--view".into(), "code".into(), "x".into()], Some(home.path())), 2, "trailing argument");
+        assert_eq!(run_shell_path(&[path.clone()], None), 2, "no tools directory");
+        assert_eq!(run_shell_path(&[path.clone()], Some(Path::new(""))), 2, "an empty tools directory");
+        assert_eq!(run_shell_path(&[path.clone(), "--view".into(), "code".into()], Some(home.path())), 0, "a code view prints nothing but succeeds");
+        assert_eq!(run_shell_path(&[path, "--view".into(), "files".into()], Some(home.path())), 0);
+    }
 }

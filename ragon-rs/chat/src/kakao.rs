@@ -1129,6 +1129,93 @@ mod tests {
         assert_eq!(KakaoConfig::load(&dir).unwrap().users.into_iter().collect::<Vec<_>>(), ["ok"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn a_nonce_is_short_plain_text() {
+        assert!(valid_nonce("ab-9_Z"));
+        assert!(valid_nonce(&"a".repeat(64)));
+        assert!(!valid_nonce(&"a".repeat(65)));
+        for bad in ["", "a b", "a.b", "a/b", "é", "a\n"] {
+            assert!(!valid_nonce(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_text_is_cut_on_a_character_count_with_one_ellipsis() {
+        assert_eq!(cut("abc", 3), "abc");
+        assert_eq!(cut("abcd", 3), "ab…");
+        assert_eq!(cut("가나다라", 3), "가나…");
+        assert_eq!(cut("", 1), "");
+        assert_eq!(cut("ab", 1), "…");
+    }
+
+    #[test]
+    fn a_skill_request_needs_a_plain_user_key_and_reads_the_rest_loosely() {
+        let parse = |v: Value| Request::parse(v.to_string().as_bytes());
+        let full = parse(json!({ "requestId": "top", "userRequest": { "user": { "id": "u1" }, "utterance": "hi", "callbackUrl": "https://x.test/cb", "block": { "id": "b1" }, "requestId": "inner", "timestamp": 1700000000 } })).unwrap();
+        assert_eq!((full.user.as_str(), full.utterance.as_str(), full.block.as_str()), ("u1", "hi", "b1"));
+        assert_eq!(full.callback.as_deref(), Some("https://x.test/cb"));
+        assert_eq!(full.id.as_deref(), Some("inner"), "the user request's id wins over the top-level one");
+        assert_eq!(full.timestamp.as_deref(), Some("1700000000"));
+        let bare = parse(json!({ "requestId": "top", "timestamp": "t1", "userRequest": { "user": { "id": "u1" }, "callbackUrl": "" } })).unwrap();
+        assert_eq!((bare.utterance.as_str(), bare.block.as_str(), bare.callback.clone()), ("", "", None));
+        assert_eq!((bare.id.as_deref(), bare.timestamp.as_deref()), (Some("top"), Some("t1")));
+        assert!(parse(json!({ "userRequest": { "user": { "id": "u1" }, "requestId": "", "timestamp": "" } })).is_some_and(|r| r.id.is_none() && r.timestamp.is_none()));
+        for bad in [json!({}), json!({ "userRequest": {} }), json!({ "userRequest": { "user": { "id": 5 } } }), json!({ "userRequest": { "user": { "id": "a:b" } } }), json!({ "userRequest": { "user": { "id": ".." } } })] {
+            assert!(parse(bad.clone()).is_none(), "{bad}");
+        }
+        assert!(Request::parse(b"not json").is_none());
+    }
+
+    #[test]
+    fn flatten_keeps_an_unclosed_link_and_a_bare_image_label() {
+        assert_eq!(flatten("[a](b"), "[a](b");
+        assert_eq!(flatten("[](https://x.test)"), "https://x.test");
+        assert_eq!(flatten("![alt](https://x.test/i.png)"), "alt (https://x.test/i.png)");
+        assert_eq!(flatten("~~~\n# not a heading\n~~~"), "# not a heading");
+        assert_eq!(flatten("   \n\n"), "");
+    }
+
+    fn pairing_scratch(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("ragon-kakao-pair-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_pairing_code_is_eight_digits_works_once_and_needs_kakao_on() {
+        let dir = pairing_scratch("once");
+        assert!(issue_pairing_code(&dir).is_err(), "no pairing code while Kakao is off");
+        KakaoConfig::new("bot1").save(&dir).unwrap();
+        let code = issue_pairing_code(&dir).unwrap();
+        assert!(code.len() == 8 && code.bytes().all(|b| b.is_ascii_digit()));
+        assert!(!take_pairing_code(&dir, "1234567"), "short");
+        assert!(!take_pairing_code(&dir, &format!("{code}0")), "long");
+        assert!(!take_pairing_code(&dir, "abcdefgh"));
+        assert!(take_pairing_code(&dir, &code));
+        assert!(!take_pairing_code(&dir, &code), "a code is spent by its first use");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_expired_pairing_code_and_a_withdrawn_one_do_not_pair() {
+        let dir = pairing_scratch("expiry");
+        KakaoConfig::new("bot1").save(&dir).unwrap();
+        let old = issue_pairing_code(&dir).unwrap();
+        let file = pairing_dir(&dir).join("pairing").join(ragon_web_server::auth::sha256_hex(&old));
+        std::fs::write(&file, json!({ "expires": now_secs() - 1 }).to_string()).unwrap();
+        assert!(!take_pairing_code(&dir, &old), "past its expiry");
+        assert!(!file.exists(), "an expired code is still consumed");
+        std::fs::write(&file, "not json").unwrap();
+        assert!(!take_pairing_code(&dir, &old), "an unreadable record pairs nobody");
+        let live = issue_pairing_code(&dir).unwrap();
+        withdraw_pairing_codes(&dir).unwrap();
+        assert!(!take_pairing_code(&dir, &live));
+        withdraw_pairing_codes(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(withdraw_pairing_codes(&dir).is_ok(), "nothing to withdraw is fine");
+    }
 }
 
 #[cfg(test)]

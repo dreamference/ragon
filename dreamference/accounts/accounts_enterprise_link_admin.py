@@ -85,8 +85,9 @@ class AccountsEnterpriseLinkAdmin:
         if result == NO_PASSWORD:
             raise EnterpriseError(
                 "no-password",
-                "That admin account has no password yet, and this step needs one. Set a password for it, then "
-                "repeat the command.",
+                f"That admin account has no password yet, and this step needs one. Run "
+                f"`ragon-admin node user reset {user['username']}` and sign in once to set a "
+                f"password for it, then repeat the command.",
             )
         if result == LOCKED:
             raise EnterpriseError(

@@ -35,7 +35,7 @@ def _token(text="cf-secret-token\n"):
 
     path = Path(module.CLOUDFLARE_TOKEN_FILE).expanduser()
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text)
+    path.write_text(text, encoding="utf-8")
     path.chmod(0o600)
     return path
 
@@ -325,7 +325,7 @@ def _write_account(text, staging=False):
     host = "acme-staging-v02.api.letsencrypt.org" if staging else "acme-v02.api.letsencrypt.org"
     folder = RemotePublicCertificate.folder(staging) / "accounts" / host / module.ACCOUNT_ID
     folder.mkdir(parents=True, exist_ok=True)
-    (folder / "account.json").write_text(text)
+    (folder / "account.json").write_text(text, encoding="utf-8")
 
 
 @pytest.mark.parametrize(
@@ -408,7 +408,7 @@ def test_a_lego_run_that_fails_or_leaves_no_certificate_is_false(monkeypatch):
     _commands(monkeypatch)
     assert RemotePublicCertificate.obtain(BOX) is False, "exit 0 but no file"
     RemotePublicCertificate.files(BOX)[0].parent.mkdir(parents=True)
-    RemotePublicCertificate.files(BOX)[0].write_text("crt")
+    RemotePublicCertificate.files(BOX)[0].write_text("crt", encoding="utf-8")
     assert RemotePublicCertificate.obtain(BOX) is True
 
 
@@ -571,7 +571,7 @@ def test_a_serve_that_never_shows_the_new_leaf_is_false_after_the_wait(monkeypat
 def test_the_served_certificate_is_due_when_it_differs_from_legos(monkeypatch):
     crt = RemotePublicCertificate.files(BOX)[0]
     crt.parent.mkdir(parents=True)
-    crt.write_text(ssl.DER_cert_to_PEM_cert(b"one"))
+    crt.write_text(ssl.DER_cert_to_PEM_cert(b"one"), encoding="utf-8")
     assert RemotePublicCertificate.due(BOX) is True, "nothing served yet"
     RemoteSettings.write_private("server/tls.crt", ssl.DER_cert_to_PEM_cert(b"one"))
     assert RemotePublicCertificate.due(BOX) is False
@@ -620,8 +620,8 @@ def test_the_timers_state_is_systemds_word_or_unknown(monkeypatch):
 def test_remote_public_certificate_install_serves_what_lego_left_on_disk(monkeypatch, tmp_path):
     certificate = tmp_path / "box.crt"
     key = tmp_path / "box.key"
-    certificate.write_text("CERT-PEM")
-    key.write_text("KEY-PEM")
+    certificate.write_text("CERT-PEM", encoding="utf-8")
+    key.write_text("KEY-PEM", encoding="utf-8")
     served = []
     monkeypatch.setattr(
         RemotePublicCertificate, "files", classmethod(lambda cls, name: (certificate, key))

@@ -15,6 +15,7 @@ FILES = [
     "dreamference/accounts/accounts_enterprise_recheck_admin.py",
     "dreamference/accounts/accounts_migrate.py",
     "dreamference/accounts/accounts_service.py",
+    "dreamference/cli/dreamference_cli_controller.py",
     "dreamference/cli/emergency_cmds.py",
     "dreamference/node/node_job_sender.py",
     "dreamference/vllm_server/model_gate_service.py",

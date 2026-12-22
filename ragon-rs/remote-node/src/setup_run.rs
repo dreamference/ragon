@@ -57,8 +57,13 @@ pub fn inputs(
         .to_ascii_lowercase()
         .trim_matches('.')
         .to_string();
-    if !box_deploy::valid_dns_name(&dns_name) || !dns_name.contains('.') {
-        return Err((2, format!("{dns_name:?} is not a DNS name. Give the box's public name, e.g. remote.example.org.")));
+    // A dotted address has a numeric last label: no top-level domain is numeric (the Linux check).
+    let numeric_tld = dns_name.rsplit('.').next().is_some_and(|label| !label.is_empty() && label.bytes().all(|b| b.is_ascii_digit()));
+    if !box_deploy::valid_dns_name(&dns_name) || !dns_name.contains('.') || numeric_tld {
+        return Err((2, format!("{dns_name:?} is not a DNS name (an address is refused: remote access writes none down). Give the box's public name, e.g. remote.example.org.")));
+    }
+    if let Some(rule) = unsafe_host_reason(&dns_name) {
+        return Err((2, format!("{dns_name} {rule}. Nothing was set up.")));
     }
     if !ca::in_scope(&dns_name, &scope) {
         return Err((2, format!("{dns_name} is not under the CA scope {scope}.")));
@@ -89,6 +94,26 @@ pub fn inputs(
 
 /// What `setup` will change, said before anything is done (the Linux `plan_lines`, with the
 /// supervisor's sidecars where Linux has a container and a user unit).
+/// Which rule the box's name breaks (`RemoteSettings.unsafe_host_reason`, spec §4.1 step 2, R17 F1):
+/// a name only a node's overlay name may have (`ragon-`, `mightling-`), or one equal to, under or
+/// above the overlay domain, which the node's CA would then sign for. The client's join refuses
+/// the same names, so a box under one could never be enrolled. `name` is lower-case, no trailing dot.
+fn unsafe_host_reason(name: &str) -> Option<String> {
+    if NODE_PEER_PREFIXES.iter().any(|prefix| name.starts_with(prefix)) {
+        return Some("starts with ragon- or mightling-, a name only a node's overlay name may have".to_string());
+    }
+    let domain = OVERLAY_DOMAIN;
+    if name == domain {
+        Some(format!("is the overlay domain {domain}"))
+    } else if name.ends_with(&format!(".{domain}")) {
+        Some(format!("lies under the overlay domain {domain}"))
+    } else if domain.ends_with(&format!(".{name}")) {
+        Some(format!("lies above the overlay domain {domain}"))
+    } else {
+        None
+    }
+}
+
 pub fn plan_lines(inputs: &Inputs) -> Vec<String> {
     let dns = &inputs.dns_name;
     vec![
@@ -248,13 +273,35 @@ pub fn serve_certificate(dirs: &RemoteDirs, public: bool, issued: (&Path, &Path)
     if public && served.0.is_file() && served.1.is_file() {
         return Ok(());
     }
-    for (from, to) in [(issued.0, &served.0), (issued.1, &served.1)] {
-        let text = std::fs::read_to_string(from).map_err(|e| format!("Cannot read {}: {e}", from.display()))?;
-        if std::fs::read_to_string(to).ok().as_deref().map(str::trim_end) != Some(text.trim_end()) {
-            crate::setup::write_private(&dirs.server, to, text.trim_end()).map_err(|e| e.0)?;
+    // Both new files are written in full beside the pair in use before either replaces it (the key
+    // first, as `public_cert::serve` does): a write that fails never leaves a certificate that is
+    // not its key's, which the control plane would refuse to load at its next start.
+    let mut staged: Vec<(PathBuf, &PathBuf)> = Vec::new();
+    let staging = (|| -> Result<(), String> {
+        for (from, to) in [(issued.1, &served.1), (issued.0, &served.0)] {
+            let text = std::fs::read_to_string(from).map_err(|e| format!("Cannot read {}: {e}", from.display()))?;
+            if std::fs::read_to_string(to).ok().as_deref().map(str::trim_end) != Some(text.trim_end()) {
+                let new = to.with_file_name(format!("{}.new", to.file_name().unwrap_or_default().to_string_lossy()));
+                crate::setup::write_private(&dirs.server, &new, text.trim_end()).map_err(|e| e.0)?;
+                staged.push((new, to));
+            }
+        }
+        Ok(())
+    })();
+    if let Err(error) = staging {
+        staged.iter().for_each(|(new, _)| drop(std::fs::remove_file(new)));
+        return Err(error);
+    }
+    let mut moved = Ok(());
+    for (new, to) in &staged {
+        if moved.is_ok() {
+            moved = crate::ca::replace(new, to).map_err(|e| e.to_string());
+        }
+        if moved.is_err() {
+            let _ = std::fs::remove_file(new);
         }
     }
-    Ok(())
+    moved
 }
 
 #[cfg(test)]

@@ -1145,4 +1145,114 @@ mod tests {
         assert!(policy.rule("voice").enabled && policy.default.enabled);
         assert_eq!((policy.gpu_budget_mb(Tier::Small), policy.gpu_budget_mb(Tier::Large)), (Some(2048), Some(4096)));
     }
+
+    #[test]
+    fn an_id_is_short_lower_case_and_does_not_start_with_a_hyphen() {
+        assert!(id_ok("a") && id_ok("web-2") && id_ok(&"a".repeat(32)));
+        for bad in ["", &"a".repeat(33), "-a", "A", "a_b", "a.b", "a b", "a/b", "é", "a\n"] {
+            assert!(!id_ok(bad), "{bad:?}");
+        }
+        assert!(id_ok("a-"), "a trailing hyphen is allowed");
+        assert!(id_ok("0"), "so is a leading digit");
+    }
+
+    #[test]
+    fn only_the_forge_ssh_key_has_a_fixed_port() {
+        assert_eq!(fixed_port(Some("forge-ssh")), Some(2222));
+        assert_eq!(fixed_port(Some("Forge-SSH")), None);
+        assert_eq!(fixed_port(Some("search")), None);
+        assert_eq!(fixed_port(None), None);
+    }
+
+    #[test]
+    fn a_descriptor_refuses_each_malformed_part_and_names_it() {
+        let minimal = |extra: &str| format!(r#"{{"schema": 1, "id": "x", "program": "p"{extra}}}"#);
+        let port = |body: &str| minimal(&format!(r#", "ports": [{body}]"#));
+        let cases = [
+            (r#"{"id": "x", "program": "p"}"#.to_string(), "no \"schema\""),
+            (r#"{"schema": "1", "id": "x", "program": "p"}"#.to_string(), "not a whole number"),
+            (r#"{"schema": 1, "program": "p"}"#.to_string(), "no \"id\""),
+            (r#"{"schema": 1, "id": 5, "program": "p"}"#.to_string(), "\"id\" is not a string"),
+            (r#"{"schema": 1, "id": "x"}"#.to_string(), "no \"program\""),
+            ("[]".to_string(), "no \"schema\""),
+            ("not json".to_string(), "x.json: "),
+            (minimal(r#", "ports": {}"#), "\"ports\" is not a list"),
+            (port(r#"{"name": "a", "port": 1}, {"name": "a", "port": 2}"#), "named twice"),
+            (port(r#"{"name": "a"}"#), "0 is not a port"),
+            (port(r#"{"name": "a", "port": 0}"#), "0 is not a port"),
+            (port(r#"{"name": "a", "port": 65536}"#), "65536 is not a port"),
+            (port(r#"{"name": "a", "port": "80"}"#), "not a whole number"),
+            (port(r#"{"name": "a", "port": 80, "bind": "any"}"#), "neither loopback nor lan"),
+            (port(r#"{"name": "a", "port": 80, "advertise": "search"}"#), "advertised but listens on loopback"),
+            (port(r#"{"name": "a", "port": 2223, "bind": "lan", "advertise": "forge-ssh"}"#), "must be 2222"),
+            (minimal(r#", "health": {"kind": "ping"}"#), "is not http, tcp or process"),
+            (minimal(r#", "health": {"kind": "tcp", "port": "none"}"#), "not in \"ports\""),
+            (minimal(r#", "health": {}"#), "no \"kind\""),
+            (minimal(r#", "args": "x""#), "\"args\" is not a list"),
+            (minimal(r#", "args": [1]"#), "an argument is not a string"),
+            (minimal(r#", "env": []"#), "\"env\" is not an object"),
+            (minimal(r#", "env": {"A": 1}"#), "env A is not a string"),
+            (minimal(r#", "network": "wide""#), "is not local, outbound or confined"),
+            (format!(r#"{{"schema": 1, "id": "x", "program": "p", "network": "confined", "ports": [{{"name": "a", "port": 80, "bind": "lan"}}]}}"#), "confined sidecar is reached on loopback only"),
+            (minimal(r#", "gpu": {}"#), "gpu needs \"vram_reserve_mb\""),
+            (minimal(r#", "gpu": {"vram_reserve_mb": "1"}"#), "not a whole number"),
+            (minimal(r#", "start_timeout_s": -1"#), "not a whole number"),
+            (minimal(r#", "args": ["{port}"]"#), "placeholder {port}"),
+            (minimal(r#", "args": ["{gpu_device}"]"#), "placeholder {gpu_device}"),
+            (minimal(r#", "env": {"A": "{port:zz}"}"#), "placeholder {port:zz}"),
+            (minimal(r#", "args": ["{bogus:a}"]"#), "placeholder {bogus:a}"),
+        ];
+        for (text, needle) in cases {
+            let e = Descriptor::parse(&text, "x.json").unwrap_err();
+            assert!(e.starts_with("x.json: ") && e.contains(needle), "{text}: {e}");
+        }
+    }
+
+    #[test]
+    fn a_descriptor_keeps_its_defaults_when_it_says_little() {
+        let d = Descriptor::parse(r#"{"schema": 1, "id": "x", "program": "p", "gpu": null, "health": {"kind": "process"}}"#, "x.json").unwrap();
+        assert_eq!((d.label.as_str(), d.network, d.vram_reserve_mb), ("x", Network::Local, None));
+        assert_eq!((d.health, d.health_timeout, d.start_timeout, d.stop_grace), (Health::Process, HEALTH_TIMEOUT, Duration::from_secs(60), Duration::from_secs(5)));
+        let t = Descriptor::parse(r#"{"schema": 1, "id": "x", "program": "p", "ports": [{"name": "a", "port": 5}], "health": {"kind": "tcp", "port": "a", "timeout_s": 9}, "gpu": {"vram_reserve_mb": 0}, "args": ["{gpu_device}", "{port}", "{port:a}"]}"#, "x.json").unwrap();
+        assert_eq!((t.health, t.health_timeout, t.vram_reserve_mb), (Health::Tcp { port: "a".into() }, Duration::from_secs(9), Some(0)));
+        assert_eq!(place_gpu("--device {gpu_device} {gpu_device}", true), "--device auto auto");
+        assert_eq!(place_gpu("--device {gpu_device}", false), "--device cpu");
+        assert_eq!(place_gpu("none", true), "none");
+    }
+
+    #[test]
+    fn placeholders_are_read_up_to_an_unclosed_brace() {
+        assert_eq!(placeholders("a {b} c {d:e}"), ["b", "d:e"]);
+        assert_eq!(placeholders("{a}{b}"), ["a", "b"]);
+        assert_eq!(placeholders("{a"), Vec::<&str>::new());
+        assert_eq!(placeholders("}{"), Vec::<&str>::new());
+        assert_eq!(placeholders("{}"), [""]);
+        assert!(check_placeholders("{}", &[], false).is_err(), "an empty placeholder names nothing");
+        assert!(check_placeholders("plain } text", &[], false).is_ok());
+    }
+
+    #[test]
+    fn the_policy_and_the_settings_refuse_wrong_types_and_missing_budgets() {
+        let policy = |text: &str| Policy::parse(text, "policy.json").unwrap_err();
+        assert!(policy(r#"{"default": {"share_mb": 1, "shed_rank": 1}}"#).contains("no \"budget_mb\""));
+        assert!(policy(r#"{"budget_mb": {"64": 1}, "default": {"share_mb": 1, "shed_rank": 1}}"#).contains("no budget for 128"));
+        assert!(policy(r#"{"budget_mb": {"64": 1, "128": 1}}"#).contains("no \"default\""));
+        assert!(policy(r#"{"budget_mb": {"64": 1, "128": 1}, "default": {"share_mb": 1}}"#).contains("no \"shed_rank\""));
+        assert!(policy(r#"{"budget_mb": {"64": 1, "128": 1}, "default": {"share_mb": 1, "shed_rank": 4294967296}}"#).contains("shed_rank too large"));
+        assert!(policy(r#"{"budget_mb": {"64": 1, "128": 1}, "default": {"share_mb": 1, "shed_rank": 1, "enabled": "yes"}}"#).contains("enabled is not true or false"));
+        assert!(policy(r#"{"budget_mb": {"64": 1, "128": 1}, "default": {"share_mb": 1, "shed_rank": 1, "start": {"64": "never"}}}"#).contains("neither always nor on_demand"));
+        assert!(policy(r#"{"budget_mb": {"64": 1, "128": 1}, "default": {"share_mb": 1, "shed_rank": 1}, "sidecars": []}"#).contains("\"sidecars\" is not an object"));
+        assert!(policy(r#"{"budget_mb": {"64": 1, "128": 1}, "gpu_budget_mb": {"64": 1}, "default": {"share_mb": 1, "shed_rank": 1}}"#).contains("no gpu budget for 128"));
+        let ok = Policy::parse(r#"{"budget_mb": {"64": 10, "128": 10}, "default": {"share_mb": 1, "shed_rank": 1}, "sidecars": {"off": {"share_mb": 99, "enabled": false}}}"#, "p").unwrap();
+        assert!(!ok.rule("off").enabled, "a sidecar that is off is not promised memory, so 99 over a budget of 10 loads");
+        let settings = |text: &str| Settings::parse(text, "sidecars.json").unwrap_err();
+        assert!(settings("[]").contains("not an object"));
+        assert!(settings(r#"{"a": {"enabled": "no"}}"#).contains("a.enabled is not true or false"));
+        assert!(settings(r#"{"a": {"share_mb": "5"}}"#).contains("not a whole number"));
+        assert!(settings(r#"{"a": {"ports": []}}"#).contains("a.ports is not an object"));
+        assert!(settings(r#"{"a": {"ports": {"p": "1"}}}"#).contains("a.ports.p is not a port"));
+        assert!(settings(r#"{"a": {"ports": {"p": 0}}}"#).contains("0 is not a port"));
+        assert!(Settings::parse("  \n", "s").is_ok() && Settings::parse("{}", "s").is_ok());
+    }
 }
+

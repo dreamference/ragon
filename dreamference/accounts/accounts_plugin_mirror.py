@@ -12,6 +12,7 @@ import subprocess
 import tarfile
 import time
 import urllib.parse
+import zlib
 from collections.abc import Callable
 from datetime import UTC, datetime
 from http import HTTPStatus
@@ -42,6 +43,7 @@ MAX_PLUGINS: Final[int] = 2048
 MAX_INSTALLED_PER_USER: Final[int] = 512
 DEFAULT_PAGE_LIMIT: Final[int] = 200
 MAX_PAGE_LIMIT: Final[int] = 200
+MAX_PAGE_DIGITS: Final[int] = 12
 FEATURED_LIMIT: Final[int] = 12
 SUGGESTED_LIMIT: Final[int] = 20
 TICKET_TTL_S: Final[int] = 300
@@ -266,7 +268,7 @@ class AccountsPluginMirror:
                 if len(raw) > MAX_MEMBER_BYTES:
                     continue
                 meta = cls._inspect_bundle_manifest(stem, raw)
-            except (OSError, tarfile.TarError, ValueError):
+            except (OSError, EOFError, zlib.error, tarfile.TarError, ValueError):
                 continue
             if meta is not None:
                 local[stem] = {**meta, "bundle": raw, "sha256": cls._sha256(raw)}
@@ -505,9 +507,9 @@ class AccountsPluginMirror:
     ) -> tuple[list[dict[str, Any]], str | None] | None:
         raw_limit = query.get("limit", [str(DEFAULT_PAGE_LIMIT)])[0]
         raw_token = query.get("pageToken", ["0"])[0]
-        if not raw_limit.isascii() or not raw_limit.isdecimal():
+        if not raw_limit.isascii() or not raw_limit.isdecimal() or len(raw_limit) > MAX_PAGE_DIGITS:
             return None
-        if not raw_token.isascii() or not raw_token.isdecimal():
+        if not raw_token.isascii() or not raw_token.isdecimal() or len(raw_token) > MAX_PAGE_DIGITS:
             return None
         limit = max(1, min(MAX_PAGE_LIMIT, int(raw_limit)))
         start = int(raw_token)

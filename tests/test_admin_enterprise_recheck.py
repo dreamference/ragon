@@ -239,3 +239,13 @@ def test_the_listing_gives_the_stable_id_and_whether_a_password_exists(env):
     assert users["ana"]["hasPassword"] is False
     assert users["ana"]["userId"] == str(row["user_id"]) != "ana"
     assert users["root"]["hasPassword"] is True
+
+
+@pytest.mark.parametrize("text", ["1_2", "\u0663", "\uff12\uff14"])
+def test_the_recheck_interval_is_plain_ascii_digits(text: str) -> None:
+    from dreamference.accounts.accounts_enterprise_error import EnterpriseError
+    from dreamference.admin.enterprise_recheck import AdminEnterpriseRecheck
+
+    with pytest.raises(EnterpriseError):
+        AdminEnterpriseRecheck.whole(text)
+    assert AdminEnterpriseRecheck.whole("6") == 6

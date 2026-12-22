@@ -114,10 +114,10 @@ def test_mint_needs_root_and_writes_what_the_helper_reads(tmp_path):
     assert not Path(emergency.code_file).exists()
     Path(emergency.fails_file).parent.mkdir(parents=True, mode=0o755)
     Path(emergency.fails_file).parent.chmod(0o755)
-    Path(emergency.fails_file).write_text("4\n")
+    Path(emergency.fails_file).write_text("4\n", encoding="utf-8")
     code = emergency.mint(euid=0)
     assert code.isdigit() and len(code) == 8
-    digest, expires = Path(emergency.code_file).read_text().split()
+    digest, expires = Path(emergency.code_file).read_text(encoding="utf-8").split()
     assert digest == hashlib.sha256(code.encode()).hexdigest()
     assert int(expires) == NOW + CODE_TTL_S
     assert oct(Path(emergency.code_file).stat().st_mode & 0o777) == "0o600"
@@ -242,11 +242,25 @@ def test_gate_address_reads_what_find_primary_writes():
 def test_restart_stops_the_server_then_starts_it_on_the_configured_port(tmp_path, monkeypatch):
     log = tmp_path / "calls"
     fake = tmp_path / "ragon-admin"
-    fake.write_text(f'#!/bin/sh\necho "$*" >> {log}\n')
+    fake.write_text(f'#!/bin/sh\necho "$*" >> {log}\n', encoding="utf-8")
     fake.chmod(0o755)
     monkeypatch.setattr(emergency_module, "_admin_argv", lambda *args: [str(fake), *args])
     subprocess.run(restart_argv(8123), check=True, timeout=30)
-    assert log.read_text().splitlines() == ["server stop --port 8123", "server start --port 8123"]
+    assert log.read_text(encoding="utf-8").splitlines() == [
+        "server stop --port 8123",
+        "server start --port 8123",
+    ]
+
+
+def test_a_restart_that_cannot_start_answers_with_an_error_not_a_crash(tmp_path):
+    emergency, _ = make(tmp_path)
+
+    def unwritable(_argv: list[str]) -> None:
+        raise PermissionError("emergency-restart.log")
+
+    emergency.spawn = unwritable
+    answer = emergency.answer("restart", json.dumps({"code": "12345678"}))
+    assert answer["ok"] is False and "emergency-restart.log" in answer["error"]
 
 
 def test_a_failed_restore_says_why_and_does_not_take_over(tmp_path):
@@ -502,3 +516,8 @@ def test_the_page_keeps_the_promote_result_and_disables_its_forms(tmp_path):
     assert page["result"] == "now primary", "the 404 of the next status read must not replace it"
     assert page["primary"] == "This node" and page["disabled"] is True
     assert page["requests"] == ["GET /api/emergency", "POST /api/emergency/promote"]
+
+
+@pytest.mark.parametrize("port", ["²", "٣", "\uff18\uff10\uff18\uff10"])
+def test_a_primary_url_with_a_non_ascii_port_is_refused_not_a_crash(port):
+    assert parse_primary_url(f"https://primary.lan:{port}") is None

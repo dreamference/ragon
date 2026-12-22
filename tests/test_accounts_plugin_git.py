@@ -3,6 +3,8 @@
 import io
 import json
 import shutil
+import subprocess
+import sys
 import tarfile
 
 import pytest
@@ -121,14 +123,20 @@ needs_git = pytest.mark.skipif(shutil.which("git") is None, reason="git is not i
 
 @needs_git
 def test_bare_repository_is_built_cached_and_pruned(tmp_path):
-    git = AccountsPluginGit(tmp_path / "cache")
+    cache = tmp_path / "cache"
+    git = AccountsPluginGit(cache)
     plugins = {"alpha": {"bundle": _tar([("plugin.json", b"{}")]), "category": None}}
+    legacy = cache / "one.git"
+    (legacy / "info").mkdir(parents=True)
+    (legacy / "HEAD").touch()
+    (legacy / "info" / "refs").touch()
     bare = git.ensure_bare_repo("one", plugins)
-    assert bare == tmp_path / "cache" / "one.git" and (bare / "info" / "refs").is_file()
+    assert bare == cache / "v2-one.git" and (bare / "info" / "refs").is_file()
+    assert not legacy.exists()
     assert git.ensure_bare_repo("one", plugins) == bare
     stale = bare
     other = git.ensure_bare_repo("two", plugins)
-    assert other.name == "two.git" and not stale.exists()
+    assert other.name == "v2-two.git" and not stale.exists()
     assert list((tmp_path / "cache").glob("tmp*")) == []
 
 
@@ -142,7 +150,8 @@ def test_read_object_serves_only_allowed_existing_files(tmp_path):
     assert content_type.startswith("text/plain") and head.startswith(b"ref: refs/heads/main")
     assert git.read_object("config", "d", plugins) is None
     assert git.read_object(LOOSE, "d", plugins) is None  # allowed name, no such object
-    bare = tmp_path / "cache" / "d.git"
+    bare = git.ensure_bare_repo("d", plugins)
+    assert bare is not None
     (bare / "packed-refs").unlink(missing_ok=True)
     (bare / "packed-refs").symlink_to(tmp_path / "outside")
     (tmp_path / "outside").write_text("secret")
@@ -168,3 +177,99 @@ def test_marketplace_file_lists_each_plugin_with_defaults(tmp_path):
     assert [e["name"] for e in entries] == ["a", "b"]
     assert entries[0]["category"] == "Dev" and entries[1]["category"] == "General"
     assert entries[1]["policy"] == {"installation": "AVAILABLE", "authentication": "ON_INSTALL"}
+
+
+def _mode_bundle(members: dict) -> bytes:
+    """A .tar.gz with `name -> (content, mode)`."""
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w:gz") as tar:
+        for name, (data, mode) in members.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            info.mode = mode
+            tar.addfile(info, io.BytesIO(data))
+    return raw.getvalue()
+
+
+def _cloned(tmp_path, members):
+    """Materializes one plugin and clones it the way a client would (from the bare repo)."""
+    store = AccountsPluginGit(tmp_path / "cache")
+    bare = store.ensure_bare_repo("a" * 64, {"demo": {"bundle": _mode_bundle(members)}})
+    assert bare is not None
+    out = tmp_path / "clone"
+    subprocess.run(["git", "clone", "-q", str(bare), str(out)], check=True, capture_output=True)
+    return out / "plugins" / "demo"
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
+@pytest.mark.parametrize(
+    "extra_members",
+    [
+        pytest.param({}, id="staged-only"),
+        pytest.param(
+            {"fixture/.git/hooks/sample": (b"sample", 0o755)},
+            id="unstaged-executable",
+        ),
+    ],
+)
+def test_an_executable_member_stays_executable(tmp_path, extra_members):
+    plugin = _cloned(
+        tmp_path, {"bin/run.sh": (b"#!/bin/sh\n", 0o755), "a.txt": (b"x", 0o644), **extra_members}
+    )
+    files = subprocess.run(
+        ["git", "ls-files", "--stage"],
+        cwd=plugin,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.splitlines()
+    assert {name: mode for mode, _, _, name in map(str.split, files)} == {
+        "a.txt": "100644",
+        "bin/run.sh": "100755",
+    }
+    if sys.platform != "win32":
+        assert (plugin / "bin" / "run.sh").stat().st_mode & 0o111
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
+def test_executable_mode_survives_case_insensitive_directory_alias(tmp_path, monkeypatch):
+    run_git = AccountsPluginGit._run_git
+
+    def run_git_with_case_insensitive_checkout(args, cwd, *, stdin=None):
+        result = run_git(args, cwd, stdin=stdin)
+        if args[0] == "init":
+            run_git(["config", "core.filemode", "false"], cwd)
+            run_git(["config", "core.ignorecase", "true"], cwd)
+            # Model the directory spelling already used by the first member.
+            tools = cwd / "plugins" / "demo" / "tools"
+            if not (tools / "run.sh").exists():
+                alias = tools.with_name("TOOLS")
+                (alias / "run.sh").rename(tools / "run.sh")
+                alias.rmdir()
+        return result
+
+    monkeypatch.setattr(
+        AccountsPluginGit, "_run_git", staticmethod(run_git_with_case_insensitive_checkout)
+    )
+    plugin = _cloned(
+        tmp_path, {"tools/readme.txt": (b"x", 0o644), "TOOLS/run.sh": (b"#!/bin/sh\n", 0o755)}
+    )
+    files = run_git(["ls-files", "--stage"], plugin).decode().splitlines()
+    assert {name: mode for mode, _, _, name in map(str.split, files)} == {
+        "tools/readme.txt": "100644",
+        "tools/run.sh": "100755",
+    }
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
+def test_a_gitignore_in_the_bundle_does_not_drop_its_files(tmp_path):
+    plugin = _cloned(
+        tmp_path,
+        {
+            ".gitignore": (b"dist/\n*.log\n", 0o644),
+            "dist/main.js": (b"1", 0o644),
+            "x.log": (b"2", 0o644),
+        },
+    )
+    assert (plugin / "dist" / "main.js").read_bytes() == b"1"
+    assert (plugin / "x.log").read_bytes() == b"2"

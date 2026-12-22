@@ -5,8 +5,8 @@ import { choose, confirm, follow, followDelay, moveRequest, start, stepLines, ty
 import { moveText as t } from "./text";
 
 /** The view of one wizard page, with no hooks: the page and the tests share it. */
-export function MoveBody({ state, primary, accounts = true, onPick, onStart, onBack, onProof }: {
-  state: MoveState; primary: string; accounts?: boolean; onPick(target: string): void; onStart(): void; onBack(): void; onProof(password: string): void;
+export function MoveBody({ state, primary, accounts = true, name = id => id, onPick, onStart, onBack, onProof }: {
+  state: MoveState; primary: string; accounts?: boolean; name?(id: string): string; onPick(target: string): void; onStart(): void; onBack(): void; onProof(password: string): void;
 }) {
   return <section className="admin-move">
     <h2>{t.title}</h2>
@@ -16,7 +16,7 @@ export function MoveBody({ state, primary, accounts = true, onPick, onStart, onB
       <label>{t.choose}{" "}
         <select {...askAnchor("nodes", "node.primary")} data-admin-control="nodes.move-target" disabled={!!state.blocked} defaultValue="" onChange={e => onPick(e.target.value)}>
           <option value="" disabled />
-          {state.candidates.map(id => <option key={id} value={id}>{id}</option>)}
+          {state.candidates.map(id => <option key={id} value={id}>{name(id)}</option>)}
         </select></label>
     </>}
     {state.phase === "confirm" && <>
@@ -30,7 +30,7 @@ export function MoveBody({ state, primary, accounts = true, onPick, onStart, onB
       <label>{accounts ? t.stepUp : t.localConfirm(primary)} <input name="password" required type={accounts ? "password" : "text"} autoComplete={accounts ? "current-password" : "off"} /></label>
       <button data-admin-control="nodes.move-confirm" type="submit">{t.start}</button>
     </form>}
-    {state.phase === "running" && <p role="status">{t.running(state.target)}</p>}
+    {state.phase === "running" && <p role="status">{t.running(name(state.target))}</p>}
     {state.phase === "moved" && <p role="status">{state.line}</p>}
     {(state.phase === "rolled-back" || state.phase === "manual") && <>
       <p role="alert">{state.line}</p>
@@ -39,6 +39,7 @@ export function MoveBody({ state, primary, accounts = true, onPick, onStart, onB
       <ul>{stepLines(state.steps).map((line, i) => <li key={i}>{line}</li>)}</ul>
     </>}
     {(state.phase === "failed" || state.phase === "lost") && <p role="alert">{state.line}</p>}
+    {state.phase === "failed" && <button type="button" data-admin-control="nodes.move-back" onClick={onBack}>{t.back}</button>}
   </section>;
 }
 
@@ -46,18 +47,19 @@ export function MoveBody({ state, primary, accounts = true, onPick, onStart, onB
 export function MovePage({ nodes, primary, transport, accounts = true }: { nodes: NodeInfo[]; primary: string; accounts?: boolean; transport: MoveTransport }) {
   const [state, setState] = useState<MoveState>(() => choose(nodes, primary));
   const [tick, setTick] = useState(0);
+  const name = (id: string) => nodes.find(n => n.id === id)?.name ?? id;
   // While the job runs the job is read again every few seconds; while the primary is out of reach
   // (spec 4.6) the reads back off for five minutes, then the page shows the last known state.
   // An unchanged answer bumps the tick so the next read is scheduled.
   useEffect(() => {
     if (state.phase !== "running") return;
     const timer = setTimeout(() => {
-      void follow(transport, primary, state).then(next => (next === state ? setTick(n => n + 1) : setState(next)));
+      void follow(transport, primary, state, Date.now(), name).then(next => (next === state ? setTick(n => n + 1) : setState(next)));
     }, followDelay(state));
     return () => clearTimeout(timer);
   }, [state, tick, transport, primary]);
   const target = "target" in state ? state.target : "";
-  return <MoveBody state={state} primary={nodes.find(n => n.id === primary)?.name ?? primary} accounts={accounts}
+  return <MoveBody state={state} primary={name(primary)} name={name} accounts={accounts}
     onPick={id => setState(confirm(nodes, primary, id))}
     onBack={() => setState(choose(nodes, primary))}
     onStart={() => setState({ phase: "step-up", target })}

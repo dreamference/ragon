@@ -204,3 +204,31 @@ fn mint_error(error: &MintError) -> String {
         MintError::Write(_) => "The key's rules could not be written, so no key was made.".to_string(),
     }
 }
+
+#[cfg(test)]
+mod mint_error_tests {
+    use super::*;
+
+    #[test]
+    fn every_mint_error_has_its_own_plain_sentence() {
+        let all = [
+            MintError::Name,
+            MintError::Taken,
+            MintError::Actions("x".into()),
+            MintError::Forbidden("noKey".into()),
+            MintError::Expiry,
+            MintError::Full,
+            MintError::Write("disk full /secret/path".into()),
+        ];
+        let messages: Vec<String> = all.iter().map(mint_error).collect();
+        let mut unique = messages.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), all.len(), "{messages:?}");
+        assert!(messages.iter().all(|m| m.ends_with('.')));
+        // The payload of a failure (an action name, an OS error) never reaches the caller.
+        assert!(messages.iter().all(|m| !m.contains("noKey") && !m.contains("/secret/path")));
+        assert!(mint_error(&MintError::Expiry).contains("90 days"));
+        assert!(mint_error(&MintError::Write(String::new())).contains("no key was made"));
+    }
+}

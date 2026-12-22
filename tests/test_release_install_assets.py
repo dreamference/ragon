@@ -3,11 +3,10 @@
 The installers' own tests (test_install_wsl_ps1.py, test_release_install.py) fake the release's asset
 list, so a release could ship without the file an installer demands and every one stayed green
 (fake-tests audit rows 2 and 4: ragon-wsl-<arch>.tar.gz, ragon_<version>_amd64.deb). These tests read
-the real workflows.
+the real workflows. The WSL distribution is shelved, so the release neither builds nor requires it.
 """
 
 import os
-import re
 import subprocess
 import sys
 from pathlib import Path
@@ -63,22 +62,17 @@ def _asset_check_flags() -> str:
     return text[start : text.index("- name: Attest build provenance", start)]
 
 
-def test_the_release_builds_the_optional_wsl_distribution():
+def test_the_release_does_not_build_the_shelved_wsl_distribution():
+    # Owner ruling of 2026-12-15: Windows node sidecars are native only, no WSL; the WSL rows are
+    # shelved. wsl-distribution.yml stays, but its lock file is not pinned, so a release that
+    # calls it can never pass.
     jobs = _release_build_jobs()
-    calls = [
-        j for j in jobs.values() if j.get("uses") == "./.github/workflows/wsl-distribution.yml"
+    assert not [
+        name for name, j in jobs.items() if "wsl-distribution.yml" in str(j.get("uses", ""))
     ]
-    assert calls, (
-        "release-build.yml never calls wsl-distribution.yml: no release has ragon-wsl-*.tar.gz"
-    )
-    assert "build_windows" in calls[0]["if"]
-    assert "workflow_call" in _on(_load("wsl-distribution.yml"))
-    # The tarballs the workflow uploads are the ones install.ps1 asks for.
-    install = (ROOT / "install.ps1").read_text(encoding="utf-8")
-    assert re.search(r"ragon-wsl-\$\w+\.tar\.gz", install)
-    assert sorted(_uploaded_artifact_names("wsl-distribution.yml")) == [
-        "ragon-wsl-${{ matrix.arch }}"
-    ]
+    for job in jobs.values():
+        needs = job.get("needs", [])
+        assert "wsl-distribution" not in ([needs] if isinstance(needs, str) else needs)
 
 
 def test_the_release_check_requires_the_native_windows_engine_without_wsl():

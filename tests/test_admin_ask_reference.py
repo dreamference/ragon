@@ -249,3 +249,67 @@ def test_the_reference_carries_no_secret_shaped_value(reference):
     for shape in SECRET_SHAPES:
         assert not re.search(shape, text), shape
     assert reference["version"] == 2
+
+
+ASK_PAGES: Final[pathlib.Path] = ROOT / "ragon-rs" / "web" / "prompts" / "admin-ask"
+ADMIN_SPEC: Final[pathlib.Path] = ROOT / "specs" / "DREAMFERENCE_RAGON_ADMIN_UI.md"
+
+
+def _plain(words: str) -> str:
+    return " ".join(re.findall(r"[a-z0-9]+", words.lower()))
+
+
+# Words that carry no request: a row reworded with them is still the row (owner answer Q4a: never).
+_FILLER = frozenset(
+    [
+        "please",
+        "can",
+        "could",
+        "would",
+        "will",
+        "you",
+        "i",
+        "we",
+        "me",
+        "my",
+        "our",
+        "the",
+        "a",
+        "an",
+        "just",
+        "now",
+        "kindly",
+        "to",
+    ]
+)
+
+
+def _close(example: str, row: str) -> bool:
+    """An example is a row's rewording when, without filler words, three quarters of their words are shared."""
+    mine = set(_plain(example).split()) - _FILLER
+    theirs = set(_plain(row).split()) - _FILLER
+    return bool(mine | theirs) and len(mine & theirs) >= 0.75 * len(mine | theirs)
+
+
+def test_the_ask_pages_worked_examples_are_not_conformance_rows() -> None:
+    """The pages teach by their own examples: none repeats the words of a §18.3 conformance row."""
+    rows = {
+        _plain(match.group(1))
+        for match in re.finditer(
+            r"^\| \d\d \| ([^|]+) \|", ADMIN_SPEC.read_text(encoding="utf-8"), re.M
+        )
+    }
+    assert len(rows) > 60, "the §18.3 table is read"
+    examples = [
+        re.sub(r"^\[[^\]]*\]\s*", "", line[3:])
+        for page in sorted(ASK_PAGES.glob("*.md"))
+        for line in page.read_text(encoding="utf-8").splitlines()
+        if line.startswith("Q: ")
+    ]
+    assert len(examples) >= 40, (
+        "every family page has its examples, the answer and clarify pages six"
+    )
+    assert [(words, row) for words in examples for row in rows if _close(words, row)] == []
+    assert _close(
+        "Please create a user invite for one hour.", "Create a user invite for one hour"
+    ), "a reworded row is caught"

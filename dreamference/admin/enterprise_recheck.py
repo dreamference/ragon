@@ -185,6 +185,10 @@ class AdminEnterpriseRecheck:
         """A whole number input; anything else is refused."""
         if isinstance(value, bool) or not isinstance(value, (int, str)):
             raise EnterpriseError("hours", TEXT["hours"])
+        text = value.strip() if isinstance(value, str) else ""
+        if isinstance(value, str) and not (text.isascii() and text.lstrip("+-").isdigit()):
+            # `int()` also takes "1_2" and digits of other scripts: only plain ones count.
+            raise EnterpriseError("hours", TEXT["hours"])
         try:
             return int(value)
         except ValueError as error:

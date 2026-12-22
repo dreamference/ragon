@@ -261,7 +261,7 @@ if [ -n "$CLIENT" ]; then
 else
   evidence E9b "Forgejo Allow and sign-in in a real browser through /forge/"
 fi
-step E10 "a Night Shift task is queued as the user; its record names the owner (WEAK: queued in the run's queue, not run)" "$PRIMARY" "$H night $RUN"
+step E10 "a Night Shift task is queued as the user; its record names the owner (queued, then run once by the real ragon night run -> ragon exec)" "$PRIMARY" "$H night $RUN"
 e11
 
 # --- E14: a bad credential refused on both nodes (and no credential, per auth_enforce); the gates'

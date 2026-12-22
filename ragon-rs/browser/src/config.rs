@@ -217,27 +217,73 @@ impl BrowserConfig {
     /// managed requirements still override all user settings.
     pub fn origin_access_tiers(&self, origin: &str) -> OriginAccessTiers {
         let origin = canonical_origin(origin);
+        // A trailing-dot host names the same server as the plain host (RT-02): a rule written
+        // for either spelling that DENIES applies to both; an allow stays with its own spelling.
+        let alias = origin.as_deref().and_then(dot_twin);
         let managed = &self.managed.browser_use;
         let managed_origin = origin
             .as_ref()
             .and_then(|origin| managed.origins.get(origin));
+        let managed_alias = alias.as_ref().and_then(|a| managed.origins.get(a));
         let user = &self.user.browser_use;
         let user_origin = origin.as_ref().and_then(|origin| user.origins.get(origin));
+        let user_alias = alias.as_ref().and_then(|a| user.origins.get(a));
+        let managed_rule = managed_origin;
         OriginAccessTiers {
-            managed_origin_access: managed_origin.and_then(|rule| rule.access),
+            managed_origin_access: deny_wins(
+                managed_origin.and_then(|r| r.access),
+                managed_alias.and_then(|r| r.access),
+            ),
             managed_default_access: managed.default_origin_policy.access,
-            user_origin_access: user_origin.and_then(|rule| rule.access),
+            user_origin_access: deny_wins(
+                user_origin.and_then(|r| r.access),
+                user_alias.and_then(|r| r.access),
+            ),
             user_default_access: user.default_origin_policy.access,
-            access_approval_lifetime: managed_origin
+            access_approval_lifetime: managed_rule
                 .and_then(|rule| rule.access_approval_lifetime)
                 .or(managed.default_origin_policy.access_approval_lifetime)
                 .unwrap_or_default(),
             persistent_approval_permitted: managed.allow_global_persistent_approval != Some(false)
-                && managed_origin
+                && managed_origin.and_then(|r| r.persistent_approval) != Some(false)
+                && managed_alias.and_then(|r| r.persistent_approval) != Some(false)
+                && managed_rule
                     .and_then(|rule| rule.persistent_approval)
                     .or(managed.default_origin_policy.persistent_approval)
                     != Some(false),
         }
+    }
+}
+
+/// The other spelling of a domain origin: the host with its one trailing dot removed, or with
+/// one added. `None` for an IP literal.
+pub(crate) fn dot_twin(origin: &str) -> Option<String> {
+    let (scheme, rest) = origin.split_once("://")?;
+    let (host, port) = match rest.rsplit_once(':') {
+        Some((h, p)) if !rest.ends_with(']') && p.bytes().all(|b| b.is_ascii_digit()) => {
+            (h, Some(p))
+        }
+        _ => (rest, None),
+    };
+    if host.starts_with('[') || host.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+        return None;
+    }
+    let host = match host.strip_suffix('.') {
+        Some(plain) => plain.to_owned(),
+        None => format!("{host}."),
+    };
+    Some(match port {
+        Some(p) => format!("{scheme}://{host}:{p}"),
+        None => format!("{scheme}://{host}"),
+    })
+}
+
+/// The own spelling's verdict, unless the other spelling denies.
+fn deny_wins(own: Option<Access>, twin: Option<Access>) -> Option<Access> {
+    if twin == Some(Access::Deny) {
+        Some(Access::Deny)
+    } else {
+        own
     }
 }
 
@@ -285,11 +331,34 @@ pub(crate) fn canonical_origin(value: &str) -> Option<String> {
 }
 
 fn read_document<T: Default + for<'de> Deserialize<'de>>(path: &Path) -> io::Result<T> {
-    let source = match std::fs::read_to_string(path) {
-        Ok(source) => source,
+    use std::io::Read;
+    const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = match options.open(path) {
+        Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(T::default()),
         Err(error) => return Err(error),
     };
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "browser settings must be regular files"));
+    }
+    let mut source = String::new();
+    file.take(MAX_CONFIG_BYTES + 1).read_to_string(&mut source)?;
+    if source.len() as u64 > MAX_CONFIG_BYTES {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "browser settings exceed size limit"));
+    }
     // TOML diagnostics can quote arbitrary settings elsewhere in the source file.
     toml::from_str(&source)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid browser configuration"))
@@ -708,5 +777,155 @@ mod tests {
         std::fs::remove_file(&requirements).unwrap();
         std::fs::create_dir(&requirements).unwrap();
         assert!(BrowserConfig::load(home, &requirements).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_settings_file_that_is_a_link_a_pipe_or_oversized_is_refused() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real.toml");
+        std::fs::write(&real, "key = \"value\"\n").unwrap();
+        assert!(read_document::<toml::Table>(&real).is_ok());
+        // A symbolic link to a valid file is not followed.
+        let link = dir.path().join("link.toml");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert!(read_document::<toml::Table>(&link).is_err());
+        // A FIFO is refused without blocking on a writer.
+        let fifo = dir.path().join("fifo.toml");
+        let c_path = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
+        // SAFETY: c_path is a valid NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+        assert!(read_document::<toml::Table>(&fifo).is_err());
+        // Exactly the limit is read; one byte more is refused.
+        let limit = 1024 * 1024;
+        let at_limit = dir.path().join("at-limit.toml");
+        std::fs::write(&at_limit, format!("#{}", "a".repeat(limit - 1))).unwrap();
+        assert!(read_document::<toml::Table>(&at_limit).is_ok());
+        let over = dir.path().join("over.toml");
+        std::fs::write(&over, format!("#{}", "a".repeat(limit))).unwrap();
+        assert!(read_document::<toml::Table>(&over).is_err());
+    }
+
+    fn tier_config(user: &str, managed: &str) -> (tempfile::TempDir, BrowserConfig) {
+        let files = tempfile::tempdir().unwrap();
+        let home = files.path();
+        let requirements = home.join("requirements.toml");
+        std::fs::write(home.join("config.toml"), user).unwrap();
+        std::fs::write(&requirements, managed).unwrap();
+        let config = BrowserConfig::load(home, &requirements).unwrap();
+        (files, config)
+    }
+
+    #[test]
+    fn origin_access_tiers_keep_each_tier_apart_and_match_origin_policy_access() {
+        let (_files, config) = tier_config(
+            r#"
+            [browser_use.default_origin_policy]
+            access = "deny"
+            [browser_use.origins."https://a.example"]
+            access = "allow"
+            [browser_use.origins."https://b.example"]
+            access = "allow"
+            "#,
+            r#"
+            [browser_use.default_origin_policy]
+            access = "allow"
+            [browser_use.origins."https://b.example"]
+            access = "deny"
+            "#,
+        );
+        let a = config.origin_access_tiers("https://a.example");
+        assert_eq!(a.managed_origin_access, None);
+        assert_eq!(a.managed_default_access, Some(Access::Allow));
+        assert_eq!(a.user_origin_access, Some(Access::Allow));
+        assert_eq!(a.user_default_access, Some(Access::Deny));
+        let b = config.origin_access_tiers("https://b.example");
+        assert_eq!(b.managed_origin_access, Some(Access::Deny));
+        let other = config.origin_access_tiers("https://c.example");
+        assert_eq!(other.user_origin_access, None);
+        assert_eq!(other.user_default_access, Some(Access::Deny));
+        for origin in [
+            "https://a.example",
+            "https://b.example",
+            "https://c.example",
+        ] {
+            assert_eq!(
+                config.origin_access_tiers(origin).to_origin_policy().access,
+                config.origin_policy(origin).access,
+                "{origin}"
+            );
+        }
+    }
+
+    #[test]
+    fn to_origin_policy_orders_managed_origin_managed_default_user_origin_user_default() {
+        let tiers = OriginAccessTiers {
+            managed_origin_access: None,
+            managed_default_access: None,
+            user_origin_access: None,
+            user_default_access: Some(Access::Deny),
+            access_approval_lifetime: ApprovalLifetime::Turn,
+            persistent_approval_permitted: false,
+        };
+        let policy = |t: OriginAccessTiers| t.to_origin_policy();
+        assert_eq!(policy(tiers).access, Some(Access::Deny));
+        let tiers = OriginAccessTiers {
+            user_origin_access: Some(Access::Allow),
+            ..tiers
+        };
+        assert_eq!(policy(tiers).access, Some(Access::Allow));
+        let tiers = OriginAccessTiers {
+            managed_default_access: Some(Access::Deny),
+            ..tiers
+        };
+        assert_eq!(policy(tiers).access, Some(Access::Deny));
+        let tiers = OriginAccessTiers {
+            managed_origin_access: Some(Access::Allow),
+            ..tiers
+        };
+        assert_eq!(policy(tiers).access, Some(Access::Allow));
+        let out = policy(tiers);
+        assert_eq!(out.downloads, None);
+        assert_eq!(out.access_approval_lifetime, ApprovalLifetime::Turn);
+        assert!(!out.persistent_approval_permitted);
+    }
+
+    #[test]
+    fn origin_access_tiers_persistence_and_lifetime_come_from_managed_rules_only() {
+        let (_files, config) = tier_config(
+            "",
+            r#"
+            [browser_use.default_origin_policy]
+            access_approval_lifetime = "turn"
+            [browser_use.origins."https://p.example"]
+            persistent_approval = false
+            [browser_use.origins."https://t.example"]
+            access_approval_lifetime = "thread"
+            "#,
+        );
+        let a = config.origin_access_tiers("https://a.example");
+        assert_eq!(a.access_approval_lifetime, ApprovalLifetime::Turn);
+        assert!(a.persistent_approval_permitted);
+        assert!(
+            !config
+                .origin_access_tiers("https://p.example")
+                .persistent_approval_permitted
+        );
+        assert_eq!(
+            config
+                .origin_access_tiers("https://t.example")
+                .access_approval_lifetime,
+            ApprovalLifetime::Thread
+        );
+        let (_files, config) = tier_config(
+            "",
+            "[browser_use]\nallow_global_persistent_approval = false\n",
+        );
+        assert!(
+            !config
+                .origin_access_tiers("https://x.example")
+                .persistent_approval_permitted
+        );
     }
 }

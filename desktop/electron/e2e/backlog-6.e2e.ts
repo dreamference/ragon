@@ -67,7 +67,7 @@ test("B6: the first run names the ways in once, to someone with no threads; a th
 });
 
 test("an old profile that stored the Getting started state opens to the same bare start screen", async () => {
-  const { page, home, close } = await open({
+  const { page, close } = await open({
     prepare: (dir) => {
       fs.mkdirSync(path.dirname(prefsFile(dir)), { recursive: true });
       fs.writeFileSync(prefsFile(dir), JSON.stringify({ welcomed: true, gettingStarted: "open" }));

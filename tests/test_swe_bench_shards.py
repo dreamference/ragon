@@ -102,7 +102,7 @@ def test_shard_lists_are_written_with_a_header_and_the_same_tasks_as_pick(tmp_pa
     ids = verified_list()
     repos = {i: repo_of(i) for i in ids}
     source = tmp_path / "fresh-150k.txt"
-    source.write_text("# header\n" + "".join(f"{i}\n" for i in ids))
+    source.write_text("# header\n" + "".join(f"{i}\n" for i in ids), encoding="utf-8")
     written = SweBenchShards.write(source, ids, repos, 3, tmp_path / "out")
     assert [path.name for path in written] == [
         "fresh-150k-1of3.txt",
@@ -110,7 +110,7 @@ def test_shard_lists_are_written_with_a_header_and_the_same_tasks_as_pick(tmp_pa
         "fresh-150k-3of3.txt",
     ]
     for index, path in enumerate(written, start=1):
-        lines = path.read_text().splitlines()
+        lines = path.read_text(encoding="utf-8").splitlines()
         header = [line for line in lines if line.startswith("#")]
         assert header[0].startswith(
             f"# Shard {index} of 3 of fresh-150k.txt (150 tasks, sha256 {SweBenchShards.digest(ids)[:12]}"
@@ -154,11 +154,11 @@ def test_balanced_shard_lists_say_they_are_not_run_shards(tmp_path):
     repos = {i: repo_of(i) for i in ids}
     fresh = ids[:61]
     source = tmp_path / "fresh-150k.txt"
-    source.write_text("".join(f"{i}\n" for i in ids))
+    source.write_text("".join(f"{i}\n" for i in ids), encoding="utf-8")
     written = SweBenchShards.write(source, ids, repos, 3, tmp_path, {"fresh-61j.txt": fresh})
     groups = SweBenchShards.groups(ids, {"fresh-61j.txt": fresh})
     for index, path in enumerate(written, start=1):
-        text = path.read_text()
+        text = path.read_text(encoding="utf-8")
         header = "\n".join(line for line in text.splitlines() if line.startswith("#"))
         assert "--balance-by fresh-61j.txt" in header and "NOT the tasks of" in header
         assert f"--shard {index}/3" in header and "of fresh-61j.txt's 61" in header

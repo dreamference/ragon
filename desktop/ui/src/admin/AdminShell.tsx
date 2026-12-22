@@ -36,6 +36,7 @@ import { FirstRunOffer, FirstRunReopen, FirstRunWizard } from "./pages/first-run
 import { browserStore, shouldOffer, wizardShown } from "./pages/first-run/firstRun";
 import { adminHref, adminLocation, areaGroups, matchesArea, navigateAdmin, readAdminRoute, watchAdminRoute } from "./navigation";
 import { CommandPalette } from "./palette/Palette";
+import { ASK_ACTIONS_IN_APP } from "./askSwitch";
 import { useAskBox } from "./ask/AskBox";
 import type { AskPorts } from "./ask/port";
 import { previewAsk } from "./ask/preview";
@@ -407,7 +408,14 @@ export function AdminLayout({ session, transport, modes, phone, initialArea = "d
     closeAreas();
   };
   const askPorts = useMemo(() => ask ?? (transport.preview ? previewAsk(transport) : undefined), [ask, transport]);
-  const askBox = useAskBox({ ports: idleState.locked ? undefined : askPorts, transport, session, area: activeArea, node, phone, openJob: openJobDrawer, visible: visibleAreas,
+  // Ask's mode on the node (read at connect, again before a review card sends): the notice and the
+  // review cards follow it; an advisor node drops any card the box still holds.
+  const askMode = useSyncExternalStore(
+    useCallback((listener: () => void) => transport.watchAskMode?.(listener) ?? (() => {}), [transport]),
+    () => transport.askMode?.() ?? "advisor",
+    () => transport.askMode?.() ?? "advisor",
+  );
+  const askBox = useAskBox({ acting: ASK_ACTIONS_IN_APP && askMode === "acting", ports: idleState.locked ? undefined : askPorts, transport, session, area: activeArea, node, phone, openJob: openJobDrawer, visible: visibleAreas,
     openArea: (next, nodeId) => openArea(next, nodeId) });
   const nav = <nav className="settings-nav" aria-label={en.menu}>
     <label className="admin-areas-search">{areaMenu.filter}

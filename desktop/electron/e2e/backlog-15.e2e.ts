@@ -11,9 +11,9 @@ test.skip((process.platform === "linux" && !process.env.DISPLAY) || !fs.existsSy
 test.afterEach(closeLeftovers);
 
 test("B15: a mermaid block in an answer is drawn as a diagram, its source a click away", async () => {
-  const { page, home, close } = await open();
+  const { app, page, home, close } = await open();
   try {
-    await startWork(page, home, "Explain the retry with a diagram.");
+    await startWork(app, page, home, "Explain the retry with a diagram.");
     const figure = page.locator(".item.agent figure.diagram");
     await expect(figure.locator("svg")).toBeVisible();
     await expect(figure.locator("svg")).toContainText("Wait, then retry");

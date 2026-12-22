@@ -867,4 +867,41 @@ mod tests {
     fn form_values_are_escaped() {
         assert_eq!(form_escape("a b&c=d/é"), "a%20b%26c%3Dd%2F%C3%A9");
     }
+
+    #[test]
+    fn a_group_thread_answer_names_the_group_and_the_thread_or_why_not() {
+        let mut t = Translator::default();
+        let group = || "g1".to_string();
+        t.expect(&json!(1), Pending::OpenGroupThread { group: group() });
+        assert_eq!(t.read(&json!({"id": 1, "result": {"thread": {"id": "th-g"}}})), vec![Translated::GroupThread { group: group(), result: Ok("th-g".to_string()) }]);
+        t.expect(&json!(2), Pending::OpenGroupThread { group: group() });
+        assert_eq!(t.read(&json!({"id": 2, "error": {"message": "no rollout"}})), vec![Translated::GroupThread { group: group(), result: Err("no rollout".to_string()) }]);
+        t.expect(&json!(3), Pending::OpenGroupThread { group: group() });
+        assert_eq!(t.read(&json!({"id": 3, "result": {}})), vec![Translated::GroupThread { group: group(), result: Err("the server named no thread".to_string()) }]);
+    }
+
+    #[test]
+    fn tool_calls_reach_the_owner_only_for_automation_update_and_are_declined_otherwise() {
+        let mut t = Translator::default();
+        let call = |tool: &str, ns: Option<&str>| {
+            let mut params = json!({"threadId": "th", "tool": tool, "arguments": {"a": 1}});
+            if let Some(ns) = ns { params["namespace"] = json!(ns); }
+            json!({"id": 7, "method": "item/tool/call", "params": params})
+        };
+        for ns in [None, Some("codex_app")] {
+            let read = t.read(&call("automation_update", ns));
+            assert!(matches!(read.as_slice(), [Translated::Event(_)]), "routed to the owner: {read:?}");
+        }
+        for (tool, ns) in [("automation_update", Some("other")), ("shell", None)] {
+            let read = t.read(&call(tool, ns));
+            match read.as_slice() {
+                [Translated::Respond(reply)] => {
+                    assert_eq!(reply["id"], json!(7));
+                    assert_eq!(reply["result"]["success"], json!(false));
+                    assert!(reply["result"]["contentItems"][0]["text"].as_str().unwrap().contains(tool));
+                }
+                other => panic!("expected a decline, got {other:?}"),
+            }
+        }
+    }
 }

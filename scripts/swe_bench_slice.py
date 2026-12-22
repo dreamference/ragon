@@ -21,6 +21,11 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Final
 
+if str(Path(__file__).resolve().parent.parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from dreamference.swe_bench import swe_bench_text  # noqa: E402
+
 REPO_ROOT: Final[Path] = Path(__file__).resolve().parent.parent
 DEFAULT_LIST: Final[Path] = REPO_ROOT / "docs" / "dev" / "swe-bench" / "verified357-all.txt"
 DEFAULT_SIZE: Final[int] = 100
@@ -31,7 +36,7 @@ def read_ids(path: Path) -> list[str]:
     """Return the instance ids of a list file, comments and blank lines dropped, sorted."""
     ids = {
         line.strip()
-        for line in path.read_text(encoding="utf-8").splitlines()
+        for line in swe_bench_text.read_text(path).splitlines()
         if line.strip() and not line.lstrip().startswith("#")
     }
     return sorted(ids)

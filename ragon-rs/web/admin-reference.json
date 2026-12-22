@@ -10352,7 +10352,7 @@
     {
      "field": "level",
      "equals": "off",
-     "risk": "risky"
+     "risk": "danger"
     }
    ],
    "inputs": {
@@ -10386,7 +10386,19 @@
     "kind": "click",
     "effect": "page",
     "cancel": true,
-    "destructive": false
+    "destructive": false,
+    "typed": {
+     "accountsOn": "stepUpPassword",
+     "accountsOff": "nodeName",
+     "object": "node"
+    },
+    "typedWhen": [
+     {
+      "field": "level",
+      "equals": "off",
+      "risk": "danger"
+     }
+    ]
    },
    "undo": null,
    "proposable": true,
@@ -18266,7 +18278,7 @@
     {
      "name": "--half",
      "dest": "half",
-     "help": "",
+     "help": "Which half of the model this box fetches (0 or 1)",
      "choices": [
       "0",
       "1"
@@ -18310,7 +18322,7 @@
     {
      "name": "state",
      "dest": "state",
-     "help": "",
+     "help": "on for text-only, off to return to the desktop",
      "choices": [
       "on",
       "off"
@@ -18975,6 +18987,30 @@
    "path": "web public renew",
    "help": "What the renewal timer runs: renew when due, send the expiry notice",
    "options": [],
+   "action": null
+  },
+  {
+   "path": "web public deny",
+   "help": "Bar an account from the internet sign-in (PW-6); it stays valid on the LAN",
+   "options": [
+    {
+     "name": "user",
+     "dest": "user",
+     "help": "The account name"
+    }
+   ],
+   "action": null
+  },
+  {
+   "path": "web public allow",
+   "help": "Lift an account's internet bar",
+   "options": [
+    {
+     "name": "user",
+     "dest": "user",
+     "help": "The account name"
+    }
+   ],
    "action": null
   },
   {

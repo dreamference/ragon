@@ -55,7 +55,10 @@ def _verify(assets: Path, work: Path, namespace: str = "ragon-release") -> int:
                 str(assets / "SHA256SUMS.sig"),
             ],
             stdin=message,
-            capture_output=True,
+            # Not pipes: Windows's ssh-keygen never exits from a refused verification whose
+            # messages go to a pipe.
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
         ).returncode
 
 

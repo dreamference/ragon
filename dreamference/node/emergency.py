@@ -98,6 +98,10 @@ MESSAGES: Final[dict[str, str]] = {
         "The model server on port {port} is being stopped and started again with its configured"
         " options (a few minutes). Its output goes to {log}. Check again to see it running."
     ),
+    "restart_failed": (
+        "The model server could not be restarted: {reason} The code was used up;"
+        f" make a new one at the node with: {MINT_COMMAND}"
+    ),
     "promoted": "This node is the primary now. When the old primary comes back, it joins as a secondary.",
     "bad_input": "The request could not be read.",
 }
@@ -108,7 +112,9 @@ def _tcp_open(host: str, port: int) -> bool:
     try:
         with socket.create_connection((host, port), timeout=PROBE_TIMEOUT_S):
             return True
-    except OSError:
+    except (OSError, ValueError):
+        # ValueError: the resolver refuses the name itself (UnicodeError: a label over 63
+        # characters or an empty one; an embedded NUL), whatever the advertisement carried.
         return False
 
 
@@ -301,7 +307,7 @@ def parse_primary_url(url: object) -> tuple[str, int] | None:
     host, _, port_text = rest.partition(":")
     port = DEFAULT_MODEL_PORT
     if port_text:
-        if not port_text.isdigit() or not 0 < int(port_text) <= MAX_PORT:
+        if not (port_text.isascii() and port_text.isdigit()) or not 0 < int(port_text) <= MAX_PORT:
             return None
         port = int(port_text)
     if not host or not all(ch.isalnum() or ch in HOST_PUNCTUATION for ch in host):
@@ -460,7 +466,10 @@ class Emergency:
         if refused:
             return {"ok": False, "error": refused}
         port = self.model_port()
-        self.spawn(restart_argv(port))
+        try:
+            self.spawn(restart_argv(port))
+        except OSError as error:
+            return {"ok": False, "error": MESSAGES["restart_failed"].format(reason=error)}
         summary = MESSAGES["restarting"].format(port=port, log=RESTART_LOG)
         return {"ok": True, "summary": summary}
 

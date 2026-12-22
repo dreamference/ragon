@@ -8,7 +8,10 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { IdeContext } from "./context";
 import {
   ContextSocket,
+  DARWIN_SUN_PATH_MAX,
   FrameDecoder,
+  LINUX_SUN_PATH_MAX,
+  defaultSocketPath,
   WINDOWS_PIPE_PATH,
   isPipePath,
   MAX_CONNECTIONS,
@@ -540,6 +543,40 @@ describe("red-team pass 2 fixes (D6, D7, D8)", () => {
     expect(b.result.ideContext.activeFile.path).toBe("/w/b/secret.ts");
     expect(b.result.ideContext.openTabs.map((t: { path: string }) => t.path)).toEqual(["/w/b/secret.ts"]);
     subscriptions[0].dispose();
+  });
+
+  it("reconciles symlinked and case-variant workspace roots and bounds Unix socket paths under SUN_LEN", async () => {
+    const base = tmp();
+    const realWs = path.join(base, "CaseRoot");
+    const linkWs = path.join(base, "alias-root");
+    fs.mkdirSync(realWs);
+    fs.symlinkSync(realWs, linkWs, "dir");
+    const canonicalWs = (fs.realpathSync.native ?? fs.realpathSync)(realWs);
+
+    expect(workspaceRootAllowed(canonicalWs, [linkWs])).toBe(true);
+    expect(workspaceRootAllowed(linkWs, [canonicalWs])).toBe(true);
+    expect(workspaceRootAllowed(canonicalWs, [linkWs, canonicalWs])).toBe(false);
+    const lowerWs = path.join(base, "caseroot");
+    if (fs.existsSync(lowerWs)) {
+      expect(workspaceRootAllowed(lowerWs, [canonicalWs])).toBe(true);
+    }
+
+    const macTmp = "/var/folders/ab/0123456789abcdef0123456789abcd/T";
+    const longDarwinHome = `${macTmp}/long-codex-home-exceeding-darwin-sun-len`;
+    const darwinSock = defaultSocketPath(longDarwinHome, "darwin", macTmp);
+    expect(darwinSock).toContain("/codex-ipc/ipc");
+    expect(Buffer.byteLength(darwinSock)).toBeLessThanOrEqual(DARWIN_SUN_PATH_MAX);
+
+    const longLinuxHome = `/${"a".repeat(100)}`;
+    const linuxSock = defaultSocketPath(longLinuxHome, "linux", "/tmp");
+    expect(Buffer.byteLength(linuxSock)).toBeLessThanOrEqual(LINUX_SUN_PATH_MAX);
+
+    if (process.platform !== "win32") {
+      const overLimit = path.join(base, "s".repeat(120), "ipc.sock");
+      const bad = new ContextSocket(overLimit, () => context);
+      socks.push(bad);
+      await expect(bad.start()).rejects.toThrow(/Unix socket path exceeds/);
+    }
   });
 });
 

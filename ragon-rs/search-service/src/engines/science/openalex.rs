@@ -331,4 +331,29 @@ mod tests {
             Err(EngineError::Parse(msg)) if msg.contains("Unknown filter field")
         ));
     }
+
+    #[test]
+    fn reconstruct_abstract_orders_words_and_skips_blank_or_far_positions() {
+        let mut idx: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        idx.insert("world".into(), vec![1, 3]);
+        idx.insert("hello".into(), vec![0]);
+        idx.insert("  ".into(), vec![2]);
+        idx.insert("late".into(), vec![MAX_ABSTRACT_WORDS]);
+        assert_eq!(reconstruct_abstract(&idx), "hello world world");
+
+        assert_eq!(reconstruct_abstract(&BTreeMap::new()), "");
+        let mut only_far = BTreeMap::new();
+        only_far.insert("x".to_string(), vec![MAX_ABSTRACT_WORDS + 5]);
+        assert_eq!(reconstruct_abstract(&only_far), "");
+    }
+
+    #[test]
+    fn reconstruct_abstract_keeps_one_word_per_colliding_position() {
+        let mut idx: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        idx.insert("a".into(), vec![0, 1]);
+        idx.insert("b".into(), vec![1, 2]);
+        let out = reconstruct_abstract(&idx);
+        assert_eq!(out.split(' ').count(), 3, "{out}");
+        assert!(out.starts_with("a ") && out.ends_with(" b"), "{out}");
+    }
 }

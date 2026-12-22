@@ -1083,7 +1083,9 @@ def seams(monkeypatch):
         RemoteBox,
         "deploy",
         classmethod(
-            lambda cls, *a, ssh_to=None: log.append(("deploy", a[0], a[1], ssh_to)) or True
+            lambda cls, *a, ssh_to=None, hooks_name=None: (
+                log.append(("deploy", a[0], a[1], ssh_to)) or True
+            )
         ),
     )
     monkeypatch.setattr(
@@ -1115,7 +1117,9 @@ def seams(monkeypatch):
     )
     monkeypatch.setattr(RemoteTunnel, "public_key", classmethod(lambda cls: "ssh-ed25519 AAAA t"))
     monkeypatch.setattr(
-        RemoteTunnel, "install", classmethod(lambda cls, d: log.append(("tunnel", d)) or True)
+        RemoteTunnel,
+        "install",
+        classmethod(lambda cls, d, hooks=False: log.append(("tunnel", d)) or True),
     )
     monkeypatch.setattr(
         RemoteNodePeer,
@@ -1517,6 +1521,22 @@ def test_setup_again_keeps_the_secret_and_does_not_rejoin(seams, monkeypatch):
     assert RemoteSettings.read_private("relay-secret") == secret
     assert "join" not in [entry[0] for entry in seams]
     assert RemoteSettings.read_private("admin-token") == "nbp_new"
+
+
+def test_setup_again_keeps_the_hooks_name_in_the_record(seams, monkeypatch):
+    RemoteAccess.setup(BOX, yes=True)
+    record = RemoteSettings.read()
+    record["hooks_name"] = "hooks." + BOX
+    RemoteSettings.write(record)
+    seams.clear()
+    monkeypatch.setattr(
+        RemoteControlPlane, "wait_ready", classmethod(lambda cls, d, seconds=120: False)
+    )
+    monkeypatch.setattr(
+        RemoteControlPlane, "renew_token", classmethod(lambda cls, d, t, user_id=None: "nbp_new")
+    )
+    assert RemoteAccess.setup(BOX, yes=True) == 0
+    assert RemoteSettings.read().get("hooks_name") == "hooks." + BOX
 
 
 def test_remote_access_setup_inputs_refuses_an_ssh_destination_that_is_an_address(

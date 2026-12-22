@@ -176,7 +176,7 @@ def smoke(monkeypatch):
             store.append_prediction(SMOKE_ID, "model", "diff --git a/x b/x\n")
         if agent["log"]:
             store.log_path(SMOKE_ID).parent.mkdir(parents=True, exist_ok=True)
-            store.log_path(SMOKE_ID).write_text(agent["log"])
+            store.log_path(SMOKE_ID).write_text(agent["log"], encoding="utf-8")
         if agent["state"]:
             store.write_state(SMOKE_ID, agent["state"])
         return agent["code"]
@@ -277,7 +277,7 @@ def test_build_images_reads_the_subset_file_skipping_comments_and_validates_only
     builder, tmp_path, capsys
 ):
     subset = tmp_path / "subset.txt"
-    subset.write_text("# two of three\na__a-1\n\nb__b-2\n")
+    subset.write_text("# two of three\na__a-1\n\nb__b-2\n", encoding="utf-8")
     assert (
         SweBenchCommand.dispatch(parse("build-images", "--subset", str(subset), "--validate")) == 1
     )

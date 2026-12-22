@@ -114,6 +114,18 @@ pub fn read_private(dirs: &RemoteDirs, name: &str) -> Option<String> {
     (!text.is_empty()).then(|| text.to_string())
 }
 
+/// A secret that cannot be remade (the relay secret, the store key) as [`read_private`] reads it,
+/// except that a file which is there but cannot be read (not UTF-8, no access, a sharing
+/// violation) is an error, never "absent": reading it as absent would make a new one over it, and
+/// a new store key leaves the store unreadable.
+fn read_kept(dirs: &RemoteDirs, name: &str) -> Result<Option<String>, Refused> {
+    match std::fs::read_to_string(dirs.state.join(name)) {
+        Ok(text) => Ok(Some(text.trim().to_string()).filter(|text| !text.is_empty())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(refused(format!("Cannot read {name} in {}: {e}; it is not replaced, because a new one would lose what the old one protects", dirs.state.display()))),
+    }
+}
+
 /// Writes a private file whole: a new temporary file beside it (0600 on Unix from its creation),
 /// synced, then renamed over it, so a reader never sees half a file and a failed write keeps the
 /// old one (`RemoteSettings.write_private`).
@@ -178,7 +190,7 @@ pub fn base64(bytes: &[u8]) -> String {
 /// them (private: it holds both). Returns the relay secret, which the box's relay shares.
 pub fn write_files(stage: &Stage<'_>) -> Result<String, Refused> {
     let dirs = stage.dirs;
-    let secret = match read_private(dirs, RELAY_SECRET) {
+    let secret = match read_kept(dirs, RELAY_SECRET)? {
         Some(secret) => secret,
         None => {
             let secret = hex(&random(SECRET_BYTES)?);
@@ -186,7 +198,7 @@ pub fn write_files(stage: &Stage<'_>) -> Result<String, Refused> {
             secret
         }
     };
-    let store_key = match read_private(dirs, STORE_KEY) {
+    let store_key = match read_kept(dirs, STORE_KEY)? {
         Some(key) => key,
         None => {
             let key = base64(&random(STORE_KEY_BYTES)?);
@@ -246,8 +258,15 @@ pub fn control_plane(
             let made = bootstrap(stage, transport, processes, &proof);
             // Whatever happened, the first start (the one with the setup switch) does not stay.
             let stopped = processes.stop_server();
-            let token = made?;
-            stopped.map_err(|why| refused(format!("The control plane's first start would not stop: {why}")))?;
+            let token = match (made, stopped) {
+                (Ok(token), Ok(())) => token,
+                (Ok(_), Err(why)) => return Err(refused(format!("The control plane's first start would not stop: {why}"))),
+                (Err(error), Ok(())) => return Err(error),
+                // Both failed: the first start, which may hand out a setup token, still runs; say so.
+                (Err(error), Err(why)) => {
+                    return Err(refused(format!("{}; and the control plane's first start would not stop: {why}", error.0)));
+                }
+            };
             processes.start_supervised().map_err(|why| refused(format!("The control plane did not start again: {why}")))?;
             match wait_ready(transport, stage.ready_within) {
                 Some(false) => Ok(token),
@@ -265,10 +284,15 @@ fn renew(stage: &Stage<'_>, transport: &mut impl Transport) -> Result<String, Re
             "No management token: the control plane was set up before, and its token is lost. `ragon node remote remove --purge` starts over",
         ));
     };
-    let renewed = management::owner_id(transport, &token).and_then(|user| management::renew_token(transport, &token, &user, stage.today));
+    let renewed = management::owner_id(transport, &token).and_then(|user| management::new_token(transport, &token, &user, stage.today).map(|made| (user, made)));
     match renewed {
-        Ok(new) => {
+        Ok((user, (new, keep))) => {
+            // The old token goes only once the new one is on disk: deleting it first would lose
+            // the way in should the write fail or the process stop between the two.
             write_state(stage.dirs, ADMIN_TOKEN, &new)?;
+            if let Some(keep) = keep {
+                management::prune_tokens(transport, &new, &user, &keep);
+            }
             Ok(new)
         }
         Err(_) => Ok(token),
@@ -290,8 +314,12 @@ fn bootstrap(stage: &Stage<'_>, transport: &mut impl Transport, processes: &mut 
     let first = management::first_setup(transport, proof, &control_plane::node_peer_name(stage.node_id), &password)?;
     // The one-day token is kept at once: should the renewal fail, a rerun renews it.
     write_state(stage.dirs, ADMIN_TOKEN, &first.token)?;
-    let token = management::renew_token(transport, &first.token, &first.user_id, stage.today)?;
+    let (token, keep) = management::new_token(transport, &first.token, &first.user_id, stage.today)?;
     write_state(stage.dirs, ADMIN_TOKEN, &token)?;
+    // The day token and the older ones are deleted only once the year token is on disk.
+    if let Some(keep) = keep {
+        management::prune_tokens(transport, &token, &first.user_id, &keep);
+    }
     Ok(token)
 }
 

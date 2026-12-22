@@ -71,6 +71,7 @@ pub mod exec_tool;
 pub mod guard;
 pub mod help;
 pub mod home;
+pub mod ide_install;
 pub mod images;
 pub mod advise;
 pub mod ledger;
@@ -108,6 +109,7 @@ pub mod remote_attach;
 pub mod remote_default;
 pub mod remote_join;
 pub mod remote_place;
+pub mod remote_wait;
 pub mod sandbox_share;
 #[cfg(any(target_os = "linux", windows))]
 pub mod signal;
@@ -175,14 +177,14 @@ pub const UPSTREAM_TESTS_ENV: &str = "RAGON_UPSTREAM_TESTS";
 const COMMANDS_WITHOUT_MODEL: &[&str] = &[
     "help", "completion", "apply", "a", "cloud", "cloud-tasks", "features", "doctor", "login", "logout", "sessions", "pair", "mcp", "plugin", "archive",
     "unarchive", "delete", "sandbox", "update", "node", "skill", "web", "chat", "signal", "sync", "desk", "automations", "monitor", "delegate", "threads",
-    "ide-bridge", "relay-forward", "admin-exec",
+    "ide-bridge", "relay-forward", "admin-exec", "ide",
 ];
 
 /// The launcher's own subcommands, handled before Codex parses the command line.
 pub const LAUNCHER_SUBCOMMANDS: &[&str] = &[
     "app", "night", "airgapped", "node", "apps", "browser", "ledger", "notice", "skill", "audit", "docs", "prompt", "web", "chat", "threads",
     "ide-bridge", "signal", "refine", "compat", "loop-guard", "guard", "worktree", "sync", "desk", "automations", "monitor", "delegate",
-    "uninstall", "doctor", "login", "logout", "sessions", "pair", "server", "sidecars", "relay-forward", "advise", "admin-exec",
+    "uninstall", "doctor", "login", "logout", "sessions", "pair", "server", "sidecars", "relay-forward", "advise", "admin-exec", "ide",
 ];
 
 /// Codex subcommands Ragon does not offer, each with the reason it gives. They are refused here,
@@ -700,6 +702,13 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         }
         std::process::exit(automations::run_cli(cli_args));
     }
+    // `ide install` puts the editor extension into the VS Code family editors here (ide_install.rs;
+    // specs/DREAMFERENCE_RAGON_IDE_EXTENSION.md, row I11).
+    if let Some(index) = subcommand
+        && user_args[index] == "ide"
+    {
+        std::process::exit(ide_install::run_cli(&user_args[index + 1..]).await);
+    }
     // `sync` is one set of threads on every device, through the node's `ragon web` (sync.rs;
     // specs/DREAMFERENCE_RAGON_SYNC.md).
     if let Some(index) = subcommand
@@ -814,7 +823,7 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     {
         eprintln!("⚠️  {line}");
     }
-    if !needs_model(&user_args, subcommand) || std::env::var_os(UPSTREAM_TESTS_ENV).is_some() {
+    if !needs_model(command, &user_args, subcommand) || std::env::var_os(UPSTREAM_TESTS_ENV).is_some() {
         if bare_remote.is_some() {
             bail!("{}", remote_default::refusal_without_session());
         }
@@ -1109,6 +1118,9 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     let catalog = catalog.unwrap_or_else(|| codex_home.join("model_catalog.json"));
     let args = prompt::with_catalog(args, &catalog);
     let args = with_local_model_args(args, &session_model);
+    // This session's endpoint, fixed for its process: a later start that rewrites `config.toml`
+    // for another server must not re-point it.
+    let args = with_endpoint_args(args, &host);
     // Refine mode in `ragon exec`: the study step runs here, and Codex gets the doing step.
     let code_tools = code_index::named_in(&code_block) == Some(code_index::TOOLS_NAME);
     let args = refine::around_exec(command, &original, args, code_tools);
@@ -1356,19 +1368,34 @@ pub fn removed_command(
         .copied()
 }
 
+/// The `app-server` subcommands that only write the protocol's definitions from the binary itself.
+/// A release build runs them on a machine with no Ragon node; every other `app-server` call opens
+/// sessions and needs the model.
+const APP_SERVER_GENERATORS: &[&str] = &["generate-ts", "generate-json-schema"];
+
+/// Tells whether `app-server`, followed by `rest`, only runs one of [`APP_SERVER_GENERATORS`].
+fn generates_protocol(command: &Command, rest: &[String]) -> bool {
+    command
+        .find_subcommand("app-server")
+        .and_then(|app_server| first_positional(app_server, rest))
+        .is_some_and(|index| APP_SERVER_GENERATORS.contains(&rest[index].as_str()))
+}
+
 /// Tells whether a command line talks to the model at all.
 ///
 /// `subcommand` is the index [`first_positional`] found.
-pub fn needs_model(user_args: &[String], subcommand: Option<usize>) -> bool {
+pub fn needs_model(command: &Command, user_args: &[String], subcommand: Option<usize>) -> bool {
     if user_args
         .iter()
         .any(|arg| matches!(arg.as_str(), "--help" | "-h" | "--version" | "-V"))
     {
         return false;
     }
-    !subcommand
-        .and_then(|index| user_args.get(index))
-        .is_some_and(|name| COMMANDS_WITHOUT_MODEL.contains(&name.as_str()))
+    let Some((index, name)) = subcommand.and_then(|index| Some((index, user_args.get(index)?))) else {
+        return true;
+    };
+    !(COMMANDS_WITHOUT_MODEL.contains(&name.as_str())
+        || name == "app-server" && generates_protocol(command, &user_args[index + 1..]))
 }
 
 /// True when the user's own `-c`/`--config` override already sets `chatgpt_base_url`; a prompt or
@@ -2317,6 +2344,36 @@ pub(crate) fn option_values<'a>(user_args: &'a [String], flags: &'a [&'a str]) -
     })
 }
 
+/// Pins the endpoint of this process on its command line, unless the user chose their own.
+///
+/// `config.toml` is shared by every session of a user and each start rewrites the provider URL to
+/// the server it found (`updated_config`). Codex reads that file again while a session runs, so a
+/// second `ragon start` against another server re-pointed the sessions already running. A `-c`
+/// override belongs to the process and outranks the file at every read: the session keeps the
+/// endpoint it started with.
+pub fn with_endpoint_args(args: Vec<OsString>, host: &str) -> Vec<OsString> {
+    let user_args: Vec<String> = args.iter().skip(1).map(|arg| arg.to_string_lossy().into_owned()).collect();
+    let overrides = |key: &str| {
+        option_values(&user_args, &["-c", "--config"])
+            .any(|value| value.split_once('=').is_some_and(|(name, _)| name.trim() == key))
+    };
+    let gate = reachable_gate(host.trim_end_matches('/'));
+    let quoted = |text: String| serde_json::Value::String(text).to_string();
+    let mut injected: Vec<OsString> = Vec::new();
+    let base_key = format!("model_providers.{PROVIDER}.base_url");
+    if !overrides(&base_key) {
+        injected.extend(["-c".into(), format!("{base_key}={}", quoted(format!("{gate}/v1"))).into()]);
+    }
+    if !overrides("chatgpt_base_url") {
+        injected.extend(["-c".into(), format!("chatgpt_base_url={}", quoted(format!("{gate}/backend-api/"))).into()]);
+    }
+    let mut args = args.into_iter();
+    let mut out: Vec<OsString> = args.next().into_iter().collect();
+    out.extend(injected);
+    out.extend(args);
+    out
+}
+
 /// Puts the model options in front of the user's arguments, unless the user chose their own.
 ///
 /// The provider is the `[model_providers.ragon]` entry `config.toml` carries (`updated_config`),
@@ -2619,7 +2676,7 @@ mod tests {
         use clap::Arg;
         use clap::ArgAction;
         let mut command = Command::new("ragon")
-            .arg(Arg::new("config").short('c').long("config").action(ArgAction::Append))
+            .arg(Arg::new("config").short('c').long("config").action(ArgAction::Append).global(true))
             .arg(Arg::new("model").short('m').long("model"))
             .arg(Arg::new("cd").short('C').long("cd"))
             .arg(Arg::new("oss").long("oss").action(ArgAction::SetTrue))
@@ -2629,7 +2686,15 @@ mod tests {
             .arg(Arg::new("prompt"))
             .subcommand(Command::new("exec"))
             .subcommand(Command::new("login"))
-            .subcommand(Command::new("completion"));
+            .subcommand(Command::new("completion"))
+            .subcommand(
+                Command::new("app-server")
+                    .arg(Arg::new("listen").long("listen"))
+                    .arg(Arg::new("strict-config").long("strict-config").action(ArgAction::SetTrue))
+                    .subcommand(Command::new("generate-ts"))
+                    .subcommand(Command::new("generate-json-schema"))
+                    .subcommand(Command::new("daemon")),
+            );
         command.build();
         command
     }
@@ -2645,7 +2710,32 @@ mod tests {
 
     fn model_needed(args: &[&str]) -> bool {
         let args = strings(args);
-        needs_model(&args, first_positional(&codex_like(), &args))
+        needs_model(&codex_like(), &args, first_positional(&codex_like(), &args))
+    }
+
+    #[test]
+    fn only_the_protocol_generators_of_app_server_run_without_a_model() {
+        for args in [
+            &["app-server", "generate-ts", "--experimental", "--out", "dir"][..],
+            &["app-server", "generate-json-schema", "--out", "dir"],
+            &["-c", "x=1", "-m", "m", "app-server", "generate-ts"],
+            &["app-server", "--strict-config", "generate-ts"],
+            &["app-server", "--listen", "stdio://", "generate-json-schema"],
+            &["app-server", "-c", "x=1", "generate-ts"],
+        ] {
+            assert!(!model_needed(args), "{args:?}");
+        }
+        for args in [
+            &["app-server"][..],
+            &["app-server", "daemon"],
+            &["app-server", "--listen", "generate-ts"],
+            &["app-server", "daemon", "generate-ts"],
+            &["-c", "x=generate-ts", "app-server"],
+            &["exec", "generate-ts"],
+            &["generate-ts"],
+        ] {
+            assert!(model_needed(args), "{args:?}");
+        }
     }
 
     #[test]
@@ -2660,6 +2750,13 @@ mod tests {
         assert!(LAUNCHER_SUBCOMMANDS.contains(&"automations"));
         assert_eq!(first(&["-c", "x=1", "automations", "list"]), Some(2));
         assert!(!model_needed(&["automations", "list"]));
+    }
+
+    #[test]
+    fn ide_is_a_launcher_command_without_a_model() {
+        assert!(LAUNCHER_SUBCOMMANDS.contains(&"ide"));
+        assert_eq!(first(&["-c", "x=1", "ide", "install"]), Some(2));
+        assert!(!model_needed(&["ide", "install"]));
     }
 
     #[test]
@@ -2734,6 +2831,32 @@ mod tests {
         assert!(model_needed(&[]));
         assert!(model_needed(&["exec", "fix the tests"]));
         assert!(model_needed(&["resume", "--last"]));
+    }
+
+    #[test]
+    fn a_second_start_leaves_a_running_session_on_its_endpoint() {
+        let args = |list: &[&str]| -> Vec<OsString> { list.iter().map(OsString::from).collect() };
+        let text = |out: Vec<OsString>| -> Vec<String> { out.into_iter().map(|a| a.to_string_lossy().into_owned()).collect() };
+        // The first start: its session's command line names its server, and `config.toml` agrees.
+        let first = text(with_endpoint_args(args(&["ragon", "exec", "hi"]), "http://one:8000/"));
+        assert!(first.contains(&"model_providers.ragon.base_url=\"http://one:8000/v1\"".to_string()), "{first:?}");
+        assert!(first.contains(&"chatgpt_base_url=\"http://one:8000/backend-api/\"".to_string()), "{first:?}");
+        let catalog = Path::new("/h/c.json");
+        let written = updated_config("", catalog, "http://one:8000").unwrap();
+        // A second start against another server rewrites the shared file...
+        let rewritten = updated_config(&written, catalog, "http://two:8000").unwrap();
+        assert!(rewritten.contains("http://two:8000/v1"));
+        // ...but the first session's own endpoint is on its command line, not in the file.
+        assert!(!first.iter().any(|arg| arg.contains("two")), "{first:?}");
+        // The second session is pinned to its own server.
+        let second = text(with_endpoint_args(args(&["ragon", "exec", "hi"]), "http://two:8000"));
+        assert!(second.iter().any(|arg| arg == "model_providers.ragon.base_url=\"http://two:8000/v1\""), "{second:?}");
+        // Their own override is left alone.
+        let own = text(with_endpoint_args(args(&["ragon", "-c", "chatgpt_base_url=\"http://m/\""]), "http://one:8000"));
+        assert_eq!(own.iter().filter(|arg| arg.starts_with("chatgpt_base_url")).count(), 1);
+        // The any-address gate is pinned as loopback.
+        let any = text(with_endpoint_args(args(&["ragon"]), "http://0.0.0.0:8000"));
+        assert!(any.iter().any(|arg| arg == "model_providers.ragon.base_url=\"http://127.0.0.1:8000/v1\""), "{any:?}");
     }
 
     #[test]
@@ -3757,7 +3880,7 @@ args = ["apps", "serve", "gmail"]
     #[test]
     fn ragon_node_never_waits_for_a_model() {
         let args = vec!["node".to_string(), "list".to_string()];
-        assert!(!needs_model(&args, Some(0)));
+        assert!(!needs_model(&codex_like(), &args, Some(0)));
     }
 
     #[test]

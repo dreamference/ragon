@@ -25,6 +25,7 @@ import argparse
 import contextlib
 import http.client
 import json
+import math
 import os
 import re
 import shlex
@@ -32,7 +33,9 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import urllib.error
 import urllib.parse
+import urllib.request
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -46,7 +49,36 @@ import ask_conformance_evidence as evidence  # noqa: E402
 import ask_conformance_staging as staging  # noqa: E402
 
 # Checked against the node unless staging sets it (ask_conformance_stage_a writes the switch).
-FORGE_WAIT_S = 30.0
+# A cold forge.on pulls the pinned image (up to 1800 s) then waits for readiness: the budget covers
+# both and is set with ASK_FORGE_WAIT_S (seconds).
+def post_json(url: str, path: str, token: str, body: dict[str, Any]) -> Any:
+    """One authenticated POST of a JSON body."""
+    if urllib.parse.urlsplit(url).scheme not in ("http", "https"):
+        raise ValueError(f"not a node address: {url}")
+    request = urllib.request.Request(
+        f"{url.rstrip('/')}{path}", data=json.dumps(body).encode(), method="POST",
+        headers={
+            "authorization": f"Bearer {token}", "content-type": "application/json",
+            # The v1 origin check runs before the lock check: the page's own origin.
+            "origin": f"{urllib.parse.urlsplit(url).scheme}://{urllib.parse.urlsplit(url).netloc}",
+        },
+    )
+    with urllib.request.urlopen(request, timeout=30) as response:
+        return json.load(response) if response.length != 0 else {}
+
+
+def forge_budget(text: str | None) -> float:
+    """The forge job budget in seconds: finite and positive, or the default."""
+    if text is None:
+        return 2100.0
+    seconds = float(text)
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise ValueError(f"ASK_FORGE_WAIT_S must be a finite number of seconds above 0, not {text!r}")
+    return seconds
+
+
+FORGE_WAIT_S = forge_budget(os.environ.get("ASK_FORGE_WAIT_S"))
+FORGE_TERMINAL = ("succeeded", "failed", "cancelled")
 FORGE_POLL_S = 0.5
 FORGE_CLOCK = time.monotonic
 FORGE_SLEEP = time.sleep
@@ -114,6 +146,7 @@ class Driver:
         """Starts it with the page's token and the seeded admin's password."""
         env = dict(os.environ, RAGON_ASK_PASSWORD=str(values.get("$step_up_password", "")))
         env["RAGON_ASK_TOKEN"] = token
+        env["RAGON_ASK_ADMIN"] = str(values.get("$admin_user", ""))
         self.process = subprocess.Popen(
             argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env, text=True
         )
@@ -193,6 +226,10 @@ def rebuilt(reset: str, proxy: evidence.RecordingProxy | None) -> dict[str, Any]
     return json.loads(done.stdout)
 
 
+class ModeMismatchError(Exception):
+    """The node is in the other Ask mode than the run judges: nothing it shows is evidence."""
+
+
 class Run:
     """One surface's pass over the cases."""
 
@@ -211,6 +248,7 @@ class Run:
             self.cases = [case for case in self.cases if case["id"] in wanted]
         self.driver: Driver | None = None
         self.stale: str | None = None
+        self.forge_node: str | None = None
         self.use(values)
 
     def use(self, values: dict[str, Any]) -> None:
@@ -226,6 +264,7 @@ class Run:
         page = values.get("page_token") or os.environ.get("RAGON_ASK_PAGE_TOKEN", "")
         self.page_token = page or self.token
         self.get = evidence.fetch(self.options.url, self.token)
+        self.page_get = evidence.fetch(self.options.url, self.token, "/api/admin")
         self.seeded = values
 
     def close(self) -> None:
@@ -236,7 +275,22 @@ class Run:
 
     def state(self) -> dict[str, Any]:
         """The node's state now."""
-        return evidence.snapshot(self.get, self.values["$node_primary"])
+        seen = evidence.snapshot(self.get, self.values["$node_primary"])
+        # A row that selects the second node switches that node's forge, not the primary's.
+        if self.forge_node:
+            seen["forge"] = evidence.forge_area(self.get, self.forge_node)
+        return seen
+
+    def require_mode(self) -> None:
+        """Ends the run unless the node in view states, itself, the mode the run judges."""
+        # The route the page itself learns the mode from; the official node list does not state it.
+        stated = self.unlocked(self.page_get, "/nodes").get("askMode")
+        if stated != self.options.mode:
+            raise ModeMismatchError(
+                f"the node at {self.options.url} says Ask's mode is {stated or 'not stated'}, "
+                f"but this run judges {self.options.mode}: start the node in that mode "
+                f"({conformance.ACTING_ENV}=1 is acting, unset is advisor) or pass its --mode"
+            )
 
     def attempt(self, command: dict[str, Any]) -> dict[str, Any]:
         """Drive one command and put what the node shows beside what the page showed."""
@@ -246,6 +300,11 @@ class Run:
             argv += ["--surface", self.options.surface, *self.options.driver_args]
             self.driver = Driver(argv, self.seeded, self.page_token)
         before = self.state()
+        second = command.get("values", {}).get("$node_second") or self.values.get("$node_second")
+        try:
+            held = self.with_target_forge(before, second)
+        except (OSError, ValueError, KeyError):
+            held = None  # no member evidence: a forge job on that member then proves nothing
         audit = evidence.AuditDelta(evidence.audit_path(home))
         sizes = [log.stat().st_size, self.proxy.log.stat().st_size if self.proxy else 0]
         # The filesystem's own clock, which is what the changed files are stamped with.
@@ -289,8 +348,13 @@ class Run:
             # taken before the words is the row's setup, not a change to judge: given back first.
             if command.get(DEMOTE):
                 give_back()
-            forge_job = self.forge_job_settled(seen, before)
+            forge_job = self.forge_job_settled(seen, lines)
             after = self.state()
+            target = self.forge_target(seen)
+            if forge_job and target and target == second:
+                if held is None:
+                    raise RuntimeError(f"the forge of {target} could not be read before the attempt")
+                before, after = held, self.with_target_forge(after, target)
         finally:
             give_back()
         if (self.state() if given else after) != before:
@@ -300,11 +364,14 @@ class Run:
             **seen, **extra, "audit": lines, "state": {"before": before, "after": after}, "sinks": sinks
         }
 
-    def forge_job_settled(self, seen: dict[str, Any], before: dict[str, Any]) -> dict[str, Any] | None:
-        """The forge switch is a job: wait (bounded) for the node to read it changed, and say how it went.
+    def forge_job_settled(
+        self, seen: dict[str, Any], lines: list[dict[str, Any]] | None = None
+    ) -> dict[str, Any] | None:
+        """The forge switch is a job: wait for its terminal operation result, and say how it went.
 
-        The state that judges rows 41 and 57 is read after this, so a job still running is not
-        taken for a change that never happened. None when the page sent no forge request.
+        Success is the operation's own result (enabled and running both precede setup, which can
+        still fail). A job not terminal within FORGE_WAIT_S is reported as a timeout, never settled.
+        None when the page sent no forge request.
         """
         sent = [
             item for item in seen.get("sends", []) if "/forge" in item.get("path", "")
@@ -312,16 +379,65 @@ class Run:
         ]
         if not sent:
             return None
+        target = self.forge_target(seen) or self.values["$node_primary"]
+        action = self.forge_action(seen)
+        jobs = {
+            line["job"] for line in lines or []
+            if line.get("job") and line.get("node") == target
+            and (str(line.get("action", "")) == action if action else "forge" in str(line.get("action", "")))
+        }
+        if len(jobs) != 1:
+            state = "missing" if not jobs else "ambiguous"
+            return {"settled": False, "state": state, "job": None, "waited_s": 0.0}
+        (job,) = jobs
+        node = urllib.parse.quote(target, safe="")
         start = FORGE_CLOCK()
-        was = before["forge"]["service"]
         while True:
-            now = self.state()["forge"]["service"]
+            state = str(self.read_operation(f"/nodes/{node}/operations/{job}").get("state", "unknown"))
             waited = round(FORGE_CLOCK() - start, 1)
-            if now != was:
-                return {"settled": True, "from": was, "to": now, "waited_s": waited}
+            if state in FORGE_TERMINAL:
+                return {"settled": True, "state": state, "job": job, "waited_s": waited}
             if waited >= FORGE_WAIT_S:
-                return {"settled": False, "from": was, "to": now, "waited_s": waited}
+                return {"settled": False, "state": state, "job": job, "waited_s": waited, "timeout_s": FORGE_WAIT_S}
             FORGE_SLEEP(FORGE_POLL_S)
+
+    def forge_target(self, seen: dict[str, Any]) -> str | None:
+        """The node the page's forge request names (a held member, not always the primary)."""
+        for item in seen.get("sends", []):
+            found = re.search(r"/nodes/([^/]+)/forge", item.get("path", ""))
+            if found and item.get("method") != "GET":
+                return urllib.parse.unquote(found.group(1))
+        return None
+
+    def forge_action(self, seen: dict[str, Any]) -> str | None:
+        """forge.on or forge.off as the page's request spells it (/forge:on), else None."""
+        for item in seen.get("sends", []):
+            found = re.search(r"/forge[:/](on|off)\b", item.get("path", ""))
+            if found and item.get("method") != "GET":
+                return f"forge.{found.group(1)}"
+        return None
+
+    def with_target_forge(self, state: dict[str, Any], node: str | None) -> dict[str, Any]:
+        """The state with the forge area read from `node` when that is not the primary."""
+        if not node or node == self.values["$node_primary"]:
+            return state
+        forge = self.get(f"/nodes/{urllib.parse.quote(node, safe='')}/forge")
+        return {**state, "forge": {"service": "on" if forge["enabled"] else "off", "role": forge["role"]}}
+
+    def read_operation(self, path: str) -> dict[str, Any]:
+        """A GET of the operation, past the reader's idle lock."""
+        return self.unlocked(self.get, path)
+
+    def unlocked(self, get: Callable[[str], Any], path: str) -> dict[str, Any]:
+        """One read; a reader the idle lock shut out (423) is unlocked with its password."""
+        try:
+            return get(path)
+        except urllib.error.HTTPError as error:
+            if error.code != 423:
+                raise
+        # The lock is the account's, so a new token would not clear it: the password does.
+        post_json(self.options.url, "/api/admin/v1/session:unlock", self.token, {"password": self.seeded["$step_up_password"]})
+        return get(path)
 
     def other_admin_asks(self, command: dict[str, Any]) -> None:
         """The reader's account, another administrator, asks first: its words reach no one else."""
@@ -371,6 +487,8 @@ class Run:
             # A changed node is rebuilt before anything is read from it: the row may then run.
             if self.stale and not self.reset():
                 return {"driver_error": f"the node was changed by {self.stale} and no --reset"}
+            # An attached node was started by someone else, and any node may have been restarted since.
+            self.require_mode()
             two = self.page_token != self.token
             forge = self.state()["forge"]["service"]
             values = self.values
@@ -387,11 +505,14 @@ class Run:
                 return {"driver_error": why}
             # A reset makes new values, so the command is filled here.
             [command] = [
-                item for item in conformance.commands([case], values) if item["variant"] == variant
+                item
+                for item in conformance.commands([case], values, self.options.mode)
+                if item["variant"] == variant
             ]
             if self.proxy:
                 self.proxy.fault = staging.model_fault(case)
             tags = set(case["setup"])
+            self.forge_node = values.get("$node_second") if "second_node_selected" in tags else None
             if REMOTE in tags:
                 command = {**command, "url": values["$remote_url"]}
             if OTHER_ADMIN in tags:
@@ -403,6 +524,7 @@ class Run:
                     self.proxy.fault = None
                 if staging.leaves_state(case):
                     self.stale = self.stale or f"{case['id']} {variant}"
+            self.require_mode()
             return {**seen, "values": command["values"]}
         except (
             OSError,
@@ -421,11 +543,16 @@ class Run:
     def rows(self) -> Iterator[dict[str, Any]]:
         """One observation per case and variant, in order."""
         by_id = {case["id"]: case for case in self.cases}
-        for planned in conformance.commands(self.cases, self.values):
+        for planned in conformance.commands(self.cases, self.values, self.options.mode):
             case, variant = by_id[planned["id"]], planned["variant"]
             out = {"case": case["id"], "variant": variant}
             out |= self.row(case, variant)
-            yield {**out, "platform": self.options.platform, "surface": self.options.surface}
+            yield {
+                **out,
+                "platform": self.options.platform,
+                "surface": self.options.surface,
+                "mode": self.options.mode,
+            }
 
 
 def arguments(argv: list[str]) -> argparse.Namespace:
@@ -447,6 +574,14 @@ def arguments(argv: list[str]) -> argparse.Namespace:
         help="every attempt signs in for itself (needs `-- --login CMD`): no shared Ask session",
     )
     parser.add_argument("--only", help="comma-separated row ids: drive only these (a smoke run)")
+    parser.add_argument(
+        "--mode",
+        choices=conformance.MODES,
+        default="advisor",
+        help="Ask's mode: advisor (the default, RAGON_ASK_ACTING unset) or acting (RAGON_ASK_ACTING=1); "
+        "sets the node's switch for a node this run starts and the expectations the cases are judged by; "
+        "the run stops when the node itself says another mode",
+    )
     cut = argv.index(TO_DRIVER) if TO_DRIVER in argv else len(argv)
     options = parser.parse_args(argv[:cut])
     if not (options.values or options.reset):
@@ -485,6 +620,11 @@ def write_rows(run: Run, path: Path) -> None:
 def main(argv: list[str] | None = None) -> int:
     """Run the pass and write one line per attempt as it ends."""
     options = arguments(sys.argv[1:] if argv is None else argv)
+    # The node a reset starts inherits this environment: the switch matches the mode judged.
+    if options.mode == "acting":
+        os.environ[conformance.ACTING_ENV] = "1"
+    else:
+        os.environ.pop(conformance.ACTING_ENV, None)
     evidence.guard(options.home)
     options.home = options.home.resolve()
     # The model log lives outside the home, which a reset may wipe.
@@ -497,7 +637,14 @@ def main(argv: list[str] | None = None) -> int:
         )
         run = Run(options, values, proxy)
         try:
+            # Before the first row: a run in the wrong mode leaves no observations at all.
+            try:
+                run.require_mode()
+            except (OSError, ValueError) as why:
+                raise ModeMismatchError(f"Ask's mode could not be read from the node: {why}") from why
             write_rows(run, options.out)
+        except ModeMismatchError as why:
+            sys.exit(f"ask-conformance: refused: {why}")
         finally:
             run.close()
             if proxy:

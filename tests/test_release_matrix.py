@@ -48,13 +48,15 @@ def test_check_needs_every_cell_passed_with_evidence(tmp_path):
 
 
 def test_a_hand_edited_pass_without_evidence_counts_as_open(tmp_path):
-    (tmp_path / "m.json").write_text(json.dumps({"cells": {"gb10-node/fresh": {"result": "pass"}}}))
+    (tmp_path / "m.json").write_text(
+        json.dumps({"cells": {"gb10-node/fresh": {"result": "pass"}}}), encoding="utf-8"
+    )
     assert matrix.status(matrix.load(tmp_path / "m.json"))["gb10-node/fresh"] == "open"
 
 
 def test_show_names_the_windows_rows_and_evidence_file_works(tmp_path, capsys):
     note = tmp_path / "out.txt"
-    note.write_text("ragon 0.9.1 started; conversation ok")
+    note.write_text("ragon 0.9.1 started; conversation ok", encoding="utf-8")
     assert run(tmp_path, "record", "gb10-node", "update", "pass", "--evidence-file", str(note)) == 0
     capsys.readouterr()
     assert run(tmp_path, "show") == 0
@@ -67,5 +69,5 @@ def test_show_names_the_windows_rows_and_evidence_file_works(tmp_path, capsys):
 
 
 def test_a_corrupt_state_file_is_an_error(tmp_path):
-    (tmp_path / "m.json").write_text("{nope")
+    (tmp_path / "m.json").write_text("{nope", encoding="utf-8")
     assert run(tmp_path, "show") == matrix.ERROR

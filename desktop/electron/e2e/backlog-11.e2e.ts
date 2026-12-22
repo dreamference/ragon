@@ -11,9 +11,9 @@ test.skip((process.platform === "linux" && !process.env.DISPLAY) || !fs.existsSy
 test.afterEach(closeLeftovers);
 
 test("B11: an MCP tool call shows its arguments, progress and result, folded under its name", async () => {
-  const { page, home, close } = await open();
+  const { app, page, home, close } = await open();
   try {
-    await startWork(page, home, "File the bug with a tool.");
+    await startWork(app, page, home, "File the bug with a tool.");
     const call = page.locator(".item.tool", { hasText: "tickets · create_ticket" });
     await expect(call).toContainText("1.2 s");
     await call.locator("summary").click();

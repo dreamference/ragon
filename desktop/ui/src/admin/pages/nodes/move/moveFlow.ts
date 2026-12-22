@@ -83,13 +83,13 @@ export async function start(transport: MoveTransport, primary: string, target: s
 }
 
 /** The end page from the move's answer: moved, rolled back, or the manual steps for the nodes left behind. */
-export function ended(result: MoveResult | undefined, primary: string, target: string): MoveState {
+export function ended(result: MoveResult | undefined, primary: string, target: string, name: (id: string) => string = id => id): MoveState {
   if (!result) return { phase: "failed", line: t.failed };
-  if (result.ok && result.primary === target) return { phase: "moved", target, line: t.moved(target) };
+  if (result.ok && result.primary === target) return { phase: "moved", target, line: t.moved(name(target)) };
   // The seal's answer was lost: the target is the primary and nothing was rolled back.
-  if (result.primary === target) return { phase: "manual", line: t.unsealed(target), manual: result.manual, steps: result.steps };
+  if (result.primary === target) return { phase: "manual", line: t.unsealed(name(target)), manual: result.manual, steps: result.steps };
   if (result.manual.length > 0) return { phase: "manual", line: t.notRolledBack, manual: result.manual, steps: result.steps };
-  return { phase: "rolled-back", line: t.rolledBack(primary), steps: result.steps };
+  return { phase: "rolled-back", line: t.rolledBack(name(primary)), steps: result.steps };
 }
 
 type Running = Extract<MoveState, { phase: "running" }>;
@@ -102,15 +102,15 @@ export function followDelay(state: Running): number {
 
 /** Reads the job once: a running job stays on the running page; an end shows the job record's answer.
  *  With no answer the page backs off, and after five minutes without one it shows the last known state. */
-export async function follow(transport: MoveTransport, primary: string, state: Running, now: number = Date.now()): Promise<MoveState> {
+export async function follow(transport: MoveTransport, primary: string, state: Running, now: number = Date.now(), name: (id: string) => string = id => id): Promise<MoveState> {
   try {
     const job = await transport.job(primary, state.job);
     if (job.state === "running") return state.misses ? { phase: "running", target: state.target, job: state.job } : state;
     if (!job.result) return { phase: "failed", line: t.jobEnded(job.state) };
-    return ended(job.result, primary, state.target);
+    return ended(job.result, primary, state.target, name);
   } catch {
     const since = state.since ?? now;
-    if (now - since >= RECONNECT_MS) return { phase: "lost", target: state.target, line: t.lost(primary, state.target) };
+    if (now - since >= RECONNECT_MS) return { phase: "lost", target: state.target, line: t.lost(name(primary), name(state.target)) };
     return { ...state, misses: (state.misses ?? 0) + 1, since };
   }
 }

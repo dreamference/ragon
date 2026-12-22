@@ -5,7 +5,7 @@ import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-LEDGER = json.loads((ROOT / "contracts/admin-api/ui-calls.json").read_text())
+LEDGER = json.loads((ROOT / "contracts/admin-api/ui-calls.json").read_text(encoding="utf-8"))
 LEGACY = re.compile(r'"admin/[A-Za-z]+"|/api/admin/(?!v1)|"/ragon/v1/')
 FOLDERS = ("desktop/ui/src/admin", "desktop/electron/src")
 
@@ -37,7 +37,7 @@ def test_the_ledger_names_every_message_the_pages_send():
 
 
 def test_a_live_replacement_is_in_the_registry():
-    operations = json.loads((ROOT / "ragon-rs/web/admin-rest.json").read_text())
+    operations = json.loads((ROOT / "ragon-rs/web/admin-rest.json").read_text(encoding="utf-8"))
     known = {operation["id"] for operation in operations}
     for call in LEDGER["calls"]:
         assert call["state"] in {"live", "waiting"}

@@ -41,6 +41,38 @@ import {
   type MockKeysState,
 } from "./pages/keys/keys";
 
+/**
+ * Ask's mode on the node (`askMode` on the nodes answer, the node's `RAGON_ASK_ACTING`). Only `acting` holds
+ * review cards; anything else, or no answer, is `advisor` (fail closed).
+ */
+export type AskMode = "acting" | "advisor";
+
+/**
+ * An Ask message that acts or controls an action (review, cancel, a reviewed run or step-up): only an acting node
+ * is sent one, and only by an app built with ASK_ACTIONS_IN_APP. Questions and the reference (`askAdmin`,
+ * `adminReference`) are not acting messages; every other Ask message is, also one that is added later.
+ */
+export function isAskActing(message: { type: string } & Record<string, unknown>): boolean {
+  // A run or step-up confirming a review carries its ticket as `ask`; any message that carries one is Ask's.
+  return message.ask !== undefined || (message.type.startsWith("admin/v1/ask") && message.type !== "admin/v1/askAdmin");
+}
+
+/** An Ask request refused on the page because the node is an advisor (nothing was sent). */
+export class AskAdvisorError extends Error {
+  readonly refused = "ask_advisor";
+  constructor() {
+    super("ask_advisor");
+  }
+}
+
+/** An Ask request held back because the node's mode could not be read (nothing was sent; it may be tried again). */
+export class AskModeUnknownError extends Error {
+  readonly refused = "ask_mode_unknown";
+  constructor() {
+    super("ask_mode_unknown");
+  }
+}
+
 export type Session = Pick<AccountState, "reachable" | "accounts" | "local" | "signedIn" | "user" | "role" | "apiKey">;
 export function canAdmin(s: Session | null): s is Session {
   return !!s?.reachable && !s.apiKey && (s.accounts ? s.signedIn && !!s.user && s.role === "admin" : s.local);
@@ -52,27 +84,9 @@ export async function accountToken(): Promise<string | null> {
   return page.ragonDeviceSession ? page.ragonDeviceSession.access() : localStorage.getItem("ragon.account.token");
 }
 
-async function ownBrowserToken(): Promise<string | null> {
-  try {
-    const reply = await fetch("/api/auth/browser-session", { cache: "no-store", credentials: "same-origin" });
-    if (!reply.ok) return null;
-    const set = await reply.json();
-    if (typeof set.access_token !== "string" || !set.access_token) return null;
-    localStorage.setItem("ragon.account.token", set.access_token);
-    if (typeof set.refresh_token === "string") localStorage.setItem("ragon.account.refresh", set.refresh_token);
-    return set.access_token;
-  } catch {
-    return null;
-  }
-}
-
 // The web Account page uses the same signed-in profile. A missing profile cannot attest locality.
 export async function webSession(): Promise<Session | null> {
-  let token = await accountToken();
-  // A browser signed in by this machine's own link holds a cookie and no token: the server hands it
-  // the account session it holds, once (404 without one: the node has no accounts, or none is held).
-  let fromNode = false;
-  if (!token) { token = await ownBrowserToken(); fromNode = !!token; }
+  const token = await accountToken();
   if (!token) {
     // The web server does not serve /ragon/v1/info (it is the gate's own document): never probe it.
     const setup = await fetch("/ragon/v1/setup", { cache: "no-store" });
@@ -83,17 +97,9 @@ export async function webSession(): Promise<Session | null> {
     return { accounts: false, local: true, signedIn: false, reachable: true, apiKey: false, role: null, user: null };
   }
   if (token.startsWith("sk-ragon-")) return null;
-  const me = (t: string) => fetch("/ragon/v1/users/me", {
-    headers: { Authorization: `Bearer ${t}` }, cache: "no-store", redirect: "error",
+  const reply = await fetch("/ragon/v1/users/me", {
+    headers: { Authorization: `Bearer ${token}` }, cache: "no-store", redirect: "error",
   });
-  let reply = await me(token);
-  // A stored bearer the accounts service refuses (expired, revoked) is replaced once by the session
-  // the node holds for this browser; without one the page stays signed out (an explicit sign-in).
-  if ((reply.status === 401 || reply.status === 403) && !fromNode) {
-    localStorage.removeItem?.("ragon.account.token");
-    const renewed = await ownBrowserToken();
-    if (renewed && !renewed.startsWith("sk-ragon-")) reply = await me(renewed);
-  }
   if (!reply.ok) return null;
   const profile = await reply.json();
   if (typeof profile.username !== "string" || profile.service || profile.forwarder) return null;
@@ -124,9 +130,24 @@ export interface Action {
   effect: (node: string, inputs: Inputs) => string;
   command: (inputs: Inputs) => string;
 }
-export interface Request { node: string; action: string; inputs: Inputs; ask?: AskSubmission }
+export interface Request {
+  node: string; action: string; inputs: Inputs; ask?: AskSubmission;
+  /** The node's name as typed on the page's confirmation of a protection switched off (`typedNodeName`). */
+  nodeName?: string;
+}
+/** A protection switched off (owner Q76b): its confirmation also asks for the node's name, typed, with the
+ * password when accounts are on. The server's list is `TYPED_NODE_NAME` in ragon-rs/web/src/admin/mod.rs. */
+const TYPED_NODE_NAME: readonly (readonly [string, string, string])[] = [["airgap.set", "level", "off"]];
+export const typedNodeName = (action: string, inputs: Inputs): boolean =>
+  TYPED_NODE_NAME.some(([id, field, value]) => id === action && inputs[field] === value);
 /** The Ask Ragon box's proposal (ADMIN_UI §18.2): one catalogue action for one node and the administrator's words. Nothing in it is trusted. */
-export interface AskReviewRequest { node: string; action: string; inputs: Inputs; words: string }
+export interface AskReviewRequest {
+  node: string; action: string; inputs: Inputs; words: string;
+  /** The conversation's review of this proposal (askAdmin `review.id`): a ticket is issued only for what it showed. */
+  review?: string;
+  /** For the page-offered undo: the spent ticket of the box action it reverses. */
+  undo?: string;
+}
 /** A page input the box never carries: the page's masked or file control supplies it at confirmation. */
 export interface AskPageInput { field: string; required: boolean }
 /** One frozen server-resolved fleet member bound into a `fleet.run` review. */
@@ -156,6 +177,8 @@ export interface AdminOperationStatus {
   summary?: string;
   error?: string;
 }
+export type AskCancelTarget = string | { review: string; intent?: boolean; ticket?: string };
+
 export interface AskCancelResult {
   cancelled: boolean;
   state: AskCancelState;
@@ -249,10 +272,22 @@ export interface AdminTransport {
   jobStatus?(id: string): Promise<BundleJobStatus | null>;
   operationStatus?(node: string, id: string): Promise<AdminOperationStatus | null>;
   downloadBundle?(node: string, jobId: string): Promise<DownloadedBundle>;
+  /** Ask's mode on the node, as last read (at connect, before a card sends, or from an `ask_advisor` refusal). */
+  askMode?(): AskMode;
+  watchAskMode?(listener: () => void): () => void;
+  /**
+   * Reads the node's Ask mode again. A failed read answers `unknown` and leaves the last reading as it was:
+   * nothing Ask acts on is sent on it, and it is never taken as the node's answer (a cancel is not acknowledged).
+   */
+  refreshAskMode?(): Promise<AskMode | "unknown">;
   /** The Ask Ragon box: the primary resolves a proposal into a single-use review (ADMIN_UI §18.2). */
+  askAnswer?(operation: "askAdmin" | "adminReference", inputs: Record<string, unknown>): Promise<{ status: number; body: unknown; retryAfter?: number }>;
   askReview?(proposal: AskReviewRequest): Promise<AskReview | AskRefusal>;
-  /** The administrator dismissed a review: returns the server's acknowledgement and ticket state. */
-  askCancel?(ticket: string): Promise<AskCancelResult>;
+  /**
+   * The administrator dismissed a review: its ticket, or, for a card dismissed before it had one, the
+   * conversation's review id. Returns the server's acknowledgement and state.
+   */
+  askCancel?(which: AskCancelTarget): Promise<AskCancelResult>;
 }
 
 export const inputRisk = (action: Action, inputs: Inputs): Action["risk"] => action.when?.(inputs) ?? action.risk;
@@ -381,6 +416,8 @@ export function mockPrimary(options: {
   host?: Record<string, MockHostNode>;
   sidecars?: Record<string, MockSidecarNode>;
   keys?: MockKeysState;
+  /** The preview's Ask proposes and confirms (its mock answers hold cards): acting unless set. */
+  askMode?: AskMode;
 } = {}): AdminTransport {
   const jobs: Job[] = [];
   let sequence = 0;
@@ -818,6 +855,8 @@ export function mockPrimary(options: {
   };
   return {
     nodes, primary: nodes[0].id, preview: true,
+    askMode: () => options.askMode ?? "acting",
+    refreshAskMode: async () => options.askMode ?? "acting",
     sourceCapability: node => nodes.some(item => item.id === node) ? resolveMockSource(node) : null,
     catalogue: node => {
       const cap = resolveMockSource(node);

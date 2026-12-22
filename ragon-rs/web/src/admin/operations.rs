@@ -139,7 +139,7 @@ fn query(uri: &Uri, allowed: &[&str]) -> Option<std::collections::HashMap<String
 }
 
 fn page_size(given: Option<&String>, default: usize) -> Option<usize> {
-    let size = given.map_or(Some(default), |text| text.parse().ok())?;
+    let size = given.map_or(Some(default), |text| crate::ascii_uint::<usize>(text))?;
     (1..=200).contains(&size).then_some(size)
 }
 
@@ -259,6 +259,8 @@ async fn cancel(request: &Request<'_>, headers: &HeaderMap, id: &str, body: Body
             return request.refuse(StatusCode::CONFLICT, "conflict");
         }
     }
+    // A caller that gives up mid-stop gives the claim back, so the same request ID is not "running" for ever.
+    let _unanswered = super::UnansweredNonce { admin, actor: actor.clone(), nonce: nonce.to_owned() };
     // The durable binding outlives a restart: an ID a command holds cannot cancel, and the reverse.
     match admin.bind_v1_intent(state_dir, &request_key, &intent, None, now) {
         Ok(super::V1Bind::Created | super::V1Bind::Existing(_)) => {}
@@ -355,5 +357,61 @@ pub(super) async fn serve(
             Ok(_) => request.missing(),
             Err(response) => response,
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_second_page_of_operations_holds_when_a_row_is_an_unreadable_job() {
+        let jobs = [
+            json!({"id": "a1", "action": "labs.set", "started": "2026-01-01T00:00:02Z", "state": "running"}),
+            json!({"id": "b2", "action": "labs.set", "started": "2026-01-01T00:00:01Z", "unknown": true}),
+        ];
+        let rows = || jobs.iter().map(|job| project(job, "n1", 100)).collect::<Vec<_>>();
+        let scope = "scope".to_string();
+        let first = discovery::page_rows(Some(1), None, &scope, "operations", rows(), 100).unwrap();
+        let token = first["nextPageToken"].as_str().unwrap().to_string();
+        // The next request projects the same jobs again.
+        let second = discovery::page_rows(Some(1), Some(&token), &scope, "operations", rows(), 101);
+        assert!(second.is_some(), "the cursor of page one must open page two");
+    }
+}
+
+#[cfg(test)]
+mod helper_tests {
+    use super::*;
+
+    #[test]
+    fn page_size_defaults_and_stays_between_1_and_200() {
+        assert_eq!(page_size(None, 50), Some(50));
+        assert_eq!(page_size(Some(&"1".to_string()), 50), Some(1));
+        assert_eq!(page_size(Some(&"200".to_string()), 50), Some(200));
+        assert_eq!(page_size(Some(&"0".to_string()), 50), None);
+        assert_eq!(page_size(Some(&"201".to_string()), 50), None);
+        assert_eq!(page_size(Some(&"-3".to_string()), 50), None);
+        assert_eq!(page_size(Some(&"ten".to_string()), 50), None);
+    }
+
+    #[test]
+    fn query_takes_only_allowed_names_once_each() {
+        let uri = |q: &str| format!("/ops{q}").parse::<Uri>().unwrap();
+        assert!(query(&uri(""), &["state"]).unwrap().is_empty());
+        assert_eq!(query(&uri("?state=running"), &["state"]).unwrap()["state"], "running");
+        assert!(query(&uri("?other=1"), &["state"]).is_none());
+        assert!(query(&uri("?state=a&state=b"), &["state"]).is_none());
+    }
+
+    #[test]
+    fn only_queued_running_and_unknown_jobs_are_open() {
+        for state in ["queued", "running", "unknown"] {
+            assert!(open(&json!({ "state": state })), "{state}");
+        }
+        for state in ["succeeded", "failed", "cancelled", "cancelling"] {
+            assert!(!open(&json!({ "state": state })), "{state}");
+        }
+        assert!(!open(&json!({})));
     }
 }

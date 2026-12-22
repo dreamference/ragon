@@ -19,6 +19,7 @@ import path from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
+import { startStub } from "../e2e/real-stub";
 import type { ForView } from "./api";
 import { realRagon } from "./real-ragon";
 import { AppServer } from "./server";
@@ -63,6 +64,10 @@ describe.skipIf(!ragon)("the sync host against the real hub", () => {
     const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "ragon-sync-real-")));
     cleanups.push(() => fs.rmSync(home, { recursive: true, force: true }));
     const codexHome = path.join(home, ".ragon");
+    // `ragon app-server` starts only with a model server to talk to; no turn runs here, so a stand-in
+    // answers for it and the test needs no node on the network.
+    const node = await startStub("");
+    cleanups.push(() => void node.close());
     const port = await freePort();
     const secret = crypto.randomBytes(32).toString("hex");
     for (const dir of ["sync/hub", "web"]) fs.mkdirSync(path.join(codexHome, dir), { recursive: true });
@@ -90,14 +95,17 @@ describe.skipIf(!ragon)("the sync host against the real hub", () => {
       web.stdout?.on("data", on);
       web.stderr?.on("data", on);
     });
-    for (const name of ["HOME", "USERPROFILE", "CODEX_HOME", "RAGON_BIN", "RAGON_APP_AUDIT"]) saved[name] = process.env[name];
-    Object.assign(process.env, { HOME: home, USERPROFILE: home, CODEX_HOME: codexHome, RAGON_BIN: ragon as string });
+    for (const name of ["HOME", "USERPROFILE", "CODEX_HOME", "RAGON_BIN", "RAGON_APP_AUDIT", "DREAMFERENCE_VLLM_HOST"]) saved[name] = process.env[name];
+    Object.assign(process.env, { HOME: home, USERPROFILE: home, CODEX_HOME: codexHome, RAGON_BIN: ragon as string, DREAMFERENCE_VLLM_HOST: node.url });
     delete process.env.RAGON_APP_AUDIT;
     const delivered: ForView[] = [];
     const server = new AppServer(null, { deliver: (message) => delivered.push(message), busyChanged: () => {} });
     server.start();
     cleanups.push(() => server.stop());
     await server.send({ id: 1, method: "initialize", params: { clientInfo: { name: "test", version: "0" } } });
+    // The handshake is complete only once the app-server has answered `initialize`; then `initialized`.
+    const answered = await until(async () => delivered.some((message) => (message.payload as { id?: unknown; result?: unknown })?.id === 1 && (message.payload as { result?: unknown }).result !== undefined), 30_000);
+    expect(answered, "the app-server never answered initialize").toBe(true);
     await server.send({ method: "initialized" });
     const host = new SyncHost(server, { env: { ...process.env }, waitSeconds: 1, batchMs: 20, refreshMs: 300, configMs: 50, backoffMs: 50, backoffMaxMs: 200, idleMs: 20, requestMs: 3000 });
     cleanups.push(() => host.stop());

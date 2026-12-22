@@ -122,3 +122,44 @@ def test_non_dict_rows_are_skipped_and_purged(tmp_path):
     store = FeedbackStore(tmp_path, clock)
     assert [e["id"] for e in store.list(ADMIN)] == ["a"]
     assert store.purge() == 2
+
+
+def test_purging_the_last_entries_leaves_an_empty_list_on_disk(tmp_path):
+    clock = Clock()
+    store = FeedbackStore(tmp_path, clock)
+    store.submit("u1", "kim", "a")
+    store.submit("u1", "kim", "b")
+    clock.now += fs.FEEDBACK_DAYS * DAY + 1
+    assert store.purge() == 2
+    assert json.loads(store.path.read_text()) == []
+    assert store.purge() == 0
+
+
+def test_an_entry_exactly_thirty_days_old_is_gone(tmp_path):
+    clock = Clock()
+    store = FeedbackStore(tmp_path, clock)
+    store.submit("u1", "kim", "edge")
+    clock.now += fs.FEEDBACK_DAYS * DAY
+    assert store.list(ADMIN) == []
+    assert store.purge() == 1
+
+
+def test_purge_with_no_file_creates_none(tmp_path):
+    store = FeedbackStore(tmp_path)
+    assert store.purge() == 0
+    assert not store.path.exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="making a symlink needs a privilege on Windows")
+@pytest.mark.parametrize("target", ["[]", None], ids=["to a list", "dangling"])
+def test_a_symlinked_store_is_refused_and_left_alone(tmp_path, target):
+    elsewhere = tmp_path / "elsewhere.json"
+    if target is not None:
+        elsewhere.write_text(target)
+    store = FeedbackStore(tmp_path)
+    store.path.symlink_to(elsewhere)
+    for call in (lambda: store.submit("u1", "kim", "x"), lambda: store.list(ADMIN), store.purge):
+        with pytest.raises(AccountsError, match="damaged"):
+            call()
+    assert store.path.is_symlink()
+    assert (elsewhere.read_text() if elsewhere.exists() else None) == target

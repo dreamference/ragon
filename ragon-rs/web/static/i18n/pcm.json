@@ -72,7 +72,7 @@
   "access.pair.wrongCode": "Dem no accept dat pairing code. Check di eight numbers, or run `ragon web pair` for new one.",
   "access.pair.expiredCode": "Dat pairing code don expire. Run `ragon web pair` for new one.",
   "access.refusal.otherSites": "Requests wey come from other sites, we dey refuse am.",
-  "access.refusal.signInFirst": "Sign in first with your Ragon username and password.",
+  "access.refusal.signInFirst": "Abeg sign in first with your Ragon username and password.",
   "access.devices.title": "Devices",
   "access.devices.back": "Waka back to Ragon",
   "access.devices.pairHeading": "Pair your phone or anoda device",

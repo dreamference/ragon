@@ -75,7 +75,7 @@ describe("Ask trusted resolution (resolve.ts)", () => {
     for (const target of invalid) expect(resolveTarget(transport, target, primaryNode, known)).toBeNull();
   });
 
-  it("validates proposals, defaults required booleans, redirects account actions to primary, and computes risk", () => {
+  it("validates proposals, never fills in a required boolean left out, redirects account actions to primary, and computes risk", () => {
     const pickCalls: [string, string][] = [];
     const transport = makeTransport({ [primaryNode.id]: [stopServer, inviteAccount], [workerNode.id]: [] }, {
       picks: (node, list) => { pickCalls.push([node, list]); return node === primaryNode.id && list === "accounts.list" ? ["acct-alpha"] : []; },
@@ -86,8 +86,11 @@ describe("Ask trusted resolution (resolve.ts)", () => {
     expect(resolveProposal(transport, { node: primaryNode.id, action: "account.invite", inputs: { account: "acct-alpha", role: "member" } }))
       .toMatchObject({ ok: true, risk: "change" });
     const note = "é".repeat(512);
-    expect(resolveProposal(transport, { node: primaryNode.id, action: "server.stop", inputs: { port: 1024, grace: -5, note } }))
+    expect(resolveProposal(transport, { node: primaryNode.id, action: "server.stop", inputs: { port: 1024, grace: -5, note, force: false } }))
       .toEqual({ ok: true, action: stopServer, node: primaryNode, inputs: { port: 1024, grace: -5, note, force: false }, risk: "risky" });
+    // Left out, a required switch is no card: the node's answer names every switch it binds.
+    expect(resolveProposal(transport, { node: primaryNode.id, action: "server.stop", inputs: { port: 1024, grace: -5, note } }))
+      .toEqual({ ok: false, reason: "inputs", node: primaryNode, action: stopServer });
     expect(resolveProposal(transport, { node: workerNode.id, action: "server.stop", inputs: {} })).toEqual({ ok: false, reason: "action", node: workerNode });
     const offlinePrimary = makeTransport({ [offlineNode.id]: [inviteAccount], [workerNode.id]: [] }, { primary: offlineNode.id });
     expect(resolveProposal(offlinePrimary, { node: workerNode.id, action: "account.invite", inputs: { account: "acct-alpha", role: "member" } }))
@@ -151,5 +154,29 @@ describe("Ask trusted resolution (resolve.ts)", () => {
     expect(resolveProposal(transport, ask({ mode: "default", tag: "x".repeat(8) })).ok).toBe(true);
     // The node refuses text that starts with "-" (policy.rs `text:` rule), so no card is offered for it.
     expect(resolveProposal(transport, ask({ mode: "default", tag: "-rf" }))).toMatchObject({ ok: false, reason: "inputs" });
+  });
+
+  it("takes a fleet node's name or id for a node.list pick, as the server proposes it (r8 rows 49 69 70 75 88)", () => {
+    const removeNode = makeAction({
+      id: "node.remove", area: "nodes", label: "Remove node", risk: "danger",
+      inputs: { name: { label: "Node", kind: "pick:node.list" }, wipe: { label: "Wipe", kind: "bool" } },
+    });
+    // The node's picker lists fleet ids; the page in view may never have read it (an empty cache).
+    for (const picks of [() => [], () => [primaryNode.id, workerNode.id, offlineNode.id]]) {
+      const transport = makeTransport({ [primaryNode.id]: [removeNode] }, { picks });
+      for (const name of [workerNode.name, workerNode.id, offlineNode.name]) {
+        expect(resolveProposal(transport, { action: "node.remove", node: primaryNode.id, inputs: { name, wipe: true } }))
+          .toMatchObject({ ok: true, node: primaryNode, inputs: { name, wipe: true } });
+      }
+      expect(resolveProposal(transport, { action: "node.remove", node: primaryNode.id, inputs: { name: "Elsewhere", wipe: true } }))
+        .toMatchObject({ ok: false, reason: "inputs" });
+    }
+    // Two nodes with one name: the name tells neither apart, the id still does.
+    const twin: NodeInfo = { id: "node-twin", name: workerNode.name, state: "online" };
+    const twins = makeTransport({ [primaryNode.id]: [removeNode] }, { nodes: [primaryNode, workerNode, twin] });
+    expect(resolveProposal(twins, { action: "node.remove", node: primaryNode.id, inputs: { name: workerNode.name, wipe: true } }))
+      .toMatchObject({ ok: false, reason: "inputs" });
+    expect(resolveProposal(twins, { action: "node.remove", node: primaryNode.id, inputs: { name: twin.id, wipe: false } }))
+      .toMatchObject({ ok: true, inputs: { name: twin.id, wipe: false } });
   });
 });

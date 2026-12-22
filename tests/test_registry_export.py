@@ -7,7 +7,7 @@ from dreamference.hardware.model_matrix_registry import ModelMatrixRegistry
 
 
 def test_the_fixture_is_the_export():
-    assert MetalRecipes.fixture_path().read_text() == MetalRecipes.export_json()
+    assert MetalRecipes.fixture_path().read_text(encoding="utf-8") == MetalRecipes.export_json()
 
 
 def test_the_export_round_trips_through_json():

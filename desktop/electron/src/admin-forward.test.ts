@@ -74,6 +74,16 @@ describe("the forwarder checks in the main process", () => {
     expect(JSON.parse(seen[0].body ?? "")).toEqual({ node: NODE, action: "node.power-config.show", inputs: {}, nonce: NONCE });
   });
 
+  it("sends the node name typed to switch the air gap off, inside the confirmation", async () => {
+    const { seen, forwarder } = recorder();
+    await forwarder.forward({ type: "admin/run", node: NODE, action: "airgap.set", inputs: { level: "off" }, nonce: NONCE, stepUp: "step-tok", nodeName: "studio" });
+    expect(seen[0].url).toBe("https://primary.example:3100/api/admin/run");
+    expect(JSON.parse(seen[0].body ?? "")).toEqual({
+      node: NODE, action: "airgap.set", inputs: { level: "off" }, nonce: NONCE, stepUp: "step-tok",
+      confirm: { action: "airgap.set", nodeId: NODE, target: NODE, nodeName: "studio" },
+    });
+  });
+
   it("sends a GET message's fields in the query", async () => {
     const { seen, forwarder } = recorder();
     await forwarder.forward({ type: "admin/audit", days: 7 });
@@ -103,6 +113,13 @@ describe("the forwarder checks in the main process", () => {
       ["GET", `https://primary.example:3100/api/admin/v1/nodes/${NODE}/operations/0123456789abcdef/log?pageSize=200`],
       ["GET", `https://primary.example:3100/api/admin/v1/nodes/${NODE}/operations/0123456789abcdef/log?pageSize=200&after=200`],
     ]);
+  });
+
+  it("forwards the review id of an Ask card dismissed before its ticket", async () => {
+    const { seen, forwarder } = recorder();
+    await forwarder.forward({ type: "admin/v1/askCancel", review: "rv-0123456789abcdef" });
+    expect(seen.map(request => [request.method, request.url])).toEqual([["POST", "https://primary.example:3100/api/admin/v1/assistant/reviews:cancel"]]);
+    expect(JSON.parse(seen[0].body ?? "")).toEqual({ review: "rv-0123456789abcdef" });
   });
 
   it("forwards the Ask box's review, cancel, step-up and confirmed named v1 action, and refuses a proposal naming its own risk", async () => {
@@ -139,6 +156,18 @@ describe("the forwarder checks in the main process", () => {
     }
     await expect(forwarder.forward({ type: "admin/run", node: NODE, action: "node.disable", inputs: {}, nonce: NONCE, ask: "not-a-ticket" })).rejects.toBeInstanceOf(AdminRefusal);
     expect(seen).toHaveLength(5);
+  });
+
+  it("forwards the review id or the spent ticket an Ask card names, and refuses one that is not an id", async () => {
+    const { seen, forwarder } = recorder();
+    const proposal = { node: NODE, action: "node.user.restore", inputs: { name: "ana" }, words: "Undo that." };
+    const review = { ...proposal, review: "rv-0123456789abcdef" };
+    const undo = { ...proposal, undo: "7a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d" };
+    await forwarder.forward({ type: "admin/v1/askReview", ...review });
+    await forwarder.forward({ type: "admin/v1/askReview", ...undo });
+    expect(seen.map(request => JSON.parse(request.body ?? ""))).toEqual([review, undo]);
+    await expect(forwarder.forward({ type: "admin/v1/askReview", ...proposal, undo: "not-a-ticket" })).rejects.toBeInstanceOf(AdminRefusal);
+    expect(seen).toHaveLength(2);
   });
 
   it("forwards the Ask box's questions and reference reads on their v1 routes, with Retry-After in whole seconds", async () => {

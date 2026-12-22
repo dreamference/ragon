@@ -39,13 +39,16 @@ def test_the_hub_is_read_for_the_published_thread_and_the_held_exec_session(
         "#!/bin/sh\n"
         'case "$1 $2" in\n'
         "  'web serve') mkdir -p \"$CODEX_HOME/web\"; echo '{}' > \"$CODEX_HOME/web/server.json\"; exec sleep 30 ;;\n"
-        "  'web pair') echo 'Pairing code: 1234 5678' ;;\n"
+        "  'web pair') echo 'type this code: 1234 5678' ;;\n"
         f'  \'sync agent\') hub="$(dirname "$HOME")/node/.ragon/sync/hub/rollouts"; mkdir -p "$hub";{publish} ;;\n'
-        "esac\nexit 0\n"
+        "esac\nexit 0\n",
+        encoding="utf-8",
     )
     ragon.chmod(ragon.stat().st_mode | stat.S_IEXEC)
     strace = tmp_path / "strace"
-    strace.write_text('#!/bin/sh\nwhile [ "$1" != -o ]; do shift; done; shift 2; exec "$@"\n')
+    strace.write_text(
+        '#!/bin/sh\nwhile [ "$1" != -o ]; do shift; done; shift 2; exec "$@"\n', encoding="utf-8"
+    )
     strace.chmod(strace.stat().st_mode | stat.S_IEXEC)
     monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
     work = tmp_path / "work"

@@ -122,13 +122,13 @@ class World:
                 )
                 path.mkdir(parents=True, exist_ok=True)
                 (path / "account.json").write_text(
-                    json.dumps({"registration": {"accountURL": url}})
+                    json.dumps({"registration": {"accountURL": url}}), encoding="utf-8"
                 )
             if argv[1] == "run":
                 crt, key = RemotePublicCertificate.files(argv[argv.index("--domains") + 1], staging)
                 crt.parent.mkdir(parents=True, exist_ok=True)
-                crt.write_text(world.cert)
-                key.write_text(KEY_TEXT)
+                crt.write_text(world.cert, encoding="utf-8")
+                key.write_text(KEY_TEXT, encoding="utf-8")
             return _done(argv)
 
         patch(RemotePublicCertificate, "_run", classmethod(lego_run))
@@ -137,7 +137,7 @@ class World:
             if value is None:
                 return None
             if isinstance(value, Path):
-                return value.read_text() if value.is_file() else None
+                return value.read_text(encoding="utf-8") if value.is_file() else None
             return value.decode() if isinstance(value, bytes) else value
 
         patch(RemotePublicCertificate, "fingerprint", classmethod(fingerprint))
@@ -283,13 +283,13 @@ def test_the_listener_files_are_private_and_the_secret_is_made_once(world):
             assert (folder / name).stat().st_mode & 0o077 == 0, name
     secret = (folder / "hooks_secret").read_text().strip()
     assert len(secret) == 43 and all(c.isalnum() or c in "-_" for c in secret)
-    assert json.loads((folder / "hooks.json").read_text()) == {
+    assert json.loads((folder / "hooks.json").read_text(encoding="utf-8")) == {
         "enabled": True,
         "name": HOOKS,
         "port": 3110,
     }
     assert RemoteHooks.on() == 0
-    assert (folder / "hooks_secret").read_text().strip() == secret, (
+    assert (folder / "hooks_secret").read_text(encoding="utf-8").strip() == secret, (
         "a second `on` keeps the skill URL"
     )
 
@@ -333,7 +333,7 @@ def test_a_failed_step_leaves_nothing_open_and_exits_non_zero(world, step):
         assert world.events.count("box:script") == 2 and world.unit_hooks[-1] is False
         assert "use_backend hooks" not in world.uploads[-1]["haproxy.cfg"].decode()
     if step != "lego":
-        assert json.loads((folder / "hooks.json").read_text()) == {"enabled": False}
+        assert json.loads((folder / "hooks.json").read_text(encoding="utf-8")) == {"enabled": False}
         assert not (folder / "hooks_secret").exists() and not (folder / "hooks_key.pem").exists()
 
 
@@ -403,7 +403,7 @@ def test_off_closes_the_exposure_before_the_records_and_certificate(world):
     assert not [r for r in world.records if r["name"] == HOOKS], "A, AAAA and CAA are all gone"
     assert [r for r in world.records if r["name"] == BOX], "the box's own records are untouched"
     folder = RemoteSettings.folder()
-    assert json.loads((folder / "hooks.json").read_text()) == {"enabled": False}
+    assert json.loads((folder / "hooks.json").read_text(encoding="utf-8")) == {"enabled": False}
     assert not (folder / "hooks_secret").exists() and not (folder / "hooks_key.pem").exists()
     assert not list(RemotePublicCertificate.folder().glob(f"certificates/{HOOKS}.*"))
     assert "hooks_name" not in _record()
@@ -479,7 +479,7 @@ def test_status_fails_for_a_secret_others_can_read_or_a_tunnel_without_the_secon
     unit = Path.home() / "tunnel.service"
     unit.write_text("ExecStart=ssh -R 127.0.0.1:8445:127.0.0.1:3110 box")
     assert RemoteHooks.status() == 0
-    unit.write_text("ExecStart=ssh -R 127.0.0.1:8443:127.0.0.1:33443 box")
+    unit.write_text("ExecStart=ssh -R 127.0.0.1:8443:127.0.0.1:33443 box", encoding="utf-8")
     assert RemoteHooks.status() == 1
     import os
 
@@ -497,10 +497,10 @@ def test_renewal_copies_a_new_leaf_for_the_listener_and_sends_nothing_to_the_box
     world.uploads.clear()
     world.events.clear()
     assert RemoteHooks.renew(_record()) is True
-    assert (RemoteSettings.folder() / "hooks_cert.pem").read_text() == CERT_TEXT
+    assert (RemoteSettings.folder() / "hooks_cert.pem").read_text(encoding="utf-8") == CERT_TEXT
     world.cert = CERT_TEXT.replace("leaf-1", "leaf-2")
     assert RemoteHooks.renew(_record()) is True
-    assert "leaf-2" in (RemoteSettings.folder() / "hooks_cert.pem").read_text()
+    assert "leaf-2" in (RemoteSettings.folder() / "hooks_cert.pem").read_text(encoding="utf-8")
     assert (
         world.uploads == []
         and "box:upload" not in world.events
@@ -615,7 +615,7 @@ def test_pending_cleanup_cannot_reenable_the_listener(world):
 
 def test_linked_path_secret_is_replaced_without_changing_the_target(world, tmp_path):
     target = tmp_path / "original"
-    target.write_text("x" * 43)
+    target.write_text("x" * 43, encoding="utf-8")
     target.chmod(0o644)
     RemoteSettings.path("hooks_secret").symlink_to(target)
     assert RemoteHooks.on() == 0
@@ -652,3 +652,49 @@ def test_overflowing_dns_response_fails_before_changes(monkeypatch):
     stream = Stream(b" " * (limit + 1) + b'{"result":[{"id":"zone"}]}')
     monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **k: stream)
     assert HooksCertificate._cloudflare("GET", "/zones?name=example.test")[0] == 0
+
+
+def test_a_secret_that_cannot_be_written_fails_the_node_files_and_leaves_none(
+    monkeypatch, tmp_path
+):
+    """A full disk at the secret is a failed step (False), never a traceback with the files kept."""
+    written: list[str] = []
+    monkeypatch.setattr(
+        RemotePublicCertificate,
+        "files",
+        classmethod(lambda cls, name: (tmp_path / "c", tmp_path / "k")),
+    )
+    monkeypatch.setattr(
+        RemoteHooks, "_read_file", staticmethod(lambda path, limit, private=False: "x")
+    )
+    monkeypatch.setattr(
+        RemoteSettings, "write_private", classmethod(lambda cls, n, t: written.append(n))
+    )
+
+    def disk_full(cls):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(RemoteHooks, "make_secret", classmethod(disk_full))
+    removed: list[bool] = []
+    monkeypatch.setattr(
+        RemoteHooks, "remove_node_files", classmethod(lambda cls: removed.append(True) or True)
+    )
+    assert RemoteHooks.write_node_files(HOOKS) is False
+    assert removed == [True], "the copied certificate and key are taken away again"
+
+
+def test_removing_a_name_leaves_the_certificate_of_a_longer_name_alone(monkeypatch, tmp_path):
+    """`hooks.example.org` must not take `hooks.example.org.au`'s files with its own."""
+    folder = tmp_path / "certificates"
+    folder.mkdir()
+    mine = [folder / f"{HOOKS}{ext}" for ext in (".crt", ".key", ".issuer.crt", ".json")]
+    other = [folder / f"{HOOKS}.au{ext}" for ext in (".crt", ".key")]
+    for path in (*mine, *other):
+        path.write_text("x")
+    monkeypatch.setattr(
+        RemotePublicCertificate, "folder", classmethod(lambda cls, staging: tmp_path)
+    )
+    assert RemoteHooks.remove_certificate(HOOKS)
+    assert not any(path.exists() for path in mine)
+    assert all(path.exists() for path in other)
+    assert RemoteHooks.certificate_files(HOOKS, staging=False) == []

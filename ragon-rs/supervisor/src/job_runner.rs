@@ -147,7 +147,9 @@ impl<S: Spawner> Runner<S> {
         while !stop.load(Ordering::SeqCst) {
             let due = Instant::now() + self.tick();
             while Instant::now() < due && !stop.load(Ordering::SeqCst) {
-                wake.wait_timeout(due.saturating_duration_since(Instant::now()).min(Duration::from_millis(100)));
+                if wake.wait_timeout(due.saturating_duration_since(Instant::now()).min(Duration::from_millis(100))) {
+                    break;
+                }
             }
         }
         self.shutdown();
@@ -550,6 +552,37 @@ mod tests {
         r
     }
 
+
+    /// A submission that arrives over the socket starts the next pass at once, not at the end of the
+    /// idle second the last pass asked for.
+    #[cfg(unix)]
+    #[test]
+    fn a_wake_runs_the_next_pass_at_once() {
+        let store = temp_store("wake");
+        let spawner = FakeSpawner::default();
+        let mut runner = Runner::new(store.clone(), spawner.clone(), vec!["x".into()], Sandbox::None);
+        let stop = Arc::new(AtomicBool::new(false));
+        let wake = Arc::new(crate::job_socket::Wake::default());
+        let waited = std::thread::spawn({
+            let (stop, wake, store) = (stop.clone(), wake.clone(), store.clone());
+            move || {
+                // The first pass is over and the runner is waiting out its idle second.
+                std::thread::sleep(Duration::from_millis(300));
+                submit(&store, "a", "2026-11-25T10:00:00Z", "10m");
+                let sent = Instant::now();
+                wake.notify();
+                while spawner.0.lock().unwrap().is_empty() && sent.elapsed() < Duration::from_secs(5) {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                let took = sent.elapsed();
+                stop.store(true, Ordering::SeqCst);
+                took
+            }
+        });
+        runner.run_with_wake(&stop, &wake);
+        let took = waited.join().unwrap();
+        assert!(took < Duration::from_millis(500), "the job started {took:?} after the wake");
+    }
     #[test]
     fn lanes_queue_one_job_each() {
         let store = temp_store("lanes");
@@ -691,7 +724,7 @@ mod tests {
     }
 
     #[test]
-    fn a_limit_turns_a_done_record_into_failed_and_keeps_the_jobs_note() {
+    fn a_limit_turns_a_done_record_into_failed_and_replaces_the_jobs_note() {
         let store = temp_store("limitdone");
         let id = submit(&store, "default", "2026-11-25T10:00:00Z", "1h");
         let spawner = FakeSpawner::default();
@@ -701,12 +734,20 @@ mod tests {
         r.tick(); // killed at once (grace 0)
         assert!(fake_of(&spawner, 0).lock().unwrap().killed);
         // The job's own process managed to record "done" before it died.
-        store.update(&id, |r| r.set("status", Value::str("done"))).unwrap();
+        store
+            .update(&id, |r| {
+                r.set("status", Value::str("done"));
+                r.set("note", Value::str("the job's own note"));
+            })
+            .unwrap();
         r.tick();
         let rec = store.read(&id).unwrap();
         assert_eq!(jobs::status_of(&rec), "failed", "a limit overrides a late done");
         assert_eq!(rec.get("stopped"), Some(&Value::Bool(true)));
         assert_eq!(rec.get("stop_reason").and_then(Value::as_str), Some("memory cap"));
+        let note = rec.get("note").and_then(Value::as_str).unwrap();
+        assert!(note.contains("the job passed its memory cap"), "the limit's note replaces the job's: {note}");
+        assert!(!note.contains("the job's own note"), "{note}");
         let _ = std::fs::remove_dir_all(&store.root);
     }
 

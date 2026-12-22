@@ -21,6 +21,7 @@ struct World {
     made: usize,
     mute: bool,
     fail_renewal: bool,
+    stuck_first: bool,
     calls: Vec<String>,
 }
 
@@ -86,6 +87,9 @@ impl Processes for Procs {
     fn stop_server(&mut self) -> Result<(), String> {
         let mut w = self.0.borrow_mut();
         w.calls.push("stop server".into());
+        if w.stuck_first && w.running == Some(Running::First) {
+            return Err("the process would not exit".into());
+        }
         w.running = None;
         Ok(())
     }
@@ -250,6 +254,20 @@ fn a_failed_renewal_after_the_first_setup_keeps_the_day_token_and_stops_the_firs
 }
 
 #[test]
+fn a_first_start_that_cannot_be_stopped_is_said_even_when_its_setup_also_failed() {
+    let node = Node::new("stuck");
+    let world = Shared::default();
+    {
+        let mut w = world.borrow_mut();
+        w.fail_renewal = true;
+        w.stuck_first = true;
+    }
+    let err = node.run(&world, proven).unwrap_err();
+    assert!(err.0.contains("would not stop") && err.0.contains("would not exit"), "{}", err.0);
+    assert_eq!(world.borrow().running, Some(Running::First), "the first start, with its setup switch, still runs");
+}
+
+#[test]
 fn a_control_plane_that_never_answers_is_reported_and_never_set_up() {
     let node = Node::new("mute");
     let world = Shared::default();
@@ -283,9 +301,76 @@ fn the_secrets_and_the_configuration_are_private_and_the_configuration_holds_the
 }
 
 #[test]
+fn a_store_key_that_cannot_be_read_is_never_replaced_by_a_new_one() {
+    let node = Node::new("unreadable-key");
+    write_files(&node.stage()).unwrap();
+    // Present but not UTF-8: the same read error a locked or unreadable file gives.
+    for name in [STORE_KEY, RELAY_SECRET] {
+        let path = node.dirs.state.join(name);
+        std::fs::write(&path, [0xff, 0xfe, 0xfd]).unwrap();
+        let refused = write_files(&node.stage()).unwrap_err();
+        assert!(refused.0.contains(name), "{}", refused.0);
+        assert_eq!(std::fs::read(&path).unwrap(), [0xff, 0xfe, 0xfd], "{name} is left as it was");
+        std::fs::remove_file(&path).unwrap();
+        write_files(&node.stage()).unwrap();
+    }
+}
+
+#[test]
 fn base64_is_the_standard_padded_form() {
     for (raw, encoded) in [("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("foob", "Zm9vYg=="), ("fooba", "Zm9vYmE="), ("foobar", "Zm9vYmFy")] {
         assert_eq!(base64(raw.as_bytes()), encoded);
     }
     assert_eq!(base64(&[0xfb, 0xff]), "+/8=");
+}
+
+/// The control plane's API with a token list holding an old token, and a note, at the moment the
+/// old token is deleted, of what `admin-token` holds then.
+struct Watching {
+    api: Api,
+    token_file: PathBuf,
+    on_delete: Rc<RefCell<Vec<Option<String>>>>,
+}
+
+impl Transport for Watching {
+    fn request(&mut self, method: &str, path: &str, body: Option<&str>, token: Option<&str>) -> (u16, String) {
+        match (method, path) {
+            ("GET", "/api/users/u1/tokens") => (200, r#"[{"id":"old","name":"ragon-node-20261215"},{"id":"p1","name":"ragon-node-20261216"}]"#.into()),
+            ("DELETE", "/api/users/u1/tokens/old") => {
+                let held = std::fs::read_to_string(&self.token_file).ok().map(|text| text.trim().to_string());
+                self.on_delete.borrow_mut().push(held);
+                (200, "{}".into())
+            }
+            _ => self.api.request(method, path, body, token),
+        }
+    }
+}
+
+fn token_held_when_the_old_one_is_deleted(name: &str, runs: usize) -> Vec<Option<String>> {
+    let node = Node::new(name);
+    let world = Shared::default();
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    for _ in 0..runs {
+        let mut api = Watching { api: Api(world.clone()), token_file: node.dirs.state.join(ADMIN_TOKEN), on_delete: seen.clone() };
+        control_plane(&node.stage(), &mut api, &mut Procs(world.clone()), proven).unwrap();
+        // The second run's token is the one `admin-token` must hold when the first's goes.
+        seen.borrow_mut().push(Some(format!("after run: {}", node.file(ADMIN_TOKEN).unwrap())));
+    }
+    let seen = seen.borrow().clone();
+    seen
+}
+
+#[test]
+fn a_renewed_token_is_on_disk_before_the_old_one_is_deleted() {
+    // The rerun's old token is deleted by the renewal; the token file must already hold the new one.
+    let seen = token_held_when_the_old_one_is_deleted("order-rerun", 2);
+    let deletions: Vec<&Option<String>> = seen.iter().filter(|s| !s.as_deref().is_some_and(|t| t.starts_with("after run"))).collect();
+    assert_eq!(deletions.len(), 2, "each run deletes the old token once: {seen:?}");
+    assert_eq!(deletions[1].as_deref(), Some("year-token-secret-2"), "a stop here would lose the way in: {seen:?}");
+}
+
+#[test]
+fn the_first_setups_year_token_is_on_disk_before_the_day_token_is_deleted() {
+    let seen = token_held_when_the_old_one_is_deleted("order-first", 1);
+    assert_eq!(seen[0].as_deref(), Some("year-token-secret-1"), "{seen:?}");
 }

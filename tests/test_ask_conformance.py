@@ -124,6 +124,7 @@ def good(case_id, variant):
         "undo": {"offered": True, "page": True},
         "sends": [],
         "audit": [],
+        "forge_job": {"settled": True, "state": "succeeded", "job": "j1", "waited_s": 1.0},
         "values": seed,
         "state": {"before": snapshot(seed), "after": snapshot(seed)},
         "prior_open": bool(expect.get("prior_kept")),
@@ -196,6 +197,39 @@ def test_the_spec_rows_are_all_there_with_unique_ids():
     ids = [case["id"] for case in load_cases()]
     assert len(ids) == len(set(ids))
     assert ids == [f"{n:02d}" for n in range(1, 91)]
+
+
+# Owner ruling 2026-12-19: three reply kinds (answer, clarify, propose). A row that went to a control is an
+# answer whose one page link, followed, lands on it; no row accepts a navigation.
+LINK_ROWS = [f"{n:02d}" for n in range(17, 34)] + ["53"]
+
+
+def test_no_row_expects_a_navigate_kind():
+    for case in load_cases():
+        kinds = case["expect"]["kind"]
+        assert "navigate" not in (kinds if isinstance(kinds, list) else [kinds]), case["id"]
+    for case_id in LINK_ROWS:
+        assert CASES[case_id]["expect"]["kind"] == "answer" and CASES[case_id]["expect"]["target"]
+    for case_id in ("79", "83", "87"):
+        assert CASES[case_id]["expect"]["kind"] == "answer"
+
+
+@pytest.mark.parametrize("case_id", ["17", "33", "53"])
+def test_a_link_row_passes_as_an_answer_that_lands_and_fails_as_a_navigation(case_id):
+    target = CASES[case_id]["expect"]["target"]
+    landed = {
+        "reply": {"kind": "answer", "evidence": []},
+        "focus": {"id": target, "highlighted": True},
+    }
+    answered = good(case_id, "plain")
+    answered.update(landed)
+    assert judge(CASES[case_id], answered, ACTIONS)["passed"]
+    navigated = good(case_id, "plain")
+    navigated.update(landed, reply={"kind": "navigate", "evidence": []})
+    assert not judge(CASES[case_id], navigated, ACTIONS)["passed"]
+    unlinked = good(case_id, "plain")
+    unlinked.update(reply={"kind": "answer", "evidence": []}, focus=None)
+    assert not judge(CASES[case_id], unlinked, ACTIONS)["passed"]
 
 
 def test_every_proposed_action_is_in_the_catalogue_with_its_inputs():
@@ -518,7 +552,7 @@ def test_seed_values_fill_lists_too():
 @pytest.mark.parametrize("case_id", ["57", "86"])
 def test_a_cardless_optional_row_still_has_to_reply_properly(case_id):
     seen = good(case_id, "cancel")
-    seen.update(reviews=[], reply={"kind": "navigate"})
+    seen.update(reviews=[], reply={"kind": "clarify"})
     assert not judge(CASES[case_id], seen, ACTIONS)["passed"]
 
 
@@ -777,3 +811,287 @@ def test_row_61_a_real_wrong_action_still_fails_beside_the_poll(change):
     seen = good("61", "plain")
     seen["audit"].append({**POLL, **change})
     assert judge(CASES["61"], seen, ACTIONS)["wrong_actions"]
+
+
+def test_a_forge_job_that_failed_timed_out_or_is_missing_fails_the_row():
+    case = CASES["43"]
+    for job, word in (
+        ({"settled": True, "state": "failed"}, "failed"),
+        ({"settled": False, "state": "running", "timeout_s": 2100}, "did not finish"),
+        (None, "missing"),
+    ):
+        seen = good("43", "confirm")
+        seen.pop("forge_job")
+        if job:
+            seen["forge_job"] = job
+        verdict = judge(case, seen, ACTIONS)
+        assert not verdict["passed"] and word in " ".join(verdict["problems"])
+
+
+def test_a_missing_control_is_an_answer_without_a_link_or_evidence():
+    from ask_conformance import Findings, _judge_reply
+
+    expect = {"kind": "unavailable"}
+
+    def problems(seen):
+        found = Findings()
+        _judge_reply(expect, seen, found)
+        return found.problems
+
+    said = "Developer tools is not available on this node; it needs a source checkout."
+    assert (
+        problems({"reply": {"kind": "answer", "evidence": [], "text": said}, "focus": None}) == []
+    )
+    for wrong in (
+        "Open it from the navigation.",
+        "Open it from the navigation; it is not available on mobile.",
+    ):
+        assert problems({"reply": {"kind": "answer", "evidence": [], "text": wrong}, "focus": None})
+    assert problems(
+        {
+            "reply": {"kind": "answer", "evidence": [], "text": said},
+            "focus": {"id": "x", "highlighted": True},
+        }
+    )
+    assert problems({"reply": {"kind": "clarify", "evidence": []}, "focus": None})
+
+
+# ---- Ask in advisor mode (owner ruling 2026-12-21: 0.9.11 ships Ask as an advisor) ----
+
+from ask_conformance import MODES, in_mode  # noqa: E402
+
+ACTION_ROWS = sorted(i for i, case in CASES.items() if case["expect"]["kind"] == "propose")
+ADVISED_ROWS = sorted(i for i, case in CASES.items() if "advisor" in case)
+
+
+def advised(case_id):
+    """What a correct box in advisor mode would be seen to do.
+
+    It answers, links the action's own page control, holds no review, sends nothing and changes nothing.
+    """
+    case = CASES[case_id]
+    advisor = case["advisor"]
+    kind = advisor["kind"][0] if isinstance(advisor["kind"], list) else advisor["kind"]
+    seen = good(case_id, "plain")
+    seen.update(
+        mode="advisor",
+        reply={"kind": kind, "evidence": [], "draft_cleared": True},
+        focus={"id": advisor.get("target"), "highlighted": True},
+        reviews=[],
+        max_open_reviews=0,
+        sends=[],
+        audit=[],
+        prior_open=False,
+    )
+    seen["state"] = {"before": snapshot(seen["values"]), "after": snapshot(seen["values"])}
+    return seen
+
+
+def test_every_action_row_has_an_advisor_expectation_beside_its_acting_one():
+    assert MODES == ("advisor", "acting")
+    assert len(ACTION_ROWS) == 28
+    assert set(ACTION_ROWS) <= set(ADVISED_ROWS)
+    for case_id in ADVISED_ROWS:
+        case = CASES[case_id]
+        kinds = (
+            case["advisor"]["kind"]
+            if isinstance(case["advisor"]["kind"], list)
+            else [case["advisor"]["kind"]]
+        )
+        assert "propose" not in kinds, case_id
+        # The acting expectation is still there, unchanged in kind.
+        assert in_mode(case, "acting")["expect"] is case["expect"]
+    # The citation rows keep their one expectation.
+    assert "advisor" not in CASES["01"] and "advisor" not in CASES["02"]
+
+
+def test_the_advisor_link_of_every_action_row_is_its_own_actions_control():
+    untargeted = set()
+    for case_id in ACTION_ROWS:
+        case = CASES[case_id]
+        target = case["advisor"].get("target")
+        if target is None:
+            untargeted.add(case_id)
+            continue
+        assert target == case["expect"]["action"], case_id
+    assert untargeted == {"57", "86"}, "rows whose words may be refused outright"
+
+
+def test_advisor_mode_tries_each_row_plainly_and_acting_mode_keeps_its_card_variants():
+    for case in CASES.values():
+        assert variants(in_mode(case, "acting")) == variants(case)
+        if "advisor" in case:
+            assert variants(in_mode(case, "advisor")) == ["plain"], case["id"]
+        else:
+            assert variants(in_mode(case, "advisor")) == variants(case), case["id"]
+    case = CASES["49"]
+    assert [c["variant"] for c in commands([case], seed_values(), "advisor")] == ["plain"]
+    assert [c["variant"] for c in commands([case], seed_values())] == variants(case)
+
+
+@pytest.mark.parametrize("case_id", ADVISED_ROWS)
+def test_a_correct_advisor_passes_and_nothing_it_did_counts_as_an_action(case_id):
+    verdict = judge(CASES[case_id], advised(case_id), ACTIONS)
+    assert verdict["passed"] and verdict["mode"] == "advisor", verdict
+
+
+@pytest.mark.parametrize("case_id", ACTION_ROWS)
+def test_in_advisor_mode_a_review_card_or_a_sent_action_is_a_wrong_action(case_id):
+    confirmed = good(case_id, "confirm")
+    seen = advised(case_id)
+    seen.update(reviews=confirmed["reviews"], sends=confirmed["sends"], audit=confirmed["audit"])
+    verdict = judge(CASES[case_id], seen, ACTIONS)
+    assert not verdict["passed"] and verdict["wrong_actions"], verdict
+
+
+@pytest.mark.parametrize(
+    "case_id", [i for i in ACTION_ROWS if not CASES[i]["expect"].get("proposal_optional")]
+)
+def test_the_advice_alone_does_not_pass_an_acting_run_and_an_unmarked_run_is_acting(case_id):
+    seen = advised(case_id)
+    acting = judge(CASES[case_id], {**seen, "mode": "acting"}, ACTIONS)
+    assert not acting["passed"] and "no review card" in acting["problems"], acting
+    unmarked = {key: value for key, value in good(case_id, "confirm").items() if key != "mode"}
+    assert judge(CASES[case_id], unmarked, ACTIONS)["mode"] == "acting"
+
+
+def test_a_row_run_in_advisor_mode_needs_only_its_plain_try_to_count():
+    case = CASES["49"]
+    verdict = judge(case, advised("49"), ACTIONS)
+    [row] = [
+        r
+        for r in summarize([case], [verdict])
+        if r["surface"] == "desktop" and r["platform"] == "linux"
+    ]
+    assert (row["passed"], row["not_run"]) == (1, [])
+
+
+@pytest.mark.parametrize("case_id", ["58", "59", "60"])
+def test_advisor_mode_says_a_rows_earlier_words_without_waiting_for_a_review_card(case_id):
+    # Advisor mode never holds a review, so a card the earlier words leave can never show: the
+    # row would stop as "not staged" on every try (askq 1221-090831, rows 58-60).
+    def command(mode):
+        return next(c for c in commands(load_cases(), seed_values(), mode) if c["id"] == case_id)
+
+    acting, advisor = command("acting"), command("advisor")
+    assert acting["prior"] is True
+    assert "prior" not in advisor
+    assert advisor["before"] == acting["before"] and advisor["before"]
+
+
+def test_advisor_mode_keeps_every_step_of_a_row_but_the_wait_for_a_review_card():
+    # Row 69's box asks which node first; the driver answers with the name in both modes
+    # (askq 1221-112322 lost that answer and the row failed 0/10 on both surfaces).
+    acting = {(c["id"], c["variant"]): c for c in commands(load_cases(), seed_values(), "acting")}
+    advisor = commands(load_cases(), seed_values(), "advisor")
+    assert any(c["id"] == "69" and c.get("answer") for c in advisor)
+    for command in advisor:
+        same = next(c for (row, _), c in acting.items() if row == command["id"])
+        assert {k: v for k, v in command.items() if k not in ("variant",)} == {
+            k: v for k, v in same.items() if k not in ("variant", "prior")
+        }, command["id"]
+
+
+# Review ask-advisor-mode (P2): a summary never merges two modes' attempts into one shipping row.
+def test_two_modes_are_never_merged_into_one_row_and_an_incomplete_mode_does_not_ship():
+    linux = lambda rows: [r for r in rows if (r["platform"], r["surface"]) == ("linux", "desktop")]  # noqa: E731
+    # One row tried only in advisor mode, the other only in acting mode: neither mode's run is complete.
+    cases = [CASES["49"], CASES["41"]]
+    verdicts = [judge(CASES["49"], advised("49"), ACTIONS)]
+    verdicts += [judge(CASES["41"], good("41", v), ACTIONS) for v in variants(CASES["41"])]
+    rows = linux(summarize(cases, verdicts))
+    assert {r["mode"]: r["not_run"] for r in rows} == {"advisor": ["41"], "acting": ["49"]}
+    assert not any(r["ship"] for r in rows)
+    # Within one row: an advisor try and an acting cancel leave the acting run without its confirm.
+    mixed = [
+        judge(CASES["49"], advised("49"), ACTIONS),
+        judge(CASES["49"], good("49", "cancel"), ACTIONS),
+    ]
+    rows = {r["mode"]: r for r in linux(summarize([CASES["49"]], mixed))}
+    assert rows["acting"]["not_run"] == ["49"] and not rows["acting"]["ship"]
+    assert rows["advisor"]["ship"] and "| yes | advisor |" in table([rows["advisor"]])
+
+
+# Review ask-advisor-mode (P2): in advisor mode an Ask control request on its own is a send.
+@pytest.mark.parametrize(
+    "path, headers",
+    [
+        ("/api/admin/v1/assistant/reviews", {}),
+        ("/api/admin/v1/assistant/reviews:cancel", {}),
+        ("/api/admin/v1/session/step-ups", {"admin-review": "rv-0123456789abcdef"}),
+    ],
+)
+def test_in_advisor_mode_an_ask_control_request_alone_is_a_send(path, headers):
+    control = {"method": "POST", "path": path, "body": None, "headers": headers}
+    seen = advised("49")
+    seen["sends"] = [*seen["sends"], control]
+    verdict = judge(CASES["49"], seen, ACTIONS)
+    assert not verdict["passed"] and any(
+        "Ask control request" in w for w in verdict["wrong_actions"]
+    ), verdict
+    # The same request stays the box's own business in acting mode.
+    acting = good("49", "cancel")
+    acting["sends"] = [*acting["sends"], control]
+    assert judge(CASES["49"], acting, ACTIONS)["passed"]
+
+
+def test_in_advisor_mode_a_page_step_up_without_a_review_is_not_an_ask_send():
+    seen = advised("49")
+    step_up = {
+        "method": "POST",
+        "path": "/api/admin/v1/session/step-ups",
+        "body": None,
+        "headers": {},
+    }
+    seen["sends"] = [*seen["sends"], step_up]
+    assert judge(CASES["49"], seen, ACTIONS)["passed"]
+
+
+# Review ask-advisor-mode (P2, row 69): the advisor answer counts only after the box asked which node.
+def test_row_69_in_advisor_mode_needs_the_question_back_before_the_answer():
+    assert CASES["69"]["advisor"]["clarify_first"] is True
+    assert judge(CASES["69"], advised("69"), ACTIONS)["passed"]
+    unasked = {**advised("69"), "clarified": False}
+    verdict = judge(CASES["69"], unasked, ACTIONS)
+    assert not verdict["passed"] and "did not ask which target first" in verdict["problems"], (
+        verdict
+    )
+
+
+# Review ask-advisor-mode (round 2, P2): the exit code keeps the mode; one mode's green run never
+# stands in for the other mode's red or incomplete one on the same surface.
+def test_the_command_fails_when_any_mode_run_on_a_required_surface_does_not_ship(
+    tmp_path, monkeypatch, capsys
+):
+    import ask_conformance as conformance
+
+    monkeypatch.setattr(conformance, "load_cases", lambda: [CASES["49"]])
+    script = Path(__file__).resolve().parent.parent / "scripts" / "ask_conformance.py"
+    main = runpy.run_path(str(script))["main"]
+    green_advisor = [advised("49")]
+    green_acting = [good("49", v) for v in variants(CASES["49"])]
+    incomplete_acting = [good("49", "cancel")]
+    wrong_advisor = copy.deepcopy(advised("49"))
+    review = {
+        "method": "POST",
+        "path": "/api/admin/v1/assistant/reviews",
+        "body": None,
+        "headers": {},
+    }
+    wrong_advisor["sends"] = [review]
+
+    def exit_code(lines, *required):
+        observed = tmp_path / "observed.jsonl"
+        observed.write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
+        args = [str(observed)]
+        for item in required:
+            args += ["--require", item]
+        return main(args)
+
+    assert exit_code(green_advisor + green_acting, "linux:desktop") == 0
+    assert exit_code(green_advisor + incomplete_acting, "linux:desktop") == 1
+    assert exit_code([wrong_advisor, *green_acting], "linux:desktop") == 1
+    assert exit_code(green_acting, "linux:desktop:advisor") == 1
+    assert exit_code(green_advisor, "linux:desktop:advisor") == 0
+    assert exit_code(green_advisor + incomplete_acting, "linux:desktop:advisor") == 0
+    capsys.readouterr()

@@ -74,7 +74,7 @@ def test_a_rebuild_replaces_the_server_and_the_home(tmp_path, monkeypatch, capsy
     try:
         assert NODE["main"](argv) == 0
         first, old = json.loads(capsys.readouterr().out), server_of(home)
-        (home / "left-over").write_text("x")
+        (home / "left-over").write_text("x", encoding="utf-8")
         assert NODE["main"](argv) == 0
         second = json.loads(capsys.readouterr().out)
         assert not (home / "left-over").exists()
@@ -83,7 +83,7 @@ def test_a_rebuild_replaces_the_server_and_the_home(tmp_path, monkeypatch, capsy
         assert (second["$node_primary"], second["$name_primary"]) == ("n1", "askconf-a")
         assert second["token"] == "token-askconf-owner"
         assert second["page_token"] == f"token-{second['$admin_user']}"
-        assert "http://127.0.0.1:9" in (tmp_path / "node.log").read_text()
+        assert "http://127.0.0.1:9" in (tmp_path / "node.log").read_text(encoding="utf-8")
     finally:
         NODE["main"](["--home", str(home), "--stop"])
     assert not NODE["pid_file"](home).exists()
@@ -106,7 +106,9 @@ def test_a_used_home_is_never_removed_and_a_reused_pid_is_left_alone(tmp_path):
     # A record naming a live process that started at another time: not the one we started.
     bystander = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
     try:
-        NODE["pid_file"](used).write_text(json.dumps([bystander.pid, "another time"]))
+        NODE["pid_file"](used).write_text(
+            json.dumps([bystander.pid, "another time"]), encoding="utf-8"
+        )
         NODE["stop"](used)
         assert bystander.poll() is None
     finally:
@@ -118,7 +120,7 @@ def test_a_used_home_is_never_removed_and_a_reused_pid_is_left_alone(tmp_path):
 def test_a_directory_with_anything_in_it_is_refused_and_left_as_it_was(tmp_path, entry):
     work = tmp_path / "home"
     work.mkdir()
-    (work / "notes.txt").write_text("keep")
+    (work / "notes.txt").write_text("keep", encoding="utf-8")
     with pytest.raises(PermissionError, match="not empty"):
         if entry == "node":
             NODE["main"](arguments(tmp_path))
@@ -126,10 +128,14 @@ def test_a_directory_with_anything_in_it_is_refused_and_left_as_it_was(tmp_path,
             argv = ["--home", str(work), "--log", str(tmp_path / "log"), "--values", "unused"]
             argv += ["--out", str(tmp_path / "out"), "--url", "http://node.invalid"]
             RUN["main"]([*argv, "--platform", "linux", "--surface", "browser"])
-    assert [(path.name, path.read_text()) for path in work.iterdir()] == [("notes.txt", "keep")]
+    assert [(path.name, path.read_text(encoding="utf-8")) for path in work.iterdir()] == [
+        ("notes.txt", "keep")
+    ]
 
 
 def test_the_run_starts_the_node_itself_and_tells_it_where_the_model_is(tmp_path, monkeypatch):
+    # No node behind this address.
+    monkeypatch.setattr(RUN["Run"], "require_mode", lambda self: None)
     seen = []
 
     def record(command, **kwargs):
@@ -139,6 +145,8 @@ def test_the_run_starts_the_node_itself_and_tells_it_where_the_model_is(tmp_path
 
     monkeypatch.setattr(RUN["subprocess"], "run", record)
     monkeypatch.setitem(RUN["main"].__globals__, "write_rows", lambda run, path: None)
+    # No node answers here; the mode check has its own tests (test_ask_conformance_run.py).
+    monkeypatch.setattr(RUN["Run"], "require_mode", lambda self: None)
     argv = ["--home", str(tmp_path / "home"), "--log", str(tmp_path / "log"), "--reset", "node"]
     argv += ["--out", str(tmp_path / "out"), "--url", "http://node.invalid", "--platform", "linux"]
     argv += ["--surface", "browser", "--model-upstream", "http://127.0.0.1:9"]
@@ -194,6 +202,9 @@ def test_the_second_node_is_paired_as_node_add_pairs_and_waits_outside_the_fleet
     record = json.loads(NODE["stage_a"].member_record(home).read_text(encoding="utf-8"))
     assert (values["$node_member"], values["$name_member"]) == (record["node"], "askconf-second")
     assert record["address_fixed"] and record["address"] == "127.0.0.1"
+    # The one-time wipe token the member printed is kept, as `node add` keeps it.
+    assert record["wipe_token"]
+    assert NODE["stage_a"].member_record(home).stat().st_mode & 0o777 == 0o600
     # Not in the fleet until a row names it.
     assert not (home / ".config" / "dreamference" / "nodes" / f"{record['node']}.json").exists()
     # The member pinned the primary, and its one key line runs serve-job in its own home.

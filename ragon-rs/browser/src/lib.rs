@@ -3,6 +3,12 @@
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod act_tools;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod attach;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod choice;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod carry;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod clean;
 pub mod config;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -18,10 +24,17 @@ pub mod origins;
 pub mod policy;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod read_tools;
+pub mod reverse;
+pub mod reverse_node;
+pub mod reverse_wire;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod scope;
 pub mod snapshot;
 pub mod tools;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod triggers;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod websocket;
 
 #[cfg(unix)]
 pub mod turn;

@@ -119,8 +119,12 @@ def test_the_mirror_stops_when_it_cannot_read_visibility(monkeypatch):
 def test_no_node_allows_forgejos_own_push_mirrors(tmp_path):
     for role in ("record", "mirror"):
         ForgeAppIni.write(tmp_path / role, "gx10-1a2b", role)
-        assert "DISABLE_NEW_PUSH = true" in ForgeAppIni.path(tmp_path / role).read_text()
-    assert "[mirror]\nENABLED = false" in ForgeAppIni.path(tmp_path / "record").read_text()
+        assert "DISABLE_NEW_PUSH = true" in ForgeAppIni.path(tmp_path / role).read_text(
+            encoding="utf-8"
+        )
+    assert "[mirror]\nENABLED = false" in ForgeAppIni.path(tmp_path / "record").read_text(
+        encoding="utf-8"
+    )
 
 
 def test_the_tick_removes_any_push_mirror_and_names_a_private_one(monkeypatch):
@@ -197,6 +201,12 @@ def free_port() -> int:
 def throwaway_forge(tmp_path, monkeypatch):
     """A Forgejo of the pinned image on free loopback ports, removed afterwards."""
     if os.environ.get("RAGON_FORGE_CONTAINER_TESTS") != "1":
+        # A release-gate run (RAGON_RELEASE_GATE=1, the forge-container workflow) must run the
+        # container: a skip there would report green without a Forgejo ever starting.
+        if os.environ.get("RAGON_RELEASE_GATE") == "1":
+            pytest.fail(
+                "RAGON_RELEASE_GATE=1 but RAGON_FORGE_CONTAINER_TESTS is not 1: no Forgejo would run"
+            )
         pytest.skip("set RAGON_FORGE_CONTAINER_TESTS=1 to run the throwaway Forgejo")
     name = f"ragon-forge-test-{os.getpid()}"
     monkeypatch.setattr(ForgeContainer, "name", name)

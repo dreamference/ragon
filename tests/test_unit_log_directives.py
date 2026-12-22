@@ -208,6 +208,7 @@ def test_no_other_rust_or_python_file_writes_a_service_unit():
             "vllm_server/model_gate",
             "vllm_server/host_root_helper",
             "vllm_server/network_retry_forever",
+            "vllm_server/psi_guard_unit",
         )
     }
     unlisted = _unlisted_writers(sources, known | python_known)

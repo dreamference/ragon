@@ -149,6 +149,10 @@ pub enum Stopped {
 /// request and the process ended. A stop request holds the sidecar until the next start request,
 /// a restart that was waiting included.
 pub fn stop(state_dir: &Path, id: &str, within: Duration) -> Result<Stopped, String> {
+    // A node whose supervisor never ran has no state folder to leave a request in, and runs nothing.
+    if !state_dir.exists() {
+        return Ok(Stopped::NoSupervisor);
+    }
     request(state_dir, false, id)?;
     if !taken(state_dir, false, id, within) {
         let _ = std::fs::remove_file(request_path(state_dir, false, id));
@@ -221,6 +225,17 @@ mod tests {
     }
 
     #[test]
+    fn a_stop_on_a_node_whose_supervisor_never_ran_finds_nothing_to_stop() {
+        let root = std::env::temp_dir().join(format!("ragon-switch-never-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let state = root.join("home").join("state").join("node");
+        switch(&state, &[TUNNEL_SIDECAR], false).unwrap();
+        assert_eq!(stop(&state, TUNNEL_SIDECAR, Duration::from_millis(300)), Ok(Stopped::NoSupervisor));
+        assert!(!state.exists(), "nothing is made for a request nobody reads");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn the_settings_file_is_replaced_whole_and_requests_are_left_for_the_supervisor() {
         let root = std::env::temp_dir().join(format!("ragon-switch-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -282,6 +297,82 @@ mod tests {
         let off = start(&state, SERVER_SIDECAR, Duration::from_millis(800)).unwrap_err();
         taker.join().unwrap();
         assert!(off.contains("keeps netbird-server switched off"), "{off}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A stand-in supervisor: takes each request file as it appears and writes the state it names.
+    fn supervisor(state: &Path, takes: Vec<(&'static str, &'static str)>) -> std::thread::JoinHandle<()> {
+        let state = state.to_path_buf();
+        std::thread::spawn(move || {
+            for (request, after) in takes {
+                let request = state.join(request);
+                for _ in 0..200 {
+                    if std::fs::remove_file(&request).is_ok() {
+                        std::fs::write(state.join(STATE_FILE), after).unwrap();
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+        })
+    }
+
+    const RUNNING: &str = r#"[{"id": "netbird-server", "state": "running", "running": true, "enabled": true}]"#;
+    const STOPPED: &str = r#"[{"id": "netbird-server", "state": "stopped", "running": false, "enabled": true}]"#;
+
+    #[test]
+    fn a_stop_the_supervisor_takes_is_done_once_the_process_has_ended() {
+        let root = std::env::temp_dir().join(format!("ragon-switch-stop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let state = root.join("node");
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::write(state.join(STATE_FILE), RUNNING).unwrap();
+        let sup = supervisor(&state, vec![("sidecar-stop-netbird-server", STOPPED)]);
+        assert_eq!(stop(&state, SERVER_SIDECAR, Duration::from_secs(3)), Ok(Stopped::Done));
+        sup.join().unwrap();
+        assert!(!card_of(&state, SERVER_SIDECAR).unwrap().running);
+        // Taken but the process never ends: the wait names the sidecar's state instead of hanging.
+        std::fs::write(state.join(STATE_FILE), RUNNING).unwrap();
+        let sup = supervisor(&state, vec![("sidecar-stop-netbird-server", RUNNING)]);
+        let stuck = stop(&state, SERVER_SIDECAR, Duration::from_millis(600)).unwrap_err();
+        sup.join().unwrap();
+        assert!(stuck.contains("netbird-server") && stuck.contains("after 0 s"), "{stuck}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_start_switches_the_sidecar_on_and_waits_for_its_process() {
+        let root = std::env::temp_dir().join(format!("ragon-switch-start-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let state = root.join("node");
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::write(state.join(STATE_FILE), STOPPED).unwrap();
+        let sup = supervisor(&state, vec![("sidecar-start-netbird-server", RUNNING)]);
+        start(&state, SERVER_SIDECAR, Duration::from_secs(3)).unwrap();
+        sup.join().unwrap();
+        let settings = std::fs::read_to_string(root.join(SETTINGS_FILE)).unwrap();
+        assert!(settings.contains("\"netbird-server\"") && settings.contains("\"enabled\": true"), "{settings}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_restart_stops_then_starts_and_a_stop_nobody_takes_does_not_block_the_start() {
+        let root = std::env::temp_dir().join(format!("ragon-switch-restart-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let state = root.join("node");
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::write(state.join(STATE_FILE), RUNNING).unwrap();
+        let sup = supervisor(
+            &state,
+            vec![("sidecar-stop-netbird-server", STOPPED), ("sidecar-start-netbird-server", RUNNING)],
+        );
+        restart(&state, SERVER_SIDECAR, Duration::from_secs(3)).unwrap();
+        sup.join().unwrap();
+        assert!(card_of(&state, SERVER_SIDECAR).unwrap().running);
+        // No supervisor at all: the stop is fine, the start says the node is not running.
+        std::fs::remove_file(state.join(STATE_FILE)).unwrap();
+        let err = restart(&state, SERVER_SIDECAR, Duration::from_millis(400)).unwrap_err();
+        assert!(err.contains("did not take the start request"), "{err}");
         let _ = std::fs::remove_dir_all(&root);
     }
 

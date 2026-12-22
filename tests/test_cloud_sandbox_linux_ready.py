@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import stat
+import sys
 
 import pytest
 
@@ -29,6 +30,9 @@ def test_a_linux_node_missing_podman_or_ip_is_not_ready(tmp_path, monkeypatch, p
     assert Sandbox("linux").ready() is False
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="The Linux sandbox readiness gate uses POSIX executables"
+)
 def test_a_linux_node_with_podman_and_ip_is_ready(tmp_path, monkeypatch):
     _tool(tmp_path, "podman")
     _tool(tmp_path, "ip")
@@ -64,6 +68,9 @@ sys.exit(subprocess.run(rest, cwd=work, stdin=sys.stdin.buffer).returncode)
 '''
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="The Linux sandbox readiness gate uses POSIX executables"
+)
 def test_a_job_runs_through_the_shipped_sandbox_command_and_a_broken_flag_fails_it(
     tmp_path, monkeypatch
 ):
@@ -73,7 +80,6 @@ def test_a_job_runs_through_the_shipped_sandbox_command_and_a_broken_flag_fails_
     repository, and a podman on PATH that rejects a wrong flag. The real-podman proof is gated.
     """
     import subprocess
-    import sys
 
     from dreamference.remote import cloud_task_sandbox
     from dreamference.remote.cloud_job_consumer import subprocess_step

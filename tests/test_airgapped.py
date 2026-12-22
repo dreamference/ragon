@@ -28,10 +28,10 @@ LINKING_CRATES = ("ragon-web-rs", "ragon-docs-rs")
 def test_the_level_resolves_through_the_tiers(tmp_path, monkeypatch):
     monkeypatch.delenv("DREAMFERENCE_RAGON_AIRGAPPED", raising=False)
     cfg_file = tmp_path / "tiers.yaml"
-    cfg_file.write_text("vllm_host: http://localhost:8000\n")
+    cfg_file.write_text("vllm_host: http://localhost:8000\n", encoding="utf-8")
     assert DreamferenceConfig(config_file=str(cfg_file)).ragon_airgapped == "off"
 
-    cfg_file.write_text('ragon_airgapped: "on"\n')
+    cfg_file.write_text('ragon_airgapped: "on"\n', encoding="utf-8")
     assert DreamferenceConfig(config_file=str(cfg_file)).ragon_airgapped == "on"
     monkeypatch.setenv("DREAMFERENCE_RAGON_AIRGAPPED", "OFF")
     assert DreamferenceConfig(config_file=str(cfg_file)).ragon_airgapped == "off"
@@ -42,7 +42,7 @@ def test_the_level_resolves_through_the_tiers(tmp_path, monkeypatch):
 
 def test_an_invalid_value_is_skipped_not_adopted(tmp_path, monkeypatch):
     cfg_file = tmp_path / "bad.yaml"
-    cfg_file.write_text('ragon_airgapped: "on"\n')
+    cfg_file.write_text('ragon_airgapped: "on"\n', encoding="utf-8")
     monkeypatch.setenv("DREAMFERENCE_RAGON_AIRGAPPED", "sealed")
     assert DreamferenceConfig(config_file=str(cfg_file)).ragon_airgapped == "on"
     assert (
@@ -60,14 +60,14 @@ def test_a_yaml_boolean_is_the_level_it_spells(tmp_path, monkeypatch):
     # YAML reads a bare `on` as true; taking that for "invalid" would silently leave the network on.
     monkeypatch.delenv("DREAMFERENCE_RAGON_AIRGAPPED", raising=False)
     cfg_file = tmp_path / "bool.yaml"
-    cfg_file.write_text("ragon_airgapped: on\n")
+    cfg_file.write_text("ragon_airgapped: on\n", encoding="utf-8")
     assert DreamferenceConfig(config_file=str(cfg_file)).ragon_airgapped == "on"
 
 
 def test_save_config_writes_only_a_non_default_level(tmp_path, monkeypatch):
     monkeypatch.delenv("DREAMFERENCE_RAGON_AIRGAPPED", raising=False)
     cfg_file = tmp_path / "save.yaml"
-    cfg_file.write_text("vllm_host: http://localhost:8000\n")
+    cfg_file.write_text("vllm_host: http://localhost:8000\n", encoding="utf-8")
     DreamferenceConfig(config_file=str(cfg_file)).save_config()
     assert "ragon_airgapped" not in cfg_file.read_text(encoding="utf-8")
 
@@ -218,16 +218,16 @@ def _two_files(tmp_path, monkeypatch, repo_text, user_text):
     cwd.mkdir()
     monkeypatch.setenv("HOME", str(home))
     if repo_text is not None:
-        (cwd / "dreamference.toml").write_text(repo_text)
+        (cwd / "dreamference.toml").write_text(repo_text, encoding="utf-8")
     if user_text is not None:
-        (home / ".config" / "dreamference" / "config.toml").write_text(user_text)
+        (home / ".config" / "dreamference" / "config.toml").write_text(user_text, encoding="utf-8")
     return cwd
 
 
 def test_a_named_config_file_replaces_the_working_directorys(tmp_path, monkeypatch):
     cwd = _two_files(tmp_path, monkeypatch, 'ragon_airgapped = "on"\n', None)
     named = tmp_path / "named.toml"
-    named.write_text('ragon_airgapped = "off"\n')
+    named.write_text('ragon_airgapped = "off"\n', encoding="utf-8")
     monkeypatch.setenv("DREAMFERENCE_CONFIG_PATH", str(named))
     assert DreamferenceConfig.resolve_airgapped_level(cwd) == "off"
 

@@ -9,6 +9,7 @@
       "inputs": "inputs",
       "nonce": "uuid",
       "stepUp": "secret?",
+      "nodeName": "text:256?",
       "ask": "uuid?",
       "confirm": "text:256?",
       "confirmTarget": "text:256?"
@@ -53,19 +54,27 @@
       "node": "nodeId",
       "action": "action",
       "inputs": "inputs",
-      "words": "text:2048"
+      "words": "text:2048",
+      "review": "text:256?",
+      "undo": "uuid?"
     },
     "admin/askCancel": {
-      "ticket": "uuid"
+      "ticket": "uuid?",
+      "review": "text:256?",
+      "intent": "bool?"
     },
     "admin/v1/askReview": {
       "node": "nodeId",
       "action": "action",
       "inputs": "inputs",
-      "words": "text:2048"
+      "words": "text:2048",
+      "review": "text:256?",
+      "undo": "uuid?"
     },
     "admin/v1/askCancel": {
-      "ticket": "uuid"
+      "ticket": "uuid?",
+      "review": "text:256?",
+      "intent": "bool?"
     },
     "admin/v1/operation": {
       "node": "nodeId",
@@ -75,6 +84,7 @@
       "node": "nodeId",
       "page": "name",
       "focus": "id?",
+      "pendingReview": "id?",
       "rowKind": "one:account|invitation|group|removedAccount|tag|userKey|adminKey?",
       "rowId": "text:256?",
       "question": "text:4000"
@@ -2242,7 +2252,7 @@
         {
           "field": "level",
           "equals": "off",
-          "risk": "risky"
+          "risk": "danger"
         }
       ],
       "long": false,

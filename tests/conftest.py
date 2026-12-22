@@ -454,7 +454,16 @@ def _refuse_real_docker(monkeypatch, request):
             # machine's network, which a benchmark night or an SSH session depends on.
             if Path(str(program)).name in ("nmcli", "iw") and _changes_network(argv):
                 raise AssertionError(f"a test tried to change the network: {argv!r}; mock it")
-            if Path(str(program)).name in ("ssh", "scp", "rsync", "sudo", "sg"):
+            loopback_ssh = (
+                Path(str(program)).name == "ssh"
+                and request.node.get_closest_marker("loopback_ssh")
+                and isinstance(argv, (list, tuple))
+                and ("-G" in argv or any(str(word).endswith("@127.0.0.1") for word in argv))
+            )  # `ssh -G` only prints the config; the other form reaches this machine's loopback
+            if (
+                Path(str(program)).name in ("ssh", "scp", "rsync", "sudo", "sg")
+                and not loopback_ssh
+            ):
                 raise AssertionError(
                     f"a test tried to run a real {Path(str(program)).name}: {argv!r}; mock it"
                 )
@@ -1278,6 +1287,10 @@ _WINDOWS_ONLY_TEST_GROUPS = (
         ),
     ),
     (
+        "directory file descriptors (os.O_DIRECTORY) do not exist on Windows",
+        re.compile(r"os\.O_DIRECTORY\b"),
+    ),
+    (
         "POSIX signals (SIGKILL/SIGHUP/SIGUSR1/SIGALRM...) do not exist on Windows",
         re.compile(
             r"signal\.(SIGKILL|SIGHUP|SIGUSR1|SIGUSR2|SIGALRM|SIGSTOP|SIGCONT|SIGPIPE|SIGQUIT|alarm|setitimer)\b"
@@ -1341,6 +1354,43 @@ def _bind_without_reverse_lookup(self):
     self.server_name, self.server_port = self.server_address[:2]
 
 
+def _names_under(path: str) -> list[str]:
+    """Names directly under a folder, empty when it cannot be listed."""
+    try:
+        return [entry.name for entry in os.scandir(path)]
+    except OSError:
+        return []
+
+
+def _profile_listing() -> set[str]:
+    """Entries two levels under the real profile (Windows), the places a test would create state."""
+    found: set[str] = set()
+    for top in _names_under(os.fspath(REAL_HOME)):
+        found.add(top)
+        found.update(f"{top}/{sub}" for sub in _names_under(os.fspath(Path(REAL_HOME) / top)))
+    return found
+
+
+_PROFILE_AT_START: set[str] | None = None
+
+
+def pytest_sessionstart(session):
+    """Windows: remember the real profile's entries so the end of the run can compare."""
+    global _PROFILE_AT_START
+    if sys.platform == "win32" and not hasattr(session.config, "workerinput"):
+        _PROFILE_AT_START = _profile_listing()
+
+
+def pytest_sessionfinish(session, exitstatus):
+    """Windows: fail the run if a test created anything in the real profile."""
+    if _PROFILE_AT_START is None or hasattr(session.config, "workerinput"):
+        return
+    gained = sorted(_profile_listing() - _PROFILE_AT_START)
+    if gained:
+        sys.stderr.write(f"\nthe run created entries in the real profile: {gained[:40]}\n")
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED
+
+
 def pytest_configure(config):
     """macOS: a short temp folder for a Unix socket, and no reverse lookup when a test server binds.
 
@@ -1366,6 +1416,7 @@ class FakeDocker:
     def __init__(self, images=("busybox",)):
         self.images, self.up, self.calls = list(images), False, []
         self.stopped = self.mine = False
+        self.can_pull = True
 
     def __call__(self, *argv):
         import subprocess
@@ -1381,6 +1432,10 @@ class FakeDocker:
                 out = "1" if self.mine else ""
             else:
                 out = "true" if self.up else "false"
+        elif argv[0] == "pull":
+            code = 0 if self.can_pull else 1
+            if self.can_pull:
+                self.images.append(argv[1])
         elif argv[0] == "run":
             self.up = self.mine = True
         elif argv[0] == "rm":

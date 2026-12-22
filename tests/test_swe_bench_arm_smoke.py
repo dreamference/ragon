@@ -146,7 +146,9 @@ def test_check_reads_the_runs_files_and_prints_the_verdict(capsys):
     store = SweBenchRunStore("n7-smoke-default-test")
     store.write_state("sympy__sympy-13480", state(wall_s=80))
     store.log_path("sympy__sympy-13480").parent.mkdir(parents=True, exist_ok=True)
-    store.log_path("sympy__sympy-13480").write_text(log(STARTED, COMMAND, MESSAGE, COMPLETED))
+    store.log_path("sympy__sympy-13480").write_text(
+        log(STARTED, COMMAND, MESSAGE, COMPLETED), encoding="utf-8"
+    )
     assert SweBenchArmSmoke.check("n7-smoke-default-test", "sympy__sympy-13480", 0, "default") == 0
     assert "✅ Smoke check of arm default" in capsys.readouterr().out
     assert SweBenchArmSmoke.check("n7-smoke-missing", "sympy__sympy-13480", 1, "drop-outputs") == 1

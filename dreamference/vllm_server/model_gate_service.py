@@ -39,6 +39,7 @@ it was sent. `/readyz` and `/healthz` answer as Codex's listener does: 200 with 
 import argparse
 import asyncio
 import contextlib
+import hashlib
 import importlib
 import ipaddress
 import json
@@ -231,6 +232,9 @@ DROPPED_HEADERS: Final[tuple[bytes, ...]] = (
     b"proxy-connection",
     NODE_ID_HEADER.lower().encode("ascii"),
 )
+# The prefix-cache scope the launcher asserts; the gate re-derives it from the caller (§10).
+SHARE_SCOPE_HEADER: Final[str] = "X-Ragon-Share-Scope"
+SCOPE_LEN: Final[int] = 32
 # Replaced when the gate sends a body of its own, or the engine's key.
 CONTENT_LENGTH_HEADER: Final[bytes] = b"content-length"
 FRAMING_HEADERS: Final[tuple[bytes, ...]] = (CONTENT_LENGTH_HEADER, b"transfer-encoding")
@@ -585,6 +589,41 @@ class ModelGateService:
                 return None
             headers.append((name.strip().lower(), value.strip()))
         return method, path, headers
+
+    @classmethod
+    def scope_head(cls, head: bytes, user: str, credentialed: bool = True) -> bytes:
+        """Binds the forwarded `X-Ragon-Share-Scope` to the authenticated caller.
+
+        The client's value (which only separates one caller's repositories) is hashed together
+        with the caller's identity, so two callers never share a scope whatever they send, and a
+        header a caller forges cannot name another caller's scope. A request with no credential
+        (`user` is `-`, or empty for a route that is not checked) keeps the client's header as it
+        came. Neither the identity nor the client's value is logged.
+
+        Args:
+            head: The request line and headers, ending with an empty line.
+            user: The name `authenticate` answered with.
+            credentialed: Whether a credential was validated; decided from the check's outcome,
+                never from the name, because `-` is also a legal account name.
+
+        Returns:
+            bytes: The head with one scope header derived from the caller, or `head` unchanged.
+        """
+        if not credentialed:
+            return head
+        name = SHARE_SCOPE_HEADER.lower().encode("ascii")
+        lines = head.split(b"\r\n")
+        client = b""
+        kept = [lines[0]]
+        for line in lines[1:]:
+            if line.partition(b":")[0].strip().lower() == name:
+                client = client or line.partition(b":")[2].strip()
+            elif line:
+                kept.append(line)
+        material = b"\0".join([b"ragon-gate-scope", user.encode("utf-8", "replace"), client])
+        scope = hashlib.sha256(material).hexdigest()[:SCOPE_LEN]
+        kept.append(f"{SHARE_SCOPE_HEADER}: {scope}".encode("ascii"))
+        return b"\r\n".join([*kept, b"", b""])
 
     @classmethod
     def rewrite_head(cls, head: bytes, key: str | None = None, length: int | None = None) -> bytes:
@@ -2151,11 +2190,13 @@ class ModelGateService:
             (method, path, peer_address, head),
         ):
             return None
-        user = await self.authenticate(
+        answer = await self.authenticate(
             reader, writer, (method, path, peer_address, head, headers), framing, expects_continue
         )
-        if user is None:
+        if answer is None:
             return None
+        user, credentialed = answer
+        head = self.scope_head(head, user, credentialed)
         forward = await self.adapter_request(reader, writer, (method, path, head), framing)
         if forward is None:
             return None
@@ -2168,15 +2209,16 @@ class ModelGateService:
         request: tuple[str, str, str, bytes, list[tuple[bytes, bytes]]],
         framing: tuple[str, int],
         expects_continue: bool,
-    ) -> str | None:
+    ) -> tuple[str, bool] | None:
         """Runs the credential check (§10); a refusal is answered here (401, body drained first).
 
         The check happens once, before the request goes on: a response already streaming is never
         cut when its credential is revoked later.
 
         Returns:
-            str | None: The user's name (`-` when the request had no credential, an empty string
-            for a route that is not checked), or None when the request was answered here.
+            tuple[str, bool] | None: The user's name (`-` when the request had no credential, an
+            empty string for a route that is not checked) and whether a credential was validated,
+            or None when the request was answered here.
         """
         method, path, peer_address, head, headers = request
         outcome = await self.auth.check(head, method, path, headers)
@@ -2205,9 +2247,10 @@ class ModelGateService:
             return None
         user = outcome["user"]
         if user is None:
-            return ""
+            return "", False
+        credentialed = bool(outcome.get("credentialed"))
         kind = self.auth.client_kind(headers)
-        if user == NO_USER:
+        if not credentialed:
             count = self.auth.count_unauthenticated(kind, peer_address)
             self.log(
                 f"request user=- kind={kind} {method} {path} "
@@ -2215,7 +2258,7 @@ class ModelGateService:
             )
         else:
             self.log(f"request user={user} kind={kind} {method} {path}")
-        return str(user)
+        return str(user), credentialed
 
     async def divert(
         self,
@@ -3000,9 +3043,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Ragon's model gate")
     parser.add_argument("--listen", required=True, help="The address to listen on")
     parser.add_argument("--upstream", required=True, help="The upstream model server address")
-    parser.add_argument("--state", required=True, help="The state file path")
+    parser.add_argument("--state", required=True, help="The directory that holds the gate state")
     # The node's certificate; `<state>/tls`, staged there by `ModelGate.start`, unless named.
-    parser.add_argument("--tls", help="The TLS certificate and key")
+    parser.add_argument(
+        "--tls", help="The directory with server.pem, server.key and ca.pem (default: <state>/tls)"
+    )
     args = parser.parse_args(argv)
     service = ModelGateService(
         _address(args.listen),

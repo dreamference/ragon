@@ -803,7 +803,7 @@ impl Poller {
             let saved = if self.supervised || !TelegramConfig::has_json_token(&self.dir) {
                 config.save_metadata(&self.dir)
             } else {
-                config.save(&self.dir)
+                config.save_keeping_json_token(&self.dir)
             };
             if saved.is_err() {
                 self.reply(chat_id, "Pairing failed: the bridge could not save it.").await;

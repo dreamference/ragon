@@ -29,6 +29,10 @@ from dreamference.vllm_server.model_gate_placement import GatePlacement
 JSON_SUFFIX: Final[str] = ".json"
 CONSUMER_SERVICE: Final[str] = "ragon-cloud-consumer.service"
 CONSUMER_TIMER: Final[str] = "ragon-cloud-consumer.timer"
+STAND_ENV: Final[str] = (
+    "RAGON_CLOUD_STAND_DIR"  # a box proof's side-by-side stand (see ConsumerTimer)
+)
+STAND_STEM: Final[str] = "ragon-cloud-consumer-stand"
 TICK_EVERY_S: Final[int] = 15
 SYSTEMCTL_TIMEOUT_S: Final[int] = 60
 TIMER_ON: Final[str] = "on"
@@ -267,10 +271,37 @@ class ConsumerTimer:
         except (OSError, subprocess.TimeoutExpired):
             return 1
 
+    @staticmethod
+    def stand() -> str:
+        """Returns: str: The stand folder when `RAGON_CLOUD_STAND_DIR` is set, else an empty string.
+
+        A side-by-side proof stand runs with its own HOME, which the user's systemd manager does not
+        look in, and must not touch the node's own units: with the variable set the units get their
+        own names, live in the account's real unit folder and run the stand's `bin/ragon-admin`
+        with the stand's HOME.
+        """
+        return os.environ.get(STAND_ENV, "").strip()
+
+    @classmethod
+    def service_name(cls) -> str:
+        """Returns: str: The service unit's file name (the stand has its own)."""
+        return f"{STAND_STEM}.service" if cls.stand() else CONSUMER_SERVICE
+
+    @classmethod
+    def timer_name(cls) -> str:
+        """Returns: str: The timer unit's file name (the stand has its own)."""
+        return f"{STAND_STEM}.timer" if cls.stand() else CONSUMER_TIMER
+
     @classmethod
     def unit_dir(cls) -> Path:
         """Returns: Path: The user's systemd unit folder."""
-        return Path.home() / ".config" / "systemd" / "user"
+        if cls.stand():
+            import pwd
+
+            home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+        else:
+            home = Path.home()
+        return home / ".config" / "systemd" / "user"
 
     @classmethod
     def units(cls) -> dict[str, str]:
@@ -286,7 +317,11 @@ class ConsumerTimer:
             + "[Service]\n"
             + UnitLogDirectives.block("remote")
             + "Type=oneshot\nSlice=ragon-batch.slice\nNice=10\n"
-            + "ExecStart=%h/.local/bin/ragon-admin cloud tick --json\n"
+            + (
+                f"Environment=HOME={Path.home()}\nExecStart={cls.stand()}/bin/ragon-admin cloud tick --json\n"
+                if cls.stand()
+                else "ExecStart=%h/.local/bin/ragon-admin cloud tick --json\n"
+            )
         )
         timer = (
             header
@@ -294,7 +329,7 @@ class ConsumerTimer:
             + f"[Timer]\nOnBootSec={TICK_EVERY_S}s\nOnUnitActiveSec={TICK_EVERY_S}s\n"
             + "AccuracySec=1s\n\n[Install]\nWantedBy=timers.target\n"
         )
-        return {CONSUMER_SERVICE: service, CONSUMER_TIMER: timer}
+        return {cls.service_name(): service, cls.timer_name(): timer}
 
     @classmethod
     def switch(cls, enabled: bool, platform: str = sys.platform) -> str:
@@ -313,7 +348,7 @@ class ConsumerTimer:
             return TIMER_MANUAL
         folder = cls.unit_dir()
         if not enabled:
-            cls.run(["systemctl", "--user", "disable", "--now", CONSUMER_TIMER])
+            cls.run(["systemctl", "--user", "disable", "--now", cls.timer_name()])
             for name in cls.units():
                 (folder / name).unlink(missing_ok=True)
             cls.run(["systemctl", "--user", "daemon-reload"])
@@ -326,7 +361,7 @@ class ConsumerTimer:
             return TIMER_FAILED
         steps = (
             ["systemctl", "--user", "daemon-reload"],
-            ["systemctl", "--user", "enable", "--now", CONSUMER_TIMER],
+            ["systemctl", "--user", "enable", "--now", cls.timer_name()],
         )
         return TIMER_ON if all(cls.run(step) == 0 for step in steps) else TIMER_FAILED
 
@@ -342,7 +377,11 @@ class ConsumerTimer:
         Returns:
             str: `on`, `off` or `failed`.
         """
-        domain = f"user/{os.getuid()}"
+        uid = os.getuid()
+        # macOS refuses `bootstrap user/<uid>` to a non-root caller (rc 5): the gui domain takes
+        # it from any session of that user while they are logged in at the console.
+        gui = cls.run(["launchctl", "print", f"gui/{uid}"]) == 0
+        domain = f"gui/{uid}" if gui else f"user/{uid}"
         definition = cls.agent_path()
         cls.run(["launchctl", "bootout", f"{domain}/{CONSUMER_AGENT}"])  # a stale one first
         if not enabled:

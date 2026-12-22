@@ -676,4 +676,57 @@ mod integrated_rss_router_tests {
         assert!(results.iter().all(|r| r["publishedDate"].as_str().is_some()));
         server.abort();
     }
+
+    #[test]
+    fn google_locale_prefers_explicit_region_then_language_default() {
+        assert_eq!(google_locale("pt-BR"), ("pt".into(), "BR".into()));
+        assert_eq!(google_locale(" de_at "), ("de".into(), "AT".into()));
+        assert_eq!(google_locale("en"), ("en".into(), "US".into()));
+        assert_eq!(google_locale("ja"), ("ja".into(), "JP".into()));
+        assert_eq!(google_locale("uk"), ("uk".into(), "UA".into()));
+        // A non-alphabetic or wrong-length region falls back to the default.
+        assert_eq!(google_locale("fr-123"), ("fr".into(), "FR".into()));
+        assert_eq!(google_locale("es-1A"), ("es".into(), "ES".into()));
+    }
+
+    #[test]
+    fn bing_redirect_unwraps_only_bing_hosts_with_http_targets() {
+        assert_eq!(
+            unwrap_bing_redirect(
+                "https://www.bing.com/news/apiclick.aspx?ref=x&url=https%3A%2F%2Fexample.org%2Fa%3Fb%3D1"
+            )
+            .as_deref(),
+            Some("https://example.org/a?b=1")
+        );
+        // A non-http target is not unwrapped; the (bing) link itself is kept.
+        let kept = unwrap_bing_redirect(
+            "https://www.bing.com/news/apiclick.aspx?url=javascript%3Aalert(1)",
+        )
+        .unwrap();
+        assert!(kept.starts_with("https://www.bing.com/"), "{kept}");
+        // A lookalike host is never unwrapped.
+        let other = unwrap_bing_redirect(
+            "https://notbing.com/apiclick.aspx?url=https%3A%2F%2Fevil.example%2F",
+        )
+        .unwrap();
+        assert!(other.starts_with("https://notbing.com/"), "{other}");
+        // A bing path without apiclick is a plain link.
+        let plain = unwrap_bing_redirect("https://www.bing.com/news/x?url=https%3A%2F%2Fa.b%2F")
+            .unwrap();
+        assert!(plain.starts_with("https://www.bing.com/news/x"), "{plain}");
+        assert_eq!(unwrap_bing_redirect("not a url"), None);
+        assert_eq!(unwrap_bing_redirect("ftp://example.org/x"), None);
+    }
+
+    #[test]
+    fn percent_decode_handles_utf8_invalid_and_truncated_escapes() {
+        assert_eq!(percent_decode("plain"), "plain");
+        assert_eq!(percent_decode("a%20b%2Fc"), "a b/c");
+        assert_eq!(percent_decode("%C3%A9"), "é");
+        assert_eq!(percent_decode("%zz1"), "%zz1");
+        assert_eq!(percent_decode("100%"), "100%");
+        assert_eq!(percent_decode("%4"), "%4");
+        assert_eq!(percent_decode("%41"), "A");
+        assert!(percent_decode("%FF").contains('\u{FFFD}'));
+    }
 }

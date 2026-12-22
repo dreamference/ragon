@@ -57,6 +57,8 @@ inner() {
     # Live launcher tests start the accounts service from this checkout using the nightly venv.
     export RAGON_TEST_PYTHONPATH="$DIR/clone"
     export RAGON_TEST_PYTHON="$DIR/venv/bin/python"
+    # tests/pairing_live.rs finds the package under this name.
+    export RAGON_SOURCE_CHECKOUT="$DIR/clone"
     # The venv is made by uv and holds no pip.
     uv pip install --python "$RAGON_TEST_PYTHON" argon2-cffi cryptography || {
         echo "accounts fixture dependency install failed"

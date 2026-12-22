@@ -970,3 +970,143 @@ mod gap_tests {
         assert_eq!(board_failure(&JobError::Refused("no".into())).status(), StatusCode::CONFLICT);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_log_tail_is_audited_once_per_user_and_job() {
+        let jobs = Jobs::new();
+        assert!(jobs.note_log_audited("u1", "j1"));
+        assert!(!jobs.note_log_audited("u1", "j1"));
+        assert!(jobs.note_log_audited("u2", "j1"), "another user is audited on their own");
+        assert!(jobs.note_log_audited("u1", "j2"), "another job is audited on its own");
+    }
+
+    #[test]
+    fn the_audited_log_cache_is_bounded_and_forgets_the_oldest_first() {
+        let jobs = Jobs::new();
+        for n in 0..AUDITED_LOG_CAP {
+            assert!(jobs.note_log_audited("u", &format!("j{n}")));
+        }
+        assert!(jobs.note_log_audited("u", "overflow"));
+        {
+            let guard = jobs.audited_logs.lock().unwrap();
+            assert_eq!(guard.0.len(), AUDITED_LOG_CAP);
+            assert_eq!(guard.1.len(), AUDITED_LOG_CAP);
+        }
+        assert!(jobs.note_log_audited("u", "j0"), "the oldest entry was evicted");
+        assert!(!jobs.note_log_audited("u", "overflow"), "a recent entry is still remembered");
+    }
+
+    #[test]
+    fn a_readable_action_outside_the_no_cancel_list_may_be_cancelled() {
+        assert!(may_cancel(&json!({ "action": "backup.create" })));
+        for action in NO_CANCEL {
+            assert!(!may_cancel(&json!({ "action": action })), "{action}");
+        }
+        assert!(!may_cancel(&json!({})), "an unreadable action is not stoppable");
+        assert!(!may_cancel(&json!({ "action": 5 })));
+    }
+}
+#[cfg(test)]
+mod ticket_tests {
+    use super::*;
+    use crate::admin::Reach;
+
+    const JOB: &str = "0123456789abcdef";
+
+    #[test]
+    fn job_ids_are_sixteen_lowercase_hex() {
+        assert!(is_job_id(JOB));
+        assert!(!is_job_id("0123456789abcde"));
+        assert!(!is_job_id("0123456789abcdef0"));
+        assert!(!is_job_id("0123456789ABCDEF"));
+        assert!(!is_job_id("0123456789abcdeg"));
+        assert!(!is_job_id(""));
+    }
+
+    #[test]
+    fn started_job_checks_record_node_and_action() {
+        let record = json!({ "ok": true, "job": JOB, "record": { "id": JOB, "node": "n1", "action": "a" } });
+        assert_eq!(started_job(&record, "n1", "a").as_deref(), Some(JOB));
+        assert_eq!(started_job(&record, "n2", "a"), None);
+        assert_eq!(started_job(&record, "n1", "b"), None);
+        let other_id = json!({ "ok": true, "job": JOB, "record": { "id": "fedcba9876543210", "node": "n1", "action": "a" } });
+        assert_eq!(started_job(&other_id, "n1", "a"), None);
+        let not_ok = json!({ "ok": false, "job": JOB, "record": { "id": JOB, "node": "n1", "action": "a" } });
+        assert_eq!(started_job(&not_ok, "n1", "a"), None);
+        let bad_id = json!({ "ok": true, "job": "short", "node": "n1" });
+        assert_eq!(started_job(&bad_id, "n1", "a"), None);
+    }
+
+    #[test]
+    fn started_job_receipt_hit_must_name_the_node() {
+        let hit = json!({ "ok": true, "job": JOB, "node": "n1" });
+        assert_eq!(started_job(&hit, "n1", "a").as_deref(), Some(JOB));
+        assert_eq!(started_job(&hit, "n2", "a"), None);
+        let nameless = json!({ "ok": true, "job": JOB });
+        assert_eq!(started_job(&nameless, "n1", "a"), None);
+        let wrong_action = json!({ "ok": true, "job": JOB, "node": "n1", "action": "x" });
+        assert_eq!(started_job(&wrong_action, "n1", "a"), None);
+    }
+
+    #[test]
+    fn ticket_is_single_use_and_bound_to_job_and_reach() {
+        let jobs = Jobs::new();
+        let t = jobs.issue("n1", JOB, "u1", "ann", Reach::Lan, 100);
+        assert_eq!(t.len(), 48);
+        assert_eq!(jobs.redeem(&t, JOB, Reach::Lan, 101), Some(("u1".into(), "ann".into(), "n1".into())));
+        assert_eq!(jobs.redeem(&t, JOB, Reach::Lan, 101), None, "second use");
+    }
+
+    #[test]
+    fn wrong_job_reach_or_late_redeem_burns_the_ticket() {
+        let jobs = Jobs::new();
+        let t = jobs.issue("n1", JOB, "u1", "ann", Reach::Lan, 100);
+        assert_eq!(jobs.redeem(&t, "fedcba9876543210", Reach::Lan, 101), None);
+        assert_eq!(jobs.redeem(&t, JOB, Reach::Lan, 101), None, "burned by the wrong job");
+        let t = jobs.issue("n1", JOB, "u1", "ann", Reach::Lan, 100);
+        assert_eq!(jobs.redeem(&t, JOB, Reach::Overlay, 101), None);
+        assert_eq!(jobs.redeem(&t, JOB, Reach::Lan, 101), None, "burned by the wrong reach");
+        let t = jobs.issue("n1", JOB, "u1", "ann", Reach::Lan, 100);
+        assert_eq!(jobs.redeem(&t, JOB, Reach::Lan, 100 + TICKET_LIFE), None, "expired exactly at its life");
+        let t = jobs.issue("n1", JOB, "u1", "ann", Reach::Lan, 100);
+        assert!(jobs.redeem(&t, JOB, Reach::Lan, 100 + TICKET_LIFE - 1).is_some());
+    }
+
+    #[test]
+    fn issuing_drops_expired_tickets() {
+        let jobs = Jobs::new();
+        let old = jobs.issue("n1", JOB, "u1", "ann", Reach::Node, 0);
+        let _new = jobs.issue("n1", JOB, "u1", "ann", Reach::Node, TICKET_LIFE + 5);
+        assert_eq!(jobs.tickets().len(), 1);
+        assert_eq!(jobs.redeem(&old, JOB, Reach::Node, 1), None, "swept, not redeemable");
+    }
+
+    #[test]
+    fn log_audit_is_noted_once_per_user_and_job() {
+        let jobs = Jobs::new();
+        assert!(jobs.note_log_audited("u1", JOB));
+        assert!(!jobs.note_log_audited("u1", JOB));
+        assert!(jobs.note_log_audited("u2", JOB));
+        assert!(jobs.note_log_audited("u1", "fedcba9876543210"));
+    }
+
+    #[test]
+    fn log_audit_cache_is_bounded_and_forgets_the_oldest() {
+        let jobs = Jobs::new();
+        for n in 0..AUDITED_LOG_CAP {
+            assert!(jobs.note_log_audited(&format!("u{n}"), JOB));
+        }
+        assert!(jobs.note_log_audited("extra", JOB));
+        let guard = jobs.audited_logs.lock().unwrap();
+        assert_eq!(guard.0.len(), AUDITED_LOG_CAP);
+        assert_eq!(guard.1.len(), AUDITED_LOG_CAP);
+        drop(guard);
+        assert!(jobs.note_log_audited("u0", JOB), "the oldest entry was evicted");
+        assert!(!jobs.note_log_audited("extra", JOB), "a recent entry stays");
+    }
+}
+

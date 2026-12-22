@@ -203,3 +203,61 @@ fn class(state: &str) -> &'static str {
         _ => "unknown",
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn class_admits_only_known_words() {
+        for ok in ["ok", "degraded", "down", "off"] {
+            assert_eq!(class(ok), ok);
+        }
+        assert_eq!(class("\"><script>"), "unknown");
+        assert_eq!(class(""), "unknown");
+    }
+
+    #[test]
+    fn escape_covers_markup_characters() {
+        assert_eq!(escape("<a href=\"x\">&</a>"), "&lt;a href=&quot;x&quot;&gt;&amp;&lt;/a&gt;");
+    }
+
+    #[test]
+    fn an_error_page_escapes_the_reason_and_the_name() {
+        let html = page_for(Some("n<1>"), &Err("bad <b>".to_string()));
+        assert!(html.contains("could not be read: bad &lt;b&gt;."));
+        assert!(html.contains("<code>n&lt;1&gt;</code>"));
+        assert!(!html.contains("bad <b>"));
+        assert!(html.contains("href=\"/status\""));
+    }
+
+    #[test]
+    fn an_unnamed_error_page_has_no_node_code() {
+        let html = page(&Err("down".to_string()));
+        assert!(html.contains("The node monitor could not be read: down."));
+        assert!(!html.contains("on <code>"));
+    }
+
+    #[test]
+    fn the_document_name_wins_over_the_argument() {
+        let doc = json!({"node": {"name": "from-doc", "state": "ok"}, "items": []});
+        let html = page_for(Some("from-arg"), &Ok(doc));
+        assert!(html.contains("Node status: from-doc"));
+        assert!(!html.contains("from-arg"));
+        let empty = json!({"node": {"name": "", "state": "ok"}, "items": []});
+        assert!(page_for(Some("from-arg"), &Ok(empty)).contains("Node status: from-arg"));
+    }
+
+    #[test]
+    fn items_are_listed_with_known_classes_and_escaped_text() {
+        let doc = json!({
+            "node": {"state": "weird"},
+            "items": [{"state": "down", "name": "<disk>", "detail": "a&b"}, {"state": "evil\"x", "name": "n"}]
+        });
+        let html = page(&Ok(doc));
+        assert!(html.contains("<strong class=\"state unknown\">unknown</strong>"));
+        assert!(html.contains("<span class=\"state down\">down</span><span class=\"name\">&lt;disk&gt;</span><span class=\"detail\">a&amp;b</span>"));
+        assert!(html.contains("<span class=\"state unknown\">evil&quot;x</span>"));
+    }
+}

@@ -126,4 +126,20 @@ mod tests {
         assert_eq!(RemoteDirs::from_env(false, env(&[])), None);
         assert_eq!(RemoteDirs::from_env(true, env(&[])), None);
     }
+
+    #[test]
+    fn an_empty_or_unset_variable_is_no_layout_and_the_key_files_sit_in_the_state_folder() {
+        // `here` drops an empty value; from_env on its own must still not guess from a missing one.
+        assert_eq!(RemoteDirs::from_env(true, env(&[("RAGON_NODE_DIR", "/pd/Ragon")])).unwrap().record(), Path::new("/pd/Ragon").join("netbird").join("remote.json"));
+        assert_eq!(RemoteDirs::from_env(false, env(&[("RAGON_NODE_DIR", "/pd/Ragon")])), None, "Linux ignores the Windows variable");
+        assert_eq!(RemoteDirs::from_env(true, env(&[("HOME", "/h")])), None, "Windows ignores HOME");
+        for windows in [false, true] {
+            let dirs = RemoteDirs::from_env(windows, env(&[("HOME", "/h"), ("RAGON_NODE_DIR", "/n")])).unwrap();
+            assert_eq!(dirs.tunnel_key(), dirs.state.join("tunnel_ed25519"));
+            assert_eq!(dirs.tunnel_known_hosts(), dirs.state.join("known_hosts"));
+            assert_eq!(dirs.server_certificate(), dirs.server.join("tls.crt"));
+            assert_eq!(dirs.server_key(), dirs.server.join("tls.key"));
+            assert_ne!(dirs.state, dirs.server, "the key folder and the control plane's folder are two folders");
+        }
+    }
 }

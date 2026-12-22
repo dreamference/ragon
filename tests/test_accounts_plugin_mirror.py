@@ -445,3 +445,46 @@ def test_http_accounts_service_serves_dumb_git_clone_and_secondary_forwards(
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_a_page_query_of_thousands_of_digits_is_refused_not_a_server_error() -> None:
+    huge = "9" * 5000
+    assert AccountsPluginMirror._paginate([], {"pageToken": [huge]}) is None
+    assert AccountsPluginMirror._paginate([], {"limit": [huge]}) is None
+
+
+def test_a_half_copied_local_bundle_is_skipped_not_a_server_error(tmp_path: Path) -> None:
+    """A truncated `.tar.gz` in the local index (a copy under way) must not break every route."""
+    oauth, tok_a, _, archive, local_dir = _primary_setup(tmp_path)
+    _write_mirror_archive(archive)
+    local_dir.mkdir(parents=True)
+    whole = _make_plugin_bundle("local-tool", "0.3.0")
+    (local_dir / "local-tool.tar.gz").write_bytes(whole)
+    (local_dir / "half.tar.gz").write_bytes(whole[: len(whole) // 2])
+
+    auth = {"authorization": f"Bearer {tok_a}", "host": "spark-1.local:8000"}
+    status, _, listed = oauth.handle("GET", "/backend-api/ps/plugins/list?scope=GLOBAL", auth, b"")
+    assert status == HTTP_OK
+    assert [item["id"] for item in listed["plugins"]] == ["alpha", "beta", "local-tool"]
+
+
+def test_one_unpackable_local_bundle_does_not_take_the_git_mirror_down(tmp_path: Path) -> None:
+    """A local bundle with a symlink member is left out of the Git repository, not a 500."""
+    oauth, tok_a, _, archive, local_dir = _primary_setup(tmp_path)
+    _write_mirror_archive(archive)
+    local_dir.mkdir(parents=True)
+    plain = io.BytesIO()
+    with tarfile.open(fileobj=plain, mode="w:gz") as tar:
+        manifest = json.dumps({"version": "1"}).encode()
+        info = tarfile.TarInfo(".codex-plugin/plugin.json")
+        info.size = len(manifest)
+        tar.addfile(info, io.BytesIO(manifest))
+        link = tarfile.TarInfo("link")
+        link.type = tarfile.SYMTYPE
+        link.linkname = "/etc/passwd"
+        tar.addfile(link)
+    (local_dir / "linked.tar.gz").write_bytes(plain.getvalue())
+
+    auth = {"authorization": f"Bearer {tok_a}", "host": "spark-1.local:8000"}
+    status, _, _ = oauth.handle("GET", "/ragon/v1/plugins.git/info/refs", auth, b"")
+    assert status == HTTP_OK

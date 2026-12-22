@@ -427,7 +427,16 @@ class CloudTasks:
             "error": None,
             "secret": secret,  # handed to the node once, then dropped by `placed`
         }
-        self.save(state)
+        return self.stored(state, identifier)
+
+    def stored(self, state: dict[str, Any], identifier: str) -> tuple[int, dict[str, Any]]:
+        """The `create` answer once the new task is saved; 503 when the store cannot be written."""
+        try:
+            self.save(state)
+        except OSError:
+            return 503, {
+                "error": {"message": "Cloud tasks are unavailable.", "code": "unavailable"}
+            }
         return HTTP_OK, {"task": {"id": identifier}, "id": identifier}
 
     @classmethod
@@ -627,7 +636,9 @@ class CloudTasks:
             if self._update_pause(task, task.get("node_id") in away, now):
                 changed = True
         if changed:
-            self.save(state)
+            # A store that cannot be written must not fail the request that ran this sync.
+            with contextlib.suppress(OSError):
+                self.save(state)
 
     @staticmethod
     def _update_pause(task: dict[str, Any], is_away: bool, now: float) -> bool:
@@ -670,7 +681,10 @@ class CloudTasks:
                 )
                 changed = True
         if changed:
-            self.save(state)
+            # A store that cannot be written must not fail the read that noticed the expiry; the
+            # next write that works keeps it.
+            with contextlib.suppress(OSError):
+                self.save(state)
 
     async def dispatch(self, user: str, identifier: str, place: Place, launch: Launch) -> bool:
         """Place a pending task on a node and hand that node the job; False leaves it failed.
@@ -773,13 +787,24 @@ class CloudTasks:
             return HTTP_CONFLICT, {
                 "error": {"message": "The task is not running.", "code": "not_running"}
             }
+        return self.accept_report(state, task, document)
+
+    def accept_report(
+        self, state: dict[str, Any], task: dict[str, Any], document: object
+    ) -> tuple[int, dict[str, Any]]:
+        """Store a placed node's checked result and queue its completion notice."""
         checked = self.check_report(document)
         if checked is None:
             return self.bad("The report is malformed or too large.")
         status, turns, diff, error = checked
         now = self.clock()
         task.update(status=status, turns=turns, diff=diff, error=error, updated_at=now)
-        self.save(state)
+        try:
+            self.save(state)
+        except OSError:
+            return 503, {
+                "error": {"message": "Cloud tasks are unavailable.", "code": "unavailable"}
+            }
         self.record_notice(task, now)
         return HTTP_OK, {"ok": True}
 

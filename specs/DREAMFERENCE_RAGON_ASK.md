@@ -1,6 +1,6 @@
 # Ragon Ask and the Ragon web server
 
-For 0.9.11, every Admin function uses the [official Admin REST API](DREAMFERENCE_RAGON_ADMIN_REST_API.md), including the Admin Ask box.
+For 0.9.11, every Admin function uses the [official Admin REST API](DREAMFERENCE_RAGON_ADMIN_REST_API.md), including the Admin Ask box. The box has three reply kinds (owner ruling 2026-12-19): an **answer**, always in words, which may carry **one page link** rendered as a button in the browser, on a phone and in the desktop app; a **clarify**; and a **propose** (a review card). There is no navigate kind: Ask never changes the page by itself, only the administrator's press of the link does ([ADMIN_UI §18.1](DREAMFERENCE_RAGON_ADMIN_UI.md#181-opening-the-box-and-answering)). The reply on the wire is unchanged: the link is the answer's `destination`, and a reply with a `destination` always has a non-empty `summary`.
 
 **Status:** built (§16 to §19). The decision: **one web UI, `ragon web`, with Ragon's own pieces behind it.** This spec describes what the browser UI offers, Ask threads, and search over the user's own files.
 **Builds on:**
@@ -169,6 +169,20 @@ Copying still works over plain HTTP: selecting and copying text, Ctrl+V and past
 - No telemetry, no analytics, no remote fonts or scripts. The pages carry a strict CSP (`default-src 'none'`, scripts and styles `'self'`, `connect-src 'self'`).
 - No route to the model server, SearXNG or the sidecars beyond the four listed in §4.1.
 - No account system of its own. From 0.9.9 `ragon web` shows the signed-in user of `~/.ragon/auth.json` and, on the primary, the login page and the Account page of [AUTH](./DREAMFERENCE_AUTH.md) §14.4; devices are still paired and sessions are cookies.
+
+
+### 4.6 Only the primary serves the web UI
+
+Owner 2026-12-20: "Only primary should serve web ui", and "project folders created through web UI should always be on primary".
+- **The primary** is the node whose `~/.config/dreamference/node-advertise.json` says `"auth": "primary"` ([AUTH](./DREAMFERENCE_AUTH.md) §7); a node that pins `"primary": "<node id>"` is a secondary. A node with neither (a single-node install, a client, a per-account home) is its own primary and is unchanged. The Rust reader (`ragon-rs/web/src/primary_only.rs`, `role`) reads the file as `NodeSettings.role()` does: the pin wins, and a missing or broken file is single.
+- **A secondary's `ragon web serve`** (the user unit, a Mac's sidecar, a Windows node's service, or by hand) keeps its port and binds but serves only a redirect: every method and path gets `307` to the same path on the primary's page, the query dropped (it may carry a one-time code meant for this node) and nothing taken from the request's `Host`. It serves nothing else (no page, no static file, no pairing, no sync hub, no public page) with one exception: `/api/automations` and `/api/automations/…` stay, with the same credential as before (a paired owner's device cookie), because the primary hands automations to a member node through that API (`ProductionPairedOwners`); without it, work started on the primary's page could no longer run there (ruling 2). Every other API path gets the redirect. It says so in one line when it starts: `This node is not the primary: Ragon's web UI is on the primary node, node-xxxxxxxx, at http://…:3100/ (this node only sends browsers there).`
+- **The primary is found by its node id when a request comes**: the `ragon` binary browses for the pinned id and takes the address and `web` port from that advertisement; an answer is reused in memory for 5 s; no address is ever stored. A primary that cannot be found gets `503` and one plain line saying so (on Linux it adds `ragon-admin node emergency status` for a primary that stays away).
+- **Still running on a secondary**: the automations scheduler and its API above (work started from the primary's page may still run on another node, as before) and a Windows node's accounts forwarder (its gate's sign-in, not the page).
+- **`ragon web open`** on a secondary opens the primary's page (no one-time link: this node keeps no sign-in for it); `--print-url` prints it. `ragon web pair` and `status` there name the primary's page too.
+- **Project folders** made through the web UI are therefore always on the primary.
+- **Updating** an installation with several nodes: the first restart of a secondary's `ragon web` on 0.9.11 turns its page into the redirect; the restart's line (the admin page's `update.restart`, `ragon-admin node status`, `node enable`) says where the web UI is now.
+- **The desktop app** is not a web server for others: it runs the same page on its own app-server for the person at that machine, on any node, and is unchanged.
+- **Open with defaults** (scratch rulings 2026-12-20): a secondary's emergency page is not served (the CLI `ragon-admin node emergency` stays); a public page recorded on a secondary is not served; a secondary still advertises `web=3100`, since that port answers with the redirect and the automations API; a secondary loses the forge mirror's admin link (`/forge` on its page). The redirect goes to the address and port the primary advertises (`http://<address>:3100`), so a page someone had opened by the node's name over HTTPS lands on a different origin and signs in there once.
 
 ---
 

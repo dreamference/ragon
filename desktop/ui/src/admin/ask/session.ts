@@ -6,6 +6,7 @@ export const limits = {
   questionBytes: 2048,
   answerBytes: 4096,
   historyPairs: 8,
+  contextPairs: 4,
   historyBytes: 32 * 1024,
   perMinute: 6,
   windowMs: 60_000,
@@ -153,6 +154,8 @@ export interface Turn {
   withheld?: boolean;
   cut?: boolean;
   proposal?: ProposalState;
+  /** Its confirmation was submitted and has not answered yet. */
+  submitting?: boolean;
   outcome?: string;
   /** Where the question was asked: a proposal is valid only for this area and node. */
   area: string;
@@ -196,6 +199,7 @@ export class AskSession {
   /** The bounded, plain-text history the answering path may read. */
   history(): AskPair[] {
     return this.turns.filter(turn => turn.reply && turn.reply.kind !== "failed")
+      .slice(-limits.contextPairs)
       .map(turn => ({ words: turn.words, reply: replyText(turn.reply as AskReply) }));
   }
 
@@ -235,12 +239,14 @@ export class AskSession {
     this.sent.push(now);
     const turn: Turn = { id: this.nextId++, words, area: context.area, node: context.node };
     const history = this.history();
+    const card = this.turns.find(item => item.proposal === "open");
+    const pendingReview = card?.reply?.kind === "proposal" ? card.reply.proposal.review?.id : undefined;
     this.turns.push(turn);
     this.notice = undefined;
     const controller = new AbortController();
     this.controller = controller;
     this.changed();
-    this.inflight = this.request(turn, words, { ...context, history }, controller);
+    this.inflight = this.request(turn, words, { ...context, history, pendingReview: pendingReview ?? "none" }, controller);
     return "sent";
   }
 
@@ -292,7 +298,9 @@ export class AskSession {
     const size = () => this.turns.reduce((sum, turn) =>
       sum + byteLength(turn.words) + byteLength(turn.reply && turn.reply.kind !== "failed" ? replyText(turn.reply) : ""), 0);
     while (this.turns.length > limits.historyPairs || (this.turns.length > 1 && size() > limits.historyBytes)) {
-      this.turns.shift();
+      const oldest = this.turns.findIndex(turn => turn.proposal !== "open");
+      if (oldest < 0) break;
+      this.turns.splice(oldest, 1);
       trimmed = true;
     }
     if (trimmed && !this.notice) this.notice = { kind: "trimmed" };
@@ -308,6 +316,33 @@ export class AskSession {
       }
     }
     if (any) this.changed();
+  }
+
+  /**
+   * The node is an advisor: every proposal still open is discarded, so no later question names its review
+   * (`pendingReview`) and nothing can confirm it.
+   */
+  discardOpen(): void {
+    let any = false;
+    for (const turn of this.turns) {
+      if (turn.proposal === "open") {
+        turn.proposal = "discarded";
+        any = true;
+      }
+    }
+    if (any) this.changed();
+  }
+
+  /** The confirmation of a turn's card is on its way to the node (or came back unsent): its outcome is not known here. */
+  setSubmitting(id: number, submitting: boolean): void {
+    const turn = this.turns.find(item => item.id === id);
+    if (turn) turn.submitting = submitting;
+  }
+
+  /** The card still waiting for the administrator: open, and nothing of it submitted. */
+  waitingCard(): AskProposal | undefined {
+    const turn = this.turns.find(item => item.proposal === "open" && !item.submitting);
+    return turn && this.openProposal(turn.id);
   }
 
   setProposal(id: number, state: Exclude<ProposalState, "open">, outcome?: string): void {

@@ -111,7 +111,19 @@ pub fn owner_id(transport: &mut impl Transport, token: &str) -> Result<String, R
 /// A new 365-day token made with a valid one (`POST /api/users/<id>/tokens`), after which the
 /// node's older tokens and the one-day setup token are deleted, so one is left. `today` is the
 /// date in the token's name (`YYYYMMDD`).
+///
+/// A caller that keeps the token in a file uses [`new_token`], writes the file, and only then
+/// [`prune_tokens`]: pruning deletes the token that was used to make this one.
 pub fn renew_token(transport: &mut impl Transport, token: &str, user_id: &str, today: &str) -> Result<String, Refused> {
+    let (plain, keep) = new_token(transport, token, user_id, today)?;
+    if let Some(keep) = keep {
+        prune_tokens(transport, &plain, user_id, &keep);
+    }
+    Ok(plain)
+}
+
+/// [`renew_token`] without the deletion: the new token and the id to keep when pruning.
+pub fn new_token(transport: &mut impl Transport, token: &str, user_id: &str, today: &str) -> Result<(String, Option<String>), Refused> {
     let body = Value::Object(vec![
         ("name".into(), Value::str(format!("{NODE_TOKEN_PREFIX}{today}"))),
         ("expires_in".into(), Value::num(TOKEN_DAYS as f64)),
@@ -125,10 +137,7 @@ pub fn renew_token(transport: &mut impl Transport, token: &str, user_id: &str, t
         return Err(refused("a management token", status));
     };
     let keep = parsed.get("personal_access_token").and_then(|p| text(p, "id"));
-    if let Some(keep) = keep {
-        prune_tokens(transport, &plain, user_id, &keep);
-    }
-    Ok(plain)
+    Ok((plain, keep))
 }
 
 /// Deletes the node's tokens other than `keep`, and the setup token. Tokens of anyone else stay.
@@ -335,6 +344,23 @@ mod tests {
         let body = json::parse(t.seen[0].2.as_ref().unwrap()).unwrap();
         assert_eq!(body.get("name").and_then(Value::as_str), Some("ragon-node-20261215"));
         assert_eq!(body.get("expires_in").and_then(Value::as_u64), Some(365));
+    }
+
+    #[test]
+    fn pruning_deletes_nothing_when_the_token_list_is_not_read() {
+        for answer in [(500, "[]"), (200, r#"{"not":"a list"}"#), (0, "")] {
+            let mut t = Script::new(&[answer]);
+            prune_tokens(&mut t, "tok", "u1", "t-keep");
+            assert_eq!(t.seen.len(), 1, "{answer:?}: only the list was asked for");
+        }
+        // A token without a name is not the node's: it stays; the kept one stays whatever its name.
+        let mut t = Script::new(&[
+            (200, r#"[{"id":"t-keep","name":"setup-token"},{"id":"t-anon"},{"id":"t-old","name":"ragon-node-1"}]"#),
+            (200, "{}"),
+        ]);
+        prune_tokens(&mut t, "tok", "u1", "t-keep");
+        let deletes: Vec<&str> = t.seen.iter().filter(|r| r.0 == "DELETE").map(|r| r.1.as_str()).collect();
+        assert_eq!(deletes, vec!["/api/users/u1/tokens/t-old"]);
     }
 
     #[test]

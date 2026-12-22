@@ -243,5 +243,40 @@ mod tests {
         assert!(remove_steps("darwin", ID, None, None).unwrap().is_empty());
         assert!(remove_steps("freebsd", ID, None, None).is_err());
     }
-}
 
+    #[test]
+    fn an_install_refuses_what_it_cannot_do_before_any_step_is_built() {
+        let ca = Path::new("/h/node-ca.crt");
+        assert!(thumbprint("not a certificate").is_none());
+        assert!(thumbprint(&format!("{}{}", a(), b())).is_none(), "two certificates are not one pin");
+        let bad = install_steps("darwin", ca, ID, None, None, "garbage").unwrap_err();
+        assert!(bad.contains("not exactly one PEM certificate"), "{bad}");
+        let none = install_steps("linux", ca, ID, None, None, &a()).unwrap_err();
+        assert!(none.contains("update-ca-certificates"), "{none}");
+        let unknown = install_steps("freebsd", ca, ID, None, None, &a()).unwrap_err();
+        assert!(unknown.contains("not supported on freebsd"), "{unknown}");
+        assert!(install_steps("linux", ca, ID, Some("no-such-tool"), None, &a()).is_err());
+    }
+
+    #[test]
+    fn an_unreadable_held_ca_is_wide_and_the_overlay_domain_counts_by_suffix() {
+        assert!(is_wide("garbage", "overlay.example.net"));
+        let by_suffix = ca_for(&["example.net"]);
+        assert!(is_wide(&by_suffix, "Node.Overlay.Example.NET"), "a permitted parent of the overlay domain is wide");
+        assert!(!is_wide(&by_suffix, ""), "an empty overlay domain matches nothing");
+        assert!(!is_wide(&by_suffix, "example.org"));
+        assert!(!is_wide(&ca_for(&["other.net"]), "notother.net"), "a suffix needs a dot boundary");
+    }
+
+    #[test]
+    fn the_wide_notice_names_the_right_terminal_and_stays_silent_when_it_cannot_remove() {
+        let wide = ca_for(&["netbird.selfhosted"]);
+        let windows = wide_ca_notice("windows", ID, None, &wide, "").unwrap();
+        assert!(windows.contains("in an administrator terminal") && windows.contains(&thumbprint(&wide).unwrap()), "{windows}");
+        let mac = wide_ca_notice("darwin", ID, None, &wide, "").unwrap();
+        assert!(mac.contains("with administrator rights"), "{mac}");
+        assert!(wide_ca_notice("linux", ID, None, &wide, "").is_none(), "no store tool: no commands to print");
+        assert!(wide_ca_notice("freebsd", ID, None, &wide, "").is_none());
+        assert_eq!(printable(&[argv(&["a", "b"]), argv(&["c"])]), "   a b\n   c");
+    }
+}

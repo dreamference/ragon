@@ -5,7 +5,8 @@ The terminal runs against the running model server.
 The slash-command tests are live. They skip unless the model server answers at the configured vLLM
 URL and `ragon` has been built (`ragon-admin codex build`), so the ordinary suite stays offline.
 The subcommand tests need only the built binary, since the launcher answers them before it looks
-for a server. With the server up, run the file on its own; the tests that make the model work take
+for a server; those that check text the source defines skip a binary older than the source.
+With the server up, run the file on its own; the tests that make the model work take
 minutes:
 
     .venv/bin/python -m pytest tests/test_ragon_slash_commands.py -v
@@ -125,7 +126,11 @@ def slash_commands() -> dict[str, str]:
     """
     if not SLASH_SOURCE.is_file():
         return {}
-    body = SLASH_SOURCE.read_text().split("pub enum SlashCommand {", 1)[1].split("\n}", 1)[0]
+    body = (
+        SLASH_SOURCE.read_text(encoding="utf-8")
+        .split("pub enum SlashCommand {", 1)[1]
+        .split("\n}", 1)[0]
+    )
     commands: dict[str, str] = {}
     pending: str | None = None
     for line in body.splitlines():
@@ -310,7 +315,7 @@ def patched_slash_commands() -> dict[str, str]:
     added: dict[str, str] = {}
     for patch in CodexBrandedBuilder.patches():
         in_enum_file = False
-        for line in Path(patch).read_text().splitlines():
+        for line in Path(patch).read_text(encoding="utf-8").splitlines():
             if line.startswith("diff --git"):
                 in_enum_file = line.endswith("tui/src/slash_command.rs")
             variant = re.match(r"\+    ([A-Z]\w*),$", line)
@@ -431,13 +436,13 @@ def workspace(tmp_path: Path) -> Path:
     """A git repository with one uncommitted change, so /diff and /review have something to show."""
     repo = tmp_path / "ws"
     (repo / "sub").mkdir(parents=True)
-    (repo / "a.txt").write_text("a\n")
-    (repo / "sub" / "b.txt").write_text("b\n")
+    (repo / "a.txt").write_text("a\n", encoding="utf-8")
+    (repo / "sub" / "b.txt").write_text("b\n", encoding="utf-8")
     git = ["git", "-c", "user.name=ragon-test", "-c", "user.email=ragon@test"]
     subprocess.run([*git, "init", "-q"], cwd=repo, check=True)
     subprocess.run([*git, "add", "."], cwd=repo, check=True)
     subprocess.run([*git, "commit", "-qm", "init"], cwd=repo, check=True)
-    (repo / "a.txt").write_text("a\nchanged\n")
+    (repo / "a.txt").write_text("a\nchanged\n", encoding="utf-8")
     return repo
 
 
@@ -463,7 +468,8 @@ def codex_home(tmp_path: Path, workspace: Path) -> Path:
     )
     (home / "auth.json").write_text(json.dumps({"OPENAI_API_KEY": key}) + "\n")
     (home / "config.toml").write_text(
-        f'model_provider = "openai-custom"\n\n[projects."{workspace}"]\ntrust_level = "trusted"\n'
+        f'model_provider = "openai-custom"\n\n[projects."{workspace}"]\ntrust_level = "trusted"\n',
+        encoding="utf-8",
     )
     return home
 
@@ -551,7 +557,9 @@ def test_a_fresh_home_opens_on_the_composer(tmp_path: Path, workspace: Path):
     # sign-in screen, which is what a new user of `ragon` would otherwise land on.
     home = tmp_path / "fresh-home"
     home.mkdir()
-    (home / "config.toml").write_text(f'[projects."{workspace}"]\ntrust_level = "trusted"\n')
+    (home / "config.toml").write_text(
+        f'[projects."{workspace}"]\ntrust_level = "trusted"\n', encoding="utf-8"
+    )
     session = Session(workspace, home, [])
     try:
         reached = session.wait_for(
@@ -598,6 +606,43 @@ def _ragon(tmp_path: Path, *args: str) -> subprocess.CompletedProcess:
     )
 
 
+# What the `ragon` binary's own text is made from.
+BINARY_INPUTS = ("ragon-rs", "codex-patches", "codex")
+REPO = Path(__file__).resolve().parents[1]
+
+
+def _older_than_source(version: str, repo: Path = REPO) -> bool:
+    """Whether a binary reporting `version` predates the source in `repo`.
+
+    The source between two releases carries no version number of its own, so the binary's release
+    tag stands for its version: it is older when that tag is behind HEAD and BINARY_INPUTS changed
+    since. A version with no tag, or one that matches the source, is not older.
+    """
+
+    def git(*args: str) -> int:
+        return subprocess.run(["git", "-C", str(repo), *args], capture_output=True).returncode
+
+    tag = f"refs/tags/v{version}"
+    if git("merge-base", "--is-ancestor", tag, "HEAD") != 0:
+        return False
+    return git("diff", "--quiet", tag, "--", *BINARY_INPUTS) == 1
+
+
+@pytest.fixture
+def binary_of_this_source(tmp_path: Path) -> None:
+    """Skips a test of the source's text when the installed `ragon` predates that source.
+
+    RAGON_BIN names a build of this source, and a current build stamp proves the installed one is.
+    """
+    if os.environ.get("RAGON_BIN") or CodexBrandedBuilder.is_current():
+        return
+    version = _ragon(tmp_path, "--version").stdout.removeprefix("ragon ").strip()
+    if _older_than_source(version):
+        pytest.skip(
+            f"{RAGON} is {version}, older than this source; set RAGON_BIN to a build of this source"
+        )
+
+
 @needs_ragon
 def test_version_names_ragon(tmp_path: Path):
     result = _ragon(tmp_path, "--version")
@@ -607,6 +652,7 @@ def test_version_names_ragon(tmp_path: Path):
 
 
 @needs_ragon
+@pytest.mark.usefixtures("binary_of_this_source")
 def test_help_lists_only_what_ragon_offers(tmp_path: Path):
     result = _ragon(tmp_path, "--help")
     assert result.returncode == 0, result.stderr
@@ -622,6 +668,7 @@ def test_help_lists_only_what_ragon_offers(tmp_path: Path):
 
 
 @needs_ragon
+@pytest.mark.usefixtures("binary_of_this_source")
 @pytest.mark.parametrize("name", ["cloud", "cloud-tasks"])
 def test_cloud_is_not_refused_by_the_launcher(tmp_path: Path, name: str):
     # Spec 7.5: `ragon cloud` passes through to Codex (backed by the primary), also behind options.
@@ -646,3 +693,22 @@ def test_subcommand_usage_names_ragon(tmp_path: Path, subcommand: str):
     result = _ragon(tmp_path, subcommand, "--help")
     usage = next((line for line in result.stdout.splitlines() if line.startswith("Usage:")), "")
     assert usage.startswith(f"Usage: ragon {subcommand}"), result.stdout + result.stderr
+
+
+def test_only_a_binary_older_than_the_source_is_skipped(tmp_path: Path):
+    def git(*args: str) -> None:
+        identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+        subprocess.run(["git", "-C", str(tmp_path), *identity, *args], check=True)
+
+    launcher = tmp_path / "ragon-rs" / "main.rs"
+    launcher.parent.mkdir()
+    launcher.write_text("released")
+    git("init", "-q")
+    git("add", ".")
+    git("commit", "-q", "-m", "release")
+    git("tag", "v1.2.3")
+    assert not _older_than_source("1.2.3", tmp_path)  # equal version: the live tests run
+    assert not _older_than_source("1.2.4", tmp_path)  # no such release: nothing to compare
+    launcher.write_text("changed")
+    git("commit", "-q", "-a", "-m", "next")
+    assert _older_than_source("1.2.3", tmp_path)

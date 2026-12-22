@@ -120,6 +120,11 @@ if (-not (Test-Path "C:\ci-lock\shared")) {
 $configured = (Test-Path (Join-Path $RunnerDir ".runner")) -and (Get-Service -Name $service -ErrorAction SilentlyContinue)
 if (-not $configured) {
     if (-not $env:RAGON_RUNNER_TOKEN -and -not $DryRun) { throw "no registration token in RAGON_RUNNER_TOKEN" }
+    # A folder another runner service runs from is never cleared: a second instance given a new -Name
+    # but not its own -RunnerDir would otherwise delete the first instance's live runner below.
+    $owner = @(Get-CimInstance Win32_Service | Where-Object {
+        $_.Name -ne $service -and $_.PathName -and $_.PathName.IndexOf("$RunnerDir\", [StringComparison]::OrdinalIgnoreCase) -ge 0 })
+    if ($owner) { throw "$RunnerDir is the folder of the runner service $($owner[0].Name); give $Name its own -RunnerDir" }
     $which = if ($RunnerVersion) { "tags/v$RunnerVersion" } else { "latest" }
     $release = Invoke-RestMethod "https://api.github.com/repos/actions/runner/releases/$which"
     $version = $release.tag_name.TrimStart("v")

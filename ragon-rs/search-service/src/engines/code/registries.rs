@@ -24,6 +24,22 @@ fn project_name(query: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(b))
 }
 
+// PyPI answers a non-canonical name with a redirect, and the transport treats any
+// redirect as a refusal that suspends the engine. Ask for the PEP 503 form instead.
+fn normalized_project(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for b in name.bytes() {
+        if matches!(b, b'-' | b'_' | b'.') {
+            if !out.ends_with('-') {
+                out.push('-');
+            }
+        } else {
+            out.push(b.to_ascii_lowercase() as char);
+        }
+    }
+    out
+}
+
 impl Provider for Registry {
     fn id(&self) -> &'static str {
         match self {
@@ -49,7 +65,10 @@ impl Provider for Registry {
                 ("from", &((u64::from(page(q)) - 1) * 10).to_string()),
             ]),
             Self::PyPi if page(q) == 1 && project_name(query) => {
-                ctx.get(&format!("https://pypi.org/pypi/{query}/json"))
+                ctx.get(&format!(
+                    "https://pypi.org/pypi/{}/json",
+                    normalized_project(query)
+                ))
             }
             Self::PyPi => return Ok(None),
         };
@@ -147,6 +166,28 @@ mod tests {
         assert_eq!(exact.url().as_str(), "https://pypi.org/pypi/pip/json");
     }
     #[test]
+    fn pypi_is_asked_for_the_canonical_name_because_a_redirect_would_suspend_it() {
+        let ctx = EngineCtx::new(Default::default()).unwrap();
+        for (typed, canonical) in [
+            ("Django", "django"),
+            ("typing_extensions", "typing-extensions"),
+            ("Zope.Interface", "zope-interface"),
+            ("a-_.b", "a-b"),
+        ] {
+            let url = Registry::PyPi
+                .request(&test_query(typed, 1), &ctx)
+                .unwrap()
+                .unwrap()
+                .build()
+                .unwrap();
+            assert_eq!(
+                url.url().as_str(),
+                format!("https://pypi.org/pypi/{canonical}/json"),
+                "{typed}"
+            );
+        }
+    }
+    #[test]
     fn registry_metadata_points_to_the_project() {
         for (engine, body, title, url) in [
             (
@@ -185,5 +226,70 @@ mod tests {
             reject_challenge(fixture!("pypi/challenge.html")),
             Err(EngineError::Refused { .. })
         ));
+    }
+    #[test]
+    fn crates_request_pages_directly_and_trims_the_query() {
+        let ctx = EngineCtx::new(Default::default()).unwrap();
+        let request = Registry::Crates
+            .request(&test_query("  serde  ", 4), &ctx)
+            .unwrap()
+            .unwrap()
+            .build()
+            .unwrap();
+        let pairs: std::collections::BTreeMap<_, _> = request.url().query_pairs().collect();
+        assert_eq!(pairs["q"], "serde");
+        assert_eq!(pairs["page"], "4");
+        assert_eq!(pairs["per_page"], "10");
+        let first = Registry::Npm
+            .request(&test_query("x", 0), &ctx)
+            .unwrap()
+            .unwrap()
+            .build()
+            .unwrap();
+        assert!(
+            first
+                .url()
+                .query_pairs()
+                .any(|(k, v)| k == "from" && v == "0")
+        );
+        assert!(
+            Registry::PyPi
+                .request(&test_query(" pip ", 1), &ctx)
+                .unwrap()
+                .is_some()
+        );
+    }
+    #[test]
+    fn registry_parse_skips_bad_rows_and_rejects_wrong_shapes() {
+        let crates = Registry::Crates
+            .parse(r#"{"crates":[{"name":"../x"},{"name":"ok_1","description":"d"},{"name":""}]}"#)
+            .unwrap();
+        assert_eq!(crates.len(), 1);
+        assert_eq!(crates[0].url, "https://crates.io/crates/ok_1");
+        let npm = Registry::Npm
+            .parse(
+                r#"{"objects":[{"package":{"name":"a","links":{"npm":"https://evil.example/a"}}},
+                {"package":{"name":"b"}},
+                {"package":{"name":"c","links":{"npm":"https://www.npmjs.com/package/c"}}}]}"#,
+            )
+            .unwrap();
+        assert_eq!(npm.len(), 1);
+        assert_eq!(npm[0].title, "c");
+        assert!(matches!(
+            Registry::Crates.parse("[]"),
+            Err(EngineError::Parse(_))
+        ));
+        assert!(matches!(
+            Registry::Npm.parse("{}"),
+            Err(EngineError::Parse(_))
+        ));
+        for body in [r#"{}"#, r#"{"info":"x"}"#, r#"{"info":null}"#] {
+            assert!(matches!(
+                Registry::PyPi.parse(body),
+                Err(EngineError::Parse(_))
+            ));
+        }
+        assert!(Registry::PyPi.missing_is_empty());
+        assert!(!Registry::Crates.missing_is_empty());
     }
 }

@@ -49,8 +49,9 @@ import {
   NO_CANCEL_ACTIONS,
   parseJobRecord,
 } from "./pages/jobs/jobs";
-import type { Action, AdminOperationState, AdminOperationStatus, AdminTransport, AskCancelReceipt, AskCancelResult, AskCancelState, AskFleetMember, AskPageInput, AskRefusal, AskReview, AskReviewRequest, IdleLockState, Inputs, Job, JobState, NodeInfo, Request, Result, StepUpRequired } from "./transport";
-import { accountToken, AdminAnswerError, InsecureOriginError } from "./transport";
+import type { Action, AskMode, AdminOperationState, AdminOperationStatus, AdminTransport, AskCancelReceipt, AskCancelResult, AskCancelState, AskCancelTarget, AskFleetMember, AskPageInput, AskRefusal, AskReview, AskReviewRequest, IdleLockState, Inputs, Job, JobState, NodeInfo, Request, Result, StepUpRequired } from "./transport";
+import { ASK_ACTIONS_IN_APP } from "./askSwitch";
+import { accountToken, AdminAnswerError, AskAdvisorError, AskModeUnknownError, InsecureOriginError, isAskActing } from "./transport";
 import { sendOnV1, stepUpRequest, withBools, withLegacyConfirm } from "./v1Send";
 
 registerSidecarsHelp(helpEn);
@@ -819,7 +820,27 @@ function coalesceLockKey(message: AdminMessage): string | null {
   return PARKED_READ.test(message.type) ? JSON.stringify(message) : null;
 }
 
-export async function connectAdmin(send: Send, accounts: boolean): Promise<AdminTransport> {
+export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<AdminTransport> {
+  // Ask's mode on the node (`askMode` on the nodes answer): read at connect and before a review card sends;
+  // any `ask_advisor` refusal also says the node is an advisor. Unknown is `advisor` (fail closed).
+  let askMode: AskMode = "advisor";
+  const askModeListeners = new Set<() => void>();
+  const setAskMode = (next: AskMode) => {
+    if (askMode === next) return;
+    askMode = next;
+    for (const listener of askModeListeners) listener();
+  };
+  // Every message leaves through here, the one place that calls the page's send (askSwitch.test.ts holds that): an
+  // Ask message that acts or controls an action (isAskActing) never goes out of an app built without
+  // ASK_ACTIONS_IN_APP, on any connection; with it, only while the node's last reading is `acting`, whatever path
+  // sends it (a card, a page form, a replay after unlock).
+  const send: Send = async message => {
+    if (isAskActing(message) && !ASK_ACTIONS_IN_APP) throw new AskAdvisorError();
+    if (isAskActing(message) && askMode !== "acting") throw new AskAdvisorError();
+    const reply = await sendRaw(message);
+    if (reply.status === 403 && object(reply.body).refused === "ask_advisor") setAskMode("advisor");
+    return reply;
+  };
   let inventory: ObjectValue = { primary: "primary", nodes: [] };
   let nodes: NodeInfo[] = [{ id: "primary", name: "Primary", state: "unknown" }];
   let primary = "primary";
@@ -864,7 +885,8 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
     }
     return lines;
   };
-  const ingestJobs = (rawList: unknown, scopedNode?: string) => {
+  // `before`: the jobs known when the list was asked for; one started since is newer than the list, not gone from it.
+  const ingestJobs = (rawList: unknown, scopedNode?: string, before?: ReadonlySet<string>) => {
     if (!Array.isArray(rawList)) return;
     const seen = new Set<string>();
     for (const item of rawList) {
@@ -875,7 +897,7 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
     }
     for (const [id, existing] of jobs) {
       if (scopedNode && existing.node !== scopedNode) continue;
-      if (!seen.has(id) && existing.state !== "cancelling") {
+      if (!seen.has(id) && existing.state !== "cancelling" && (!before || before.has(id))) {
         jobs.delete(id);
       }
     }
@@ -901,9 +923,11 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
   const sourceListeners = new Set<() => void>();
   const sourceInFlight = new Map<string, Promise<SourceCapability | null>>();
 
+  // The nodes read: the inventory at connect, and Ask's mode at connect, at unlock and before a card sends.
+  const nodesRead = (): AdminMessage => ({ type: "admin/nodes" });
   const loadBootstrap = async (): Promise<"ok" | "locked"> => {
     const [nodesReply, catalogueReply] = await Promise.all([
-      send({ type: "admin/nodes" }),
+      send(nodesRead()),
       send({ type: "admin/catalogue" }),
     ]);
     if (nodesReply.status === 423 || catalogueReply.status === 423) {
@@ -915,6 +939,7 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
     if (nextNodes.length === 0) throw new Error(en.failed);
     inventory = nextInventory;
     nodes = nextNodes;
+    setAskMode(nextInventory.askMode === "acting" ? "acting" : "advisor");
     primary = nextNodes.some(node => node.id === nextInventory.primary)
       ? String(nextInventory.primary)
       : nextNodes[0].id;
@@ -988,6 +1013,17 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
     setIdle({ locked: true, busy: false, error: "", ...(bootstrapPending ? { bootstrap: true } : {}) });
     return parkLocked(message);
   };
+  // The node's answer sets the mode (a 2xx without `acting` is an advisor); no answer leaves it as it was.
+  const readAskMode = async (via: (message: AdminMessage) => Promise<Answer>): Promise<AskMode | "unknown"> => {
+    try {
+      const reply = await via(nodesRead());
+      if (reply.status < 200 || reply.status >= 300) return "unknown";
+      setAskMode(object(reply.body).askMode === "acting" ? "acting" : "advisor");
+      return askMode;
+    } catch {
+      return "unknown";
+    }
+  };
   const recordSource = (node: string, next: SourceCapability | null) => {
     const prev = nodeSources.get(node);
     if (
@@ -1022,7 +1058,7 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
     }
     return out;
   };
-  const submit = async ({ action, node, inputs, ask }: Request, stepUp?: string) => {
+  const submit = async ({ action, node, inputs, ask, nodeName }: Request, stepUp?: string) => {
     known(node);
     if (action.startsWith("chat.group.") && node !== inventory.primary) throw new Error(en.failed);
     if (!Object.hasOwn(actions, action)) throw new Error(en.failed);
@@ -1035,6 +1071,7 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
       inputs: ask ? canonicalizeActionInputs(action, encoded) : encoded,
       nonce: ask?.idempotencyKey ?? nonce(),
       ...(stepUp && { stepUp }),
+      ...(!ask && nodeName !== undefined && { nodeName }),
       ...(ask && { ask: ask.ticket }),
       ...(ask?.confirm !== undefined && { confirm: ask.confirm }),
       ...(ask?.confirmTarget !== undefined && { confirmTarget: ask.confirmTarget }),
@@ -1288,7 +1325,7 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
         for (const value of body.items) {
           const job = object(value);
           if (job.node !== node || typeof job.id !== "string") throw Error(en.failed);
-          if (job.state === "succeeded" || job.state === "failed" || job.state === "cancelled") continue;
+          if (job.state === "succeeded" || job.state === "failed" || job.state === "cancelled" || job.state === "interrupted") continue;
           running.push({ id: job.id, node, state: "running", label: String(job.action ?? ""), log: [] });
         }
         if (typeof body.nextPageToken !== "string") return running;
@@ -1303,9 +1340,17 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
     },
     async refreshJobs(targetNode) {
       if (targetNode !== undefined) known(targetNode);
+      // A node that cannot be read fails the refresh, but never hides the jobs of the nodes that answered.
+      let failure: unknown;
       for (const node of targetNode !== undefined ? [targetNode] : nodes.map(item => item.id)) {
-        ingestJobs(await listOperations(node), node);
+        try {
+          const before = new Set(jobs.keys());
+          ingestJobs(await listOperations(node), node, before);
+        } catch (error) {
+          failure ??= error;
+        }
       }
+      if (failure !== undefined) throw failure;
       return targetNode !== undefined
         ? [...jobs.values()].filter(job => job.node === targetNode)
         : [...jobs.values()];
@@ -1328,6 +1373,12 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
       if (!jobs.has(id)) return;
       void cancelJob(id).catch(() => {});
     },
+    askMode: () => askMode,
+    watchAskMode(listener) {
+      askModeListeners.add(listener);
+      return () => { askModeListeners.delete(listener); };
+    },
+    refreshAskMode: () => readAskMode(call),
     idleLock: () => idleLock,
     watchIdleLock(listener) {
       idleListeners.add(listener);
@@ -1362,6 +1413,7 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
         });
         return false;
       }
+      const bootstrapped = bootstrapPending;
       if (bootstrapPending) {
         let loaded: "ok" | "locked";
         try {
@@ -1378,9 +1430,17 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
         for (const listener of sourceListeners) listener();
         notifyJobs();
       }
+      // The lock may have hidden a restart: the node's mode is read again before anything kept is sent, as at
+      // connect. An Ask message kept from before goes out only on `acting`; an advisor (or an unread mode) drops
+      // it unsent, and the box drops its cards on the advisor reading.
+      const mode = bootstrapped ? askMode : await readAskMode(send);
       setIdle({ locked: false, busy: false, error: "" });
       const pending = lockedWaiters.splice(0, lockedWaiters.length);
       for (const item of pending) {
+        if (isAskActing(item.message) && mode !== "acting") {
+          item.reject(mode === "unknown" ? new AskModeUnknownError() : new AskAdvisorError());
+          continue;
+        }
         void call(item.message).then(item.resolve, item.reject);
       }
       return true;
@@ -1418,7 +1478,8 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
     async downloadBundle(node: string, jobId: string): Promise<DownloadedBundle> {
       known(node);
       if (!JOB_ID_RE.test(jobId)) throw new Error(en.failed);
-      if (send === webAdminMessage) {
+      // The page's own send, not the wrapper above: the browser downloads over its own route.
+      if (sendRaw === webAdminMessage) {
         return webDownloadBundle(node, jobId);
       }
       const body = successful(await send({ type: "admin/bundleDownload", node, job: jobId }));
@@ -1432,10 +1493,15 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
           : fallback;
       return { fileName, bytes };
     },
-    async askReview({ node, action, inputs, words }: AskReviewRequest): Promise<AskReview | AskRefusal> {
+    // The type comes last: an input can never rename the message.
+    askAnswer: (operation, inputs) => send({ ...inputs, type: `admin/v1/${operation}` }),
+    async askReview({ node, action, inputs, words, review, undo }: AskReviewRequest): Promise<AskReview | AskRefusal> {
       known(node);
       if (!Object.hasOwn(actions, action)) throw new Error(en.failed);
-      const reply = await send({ type: "admin/v1/askReview", node, action, inputs: await encodeInputs(inputs, declaredInputsOf(action)), words });
+      const reply = await send({
+        type: "admin/v1/askReview", node, action, inputs: await encodeInputs(inputs, declaredInputsOf(action)), words,
+        ...(review !== undefined && { review }), ...(undo !== undefined && { undo }),
+      });
       if (reply.status === 200) return askReviewFrom(object(reply.body));
       const body = object(reply.body);
       if (typeof body.refused !== "string") throw new Error(en.failed);
@@ -1454,8 +1520,13 @@ export async function connectAdmin(send: Send, accounts: boolean): Promise<Admin
         ...(body.clearDraft === true && { clearDraft: true }),
       };
     },
-    async askCancel(ticket: string): Promise<AskCancelResult> {
-      const body = successful(await send({ type: "admin/v1/askCancel", ticket }));
+    async askCancel(which: AskCancelTarget): Promise<AskCancelResult> {
+      const named = typeof which === "string" ? { ticket: which } : {
+        review: which.review,
+        ...(which.ticket !== undefined && { ticket: which.ticket }),
+        ...(which.intent === true && { intent: true }),
+      };
+      const body = successful(await send({ type: "admin/v1/askCancel", ...named }));
       const cancelled = body.cancelled === true;
       const state: AskCancelState =
         body.state === "cancelled" || body.state === "used" || body.state === "running" || body.state === "unknown"

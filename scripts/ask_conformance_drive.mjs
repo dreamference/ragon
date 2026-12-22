@@ -18,7 +18,7 @@
 //   `--pair`: a row opened at another origin of the node (remote reach) pairs the attempt's
 //   browser there first, as a second device would; such a row without --pair is a driver error.
 //   `--fresh-login yes` (needs --login): the page holds no token of its own, only the session its
-//   own sign-in link made, so every attempt starts a new Ask session with no conversation history.
+//   own sign-in link made plus a fresh account login of RAGON_ASK_ADMIN, so every attempt starts a new Ask session with no conversation history.
 //   The session token is read from RAGON_ASK_TOKEN and the account password from
 //   RAGON_ASK_PASSWORD, never from the command line. Every node the API lists must be named
 //   "askconf-...": the run changes state and refuses a node that was not seeded for it.
@@ -75,6 +75,17 @@ export function storedLogin(config, token) {
   if (config.freshLogin === undefined) return { token };
   if (!config.login) throw new Error("--fresh-login needs --login");
   return { token: null };
+}
+
+// A fresh account session for the seeded page admin: the page reads its bearer token from storage
+// (the sign-in link's cookie alone leaves it signed out), so every attempt logs in for itself.
+export async function freshSession(url, user, password) {
+  if (!user || !password) throw new Error("--fresh-login needs RAGON_ASK_ADMIN and RAGON_ASK_PASSWORD");
+  const response = await fetch(new URL("/api/auth/login", url), { method: "POST",
+    headers: { "content-type": "application/json" }, body: JSON.stringify({ username: user, password }) });
+  const token = response.ok ? (await response.json()).access_token : null;
+  if (!token) throw new Error(`the fresh sign-in was refused (${response.status})`);
+  return token;
 }
 
 function options(argv) {
@@ -243,8 +254,10 @@ async function follow(page, turn) {
   const landed = await page.waitForFunction(({ want, area }) => {
     const highlighted = () => document.querySelector(".ask-highlight") !== null;
     if (want) {
-      const at = document.activeElement?.closest("[data-ask-id]");
-      return at?.getAttribute("data-ask-id") === want ? { id: want, highlighted: highlighted() } : null;
+      // Focus on a field inside the control lands on it: the box focuses a form's first field, which
+      // carries its own anchor (the invite form's role select is node.user.invite.role).
+      const at = document.activeElement?.closest(`[data-ask-id=${JSON.stringify(want)}]`);
+      return at ? { id: want, highlighted: highlighted() } : null;
     }
     const current = document.querySelector(`[data-admin-control="area-${area}"][aria-current="page"]`);
     return current ? { id: area, highlighted: true } : null;
@@ -524,6 +537,15 @@ export async function beforeWords(command, interrupt) {
   return null;
 }
 
+// A row whose words name no single target (row 69): the box has to ask which one before it proposes
+// or answers anything. The driver gives the node's name only when the box asked; a box that did not
+// ask is judged on its first reply, so a wrong first turn is never covered by a supplied name.
+export async function clarifyFirst(command, turn, { kindOf, reviewsOf, say }) {
+  if (!command.answer) return { turn, clarified: undefined };
+  const clarified = await kindOf(turn) === "clarify" && !await reviewsOf(turn);
+  return clarified ? { turn: await say(command.answer), clarified } : { turn, clarified };
+}
+
 async function attempt(page, command, password, previewed, interrupt, sends) {
   const prior = await lead(page, command);
   interrupt = await beforeWords(command, interrupt);
@@ -532,9 +554,11 @@ async function attempt(page, command, password, previewed, interrupt, sends) {
   mustBeTold(command, sends, from);
   let clarified;
   if (command.answer) {
-    // The box has to ask which one before it proposes anything.
-    clarified = (await replyOf(page, turn)).kind === "clarify" && !await reviewsIn(turn).count();
-    turn = await say(page, command.answer);
+    ({ turn, clarified } = await clarifyFirst(command, turn, {
+      kindOf: async asked => (await replyOf(page, asked)).kind,
+      reviewsOf: asked => reviewsIn(asked).count(),
+      say: words => say(page, words),
+    }));
     mustBeTold(command, sends, from);
   }
   const seen = {
@@ -582,6 +606,9 @@ async function main() {
         ignoreHTTPSErrors: !served, hasTouch: config.surface === "phone" });
       const page = await context.newPage();
       page.setDefaultTimeout(Number(config.timeout));
+      let pageToken = process.env.RAGON_ASK_TOKEN;
+      if (!served && config.freshLogin !== undefined && storedLogin(config, pageToken).token === null)
+        pageToken = await freshSession(url, process.env.RAGON_ASK_ADMIN, password);
       const out = { case: command.id, variant: command.variant, surface: config.surface };
       try {
         if (served) await mockHost(page, url);
@@ -589,7 +616,7 @@ async function main() {
         else await page.addInitScript(token => {
           if (token) localStorage.setItem("ragon.account.token", token);
           localStorage.setItem("ragon.prefs", JSON.stringify({ welcomed: true }));
-        }, storedLogin(config, process.env.RAGON_ASK_TOKEN).token);
+        }, config.freshLogin === undefined ? storedLogin(config, pageToken).token : pageToken);
         if (!served && config.login) await page.goto(signInLink(config.login));
         const origin = command.url ?? url;
         if (!served && new URL(origin).origin !== new URL(url).origin) await pairAt(page, origin, config.pair);
@@ -607,7 +634,7 @@ async function main() {
           if (!(await next())?.done) throw new Error(`the node change was not made: ${change}`);
         });
         Object.assign(out, await attempt(page, command, password, !!served, interrupt, sends), { sends });
-        Object.assign(out, await leftBehind(page, process.env.RAGON_ASK_TOKEN));
+        Object.assign(out, await leftBehind(page, pageToken));
       } catch (error) {
         // An attempt that broke off carries no evidence, so the judge cannot pass it.
         out.driver_error = errorLines(error);

@@ -1,6 +1,6 @@
 # Sidecars on every node
 
-<p><strong>Planned for 0.9.11</strong> Sidecars and the forge on Windows and macOS nodes are not part of 0.9.10. This page describes the design for 0.9.11 and is not a statement of what 0.9.10 does.</p>
+<p><strong>Planned</strong> Sidecars and the forge on Windows and macOS nodes are not shipped yet. This page describes the design and is not a statement of what those nodes do today.</p>
 
 A node runs four sidecars next to the model server. A client cannot tell which platform answers: the ports on loopback, the paths and the JSON are the same everywhere.
 
@@ -27,8 +27,8 @@ DGX Spark and Linux AMD nodes do not change.
 
 - Every sidecar listens on loopback only. The forge's SSH and web ports follow the node's other firewall rules.
 - Each sidecar has a memory cap. The caps are subtracted from the engine's budget at `server start`.
-- A failed sidecar does not take the node out. The feature that needs it answers "not available on this node" with the reason, and `ragon node status` lists each sidecar's state.
-- The image embedder and the speech model download on first use, after the same consent prompt as other downloads. `ragon model pull --sidecars` fetches them ahead for air-gapped installs.
+- A failed sidecar does not take the node out. The feature that needs it answers "not available on this node" with the reason, and `ragon server status` lists each sidecar's state.
+- The image embedder and the speech model download on first use, after the same consent prompt as other downloads.
 - After a reboot with nobody signed in, every sidecar comes back within the node's health limit.
 - `/airgapped on` stops the web-search sidecar's outbound queries and refuses `ragon-search` with the same sentence as on Linux. The egress audit covers every sidecar process.
 

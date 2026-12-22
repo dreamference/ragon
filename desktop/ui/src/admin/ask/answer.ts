@@ -158,11 +158,12 @@ export function askReply(response: AskResponse, context: AskContext, entries: re
   }
   if (fields.destination !== undefined) {
     const target = destination(fields.destination, context.node);
-    return target ? { kind: "destination", text: summary || undefined, target, ...shown() } : { kind: "refusal", text: summary };
+    // The destination is the answer's one page link, shown as a button; the box never follows it by itself.
+    return target ? { kind: "answer", text: summary, target, ...shown() } : { kind: "refusal", text: summary };
   }
   const ids = fields.referenceIds.filter((id): id is string => typeof id === "string" && controlId.test(id)).slice(0, 8);
   const places = ids.map(id => place(id, entries, context.node)).filter(item => item !== undefined);
-  if (ids.length === 1 && places.length === 1) return { kind: "destination", text: summary || undefined, target: places[0], ...shown() };
+  if (ids.length === 1 && places.length === 1) return { kind: "answer", text: summary, target: places[0], ...shown() };
   const evidence = [...cites, ...places];
   return { kind: "answer", text: summary, evidence: evidence.length ? evidence : undefined };
 }
@@ -197,6 +198,7 @@ export function createAskAnswerPort(send: AskRestSend): AskAnswerPort {
       const focus = context.field && controlId.test(context.field) ? context.field : undefined;
       const inputs: Record<string, unknown> = { node: context.node, page: context.area, question: routeQuestion(question) };
       if (focus) inputs.focus = focus;
+      if (context.pendingReview) inputs.pendingReview = context.pendingReview;
       // The selected row (askAdmin rowKind/rowId); the node checks it against its own list. A node row is the node.
       if (context.row && context.row.kind !== "node") Object.assign(inputs, { rowKind: context.row.kind, rowId: context.row.id });
       const answer = await send({ operation: "askAdmin", inputs });

@@ -245,7 +245,10 @@ const RISKY_EXTENSIONS: &[&str] = &[
     "exe", "bat", "cmd", "com", "scr", "msi", "ps1", "vbs", "js", "jse", "wsf", "jar", "sh",
     "command", "app", "dmg", "pkg", "lnk", "desktop", "appimage", "run", "bin", "dll", "reg",
     "hta", "cpl", "html", "htm", "xhtml", "svg", "mhtml", "py", "pl", "rb", "bash", "zsh", "deb",
-    "rpm", "webloc", "url", "workflow", "scpt",
+    "rpm", "webloc", "url", "workflow", "scpt", "pyw", "mjs", "cjs", "php", "pif", "chm", "iso",
+    "appx", "msix", "apk", "terminal", "action", "tool", "ksh", "csh", "fish", "xpi", "crx",
+    "vbe", "wsh", "ps1xml", "psm1", "jnlp", "gadget", "mht", "swf", "settingcontent-ms",
+    "library-ms", "scf", "slk", "pyc", "lua", "ps2",
 ];
 
 /// A file name that is safe to create inside the download directory: the last path component
@@ -492,6 +495,17 @@ pub fn download_target(url: &str) -> Option<ValidatedUrl> {
     validate_navigation_url(url).ok()
 }
 
+/// A temporary directory whose path has no symlinks. On macOS `tempdir()` lives under
+/// `/var`, a link to `/private/var`, which `open_home`'s `O_NOFOLLOW` walk from `/` rejects;
+/// the production home never has one, so the tests start from the resolved path (as
+/// `clean.rs` does).
+#[cfg(test)]
+pub(crate) fn canonical_tempdir() -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .tempdir_in(std::env::temp_dir().canonicalize().unwrap())
+        .unwrap()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -571,7 +585,7 @@ mod tests {
 
     #[test]
     fn the_path_is_walked_without_following_or_trusting_links() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = super::canonical_tempdir();
         let home = dir.path().join("h");
         std::fs::create_dir(&home).unwrap();
         std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -613,7 +627,7 @@ mod tests {
 
     #[test]
     fn a_sink_streams_chunks_and_discard_removes_the_partial_file() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = super::canonical_tempdir();
         let home = dir.path().join("h");
         std::fs::create_dir(&home).unwrap();
         std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -730,8 +744,8 @@ mod tests {
         config: &str,
         requirements: &str,
     ) -> (tempfile::TempDir, tempfile::TempDir) {
-        let home = tempfile::tempdir().unwrap();
-        let managed = tempfile::tempdir().unwrap();
+        let home = super::canonical_tempdir();
+        let managed = super::canonical_tempdir();
         std::fs::write(home.path().join("config.toml"), config).unwrap();
         std::fs::write(managed.path().join("requirements.toml"), requirements).unwrap();
         if let Some(text) = policy {
@@ -836,7 +850,7 @@ mod tests {
 
     #[test]
     fn saving_is_confined_private_and_exclusive() {
-        let home = tempfile::tempdir().unwrap();
+        let home = super::canonical_tempdir();
         let first = save_download(home.path(), "../../escape.txt", b"one").unwrap();
         assert_eq!(first, home.path().join("Downloads/Ragon/escape.txt"));
         let second = save_download(home.path(), "escape.txt", b"two").unwrap();
@@ -853,8 +867,8 @@ mod tests {
 
     #[test]
     fn saving_never_follows_a_symlink() {
-        let home = tempfile::tempdir().unwrap();
-        let elsewhere = tempfile::tempdir().unwrap();
+        let home = super::canonical_tempdir();
+        let elsewhere = super::canonical_tempdir();
         std::fs::create_dir(home.path().join("Downloads")).unwrap();
         symlink(elsewhere.path(), home.path().join("Downloads/Ragon")).unwrap();
         let err = save_download(home.path(), "a.txt", b"x").unwrap_err();
@@ -867,8 +881,8 @@ mod tests {
         );
 
         // A planted link with the file's own name is never written through either.
-        let home = tempfile::tempdir().unwrap();
-        let target = tempfile::tempdir().unwrap();
+        let home = super::canonical_tempdir();
+        let target = super::canonical_tempdir();
         std::fs::create_dir_all(home.path().join("Downloads/Ragon")).unwrap();
         std::fs::set_permissions(
             home.path().join("Downloads/Ragon"),
@@ -883,5 +897,108 @@ mod tests {
         let saved = save_download(home.path(), "a.txt", b"x").unwrap();
         assert_eq!(saved, home.path().join("Downloads/Ragon/a (1).txt"));
         assert!(!target.path().join("victim").exists());
+    }
+
+    #[test]
+    fn a_sink_refuses_bytes_past_the_cap_and_keeps_what_was_written() {
+        let home = super::canonical_tempdir();
+        let mut sink = DownloadSink::create(home.path(), "cap.bin").unwrap();
+        sink.write(b"ok").unwrap();
+        sink.written = MAX_DOWNLOAD_BYTES - 1;
+        // Exactly the cap is accepted; one byte more is refused before it reaches the file.
+        sink.write(b"x").unwrap();
+        let err = sink.write(b"y").unwrap_err();
+        assert!(err.to_string().contains("too large"), "{err}");
+        let path = sink.path.clone();
+        sink.discard();
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn collisions_run_out_with_an_error_and_never_replace_a_file() {
+        let home = super::canonical_tempdir();
+        let first = save_download(home.path(), "dup.txt", b"first").unwrap();
+        for _ in 0..MAX_COLLISIONS {
+            save_download(home.path(), "dup.txt", b"more").unwrap();
+        }
+        let err = save_download(home.path(), "dup.txt", b"last").unwrap_err();
+        assert!(err.to_string().contains("too many files"), "{err}");
+        assert_eq!(std::fs::read(first).unwrap(), b"first");
+        let last = home
+            .path()
+            .join(format!("Downloads/Ragon/dup ({MAX_COLLISIONS}).txt"));
+        assert_eq!(std::fs::read(last).unwrap(), b"more");
+    }
+
+    #[test]
+    fn candidate_names_keep_the_extension_and_handle_dotless_names() {
+        assert_eq!(candidate("a.tar.gz", 0), "a.tar.gz");
+        assert_eq!(candidate("a.tar.gz", 2), "a.tar (2).gz");
+        assert_eq!(candidate("README", 3), "README (3)");
+        assert_eq!(candidate(".hidden", 1), ".hidden (1)");
+    }
+
+    #[test]
+    fn windows_style_names_lose_reserved_characters_and_trailing_dots() {
+        assert_eq!(sanitize_filename("C:\\Users\\x\\a<b>.txt"), "ab.txt");
+        assert_eq!(sanitize_filename("report.pdf. . "), "report.pdf");
+        assert_eq!(
+            sanitize_filename("  \"quoted\"|name.txt  "),
+            "quotedname.txt"
+        );
+        assert_eq!(sanitize_filename("???"), "download");
+        assert_eq!(sanitize_filename("setup.EXE."), "setup.EXE.download");
+    }
+
+    #[test]
+    fn long_names_truncate_on_a_char_boundary_and_a_long_extension_is_cut_too() {
+        let wide = format!("{}.txt", "€".repeat(100));
+        let out = sanitize_filename(&wide);
+        assert!(
+            out.len() <= MAX_NAME_BYTES && out.ends_with(".txt"),
+            "{out}"
+        );
+        assert!(out.starts_with('€'));
+        let long_ext = format!("a.{}", "z".repeat(300));
+        let out = sanitize_filename(&long_ext);
+        assert_eq!(out.len(), MAX_NAME_BYTES);
+        assert!(out.starts_with("a.z"));
+    }
+
+    #[test]
+    fn disposition_parsing_covers_odd_forms() {
+        assert_eq!(filename_from_disposition("attachment"), None);
+        assert_eq!(filename_from_disposition("attachment; filename=\"\""), None);
+        assert_eq!(
+            filename_from_disposition("attachment; FileName=plain.bin").as_deref(),
+            Some("plain.bin")
+        );
+        // An extended value with no charset quotes is still decoded.
+        assert_eq!(
+            filename_from_disposition("attachment; filename*=caf%C3%A9.txt").as_deref(),
+            Some("café.txt")
+        );
+        // Invalid UTF-8 after decoding is replaced, never a panic.
+        let bad = filename_from_disposition("attachment; filename*=UTF-8''a%FFb").unwrap();
+        assert!(bad.contains('\u{fffd}'));
+        assert_eq!(percent_decode("100%"), "100%");
+        assert_eq!(percent_decode("%zz%4"), "%zz%4");
+    }
+
+    #[test]
+    fn rt17_extensions_an_os_runs_by_name_are_neutralised() {
+        let mut missed = Vec::new();
+        for ext in [
+            "pyw", "mjs", "cjs", "php", "pif", "chm", "iso", "appx", "msix", "apk", "terminal",
+            "action", "tool", "ksh", "csh", "fish", "xpi", "crx", "vbe", "wsh", "ps1xml", "psm1",
+            "jnlp", "gadget", "mht", "swf", "settingcontent-ms", "library-ms", "scf", "slk", "pyc",
+            "pl", "lua", "ps2",
+        ] {
+            if !sanitize_filename(&format!("invoice.{ext}")).ends_with(".download") {
+                missed.push(ext);
+            }
+        }
+        assert!(missed.is_empty(), "not neutralised: {missed:?}");
+        assert_eq!(sanitize_filename("report.pdf"), "report.pdf");
     }
 }

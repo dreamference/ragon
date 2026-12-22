@@ -319,7 +319,16 @@ fn run(argv: &[String], tree: &Path, tmpdir: Option<&Path>, log: &File, job_id: 
     };
     loop {
         match child.try_wait() {
-            Ok(Some(status)) => return Ended::Exited(exit_code(status)),
+            Ok(Some(status)) => {
+                // What the command left running ends with it, as the step's Job Object does on Windows.
+                #[cfg(unix)]
+                {
+                    use crate::footprint::{Footprint, SIGKILL, SystemFootprint, signal_job};
+                    let pid = child.id() as i32;
+                    signal_job(pid, &SystemFootprint.pids(pid, 0), SIGKILL);
+                }
+                return Ended::Exited(exit_code(status));
+            }
             Ok(None) => {}
             Err(_) => return Ended::Exited(-1),
         }
@@ -623,6 +632,34 @@ mod tests {
         assert_eq!(plain(PathBuf::from("/srv/jobs/d.git")), PathBuf::from("/srv/jobs/d.git"));
     }
 
+    /// A step that starts a background process and exits leaves nothing running: as on Windows,
+    /// where the step's Job Object ends with the step, what the command left ends with it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_step_takes_what_it_left_running_with_it() {
+        let dir = std::env::temp_dir().join(format!("ragon-leftover-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = File::create(dir.join("log")).unwrap();
+        let script = format!("sleep 300 & echo $! > {}", dir.join("pid").display());
+        let argv = vec!["/bin/sh".to_string(), "-c".to_string(), script];
+        assert!(matches!(run(&argv, &dir, None, &log, "t", &dir.join("stop")), Ended::Exited(0)));
+        let pid: i32 = std::fs::read_to_string(dir.join("pid")).unwrap().trim().parse().unwrap();
+        // Gone, or a zombie waiting for its new parent.
+        let gone = || match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+            Ok(stat) => stat.rsplit_once(')').is_some_and(|(_, rest)| rest.trim_start().starts_with('Z')),
+            Err(_) => true,
+        };
+        let until = Instant::now() + Duration::from_secs(3);
+        while !gone() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let left = !gone();
+        let _ = Command::new("kill").args(["-KILL", &pid.to_string()]).status();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!left, "process {pid} still runs after its step ended");
+    }
+
     #[test]
     fn the_unelevated_sandbox_wraps_the_command() {
         let sandbox = Sandbox::Unelevated { ragon: PathBuf::from("ragon"), profile: ":workspace".into() };
@@ -637,7 +674,7 @@ mod tests {
         assert_eq!(Sandbox::Seatbelt.to_args(), ["--sandbox", "seatbelt"]);
         assert_eq!(
             Sandbox::Seatbelt.wrap(Path::new("/j/tree"), &["make".into(), "test".into()]),
-            ["/usr/bin/sandbox-exec", "-f", "/j/sandbox.sb", "--", "make", "test"]
+            ["/usr/bin/sandbox-exec", "-f", Path::new("/j").join("sandbox.sb").to_str().unwrap(), "--", "make", "test"]
         );
     }
 
@@ -655,6 +692,52 @@ mod tests {
         assert_eq!(result_code(&rec("failed", Value::num(0), Value::num(5))), 5);
         assert_eq!(result_code(&rec("failed", Value::Null, Value::Null)), 1);
         assert_eq!(result_code(&rec("cancelled", Value::Null, Value::Null)), 1);
+    }
+
+    #[test]
+    fn tail_keeps_the_last_characters_of_the_trimmed_text() {
+        assert_eq!(tail("  abcdef\n", 3), "def");
+        assert_eq!(tail("ab", 10), "ab");
+        assert_eq!(tail("\u{e9}\u{e9}\u{e9}x", 2), "\u{e9}x");
+        assert_eq!(tail("", 5), "");
+    }
+
+    #[test]
+    fn a_stop_file_gives_the_note_or_the_cancelled_default() {
+        let dir = std::env::temp_dir().join(format!("rsj-stop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("stop");
+        assert_eq!(stop_requested(&file), None);
+        std::fs::write(&file, "").unwrap();
+        assert_eq!(stop_requested(&file).as_deref(), Some("the job was cancelled"));
+        std::fs::write(&file, "cancelled\n").unwrap();
+        assert_eq!(stop_requested(&file).as_deref(), Some("the job was cancelled"));
+        std::fs::write(&file, " out of memory \n").unwrap();
+        assert_eq!(stop_requested(&file).as_deref(), Some("out of memory"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn admin_dir_accepts_only_a_worktree_folder_of_the_repo() {
+        let dir = std::env::temp_dir().join(format!("rsj-admin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let repo = dir.join("repo.git");
+        let tree = dir.join("tree");
+        std::fs::create_dir_all(repo.join("worktrees").join("w1")).unwrap();
+        std::fs::create_dir_all(repo.join("other")).unwrap();
+        std::fs::create_dir_all(&tree).unwrap();
+        assert_eq!(admin_dir(&tree, &repo), None, "no .git file");
+        let point = |target: &Path| std::fs::write(tree.join(".git"), format!("gitdir: {}\n", target.display())).unwrap();
+        point(&repo.join("worktrees").join("w1"));
+        assert_eq!(admin_dir(&tree, &repo), Some(plain(std::fs::canonicalize(repo.join("worktrees/w1")).unwrap())));
+        point(&repo.join("other"));
+        assert_eq!(admin_dir(&tree, &repo), None, "not under worktrees/");
+        point(&repo.join("worktrees").join("missing"));
+        assert_eq!(admin_dir(&tree, &repo), None, "folder does not exist");
+        std::fs::write(tree.join(".git"), "not a gitdir line").unwrap();
+        assert_eq!(admin_dir(&tree, &repo), None, "wrong format");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

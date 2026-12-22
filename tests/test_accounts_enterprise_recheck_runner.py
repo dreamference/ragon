@@ -127,3 +127,26 @@ def test_start_launches_daemon_thread_and_stops_cleanly(
     assert runner.thread.name == "enterprise-recheck"
     runner.thread.join(timeout=2.0)
     assert not runner.thread.is_alive() and seen == ["enterprise-recheck"]
+
+
+def test_run_survives_a_failed_build_and_ticks_once_the_store_opens(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A store that is busy or unreadable at startup must not end the re-check for good."""
+    logs: list[str] = []
+    ticks: list[int] = []
+    builds = iter([OSError("database is locked"), SimpleNamespace(tick=lambda: ticks.append(1))])
+
+    def build() -> SimpleNamespace:
+        item = next(builds)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    outcomes = iter([False, False, True])
+    runner = AccountsEnterpriseRecheckRunner(_fake_store(tmp_path), logs.append)
+    monkeypatch.setattr(runner, "build", build)
+    monkeypatch.setattr(runner.stop, "wait", lambda _t: next(outcomes))
+    runner.run()
+    assert logs == ["enterprise re-check: OSError"]
+    assert ticks == [1]

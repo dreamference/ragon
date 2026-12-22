@@ -21,7 +21,7 @@ def _workspace_packages() -> dict:
     """Maps each Codex workspace package name to its directory, read from the submodule's manifests."""
     packages = {}
     for manifest in map(str, pathlib.Path(CODEX_SUBMODULE_DIR, "codex-rs").rglob("Cargo.toml")):
-        with pathlib.Path(manifest).open() as handle:
+        with pathlib.Path(manifest).open(encoding="utf-8") as handle:
             match = re.search(r'^\[package\]\s*\nname = "([^"]+)"', handle.read(), re.M)
         if match:
             packages[match.group(1)] = str(pathlib.Path(manifest).parent)
