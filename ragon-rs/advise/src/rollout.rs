@@ -1,5 +1,26 @@
 //! The session's rollout (Codex's JSONL), reduced to what the gate and the packet need.
 use serde_json::Value;
+use std::fs::File;
+use std::io::Read;
+use std::path::Path;
+
+const MAX_TRANSCRIPT_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Keep the entire rollout or skip the hook. A partial rollout would renumber the item indices
+/// in persisted gate state and could omit user messages or command results.
+pub(crate) fn read(path: &Path) -> Option<String> {
+    let metadata = path.metadata().ok()?;
+    if !metadata.is_file() || metadata.len() > MAX_TRANSCRIPT_BYTES {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    // The rollout may grow between the metadata check and the read.
+    File::open(path).ok()?.take(MAX_TRANSCRIPT_BYTES + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > MAX_TRANSCRIPT_BYTES {
+        return None;
+    }
+    String::from_utf8(bytes).ok()
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Item {

@@ -79,6 +79,62 @@ fn calls(b: &Box_) -> Vec<Value> {
 
 const ADVICE: &str = r#"{"verdict":"revise","findings":[{"file":"src/parser.py","line":12,"text":"an empty string reaches split() and yields one empty token"}],"next_step":"return early when the input is empty"}"#;
 
+#[test]
+fn oversized_rollout_skips_even_when_the_prefix_would_trigger_a_consult() {
+    use std::io::Write;
+
+    let stub = Stub::start(Mode::Normal, vec![ADVICE.into()]);
+    let b = session_box(&stub);
+    let path = b.dir.join("rollout.jsonl");
+    let mut file = std::fs::File::create(&path).unwrap();
+    writeln!(file, "{}", failing_rollout(3).join("\n")).unwrap();
+    file.set_len(16 * 1024 * 1024 + 1).unwrap();
+    drop(file);
+    let input = json!({"session_id": "s1", "transcript_path": path, "cwd": b.dir});
+
+    let answer = run_hook(Event::PostToolUse, &input.to_string(), &b.env, &|_, _| String::new());
+    assert_eq!(answer, None);
+    assert_eq!(stub.completions(), 0);
+    assert!(calls(&b).is_empty());
+}
+
+#[test]
+fn packet_over_budget_with_verbatim_user_text_skips_the_consult() {
+    let stub = Stub::start(Mode::Normal, vec![ADVICE.into()]);
+    let mut b = session_box(&stub);
+    b.env.cap_chars = 512;
+    let mut lines = failing_rollout(3);
+    lines[0] = user(&"é".repeat(1_000));
+    let answer = hook(&b, Event::PostToolUse, &lines, false);
+    assert_eq!(answer, None);
+    assert_eq!(stub.completions(), 0);
+    assert!(calls(&b).is_empty());
+}
+
+#[test]
+fn hook_sends_both_ends_of_a_large_git_diff() {
+    let stub = Stub::start(Mode::Normal, vec![]);
+    let b = session_box(&stub);
+    let git = |args: &[&str]| {
+        assert!(std::process::Command::new("git").args(args).current_dir(&b.dir).status().unwrap().success());
+    };
+    git(&["init", "--quiet"]);
+    let path = b.dir.join("large.txt");
+    std::fs::write(&path, "original\n").unwrap();
+    git(&["add", "--", "large.txt"]);
+    std::fs::write(&path, format!("first marker\n{}\nlast marker\n", "é".repeat(50_000))).unwrap();
+
+    hook(&b, Event::PostToolUse, &failing_rollout(3), false);
+    let requests = stub.requests();
+    let request = requests.iter().find(|r| r.path == "/v1/chat/completions").unwrap();
+    let body: Value = serde_json::from_str(&request.body).unwrap();
+    let packet = body["messages"][1]["content"].as_str().unwrap();
+    assert!(packet.contains("+first marker"));
+    assert!(packet.contains("characters cut ...]"));
+    assert!(packet.contains("+last marker"));
+    assert!(!packet.contains(&"é".repeat(40_001)));
+}
+
 fn stuck_ok(out: &Option<String>) -> String {
     let value: Value = serde_json::from_str(out.as_deref().expect("hook output")).unwrap();
     assert_eq!(value["hookSpecificOutput"]["hookEventName"], "PostToolUse");
