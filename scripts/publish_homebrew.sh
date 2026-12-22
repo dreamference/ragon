@@ -77,11 +77,11 @@ RUBY
       archive.stage { unpack(Dir["*.gz"].fetch(0), archive.name) }
     end
     bin.install_symlink %w[ragon-search ragon-fetch ragon-code].map { |name| libexec/name }
+    (libexec/".ragon-homebrew-managed").write("dreamference/tap/ragon\n")
     (bin/"ragon").write <<~SH
       #!/bin/sh
-      if [ "${1-}" = update ]; then
-        echo 'Update this installation with brew upgrade dreamference/tap/ragon.' >&2
-        exit 1
+      if [ -z "${RAGON_CODE_BIN+x}" ]; then
+        export RAGON_CODE_BIN=#{(libexec/"ragon-code").to_s.shellescape}
       fi
       exec #{(libexec/"ragon").to_s.shellescape} "$@"
     SH
