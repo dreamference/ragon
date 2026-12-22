@@ -262,6 +262,7 @@ export type ForView =
   | { channel: "ssh-project://exit"; payload: string }
   | { channel: "work://message"; payload: unknown }
   | { channel: "work://stderr"; payload: string }
+  | { channel: "desktop/update"; payload: string }
   | { channel: "work://protocol-error"; payload: string }
   | { channel: "work://exit"; payload: number | null }
   /** A link (`ragon://…`) or a second `ragon app` asked for something: the app window shows it. */
@@ -291,6 +292,8 @@ export interface Started {
   served_model: string | null;
   /** The node's Slower mode label (older Mac), when the launcher left one. */
   slower_mode?: string | null;
+  /** A newer release reported by the selected node, when the desktop notice is enabled. */
+  update_version?: string | null;
   started: boolean;
   /** The folder Ask threads' scratch folders live in, canonical, as `ragon web` answers it too. */
   ask_root: string | null;
