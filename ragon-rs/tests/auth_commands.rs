@@ -424,7 +424,12 @@ async fn pair_signal_asks_the_password_again_and_leaves_the_binding_for_the_brid
     let (code, out) = pair_in(&args, &stub, &home, &user_home, "").await;
     assert_eq!(code, 1, "{out}");
     assert!(out.starts_with("Not signed in"), "{out}");
+    let (code, out) = pair_in(&["signal", "--check"], &stub, &home, &user_home, "").await;
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("ragon-admin node user add <name>"), "{out}");
     run("login", &["--username", "ann", "--password-stdin"], &stub, &home, "right\n").await;
+    let (code, out) = pair_in(&["signal", "--check"], &stub, &home, &user_home, "").await;
+    assert_eq!((code, out.as_str()), (0, ""));
     let (code, out) = pair_in(&args, &stub, &home, &user_home, "wrong\n").await;
     assert_eq!(code, 1, "{out}");
     assert!(out.contains("Password for ann"), "{out}");
@@ -638,6 +643,9 @@ async fn pair_against_a_node_without_accounts_names_the_bridge_pairing() {
     {
         let (code, out) = pair(&["signal", "--identity", "+15550001", "--out", "/nonexistent/b.json"], &stub, &home).await;
         assert_eq!(code, commands::PAIR_NO_ACCOUNTS, "{out}");
+        // `ragon signal setup` asks this before it links a device, and prints its own sentence.
+        let (code, out) = pair(&["signal", "--check"], &stub, &home).await;
+        assert_eq!((code, out.as_str()), (commands::PAIR_NO_ACCOUNTS, ""));
     }
     #[cfg(not(any(unix, windows)))]
     {

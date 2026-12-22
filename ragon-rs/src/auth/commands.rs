@@ -832,8 +832,8 @@ pub async fn run(which: &str, args: &[String], gate: &str, codex_home: &Path, io
 /// The chat kind of the Signal bridge, which `ragon signal setup` pairs (not a chat bridge's bot).
 pub const SIGNAL_KIND: &str = "signal";
 
-/// The exit status of `ragon pair signal` against a node without accounts: the bridge pairs with
-/// `ragon web` by a device cookie, as before.
+/// The exit status of `ragon pair signal` against a node without accounts: no Signal bridge can be
+/// set up there.
 pub const PAIR_NO_ACCOUNTS: i32 = 3;
 
 /// `ragon pair signal --identity +NUMBER --out FILE`, what `ragon signal setup` runs once the QR
@@ -848,12 +848,25 @@ pub const PAIR_NO_ACCOUNTS: i32 = 3;
 #[cfg(any(unix, windows))]
 async fn pair_signal(args: &[String], gate: &str, codex_home: &Path, profile: Option<&Path>, io: &mut Io<'_>) -> anyhow::Result<Outcome> {
     let flag = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
+    // `--check`: can a binding be made at all? `ragon signal setup` asks before it links a device.
+    // Without accounts it says nothing: the caller names the way to make one.
+    if args.iter().any(|a| a == "--check") {
+        if super::gate_accounts_lenient(gate).await == Some(false) {
+            return Ok(Outcome::done(PAIR_NO_ACCOUNTS));
+        }
+        let primary = connect(gate, codex_home).await?;
+        if primary.bearer().and_then(|_| primary.entry().as_ref().and_then(claims_of)).is_none() {
+            writeln!(io.out, "Not signed in. A Signal bridge is bound to your account: run ragon login (on a node with no account yet, `ragon-admin node user add <name>` there makes one), then ragon signal setup.")?;
+            return Ok(Outcome::done(1));
+        }
+        return Ok(Outcome::done(0));
+    }
     let (Some(identity), Some(out)) = (flag("--identity"), flag("--out")) else {
         writeln!(io.out, "Usage: ragon pair signal --identity +NUMBER --out FILE (ragon signal setup runs it)")?;
         return Ok(Outcome::done(2));
     };
     if super::gate_accounts_lenient(gate).await == Some(false) {
-        writeln!(io.out, "This node has no accounts, so the Signal bridge pairs with ragon web as before.")?;
+        writeln!(io.out, "This node has no accounts, and a Signal bridge needs one: `ragon-admin node user add <name>` on the node makes it.")?;
         return Ok(Outcome::done(PAIR_NO_ACCOUNTS));
     }
     let primary = connect(gate, codex_home).await?;
