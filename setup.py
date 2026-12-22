@@ -49,6 +49,8 @@ setup(
         # dependency: they were only ever present locally because another package pulled them in.
         "Pillow>=12.3.0",
         "beautifulsoup4>=4.12.0",
+        # Reads and writes the advisor's weight files.
+        "safetensors>=0.5.0",
         # The accounts store hashes passwords with argon2id (specs/DREAMFERENCE_AUTH.md §9).
         "argon2-cffi>=23.1.0",
         # The accounts service signs RS256 tokens (specs/DREAMFERENCE_AUTH.md §5.2).
