@@ -13,6 +13,7 @@ use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use axum::Extension;
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
 use axum::extract::Query;
@@ -750,6 +751,10 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/forge", any(forge_proxy))
         .route("/forge/", any(forge_proxy))
         .route("/forge/{*path}", any(forge_proxy).layer(DefaultBodyLimit::disable()))
+        .route("/phone", get(phone_page))
+        .route("/phone.js", get(phone_js))
+        .route("/api/phone/route", get(phone_route))
+        .route("/api/phone/cloud-task", post(phone_cloud_task))
         .route("/login", get(login))
         .route("/signin", get(signin_page))
         .route("/signin.js", get(signin_js))
@@ -1089,6 +1094,94 @@ async fn asset(headers: HeaderMap, axum::extract::Path(path): axum::extract::Pat
 
 async fn bridge_js() -> Response {
     (StatusCode::OK, [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], assets::BRIDGE_JS).into_response()
+}
+
+/// Gate every phone endpoint before serving assets or contacting a primary.
+fn phone_check(
+    server: &Server,
+    headers: &HeaderMap,
+    from_public: bool,
+    changes: bool,
+) -> Result<crate::phone::Route, Response> {
+    if !crate::phone::page_on(&server.config.state_dir) {
+        return Err(StatusCode::NOT_FOUND.into_response());
+    }
+    let route = if from_public {
+        crate::phone::Route::Internet
+    } else {
+        let public_host = server.public_host(header_str(headers, header::HOST));
+        crate::phone::route_of(crate::phone::host_of(headers), public_host, server.through_proxy(headers) && !public_host)
+    };
+    let signed_in = server.owner_session(headers) && !server.machine_credential_only(headers);
+    let internet = crate::phone::internet_on(&server.config.state_dir);
+    crate::phone::decide(route, signed_in, server.watch_device(headers), internet, changes).map_err(|refusal| {
+        secured(json_response(StatusCode::from_u16(refusal.status()).unwrap_or(StatusCode::FORBIDDEN), json!({ "error": refusal.sentence() })))
+    })?;
+    Ok(route)
+}
+
+async fn phone_page(
+    State(server): State<Arc<Server>>,
+    headers: HeaderMap,
+    from_public: Option<Extension<crate::public::FromPublic>>,
+) -> Response {
+    match phone_check(&server, &headers, from_public.is_some(), false) {
+        Ok(_) => html(StatusCode::OK, crate::phone::PHONE_HTML),
+        Err(refused) => refused,
+    }
+}
+
+async fn phone_js(
+    State(server): State<Arc<Server>>,
+    headers: HeaderMap,
+    from_public: Option<Extension<crate::public::FromPublic>>,
+) -> Response {
+    match phone_check(&server, &headers, from_public.is_some(), false) {
+        Ok(_) => (StatusCode::OK, [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], crate::phone::PHONE_JS).into_response(),
+        Err(refused) => refused,
+    }
+}
+
+async fn phone_route(
+    State(server): State<Arc<Server>>,
+    headers: HeaderMap,
+    from_public: Option<Extension<crate::public::FromPublic>>,
+) -> Response {
+    match phone_check(&server, &headers, from_public.is_some(), false) {
+        Ok(route) => json_response(StatusCode::OK, json!({ "route": route.name(), "risk": crate::phone::risk_for(route) })),
+        Err(refused) => refused,
+    }
+}
+
+/// A cloud task from the phone: the primary's create call (`/backend-api/wham/tasks`, §7.5),
+/// made on loopback with the page's own fields only; the page's credential is not passed on.
+async fn phone_cloud_task(
+    State(server): State<Arc<Server>>,
+    headers: HeaderMap,
+    from_public: Option<Extension<crate::public::FromPublic>>,
+    body: axum::body::Body,
+) -> Response {
+    if let Err(refused) = phone_check(&server, &headers, from_public.is_some(), true) {
+        return refused;
+    }
+    let fail = |status: StatusCode, why: &str| json_response(status, json!({ "error": why }));
+    let Some(authority) = crate::phone::primary_address(&server.config.state_dir) else {
+        return fail(StatusCode::SERVICE_UNAVAILABLE, "No primary is set for cloud tasks on this node.");
+    };
+    let Ok(body) = axum::body::to_bytes(body, crate::phone::PROMPT_MAX + 1024).await else {
+        return fail(StatusCode::PAYLOAD_TOO_LARGE, "Too large.");
+    };
+    let Ok(input) = serde_json::from_slice::<serde_json::Value>(&body) else {
+        return fail(StatusCode::BAD_REQUEST, "Not JSON.");
+    };
+    let payload = match crate::phone::cloud_task_body(&input) {
+        Ok(payload) => payload,
+        Err(why) => return fail(StatusCode::BAD_REQUEST, why),
+    };
+    match crate::phone::post_to_primary(&authority, &payload).await {
+        Ok((status, answer)) => json_response(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY), answer),
+        Err(why) => fail(StatusCode::BAD_GATEWAY, &why),
+    }
 }
 
 async fn pair_css() -> Response {
