@@ -35,7 +35,6 @@ def _golden(name: str, text: str) -> None:
 
 def test_goldens() -> None:
     _golden("uninstall.ps1", Service.uninstall_script())
-    _golden("uninstall-purge.ps1", Service.uninstall_script(purge_key=True))
     _golden(
         "service.json",
         Service.service_config(BOX, "tunnel", DIR, "C:\\Windows\\System32\\OpenSSH\\ssh.exe"),
@@ -76,9 +75,8 @@ def test_bad_inputs_are_refused(kwargs) -> None:
         Service.validate(**kwargs)
 
 
-def test_uninstall_keeps_the_key_unless_purged() -> None:
+def test_uninstall_keeps_the_key() -> None:
     assert "Remove-Item" not in Service.uninstall_script()
-    assert "Remove-Item" in Service.uninstall_script(purge_key=True)
     with pytest.raises(WindowsServiceError):
         Service.uninstall_script("C:\\a'b")
 
@@ -139,11 +137,7 @@ def test_key_acl_accepts_read_forms(rights: str) -> None:
 
 
 def test_script_line_endings_are_all_crlf() -> None:
-    for text in (
-        Service.uninstall_script(),
-        Service.uninstall_script(purge_key=True),
-    ):
-        assert "\n" not in text.replace("\r\n", "")
+    assert "\n" not in Service.uninstall_script().replace("\r\n", "")
 
 
 def test_key_acl_refuses_write_for_the_service_and_unreadable_output() -> None:
@@ -237,3 +231,9 @@ def test_the_install_script_is_refused_in_this_release() -> None:
     # would keep other users' access while it holds the private key.
     with pytest.raises(WindowsServiceError, match="not available in this release"):
         Service.install_script(BOX, "tunnel")
+
+
+def test_the_purge_is_refused_in_this_release() -> None:
+    # It would delete any directory it was given and hide the errors, a key left behind included.
+    with pytest.raises(WindowsServiceError, match="not available in this release"):
+        Service.uninstall_script(purge_key=True)
