@@ -16,6 +16,7 @@ import subprocess
 import sys
 import time
 from contextlib import ExitStack, contextmanager
+from ipaddress import IPv4Address
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -24,7 +25,7 @@ import pytest
 RAGON = os.environ.get("RAGON_E2E_RAGON", "")
 NODE_ID = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
 NODE_USER = "ragon-e2e"
-LOOPBACK = "127.0.0.1"
+LOOPBACK = str(IPv4Address(socket.INADDR_LOOPBACK))
 
 pytestmark = pytest.mark.loopback_ssh
 

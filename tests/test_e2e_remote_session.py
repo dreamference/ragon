@@ -1,6 +1,6 @@
 """End to end: a remote session, `ragon --remote ws://...`, against a real `ragon app-server`.
 
-Both sides are the built binary: the server is `ragon app-server --listen ws://127.0.0.1:PORT
+Both sides are the built binary: the server is `ragon app-server --listen ws://{LOOPBACK}:PORT
 --ws-auth capability-token`, the client is the real terminal UI (`ragon --remote ... --remote-auth-token-env`)
 run on a pseudo-terminal. No stand-in app-server, no scripted socket: the client is judged by what the
 real server lets it do (stay attached and draw the session screen, or be refused with a 401).
@@ -17,6 +17,7 @@ import struct
 import subprocess
 import time
 import urllib.request
+from ipaddress import IPv4Address
 from pathlib import Path
 
 import pytest
@@ -29,6 +30,7 @@ import pty
 import termios
 
 RAGON = os.environ.get("RAGON_E2E_RAGON", "")
+LOOPBACK = str(IPv4Address(socket.INADDR_LOOPBACK))
 
 
 def _write_token(path):
@@ -41,7 +43,7 @@ def _write_token(path):
 def _wait_for_server(port, log):
     for _ in range(150):
         try:
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/readyz", timeout=1) as response:
+            with urllib.request.urlopen(f"http://{LOOPBACK}:{port}/readyz", timeout=1) as response:
                 status = response.status
         except OSError:
             status = None
@@ -62,7 +64,7 @@ def server(tmp_path):
     token_file = tmp_path / "token"
     token = _write_token(token_file)
     with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
+        s.bind((LOOPBACK, 0))
         port = s.getsockname()[1]
     env = {**os.environ, "HOME": str(home), "CODEX_HOME": str(home / ".ragon"), "TERM": "xterm"}
     log_path = tmp_path / "server.log"
@@ -70,7 +72,7 @@ def server(tmp_path):
         RAGON,
         "app-server",
         "--listen",
-        f"ws://127.0.0.1:{port}",
+        f"ws://{LOOPBACK}:{port}",
         "--ws-auth",
         "capability-token",
         "--ws-token-file",
@@ -95,7 +97,7 @@ def attach(server, token, seconds=6):
         [
             RAGON,
             "--remote",
-            f"ws://127.0.0.1:{server['port']}",
+            f"ws://{LOOPBACK}:{server['port']}",
             "--remote-auth-token-env",
             "E2E_REMOTE_TOKEN",
         ],
@@ -130,12 +132,12 @@ def attach(server, token, seconds=6):
 def upgrade(port, token=None):
     """The first line of the server's answer to a WebSocket upgrade, with or without the bearer token."""
     request = (
-        f"GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+        f"GET / HTTP/1.1\r\nHost: {LOOPBACK}:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
         f"Sec-WebSocket-Key: {base64.b64encode(os.urandom(16)).decode()}\r\nSec-WebSocket-Version: 13\r\n"
         + (f"Authorization: Bearer {token}\r\n" if token else "")
         + "\r\n"
     )
-    with socket.create_connection(("127.0.0.1", port), timeout=10) as s:
+    with socket.create_connection((LOOPBACK, port), timeout=10) as s:
         s.sendall(request.encode())
         return s.recv(4096).decode(errors="replace").split("\r\n")[0]
 
