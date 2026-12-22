@@ -280,6 +280,7 @@ class ModelGate:
         cls.stage_tls()
         cls.write_node_info()
         cls.write_auth_settings()
+        cls.write_feature_settings()
         cls.remove(port)
         if cls.app_server_launcher() is not None:
             cls.prepare_app_server_dirs()
@@ -662,6 +663,19 @@ class ModelGate:
         (GATE_DIR / AUTH_FILE).write_text(
             json.dumps({"enforce": NodeSettings.auth_enforce()}) + "\n"
         )
+
+    @classmethod
+    def write_feature_settings(cls) -> None:
+        """Stage the node operator's feature switches for the isolated gate."""
+        from dreamference.night_shift.night_shift_settings import NightShiftSettings
+        from dreamference.vllm_server.model_gate_cloud import FEATURES_FILE
+
+        config = Path("~/.config/dreamference/config.toml").expanduser()
+        features = NightShiftSettings.read_table(config, section="features")
+        target = GATE_DIR / FEATURES_FILE
+        staging = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+        staging.write_text(json.dumps({"remote_sessions": features.get("remote_sessions") is True}))
+        staging.replace(target)
 
     @classmethod
     def stop(cls, port: int) -> None:

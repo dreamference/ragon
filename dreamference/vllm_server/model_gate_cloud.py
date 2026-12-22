@@ -44,6 +44,8 @@ def bounded_text(value: str, limit: int) -> bool:
 
 
 CLOUD_FILE: Final[str] = "cloud.json"
+FEATURES_FILE: Final[str] = "features.json"
+MAX_SIBLINGS: Final[int] = 3
 STORE_DIR: Final[str] = "cloud-store"
 STATE_FILE: Final[str] = "cloud-state.json"
 NOTICES_FILE: Final[str] = "cloud-notices.json"
@@ -174,6 +176,14 @@ class CloudTasks:
         except (OSError, ValueError):
             return False
         return isinstance(document, dict) and document.get("enabled") is True
+
+    def remote_sessions_enabled(self) -> bool:
+        """Read the staged node switch, defaulting to off for older gate installations."""
+        try:
+            document = self.read_document(self.state_dir / FEATURES_FILE, CONFIG_LIMIT)
+        except (OSError, ValueError):
+            return False
+        return isinstance(document, dict) and document.get("remote_sessions") is True
 
     def store_dir(self) -> Path:
         """Writable subfolder for mutable state when present (Docker `:ro` gate), else `state_dir`."""
@@ -336,8 +346,48 @@ class CloudTasks:
             return (HTTP_OK, self.details(task)) if task else self.not_found(route)
         if parts[0::2] == SIBLING_SHAPE and len(parts) == len(SIBLING_SHAPE) * 2 - 1:
             task = self.owned(user, state, parts[1])
-            return (HTTP_OK, {"sibling_turns": []}) if task else self.not_found(route)
+            return self.sibling_turns(task, parts[3], route) if task else self.not_found(route)
         return self.not_found(route)
+
+    def sibling_attempts(self, task: dict[str, Any]) -> list[dict[str, Any]]:
+        """Project the optional stored report slots for attempts two through four."""
+        reports = task.get("sibling_attempts")
+        if not isinstance(reports, list) or not reports or not self.remote_sessions_enabled():
+            return []
+        rows = []
+        for placement, report in enumerate(reports[:MAX_SIBLINGS], start=2):
+            checked = self.check_report(report)
+            if checked is None:
+                continue
+            status, turns, diff, error = checked
+            identifier = f"{task['id']}_a{placement}"
+            row = self.assistant_turn(identifier, status, turns, error)
+            row["attempt_placement"] = placement
+            if diff:
+                row["output_items"].append({"type": "pr", "output_diff": {"diff": diff}})
+            rows.append(row)
+        return rows
+
+    def sibling_turns(
+        self, task: dict[str, Any], turn_id: str, route: str
+    ) -> tuple[int, dict[str, Any]]:
+        """Read the other attempts of a turn within the already authenticated task."""
+        siblings = self.sibling_attempts(task)
+        if not siblings:
+            return HTTP_OK, {"sibling_turns": []}
+
+        base_id = task["id"] + "_a"
+        if turn_id == base_id:
+            return HTTP_OK, {"sibling_turns": siblings}
+        if not any(row["id"] == turn_id for row in siblings):
+            return self.not_found(route)
+        base = self.assistant_turn(base_id, task["status"], task["turns"], task["error"])
+        base["attempt_placement"] = 1
+        if task["diff"]:
+            base["output_items"].append({"type": "pr", "output_diff": {"diff": task["diff"]}})
+        return HTTP_OK, {
+            "sibling_turns": [base, *(row for row in siblings if row["id"] != turn_id)]
+        }
 
     @classmethod
     def owned(cls, user: str, state: dict[str, Any], identifier: str) -> dict[str, Any] | None:
@@ -496,8 +546,7 @@ class CloudTasks:
             "cursor": str(start + limit) if more else None,
         }
 
-    @classmethod
-    def status_display(cls, task: dict[str, Any]) -> dict[str, Any]:
+    def status_display(self, task: dict[str, Any]) -> dict[str, Any]:
         """The status block Codex's `cloud list` and `status` read."""
         added = sum(
             1
@@ -515,7 +564,7 @@ class CloudTasks:
             "latest_turn_status_display": {
                 "turn_status": task["status"],
                 "updated_at": task["updated_at"],
-                "sibling_turn_ids": [],
+                "sibling_turn_ids": [row["id"] for row in self.sibling_attempts(task)],
                 "diff_stats": {
                     "files_modified": files,
                     "lines_added": added,
@@ -524,8 +573,7 @@ class CloudTasks:
             },
         }
 
-    @classmethod
-    def list_item(cls, task: dict[str, Any]) -> dict[str, Any]:
+    def list_item(self, task: dict[str, Any]) -> dict[str, Any]:
         """One task as `TaskListItem`."""
         return {
             "id": task["id"],
@@ -533,14 +581,13 @@ class CloudTasks:
             "has_generated_title": False,
             "created_at": task["created_at"],
             "updated_at": task["updated_at"],
-            "task_status_display": cls.status_display(task),
+            "task_status_display": self.status_display(task),
             "archived": False,
             "has_unread_turn": task["status"] in FINAL,
             "pull_requests": [],
         }
 
-    @classmethod
-    def details(cls, task: dict[str, Any]) -> dict[str, Any]:
+    def details(self, task: dict[str, Any]) -> dict[str, Any]:
         """One task as `CodeTaskDetailsResponse`: the user turn, the assistant turn, the diff turn."""
         user_turn = {
             "id": task["id"] + "_u",
@@ -555,23 +602,13 @@ class CloudTasks:
             ],
             "output_items": [],
         }
-        texts = [t["text"] for t in task["turns"] if t.get("role") == ASSISTANT]
-        assistant: dict[str, Any] = {
-            "id": task["id"] + "_a",
-            "turn_status": task["status"],
-            "sibling_turn_ids": [],
-            "input_items": [],
-            "output_items": [
-                {
-                    "type": "message",
-                    "role": "assistant",
-                    "content": [{"content_type": "text", "text": t}],
-                }
-                for t in texts
-            ],
-        }
-        if task["error"]:
-            assistant["error"] = {"code": "node_job_failed", "message": task["error"]}
+        assistant = self.assistant_turn(
+            task["id"] + "_a", task["status"], task["turns"], task["error"]
+        )
+        siblings = self.sibling_attempts(task)
+        if siblings:
+            assistant["attempt_placement"] = 1
+            assistant["sibling_turn_ids"] = [row["id"] for row in siblings]
         diff_turn = dict(assistant, id=task["id"] + "_d")
         if task["diff"]:
             diff_turn["output_items"] = [
@@ -585,6 +622,30 @@ class CloudTasks:
         }
 
     # -- the node job -----------------------------------------------------------------------
+
+    @classmethod
+    def assistant_turn(
+        cls, identifier: str, status: str, turns: list[dict[str, str]], error: str | None
+    ) -> dict[str, Any]:
+        """Serialize one attempt's assistant messages and status in the pinned wire shape."""
+        assistant: dict[str, Any] = {
+            "id": identifier,
+            "turn_status": status,
+            "sibling_turn_ids": [],
+            "input_items": [],
+            "output_items": [
+                {
+                    "type": "message",
+                    "role": ASSISTANT,
+                    "content": [{"content_type": "text", "text": turn["text"]}],
+                }
+                for turn in turns
+                if turn.get("role") == ASSISTANT
+            ],
+        }
+        if error:
+            assistant["error"] = {"code": "node_job_failed", "message": error}
+        return assistant
 
     def running_nodes(self) -> set[str]:
         """The node ids currently holding an in-progress task (empty when off or unreadable)."""
