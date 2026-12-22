@@ -428,6 +428,9 @@
 /desktop/ui/src/desk.test.ts                    @dreamference/desktop
 /dreamference/chat/desktop_installer.py         @dreamference/desktop
 /dreamference/chat/desktop_protocol_types.py    @dreamference/desktop
+/desktop/ui/src/protocol/v2/RagonSignInMode.ts @dreamference/desktop
+/desktop/ui/src/protocol/v2/RagonSignInParams.ts @dreamference/desktop
+/desktop/ui/src/protocol/v2/RagonSignInResponse.ts @dreamference/desktop
 /dreamference/chat/desktop_runner.py            @dreamference/desktop
 /ragon-rs/src/app.rs                             @dreamference/desktop
 /ragon-rs/src/ide_install.rs                     @dreamference/desktop
