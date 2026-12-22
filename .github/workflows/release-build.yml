@@ -471,6 +471,17 @@ jobs:
           RAGON_REAL_E2E=1 xvfb-run -a npx playwright test -c e2e/playwright.config.ts real-gate-approval 2>&1 | tee e2e-real-approval.log
           grep -Eq '^ +3 passed' e2e-real-approval.log || { echo "the packaged approval specs did not all pass"; exit 1; }
           if grep -Eq '^ +[0-9]+ (skipped|failed)' e2e-real-approval.log; then echo "packaged approval specs skipped or failed"; exit 1; fi
+      # Tracker #1026: Command review ([features] desktop_review_settings, off by default) with its switch on
+      # and off, in the same package under the sandbox profile installed above.
+      - name: Packaged command review settings (desktop_review_settings)
+        working-directory: desktop/electron
+        shell: bash -eo pipefail {0}
+        run: |
+          app=$(ls -d "$PWD"/out/Ragon-linux-*/Ragon | head -1)
+          test -x "$app"
+          RAGON_REVIEW_E2E_APP="$app" xvfb-run -a npx playwright test -c e2e/playwright.config.ts real-command-review 2>&1 | tee e2e-real-review.log
+          grep -Eq '^ +2 passed' e2e-real-review.log || { echo "the packaged command review specs did not all pass"; exit 1; }
+          if grep -Eq '^ +[0-9]+ (skipped|failed)' e2e-real-review.log; then echo "packaged command review specs skipped or failed"; exit 1; fi
       - name: Admin and Ask browser suites
         working-directory: desktop/ui
         run: |
