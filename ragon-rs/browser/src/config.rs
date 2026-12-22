@@ -41,6 +41,7 @@ struct RequirementsDocument {
 #[derive(Default, Deserialize)]
 struct Features {
     browser_use: Option<bool>,
+    browser_idle_close: Option<bool>,
 }
 
 #[derive(Default, Deserialize)]
@@ -157,6 +158,13 @@ impl BrowserConfig {
                 .browser_use
                 .or(self.user.features.browser_use)
                 .unwrap_or(true)
+    }
+
+    /// Enables the BU29 memory scope, host-safety checks and idle close.
+    pub(crate) fn idle_close_enabled(&self) -> bool {
+        self.enabled()
+            && self.managed.features.browser_idle_close != Some(false)
+            && self.user.features.browser_idle_close == Some(true)
     }
 
     pub fn allow_history_access(&self) -> bool {

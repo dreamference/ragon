@@ -254,15 +254,33 @@ fn serve_stdio() -> io::Result<()> {
     let unattended = crate::unattended::is_on(|name| std::env::var_os(name));
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
-        return run_with_feature_and_elicitor(
-            io::BufReader::new(io::stdin()),
-            io::stdout(),
-            std::env::var(turn::CHANNEL_ENV).ok(),
-            DEFAULT_TIMEOUT,
-            enabled,
-            unattended,
-            production_dispatch(home.clone(), requirements.clone()),
+        let dispatcher = std::sync::Arc::new(
+            crate::read_tools::BrowserDispatcher::new(home.clone(), requirements.clone())
         );
+        return std::thread::scope(|scope| {
+            let (stop, stopped) = std::sync::mpsc::channel::<()>();
+            if dispatcher.idle_close_enabled() {
+                let reaper = std::sync::Arc::clone(&dispatcher);
+                scope.spawn(move || {
+                    while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+                        stopped.recv_timeout(crate::guard::IDLE_CHECK_EVERY)
+                    {
+                        reaper.close_if_idle();
+                    }
+                });
+            }
+            let result = run_with_feature_and_elicitor(
+                io::BufReader::new(io::stdin()),
+                io::stdout(),
+                std::env::var(turn::CHANNEL_ENV).ok(),
+                DEFAULT_TIMEOUT,
+                enabled,
+                unattended,
+                dispatch_session(home.clone(), requirements.clone(), dispatcher),
+            );
+            drop(stop);
+            result
+        });
     }
     #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
     return run_with_feature_and_elicitor(
@@ -287,22 +305,22 @@ pub fn production_dispatch<W: Write>(
     requirements: std::path::PathBuf,
 ) -> impl Fn(&str, &Value, &Call<'_, W>) -> ToolOutput + Send + Sync {
     let dispatcher = crate::read_tools::BrowserDispatcher::new(home.clone(), requirements.clone());
-    dispatch_session(home, requirements, dispatcher)
+    dispatch_session(home, requirements, std::sync::Arc::new(dispatcher))
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) fn dispatch_session<W: Write>(
     home: std::path::PathBuf,
     requirements: std::path::PathBuf,
-    dispatcher: crate::read_tools::BrowserDispatcher<crate::read_tools::ConfigNavigationGate>,
+    dispatcher: std::sync::Arc<crate::read_tools::BrowserDispatcher>,
 ) -> impl Fn(&str, &Value, &Call<'_, W>) -> ToolOutput + Send + Sync {
     let act_dispatcher = crate::act_tools::ActDispatcher::with_action_gate(
         crate::mutations::MutationGate::with_origin_gate(home, requirements, dispatcher.shared_origin_gate()),
     );
     // The closure owns the dispatcher; the watcher ends with it.
-    let dispatcher = std::sync::Arc::new(dispatcher);
     crate::read_tools::watch_airgap(std::sync::Arc::downgrade(&dispatcher));
     move |name: &str, arguments: &Value, call: &Call<'_, W>| {
+        let _running = dispatcher.begin_call();
         dispatcher.prepare_call(call);
         let output = dispatcher
             .dispatch_read_tool(name, arguments, call)
