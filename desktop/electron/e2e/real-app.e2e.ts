@@ -1,7 +1,7 @@
 // The PACKAGED app against the REAL `ragon` (audit row 47). The other specs in this folder run the
 // unpackaged main process against stand-in.ts, which answers any unknown JSON-RPC method with an empty
 // list and ignores unknown flags, so a renamed app-server method, a flag `ragon` no longer takes, a
-// fuse that is off or a Chromium that cannot start its sandbox would leave them green. These six start
+// fuse that is off or a Chromium that cannot start its sandbox would leave them green. These tests start
 // what `npm run package` leaves in out/Ragon-linux-<arch>/ (fuses flipped, asar integrity on, the
 // `ragon` of the release build inside resources/) and drive it over the debug port (debug-port.ts):
 // the real `ragon app-server` talks to a model server of ours (real-stub.ts) through
@@ -16,6 +16,7 @@
 import { expect, test } from "@playwright/test";
 import { FuseState, FuseV1Options, getCurrentFuseWire } from "@electron/fuses";
 import { execFileSync, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
 import { closeDriven, launchOverCdp, type DrivenApp } from "./debug-port";
@@ -92,7 +93,7 @@ test.describe("the app on its bundled ragon and a model of ours", () => {
     await stub.close();
   });
 
-  const start = async (): Promise<DrivenApp> => {
+  const start = async (extraEnv: Record<string, string> = {}): Promise<DrivenApp> => {
     // The first-run page (its own spec) is marked seen; everything else the real app decides.
     const welcomed = (home: string) => {
       const prefs = path.join(home, ".local", "share", "dev.dreamference.ragon");
@@ -100,9 +101,23 @@ test.describe("the app on its bundled ragon and a model of ours", () => {
       fs.mkdirSync(path.join(home, ".ragon"), { recursive: true });
       fs.writeFileSync(path.join(prefs, "prefs.json"), JSON.stringify({ welcomed: true }));
     };
-    app = await launchOverCdp(exe!, { DREAMFERENCE_VLLM_HOST: stub.url, RAGON_HIDDEN: "1" }, 90_000, welcomed);
+    app = await launchOverCdp(exe!, { DREAMFERENCE_VLLM_HOST: stub.url, RAGON_HIDDEN: "1", ...extraEnv }, 90_000, welcomed);
     return app;
   };
+
+  test("the eight-second audit exits cleanly after the composer mounts and bundled ragon initializes", async () => {
+    test.setTimeout(30_000);
+    const { child, page } = await start({ RAGON_APP_AUDIT: "8", RAGON_BIN: "", ELECTRON_ENABLE_LOGGING: "1" });
+    let stderr = "";
+    child.stderr?.on("data", (chunk: Buffer) => { stderr = (stderr + chunk.toString("utf8")).slice(-8_192); });
+    const exit = child.exitCode === null && child.signalCode === null
+      ? once(child, "exit")
+      : Promise.resolve([child.exitCode, child.signalCode]);
+    // Let the packaged app exit on its own. The audit may run while the welcome dialog covers the composer.
+    const [exitResult, composer] = await Promise.allSettled([exit, expect(page.locator(".composer").first()).toBeAttached()]);
+    expect(exitResult, stderr).toEqual({ status: "fulfilled", value: [0, null] });
+    if (composer.status === "rejected") throw composer.reason;
+  });
 
   test("an Ask turn: the page reaches the real app-server, which asks the model and the answer comes back", async () => {
     test.setTimeout(240_000);

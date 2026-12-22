@@ -211,6 +211,7 @@ export async function main(options: MainOptions): Promise<void> {
 
   /** What went wrong with a window's page in the audit's session (audit.ts). */
   const auditPageProblems: string[] = [];
+  let auditComposerMounted = false;
   /** Opens a window of the app: a full one, or a thread popped out. */
   function openWindow(opening: Opening): BrowserWindow {
     const win = openWork({
@@ -229,6 +230,21 @@ export async function main(options: MainOptions): Promise<void> {
       follow(win, (state) => session.update(key, state));
     }
     if (options.audit !== null) {
+      // The protocol can initialize even when React fails to render the composer.
+      win.webContents.once("dom-ready", () => {
+        void win.webContents.executeJavaScript(`new Promise((resolve) => {
+          const mounted = () => document.querySelector(".composer") !== null;
+          if (mounted()) return resolve(true);
+          const observer = new MutationObserver(() => {
+            if (mounted()) {
+              observer.disconnect();
+              resolve(true);
+            }
+          });
+          observer.observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ["class"] });
+        })`).then((mounted) => { auditComposerMounted = mounted === true; })
+          .catch(() => { auditPageProblems.push("the window's composer could not be inspected"); });
+      });
       win.webContents.on("render-process-gone", (_event, details) => auditPageProblems.push(`the renderer is gone: ${details.reason}`));
       win.webContents.on("did-fail-load", (_event, code, description, url, isMainFrame) => {
         if (isMainFrame) auditPageProblems.push(`the page ${url} failed to load: ${description} (${code})`);
@@ -1306,7 +1322,13 @@ export async function main(options: MainOptions): Promise<void> {
     }
     setTimeout(() => {
       // Quits 0 only when the window mounted and shook hands with the server (audit.ts).
-      const verdict = auditVerdict({ serverStarted, handshakeDone: server.ready, pageProblems: auditPageProblems, serverExit: server.running ? null : server.lastExit });
+      const verdict = auditVerdict({
+        serverStarted,
+        composerMounted: auditComposerMounted,
+        handshakeDone: server.ready,
+        pageProblems: auditPageProblems,
+        serverExit: server.running ? null : server.lastExit,
+      });
       for (const problem of verdict.problems) console.error(`ragon-app: audit: ${problem}`);
       server.stop();
       app.exit(verdict.code);
