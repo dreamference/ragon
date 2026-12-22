@@ -1023,38 +1023,15 @@ class PairedAppHost(CodexHost):
 
 
 def paired_client_environment(home, primary):
+    """The client's environment: the primary's certificate pinned, its owner signed in."""
     env = environment(home)
-    gate_state = Path(primary.gate.state_dir)
-    (gate_state / "node.json").write_text(
-        json.dumps(
-            {
-                "node_id": "test-primary",
-                "name": "localhost",
-                "primary_id": "test-primary",
-                "primary_name": "localhost",
-                "accounts": True,
-            }
-        )
-    )
     codex_home = Path(env["CODEX_HOME"])
-    pin = codex_home / "nodes" / "test-primary" / "ca.pem"
+    pin = codex_home / "nodes" / PRIMARY_ID / "ca.pem"
     pin.parent.mkdir(parents=True)
     pin.write_bytes(Path(primary.ca).read_bytes())
+    entries = {PRIMARY_ID: primary.entries["owner"]}
     (codex_home / "auth.json").write_text(
-        json.dumps(
-            {
-                "version": 2,
-                "active": "test-primary",
-                "entries": {
-                    "test-primary": {
-                        "tokens": {
-                            "access_token": primary.tokens["owner"],
-                            "account_id": primary.ids["owner"],
-                        }
-                    }
-                },
-            }
-        )
+        json.dumps({"version": 2, "active": PRIMARY_ID, "entries": entries})
     )
     return env | {"DREAMFERENCE_VLLM_HOST": f"https://localhost:{primary.port}"}
 
@@ -1080,7 +1057,7 @@ async def revoke_paired_host(relay, host, server_id):
     status, _, writer = await host.upgrade()
     writer.close()
     await writer.wait_closed()
-    assert status in (401, 403, 404)  # The revoked device cannot link again.
+    assert status == 404  # The device no longer has a registered host.
 
 
 async def prove_paired_host(binary, tmp_path, enabled):
@@ -1148,8 +1125,8 @@ def test_installed_remote_session_pairs_and_revokes_a_host(tmp_path, enabled):
     binary = os.environ.get("RAGON_BIN")
     if os.environ.get("RAGON_REQUIRE_PAIRED_SESSION") == "1":
         assert binary and Path(binary).is_file()
+    elif not binary or not Path(binary).is_file():
+        pytest.skip("set RAGON_BIN to the installed release client")
     else:
-        if not binary or not Path(binary).is_file():
-            pytest.skip("set RAGON_BIN to the installed release client")
         pytest.importorskip("pexpect")
     asyncio.run(asyncio.wait_for(prove_paired_host(binary, tmp_path, enabled), 90))
