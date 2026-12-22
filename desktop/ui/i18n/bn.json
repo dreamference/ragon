@@ -1051,7 +1051,6 @@
   "admin.help.helpEn.fieldHelp.node.user.reset.channel": "ব্যক্তির নিজের চ্যাট যেখানে লিংক পৌঁছাবে। হস্তান্তর লিংক পেতে খালি রাখুন।",
   "admin.help.helpEn.fieldHelp.node.user.invite.role": "নতুন অ্যাকাউন্ট যা-যা করতে পারবে। Admin হলে ব্যক্তি এই নোড পরিচালনা করতে পারবে।",
   "admin.keys.keysText.mintLabel": "অ্যাডমিন API কী তৈরি করুন",
-  "admin.keys.keysText.mintScope": "পরিধি",
   "admin.keys.keysText.mintActions": "অনুমোদিত কাজ",
   "admin.keys.keysText.mintExpiry": "মেয়াদ শেষ হবে",
   "admin.keys.keysText.mintExpiryHint": "12h বা 7d-এর মতো মেয়াদ লিখুন, সর্বোচ্চ 90d।",

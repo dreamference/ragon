@@ -1051,7 +1051,6 @@
   "admin.help.helpEn.fieldHelp.node.user.reset.channel": "లింక్‌ను అందుకునే వ్యక్తి స్వంత చాట్. హ్యాండ్-ఓవర్ లింక్ కోసం ఖాళీగా వదిలేయండి.",
   "admin.help.helpEn.fieldHelp.node.user.invite.role": "కొత్త ఖాతా ఏమి చేయవచ్చు. అడ్మిన్ అతనికి ఈ నోడ్‌ను నిర్వహించడానికి అనుమతిస్తుంది.",
   "admin.keys.keysText.mintLabel": "అడ్మిన్ API కీని సృష్టించండి",
-  "admin.keys.keysText.mintScope": "పరిధి",
   "admin.keys.keysText.mintActions": "అనుమతించిన చర్యలు",
   "admin.keys.keysText.mintExpiry": "గడువు ముగిసే సమయం",
   "admin.keys.keysText.mintExpiryHint": "12h లేదా 7d వంటి వ్యవధిని నమోదు చేయండి, గరిష్ఠంగా 90d.",

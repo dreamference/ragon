@@ -1051,7 +1051,6 @@
   "admin.help.helpEn.fieldHelp.node.user.reset.channel": "The person's own chat that receives the link. Leave empty to get a hand-over link.",
   "admin.help.helpEn.fieldHelp.node.user.invite.role": "What the new account may do. Admin lets the person manage this node.",
   "admin.keys.keysText.mintLabel": "Create Admin API key",
-  "admin.keys.keysText.mintScope": "Scope",
   "admin.keys.keysText.mintActions": "Allowed actions",
   "admin.keys.keysText.mintExpiry": "Expires after",
   "admin.keys.keysText.mintExpiryHint": "Enter a duration such as 12h or 7d, up to 90d.",

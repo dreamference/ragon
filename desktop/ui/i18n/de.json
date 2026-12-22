@@ -1051,7 +1051,6 @@
   "admin.help.helpEn.fieldHelp.node.user.reset.channel": "Der eigene Chat der Person, der den Link erhält. Leer lassen für einen Übergabelink.",
   "admin.help.helpEn.fieldHelp.node.user.invite.role": "Was das neue Konto darf. Mit Verwaltung kann die Person diesen Knoten verwalten.",
   "admin.keys.keysText.mintLabel": "Admin-API-Schlüssel erstellen",
-  "admin.keys.keysText.mintScope": "Berechtigungsstufe",
   "admin.keys.keysText.mintActions": "Zulässige Aktionen",
   "admin.keys.keysText.mintExpiry": "Läuft ab nach",
   "admin.keys.keysText.mintExpiryHint": "Geben Sie eine Dauer wie 12h oder 7d ein, höchstens 90d.",

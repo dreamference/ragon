@@ -1051,7 +1051,6 @@
   "admin.help.helpEn.fieldHelp.node.user.reset.channel": "Bağlantıyı alan kişinin kendi sohbeti. Devir bağlantısı almak için boş bırakın.",
   "admin.help.helpEn.fieldHelp.node.user.invite.role": "Yeni hesabın neler yapabileceği. Yönetici, kişinin bu düğümü yönetmesine izin verir.",
   "admin.keys.keysText.mintLabel": "Yönetici API anahtarı oluştur",
-  "admin.keys.keysText.mintScope": "Kapsam",
   "admin.keys.keysText.mintActions": "İzin verilen işlemler",
   "admin.keys.keysText.mintExpiry": "Şu süre sonunda sona erer",
   "admin.keys.keysText.mintExpiryHint": "12h veya 7d gibi, en fazla 90d olan bir süre girin.",

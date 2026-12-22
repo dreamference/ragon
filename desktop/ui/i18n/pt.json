@@ -1051,7 +1051,6 @@
   "admin.help.helpEn.fieldHelp.node.user.reset.channel": "O próprio chat da pessoa que recebe o link. Deixe vazio para obter um link de transferência.",
   "admin.help.helpEn.fieldHelp.node.user.invite.role": "O que a nova conta pode fazer. Administração permite que a pessoa gerencie este nó.",
   "admin.keys.keysText.mintLabel": "Criar chave de API de administração",
-  "admin.keys.keysText.mintScope": "Âmbito",
   "admin.keys.keysText.mintActions": "Ações permitidas",
   "admin.keys.keysText.mintExpiry": "Expira após",
   "admin.keys.keysText.mintExpiryHint": "Introduza uma duração como 12h ou 7d, até 90d.",

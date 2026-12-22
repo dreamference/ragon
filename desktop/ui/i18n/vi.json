@@ -1051,7 +1051,6 @@
   "admin.help.helpEn.fieldHelp.node.user.reset.channel": "Nhóm chat riêng của người dùng để nhận liên kết. Để trống để nhận liên kết bàn giao.",
   "admin.help.helpEn.fieldHelp.node.user.invite.role": "Tài khoản mới có thể làm gì. Quyền Quản trị cho phép người dùng quản lý nút này.",
   "admin.keys.keysText.mintLabel": "Tạo khóa API quản trị",
-  "admin.keys.keysText.mintScope": "Phạm vi",
   "admin.keys.keysText.mintActions": "Thao tác được phép",
   "admin.keys.keysText.mintExpiry": "Hết hạn sau",
   "admin.keys.keysText.mintExpiryHint": "Nhập thời hạn như 12h hoặc 7d, tối đa 90d.",
