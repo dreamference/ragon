@@ -8,7 +8,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { loadAdminLocale } from "../../i18n";
 import { AdminLayout } from "../AdminShell";
 import { mockPrimary, type AdminTransport, type AskMode, type Session } from "../transport";
-import { actingOnly, AskAdvisorError, AskModeUnknownError } from "./connect";
+import { actingOnly, AskAdvisorError, AskModeUnknownError, connectAsk } from "./connect";
 import type { AskActionPort, AskPorts, AskProposal } from "./port";
 
 // The acting paths stay covered: these tests run with the app's Ask action switch on (askSwitch.test.ts has it off).
@@ -96,6 +96,47 @@ describe("Ask's mode through the Admin shell", () => {
       await advisor.open();
       expect(advisor.find(".ask-preview-tag")).toBeNull();
       expect(advisor.find(".ask-first-use")?.textContent).toContain("it does not change settings itself");
+    });
+
+    it(`answers a bare invitation confirmation without sending an action (${phone ? "phone" : "desktop"})`, async () => {
+      const fixture = node("advisor").transport;
+      const invite = "Make a regular invite good for a day.";
+      const confirmation = "Yes, do it.";
+      const asked: string[] = [];
+      const actions = { askReview: vi.fn(), askCancel: vi.fn(), run: vi.fn(), stepUp: vi.fn() };
+      const transport: AdminTransport = {
+        ...fixture,
+        ...actions,
+        askAnswer: async (operation, inputs) => {
+          if (operation === "adminReference") return { status: 200, body: { items: [] } };
+          asked.push(String(inputs.question));
+          const body = inputs.question === invite
+            ? {
+                summary: "Open the Accounts page to make the invitation.",
+                referenceIds: ["node.user.invite"],
+                destination: { node: fixture.primary, page: "accounts", control: "node.user.invite" },
+                review: null,
+              }
+            : {
+                summary: "There is no review to confirm. Ask can show you where to make the change.",
+                referenceIds: [],
+                refused: true,
+                review: null,
+              };
+          return { status: 200, body };
+        },
+      };
+      const box = await mount(transport, phone, connectAsk(transport));
+      await box.open();
+      await box.question(invite);
+      expect(box.find('[data-testid="ask-reply"]')?.dataset.reply).toBe("answer");
+
+      await box.question(confirmation);
+      const replies = document.body.querySelectorAll<HTMLElement>('[data-testid="ask-reply"]');
+      expect(Array.from(replies, reply => reply.dataset.reply)).toEqual(["answer", "refusal"]);
+      expect(box.find('[data-testid="ask-review"]')).toBeNull();
+      expect(asked).toEqual([invite, confirmation]);
+      for (const action of Object.values(actions)) expect(action).not.toHaveBeenCalled();
     });
 
     it(`a card kept from an acting node is dropped when the node says advisor and sends nothing (${phone ? "phone" : "desktop"})`, async () => {
