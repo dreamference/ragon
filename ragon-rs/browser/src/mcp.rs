@@ -289,14 +289,14 @@ pub(crate) fn with_terminal_lines<G: crate::read_tools::NavigationGate>(
     before: CallPlace,
     tool: &str,
     arguments: &Value,
-    output: ToolOutput,
+    mut output: ToolOutput,
 ) -> ToolOutput {
     let notice = dispatcher
         .session()
         .lock()
         .ok()
         .and_then(|mut session| session.take_choice_notice());
-    let place = output.place.clone().unwrap_or(before);
+    let place = output.place.take().unwrap_or(before);
     let output = with_session_lines(dispatcher, output);
     crate::summary::with_summary_lines(
         output,

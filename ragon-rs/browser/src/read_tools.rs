@@ -8798,6 +8798,12 @@ mod tests {
         for config in ["", "[features]\nbrowser_summaries = false"] {
             let off = dispatched(config, &calls);
             assert!(off[0].text.starts_with("<page origin="), "{}", off[0].text);
+            let on_wire = on[0].to_json();
+            let off_wire = off[0].to_json();
+            let on_payload = on_wire["content"][0]["text"].as_str().unwrap();
+            let off_payload = off_wire["content"][0]["text"].as_str().unwrap();
+            let frame = off_payload.strip_suffix(&format!("\n\n{notice}")).unwrap();
+            assert!(on_payload.ends_with(frame), "the full model frame must survive");
             assert!(off[0].text.ends_with(notice), "{}", off[0].text);
             assert!(off[1].text.starts_with("<page origin="), "{}", off[1].text);
             assert_eq!(off[2].text, "browser closed");

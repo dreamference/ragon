@@ -1,0 +1,23 @@
+--- a/codex-rs/tui/src/history_cell/mcp.rs
++++ b/codex-rs/tui/src/history_cell/mcp.rs
+@@ -17,2 +17,5 @@
++#[path = "../../../ragon/browser/src/terminal_history.rs"]
++mod browser_history;
++
+ #[path = "computer_activity.rs"]
+ mod computer_activity;
+@@ -148,4 +151,9 @@
+         mode: McpToolCallRenderMode,
+     ) -> Vec<HyperlinkLine> {
++        if mode == McpToolCallRenderMode::Display
++            && let Some(lines) = browser_history::render(self, width)
++        {
++            return lines;
++        }
+         let mut lines: Vec<HyperlinkLine> = Vec::new();
+         let status = self.success();
+@@ -363,3 +371,3 @@
+     fn compact_hyperlink_lines(&self, width: u16) -> Vec<HyperlinkLine> {
+-        self.compact_mcp_lines(width)
++        browser_history::render(self, width).unwrap_or_else(|| self.compact_mcp_lines(width))
+     }
