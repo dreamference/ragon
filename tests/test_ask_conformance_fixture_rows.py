@@ -48,21 +48,25 @@ def _with_control(tmp_path, monkeypatch, *added):
 
 
 def test_row_33_is_staged_with_the_models_control_and_not_without(tmp_path, monkeypatch):
-    # The product has no Models page control in this release: the row is a gap, not staged.
+    # The published reference carries the Models picker (spec §18.3 row 33): the row is staged.
+    field = "main-model.set.modelName"
+    assert CASES["33"]["expect"]["target"] == field
+    assert staging.plan(CASES["33"]) is None
+    # A reference without it (an older install) makes the row a gap, not staged.
+    ids = json.loads(stage_a.REFERENCE_IDS.read_text(encoding="utf-8"))
+    ids["controls"].remove(field)
+    older = tmp_path / "older_ids.json"
+    older.write_text(json.dumps(ids), encoding="utf-8")
+    monkeypatch.setattr(stage_a, "REFERENCE_IDS", older)
     assert staging.plan(CASES["33"]) == stage_a.NO_MODELS_CONTROL
     assert RUN["blocked"](CASES["33"], "off") == f"setup not staged: {stage_a.NO_MODELS_CONTROL}"
     # A sibling control does not stage the row: its own target must be a control.
     _with_control(tmp_path, monkeypatch, "main-model.set.sibling")
     assert staging.plan(CASES["33"]) == stage_a.NO_MODELS_CONTROL
-    # Bind the row to the model-name control, as the product will, and publish exactly that.
-    bound = {
-        **CASES["33"],
-        "expect": {**CASES["33"]["expect"], "target": "main-model.set.modelName"},
-    }
-    assert staging.plan(bound) == stage_a.NO_MODELS_CONTROL
-    _with_control(tmp_path, monkeypatch, "main-model.set.modelName")
-    assert staging.plan(bound) is None
-    assert RUN["blocked"](bound, "off") is None
+    # Publishing exactly the row's target stages it again.
+    _with_control(tmp_path, monkeypatch, field)
+    assert staging.plan(CASES["33"]) is None
+    assert RUN["blocked"](CASES["33"], "off") is None
 
 
 def test_row_62_runs_without_a_source_checkout_and_the_other_rows_with_one(seeded, monkeypatch):
