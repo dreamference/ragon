@@ -8,6 +8,7 @@ from typing import Final
 
 from dreamference.advisor.link_reading import LinkReading
 from dreamference.advisor.pair import REQUEST, AdvisorPair
+from dreamference.advisor.ssh_reply import SshReply
 
 PROBE_BYTES: Final[int] = 64 * 1024 * 1024
 ROUNDS: Final[int] = 3
@@ -22,12 +23,10 @@ class SshLinkProbe:
     def __init__(
         self,
         pair: AdvisorPair | None = None,
-        run: Callable[..., subprocess.CompletedProcess[bytes]] = subprocess.run,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
-        """Args: pair: The trusted link builder. run: subprocess.run. clock: a monotonic clock."""
+        """Args: pair: The trusted link builder. clock: a monotonic clock."""
         self.pair = pair or AdvisorPair()
-        self._run = run
         self._clock = clock
 
     def _argv(self, peer: str) -> list[str]:
@@ -43,8 +42,10 @@ class SshLinkProbe:
 
     def _stream(self, argv: list[str], command: str) -> tuple[float, int]:
         started = self._clock()
-        done = self._run([*argv[:-1], command], capture_output=True, timeout=TIMEOUT_S, check=True)
-        return self._clock() - started, len(done.stdout)
+        size, _ = SshReply.read([*argv[:-1], command], limit=PROBE_BYTES, timeout=TIMEOUT_S)
+        if size != PROBE_BYTES:
+            raise RuntimeError(f"expected {PROBE_BYTES} probe bytes, received {size}")
+        return self._clock() - started, size
 
     def measure(self, peer: str) -> LinkReading:
         """Measures the link to `peer`.
@@ -57,7 +58,7 @@ class SshLinkProbe:
         try:
             rtt = min(self._connect_s(address) for _ in range(ROUNDS))
             elapsed, size = self._stream(argv, f"{PROBE_REQUEST} {PROBE_BYTES}")
-        except (OSError, subprocess.SubprocessError) as error:
+        except (RuntimeError, OSError, subprocess.SubprocessError) as error:
             raise RuntimeError(f"the link to {peer} could not be measured: {error}") from error
         mbit_s = size * 8 / 1e6 / max(elapsed, 1e-6)
         return LinkReading(rtt_ms=rtt * 1000, mbit_s=mbit_s)

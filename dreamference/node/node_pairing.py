@@ -1523,6 +1523,8 @@ class NodePairing:
         Raises:
             OSError: Local cleanup could not finish; the record remains available for retry.
         """
+        from dreamference.advisor.link_authorization import STATE_REL, LinkAuthorization
+        from dreamference.advisor.state import AdvisorState
         from dreamference.node.node_certificate import NodeCertificate
 
         node_id = record["node"]
@@ -1542,18 +1544,24 @@ class NodePairing:
                 )
             # Once revoked, the key cannot authenticate another cleanup request.
             cls._save({**record, UNPAIR_CONFIRMED: True})
-        (cls.nodes_dir() / "model-probe" / f"{node_id}.json").unlink(missing_ok=True)
-        known_hosts = cls.known_hosts()
-        if known_hosts.exists():
-            result = subprocess.run(
-                ["ssh-keygen", "-q", "-R", cls.host_alias(node_id), "-f", str(known_hosts)],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            if result.returncode != 0:
-                raise OSError("Could not remove the node's host pin")
-        cls.record_path(node_id).unlink(missing_ok=True)
+        root = Path.home() / STATE_REL
+        with LinkAuthorization.lock(root):  # an advisor setup trusts the record under this lock
+            state = AdvisorState.read(root)
+            aliases = (node_id,) if state.peer_node else (record["name"], node_id)
+            if (state.peer_node or state.peer) in aliases:
+                LinkAuthorization.revoke(root)
+            (cls.nodes_dir() / "model-probe" / f"{node_id}.json").unlink(missing_ok=True)
+            known_hosts = cls.known_hosts()
+            if known_hosts.exists():
+                result = subprocess.run(
+                    ["ssh-keygen", "-q", "-R", cls.host_alias(node_id), "-f", str(known_hosts)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                if result.returncode != 0:
+                    raise OSError("Could not remove the node's host pin")
+            cls.record_path(node_id).unlink(missing_ok=True)
         return ""
 
     @classmethod

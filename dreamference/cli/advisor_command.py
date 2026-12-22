@@ -21,6 +21,7 @@ from dreamference.advisor import (
     SystemdHost,
 )
 from dreamference.advisor.hf_model_source import MANIFEST_SHA256
+from dreamference.advisor.link_authorization import STATE_REL
 from dreamference.advisor.windows_service_manager import WindowsServiceManager
 from dreamference.cli.advisor_parser import AdvisorParser
 from dreamference.cli.advisor_usage_error import AdvisorUsageError
@@ -37,7 +38,6 @@ WINDOWS_USAGE: Final[str] = (
     "start,stop,restart,status,remove [--purge]}"
 )
 USAGE_EXIT: Final[int] = 2
-STATE_REL: Final[str] = ".local/share/dreamference/advisor"
 STATE_ON: Final[str] = "on"
 
 
@@ -60,7 +60,8 @@ class AdvisorCommand:
         pair = AdvisorPair()
 
         def peer_address() -> str | None:
-            name = AdvisorState.read(root).peer
+            state = AdvisorState.read(root)
+            name = state.peer_node or state.peer
             try:
                 return pair.address(name) if name else None
             except PairRefusedError:
@@ -75,6 +76,7 @@ class AdvisorCommand:
             probe=SshLinkProbe(pair),
             keys=SshLinkKeys(pair),
             manifest_sha256=MANIFEST_SHA256,
+            peer_id=lambda peer: pair.trust(peer).node,
             windows=windows,
             windows_service=WindowsServiceManager() if windows else None,
             windows_pair_enabled=enabled,
