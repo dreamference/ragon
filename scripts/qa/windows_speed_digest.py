@@ -8,7 +8,10 @@ total tokens/s, higher is better).
 Only two reports of the same box and the same prompt set are compared. A bar that is missing,
 not a positive finite number, or whose reports do not match is shown as UNMEASURED with its reason,
 never as a pass. A bar worse than the previous night by MORE than 5 % is flagged; exactly 5 % is
-not (exact decimal arithmetic, no float rounding). Reads stored files only.
+not (exact decimal arithmetic, no float rounding). Reads stored files only; decimals are read exactly. A missing file or a stored null leaves
+every bar UNMEASURED. Both the flat form above and the #313 record of scripts/decode_speed.py
+(``machine_id``, ``prompts_sha256``, bars ``ttft_long_s`` / ``steady_tok_s`` / ``concurrent_tok_s``
+as maps) are read; a map is compared on its largest key both nights share and the digest shows it.
 
 Usage: ``python3 scripts/qa/windows_speed_digest.py [--check] PREVIOUS.json CURRENT.json``;
 ``--check`` exits 1 when any bar is flagged. Standard library only.
@@ -20,6 +23,7 @@ import argparse
 import json
 import math
 import sys
+from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
 from typing import Any, Final
@@ -28,26 +32,36 @@ THRESHOLD_PERCENT: Final = Fraction(5)
 UNMEASURED: Final = "UNMEASURED"
 FLAG: Final = "FLAG"
 # bar key -> (label, unit, True when a higher number is better)
+# the fourth item is the same bar's name in the #313 record (scripts/decode_speed.py)
 BARS: Final = {
-    "first_word_s": ("first word", "s", False),
-    "writing_tps": ("writing", "tok/s", True),
-    "sessions_tps": ("sessions", "tok/s", True),
+    "first_word_s": ("first word", "s", False, "ttft_long_s"),
+    "writing_tps": ("writing", "tok/s", True, "steady_tok_s"),
+    "sessions_tps": ("sessions", "tok/s", True, "concurrent_tok_s"),
 }
+IDENTITY: Final = (("box", "machine_id"), ("prompt_set", "prompts_sha256"))
 
 
-def _number(report: dict[str, Any], key: str) -> Fraction | None:
-    bars = report.get("bars")
-    value = bars.get(key) if isinstance(bars, dict) else None
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
+def _positive(value: Any) -> Fraction | None:
+    """Exact fraction of a positive finite JSON number (a Decimal keeps its written digits)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float, Decimal)):
         return None
+    if isinstance(value, Decimal):
+        if not value.is_finite() or value <= 0:
+            return None
+        return Fraction(value)
     if not math.isfinite(value) or value <= 0:
         return None
     return Fraction(str(value))
 
 
+def _identity(report: dict[str, Any], flat: str, nested: str) -> Any:
+    """The box or prompt-set identity from the flat keys or from the #313 record's keys."""
+    return report.get(flat) or report.get(nested)
+
+
 def _mismatch(previous: dict[str, Any], current: dict[str, Any]) -> str | None:
-    for field in ("box", "prompt_set"):
-        a, b = previous.get(field), current.get(field)
+    for field, nested in IDENTITY:
+        a, b = _identity(previous, field, nested), _identity(current, field, nested)
         if not a or not b:
             return f"{field} missing"
         if a != b:
@@ -55,15 +69,61 @@ def _mismatch(previous: dict[str, Any], current: dict[str, Any]) -> str | None:
     return None
 
 
-def compare(previous: dict[str, Any], current: dict[str, Any]) -> list[dict[str, Any]]:
-    """One row per bar: status ok|FLAG|UNMEASURED, change_percent (worse is positive), reason."""
-    mismatch = _mismatch(previous, current)
+def _row_key(keys: set[str]) -> str:
+    """The row used from a #313 bar map: the largest numeric key (longest prompt, most sessions)."""
+    numeric = [k for k in keys if k.isdigit()]
+    return max(numeric, key=int) if numeric else sorted(keys)[0]
+
+
+def _pick(previous: dict[str, Any], current: dict[str, Any], bar: str):
+    """(old, new, row, reason): both numbers for a bar, from flat scalars or #313 bar maps.
+
+    #313 maps (``ttft_long_s`` by prompt length, ``steady_tok_s`` as ``all``, ``concurrent_tok_s``
+    by session count) are compared on the largest key BOTH nights have.
+    """
+    key = BARS[bar][3]
+    values = []
+    for report in (previous, current):
+        bars = report.get("bars")
+        values.append(bars.get(bar, bars.get(key)) if isinstance(bars, dict) else None)
+    old, new = values
+    if isinstance(old, dict) or isinstance(new, dict):
+        if not (isinstance(old, dict) and isinstance(new, dict)):
+            return None, None, None, "bar shape differs between the reports"
+        common = {str(k) for k in old} & {str(k) for k in new}
+        if not common:
+            return None, None, None, "no row in common"
+        row = _row_key(common)
+        old, new = old.get(row), new.get(row)
+        return _positive(old), _positive(new), row, None
+    return _positive(old), _positive(new), None, None
+
+
+def compare(previous: Any, current: Any) -> list[dict[str, Any]]:
+    """One row per bar: status ok|FLAG|UNMEASURED, change_percent (worse is positive), reason.
+
+    A report that is not an object (a missing file, a stored null) leaves every bar UNMEASURED.
+    """
+    unavailable = [
+        name
+        for name, rep in (("previous", previous), ("current", current))
+        if not isinstance(rep, dict)
+    ]
+    if unavailable:
+        mismatch = None
+        previous, current = (r if isinstance(r, dict) else {} for r in (previous, current))
+    else:
+        mismatch = _mismatch(previous, current)
     rows: list[dict[str, Any]] = []
-    for key, (label, unit, higher_better) in BARS.items():
+    for key, (label, unit, higher_better, _) in BARS.items():
         row: dict[str, Any] = {"bar": key, "label": label, "unit": unit, "status": UNMEASURED}
-        old, new = _number(previous, key), _number(current, key)
-        if mismatch:
+        old, new, which, why = _pick(previous, current, key)
+        if unavailable:
+            row["reason"] = "report unavailable: " + " and ".join(unavailable)
+        elif mismatch:
             row["reason"] = f"unmatched: {mismatch}"
+        elif why:
+            row["reason"] = why
         elif old is None or new is None:
             row["reason"] = "missing or invalid in " + (
                 "both reports"
@@ -80,24 +140,38 @@ def compare(previous: dict[str, Any], current: dict[str, Any]) -> list[dict[str,
                 previous=float(old),
                 current=float(new),
                 worse_percent=float(worse_percent),
+                row=which,
             )
         rows.append(row)
     return rows
 
 
-def digest_line(previous: dict[str, Any], current: dict[str, Any]) -> str:
+def digest_line(previous: Any, current: Any) -> str:
     """The one nightly line: each bar with its change, or UNMEASURED and why."""
     parts = []
     for row in compare(previous, current):
         if row["status"] == UNMEASURED:
             parts.append(f"{row['label']} UNMEASURED ({row['reason']})")
         else:
+            tag = f" [row {row['row']}]" if row.get("row") else ""
             parts.append(
-                f"{row['label']} {row['previous']:g} -> {row['current']:g} {row['unit']} "
+                f"{row['label']}{tag} {row['previous']:g} -> {row['current']:g} {row['unit']} "
                 f"({-row['worse_percent']:+.1f} %) {row['status']}"
             )
-    head = f"Windows speed {current.get('date', 'unknown date')} box {current.get('box', '?')}"
+    cur = current if isinstance(current, dict) else {}
+    box = _identity(cur, "box", "machine_id") or "?"
+    head = f"Windows speed {cur.get('date', 'unknown date')} box {box}"
     return head + ": " + "; ".join(parts)
+
+
+def _load(path: Path) -> Any:
+    """The stored report with decimals kept exact, or None when the file is missing or not JSON."""
+    try:
+        return json.loads(
+            path.read_text(encoding="utf-8"), parse_float=Decimal, parse_constant=lambda _c: None
+        )
+    except (OSError, ValueError):
+        return None
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -107,8 +181,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("current", type=Path)
     parser.add_argument("--check", action="store_true", help="exit 1 when a bar is flagged")
     args = parser.parse_args(argv)
-    previous = json.loads(args.previous.read_text(encoding="utf-8"))
-    current = json.loads(args.current.read_text(encoding="utf-8"))
+    previous, current = _load(args.previous), _load(args.current)
     print(digest_line(previous, current))  # noqa: T201
     flagged = any(r["status"] == FLAG for r in compare(previous, current))
     return 1 if (args.check and flagged) else 0
