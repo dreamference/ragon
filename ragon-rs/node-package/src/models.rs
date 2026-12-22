@@ -441,4 +441,34 @@ mod gap_tests {
         assert_eq!(std::fs::read(s.join("whisper/small.bin")).unwrap(), b"v1");
         std::fs::remove_dir_all(s).unwrap();
     }
+
+    #[test]
+    fn rollback_leaves_a_model_that_was_not_moved_aside_yet_and_survives_a_second_run() {
+        let s = store();
+        // Cut short right after the journal: nothing moved, the live file is still the old one.
+        std::fs::create_dir_all(s.join(ROLLBACK)).unwrap();
+        std::fs::write(s.join(".rollback/journal.json"), r#"{"replaced":["whisper/small.bin"],"added":[]}"#).unwrap();
+        assert_eq!(rollback(&s).unwrap(), 0);
+        assert_eq!(std::fs::read(s.join("whisper/small.bin")).unwrap(), b"old");
+        assert!(!pending(&s));
+        std::fs::remove_dir_all(s).unwrap();
+    }
+
+    #[test]
+    fn a_journal_survives_a_restart_and_commit_with_nothing_to_drop_is_fine() {
+        let s = store();
+        apply(&s, &incoming()).unwrap();
+        // A new process looks only at the disk.
+        assert!(pending(&s));
+        let text = std::fs::read_to_string(s.join(".rollback/journal.json")).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["replaced"], serde_json::json!(["whisper/small.bin"]));
+        assert_eq!(v["added"], serde_json::json!(["clip/vit.onnx"]));
+        commit(&s).unwrap();
+        commit(&s).unwrap();
+        assert!(!pending(&s));
+        let empty = std::env::temp_dir().join(format!("ragon-models-empty-{}", crate::unique_suffix()));
+        assert_eq!(staged(&empty).unwrap(), Vec::<String>::new());
+        std::fs::remove_dir_all(s).unwrap();
+    }
 }
