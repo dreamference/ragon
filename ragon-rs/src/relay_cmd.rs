@@ -7,12 +7,13 @@
 //! /ragon/v1/relay/revoke` on the node's front door (`vllm_server/model_gate_control.py`), with
 //! the account's own bearer. Only the primary answers them, so the calls go to the primary the
 //! account signed in to ([`primary_base`]) and never to another node, whichever node this machine
-//! uses for its model; `--address` names the primary's address when it cannot be found. Fail
+//! uses for its model; `--address` names the primary's address when it cannot be found. An address
+//! on the overlay is proven to be that primary before anything is sent (REMOTE_ACCESS §16.4.1). Fail
 //! closed: the bearer goes only over HTTPS or loopback, a redirect is never followed, an answer
 //! that is not the documented shape is an error, and what the node says is printed with control
 //! characters removed.
 
-use std::path::Path;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use reqwest::redirect::Policy;
@@ -127,46 +128,71 @@ fn gate_url(base: &str) -> Result<reqwest::Url, String> {
     }
 }
 
-fn relay_client(base: &reqwest::Url, home: &Path) -> Result<reqwest::Client, String> {
-    let route =
-        crate::destination::require_direct(base.as_str(), home).map_err(|e| e.to_string())?;
-    let builder = route
-        .apply(reqwest::Client::builder())
+/// The client for `account`'s primary at `base`, and the origin to call. An address on the overlay
+/// is proven first and must be that primary ([`crate::relay_forward::overlay_primary`]); it is then
+/// called at its overlay name. HTTPS trusts the account's own CA and nothing else.
+async fn relay_client(
+    base: reqwest::Url,
+    account: &Account,
+    resolver: crate::auth::Resolver<'_>,
+) -> Result<(reqwest::Url, reqwest::Client), String> {
+    let builder = reqwest::Client::builder()
         .no_proxy()
         .timeout(CALL_LIMIT)
         .redirect(Policy::none());
-    let builder = if base.scheme() == "https" {
-        let (primary, pem) = crate::remote_join::pinned_primary(home)
-            .ok_or("No CA is pinned for the primary yet. Run ragon login.")?;
-        if let Some(bound) =
-            crate::proxy::overlay_binding().filter(|bound| bound.covers(base.as_str()))
-        {
-            if bound.node_id != primary {
-                return Err("The selected gate is not the signed-in primary.".into());
-            }
-            bound.apply(builder)
+    let direct = || {
+        crate::destination::require_direct(base.as_str(), &account.home).map_err(|e| e.to_string())
+    };
+    let (base, builder) = if base.scheme() == "https" {
+        let ca_pem = account.ca.clone()?;
+        let pin =
+            reqwest::Certificate::from_pem(&ca_pem).map_err(|_| "Cannot load the primary CA.")?;
+        let bound = crate::relay_forward::overlay_primary(
+            resolver,
+            &account.home,
+            base.as_str(),
+            &account.primary,
+        )
+        .await?;
+        if let Some(bound) = bound {
+            // The port is the asked address's: the proof may have used the node's model port.
+            let port = base.port_or_known_default().unwrap_or(443);
+            let addresses = bound.addresses.iter();
+            let bound = crate::proxy::OverlayBinding {
+                ca_pem,
+                addresses: addresses
+                    .map(|address| std::net::SocketAddr::new(address.ip(), port))
+                    .collect(),
+                ..bound
+            };
+            let mut at_name = base.clone();
+            at_name
+                .set_host(Some(&bound.name))
+                .map_err(|_| "The primary has no usable VPN name.")?;
+            (at_name, bound.apply(builder))
         } else {
-            let pin = reqwest::Certificate::from_pem(
-                &std::fs::read(pem).map_err(|_| "Cannot read the primary CA.")?,
-            )
-            .map_err(|_| "Cannot load the primary CA.")?;
-            builder
+            let builder = direct()?
+                .apply(builder)
                 .tls_built_in_root_certs(false)
-                .add_root_certificate(pin)
+                .add_root_certificate(pin);
+            (base, builder)
         }
     } else if base.host_str() == Some("localhost") {
         use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
-        builder.resolve_to_addrs(
+        let builder = direct()?.apply(builder).resolve_to_addrs(
             "localhost",
             &[
                 SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
                 SocketAddr::from((Ipv6Addr::LOCALHOST, 0)),
             ],
-        )
+        );
+        (base, builder)
     } else {
-        builder
+        let builder = direct()?.apply(builder);
+        (base, builder)
     };
-    builder.build().map_err(|error| clean(&error.to_string()))
+    let client = builder.build().map_err(|error| clean(&error.to_string()))?;
+    Ok((base, client))
 }
 
 /// The node's own text with control characters (and anything that is not printable) removed.
@@ -259,22 +285,21 @@ async fn call(
     Ok((status, serde_json::from_slice(&raw).unwrap_or(Value::Null)))
 }
 
-/// Runs a request against `base` with `bearer`; the lines to print, or the error to print.
+/// Runs a request against `base` as `account`; the lines to print, or the error to print.
 async fn execute(
     request: &Request,
     base: &str,
-    bearer: &str,
-    home: &Path,
+    account: &Account,
+    resolver: crate::auth::Resolver<'_>,
 ) -> Result<Vec<String>, String> {
-    let base = gate_url(base)?;
-    let client = relay_client(&base, home)?;
+    let (base, client) = relay_client(gate_url(base)?, account, resolver).await?;
     let (route, body) = match request {
         Request::Claim(code) => (("POST", CLAIM_PATH), Some(json!({ "code": code }))),
         Request::List => (("GET", HOSTS_PATH), None),
         Request::Revoke(id) => (("POST", REVOKE_PATH), Some(json!({ "server_id": id }))),
         Request::Usage => return Ok(USAGE.lines().map(str::to_string).collect()),
     };
-    let (status, document) = call(&client, &base, route, bearer, body).await?;
+    let (status, document) = call(&client, &base, route, &account.bearer, body).await?;
     if status != 200 {
         return Err(error_line(status, &document));
     }
@@ -346,11 +371,40 @@ fn address_base(address: &str) -> Result<String, String> {
         .map_err(|refusal| refusal.to_string())
 }
 
-/// Who asks: the Ragon home, the account's bearer and the id of the primary it signed in to.
-struct Account<'a> {
-    home: &'a Path,
-    bearer: &'a str,
-    primary: &'a str,
+/// Who asks: the active account of `auth.json` as one read found it. Its bearer, the id of the
+/// primary it signed in to and that primary's CA stay together for the whole request, so an account
+/// switch meanwhile cannot send one account's bearer to another's primary.
+struct Account {
+    home: PathBuf,
+    bearer: String,
+    primary: String,
+    /// The CA pinned for `primary` (PEM), or why there is none; only HTTPS needs it.
+    ca: Result<Vec<u8>, String>,
+}
+
+impl Account {
+    /// The account signed in at `home`; `None` when there is none, or only an API key.
+    fn active(home: PathBuf) -> Option<Account> {
+        let state = crate::auth::switcher::read_state(&home).ok()?;
+        let primary = state.active.filter(|id| !id.trim().is_empty())?;
+        let bearer = crate::auth::local::bearer_of_entry(state.entries.get(&primary)?)
+            .filter(|token| !token.starts_with("sk-ragon-"))?;
+        let ca = std::fs::read(crate::auth::pin::path(&home, &primary)).map_err(|error| {
+            match error.kind() {
+                std::io::ErrorKind::NotFound => {
+                    "No CA is pinned for the primary yet. Run ragon login."
+                }
+                _ => "Cannot read the primary CA.",
+            }
+            .to_string()
+        });
+        Some(Account {
+            home,
+            bearer,
+            primary,
+            ca,
+        })
+    }
 }
 
 /// Finds the primary (`address` when the user gave one) and runs the request there. `gate` says
@@ -358,15 +412,16 @@ struct Account<'a> {
 async fn run<G: Future<Output = Option<String>>>(
     request: &Request,
     address: Option<&str>,
-    account: &Account<'_>,
+    account: &Account,
+    resolver: crate::auth::Resolver<'_>,
     gate: impl FnOnce() -> G,
     find: impl FnOnce(&str) -> Option<ragon_node_locator::Node> + Send + 'static,
 ) -> Result<Vec<String>, String> {
     let base = match address {
         Some(address) => address_base(address)?,
-        None => primary_base(account.primary, gate().await, find).await?,
+        None => primary_base(&account.primary, gate().await, find).await?,
     };
-    execute(request, &base, account.bearer, account.home).await
+    execute(request, &base, account, resolver).await
 }
 
 /// `ragon relay …`. Returns the exit code.
@@ -383,29 +438,15 @@ pub async fn run_cli(args: &[String]) -> i32 {
         eprintln!("Cannot find the Ragon home.");
         return 1;
     };
-    let Some(bearer) =
-        crate::auth::local::bearer(&home, None).filter(|token| !token.starts_with("sk-ragon-"))
-    else {
+    let Some(account) = Account::active(home) else {
         eprintln!("{}", crate::auth::NOT_SIGNED_IN);
         return 1;
-    };
-    let Some(primary) = crate::auth::switcher::read_state(&home)
-        .ok()
-        .and_then(|state| state.active)
-        .filter(|id| !id.trim().is_empty())
-    else {
-        eprintln!("{}", crate::auth::NOT_SIGNED_IN);
-        return 1;
-    };
-    let account = Account {
-        home: &home,
-        bearer: &bearer,
-        primary: &primary,
     };
     // No node in use is no reason to stop: the primary is then looked for by its id.
     let gate = || async { crate::node::resolve_host(false).await.ok() };
     let find = crate::remote_default::find_primary;
-    match run(&request, address.as_deref(), &account, gate, find).await {
+    let resolver = &crate::auth::system_resolver;
+    match run(&request, address.as_deref(), &account, resolver, gate, find).await {
         Ok(lines) => {
             for line in lines {
                 println!("{line}");
@@ -425,7 +466,22 @@ mod tests {
 
     async fn execute(request: &Request, base: &str, bearer: &str) -> Result<Vec<String>, String> {
         let home = tempfile::tempdir().unwrap();
-        execute_at(request, base, bearer, home.path()).await
+        execute_at(request, base, &account(home.path(), bearer), &no_name).await
+    }
+
+    /// An account signed in to the primary `P`, with no CA pinned.
+    fn account(home: &std::path::Path, bearer: &str) -> Account {
+        Account {
+            home: home.to_path_buf(),
+            bearer: bearer.into(),
+            primary: "P".into(),
+            ca: Err("No CA is pinned.".into()),
+        }
+    }
+
+    /// The resolver of a test that reaches no overlay name.
+    fn no_name(name: &str, _: u16) -> Vec<std::net::SocketAddr> {
+        panic!("{name} was resolved")
     }
 
     fn args(words: &[&str]) -> Vec<String> {
@@ -663,11 +719,15 @@ mod tests {
         );
         let (base, _) = stand_in("200 OK", "not json");
         assert!(execute(&Request::List, &base, "k").await.is_err());
-        let (base, _) = stand_in("302 Found", "{}");
+        // A second answer is ready: a followed redirect would succeed.
+        let redirect = "302 Found\r\nLocation: /elsewhere";
+        let (base, seen) = stand_in_for(vec![(redirect, "{}"), ("200 OK", NO_HOSTS)]);
         assert!(
             execute(&Request::List, &base, "k").await.is_err(),
             "a redirect is not followed"
         );
+        assert!(seen.recv().unwrap().starts_with("GET /ragon/v1/relay/"));
+        assert!(seen.try_recv().is_err(), "the redirect was followed");
     }
 
     #[test]
@@ -699,12 +759,9 @@ mod tests {
         find: impl FnOnce(&str) -> Option<ragon_node_locator::Node> + Send + 'static,
     ) -> Result<Vec<String>, String> {
         let home = tempfile::tempdir().unwrap();
-        let account = Account {
-            home: home.path(),
-            bearer: "sk-secret",
-            primary: "P",
-        };
-        run(&Request::List, address, &account, || async { gate }, find).await
+        let account = account(home.path(), "sk-secret");
+        let gate = || async { gate };
+        run(&Request::List, address, &account, &no_name, gate, find).await
     }
 
     #[test]
@@ -788,6 +845,200 @@ mod tests {
         for bad in ["ws://node.example:8000/", "https://p:8000/", "p:8000"] {
             let error = list_from(None, Some(bad), |_| None).await.unwrap_err();
             assert!(!error.contains("sk-secret"), "{error}");
+        }
+    }
+
+    const PRIMARY: &str = "11111111-aaaa";
+    const OTHER: &str = "22222222-bbbb";
+    const OVERLAY: &str = "ragon-11111111-aaaa.netbird.selfhosted";
+
+    /// A test CA: what is pinned (PEM) and what signs a node's certificate.
+    struct Ca {
+        pem: String,
+        issuer: rcgen::Issuer<'static, rcgen::KeyPair>,
+    }
+
+    fn ca(name: &str) -> Ca {
+        let mut params = rcgen::CertificateParams::new(Vec::new()).unwrap();
+        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        params
+            .distinguished_name
+            .push(rcgen::DnType::CommonName, name);
+        let key = rcgen::KeyPair::generate().unwrap();
+        let pem = params.clone().self_signed(&key).unwrap().pem();
+        Ca {
+            pem,
+            issuer: rcgen::Issuer::new(params, key),
+        }
+    }
+
+    type Seen = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
+
+    /// The HTTPS gate of node `id` on loopback, under `ca` and with `names`: it answers its info and
+    /// an empty host list, and keeps every request head.
+    async fn https_gate(ca: &Ca, names: &[&str], id: &str) -> (std::net::SocketAddr, Seen) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio_rustls::rustls;
+        let names: Vec<String> = names.iter().map(|name| name.to_string()).collect();
+        let key = rcgen::KeyPair::generate().unwrap();
+        let params = rcgen::CertificateParams::new(names).unwrap();
+        let leaf = params.signed_by(&key, &ca.issuer).unwrap();
+        let provider = std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let key = rustls::pki_types::PrivatePkcs8KeyDer::from(key.serialize_der());
+        let config = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![leaf.der().clone()], key.into())
+            .unwrap();
+        let tls = tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(config));
+        let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let address = listener.local_addr().unwrap();
+        let info = format!(r#"{{"node_id":"{id}","node_name":"spark-1","accounts":true}}"#);
+        let seen = Seen::default();
+        let log = seen.clone();
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let Ok(mut stream) = tls.accept(stream).await else {
+                    continue;
+                };
+                let mut head = vec![0; 16384];
+                let size = stream.read(&mut head).await.unwrap_or(0);
+                let head = String::from_utf8_lossy(&head[..size]).to_string();
+                let body = if head.starts_with("GET /ragon/v1/info ") {
+                    info.as_str()
+                } else {
+                    NO_HOSTS
+                };
+                log.lock().unwrap().push(head);
+                let answer = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(answer.as_bytes()).await;
+                let _ = stream.shutdown().await;
+            }
+        });
+        (address, seen)
+    }
+
+    fn pin(home: &std::path::Path, id: &str, ca: &Ca) {
+        let file = crate::auth::pin::path(home, id);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, &ca.pem).unwrap();
+    }
+
+    /// An `auth.json` with both accounts signed in and `active` in use.
+    fn signed_in(active: &str) -> String {
+        let entry = |id: &str| json!({"tokens": {"access_token": format!("token-of-{id}")}});
+        json!({"version": 2, "active": active, "entries": {PRIMARY: entry(PRIMARY), OTHER: entry(OTHER)}})
+            .to_string()
+    }
+
+    /// The account is switched as soon as the command has opened `auth.json`: the open file still
+    /// answers the first account, and every later read would find the second one.
+    #[cfg(unix)]
+    #[test]
+    async fn an_account_switch_during_the_command_never_mixes_two_accounts() {
+        use std::io::Write;
+        let home = crate::auth::local::ragon_home().unwrap();
+        let (first, second) = (ca("first"), ca("second"));
+        pin(&home, PRIMARY, &first);
+        pin(&home, OTHER, &second);
+        let (address, seen) = https_gate(&first, &["localhost"], PRIMARY).await;
+        let file = home.join("auth.json");
+        let path = std::ffi::CString::new(file.to_str().unwrap()).unwrap();
+        // SAFETY: `path` is a NUL-terminated string that outlives the call.
+        assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+        let switch = std::thread::spawn(move || {
+            let mut open = std::fs::File::options().write(true).open(&file).unwrap();
+            let next = file.with_extension("next");
+            std::fs::write(&next, signed_in(OTHER)).unwrap();
+            std::fs::rename(&next, &file).unwrap();
+            open.write_all(signed_in(PRIMARY).as_bytes()).unwrap();
+        });
+        let to = format!("wss://localhost:{}/", address.port());
+        let code = run_cli(&args(&["list", "--address", &to])).await;
+        switch.join().unwrap();
+        let seen = seen.lock().unwrap().join("\n").to_ascii_lowercase();
+        assert_eq!(code, 0, "{seen}");
+        let bearer = format!("authorization: bearer token-of-{PRIMARY}");
+        assert!(seen.contains(&bearer), "{seen}");
+        assert!(!seen.contains(OTHER), "{seen}");
+    }
+
+    /// `ragon relay list --address wss://<host>:<port>/` for the account of [`PRIMARY`], on a machine
+    /// that remembers `node`; an overlay name resolves to the gate's address.
+    async fn list_at(
+        host: &str,
+        gate: std::net::SocketAddr,
+        node: Value,
+    ) -> Result<Vec<String>, String> {
+        let home = crate::auth::local::ragon_home().unwrap();
+        std::fs::write(home.join("auth.json"), signed_in(PRIMARY)).unwrap();
+        std::fs::write(home.join(ragon_node_locator::NODE_FILE), node.to_string()).unwrap();
+        let account = Account::active(home).unwrap();
+        let to = format!("wss://{host}:{}/", gate.port());
+        let resolver = |_: &str, _: u16| vec![gate];
+        let gate = || async { None };
+        let lines = run(&Request::List, Some(&to), &account, &resolver, gate, |_| {
+            panic!("not searched")
+        })
+        .await;
+        assert_eq!(crate::proxy::overlay_binding(), None, "a binding was left");
+        lines
+    }
+
+    #[test]
+    async fn an_address_on_the_overlay_is_proven_to_be_the_primary_and_then_used() {
+        let vpn = std::net::Ipv4Addr::LOCALHOST.into();
+        crate::destination::fake_vpn("vpn.invalid", vpn);
+        let home = crate::auth::local::ragon_home().unwrap();
+        let authority = ca("gate");
+        pin(&home, PRIMARY, &authority);
+        // The overlay name, a name of the VPN's own domain, and a name whose address is on the VPN.
+        for (typed, remote) in [
+            (OVERLAY, OVERLAY),
+            ("primary.vpn.invalid", "primary.vpn.invalid"),
+            ("spark-1.invalid", OVERLAY),
+        ] {
+            let (gate, seen) = https_gate(&authority, &[remote], PRIMARY).await;
+            let node = json!({"address": "spark-1.invalid", "node": PRIMARY, "remote": remote});
+            let lines = list_at(typed, gate, node).await;
+            assert!(lines.is_ok(), "{typed}: {lines:?}");
+            let seen = seen.lock().unwrap();
+            assert_eq!(seen.len(), 2, "{typed}: {seen:?}");
+            assert!(seen[0].starts_with("GET /ragon/v1/info "), "{seen:?}");
+            assert!(!seen[0].contains("token-of"), "{seen:?}");
+            assert!(
+                seen[1].starts_with("GET /ragon/v1/relay/hosts "),
+                "{seen:?}"
+            );
+            assert!(seen[1].contains(&format!("token-of-{PRIMARY}")), "{seen:?}");
+        }
+    }
+
+    #[test]
+    async fn an_overlay_address_of_another_node_never_gets_the_bearer() {
+        let home = crate::auth::local::ragon_home().unwrap();
+        let (primary, other) = (ca("primary"), ca("other"));
+        pin(&home, PRIMARY, &primary);
+        pin(&home, OTHER, &other);
+        let remote = "ragon-22222222-bbbb.netbird.selfhosted";
+        // A remembered node that is not the primary, proven under its own pin.
+        let (gate, seen) = https_gate(&other, &[remote], OTHER).await;
+        let node = json!({"address": "10.1.2.4", "node": OTHER, "remote": remote});
+        let error = list_at(remote, gate, node).await.unwrap_err();
+        assert!(error.contains("not the primary"), "{error}");
+        // The primary's overlay name answered under another CA.
+        let (squatter, asked) = https_gate(&other, &[OVERLAY], PRIMARY).await;
+        let node = json!({"address": "10.1.2.3", "node": PRIMARY, "remote": OVERLAY});
+        assert!(list_at(OVERLAY, squatter, node).await.is_err());
+        for seen in [seen, asked] {
+            let seen = seen.lock().unwrap().join("\n");
+            assert!(!seen.contains("token-of"), "{seen}");
         }
     }
 }

@@ -26,6 +26,7 @@
 
 use std::ffi::OsString;
 use std::net::{Ipv4Addr, SocketAddr};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -34,6 +35,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
 use tokio_rustls::rustls;
 
+use crate::proxy::OverlayBinding;
 use crate::remote_attach::{Host, load_pin, parse_target};
 
 /// The default loopback port of `ragon relay-forward`.
@@ -320,24 +322,39 @@ async fn addresses(host: &str, port: u16) -> Result<Vec<SocketAddr>, String> {
     if found.is_empty() { Err(format!("cannot resolve {host}")) } else { Ok(found) }
 }
 
-/// The addresses of the primary at its overlay name, proven as the launcher's own session proves it
-/// (`node::overlay_host_session`, REMOTE_ACCESS §16.4.1): the remembered node's own overlay name
-/// only, NetBird's network checked, the node's info read under its pin at the addresses NetBird gave.
-/// The node proven must be the primary pinned here, whose CA the forwarder trusts. The process's
-/// overlay binding is left as it was: only the addresses are kept.
+/// The addresses of the primary at its overlay name ([`overlay_primary`]); the primary is the one
+/// whose CA the forwarder trusts.
 async fn proven_overlay(host: &str, url: &str, port: u16) -> Result<Vec<SocketAddr>, String> {
-    let before = crate::proxy::overlay_binding();
-    let home = ragon_node_locator::codex_home();
-    let proven = crate::node::overlay_host_session(&crate::auth::system_resolver, home.as_deref(), url, ragon_node_locator::remembered().as_ref()).await;
-    let bound = crate::proxy::overlay_binding();
-    crate::proxy::bind_overlay(before);
-    proven.map_err(|error| error.to_string())?;
-    let bound = bound.ok_or_else(|| format!("{host} was not proven"))?;
-    let primary = home.as_deref().and_then(crate::remote_join::pinned_primary).map(|(id, _)| id);
-    if primary.as_deref() != Some(bound.node_id.as_str()) {
-        return Err(format!("{host} is node {}, not the primary whose CA is pinned here.", bound.node_id));
-    }
+    let home = ragon_node_locator::codex_home().ok_or("cannot find the Ragon home")?;
+    let primary = crate::remote_join::pinned_primary(&home).map(|(id, _)| id).unwrap_or_default();
+    let bound = overlay_primary(&crate::auth::system_resolver, &home, url, &primary).await?.ok_or_else(|| format!("{host} was not proven"))?;
     Ok(bound.addresses.iter().map(|address| SocketAddr::new(address.ip(), port)).collect())
+}
+
+/// The primary at `url` when that address is on the overlay, proven as the launcher's own session
+/// proves it (`node::checked_overlay_at`, REMOTE_ACCESS §16.4.1): the remembered node only, NetBird's
+/// network checked, the node's info read under its pin at the addresses NetBird gave. `None` when
+/// `url` is not on the overlay. A node that is proven but is not `primary` is refused. The process's
+/// overlay binding is left as it was.
+pub(crate) async fn overlay_primary(resolver: crate::auth::Resolver<'_>, home: &Path, url: &str, primary: &str) -> Result<Option<OverlayBinding>, String> {
+    let before = crate::proxy::overlay_binding();
+    let bound = if before.as_ref().is_some_and(|bound| bound.covers(url)) {
+        before
+    } else {
+        let node = ragon_node_locator::remembered_at(&home.join(ragon_node_locator::NODE_FILE));
+        let proven = crate::node::checked_overlay_at(resolver, home, url, node.as_ref()).await;
+        let bound = crate::proxy::overlay_binding();
+        crate::proxy::bind_overlay(before);
+        if proven.map_err(|error| error.to_string())?.is_none() {
+            return Ok(None);
+        }
+        bound
+    };
+    let bound = bound.ok_or_else(|| format!("{url} was not proven"))?;
+    if bound.node_id != primary {
+        return Err(format!("{} is node {}, not the primary whose CA is pinned here.", bound.name, bound.node_id));
+    }
+    Ok(Some(bound))
 }
 
 /// The pinned primary's CA as a TLS configuration (`<ragon home>/nodes/<id>/ca.pem`, read by
