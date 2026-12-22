@@ -395,7 +395,8 @@ describe("AppServer (Requester + PolicyFilter)", () => {
 
   it("ends the session when the child passes a state limit, not on another unreadable line", () => {
     const { server, child, errors } = started();
-    child.emitLine("not json");
+    child.emitLine(STATE_LIMIT);
+    expect(errors).toEqual([STATE_LIMIT]);
     expect(server.running).toBe(true);
     for (let i = 0; i <= MAX_PENDING; i++) child.emitLine({ id: i, method: "item/tool/call", params: {} });
     expect(errors.at(-1)).toBe(STATE_LIMIT);
@@ -420,6 +421,48 @@ describe("AppServer (Requester + PolicyFilter)", () => {
     release(false);
     await expect(sending).rejects.toThrow("the session changed");
     expect(child.written).toEqual([]);
+  });
+
+  it("does not deliver a checked send across an automatic child restart", async () => {
+    const procs = [0, 1].map(() => Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill: () => true,
+    }));
+    const replacementWrites: Buffer[] = [];
+    procs[1]!.stdin.on("data", (chunk: Buffer) => replacementWrites.push(chunk));
+    let spawned = 0;
+    let didRestart!: () => void;
+    const restarted = new Promise<void>((resolve) => { didRestart = resolve; });
+    let checked!: (enabled: boolean) => void;
+    const waiting = new Promise<boolean>((resolve) => { checked = resolve; });
+    const server = new AppServer(
+      { message: () => undefined, protocolError: () => undefined, stderr: () => undefined, exit: () => undefined },
+      {
+        airgappedOn: () => waiting,
+        spawn: (found, events) => new ChildProcess({ file: found.path, args: [] }, events, {
+          restart: { max: 1, delayMs: 1 },
+          spawn: (() => {
+            const proc = procs[spawned++]!;
+            if (spawned === 2) didRestart();
+            return proc;
+          }) as unknown as typeof import("node:child_process").spawn,
+        }),
+      },
+    );
+    try {
+      server.start({ path: "/opt/ragon/bin/ragon", via: "path" });
+      const sending = server.send({ id: 1, method: "thread/start", params: {} });
+      procs[0]!.emit("exit", 1, null);
+      await restarted;
+      checked(false);
+      await expect(sending).rejects.toThrow("the session changed");
+      expect(replacementWrites).toEqual([]);
+    } finally {
+      server.stop();
+      for (const proc of procs) {
+        proc.stdout.end();
+        proc.stderr.end();
+      }
+    }
   });
 
   it.skipIf(process.platform === "win32")("counts a workspace folder that is gone as airgapped on", async () => {

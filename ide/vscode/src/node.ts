@@ -290,6 +290,7 @@ export class AppServer implements Requester {
   private readonly filter: PolicyFilter;
   private readonly instanceTag = randomBytes(8).toString("hex");
   private ownCount = 0;
+  private sessionGeneration = 0;
   private readonly own = new Map<string, { resolve: (answer: unknown) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>();
 
   constructor(
@@ -381,6 +382,7 @@ export class AppServer implements Requester {
     }
     // The checks below await: a session stopped or replaced meanwhile must not get the message.
     const active = this.child;
+    const generation = this.sessionGeneration;
     if (!active?.running) throw new Error("the agent's server is not running");
     const env = this.launch?.env ?? this.options.env ?? process.env;
     const ragon = this.launch?.found.path ?? null;
@@ -402,7 +404,7 @@ export class AppServer implements Requester {
       const check = this.options.airgappedOn ?? checkAirgappedOn;
       on = await check(ragon, thread, thread !== null ? this.filter.placeOf(thread) : (this.options.cwd ?? null), env);
     }
-    if (this.child !== active) throw new Error("the session changed");
+    if (this.child !== active || this.sessionGeneration !== generation) throw new Error("the session changed");
     const vetted = this.filter.fromPanel(message, new EditorPrompts({ prompt, airgapped: on, askRoot: root }));
     if ("refuse" in vetted) throw new Error(vetted.refuse[FAILED]);
     const child = this.child;
@@ -446,14 +448,19 @@ export class AppServer implements Requester {
     if (filtered === null) return;
     if ("protocolError" in filtered) {
       this.events.protocolError(filtered.protocolError);
-      // A child past the state limit would have its requests dropped unanswered: end the session.
-      if (filtered.protocolError === STATE_LIMIT) this.stop();
+      return;
+    }
+    // A child past the state limit would have its requests dropped unanswered.
+    if ("stateLimit" in filtered) {
+      this.events.protocolError(STATE_LIMIT);
+      this.stop();
       return;
     }
     this.events.message(filtered.deliver);
   }
 
   private exited(code: number | null): void {
+    this.sessionGeneration += 1;
     this.filter.reset();
     this.rejectOwn("the agent's server exited");
     this.events.exit(code);
