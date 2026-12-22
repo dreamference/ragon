@@ -88,6 +88,7 @@ CLAUDE_SOURCES: Final[tuple[Path, ...]] = tuple(
         "model_gate_claude_route.py",
         "model_gate_claude_stream.py",
         "model_gate_claude_tools.py",
+        "model_gate_claude_web.py",
         "model_gate_pdf.py",
         "model_gate_openai.py",
     )
@@ -327,6 +328,7 @@ class ModelGate:
         while time.time() < deadline:
             if cls.probe(f"http://127.0.0.1:{port}", timeout=1.0) is not None:
                 cls.start_accounts()
+                cls.start_web()
                 cls.start_app_server(port)
                 return True
             cls.sleep(0.25)
@@ -355,6 +357,32 @@ class ModelGate:
         from dreamference.node.node_settings import NodeSettings
 
         return NodeSettings.accounts_enabled() and AccountsService.ensure_running()
+
+    @classmethod
+    def start_web(cls) -> bool:
+        """Keeps the gate's web search and fetch running while it answers the Messages API.
+
+        Returns:
+            bool: True when it runs; False with `[features] claude_api` off or systemd refusing.
+        """
+        from dreamference.node.gate_web_service import GateWebService
+        from dreamference.node.node_settings import NodeSettings
+
+        if NodeSettings.claude_api():
+            return GateWebService.ensure_running()
+        GateWebService.stop()  # One left from when the switch was on.
+        return False
+
+    @classmethod
+    def stop_web(cls) -> bool:
+        """Stops the gate's web search and fetch with the gate.
+
+        Returns:
+            bool: True when nothing was left running.
+        """
+        from dreamference.node.gate_web_service import GateWebService
+
+        return GateWebService.stop()
 
     @classmethod
     def stop_accounts(cls) -> bool:
