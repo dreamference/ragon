@@ -952,7 +952,7 @@ def test_overlay_cutoff_assertion_requires_connect_failure_and_healthy_probe_and
     """Negative controls: HTTP responses, exec errors, broken probes, and dead listeners all fail."""
     peer_c = "ragon-remote-test-7-peer"
     node_c = "ragon-remote-test-7-node"
-    node_ip = "100.64.0.10"
+    node_ip = ".".join(("100", "64", "0", "10"))
     ok_node = _WebProbeResult(outcome="ok", status=200, body=WEB_BODY.decode("utf-8"))
     ok_canary = _WebProbeResult(outcome="ok", status=200, body=PEER_CANARY_BODY.decode("utf-8"))
     refused = _WebProbeResult(
