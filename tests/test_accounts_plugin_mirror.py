@@ -21,6 +21,7 @@ from dreamference.accounts.accounts_plugin_mirror import AccountsPluginMirror
 from dreamference.accounts.accounts_secondary import AccountsSecondary
 from dreamference.accounts.accounts_service import AccountsService
 from dreamference.accounts.accounts_store import AccountsStore
+from dreamference.config.airgapped_resolver import AirgappedResolver
 from dreamference.vllm_server.model_gate_service import ModelGateService
 
 ISSUER: Final[str] = "https://spark-1.local:8000"
@@ -325,6 +326,31 @@ def test_git_repository_needs_sign_in_and_keeps_one_cached_snapshot(tmp_path: Pa
     assert oauth.handle("GET", refs, auth, b"")[0] == HTTP_OK
     second = sorted(path.name for path in cache_root.glob("*.git"))
     assert len(second) == 1 and second != first
+
+
+def test_missing_airgap_reader_withholds_mirrored_plugins(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Serve the mirror with a readable off policy, then withhold it if the reader disappears."""
+    oauth, tok_a, _, archive, local_dir = _primary_setup(tmp_path)
+    oauth.plugins = AccountsPluginMirror(oauth, archive_path=archive, local_index_dir=local_dir)
+    _write_mirror_archive(archive)
+    monkeypatch.setenv("DREAMFERENCE_RAGON_AIRGAPPED", "off")
+    auth = {"authorization": f"Bearer {tok_a}"}
+    listing = "/backend-api/ps/plugins/list?scope=GLOBAL"
+
+    status, _, listed = oauth.handle("GET", listing, auth, b"")
+    assert status == HTTP_OK
+    assert [item["id"] for item in listed["plugins"]] == ["alpha", "beta"]
+
+    monkeypatch.setattr(
+        AirgappedResolver, "binary", classmethod(lambda cls: str(tmp_path / "missing-ragon"))
+    )
+    status, _, listed = oauth.handle("GET", listing, auth, b"")
+    assert status == HTTP_OK
+    assert listed["plugins"] == []
+    assert oauth.handle("GET", "/backend-api/ps/plugins/alpha", auth, b"")[0] == HTTP_FORBIDDEN
+    assert oauth.handle("GET", "/ragon/v1/plugins.git/HEAD", auth, b"")[0] == HTTP_FORBIDDEN
 
 
 def test_airgap_and_tampered_archive_fail_closed(tmp_path: Path) -> None:
