@@ -1,6 +1,6 @@
 ## Ragon 0.9.11
 
-**Ragon 0.9.11 macht Ragon von mehr Orten aus erreichbar und mit mehr Menschen teilbar:** Unternehmens-Anmeldung, zwei weitere Messenger, Sessions, die auf jedem Ihrer Nodes laufen, und Ask in Admin, das erklärt, was ein Node tut.
+**Ragon 0.9.11 macht Ragon von mehr Orten aus erreichbar und mit mehr Menschen teilbar:** Unternehmens-Anmeldung, zwei weitere Messenger und Ask in Admin, das erklärt, was ein Node tut.
 
 ### Was Sie bekommen
 
@@ -8,7 +8,6 @@
 - **Unternehmens-Anmeldung.** Menschen können sich mit dem eigenen OpenID-Connect-Provider Ihres Unternehmens anmelden. Sie ist ausgeschaltet, bis ein Administrator sie einrichtet.
 - **Eine Webseite für alle Ihre Nodes.** Die Webseite wird vom primären Node bereitgestellt, und ein sekundärer Node schickt Ihren Browser dorthin. Jeder Browser meldet sich mit einem Ragon-Benutzernamen und Passwort an.
 - **Mehr Wege, Ragon vom Telefon aus zu erreichen:** KakaoTalk und WeChat, und Signal-Gruppen, die Sie einzeln erlauben. Diese Dienste sind nicht alle privat; die Einrichtung sagt Ihnen, was jeder Anbieter lesen kann.
-- **Sessions auf jedem Node.** Bei mehr als einem Node bestimmt `ragon --remote`, wo eine Session läuft, und Sie sehen die Sessions all Ihrer Nodes an einem Ort.
 
 ### Vor und nach dem Update
 

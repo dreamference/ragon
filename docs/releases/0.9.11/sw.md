@@ -1,6 +1,6 @@
 ## Ragon 0.9.11
 
-**Ragon 0.9.11 inakuwezesha kufikia Ragon kutoka maeneo mengi zaidi na kuishiriki na watu wengi zaidi:** kuingia kupitia kampuni, programu mbili zaidi za ujumbe, vipindi vinavyoendeshwa kwenye node yako yoyote, na Ask ndani ya Admin ya kueleza node inafanya nini.
+**Ragon 0.9.11 inakuwezesha kufikia Ragon kutoka maeneo mengi zaidi na kuishiriki na watu wengi zaidi:** kuingia kupitia kampuni, programu mbili zaidi za ujumbe, na Ask ndani ya Admin ya kueleza node inafanya nini.
 
 ### Unachopata
 
@@ -8,7 +8,6 @@
 - **Kuingia kupitia kampuni.** Watu wanaweza kuingia kwa mtoa huduma wa OpenID Connect wa kampuni yako yenyewe. Kimezimwa mpaka msimamizi akiweke.
 - **Ukurasa mmoja wa wavuti kwa node zako zote.** Ukurasa wa wavuti unahudumiwa na node kuu, na node ya pili inapeleka kivinjari chako huko. Kila kivinjari kinaingia kwa jina la mtumiaji na nenosiri la Ragon.
 - **Njia nyingi zaidi za kufikia Ragon kutoka simu yako:** KakaoTalk na WeChat, na vikundi vya Signal unavyoruhusu kimoja kimoja. Si huduma zote hizi zilizo za faragha; usanidi unakuambia kile kila mtoa huduma anaweza kusoma.
-- **Vipindi kwenye node yoyote.** Ukiwa na zaidi ya node moja, `ragon --remote` inachagua mahali kipindi kinapoendeshwa, na unaweza kuona vipindi vya node zako zote kutoka mahali pamoja.
 
 ### Kabla na baada ya kusasisha
 

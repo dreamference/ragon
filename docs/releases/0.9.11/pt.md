@@ -1,6 +1,6 @@
 ## Ragon 0.9.11
 
-**O Ragon 0.9.11 permite chegar ao Ragon a partir de mais sítios e partilhá-lo com mais pessoas:** início de sessão da empresa, mais dois mensageiros, sessões que correm em qualquer um dos seus nós, e o Ask no Admin para explicar o que um nó está a fazer.
+**O Ragon 0.9.11 permite chegar ao Ragon a partir de mais sítios e partilhá-lo com mais pessoas:** início de sessão da empresa, mais dois mensageiros e o Ask no Admin para explicar o que um nó está a fazer.
 
 ### O que recebe
 
@@ -8,7 +8,6 @@
 - **Início de sessão da empresa.** As pessoas podem iniciar sessão com o próprio provedor OpenID Connect da sua empresa. Está desligado até um administrador o configurar.
 - **Uma página web para todos os seus nós.** A página web é servida pelo nó principal, e um nó secundário envia o seu browser para lá. Cada browser inicia sessão com um nome de utilizador e uma palavra-passe do Ragon.
 - **Mais formas de chegar ao Ragon a partir do seu telemóvel:** KakaoTalk e WeChat, e grupos do Signal que autoriza um a um. Estes serviços não são todos privados; a configuração diz-lhe o que cada provedor pode ler.
-- **Sessões em qualquer nó.** Com mais do que um nó, o `ragon --remote` escolhe onde uma sessão corre, e pode ver as sessões de todos os seus nós num só sítio.
 
 ### Antes e depois de atualizar
 

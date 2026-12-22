@@ -1,6 +1,6 @@
 ## Ragon 0.9.11
 
-**Ragon 0.9.11 cho phép bạn truy cập Ragon từ nhiều nơi hơn và chia sẻ nó với nhiều người hơn:** đăng nhập công ty, thêm hai ứng dụng nhắn tin nữa, các phiên chạy trên bất kỳ nút nào của bạn, và Ask trong Admin để giải thích một nút đang làm gì.
+**Ragon 0.9.11 cho phép bạn truy cập Ragon từ nhiều nơi hơn và chia sẻ nó với nhiều người hơn:** đăng nhập công ty, thêm hai ứng dụng nhắn tin nữa, và Ask trong Admin để giải thích một nút đang làm gì.
 
 ### Những gì bạn nhận được
 
@@ -8,7 +8,6 @@
 - **Đăng nhập công ty.** Mọi người có thể đăng nhập bằng chính nhà cung cấp OpenID Connect của công ty bạn. Nó ở trạng thái tắt cho đến khi một quản trị viên thiết lập nó.
 - **Một trang web cho tất cả các nút của bạn.** Trang web được phục vụ bởi nút chính, và một nút phụ chuyển trình duyệt của bạn sang đó. Mọi trình duyệt đều đăng nhập bằng tên người dùng và mật khẩu Ragon.
 - **Thêm cách để truy cập Ragon từ điện thoại của bạn:** KakaoTalk và WeChat, cùng các nhóm Signal mà bạn cho phép từng nhóm một. Các dịch vụ này không phải tất cả đều riêng tư; phần thiết lập cho bạn biết mỗi nhà cung cấp có thể đọc gì.
-- **Phiên trên bất kỳ nút nào.** Khi có hơn một nút, `ragon --remote` chọn nơi một phiên chạy, và bạn có thể xem các phiên của tất cả các nút của mình từ một nơi.
 
 ### Trước và sau khi bạn cập nhật
 

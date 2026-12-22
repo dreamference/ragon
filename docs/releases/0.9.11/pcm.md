@@ -1,6 +1,6 @@
 ## Ragon 0.9.11
 
-**Ragon 0.9.11 make you fit reach Ragon from more places and share am with more people:** company sign-in, two more messengers, sessions wey fit run for any of your nodes, and Ask for Admin wey go explain wetin di node dey do.
+**Ragon 0.9.11 make you fit reach Ragon from more places and share am with more people:** company sign-in, two more messengers, and Ask for Admin wey go explain wetin di node dey do.
 
 ### Wetin You Go Get
 
@@ -8,7 +8,6 @@
 - **Company sign-in.** People fit sign in with your company own OpenID Connect provider. E dey off until di administrator don set am up.
 - **One web page for all your nodes.** Di web page na di primary node wey dey serve am, and di secondary node go send your browser go am. Every browser go sign in with Ragon username and password.
 - **More ways to reach Ragon from your phone:** KakaoTalk and WeChat, and Signal groups wey you go allow one by one. Dis services no be all of dem private; setup go tell you wetin each provider fit read.
-- **Sessions for any node.** With more than one node, `ragon --remote` dey choose place wey session go run, and you fit see di sessions of all your nodes from one place.
 
 ### Before and After You Update Am
 

@@ -1,6 +1,6 @@
 ## Ragon 0.9.11
 
-**Ragon 0.9.11, Ragon'a daha çok yerden ulaşmanızı ve onu daha çok insanla paylaşmanızı sağlar:** şirket hesabıyla giriş, iki mesajlaşma uygulaması daha, düğümlerinizin herhangi birinde çalışan oturumlar ve bir düğümün ne yaptığını açıklayan Admin'deki Ask.
+**Ragon 0.9.11, Ragon'a daha çok yerden ulaşmanızı ve onu daha çok insanla paylaşmanızı sağlar:** şirket hesabıyla giriş, iki mesajlaşma uygulaması daha ve bir düğümün ne yaptığını açıklayan Admin'deki Ask.
 
 ### Neler ediniyorsunuz
 
@@ -8,7 +8,6 @@
 - **Şirket hesabıyla giriş.** Kişiler kendi şirketinizin OpenID Connect sağlayıcısıyla giriş yapabilir. Bir yönetici ayarlayana kadar kapalıdır.
 - **Tüm düğümleriniz için tek bir web sayfası.** Web sayfası birincil düğüm tarafından sunulur ve ikincil bir düğüm tarayıcınızı oraya gönderir. Her tarayıcı bir Ragon kullanıcı adı ve şifresiyle giriş yapar.
 - **Telefonunuzdan Ragon'a ulaşmanın daha çok yolu:** KakaoTalk ve WeChat, ve tek tek izin verdiğiniz Signal grupları. Bu hizmetlerin hepsi özel değildir; kurulum size her sağlayıcının neyi okuyabileceğini söyler.
-- **Herhangi bir düğümde oturum.** Birden fazla düğümle `ragon --remote` bir oturumun nerede çalışacağını seçer ve tüm düğümlerinizin oturumlarını tek yerden görebilirsiniz.
 
 ### Güncelleme öncesi ve sonrası
 

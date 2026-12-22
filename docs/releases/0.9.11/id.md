@@ -1,6 +1,6 @@
 ## Ragon 0.9.11
 
-**Ragon 0.9.11 memungkinkan Anda menjangkau Ragon dari lebih banyak tempat dan membagikannya dengan lebih banyak orang:** masuk dengan akun perusahaan, dua messenger tambahan, sesi yang berjalan di node mana pun milik Anda, dan Ask di Admin untuk menjelaskan apa yang sedang dilakukan sebuah node.
+**Ragon 0.9.11 memungkinkan Anda menjangkau Ragon dari lebih banyak tempat dan membagikannya dengan lebih banyak orang:** masuk dengan akun perusahaan, dua messenger tambahan, dan Ask di Admin untuk menjelaskan apa yang sedang dilakukan sebuah node.
 
 ### Yang Anda dapatkan
 
@@ -8,7 +8,6 @@
 - **Masuk dengan akun perusahaan.** Orang-orang dapat masuk dengan penyedia OpenID Connect milik perusahaan Anda sendiri. Ini nonaktif hingga administrator mengaturnya.
 - **Satu halaman web untuk semua node Anda.** Halaman web disajikan oleh node utama, dan node sekunder mengirimkan browser Anda ke sana. Setiap browser masuk dengan nama pengguna dan kata sandi Ragon.
 - **Cara yang lebih banyak untuk menjangkau Ragon dari ponsel Anda:** KakaoTalk dan WeChat, serta grup Signal yang Anda izinkan satu per satu. Layanan-layanan ini tidak semuanya privat; pengaturan memberi tahu Anda apa yang dapat dibaca oleh setiap penyedia.
-- **Sesi di node mana pun.** Dengan lebih dari satu node, `ragon --remote` memilih di mana sebuah sesi berjalan, dan Anda dapat melihat sesi dari semua node Anda dari satu tempat.
 
 ### Sebelum dan sesudah Anda memperbarui
 

@@ -1,6 +1,6 @@
 ## Ragon 0.9.11
 
-**Ragon 0.9.11 vous laisse atteindre Ragon depuis plus de lieux et le partager avec plus de monde :** connexion d'entreprise, deux messageries de plus, des sessions qui tournent sur l'un quelconque de vos nœuds, et Ask dans Admin pour expliquer ce qu'un nœud fait.
+**Ragon 0.9.11 vous laisse atteindre Ragon depuis plus de lieux et le partager avec plus de monde :** connexion d'entreprise, deux messageries de plus et Ask dans Admin pour expliquer ce qu'un nœud fait.
 
 ### Ce que vous obtenez
 
@@ -8,7 +8,6 @@
 - **Connexion d'entreprise.** Les gens peuvent se connecter avec le propre fournisseur OpenID Connect de votre entreprise. Elle est désactivée tant qu'un administrateur ne l'a pas configurée.
 - **Une seule page web pour tous vos nœuds.** La page web est servie par le nœud principal, et un nœud secondaire y envoie votre navigateur. Chaque navigateur se connecte avec un nom d'utilisateur et un mot de passe Ragon.
 - **Plus de façons d'atteindre Ragon depuis votre téléphone :** KakaoTalk et WeChat, et des groupes Signal que vous autorisez un par un. Ces services ne sont pas tous privés ; la configuration vous dit ce que chaque fournisseur peut lire.
-- **Sessions sur n'importe quel nœud.** Avec plus d'un nœud, `ragon --remote` choisit où une session s'exécute, et vous pouvez voir les sessions de tous vos nœuds depuis un seul endroit.
 
 ### Avant et après la mise à jour
 

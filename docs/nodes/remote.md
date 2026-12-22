@@ -178,33 +178,19 @@ points at `ragon-admin remote status`. A node that never ran `ragon-admin remote
 On a computer signed in to your primary, a bare `--remote` sends the session to the primary:
 
 ```bash
-ragon --remote                  # the primary places the session on a node
-ragon --remote --node <node>    # this session on the node you name
-ragon --remote --node auto      # the least loaded node
+ragon --remote                  # the session runs on the primary
 ```
 
-Before the session starts, one line says where it goes and why: your choice, the node you used
-last, or the least loaded node. The connection trusts only the primary's pinned certificate and
-uses your signed-in account, so there is nothing to paste. `--node` works only beside a bare
-`--remote`; an explicit address after `--remote` goes to Codex unchanged, without your account's
-token.
+Before the session starts, one line says where it goes. The connection trusts only the primary's pinned certificate and
+uses your signed-in account, so there is nothing to paste. An explicit address after `--remote` goes
+to Codex unchanged, without your account's token.
 
-To see the primary's view first, or to choose for your next session, use:
+In 0.9.11 a normal installation does not choose between several nodes: the primary runs the session
+itself. `--node` and `ragon node remote place` belong to that unfinished part; see
+[Sessions on other nodes](remote-sessions.md).
 
-```bash
-ragon node remote place            # which node takes your next session, and the other nodes
-ragon node remote place <node>     # your next session goes to <node>
-ragon node remote place --auto     # the least loaded node
-```
-
-A chosen node is kept for two minutes. After that the node of your last session is used again. The
-command prints a plain sentence when it cannot help: sign in again with `ragon login`; "no such
-node" when the name is wrong or is not a node you may use; "that address is a secondary" when you
-asked a secondary, and it names the primary to ask instead.
-
-A node whose model is not up does not take new sessions, and the primary skips it. If no node is
-taking sessions (a benchmark run, maintenance or a model down), the line says so and the session still
-goes to a node, which may refuse it with its own reason.
+If the model of the primary is not up, or a benchmark or maintenance keeps it from taking sessions, the
+session can be refused, with the reason.
 
 To watch or drive a Codex host from your own computer, `ragon --remote <address> --watch <host id>`
 and `ragon relay-forward` carry the connection to the primary under the same pinned certificate;

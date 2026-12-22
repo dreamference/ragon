@@ -1,12 +1,20 @@
 # Sessions on other nodes
 
-With more than one node, your **primary** (the node you sign in to) decides where each session runs, lets one client see every node's sessions, and lets you drive a session on one machine from another. Cloud tasks, which run in the background on your nodes, are in [Away from home](remote.md#cloud-tasks-on-your-nodes).
+!!! warning "Coming: choosing between several nodes"
+    In 0.9.11 a normal installation does not spread sessions over your nodes. `ragon --remote` runs the
+    session on the node it reaches, normally your primary, and `ragon agents` lists the sessions of that
+    node. The sections on choosing a node and on one list for all nodes describe how it is meant to work;
+    no command sets it up yet. Model requests are not shared out either: each goes to the model of the
+    node that receives it. To use the model of another node, run `ragon node use <name>`
+    ([Using a node from another computer](connect.md)).
+
+`ragon --remote` runs a session on your **primary** (the node you sign in to), and you can drive a session on one machine from another. Cloud tasks, which run in the background on your nodes, are in [Away from home](remote.md#cloud-tasks-on-your-nodes).
 
 Start a session on the primary with `ragon --remote`; sign in first with `ragon login` ([Accounts](accounts.md)).
 
 ## Where does my session run?
 
-The primary places every session. It picks, in this order:
+Once several nodes are set up for it, the primary is meant to place every session. It picks, in this order:
 
 1. the node you chose for this one session;
 2. otherwise the node you used last, if it is up;
@@ -32,7 +40,7 @@ If the primary does not answer within 20 seconds, a bare `ragon --remote` stops 
 
 ## One list for all nodes
 
-The primary shows your sessions from every node in one list, so `ragon agents` (and any app that lists sessions) is complete wherever each session runs. Opening a session sends you to the node that holds it; new sessions are placed as above. Approval prompts from several clients keep the usual rule: the first answer wins.
+Not in a normal 0.9.11 installation yet (see the note at the top). The primary is meant to show your sessions from every node in one list, so `ragon agents` (and any app that lists sessions) is complete wherever each session runs. Opening a session sends you to the node that holds it; new sessions are placed as above. Approval prompts from several clients keep the usual rule: the first answer wins.
 
 ## Driving a session from another machine
 
