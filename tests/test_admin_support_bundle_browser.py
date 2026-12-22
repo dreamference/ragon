@@ -24,7 +24,7 @@ from pathlib import Path
 import pytest
 
 from dreamference.accounts import AccountsJwt, AccountsOauth, AccountsService, AccountsStore
-from tests.test_accounts_page_browser import (  # noqa: F401 - the gate and the shared helpers
+from tests.test_accounts_page_browser import (
     GATE,
     NODE,
     PASSWORD,
