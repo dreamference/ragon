@@ -41,6 +41,7 @@ def gen(tmp_path, monkeypatch):
     monkeypatch.setattr(module, "POLICY", tmp_path / "policy.json")
     monkeypatch.setattr(module, "REGISTRY", tmp_path / "registry.json")
     monkeypatch.setattr(module, "OUTPUT", tmp_path / "out" / "routes.ts")
+    monkeypatch.setattr(module, "FLEET_OUTPUT", tmp_path / "package" / "fleet_routes.json")
     (tmp_path / "policy.json").write_text(json.dumps(POLICY), encoding="utf-8")
     return module
 
@@ -124,3 +125,21 @@ def test_check_missing_output_is_stale(gen, capsys):
     _registry(gen, [{"id": "plain", "method": "GET", "path": "/x", "binding": "resource"}])
     assert gen.main(["--check"]) == 1
     assert "stale" in capsys.readouterr().out
+
+
+def test_fleet_routes_hold_only_the_fleet_actions_and_go_stale(gen, capsys):
+    policy = {"adminActions": {"actions": {"resume": {"fleet": True}, "reboot": {}}}}
+    gen.POLICY.write_text(json.dumps(policy), encoding="utf-8")
+    _registry(
+        gen,
+        [
+            {"id": "resume", "method": "POST", "path": "/r", "binding": "catalogue"},
+            {"id": "reboot", "method": "POST", "path": "/b", "binding": "catalogue"},
+        ],
+    )
+    assert gen.main([]) == 0
+    routes = json.loads(gen.FLEET_OUTPUT.read_text(encoding="utf-8"))
+    assert routes == {"resume": {"method": "POST", "path": "/r"}}
+    gen.FLEET_OUTPUT.unlink()
+    assert gen.main(["--check"]) == 1
+    assert "fleet_routes.json is stale" in capsys.readouterr().out
