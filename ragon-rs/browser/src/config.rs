@@ -41,6 +41,7 @@ struct RequirementsDocument {
 #[derive(Default, Deserialize)]
 struct Features {
     browser_use: Option<bool>,
+    bridge_browser: Option<bool>,
 }
 
 #[derive(Default, Deserialize)]
@@ -157,6 +158,11 @@ impl BrowserConfig {
                 .browser_use
                 .or(self.user.features.browser_use)
                 .unwrap_or(true)
+    }
+
+    pub(crate) fn bridge_browser_enabled(&self) -> bool {
+        self.user.features.bridge_browser == Some(true)
+            && self.managed.features.bridge_browser != Some(false)
     }
 
     pub fn allow_history_access(&self) -> bool {

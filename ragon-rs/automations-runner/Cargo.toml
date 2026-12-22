@@ -23,6 +23,7 @@ chrono = { version = "0.4.43", default-features = false, features = ["std", "clo
 ragon-automations = { package = "ragon-automations-contract", path = "../../contracts/ragon-rs-automations/v1" }
 ragon-safegit = { path = "../safegit" }
 serde_json = "1"
+toml = "0.9.5"
 
 [dev-dependencies]
 tempfile = "3.23.0"

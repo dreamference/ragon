@@ -1,0 +1,14 @@
+{
+  "isError": true,
+  "content": [
+    {
+      "type": "text",
+      "text": "not available in an unattended run: browsing here is read-only; nothing was sent"
+    }
+  ],
+  "_meta": {
+    "ragon/browserDenials": [
+      "browser_click (click) denied: read-only unattended run, nothing was sent"
+    ]
+  }
+}
