@@ -42,6 +42,24 @@ def test_pairing_requests_imports_without_accounts() -> None:
     assert result.returncode == 0, result.stderr
 
 
+def test_node_pairing_admin_imports_in_fresh_interpreter() -> None:
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys\n"
+            "assert 'dreamference.accounts' not in sys.modules\n"
+            "from dreamference.node.node_pairing_admin import NodePairingAdmin",
+        ],
+        cwd=Path(__file__).resolve().parents[1],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+
+
 def _switch(enabled: bool) -> None:
     config = ConfigPathResolver.user_path()
     config.parent.mkdir(parents=True, exist_ok=True)
@@ -74,6 +92,11 @@ def _request(
 
 
 def _signin(service: AccountsOauth, username: str, *, admin: bool = True) -> str:
+    access, _ = _signin_tokens(service, username, admin=admin)
+    return f"Bearer {access}"
+
+
+def _signin_tokens(service: AccountsOauth, username: str, *, admin: bool) -> tuple[str, str]:
     password = "disposable-fixture-password"
     service.store.create_user(username, password)
     service.store.set_role(username, ROLE_ADMIN if admin else ROLE_USER)
@@ -88,7 +111,15 @@ def _signin(service: AccountsOauth, username: str, *, admin: bool = True) -> str
         },
     )
     assert status == 200
-    return f"Bearer {answer['access_token']}"
+    return answer["access_token"], answer["refresh_token"]
+
+
+def _expired_session(service: AccountsOauth, username: str, *, admin: bool) -> tuple[str, str]:
+    access, refresh = _signin_tokens(service, username, admin=admin)
+    claims = service.signer.verify(access)
+    assert claims is not None
+    claims["exp"] = claims["iat"]
+    return f"Bearer {service.signer.sign(claims)}", refresh
 
 
 @pytest.fixture
@@ -113,6 +144,7 @@ def service(store: AccountsStore, clock: list[float]) -> AccountsOauth:
     NodeSettings.set_self_primary()
     service = AccountsService.build(store)
     service.pairing = PairingRequests(store, now=lambda: clock[0])
+    service.rotation.clock = lambda: clock[0]
     return service
 
 
@@ -347,3 +379,232 @@ def test_racing_admin_decisions_commit_one_approval(
     with ThreadPoolExecutor(max_workers=len(actors)) as executor:
         assert sorted(executor.map(decide, actors)) == [200, 404]
     assert sum("event=node_pairing_approved " in line for line in audit) == 1
+
+
+@pytest.fixture
+def pairing_cli(service, tmp_path, monkeypatch):
+    """Run the real dispatcher and client against a recorded accounts-service adapter."""
+    import io
+    from types import SimpleNamespace
+
+    from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
+    from dreamference.config.ports import ACCOUNTS_PORT
+    from dreamference.node import node_pairing_admin
+    from dreamference.node.node_identity import NodeIdentity
+    from dreamference.node.node_settings import LOOPBACK
+
+    _switch(True)
+    primary = NodeIdentity.ensure()
+    home = tmp_path / "ragon-home"
+    home.mkdir()
+    monkeypatch.setenv("CODEX_HOME", str(home))
+    monkeypatch.chdir(tmp_path)
+
+    def unexpected_prompt(*args, **kwargs):
+        pytest.fail("Pairing approval prompted for input")
+
+    monkeypatch.setattr("builtins.input", unexpected_prompt)
+    monkeypatch.setattr("getpass.getpass", unexpected_prompt)
+
+    calls = []
+
+    class RecordingConnection:
+        def __init__(self, host, port, *, timeout):
+            assert (host, port) == (LOOPBACK, ACCOUNTS_PORT)
+            assert timeout > 0
+
+        def request(self, method, path, body=None, headers=None):
+            payload = json.loads(body) if body is not None else None
+            if path == "/oauth/token":
+                payload.pop("refresh_token", None)
+            calls.append((method, path, payload))
+            headers = {key.lower(): value for key, value in (headers or {}).items()}
+            status, _, answer = service.handle(method, path, headers, (body or "").encode())
+            self.response = SimpleNamespace(
+                status=status, read=io.BytesIO(json.dumps(answer).encode()).read
+            )
+
+        def getresponse(self):
+            return self.response
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(node_pairing_admin, "HTTPConnection", RecordingConnection)
+
+    def use_session(authorization, refresh=None):
+        token = authorization.removeprefix("Bearer ")
+        tokens = {"access_token": token}
+        if refresh is not None:
+            tokens["refresh_token"] = refresh
+        entry = {"tokens": tokens}
+        other_primary = "00000000-0000-4000-8000-000000000001"
+        (home / "auth.json").write_text(
+            json.dumps(
+                {
+                    "version": 2,
+                    "active": other_primary,
+                    "entries": {
+                        primary: entry,
+                        other_primary: {"tokens": {"access_token": "fixture.other.session"}},
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    def run(*args):
+        with pytest.raises(SystemExit) as result:
+            DreamferenceCLIController.run_cli(["node", "approve", *args], log_startup=False)
+        return result.value.code
+
+    return use_session, run, calls
+
+
+def test_primary_cli_displays_and_approves_once(service, pairing_cli, capsys, audit):
+    use_session, run, calls = pairing_cli
+    use_session(_signin(service, "cli-admin"))
+    fields = _fields(1, _key())
+    status, secondary = _request(service, PAIRING_REQUESTS_PATH, fields)
+    assert status == 201
+    request_id = secondary["id"]
+
+    assert run() == 0
+    shown = capsys.readouterr().out
+    assert f"{request_id}  {fields['node_id']}  {secondary['code']}" in shown
+    assert calls == [("GET", PAIRING_REQUESTS_PATH, None)]
+    assert run(request_id) == 0
+    assert "approved" in capsys.readouterr().out
+    assert run(request_id) == 1
+    assert "already approved" in capsys.readouterr().err
+    assert calls[1:] == [("POST", PAIRING_APPROVE_PATH, {"id": request_id})] * 2
+    _, answer = _request(service, PAIRING_STATUS_PATH, {"receipt": fields["receipt"]})
+    assert answer["status"] == "approved"
+    approval_events = [line for line in audit if "event=node_pairing_approved " in line]
+    assert len(approval_events) == 1
+    assert "user=cli-admin " in approval_events[0]
+    assert request_id in approval_events[0]
+    assert secondary["code"] not in approval_events[0]
+
+
+def test_primary_cli_refreshes_expired_access_for_list_and_approve(
+    service, pairing_cli, capsys, audit, tmp_path, clock
+):
+    from dreamference.accounts.refresh_rotation import GRACE_S
+    from dreamference.node.node_identity import NodeIdentity
+
+    use_session, run, calls = pairing_cli
+    expired, refresh = _expired_session(service, "cli-admin", admin=True)
+    # Enter the rotation mode used by clients that already save each successor.
+    grant = {"grant_type": "refresh_token", "refresh_token": refresh}
+    status, offered = _request(service, "/oauth/token", grant)
+    assert status == 200
+    grant["refresh_token"] = offered["refresh_token"]
+    status, current = _request(service, "/oauth/token", grant)
+    assert status == 200
+    use_session(expired, current["refresh_token"])
+    auth_file = tmp_path / "ragon-home" / "auth.json"
+    original_auth = json.loads(auth_file.read_text())
+    fields = _fields(1, _key())
+    _, secondary = _request(service, PAIRING_REQUESTS_PATH, fields)
+    request_id = secondary["id"]
+
+    assert run() == 0
+    assert f"{request_id}  {fields['node_id']}  {secondary['code']}" in capsys.readouterr().out
+    clock[0] += GRACE_S + 1
+    assert run(request_id) == 0
+    assert "approved" in capsys.readouterr().out
+
+    listing = ("GET", PAIRING_REQUESTS_PATH, None)
+    approve = ("POST", PAIRING_APPROVE_PATH, {"id": request_id})
+    refresh = ("POST", "/oauth/token", {"grant_type": "refresh_token"})
+    assert calls == [listing, refresh, listing, approve]
+    saved = json.loads(auth_file.read_text())
+    primary = NodeIdentity.read()
+    updated = saved["entries"][primary]["tokens"]
+    if updated["refresh_token"] == current["refresh_token"]:
+        pytest.fail("Pairing listing did not save the refresh successor")
+    grant["refresh_token"] = updated["refresh_token"]
+    status, _ = _request(service, "/oauth/token", grant)
+    assert status == 200
+    saved["entries"][primary] = original_auth["entries"][primary]
+    if saved != original_auth:
+        pytest.fail("Pairing approval changed unrelated account data")
+    assert sum("event=node_pairing_approved " in line for line in audit) == 1
+
+
+def test_primary_cli_does_not_refresh_while_auth_is_locked(service, pairing_cli, tmp_path):
+    use_session, run, calls = pairing_cli
+    use_session(*_expired_session(service, "cli-admin", admin=True))
+    lock = tmp_path / "ragon-home" / "auth.json.lock"
+    lock.touch()
+
+    assert run() == 1
+    assert lock.is_file()
+    assert calls == [("GET", PAIRING_REQUESTS_PATH, None)]
+
+
+@pytest.mark.parametrize("admin", [True, False], ids=["revoked-admin", "live-non-admin"])
+def test_primary_cli_refuses_expired_access_without_admin_session(
+    service, pairing_cli, capsys, audit, *, admin
+):
+    use_session, run, calls = pairing_cli
+    _signin(service, "cli-admin")
+    expired, refresh = _expired_session(service, "cli-user", admin=admin)
+    if admin:
+        assert service.store.revoke_refresh_token(refresh)
+    use_session(expired, refresh)
+    fields = _fields(1, _key())
+    _, secondary = _request(service, PAIRING_REQUESTS_PATH, fields)
+    request_id = secondary["id"]
+    refresh_call = ("POST", "/oauth/token", {"grant_type": "refresh_token"})
+
+    for args, attempt in (
+        ((), ("GET", PAIRING_REQUESTS_PATH, None)),
+        ((request_id,), ("POST", PAIRING_APPROVE_PATH, {"id": request_id})),
+    ):
+        calls.clear()
+        assert run(*args) == 1
+        denied = capsys.readouterr()
+        assert "admin session" in denied.err
+        assert secondary["code"] not in denied.out
+        assert calls == ([attempt, refresh_call] if admin else [attempt, refresh_call, attempt])
+    _, answer = _request(service, PAIRING_STATUS_PATH, {"receipt": fields["receipt"]})
+    assert answer["status"] == "pending"
+    assert not any("event=node_pairing_approved " in line for line in audit)
+
+
+def test_primary_cli_refuses_expired_request(service, pairing_cli, clock, capsys, audit):
+    use_session, run, calls = pairing_cli
+    use_session(_signin(service, "cli-admin"))
+    _, secondary = _request(service, PAIRING_REQUESTS_PATH, _fields(1, _key()))
+    request_id = secondary["id"]
+    clock[0] += 600
+
+    assert run(request_id) == 1
+    assert "expired" in capsys.readouterr().err
+    assert calls == [("POST", PAIRING_APPROVE_PATH, {"id": request_id})]
+    assert not any("event=node_pairing_approved " in line for line in audit)
+
+
+def test_primary_cli_refuses_non_admin(service, pairing_cli, capsys, audit):
+    use_session, run, calls = pairing_cli
+    _signin(service, "cli-admin")
+    use_session(_signin(service, "cli-member", admin=False))
+    fields = _fields(1, _key())
+    _, secondary = _request(service, PAIRING_REQUESTS_PATH, fields)
+    request_id = secondary["id"]
+
+    assert run() == 1
+    denied_list = capsys.readouterr()
+    assert "admin session" in denied_list.err
+    assert secondary["code"] not in denied_list.out
+    assert run(request_id) == 1
+    assert "admin session" in capsys.readouterr().err
+    assert calls == [
+        ("GET", PAIRING_REQUESTS_PATH, None),
+        ("POST", PAIRING_APPROVE_PATH, {"id": request_id}),
+    ]
+    _, answer = _request(service, PAIRING_STATUS_PATH, {"receipt": fields["receipt"]})
+    assert answer["status"] == "pending"
+    assert not any("event=node_pairing_approved " in line for line in audit)
