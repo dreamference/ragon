@@ -1,11 +1,59 @@
 """A secondary forwards to its pinned primary and caches the live check (AUTH §7, §10)."""
 
 import hashlib
+import urllib.error
+import urllib.request
+from email.message import Message
+from io import BytesIO
 from pathlib import Path
+from unittest.mock import Mock
+from urllib.response import addinfourl
 
 import pytest
 
+from dreamference.accounts import accounts_secondary
 from dreamference.accounts.accounts_secondary import CACHE_LIMIT, UNREACHABLE, AccountsSecondary
+
+
+@pytest.mark.parametrize(
+    ("status", "content_type", "body", "expected"),
+    [
+        (200, "application/json", b'{"ok":true}', ({}, {"ok": True})),
+        (429, "application/json", b'{"ok":true}', ({"Retry-After": "30"}, {"ok": True})),
+        (200, "application/gzip", b"b" * 24, ({"Content-Type": "application/gzip"}, b"b" * 24)),
+        (500, "application/gzip", b"b" * 11, ({"Content-Type": "application/gzip"}, b"b" * 11)),
+    ],
+    ids=["success-json", "error-json", "success-binary", "error-binary"],
+)
+@pytest.mark.parametrize("over_limit", [False, True], ids=["at-limit", "over-limit"])
+def test_secondary_bounds_primary_reply(
+    monkeypatch, status, content_type, body, expected, over_limit
+):
+    """The wire read is bounded and closes both responses and HTTP errors."""
+    monkeypatch.setattr(accounts_secondary, "RELAY_REPLY_LIMIT", 11)
+    monkeypatch.setattr(accounts_secondary, "RELAY_BINARY_LIMIT", 24)
+    limit = len(body)
+    if over_limit:
+        body += b" " * 2  # A larger JSON reply would still decode if forwarded.
+    stream = BytesIO(body)
+    read = Mock(wraps=stream.read)
+    stream.read = read
+    primary_url = "https://primary.invalid"
+    headers = Message()
+    headers["Content-Type"] = content_type
+    headers["Retry-After"] = "30"
+    if status >= 400:
+        error = urllib.error.HTTPError(primary_url, status, "Primary error", headers, stream)
+        urlopen = Mock(side_effect=error)
+    else:
+        urlopen = Mock(return_value=addinfourl(stream, headers, primary_url, status))
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+
+    reply = AccountsSecondary(primary_url).handle("GET", "/ragon/v1/users", {}, b"")
+
+    assert reply == (AccountsSecondary.unreachable() if over_limit else (status, *expected))
+    read.assert_called_once_with(limit + 1)
+    assert stream.closed
 
 
 class Primary:
