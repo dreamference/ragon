@@ -116,7 +116,8 @@ def _options(text: str, heading: str) -> str:
     for line in text.splitlines():
         if line == heading:
             inside = True
-        elif inside and not line[:1].isspace():
+        elif inside and line.strip() and not line[:1].isspace():
+            # A blank line separates options in long help; only unindented text ends the section.
             break
         elif inside:
             spelling = re.split(r"\s{2,}", line.strip(), maxsplit=1)[0]
@@ -402,6 +403,17 @@ def test_clap_style_usage_lists_and_placeholders_are_read(monkeypatch: pytest.Mo
     bad = refusals("ragon", commands)
     assert sorted(b.split(":")[1] for b in bad) == ["10", "11", "2", "7"], bad
     assert refusals("ragon", [("a.md", 8, ["docs", "reindex", "--bogus"])]), "flag"
+
+
+def test_options_after_a_blank_line_are_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Long help puts a blank line between options; the section ends at the next heading only."""
+    help_text = (
+        "Usage: ragon resume [OPTIONS]\n\nOptions:\n  -c, --config <key=value>\n          Override\n"
+        "\n      --last\n          Continue the newest\n\nNotes:\n  --not-a-flag  prose\n"
+    )
+    monkeypatch.setattr(sys.modules[__name__], "usage", lambda _binary, _words: help_text)
+    commands = [("a.md", 1, ["resume", "--last"]), ("a.md", 2, ["resume", "--not-a-flag"])]
+    assert [item.split(":")[1] for item in refusals("ragon", commands)] == ["2"]
 
 
 def test_remote_help_lists_commands_after_prose(monkeypatch: pytest.MonkeyPatch) -> None:
