@@ -72,22 +72,37 @@ pub fn apply_view_image(features: &mut toml_edit::Table, answer: Option<bool>) {
         .and_then(|p| p.as_str())
         .unwrap_or_default()
         .to_owned();
-    let marked = prefix.contains(VIEW_IMAGE_MARK);
-    let ours = marked && features.get("view_image").and_then(toml_edit::Item::as_bool) == Some(false);
-    if marked && !ours {
-        if let Some(mut key) = features.key_mut("view_image") {
-            let kept: String = prefix.split_inclusive('\n').filter(|line| !line.contains(VIEW_IMAGE_MARK)).collect();
+    let marked = prefix.lines().any(|line| line.trim() == VIEW_IMAGE_MARK);
+    if marked {
+        let ours = features.get("view_image").and_then(toml_edit::Item::as_bool) == Some(false);
+        if ours && answer == Some(false) {
+            return;
+        }
+        let kept: String = prefix.split_inclusive('\n').filter(|line| line.trim() != VIEW_IMAGE_MARK).collect();
+        if ours {
+            let item = features.remove("view_image").expect("marked value exists");
+            let suffix = item.as_value().and_then(|value| value.decor().suffix()).and_then(|raw| raw.as_str()).unwrap_or_default();
+            if kept.contains('#') || suffix.contains('#') {
+                // A removed key cannot carry comments. Keep them with its table.
+                let before = features.decor().prefix().and_then(|raw| raw.as_str()).unwrap_or_default();
+                let mut comments = format!("{before}{kept}");
+                if suffix.contains('#') {
+                    if !comments.is_empty() && !comments.ends_with('\n') {
+                        comments.push('\n');
+                    }
+                    comments.push_str(suffix.trim_start());
+                    comments.push('\n');
+                }
+                features.decor_mut().set_prefix(comments);
+            }
+        } else if let Some(mut key) = features.key_mut("view_image") {
             key.leaf_decor_mut().set_prefix(kept);
         }
-    } else if answer == Some(false) {
-        if !features.contains_key("view_image") || ours {
-            features.insert("view_image", toml_edit::value(false));
-            if let Some(mut key) = features.key_mut("view_image") {
-                key.leaf_decor_mut().set_prefix(format!("{VIEW_IMAGE_MARK}\n"));
-            }
+    } else if answer == Some(false) && !features.contains_key("view_image") {
+        features.insert("view_image", toml_edit::value(false));
+        if let Some(mut key) = features.key_mut("view_image") {
+            key.leaf_decor_mut().set_prefix(format!("{VIEW_IMAGE_MARK}\n"));
         }
-    } else if ours {
-        features.remove("view_image");
     }
 }
 
@@ -136,6 +151,24 @@ mod tests {
             for later in [Some(false), Some(true), None] {
                 assert_eq!(features_after(&text, later).1, Some(true), "{answer:?} then {later:?}");
             }
+        }
+    }
+
+    #[test]
+    fn refreshing_and_removing_a_marked_value_preserves_user_comments() {
+        let text = format!("# table note\n[features]\n# before\n{VIEW_IMAGE_MARK}\n# after\nview_image = false # inline\nother = true\n");
+        let refreshed = features_after(&text, Some(false)).0.to_string();
+        assert_eq!(refreshed, text);
+        for answer in [Some(true), None] {
+            let (removed, value) = features_after(&refreshed, answer);
+            assert_eq!(value, None);
+            let saved = removed.to_string();
+            for comment in ["# table note", "# before", "# after", "# inline"] {
+                assert_eq!(saved.matches(comment).count(), 1, "{saved}");
+            }
+            assert!(!saved.contains(VIEW_IMAGE_MARK));
+            let parsed: toml_edit::DocumentMut = saved.parse().unwrap();
+            assert_eq!(parsed["features"]["other"].as_bool(), Some(true));
         }
     }
 
