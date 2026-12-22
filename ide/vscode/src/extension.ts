@@ -18,7 +18,7 @@ import {
   type FinderInput,
   type Found,
 } from "./node";
-import { DiffDocuments, DiffSession, nativeDiffsEnabled, OPEN_DIFF_COMMAND, UNDO_TURN_COMMAND } from "./diff";
+import { diffPathKey, DiffDocuments, DiffSession, nativeDiffsEnabled, OPEN_DIFF_COMMAND, UNDO_TURN_COMMAND } from "./diff";
 import { FAILED, PolicyFilter, isRefusal } from "./policy";
 import { startContextSocket, type IpcEditorApi } from "./ipc";
 import { STRINGS } from "./strings";
@@ -147,7 +147,7 @@ function attachSurface(
   const filter = new PolicyFilter();
   const cwd = workspaceFolder();
   const isEditorRoot = () => cwd !== null && (vscode.workspace.workspaceFolders ?? [])
-    .some((folder) => folder.uri.scheme === "file" && folder.uri.fsPath === cwd);
+    .some((folder) => folder.uri.scheme === "file" && diffPathKey(folder.uri.fsPath) === diffPathKey(cwd));
   const diffs = documents && cwd && isEditorRoot()
     ? new DiffSession(cwd, isEditorRoot, (thread) => filter.placeOf(thread), documents)
     : null;

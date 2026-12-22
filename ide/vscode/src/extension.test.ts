@@ -4,8 +4,8 @@ import path from "node:path";
 import { runInNewContext } from "node:vm";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { NAME_TAKEN, UNREACHABLE, WRONG_CREDENTIALS } from "../../../desktop/shared/login";
-import { FakeWebview, FakeWebviewView, registered, reset, TextEditor, Uri, workspace } from "../test/mocks/vscode";
-import { BEFORE_SCHEME, OPEN_DIFF_COMMAND, PROPOSED_SCHEME, UNDO_TURN_COMMAND } from "./diff";
+import { FakeWebview, FakeWebviewView, registered, reset, TextEditor, Uri, window, workspace } from "../test/mocks/vscode";
+import { BEFORE_SCHEME, diffPathKey, OPEN_DIFF_COMMAND, PROPOSED_SCHEME, UNDO_TURN_COMMAND } from "./diff";
 import type { Watch } from "./account";
 import {
   ACCOUNT_UPDATED_FRAME,
@@ -886,23 +886,25 @@ describe("native IDE diffs and undo", () => {
     }
   });
 
-  test("undo skips unsafe paths, unopened files and resource operations", async () => {
+  test("undo restores unopened and background files and reports distinct skips", async () => {
     const fixture = withSurface(enabled);
     try {
       const local = (file: string) => path.join(fixture.root, file);
       const outside = path.join(fixture.temp, "outside.txt");
-      for (const file of [outside, ...["ok", "closed", "dirty", "changed", "added", "moved"].map((name) => local(name + ".txt"))]) {
+      for (const file of [outside, ...["ok", "closed", "background", "dirty", "changed", "added", "moved"].map((name) => local(name + ".txt"))]) {
         fs.writeFileSync(file, "after\n");
       }
       fs.symlinkSync(outside, local("link.txt"));
       const ok = fixture.open("ok.txt", "after\n");
+      const background = new TextEditor(Uri.file(local("background.txt")), "after\n");
+      registered.backgroundEditors.push(background);
       const dirty = fixture.open("dirty.txt", "after\n");
       dirty.type("unsaved");
       const changed = fixture.open("changed.txt", "after\n");
       const moved = fixture.open("moved.txt", "after\n");
       fixture.start();
       fixture.item([
-        update(outside), update("../outside.txt"), update("link.txt"), update("ok.txt"), update("closed.txt"),
+        update(outside), update("../outside.txt"), update("link.txt"), update("ok.txt"), update("closed.txt"), update("background.txt"),
         update("dirty.txt"), update("changed.txt"),
         { path: "added.txt", kind: { type: "add" }, diff: "after\n" },
         { path: "deleted.txt", kind: { type: "delete" }, diff: "deleted contents\r\n" },
@@ -912,6 +914,11 @@ describe("native IDE diffs and undo", () => {
       fs.writeFileSync(local("changed.txt"), "after\nadditional edit\n");
       await registered.commands.get(UNDO_TURN_COMMAND)?.();
       expect(ok.document.getText()).toBe("before\n");
+      expect(background.document.getText()).toBe("before\n");
+      expect(registered.editors.find(({ document }) => document.uri.fsPath === local("closed.txt"))
+        ?.document.getText()).toBe("before\n");
+      expect(fs.readFileSync(local("closed.txt"), "utf8")).toBe("after\n");
+      expect(fs.readFileSync(local("background.txt"), "utf8")).toBe("after\n");
       expect(dirty.document.getText()).toBe("unsaved");
       expect(changed.document.getText()).toBe("after\n");
       expect(moved.document.getText()).toBe("after\n");
@@ -920,9 +927,15 @@ describe("native IDE diffs and undo", () => {
       expect(fs.readFileSync(local("added.txt"), "utf8")).toBe("after\n");
       expect(fs.existsSync(local("old.txt"))).toBe(false);
       expect(fs.existsSync(local("deleted.txt"))).toBe(false);
-      for (const name of ["outside", "link", "closed", "dirty", "changed", "added", "deleted", "old", "moved"]) {
+      for (const name of ["outside", "link", "dirty", "changed", "added", "deleted", "old", "moved"]) {
         expect(registered.warnings.at(-1)).toContain(name + ".txt");
       }
+      const warning = registered.warnings.at(-1);
+      expect(warning).not.toContain("closed.txt");
+      expect(warning).not.toContain("background.txt");
+      expect(warning).toContain(`dirty.txt (${STRINGS.nativeUndoDirty})`);
+      expect(warning).toContain(`changed.txt (${STRINGS.nativeUndoChanged})`);
+      expect(warning).toContain(`moved.txt (${STRINGS.nativeUndoResource})`);
     } finally {
       fixture.dispose();
     }
@@ -940,7 +953,7 @@ describe("native IDE diffs and undo", () => {
       registered.configuration.set("files.autoSave", "afterDelay");
       await registered.commands.get(UNDO_TURN_COMMAND)?.();
       expect(editor.document.getText()).toBe("after\n");
-      expect(registered.warnings.at(-1)).toContain("file.txt");
+      expect(registered.warnings.at(-1)).toContain(`file.txt (${STRINGS.nativeUndoAutoSave})`);
       registered.configuration.set("files.autoSave", "off");
       editor.beforeApply = () => editor.type("new editor text\n");
       await registered.commands.get(UNDO_TURN_COMMAND)?.();
@@ -951,6 +964,103 @@ describe("native IDE diffs and undo", () => {
     } finally {
       fixture.dispose();
     }
+  });
+
+  test.each(["disk changed", "child replaced", "Auto Save enabled"])(
+    "undo revalidates after showing a previously unopened editor (%s)", async (change) => {
+      const fixture = withSurface(enabled);
+      const show = window.showTextDocument.bind(window);
+      const spy = vi.spyOn(window, "showTextDocument").mockImplementation(async (doc) => {
+        const editor = await show(doc);
+        if (change === "disk changed") fs.writeFileSync(doc.uri.fsPath, "changed on disk\n");
+        if (change === "child replaced") await fixture.restart(true);
+        if (change === "Auto Save enabled") registered.configuration.set("files.autoSave", "afterDelay");
+        return editor;
+      });
+      try {
+        fs.writeFileSync(path.join(fixture.root, "file.txt"), "after\n");
+        fixture.start();
+        fixture.item([update("file.txt")], true);
+        fixture.finish();
+        await registered.commands.get(UNDO_TURN_COMMAND)?.();
+        expect(spy).toHaveBeenCalledOnce();
+        expect(registered.editors[0].document.getText()).toBe("after\n");
+        expect(registered.editors[0].document.isDirty).toBe(false);
+        const reason = {
+          "disk changed": STRINGS.nativeUndoChanged,
+          "child replaced": STRINGS.nativeUndoInterrupted,
+          "Auto Save enabled": STRINGS.nativeUndoAutoSave,
+        }[change];
+        expect(registered.warnings.at(-1)).toContain(`file.txt (${reason})`);
+      } finally {
+        spy.mockRestore();
+        fixture.dispose();
+      }
+    },
+  );
+
+  test.each([
+    ["before\r\n", "after\n", "@@ -1 +1 @@\n-before\r\n+after\n"],
+    ["before\nend\r\n", "after\nend\n", "@@ -1,2 +1,2 @@\n-before\n-end\r\n+after\n+end\n"],
+  ])("native preview and undo decline incompatible line endings", async (before, after, diff) => {
+    const fixture = withSurface(enabled);
+    try {
+      const file = path.join(fixture.root, "file.txt");
+      const change = { ...update("file.txt"), diff };
+      fs.writeFileSync(file, before);
+      fixture.start();
+      fixture.item([change], false);
+      await registered.commands.get(OPEN_DIFF_COMMAND)?.();
+      expect(registered.warnings.at(-1)).toBe(STRINGS.nativeDiffUnavailable);
+      expect(registered.executions.some(({ id }) => id === "vscode.diff")).toBe(false);
+      fs.writeFileSync(file, after);
+      const editor = fixture.open("file.txt", after);
+      fixture.item([change], true);
+      fixture.finish();
+      await registered.commands.get(UNDO_TURN_COMMAND)?.();
+      expect(registered.warnings.at(-1)).toContain(`file.txt (${STRINGS.nativeUndoLineEndings})`);
+      expect(editor.document.getText()).toBe(after);
+      expect(editor.document.isDirty).toBe(false);
+      expect(fs.readFileSync(file, "utf8")).toBe(after);
+    } finally {
+      fixture.dispose();
+    }
+  });
+
+  test("native preview and undo retain matching CRLF line endings", async () => {
+    const fixture = withSurface(enabled);
+    try {
+      const file = path.join(fixture.root, "file.txt");
+      const change = { ...update("file.txt"), diff: "@@ -1 +1 @@\n-before\r\n+after\r\n" };
+      fs.writeFileSync(file, "before\r\n");
+      fixture.start();
+      fixture.item([change], false);
+      await registered.commands.get(OPEN_DIFF_COMMAND)?.();
+      const opened = registered.executions.find(({ id }) => id === "vscode.diff");
+      const [left, right] = opened!.args as Uri[];
+      expect(registered.providers.get(BEFORE_SCHEME)?.provideTextDocumentContent(left)).toBe("before\r\n");
+      expect(registered.providers.get(PROPOSED_SCHEME)?.provideTextDocumentContent(right)).toBe("after\r\n");
+      fs.writeFileSync(file, "after\r\n");
+      const editor = fixture.open("file.txt", "after\r\n");
+      fixture.item([change], true);
+      fixture.finish();
+      await registered.commands.get(UNDO_TURN_COMMAND)?.();
+      expect(editor.document.getText()).toBe("before\r\n");
+      expect(fs.readFileSync(file, "utf8")).toBe("after\r\n");
+    } finally {
+      fixture.dispose();
+    }
+  });
+
+  test("native path comparison folds only the Windows drive letter", () => {
+    const file = String.raw`c:\Work\file.txt`;
+    expect(diffPathKey(String.raw`C:\Work\file.txt`)).toBe(file);
+    expect(diffPathKey("C:\\Work\\")).toBe("c:\\Work\\");
+    expect(diffPathKey(String.raw`C:\Work\FILE.txt`)).not.toBe(file);
+    expect(diffPathKey(String.raw`C:\work\file.txt`)).not.toBe(file);
+    expect(diffPathKey(String.raw`C:\WORK~1\file.txt`)).not.toBe(file);
+    expect(diffPathKey(String.raw`D:\Work\file.txt`)).not.toBe(file);
+    expect(diffPathKey("/Work/file.txt")).toBe("/Work/file.txt");
   });
 
   test("preserves literal patch-shaped add and delete payloads in host diffs", async () => {

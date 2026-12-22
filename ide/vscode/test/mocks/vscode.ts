@@ -1,5 +1,7 @@
 /** A recording stand-in for the editor API: the tests never touch a real editor. */
 
+import { readFileSync } from "node:fs";
+
 export interface MockPanel {
   viewType: string;
   title: string;
@@ -21,6 +23,7 @@ export const registered = {
   executions: [] as { id: string; args: unknown[] }[],
   providers: new Map<string, ContentProvider>(),
   editors: [] as TextEditor[],
+  backgroundEditors: [] as TextEditor[],
   edits: [] as WorkspaceEdit[],
   warnings: [] as string[],
   quickPick: 0,
@@ -115,12 +118,19 @@ export class Range {
   constructor(readonly startLine: number, readonly startCharacter: number,
     readonly endLine: number, readonly endCharacter: number) {}
 }
+export const EndOfLine = { LF: 1, CRLF: 2 } as const;
+
 export class TextEditor {
-  readonly document: { uri: Uri; isDirty: boolean; version: number; getText(): string };
+  readonly document: { uri: Uri; isDirty: boolean; isClosed: boolean; version: number;
+    eol: number; getText(): string };
   beforeApply?: () => void;
 
   constructor(uri: Uri, private text: string) {
-    this.document = { uri, isDirty: false, version: 1, getText: () => this.text };
+    this.document = {
+      uri, isDirty: false, isClosed: false, version: 1,
+      eol: text.includes("\r\n") ? EndOfLine.CRLF : EndOfLine.LF,
+      getText: () => this.text,
+    };
   }
 
   type(text: string): void {
@@ -129,13 +139,21 @@ export class TextEditor {
     this.document.version += 1;
   }
 
-  async edit(build: (edit: { replace(range: Range, text: string): void }) => void): Promise<boolean> {
+  async edit(build: (edit: {
+    replace(range: Range, text: string): void;
+    setEndOfLine(eol: number): void;
+  }) => void): Promise<boolean> {
     const version = this.document.version;
     let replacement: string | undefined;
-    build({ replace: (_range, text) => { replacement = text; } });
+    let eol = this.document.eol;
+    build({
+      replace: (_range, text) => { replacement = text; },
+      setEndOfLine: (value) => { eol = value; },
+    });
     this.beforeApply?.();
     if (version !== this.document.version || replacement === undefined) return false;
-    this.type(replacement);
+    this.document.eol = eol;
+    this.type(replacement.replace(/\r?\n/g, eol === EndOfLine.CRLF ? "\r\n" : "\n"));
     return true;
   }
 }
@@ -157,7 +175,16 @@ export const env = {
 };
 
 export const workspace = {
-  get textDocuments() { return registered.editors.map(({ document }) => document); },
+  get textDocuments() {
+    return [...registered.editors, ...registered.backgroundEditors].map(({ document }) => document);
+  },
+  async openTextDocument(uri: Uri): Promise<TextEditor["document"]> {
+    const existing = this.textDocuments.find((document) => document.uri.toString() === uri.toString());
+    if (existing) return existing;
+    const editor = new TextEditor(uri, readFileSync(uri.fsPath, "utf8"));
+    registered.backgroundEditors.push(editor);
+    return editor.document;
+  },
   registerTextDocumentContentProvider(scheme: string, provider: ContentProvider) {
     registered.providers.set(scheme, provider);
     return { dispose: () => { registered.providers.delete(scheme); } };
@@ -186,6 +213,15 @@ export const workspace = {
 
 export const window = {
   get visibleTextEditors() { return registered.editors; },
+  async showTextDocument(document: TextEditor["document"]): Promise<TextEditor> {
+    const existing = registered.editors.find((editor) => editor.document === document);
+    if (existing) return existing;
+    const index = registered.backgroundEditors.findIndex((editor) => editor.document === document);
+    if (index < 0) throw new Error("Document is not open");
+    const [editor] = registered.backgroundEditors.splice(index, 1);
+    registered.editors.push(editor);
+    return editor;
+  },
   async showQuickPick<T>(items: readonly T[]): Promise<T | undefined> { return items[registered.quickPick]; },
   async showWarningMessage(message: string, _options?: unknown, choice?: string): Promise<string | undefined> {
     registered.warnings.push(message);
@@ -239,6 +275,7 @@ export function reset(): void {
   registered.executions.length = 0;
   registered.providers.clear();
   registered.editors.length = 0;
+  registered.backgroundEditors.length = 0;
   registered.edits.length = 0;
   registered.warnings.length = 0;
   registered.quickPick = 0;

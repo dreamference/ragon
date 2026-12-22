@@ -6,7 +6,7 @@ import path from "node:path";
 import { parse } from "smol-toml";
 import * as vscode from "vscode";
 import { codexHome } from "../../../desktop/electron/src/bridge";
-import { applyForwardChange, applyReverseChange, fullTextRange, moveTargetOf, type FileUpdateChange } from "./diff-patch";
+import { applyForwardChange, applyReverseChange, fullTextRange, moveTargetOf, PATCH_LINE_ENDINGS, type FileUpdateChange } from "./diff-patch";
 import { STRINGS } from "./strings";
 
 export const BEFORE_SCHEME = "ragon-before";
@@ -45,10 +45,19 @@ function statIdentity(stat: fs.BigIntStats): string {
   return [stat.dev, stat.ino, stat.ctimeNs, stat.mtimeNs, stat.size].join(":");
 }
 
+/** VS Code lowercases drive letters in fsPath. Preserve the spelling of every other component. */
+export function diffPathKey(file: string): string {
+  return file.replace(/^[A-Z](?=:\\)/, (drive) => drive.toLowerCase());
+}
+
+function canonicalSpelling(file: string): boolean {
+  return diffPathKey(fs.realpathSync.native(file)) === diffPathKey(file);
+}
+
 function directoryIdentity(dir: string): string | null {
   try {
     const stat = fs.lstatSync(dir, { bigint: true });
-    if (!stat.isDirectory() || fs.realpathSync.native(dir) !== dir) return null;
+    if (!stat.isDirectory() || !canonicalSpelling(dir)) return null;
     return [stat.dev, stat.ino, stat.birthtimeNs].join(":");
   } catch {
     return null;
@@ -57,8 +66,8 @@ function directoryIdentity(dir: string): string | null {
 
 function snapshot(root: string, file: string): FileState | undefined {
   try {
-    if (fs.realpathSync.native(root) !== root) return undefined;
-    let current = root;
+    if (!canonicalSpelling(root)) return undefined;
+    let current = diffPathKey(root);
     const parts = path.relative(root, file).split(path.sep);
     for (const part of parts) {
       current = path.join(current, part);
@@ -68,7 +77,7 @@ function snapshot(root: string, file: string): FileState | undefined {
       } catch (error) {
         return (error as NodeJS.ErrnoException).code === "ENOENT" && current === file ? null : undefined;
       }
-      if (fs.realpathSync.native(current) !== current || stat.isSymbolicLink()) return undefined;
+      if (!canonicalSpelling(current) || stat.isSymbolicLink()) return undefined;
       if (current !== file) {
         if (!stat.isDirectory()) return undefined;
         continue;
@@ -114,7 +123,7 @@ function resolveFile(root: string, cwd: string, raw: string): string | null {
     if (raw.startsWith("\\\\") || tail.split(/[\\/]/).some((part) =>
       /[:<>|?*"]|[. ]$|^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(part))) return null;
   }
-  const file = path.resolve(cwd, raw);
+  const file = diffPathKey(path.resolve(cwd, raw));
   return relativeInside(root, file) && !file.split(path.sep).some((part) => /^\.git[. ]*$/i.test(part)) ? file : null;
 }
 
@@ -163,10 +172,15 @@ interface ReverseGroup {
   hasMove: boolean;
 }
 
+interface UndoSkip {
+  path: string;
+  reason: string;
+}
+
 interface Completed {
   id: string;
   groups: ReverseGroup[];
-  skipped: string[];
+  skipped: UndoSkip[];
 }
 
 interface ResolvedChange {
@@ -176,7 +190,7 @@ interface ResolvedChange {
   order: number;
 }
 
-function reverseGroup(root: string, changes: ResolvedChange[]): ReverseGroup | null {
+function reverseGroup(root: string, changes: ResolvedChange[]): ReverseGroup | "lineEndings" | null {
   const after = new Map<string, FileState>();
   const before = new Map<string, { text: string; origin: string | null } | null>();
   for (const file of new Set(changes.flatMap(({ source, target }) => [source, target]))) {
@@ -189,7 +203,8 @@ function reverseGroup(root: string, changes: ResolvedChange[]): ReverseGroup | n
     const current = before.get(target) ?? null;
     if (source !== target && before.get(source) !== null) return null;
     const reversed = applyReverseChange(current?.text ?? null, change);
-    if (!reversed.ok || reversed.content.length > MAX_TEXT) return null;
+    if (!reversed.ok) return reversed.reason === PATCH_LINE_ENDINGS ? "lineEndings" : null;
+    if (reversed.content.length > MAX_TEXT) return null;
     if (source !== target) before.set(target, null);
     before.set(source, change.kind.type === "add" ? null : {
       text: reversed.content,
@@ -212,7 +227,7 @@ function reverseGroup(root: string, changes: ResolvedChange[]): ReverseGroup | n
 
 function captureCompleted(root: string, turn: Turn): Completed {
   const groups: ResolvedChange[][] = [];
-  const skipped: string[] = [];
+  const skipped: UndoSkip[] = [];
   const badPaths = new Set<string>();
   let order = 0;
   for (const { changes, done } of turn.items.values()) {
@@ -220,7 +235,10 @@ function captureCompleted(root: string, turn: Turn): Completed {
       const source = resolveFile(root, turn.cwd, change.path);
       const target = resolveFile(root, turn.cwd, moveTargetOf(change.kind) ?? change.path);
       if (!done || !source || !target) {
-        skipped.push(change.path);
+        skipped.push({
+          path: change.path,
+          reason: !done ? STRINGS.nativeUndoIncomplete : STRINGS.nativeUndoUnsafePath,
+        });
         if (source) badPaths.add(source);
         if (target) badPaths.add(target);
         continue;
@@ -242,8 +260,11 @@ function captureCompleted(root: string, turn: Turn): Completed {
   for (const group of groups) {
     const plan = group.some(({ source, target }) => badPaths.has(source) || badPaths.has(target))
       ? null : reverseGroup(root, group.sort((a, b) => a.order - b.order));
-    if (plan) reversible.push(plan);
-    else skipped.push(...group.map(({ change }) => change.path));
+    if (plan && plan !== "lineEndings") reversible.push(plan);
+    else {
+      const reason = plan === "lineEndings" ? STRINGS.nativeUndoLineEndings : STRINGS.nativeUndoUnverified;
+      skipped.push(...group.map(({ change }) => ({ path: change.path, reason })));
+    }
   }
   return { id: turn.id, groups: reversible, skipped };
 }
@@ -262,6 +283,7 @@ export class DiffSession {
   private completed: Completed | null = null;
   private readonly rootIdentity: string | null;
   private sessionGeneration = 0;
+  private undoing = false;
 
   constructor(
     private readonly root: string,
@@ -366,46 +388,87 @@ export class DiffSession {
   }
 
   undoChoice(): Completed | null {
-    return this.activeRoot() && !this.turns.size ? this.completed : null;
+    return !this.undoing && this.activeRoot() && !this.turns.size ? this.completed : null;
   }
 
   async undo(turn: Completed): Promise<void> {
     if (this.undoChoice() !== turn) return;
+    this.undoing = true;
     const skipped = [...turn.skipped];
-    const editors = new Map(vscode.window.visibleTextEditors
-      .filter(({ document }) => document.uri.scheme === "file")
-      .map((editor) => [editor.document.uri.fsPath, editor] as const));
-    const pending: Promise<boolean>[] = [];
-    for (const group of turn.groups) {
-      // Only TextEditor.edit binds the operation to an existing editor and model version.
-      // Resource operations and writes to unopened files would resolve mutable paths.
-      if (group.hasMove) {
-        skipped.push(...[...group.snapshots.keys()].map((file) => path.relative(this.root, file)));
-        continue;
-      }
-      for (const file of group.files) {
-        const editor = editors.get(file.path);
-        const doc = editor?.document;
-        if (!editor || !doc || file.before === null || file.after === null || doc.isDirty ||
-            doc.getText() !== file.after.text ||
-            vscode.workspace.getConfiguration("files", doc).get("autoSave") !== "off" ||
-            !this.activeRoot() || !this.matches(file.path, file.after)) {
-          skipped.push(path.relative(this.root, file.path));
+    let attempted = false;
+    let failed = false;
+    try {
+      for (const group of turn.groups) {
+        if (group.hasMove) {
+          for (const file of group.snapshots.keys()) {
+            skipped.push({ path: path.relative(this.root, file), reason: STRINGS.nativeUndoResource });
+          }
           continue;
         }
-        const { before, after } = file;
-        pending.push(Promise.resolve(editor.edit((edit) => {
-          edit.replace(fullTextRange(after.text), before);
-        })).catch(() => false));
+        for (const file of group.files) {
+          const outcome = await this.undoFile(turn, file);
+          if (typeof outcome === "string") {
+            skipped.push({ path: path.relative(this.root, file.path), reason: outcome });
+          } else {
+            attempted = true;
+            failed ||= !outcome;
+          }
+        }
+      }
+    } finally {
+      if (attempted && this.completed === turn) this.completed = null;
+      this.undoing = false;
+    }
+    if (failed) await vscode.window.showWarningMessage(STRINGS.nativeUndoFailed);
+    if (skipped.length) {
+      const details = skipped.map(({ path, reason }) => STRINGS.nativeUndoSkipDetail(path, reason));
+      await vscode.window.showWarningMessage(STRINGS.nativeUndoSkipped([...new Set(details)]));
+    }
+  }
+
+  private undoBlock(turn: Completed, file: string, after: Snapshot, doc?: vscode.TextDocument): string | null {
+    if (this.completed !== turn || this.turns.size || !this.activeRoot()) return STRINGS.nativeUndoInterrupted;
+    if (!this.matches(file, after)) return STRINGS.nativeUndoChanged;
+    if (!doc) return null;
+    if (doc.uri.scheme !== "file" || diffPathKey(doc.uri.fsPath) !== diffPathKey(file) || doc.isClosed) {
+      return STRINGS.nativeUndoEditor;
+    }
+    if (doc.isDirty) return STRINGS.nativeUndoDirty;
+    if (doc.getText() !== after.text) return STRINGS.nativeUndoChanged;
+    if (vscode.workspace.getConfiguration("files", doc).get("autoSave") !== "off") return STRINGS.nativeUndoAutoSave;
+    return null;
+  }
+
+  private async undoFile(turn: Completed, { path: file, before, after }: ReverseFile): Promise<boolean | string> {
+    if (before === null || after === null) return STRINGS.nativeUndoResource;
+    let editor = vscode.window.visibleTextEditors.find(({ document }) =>
+      document.uri.scheme === "file" && diffPathKey(document.uri.fsPath) === diffPathKey(file));
+    let blocked = this.undoBlock(turn, file, after, editor?.document);
+    if (blocked) return blocked;
+    if (!editor) {
+      try {
+        const document = await vscode.workspace.openTextDocument(vscode.Uri.file(file));
+        blocked = this.undoBlock(turn, file, after, document);
+        if (blocked) return blocked;
+        editor = await vscode.window.showTextDocument(document, { preserveFocus: true, preview: false });
+        if (editor.document !== document) return STRINGS.nativeUndoEditor;
+      } catch {
+        return STRINGS.nativeUndoEditor;
       }
     }
-    if (pending.length) {
-      this.completed = null;
-      if ((await Promise.all(pending)).some((applied) => !applied)) {
-        await vscode.window.showWarningMessage(STRINGS.nativeUndoFailed);
-      }
+    // Opening the model or showing the editor can yield to workspace and child events.
+    // Revalidate immediately before submitting the versioned model edit.
+    blocked = this.undoBlock(turn, file, after, editor.document);
+    if (blocked) return blocked;
+    try {
+      const eol = before.includes("\r\n") ? vscode.EndOfLine.CRLF : vscode.EndOfLine.LF;
+      return await editor.edit((edit) => {
+        edit.replace(fullTextRange(after.text), before);
+        if (before.includes("\n") && editor.document.eol !== eol) edit.setEndOfLine(eol);
+      });
+    } catch {
+      return false;
     }
-    if (skipped.length) await vscode.window.showWarningMessage(STRINGS.nativeUndoSkipped([...new Set(skipped)]));
   }
 
   reset(): void {
