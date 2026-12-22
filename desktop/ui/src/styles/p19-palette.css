@@ -4,6 +4,10 @@
 :is(.tip-button, .rail-button):is(:hover, :focus-visible) > .tip { visibility: visible; opacity: 1; transition: visibility 0s 400ms, opacity var(--motion-fast) 400ms; }
 .section-head { display: flex; align-items: center; }
 .section-head .section-label { flex: 1; }
-.section-head .icon { margin-right: 4px; color: var(--muted); }
+.section-head > h2 { flex: 1; }
+/* A header's tools wait for the pointer or the keyboard; one that is on stays, and a touch screen shows them all. */
+.section-head .icon { width: 24px; height: 24px; justify-content: center; margin-right: 4px; color: var(--muted); opacity: 0; }
+.section-head:is(:hover, :focus-within) .icon, .section-head .icon[aria-pressed="true"] { opacity: 1; }
+@media (hover: none) { .section-head .icon { opacity: 1; } }
 .activity-heading { justify-content: space-between; }
 .activity-side .attention-row { gap: 6px; font-weight: 400; }
