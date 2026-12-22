@@ -5,7 +5,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Final
 
-from dreamference.advisor.process_engine import KEY_NAME, PEERS_NAME, ProcessAdvisorEngine
+from dreamference.advisor.link_binding import LINK_FILES
+from dreamference.advisor.process_engine import ProcessAdvisorEngine
 from dreamference.advisor.state import AdvisorState
 from dreamference.config.file_lock import FileLock
 
@@ -31,9 +32,10 @@ class LinkAuthorization:
     def revoke(root: Path) -> None:
         """Stops the stage and clears its credentials while the caller holds the lock."""
         ProcessAdvisorEngine(root, lambda: None).unload()
-        for name in (PEERS_NAME, KEY_NAME):
+        for name in LINK_FILES:
             (root / name).unlink(missing_ok=True)
         state = AdvisorState.read(root)
         state.installed, state.half = False, None
         state.peer, state.peer_node, state.link = "", "", ""
+        state.url, state.ca_file = "", ""
         state.write(root)

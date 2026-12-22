@@ -7,6 +7,7 @@ import os
 import socket
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -199,7 +200,7 @@ def test_fresh_pair_remove_and_setup_again_keeps_the_model(tmp_path: Path) -> No
 
     source = HuggingFaceSource("r/m", fake_get)
     spawn = Spawner()
-    engine = ProcessAdvisorEngine(root, lambda: "h", spawn=spawn)
+    engine = ProcessAdvisorEngine(root, lambda: "h", binary=sys.executable, spawn=spawn)
     lines: list[str] = []
     service = AdvisorService(
         AdvisorEnv(
@@ -396,13 +397,15 @@ def test_setup_from_a_normally_paired_state_supplies_the_engine_its_link_files(
     root = tmp_path / "advisor"
     source = HuggingFaceSource("r/m", fake_get)
     spawn = Spawner()
-    engine = ProcessAdvisorEngine(root, lambda: PEER_HOST, spawn=spawn)
+    engine = ProcessAdvisorEngine(root, lambda: PEER_HOST, binary=sys.executable, spawn=spawn)
     env = AdvisorEnv(
         root, engine, source, Host(), Probe(), keys, ModelStore.manifest_digest(source.manifest())
     )
     try:
         assert AdvisorService(env, lambda line: None).setup(0, "peer") == 0
-        argv = spawn.argvs[0]
+        front = spawn.argvs[0]
+        assert front[1:3] == ["-m", "dreamference.advisor.http_server"]
+        argv = json.loads(front[front.index("--stage-argv") + 1])
         assert argv[argv.index("--link-key") + 1] == str(root / "link.key")
         assert (root / "link.key").read_bytes() == NodePairing.key_path().read_bytes()
         assert (root / "link.peers").read_text() == "ssh-ed25519 AAAApeer\n"
@@ -440,15 +443,20 @@ def test_a_stale_pid_is_neither_healthy_nor_signalled(
     assert not engine.healthy()
 
 
-def test_live_stage_status_requires_its_own_endpoint(root, monkeypatch) -> None:
+def _own_process_engine(root: Path, half: int) -> ProcessAdvisorEngine:
+    """An engine whose saved process is this test, so the test holds the sockets itself."""
     engine = ProcessAdvisorEngine(root, lambda: None)
     pid = os.getpid()
     (root / "engine.pid").write_text(f"{pid} {engine._start_identity(pid)}")
-    AdvisorState(installed=True, half=1).write(root)
+    AdvisorState(installed=True, half=half).write(root)
+    return engine
+
+
+def test_live_stage_status_requires_its_own_endpoint(root: Path) -> None:
+    engine = _own_process_engine(root, 1)
     with socket.socket() as endpoint:
         endpoint.bind(("localhost", 0))
-        port = endpoint.getsockname()[1]
-        monkeypatch.setattr("dreamference.advisor.process_engine.LINK_PORT", port)
+        engine.link_port = endpoint.getsockname()[1]
         assert not engine.healthy()
         endpoint.listen()
         assert engine.healthy()
@@ -457,20 +465,32 @@ def test_live_stage_status_requires_its_own_endpoint(root, monkeypatch) -> None:
     assert not engine.healthy()
 
 
-def test_driver_health_requires_its_established_link(root, monkeypatch) -> None:
-    engine = ProcessAdvisorEngine(root, lambda: None)
-    pid = os.getpid()
-    (root / "engine.pid").write_text(f"{pid} {engine._start_identity(pid)}")
-    AdvisorState(installed=True, half=0).write(root)
-    with socket.socket() as endpoint:
-        endpoint.bind(("localhost", 0))
-        endpoint.listen()
-        port = endpoint.getsockname()[1]
-        monkeypatch.setattr("dreamference.advisor.process_engine.LINK_PORT", port)
-        assert not engine.healthy()
-        with socket.create_connection(endpoint.getsockname()):
+SERVE_READY = """
+import http.server, sys
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200); self.end_headers()
+        self.wfile.write(b'{"data": [{"id": "x", "state": "ready"}]}')
+    def log_message(self, *a): pass
+s = http.server.HTTPServer(("127.0.0.1", 0), H)
+print(s.server_address[1], flush=True)
+s.serve_forever()
+"""
+
+
+def test_another_process_on_the_port_does_not_make_the_front_healthy(root: Path) -> None:
+    engine = _own_process_engine(root, 0)
+    with subprocess.Popen([sys.executable, "-c", SERVE_READY], stdout=subprocess.PIPE) as other:
+        try:
+            assert other.stdout is not None
+            engine.port = int(other.stdout.readline())
+            assert engine._ready()  # the port does answer as a ready advisor
+            assert not engine.healthy()  # but it is not the process setup started
+            started = f"{other.pid} {engine._start_identity(other.pid)}"
+            (root / "engine.pid").write_text(started)
             assert engine.healthy()
-        assert not engine.healthy()
+        finally:
+            other.kill()
 
 
 @pytest.mark.parametrize("kind", ["index", "tree", "config"])
@@ -519,7 +539,7 @@ def test_unpair_after_setup_stops_only_the_stage_for_that_peer(
     root = AdvisorCommand.default_env().root
     source = HuggingFaceSource("r/m", fake_get)
     spawn = Spawner()
-    engine = ProcessAdvisorEngine(root, lambda: None, spawn=spawn)
+    engine = ProcessAdvisorEngine(root, lambda: None, binary=sys.executable, spawn=spawn)
     env = AdvisorEnv(
         root,
         engine,
@@ -583,7 +603,9 @@ def test_unpair_after_setup_stops_only_the_stage_for_that_peer(
             assert NodePairing.remove("peer")
             assert other.exists()
         assert not (root / "link.peers").exists()
-        assert not (root / "link.key").exists()
+        assert not (root / "link.key").exists() and not (root / "link.bind").exists()
+        state = AdvisorState.read(root)
+        assert (state.url, state.ca_file) == ("", "")
         assert service.status() == 3
         assert (root / "model" / "b.safetensors").exists()
         spawn.procs[0].wait(timeout=5)
@@ -596,3 +618,178 @@ def test_the_real_start_identity_tells_a_live_process_from_a_reused_number() -> 
     mine = ProcessAdvisorEngine._start_identity(os.getpid())
     assert mine and mine == ProcessAdvisorEngine._start_identity(os.getpid())
     assert ProcessAdvisorEngine._start_identity(2**22 + 12345) is None
+
+
+# ---- half 0's HTTP front ---------------------------------------------------------------------
+
+
+def test_a_running_process_without_the_http_path_is_not_healthy(root: Path) -> None:
+    """A live process that serves nothing on the endpoint (the old, process-only liveness) is not healthy."""
+    spawn = Spawner()
+    engine = ProcessAdvisorEngine(root, lambda: "h", binary=sys.executable, spawn=spawn)
+    engine.port = _free_port()
+    try:
+        engine.load(Path("/m"), 0)
+        assert spawn.argvs[0][1:3] == ["-m", "dreamference.advisor.http_server"]
+        assert not engine.healthy()
+        assert engine.endpoint() == (f"http://127.0.0.1:{engine.port}", "")
+    finally:
+        engine.unload()
+        spawn.reap()
+
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+FAKE_STAGE = """#!{python}
+import json, sys
+a = sys.argv
+prompts = json.loads(open(a[a.index("--prompts") + 1]).readline())
+assert prompts["messages"][-1]["content"] == "hi", prompts
+open(a[a.index("--out") + 1], "a").write(json.dumps({{"ids": [1, 2]}}) + "\\n")
+"""
+
+
+def _tokenizer_json(path: Path) -> None:
+    from tokenizers import Tokenizer
+    from tokenizers.models import WordLevel
+    from tokenizers.pre_tokenizers import Whitespace
+
+    tok = Tokenizer(WordLevel({"[UNK]": 0, "advice": 1, "given": 2}, unk_token="[UNK]"))
+    tok.pre_tokenizer = Whitespace()
+    tok.save(str(path))
+
+
+def _chat(url: str, content: str = "hi") -> tuple[int, dict]:
+    import urllib.error
+    import urllib.request
+
+    body = json.dumps({"model": "m", "messages": [{"role": "user", "content": content}]}).encode()
+    request = urllib.request.Request(
+        url + "/v1/chat/completions", body, {"Content-Type": "application/json"}
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            return response.status, json.load(response)
+    except urllib.error.HTTPError as error:
+        return error.code, json.load(error)
+
+
+def test_combined_setup_serves_http_end_to_end(tmp_path: Path) -> None:
+    """Setup, link files, endpoint, one answer, a lost peer and remove, on one fresh half-0 box.
+
+    The spawned process is the real `dreamference.advisor.http_server` over a fake stage program;
+    the peer is a listening socket. The assertions use the launcher client's own two calls.
+    """
+    root = tmp_path / "fresh"
+    (root / "model").mkdir(parents=True)
+    _tokenizer_json(root / "model" / "tokenizer.json")
+    stage = tmp_path / "stage"
+    stage.write_text(FAKE_STAGE.format(python=sys.executable))
+    stage.chmod(0o755)
+    procs: list[subprocess.Popen] = []
+
+    def spawn(argv: list[str], log: Path) -> int:
+        procs.append(subprocess.Popen(argv, cwd=Path(__file__).resolve().parent.parent))
+        return procs[-1].pid
+
+    class Probe:
+        def measure(self, peer: str) -> LinkReading:
+            return LinkReading(1.0, 9000.0)
+
+    class Host:
+        def default_target(self) -> str:
+            return "multi-user.target"
+
+        def set_default_target(self, target: str) -> None: ...
+
+    peer = socket.socket()
+    peer.bind(("127.0.0.1", 0))
+    peer.listen()
+    engine = ProcessAdvisorEngine(root, lambda: "localhost", binary=str(stage), spawn=spawn)
+    engine.port, engine.link_port = _free_port(), peer.getsockname()[1]
+    service = AdvisorService(
+        AdvisorEnv(
+            root,
+            engine,
+            HuggingFaceSource("r/m", fake_get),
+            Host(),
+            Probe(),
+            Keys(tmp_path),
+            ModelStore.manifest_digest(HuggingFaceSource("r/m", fake_get).manifest()),
+        ),
+        lambda line: None,
+    )
+    try:
+        assert service.setup(0, "peer") == 0
+        assert (root / "link.key").is_file() and (root / "link.peers").is_file()
+        state = AdvisorState.read(root)
+        assert state.installed and state.url == f"http://127.0.0.1:{engine.port}"
+        deadline = time.monotonic() + 30
+        while not engine.healthy() and time.monotonic() < deadline:
+            time.sleep(0.2)
+        assert service.status() == 0  # readiness came from GET /v1/models
+        status, answer = _chat(
+            state.url
+        )  # the client's POST: one completion through the stage program
+        assert status == 200
+        assert answer["choices"][0]["message"]["content"] == "advice given"
+        peer.close()  # the pair link is gone: the front is up but not ready
+        assert service.status() == 1
+        assert service.remove() == 0
+        assert AdvisorState.read(root).url == ""
+    finally:
+        engine.unload()
+        for proc in procs:
+            proc.kill()
+            proc.wait()
+        peer.close()
+
+
+def test_the_front_refuses_bad_requests_and_reports_stage_failures(tmp_path: Path) -> None:
+    import threading
+
+    from dreamference.advisor.advisor_http_server import AdvisorHttpServer
+    from dreamference.advisor.stage_generator import StageGenerator
+
+    ran = {}
+
+    def run(argv, **kwargs):
+        ran["argv"] = argv
+        return subprocess.CompletedProcess(argv, 5, b"", b"")
+
+    server = AdvisorHttpServer(
+        StageGenerator(["stage"], tmp_path, run=run, decode=lambda c, i: ""), 0
+    )
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        url = f"http://127.0.0.1:{server.port}"
+        status, body = _chat(url)
+        assert status == 503 and "exited 5" in body["error"]
+        import urllib.request
+
+        bad = urllib.request.Request(
+            url + "/v1/chat/completions", b"{", {"Content-Type": "application/json"}
+        )
+        with pytest.raises(Exception, match="400"):
+            urllib.request.urlopen(bad, timeout=5)
+    finally:
+        server.httpd.shutdown()
+        server.httpd.server_close()
+
+
+def test_the_pinned_digest_is_the_digest_of_the_recorded_release_manifest() -> None:
+    """The fixture is the 44 entries the pinned commit lists (name, sha256, half)."""
+    from dreamference.advisor.hf_model_source import MANIFEST_SHA256
+    from dreamference.advisor.manifest_entry import ManifestEntry
+
+    rows = json.loads(
+        (Path(__file__).parent / "fixtures" / "advisor" / "release_manifest.json").read_text()
+    )
+    entries = [ManifestEntry(name, sha, half) for name, sha, half in rows]
+    assert len(entries) == 44
+    assert ModelStore.manifest_digest(entries) == MANIFEST_SHA256
