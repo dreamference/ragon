@@ -963,11 +963,91 @@ async fn browser_ask_chat_streams_stops_and_survives_reopen_on_an_installed_buil
     }
 }
 
+#[cfg(target_os = "linux")]
+struct AdminJobWorkers {
+    socket: PathBuf,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+#[cfg(target_os = "linux")]
+impl AdminJobWorkers {
+    fn start(socket: PathBuf, home: PathBuf, cli: PathBuf) -> Self {
+        use std::collections::HashMap;
+        use std::os::unix::net::UnixListener;
+
+        let listener = UnixListener::bind(&socket).unwrap();
+        let thread = std::thread::spawn(move || {
+            let mut workers = HashMap::<String, Child>::new();
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { break };
+                let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(10)));
+                let mut request = String::new();
+                if std::io::BufReader::new(&stream).read_line(&mut request).is_err() {
+                    continue;
+                }
+                let Ok((action, id)) = serde_json::from_str::<(String, String)>(&request) else {
+                    continue;
+                };
+                if action == "shutdown" {
+                    break;
+                }
+                workers.retain(|_, child| !matches!(child.try_wait(), Ok(Some(_))));
+                let answer = match action.as_str() {
+                    "start" if workers.contains_key(&id) => "ok",
+                    "start" => match Command::new(&cli)
+                        .args(["admin-exec", "--job", &id])
+                        .env("HOME", &home)
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .spawn()
+                    {
+                        Ok(child) => {
+                            workers.insert(id, child);
+                            "ok"
+                        }
+                        Err(_) => "error",
+                    },
+                    "is-active" if workers.contains_key(&id) => "active",
+                    "is-active" => "inactive",
+                    "stop" => {
+                        if let Some(mut child) = workers.remove(&id) {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                        }
+                        "ok"
+                    }
+                    _ => "error",
+                };
+                let _ = writeln!(stream, "{answer}");
+            }
+            for (_, mut child) in workers {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        });
+        Self { socket, thread: Some(thread) }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for AdminJobWorkers {
+    fn drop(&mut self) {
+        use std::os::unix::net::UnixStream;
+
+        if let Ok(mut stream) = UnixStream::connect(&self.socket) {
+            let _ = writeln!(stream, r#"["shutdown",""]"#);
+        }
+        let _ = self.thread.take().unwrap().join();
+    }
+}
+
 /// Row 65 (tracker #14): Browser Admin route generation and request dispatch. A real Chromium
 /// compiles and runs the production `desktop/ui/src/admin/restRequest.ts` builder against a real
 /// `ragon web` server wired to `admin::runtime::install`, the real accounts service, and the real
 /// `ragon-admin` CLI in an isolated home, proving reads, inline and async actions + operation
 /// status, path parameters, bodyless DELETEs, and refusals.
+#[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs Chromium and playwright: run by the release check with --ignored"]
 async fn browser_admin_rest_requests_dispatch_reads_actions_deletes_and_refusals() {
@@ -982,21 +1062,6 @@ async fn browser_admin_rest_requests_dispatch_reads_actions_deletes_and_refusals
     struct Scratch(PathBuf);
     impl Drop for Scratch {
         fn drop(&mut self) {
-            if let Ok(entries) = std::fs::read_dir(self.0.join("home")) {
-                for entry in entries.flatten() {
-                    let name = entry.file_name();
-                    let name = name.to_string_lossy();
-                    if name.starts_with(".job-") && name.ends_with(".pid") {
-                        if let Ok(raw) = std::fs::read_to_string(entry.path()) {
-                            if let Ok(pid) = raw.trim().parse::<i32>() {
-                                if pid > 1 {
-                                    let _ = Command::new("kill").arg(pid.to_string()).status();
-                                }
-                            }
-                        }
-                    }
-                }
-            }
             let _ = std::fs::remove_dir_all(&self.0);
         }
     }
@@ -1030,7 +1095,7 @@ async fn browser_admin_rest_requests_dispatch_reads_actions_deletes_and_refusals
     std::fs::write(
         &admin_bin,
         format!(
-            "#!/bin/sh\nexport PATH=\"$HOME/.local/bin:$PATH\"\nexport PYTHONPATH={root:?}\nexec {py:?} -c \"import sys; from dreamference.cli import main; sys.exit(main())\" \"$@\"\n"
+            "#!/bin/sh\nexport PATH=\"$HOME/.local/bin:$PATH\"\nexport XDG_STATE_HOME=\"$HOME/.local/state\"\nexport PYTHONPATH={root:?}\nexec {py:?} -c \"import sys; from dreamference.cli import main; sys.exit(main())\" \"$@\"\n"
         ),
     )
     .unwrap();
@@ -1041,45 +1106,33 @@ async fn browser_admin_rest_requests_dispatch_reads_actions_deletes_and_refusals
     let systemctl_bin = bin_dir.join("systemctl");
     std::fs::write(
         &systemctl_bin,
-        r#"#!/bin/sh
-[ "$1" = "--user" ] && shift
-cmd="$1"
-shift
-case "$cmd" in
-  daemon-reload) exit 0 ;;
-  start)
-    [ "$1" = "--no-block" ] && shift
-    id="${1#ragon-admin-job@}"
-    id="${id%.service}"
-    nohup "$HOME/.local/bin/ragon-admin" admin-exec --job "$id" </dev/null >/dev/null 2>&1 &
-    echo "$!" > "$HOME/.job-$id.pid"
-    exit 0
-    ;;
-  is-active)
-    id="${1#ragon-admin-job@}"
-    id="${id%.service}"
-    pid=$(cat "$HOME/.job-$id.pid" 2>/dev/null || true)
-    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
-      echo "active"
-      exit 0
-    fi
-    echo "inactive"
-    exit 3
-    ;;
-  stop)
-    [ "$1" = "--no-block" ] && shift
-    id="${1#ragon-admin-job@}"
-    id="${id%.service}"
-    pid=$(cat "$HOME/.job-$id.pid" 2>/dev/null || true)
-    [ -n "$pid" ] && kill "$pid" 2>/dev/null || true
-    exit 0
-    ;;
-esac
-exit 1
-"#,
+        format!("#!{py}\n{}", r#"
+import json
+import os
+import socket
+import sys
+
+action, *args = sys.argv[2:]
+if action == "daemon-reload":
+    sys.exit(0)
+unit = args[-1]
+if not unit.startswith("ragon-admin-job@") or not unit.endswith(".service"):
+    sys.exit(1)
+job = unit.removeprefix("ragon-admin-job@").removesuffix(".service")
+with socket.socket(socket.AF_UNIX) as connection:
+    connection.settimeout(10)
+    connection.connect(os.path.join(os.environ["HOME"], "jobs.sock"))
+    connection.sendall(json.dumps([action, job]).encode() + b"\n")
+    with connection.makefile() as response:
+        answer = response.readline().strip()
+if action == "is-active":
+    print(answer)
+sys.exit({"ok": 0, "active": 0, "inactive": 3}.get(answer, 1))
+"#),
     )
     .unwrap();
     std::fs::set_permissions(&systemctl_bin, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let _workers = AdminJobWorkers::start(home.join("jobs.sock"), home.clone(), admin_bin);
 
     let web_port = free_port();
     let user_toml = cfg_dir.join("config.toml");
@@ -1167,6 +1220,10 @@ exit 1
     let _ = stop.send(());
     let _ = serving.await;
 
+    assert!(
+        home.join(".local/state/dreamference/log-salt").is_file(),
+        "the Admin CLI writes logging state inside the fixture"
+    );
     let (checks, finished) = verdict;
     assert!(finished, "the Admin REST browser driver did not finish");
     let failed: Vec<_> = checks.iter().filter(|(_, ok, _)| !ok).collect();
