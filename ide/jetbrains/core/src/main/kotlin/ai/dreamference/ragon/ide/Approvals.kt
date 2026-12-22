@@ -70,6 +70,7 @@ data class PendingApproval(
     val revision: Int? = null,
     internal val requestToken: Any = Any(),
     val dirtyFiles: List<String> = emptyList(),
+    /** Accept waits for the change details. Unsaved edits do not set it: they are checked when Accept is pressed. */
     val acceptDisabled: Boolean = false,
     val dirtyMessage: String? = null,
 )
@@ -119,6 +120,8 @@ object ApprovalText {
     fun cardLines(approval: PendingApproval): List<String> = buildList {
         val command = approval.command
         val host = approval.networkHost
+        // First, so a long file list never hides what blocks Accept.
+        approval.dirtyMessage?.let { add(it) }
         when {
             approval.kind == ApprovalKind.FILE_CHANGE ->
                 add("Ragon wants to change " + approval.files.joinToString().ifEmpty { "files" })
@@ -133,9 +136,9 @@ object ApprovalText {
         approval.cwd?.let { add("Working directory: $it") }
         approval.reason?.let { add("Reason: $it") }
         approval.grantRoot?.let { add("Grant write access to: $it") }
-        approval.dirtyMessage?.let { add(it) }
     }
 
+    const val MORE_DETAILS = "Scroll to read the rest"
     const val STALE_CARD = "This approval is out of date: review the updated card"
     const val STALE_DIFF = "This diff is out of date: open it again"
 }
@@ -213,7 +216,7 @@ class ApprovalCoordinator(
             else -> null
         }
         return approval.copy(files = files, revision = record?.revision, dirtyFiles = dirty.map { it.displayPath },
-            acceptDisabled = message != null, dirtyMessage = message)
+            acceptDisabled = !checkable, dirtyMessage = message)
     }
 
     // ── what the server sends ─────────────────────────────────────────────────────────────────

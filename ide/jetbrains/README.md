@@ -5,7 +5,7 @@ offers the composer, diffs, approvals and undo when the JetBrains feature switch
 
 | Module | What | Needs an IDE? |
 |---|---|---|
-| `core` | `RagonFinder` (spec §3.2), `ChildProcess` and `AppServerSession` (JSON lines to `ragon ide-bridge --stdio`, restart, an `initialize` for every spawn), `ProjectController` (one child at most, none after the project closes) | no, plain TestNG |
+| `core` | `RagonFinder` (spec §3.2), `ChildProcess` and `AppServerSession` (JSON lines to `ragon ide-bridge --stdio`, restart, an `initialize` for every spawn), `ProjectController` (one child at most, none after the project closes), `ApprovalCard` and `ApprovalsPane` (the approval cards, plain Swing) | no, plain TestNG |
 | `plugin` | the IntelliJ Platform part: tool window, settings page, project service | built against IntelliJ IDEA 2025.3, runs in 2025.3 and newer |
 
 The plug-in carries no policy code (spec §7). It starts `ragon ide-bridge --stdio` (Rust,
