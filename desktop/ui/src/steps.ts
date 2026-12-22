@@ -22,6 +22,19 @@ export function blocks(items: ThreadItem[]): Block[] {
   return out;
 }
 
+/** The blocks between a turn's last message of the user's and its answer: the work its "Worked for" row folds. */
+export function workBlocks(all: Block[], answerId: string): Set<string> {
+  const id = (block: Block) => (block.kind === "steps" ? block.id : block.item.id);
+  const end = all.findIndex((block) => id(block) === answerId);
+  let start = end;
+  while (start > 0) {
+    const before = all[start - 1];
+    if (before.kind === "item" && before.item.type === "userMessage") break;
+    start -= 1;
+  }
+  return new Set(all.slice(start, Math.max(end, 0)).map(id));
+}
+
 /** The folded row's words: what is running, or how many commands ran. */
 export function stepsLabel(items: { command: string; status: string }[]): { text: string; command: string | null } {
   const running = items.filter((item) => item.status === "inProgress");
