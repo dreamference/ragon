@@ -595,7 +595,7 @@ class RelayHosts:
             raise RelayError(413, "Request body too large")
         try:
             data = json.loads(body or b"{}")
-        except ValueError as error:
+        except (ValueError, RecursionError) as error:
             raise RelayError(400, "Request body is not JSON") from error
         if not isinstance(data, dict):
             raise RelayError(400, "Request body is not a JSON object")
