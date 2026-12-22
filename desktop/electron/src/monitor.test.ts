@@ -35,6 +35,11 @@ describe("the monitor chip", () => {
     expect(chip.state).toBe("down");
     expect(fresh).toEqual([false, true]);
   });
+  it("says why when ragon web gives the app no session", async () => {
+    const never = (async () => { throw new Error("must not be asked"); }) as unknown as typeof fetch;
+    const chip = await monitorChip(never, async () => { throw new Error("Sign in to the app"); });
+    expect(chip).toEqual({ state: "unknown", lines: ["node monitor: Sign in to the app"] });
+  });
   it("is unknown when the answer fails", async () => {
     const session = async () => ({ port: 3100, cookie: "ragon_session=a" });
     expect((await monitorChip((async () => new Response("", { status: 404 })) as unknown as typeof fetch, session)).state).toBe("unknown");
