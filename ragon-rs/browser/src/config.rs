@@ -41,6 +41,7 @@ struct RequirementsDocument {
 #[derive(Default, Deserialize)]
 struct Features {
     browser_use: Option<bool>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     browser_summaries: Option<bool>,
 }
 
