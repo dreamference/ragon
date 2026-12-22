@@ -331,6 +331,23 @@ fn release_order(version: &str) -> Option<(semver::Version, u64)> {
     Some((release, fourth.parse().ok()?))
 }
 
+/// The stable release running on the desktop's selected node, when it is newer than the app.
+pub async fn newer_desktop_version(host: &str, installed: &str) -> Option<String> {
+    let installed = release_order(installed)?;
+    let client = crate::proxy::direct_client_builder(std::time::Duration::from_secs(2))
+        .redirect(reqwest::redirect::Policy::none())
+        .build().ok()?;
+    let response = client.get(format!("{}/ragon/v1/version", host.trim_end_matches('/')))
+        .send().await.ok()?.error_for_status().ok()?;
+    if response.content_length()? > 256 {
+        return None;
+    }
+    let body: serde_json::Value = response.json().await.ok()?;
+    let version = body["version"].as_str()?;
+    let latest = release_order(version)?;
+    (latest.0.pre.is_empty() && latest > installed).then(|| version.to_owned())
+}
+
 /// The Rust target triple the release assets are named after: this machine's architecture on
 /// Linux (glibc), macOS or Windows. `None` where no release build exists.
 pub fn target() -> Option<String> {
