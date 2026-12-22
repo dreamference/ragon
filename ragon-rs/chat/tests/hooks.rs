@@ -95,6 +95,27 @@ fn right() -> String {
 const FIXED_404: &[u8] = b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
 
 #[tokio::test]
+async fn kakao_media_get_is_opt_in_and_consumes_only_one_image() {
+    let dir = scratch("media");
+    write_cert(&dir.0);
+    let config = HooksConfig::new(0, dir.0.join(hooks::CERT_FILE), dir.0.join(hooks::KEY_FILE), SECRET).unwrap();
+    let token = "a".repeat(64);
+    let request = format!("GET /kakao-media/{token} HTTP/1.1\r\nHost: hooks.test\r\n\r\n");
+    let disabled = hooks::start(config.clone(), hooks::refuse_all()).await.unwrap();
+    assert_eq!(exchange(disabled.address, request.as_bytes()).await.0, FIXED_404);
+    let bytes = Arc::new(b"\x89PNG\r\n\x1a\n".to_vec());
+    let image = std::sync::Mutex::new(Some(hooks::MediaBody { mime: "image/png", bytes: bytes.clone() }));
+    let take = Arc::new(move |requested: &str| {
+        if requested == token { image.lock().unwrap().take() } else { None }
+    });
+    let enabled = hooks::start_with_media(config, hooks::refuse_all(), Some(take)).await.unwrap();
+    let (answer, _) = exchange(enabled.address, request.as_bytes()).await;
+    assert!(answer.starts_with(b"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\n"));
+    assert!(answer.ends_with(bytes.as_slice()));
+    assert_eq!(exchange(enabled.address, request.as_bytes()).await.0, FIXED_404);
+}
+
+#[tokio::test]
 async fn the_right_path_reaches_the_handler_with_the_exact_body() {
     let dir = scratch("ok");
     let (handler, calls, seen) = counting();

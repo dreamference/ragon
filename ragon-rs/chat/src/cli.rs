@@ -247,6 +247,12 @@ pub fn chat_flag(text: &str, key: &str) -> Option<bool> {
     None
 }
 
+fn kakao_images_enabled(text: &str) -> bool {
+    toml::from_str::<toml::Table>(text).ok()
+        .and_then(|document| document.get("features")?.get("chat_kakao_images")?.as_bool())
+        .unwrap_or(false)
+}
+
 /// The hub's settings: the defaults, with the user's `[chat]` values over them.
 pub fn hub_config(environment: &Environment) -> HubConfig {
     hub_config_in(&environment.user_config(), &environment.dir())
@@ -558,8 +564,12 @@ pub async fn serve_with_dirs(
     };
     let hub_airgap = airgapped_fn.clone();
     let mut settings = settings;
+    let mut kakao_images = false;
     if kakao_config.is_some() {
-        settings.adapter_answer.insert(crate::kakao::ADAPTER.to_string(), kakao_answer_bound(&std::fs::read_to_string(&user_config).unwrap_or_default()));
+        let text = std::fs::read_to_string(&user_config).unwrap_or_default();
+        kakao_images = kakao_images_enabled(&text);
+        settings.kakao_image_delivery = kakao_images && hooks_config.as_ref().is_some_and(|hooks| hooks.media_origin.is_some());
+        settings.adapter_answer.insert(crate::kakao::ADAPTER.to_string(), kakao_answer_bound(&text));
     }
     let mut hub = Hub::new(settings, agent, Box::new(move || (hub_airgap)()));
     if accounts {
@@ -657,22 +667,30 @@ pub async fn serve_with_dirs(
     // The hooks listener (spec §4): only when `ragon-admin remote hooks on` left a complete, private
     // setup; otherwise no socket is opened. It answers nothing unless the Kakao adapter is on.
     let mut hooks_handler = crate::hooks::refuse_all();
+    let mut hooks_media = None;
     let mut kakao_transport = None;
     if let Some(config) = kakao_config {
-        if hooks_config.is_none() {
-            eprintln!("ragon chat: KakaoTalk is set up but the hooks listener is not: run `ragon-admin remote hooks on`; no Kakao request can arrive.");
-        } else {
+        if let Some(hooks) = &hooks_config {
             let (out_tx, out_rx) = mpsc::unbounded_channel();
-            let options = crate::kakao::Options { accounts, ..crate::kakao::Options::new(&config) };
+            let options = crate::kakao::Options {
+                accounts,
+                images: kakao_images,
+                airgapped: airgapped_fn.clone(),
+                media_base: hooks.media_origin.clone(),
+                ..crate::kakao::Options::new(&config)
+            };
             let (tx, rx) = mpsc::channel(crate::kakao::INBOUND_CAPACITY);
             let adapter = crate::kakao::Kakao::new(dir.clone(), &config, tx, options);
             hooks_handler = adapter.handler();
+            hooks_media = adapter.media();
             kakao_transport = Some((adapter, out_tx, out_rx, rx));
+        } else {
+            eprintln!("ragon chat: KakaoTalk is set up but the hooks listener is not: run `ragon-admin remote hooks on`; no Kakao request can arrive.");
         }
     }
     let hooks = match hooks_config {
         None => None,
-        Some(config) => match crate::hooks::start(config, hooks_handler).await {
+        Some(config) => match crate::hooks::start_with_media(config, hooks_handler, hooks_media).await {
             Ok(listener) => {
                 eprintln!("ragon chat: hooks listener on {}", listener.address);
                 Some(listener)
@@ -2072,6 +2090,15 @@ approval_timeout_s = 81
         let text = "approval_timeout_s = 5\n[chat]\napproval_timeout_s = 120 # two minutes\n[other]\nmax_threads_listed = 3\n";
         assert_eq!(chat_setting(text, "approval_timeout_s"), Some(120));
         assert_eq!(chat_setting(text, "max_threads_listed"), None);
+    }
+
+    #[test]
+    fn kakao_image_switch_requires_an_explicit_true_in_features() {
+        assert!(kakao_images_enabled("[features]\nchat_kakao_images = true\n"));
+        assert!(!kakao_images_enabled(""));
+        assert!(!kakao_images_enabled("[features]\nchat_kakao_images = false\n"));
+        assert!(!kakao_images_enabled("[chat]\nchat_kakao_images = true\n"));
+        assert!(!kakao_images_enabled("[features]\nchat_kakao_images = 'true'\n"));
     }
 
     #[test]

@@ -213,6 +213,8 @@ pub struct HubConfig {
     /// A shorter answer bound for one adapter (KakaoTalk's callback window, KAKAO_WECHAT §5.4);
     /// never longer than the shared one.
     pub adapter_answer: std::collections::BTreeMap<String, Duration>,
+    /// KakaoTalk can offer images when enabled and the public hooks origin is known.
+    pub kakao_image_delivery: bool,
 }
 
 impl HubConfig {
@@ -232,6 +234,7 @@ impl HubConfig {
             grace: Duration::from_millis(limits::GRACE_MS),
             final_budget: Duration::from_millis(limits::FINAL_BUDGET_MS),
             adapter_answer: std::collections::BTreeMap::new(),
+            kakao_image_delivery: false,
         }
     }
 }
@@ -543,6 +546,7 @@ const MAX_OFFERS: usize = 3;
 pub fn file_limit(adapter: &str) -> u64 {
     match adapter {
         "telegram" => 50 * 1024 * 1024,
+        "kakao" => crate::kakao::MAX_IMAGE_OUT as u64,
         _ => 20 * 1024 * 1024,
     }
 }
@@ -1612,12 +1616,13 @@ impl Hub {
     /// uploads; one too large for the messenger is named and kept.
     async fn offer_files(&mut self, chat: &str, thread: &str, since_ms: u64, answer: &str) {
         // Files out of WeChat are KW5: none is offered until then.
-        if self.airgapped || adapter_of(chat) == "wechat" {
+        let adapter = adapter_of(chat);
+        if self.airgapped || adapter == "wechat" || (adapter == "kakao" && !self.config.kakao_image_delivery) {
             return;
         }
         let Ok(files) = self.agent_for(chat).made_files(thread, since_ms.saturating_sub(1_000)).await else { return };
         let uploaded = self.uploaded.get(thread).cloned().unwrap_or_default();
-        let limit = file_limit(adapter_of(chat));
+        let limit = file_limit(adapter);
         let mut offered = 0;
         for file in files {
             let base = file.name.rsplit('/').next().unwrap_or(&file.name).to_string();
