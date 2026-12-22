@@ -983,13 +983,17 @@ export async function main(options: MainOptions): Promise<void> {
         try {
           if (message.type === "handoff/send") {
             if (hub.shown(String(own.webContents.id)) !== message.thread) throw new Error("Open the chat before handing it off.");
+            const confirmation = await dialog.showMessageBox(own, {
+              type: "question", buttons: ["Save handoff", "Cancel"], defaultId: 0, cancelId: 1,
+              message: "Hand off this chat to another computer?",
+              detail: "This stops its running turn and saves pending changes in a local Git stash. The handoff file contains chat history and project changes. Share it only with its intended recipient.",
+            });
+            if (confirmation.response !== 0) return null;
             const picked = await dialog.showSaveDialog(own, {
               title: "Hand off to another computer", defaultPath: "chat.ragon-handoff", filters,
-              message: "Share this file only with its intended recipient. It contains chat history and project changes. Saving it stops the turn and saves pending changes in a local Git stash.",
             });
-            if (picked.canceled || !picked.filePath) return false;
-            await server.duringHandoff(message.thread, () => handoff.send(home, request, message.thread, message.cwd, picked.filePath!));
-            return true;
+            if (picked.canceled || !picked.filePath) return null;
+            return await server.duringHandoff(message.thread, () => handoff.send(home, request, message.thread, message.cwd, picked.filePath!));
           }
           const picked = await dialog.showOpenDialog(own, { title: "Open a chat handoff", properties: ["openFile"], filters });
           if (picked.canceled || !picked.filePaths[0]) return null;

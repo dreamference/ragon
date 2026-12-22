@@ -2366,11 +2366,13 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       if (direction === "send") {
         if (!selected || !workFolder) return;
         const threadId = selected.thread.id;
-        if (await bridge.chatHandoff.send(threadId, workFolder)) {
-          dispatch({ type: "archived", threadId });
-          setGitTick((tick) => tick + 1);
-          notice("Handoff saved. Open the file from Run location on the other computer.");
-        }
+        const sent = await bridge.chatHandoff.send(threadId, workFolder);
+        if (!sent) return;
+        if (sent.archived) dispatch({ type: "archived", threadId });
+        setGitTick((tick) => tick + 1);
+        notice(sent.archived
+          ? "Handoff saved. Open the file from Run location on the other computer."
+          : "Handoff saved. This computer could not archive the original chat.");
       } else {
         const threadId = await bridge.chatHandoff.receive();
         if (threadId) {

@@ -56,7 +56,7 @@ function appServer(root: string, name: string, cwd: string, active = false) {
   append("First prompt");
 
   const request = async (method: string, args: unknown) => {
-    const params = args as { threadId?: string; turnId?: string; cwd?: string; path?: string; deferGoalContinuation?: boolean };
+    const params = args as { threadId?: string; turnId?: string; cwd?: string; path?: string; deferGoalContinuation?: boolean; message?: string };
     calls.push(method);
     switch (method) {
       case "thread/read":
@@ -67,6 +67,12 @@ function appServer(root: string, name: string, cwd: string, active = false) {
         expect(params).toEqual({ threadId: id, turnId: "running-turn" });
         activeTurn = false;
         append("Turn interrupted");
+        return { result: {} };
+      case "turn/start":
+        expect(params.threadId).toBe(id);
+        expect(params.cwd).toBe(cwd);
+        expect(archived).toBe(false);
+        append(params.message!);
         return { result: {} };
       case "thread/archive":
         expect(params.threadId).toBe(id);
@@ -86,7 +92,7 @@ function appServer(root: string, name: string, cwd: string, active = false) {
     }
   };
   return {
-    home, request, calls, id: () => id, archived: () => archived, append,
+    home, request, calls, id: () => id, archived: () => archived,
     history: () => fs.readFileSync(history, "utf8").trim().split("\n").map((line) => JSON.parse(line).message),
     refuseFork: () => { canFork = false; },
   };
@@ -121,7 +127,7 @@ describe("cross-computer chat handoff", () => {
     expect(run(b, "diff")).toContain("+working copy");
     expect(fs.readFileSync(path.join(subB, "image.bin"))).toEqual(binary);
 
-    destination.append("Resumed on destination");
+    await destination.request("turn/start", { threadId: destination.id(), cwd: subB, message: "Resumed on destination" });
     run(b, "commit", "-qm", "Commit staged work");
     write(subB, "code.txt", "returned with more changes\n");
     await send(destination.home, destination.request, destination.id(), subB, file);
