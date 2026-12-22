@@ -103,6 +103,28 @@ fn a_manual_consult_returns_the_advice_and_records_the_call_without_content() {
 }
 
 #[test]
+fn a_manual_packet_over_budget_records_the_skip_without_contacting_the_node() {
+    let stub = Stub::start(Mode::Normal, vec![]);
+    let dir = scratch("ask-over-budget");
+    let mut env = Env::new(&dir.join("advisor"));
+    env.url = Some(stub.url());
+    env.cap_chars = 512;
+    assert_eq!(ask(&env, &"é".repeat(1_000), &dir), Err("advisor packet exceeds the size limit".to_string()));
+
+    let log = std::fs::read_to_string(env.home.join("manual.log")).unwrap();
+    assert_eq!(log.lines().count(), 1);
+    assert!(log.trim_end().ends_with("manual skipped advisor packet exceeds the size limit"));
+    let calls = std::fs::read_to_string(env.home.join("calls.jsonl")).unwrap();
+    assert_eq!(calls.lines().count(), 1);
+    let record: serde_json::Value = serde_json::from_str(calls.trim_end()).unwrap();
+    assert_eq!(record["session"], "manual");
+    assert_eq!(record["kind"], "manual");
+    assert_eq!(record["outcome"], "skipped");
+    assert_eq!(record["round"], 1);
+    assert!(stub.requests().is_empty());
+}
+
+#[test]
 fn a_manual_consult_that_gets_no_answer_returns_the_reason_and_logs_it() {
     let dir = scratch("ask-fail");
     let mut env = Env::new(&dir.join("advisor"));

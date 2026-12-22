@@ -92,10 +92,14 @@ fn oversized_rollout_skips_even_when_the_prefix_would_trigger_a_consult() {
     drop(file);
     let input = json!({"session_id": "s1", "transcript_path": path, "cwd": b.dir});
 
-    let answer = run_hook(Event::PostToolUse, &input.to_string(), &b.env, &|_, _| String::new());
-    assert_eq!(answer, None);
-    assert_eq!(stub.completions(), 0);
+    for event in [Event::PostToolUse, Event::PostToolUse, Event::Stop] {
+        assert_eq!(run_hook(event, &input.to_string(), &b.env, &|_, _| String::new()), None);
+    }
+    assert!(stub.requests().is_empty());
     assert!(calls(&b).is_empty());
+    let log = session_log(&b);
+    assert_eq!(log.len(), 1);
+    assert!(log[0].ends_with("transcript skipped advisor transcript exceeds the 16 MiB size limit"));
 }
 
 #[test]
@@ -105,23 +109,64 @@ fn packet_over_budget_with_verbatim_user_text_skips_the_consult() {
     b.env.cap_chars = 512;
     let mut lines = failing_rollout(3);
     lines[0] = user(&"é".repeat(1_000));
-    let answer = hook(&b, Event::PostToolUse, &lines, false);
-    assert_eq!(answer, None);
-    assert_eq!(stub.completions(), 0);
-    assert!(calls(&b).is_empty());
+    assert_eq!(hook(&b, Event::PostToolUse, &lines, false), None);
+    let records = calls(&b);
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0]["outcome"], "skipped");
+    assert_eq!(records[0]["kind"], "stuck");
+    assert_eq!(records[0]["round"], 1);
+    let log = session_log(&b);
+    assert_eq!(log.len(), 1);
+    assert!(log[0].ends_with("stuck skipped advisor packet exceeds the size limit"));
+
+    lines.push(call("retry", "pytest tests/test_parser.py"));
+    lines.push(output("retry", 1, "still failing"));
+    assert_eq!(hook(&b, Event::PostToolUse, &lines, false), None);
+    assert_eq!(calls(&b), records);
+    assert_eq!(session_log(&b), log);
+    assert!(stub.requests().is_empty());
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    assert!(std::process::Command::new("git").args(args).current_dir(dir).status().unwrap().success());
+}
+
+#[test]
+fn verdict_packet_over_budget_does_not_retry_the_same_diff() {
+    let stub = Stub::start(Mode::Normal, vec![]);
+    let mut b = session_box(&stub);
+    b.env.cap_chars = 512;
+    git(&b.dir, &["init", "--quiet"]);
+    let path = b.dir.join("tracked.txt");
+    std::fs::write(&path, "original\n").unwrap();
+    git(&b.dir, &["add", "--", "tracked.txt"]);
+    std::fs::write(&path, "changed\n").unwrap();
+    let lines = [user(&"é".repeat(1_000)), patch("tracked.txt"), assistant("Fixed.")];
+
+    assert_eq!(hook(&b, Event::Stop, &lines, false), None);
+    let records = calls(&b);
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0]["kind"], "verdict");
+    assert_eq!(records[0]["outcome"], "skipped");
+    let log = session_log(&b);
+    assert_eq!(log.len(), 1);
+    assert!(log[0].ends_with("verdict skipped advisor packet exceeds the size limit"));
+
+    b.env.cap_chars = Env::new(&b.env.home).cap_chars;
+    assert_eq!(hook(&b, Event::Stop, &lines, false), None);
+    assert_eq!(calls(&b), records);
+    assert_eq!(session_log(&b), log);
+    assert!(stub.requests().is_empty());
 }
 
 #[test]
 fn hook_sends_both_ends_of_a_large_git_diff() {
     let stub = Stub::start(Mode::Normal, vec![]);
     let b = session_box(&stub);
-    let git = |args: &[&str]| {
-        assert!(std::process::Command::new("git").args(args).current_dir(&b.dir).status().unwrap().success());
-    };
-    git(&["init", "--quiet"]);
+    git(&b.dir, &["init", "--quiet"]);
     let path = b.dir.join("large.txt");
     std::fs::write(&path, "original\n").unwrap();
-    git(&["add", "--", "large.txt"]);
+    git(&b.dir, &["add", "--", "large.txt"]);
     std::fs::write(&path, format!("first marker\n{}\nlast marker\n", "é".repeat(50_000))).unwrap();
 
     hook(&b, Event::PostToolUse, &failing_rollout(3), false);

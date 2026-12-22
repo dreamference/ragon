@@ -10,6 +10,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 /// Session files older than this are removed when the advisor next saves (retention: 30 days; the
 /// call record, which holds no content, stays).
 pub const RETENTION: Duration = Duration::from_secs(30 * 86_400);
+const TRANSCRIPT_LIMIT_MARKER: &str = ".transcript-limit";
 
 /// The name a failing command goes by in the saved state: a hash, never the command text, which may
 /// carry a secret (AD1 F4). The text is kept in memory only, for the question to the advisor.
@@ -147,12 +148,12 @@ impl Store {
         self.prune(RETENTION);
     }
 
-    /// Removes session state and logs not touched for `age` (never `calls.jsonl`).
+    /// Removes session records not touched for `age` (never `calls.jsonl`).
     pub fn prune(&self, age: Duration) {
         let Ok(entries) = fs::read_dir(&self.root) else { return };
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().to_string();
-            if !(name.ends_with(".state.json") || name.ends_with(".log")) {
+            if !(name.ends_with(".state.json") || name.ends_with(".log") || name.ends_with(TRANSCRIPT_LIMIT_MARKER)) {
                 continue;
             }
             let old = entry.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|e| e > age);
@@ -173,6 +174,17 @@ impl Store {
     pub fn log(&self, session: &str, kind: &str, outcome: &str, reason: &str) {
         let reason: String = reason.replace('\n', " ").chars().take(500).collect();
         self.append(&format!("{}.log", safe(session)), &format!("{} {kind} {outcome} {reason}", iso(now())));
+    }
+
+    pub(crate) fn log_transcript_limit(&self, session: &str) {
+        private_dir(&self.root);
+        // Only the hook that creates the marker logs the skip, even if hooks overlap.
+        let marker = self.root.join(format!("{}{TRANSCRIPT_LIMIT_MARKER}", safe(session)));
+        if fs::File::create_new(&marker).is_ok() {
+            set_mode(&marker, 0o600);
+            self.log(session, "transcript", "skipped", "advisor transcript exceeds the 16 MiB size limit");
+            self.prune(RETENTION);
+        }
     }
 
     /// One line in the local call record: when, how long, what came of it; no content.
