@@ -3721,7 +3721,7 @@ async fn ask_takes_a_selected_row_the_node_finds_in_its_own_list() {
 
 #[tokio::test]
 async fn ask_answers_a_group_rename_with_the_groups_list_and_changes_nothing() {
-    for (n, words) in ["Rename this group.", "Rename the group eng to Staff."].into_iter().enumerate() {
+    for (n, words) in ["Rename this group.", "Rename the group eng to Staff.", "Rename this group from eng to Staff."].into_iter().enumerate() {
         let (model, _) = local_model(r#"{"answer": "Groups cannot be renamed.", "refuse": true, "propose": {"action": "node.group.remove", "node": "11111111-1111-4111-8111-111111111111", "inputs": {"group": "eng"}}}"#).await;
         let env = env_with_model(&format!("ask-group-rename-{n}"), true, &[], Some(model)).await;
         with_lists(&env);
