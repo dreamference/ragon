@@ -239,6 +239,12 @@ def _check_migration_and_undo(
         assert completed.read_text() == "undo\n"
 
 
+def _rollback_node(node_id: str) -> None:
+    rolled = _run_admin("update.rollback")
+    assert rolled["ok"], rolled
+    assert rolled["fields"]["items"][0]["id"] == node_id
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux node installer and Night Shift timer")
 def test_linux_node_update_migrates_from_the_installed_venv_and_can_roll_back(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -257,7 +263,8 @@ def test_linux_node_update_migrates_from_the_installed_venv_and_can_roll_back(
     monkeypatch.setattr(codex_branded_builder, "INSTALL_DIR", str(install_dir))
     node_id = NodeIdentity.ensure()
     env = _installer_environment(tmp_path, home, monkeypatch)
-    _install_node(home, _node_bundle(tmp_path / "old", "9.9.8"), env)
+    old_bundle = _node_bundle(tmp_path / "old", "9.9.8")
+    _install_node(home, old_bundle, env)
     venv = home / ".local/share/dreamference/venv"
     admin = home / ".local/bin/ragon-admin"
     assert admin.resolve() == venv / "bin/ragon-admin"
@@ -285,11 +292,14 @@ def test_linux_node_update_migrates_from_the_installed_venv_and_can_roll_back(
     assert _venv_version(venv) == f"{venv} 9.9.9"
     assert subprocess.check_output([binary, "--version"], text=True).strip() != old_binary_version
     assert _digest(sibling) != old_sibling
-    rolled = _run_admin("update.rollback")
-    assert rolled["ok"], rolled
-    assert rolled["fields"]["items"][0]["id"] == node_id
+    _rollback_node(node_id)
     assert subprocess.check_output([binary, "--version"], text=True).strip() == old_binary_version
     assert _digest(binary) == old_launcher
     assert _digest(sibling) == old_sibling
     assert _venv_version(venv) == f"{venv} 9.9.9"
+
+    # Admin rolls back the binaries. The release installer also supports restoring the wheel.
+    _install_node(home, old_bundle, env)
+    assert _venv_version(venv) == f"{venv} 9.9.8"
     assert timer.is_file()
+    assert (night / UPDATE_MIGRATION_DONE).read_text() == "undo\n"
