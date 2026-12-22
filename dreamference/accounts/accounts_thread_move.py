@@ -26,6 +26,7 @@ import os
 import shutil
 import sqlite3
 import subprocess
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, Final
 
@@ -54,6 +55,7 @@ SESSION_META: Final[str] = "session_meta"
 ALREADY: Final[str] = "already"
 LINK: Final[str] = "-> "
 SESSIONS_MARK: Final[str] = "/sessions/"
+PARENT_SEGMENT: Final[str] = ".."
 INDEX_FILES: Final[tuple[tuple[str, str], ...]] = (
     ("session_index.jsonl", "id"),
     ("history.jsonl", "session_id"),
@@ -185,6 +187,7 @@ class AccountsThreadMove:
             cls._refuse_open(home, root)
         before = {"home": cls.manifest(home), "root": cls.manifest(root)}
         items = {thread: cls._items(home, thread) for thread in threads}
+        cls._check_rollout_targets(items, root)
         result: dict[str, Any] = {
             "home": str(home),
             "root": str(root),
@@ -230,6 +233,8 @@ class AccountsThreadMove:
         home, root, backup = Path(record["home"]), Path(record["root"]), Path(record["backup"])
         if not backup.is_dir():
             raise AccountsError(f"no backup at {backup}: this manifest records no move")
+        files = cls._checked_rollout_path(backup, "files")
+        cls._check_rollout_targets(record["moved"], home, root, files)
         cls._refuse_open(home, root)
         cls._restore(home, root, backup, record["moved"])
         now = cls.manifest(home)
@@ -249,8 +254,11 @@ class AccountsThreadMove:
             target), `rows` (database/table -> count) and `lines` (index file -> line count).
         """
         files: dict[str, str] = {}
-        for top in ("ask", "sessions", "shell_snapshots"):
-            files.update(cls._tree(home, home / top))
+        files.update(cls._tree(home, home / "ask"))
+        for path in cls._session_paths(home, "*"):
+            if path.is_file():
+                files[path.relative_to(home).as_posix()] = cls._digest(path)
+        files.update(cls._tree(home, home / "shell_snapshots"))
         rows: dict[str, int] = {}
         threads: list[str] = []
         for path in cls._databases(home):
@@ -273,7 +281,7 @@ class AccountsThreadMove:
     def _signal_threads(cls, home: Path) -> dict[str, dict[str, str]]:
         """Every thread whose rollout says a Signal bridge started it: id -> rollout, created."""
         found: dict[str, dict[str, str]] = {}
-        for rollout in sorted((home / "sessions").rglob("rollout-*.jsonl")):
+        for rollout in cls._session_paths(home, "rollout-*.jsonl"):
             meta = cls._session_meta(rollout)
             if meta.get("originator") in SIGNAL_ORIGINATORS and isinstance(meta.get("id"), str):
                 found[meta["id"]] = {
@@ -401,10 +409,41 @@ class AccountsThreadMove:
         normalized = recorded.replace("\\", "/")
         if SESSIONS_MARK in normalized:
             rel = "sessions/" + normalized.rsplit(SESSIONS_MARK, 1)[1]
-            if (home / rel).is_file():
+            if cls._checked_rollout_path(home, rel).is_file():
                 return rel
-        found = sorted((home / "sessions").rglob(f"rollout-*-{thread}.jsonl"))
-        return found[0].relative_to(home).as_posix() if found else ""
+        found = next(cls._session_paths(home, f"rollout-*-{thread}.jsonl"), None)
+        return found.relative_to(home).as_posix() if found else ""
+
+    @classmethod
+    def _session_paths(cls, home: Path, pattern: str) -> Iterator[Path]:
+        """Yield checked paths from the sessions tree in manifest order."""
+        sessions = cls._checked_rollout_path(home, "sessions")
+        for path in sorted(sessions.rglob(pattern)):
+            yield cls._checked_rollout_path(home, path.relative_to(home).as_posix())
+
+    @classmethod
+    def _checked_rollout_path(cls, home: Path, rel: str) -> Path:
+        """Return a move path with no traversal or filesystem redirection below its base."""
+        relative = Path(rel)
+        message = "rollout path leaves or redirects within the account's sessions directory"
+        if relative.anchor or PARENT_SEGMENT in relative.parts:
+            raise AccountsError(message)
+        path = home / relative
+        try:
+            redirected = path.resolve() != home.resolve() / relative
+        except (OSError, RuntimeError, ValueError) as error:
+            raise AccountsError(message) from error
+        if redirected:
+            raise AccountsError(message)
+        return path
+
+    @classmethod
+    def _check_rollout_targets(cls, items: dict[str, dict[str, Any]], *homes: Path) -> None:
+        """Check each rollout path where it will be copied, restored, or removed."""
+        rollouts = {rel.replace("\\", "/") for item in items.values() for rel in item["files"]}
+        for home, rel in itertools.product(homes, sorted(rollouts)):
+            if rel.startswith("sessions/"):
+                cls._checked_rollout_path(home, rel)
 
     @classmethod
     def _copy(cls, home: Path, root: Path, thread: str, item: dict[str, Any]) -> None:
