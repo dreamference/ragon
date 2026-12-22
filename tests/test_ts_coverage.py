@@ -472,3 +472,51 @@ def test_file_and_ancestor_directory_collisions_fail(tmp_path):
         "desktop/ui/src/admin/a.ts",
         "desktop/ui/src/admin.tsx",
     ]
+
+
+# ESC, CR, LF, C1 CSI, line separator and bidi override.
+HOSTILE: Final = "\x1b[2J\r\n::error::forged\x9b\u2028\u202e"
+ESCAPED: Final = "\\x1b[2J\\r\\n::error::forged\\x9b\\u2028\\u202e"
+
+
+def assert_inert(result: subprocess.CompletedProcess, reason: str) -> None:
+    """Exit 2 with one printable stderr line that still names the offending key."""
+    assert result.returncode == 2
+    assert not result.stdout
+    assert result.stderr.endswith("\n")
+    assert result.stderr[:-1].isprintable(), repr(result.stderr)
+    assert reason in result.stderr
+    assert ESCAPED in result.stderr
+
+
+def test_report_keys_cannot_forge_diagnostic_lines(tmp_path):
+    ui = "/work/x/desktop/ui"
+    zero = entry((0, 0), (0, 0))
+    cases = {
+        "is outside": [f"/elsewhere/{HOSTILE}.ts"],
+        "is outside desktop/ui/src": [f"desktop/ui/{HOSTILE}.ts"],
+        "file scope": [f"{ui}/src/{HOSTILE}.js"],
+        "is excluded": [f"{ui}/src/{HOSTILE}.test.ts"],
+        "ancestor directory": [f"{ui}/src/{HOSTILE}.ts", f"{ui}/src/{HOSTILE}.ts/a.ts"],
+    }
+    for reason, keys in cases.items():
+        data = {"total": zero, **dict.fromkeys(keys, zero)}
+        assert_inert(run("ts:desktop-ui", data, tmp_path), reason)
+    data = {"total": zero, f"{ui}/src/{HOSTILE}.ts": {"lines": metric(0, 0)}}
+    assert_inert(run("ts:desktop-ui", data, tmp_path), "missing branches metric")
+
+
+def test_python_report_keys_cannot_forge_diagnostic_lines(tmp_path):
+    summary = {"num_statements": 1, "covered_lines": 2}
+    data = {
+        "meta": {"branch_coverage": False},
+        "files": {f"dreamference/config/{HOSTILE}.py": {"summary": summary}},
+    }
+    path = tmp_path / "python.json"
+    path.write_text(json.dumps(data))
+    result = subprocess.run(
+        [sys.executable, SCRIPT, "table", "--python-json", str(path)],
+        capture_output=True,
+        text=True,
+    )
+    assert_inert(result, "covered count exceeds total")
