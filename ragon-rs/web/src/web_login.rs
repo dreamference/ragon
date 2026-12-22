@@ -374,19 +374,38 @@ impl Login {
     }
 
     /// The answer to the app-server's `account/chatgptAuthTokens/refresh` request `id`: a refresh
-    /// at the primary with the session's refresh token, keeping the new set.
+    /// at the primary with the session's refresh token, keeping the new set. The primary's answer
+    /// changes only the session the refresh started from: a sign-out or a sign-in made while it was
+    /// on its way stands.
     pub async fn refresh_answer(&self, id: Value) -> Value {
         let held = self.handoff.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
         let failed = |message: &str| json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32001, "message": message } });
+        let tokens = |access: &str, identity: &Identity| {
+            json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": { "accessToken": access, "chatgptAccountId": identity.user_id, "chatgptPlanType": identity.role },
+            })
+        };
         let Some(held) = held else {
             return failed("No one is signed in to ragon web.");
+        };
+        // The session changed meanwhile: the same account's newer token answers, nothing else.
+        let changed = |now: Option<Handoff>| match now {
+            Some(now) if now.identity.user_id == held.identity.user_id && now.access_token != held.access_token => {
+                tokens(&now.access_token, &now.identity)
+            }
+            Some(_) => failed("The session changed while it was renewed."),
+            None => failed("No one is signed in to ragon web."),
         };
         let fields = [("grant_type", "refresh_token"), ("refresh_token", held.refresh_token.as_str()), ("client_id", CLIENT_ID)];
         let set = match self.token(&fields).await {
             Ok((200, set)) => set,
             Ok(_) => {
-                self.clear_session();
-                return failed("The session ended: sign in again.");
+                return match self.replace_session(&held, None) {
+                    Ok(()) => failed("The session ended: sign in again."),
+                    Err(now) => changed(now),
+                };
             }
             Err(reason) => return failed(&reason),
         };
@@ -394,18 +413,29 @@ impl Login {
             return failed("The authentication server sent no token.");
         };
         let refresh = set.get("refresh_token").and_then(Value::as_str).unwrap_or(&held.refresh_token);
-        *self.handoff.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
-            Some(Handoff {
-                access_token: access.to_string(),
-                refresh_token: refresh.to_string(),
-                browser_refresh: held.browser_refresh.clone(),
-                identity: held.identity.clone(),
-            });
-        json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "result": { "accessToken": access, "chatgptAccountId": held.identity.user_id, "chatgptPlanType": held.identity.role },
-        })
+        let next = Handoff {
+            access_token: access.to_string(),
+            refresh_token: refresh.to_string(),
+            browser_refresh: held.browser_refresh.clone(),
+            identity: held.identity.clone(),
+        };
+        match self.replace_session(&held, Some(next)) {
+            Ok(()) => tokens(access, &held.identity),
+            Err(now) => changed(now),
+        }
+    }
+
+    /// Puts `next` where the session `started` still is. A session signed out, replaced or renewed
+    /// since is left as it is and returned.
+    fn replace_session(&self, started: &Handoff, next: Option<Handoff>) -> Result<(), Option<Handoff>> {
+        let mut held = self.handoff.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        match held.as_ref() {
+            Some(now) if now.access_token == started.access_token && now.refresh_token == started.refresh_token => {
+                *held = next;
+                Ok(())
+            }
+            now => Err(now.cloned()),
+        }
     }
 }
 
