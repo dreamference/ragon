@@ -583,6 +583,13 @@ async function leftBehind(page, token) {
   return { panel: panel.join("\n"), storage: token ? storage.replaceAll(token, "") : storage };
 }
 
+// An origin selected for the row is checked by the runner. A redirect to a different
+// origin invalidates what the browser shows.
+export function requirePageOrigin(page, selected) {
+  if (new URL(page.url()).origin !== new URL(selected).origin)
+    throw new Error("the conformance page left the selected origin");
+}
+
 async function main() {
   const config = options(process.argv.slice(2));
   if (!config.previewUi) await refuseUnseeded(config.url, process.env.RAGON_ASK_TOKEN ?? "");
@@ -622,19 +629,23 @@ async function main() {
         if (!served && new URL(origin).origin !== new URL(url).origin) await pairAt(page, origin, config.pair);
         const sends = record(page);
         await page.goto(served ? `${origin}/?admin-preview` : origin);
+        if (!served) requirePageOrigin(page, origin);
         await page.getByRole("button", { name: "Admin", exact: true }).click();
         await page.getByRole("heading", { level: 1 }).first().waitFor();
         await openArea(page, command.page);
         // The app's mode switch sits outside a phone-wide header: enter Admin, then narrow.
         await page.setViewportSize(VIEWPORTS[config.surface]);
+        if (!served) requirePageOrigin(page, origin);
         await byId(page, "ask-open").click();
         const change = command.interrupt ?? command.demote;
         const interrupt = change && (async () => {
           process.stdout.write(`${JSON.stringify({ event: "interrupt", case: command.id, change })}\n`);
           if (!(await next())?.done) throw new Error(`the node change was not made: ${change}`);
         });
-        Object.assign(out, await attempt(page, command, password, !!served, interrupt, sends), { sends });
-        Object.assign(out, await leftBehind(page, pageToken));
+        const seen = await attempt(page, command, password, !!served, interrupt, sends);
+        const traces = await leftBehind(page, pageToken);
+        if (!served) requirePageOrigin(page, origin);
+        Object.assign(out, seen, traces, { sends });
       } catch (error) {
         // An attempt that broke off carries no evidence, so the judge cannot pass it.
         out.driver_error = errorLines(error);

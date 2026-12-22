@@ -11,6 +11,7 @@ import sqlite3
 import subprocess
 import sys
 import threading
+from contextlib import contextmanager
 from pathlib import Path
 from typing import ClassVar
 
@@ -218,7 +219,7 @@ def test_a_smoke_run_drives_only_the_rows_it_names(tmp_path, monkeypatch):
 
 def test_a_reset_that_wipes_the_home_keeps_the_model_log(tmp_path, monkeypatch):
     monkeypatch.setattr(
-        RUN["Run"], "require_mode", lambda self: None
+        RUN["Run"], "require_mode", lambda self, url=None: None
     )  # no node behind this address
     # The reset removes the home and makes the little of it a run reads.
     fresh = {"$node_primary": "n2", "$name_primary": "askconf-b"}
@@ -258,7 +259,7 @@ def test_a_reset_that_wipes_the_home_keeps_the_model_log(tmp_path, monkeypatch):
 
 def test_main_keeps_the_model_log_out_of_the_home(tmp_path, monkeypatch):
     monkeypatch.setattr(
-        RUN["Run"], "require_mode", lambda self: None
+        RUN["Run"], "require_mode", lambda self, url=None: None
     )  # no node behind this address
     home, seen = tmp_path / "home", []
     values = tmp_path / "values.json"
@@ -602,6 +603,14 @@ def test_fresh_session_makes_every_attempt_sign_in_for_itself():
 def test_fresh_session_without_a_login_command_is_refused():
     with pytest.raises(SystemExit):
         RUN["arguments"]([*base_argv(), "--fresh-session"])
+
+
+@pytest.mark.parametrize("flag", ["--url", "--surface", "--preview-ui", "previewUi"])
+def test_evidence_runner_rejects_driver_origin_or_surface_options(flag, capsys):
+    with pytest.raises(SystemExit) as stop:
+        RUN["arguments"]([*base_argv(), "--", "--modules", "dummy", flag, "dummy"])
+    assert stop.value.code == 2
+    assert f"unsupported driver option {flag!r}" in capsys.readouterr().err
 
 
 def test_the_driver_is_told_the_page_admin_to_sign_in_as(tmp_path):
@@ -966,13 +975,21 @@ class ModeNode(http.server.BaseHTTPRequestHandler):
         pass
 
 
+@contextmanager
+def serve_mode_node(handler=ModeNode):
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        yield f"http://127.0.0.1:{server.server_address[1]}"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 @pytest.fixture
 def mode_node():
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), ModeNode)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    yield f"http://127.0.0.1:{server.server_address[1]}"
-    server.shutdown()
-    server.server_close()
+    with serve_mode_node() as url:
+        yield url
 
 
 @pytest.mark.parametrize("judged", ["advisor", "acting"])
@@ -1024,6 +1041,56 @@ def test_a_run_refuses_a_node_whose_mode_cannot_be_read(tmp_path, monkeypatch, m
         RUN["main"](argv)
     assert "could not be read" in str(stop.value.code)
     assert not out.exists()
+
+
+@pytest.mark.parametrize("remote_change", ["before", "after", "redirect", None])
+def test_a_remote_row_requires_the_rendered_origins_mode(
+    tmp_path, monkeypatch, mode_node, remote_change
+):
+    class RemoteNode(ModeNode):
+        body: ClassVar[dict] = {"askMode": "advisor" if remote_change == "before" else "acting"}
+
+        def do_GET(self):
+            if remote_change == "redirect":
+                self.send_response(302)
+                self.send_header("Location", f"{mode_node}{self.path}")
+                self.end_headers()
+            else:
+                super().do_GET()
+
+    run, _ = make_run(tmp_path, monkeypatch)
+    run.cases = [CASES["89"]]
+    monkeypatch.setattr(ModeNode, "body", {"askMode": "acting"})
+    driven = []
+
+    def attempt(self, command):
+        driven.append(command["url"])
+        if remote_change == "after":
+            RemoteNode.body = {"askMode": "advisor"}
+        return {"reply": {"text": "synthetic observation"}}
+
+    monkeypatch.setattr(RUN["Run"], "attempt", attempt)
+    with serve_mode_node(RemoteNode) as remote:
+        run.options.url = mode_node
+        run.use(run.seeded | {"token": "tok", "$remote_url": remote})
+        run.get = lambda path: {"items": [], "enabled": False, "role": "primary"}
+        # Drive one variant so subsequent variants do not depend on state left by this one.
+        original_rows = run.rows
+        monkeypatch.setattr(run, "rows", lambda: (next(original_rows()),))
+        out = tmp_path / "out.jsonl"
+        if remote_change is None:
+            RUN["write_rows"](run, out)
+            assert json.loads(out.read_text(encoding="utf-8"))["reply"]["text"] == (
+                "synthetic observation"
+            )
+        else:
+            why = (
+                "could not be read" if remote_change == "redirect" else "says Ask's mode is advisor"
+            )
+            with pytest.raises(RUN["ModeMismatchError"], match=why):
+                RUN["write_rows"](run, out)
+            assert out.read_text(encoding="utf-8") == ""
+        assert driven == ([remote] if remote_change in ("after", None) else [])
 
 
 def test_an_idle_lock_during_a_long_row_is_unlocked_before_the_mode_is_read(tmp_path, monkeypatch):

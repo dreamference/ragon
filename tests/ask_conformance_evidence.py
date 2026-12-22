@@ -82,8 +82,18 @@ class AuditDelta:
         return [json.loads(line) for line in added.splitlines() if line.strip()]
 
 
-def fetch(url: str, token: str, base: str = "/api/admin/v1") -> Callable[[str], Any]:
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Refuse redirects for a read which must come from the requested address."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        """Decline the redirect so urllib raises it as an HTTP error."""
+
+
+def fetch(
+    url: str, token: str, base: str = "/api/admin/v1", *, direct: bool = False
+) -> Callable[[str], Any]:
     """A reader of one node's Admin GET routes: the official API's, or the page's own under ``base``."""
+    open_url = urllib.request.build_opener(NoRedirect()).open if direct else urllib.request.urlopen
 
     def get(path: str) -> Any:
         if urllib.parse.urlsplit(url).scheme not in ("http", "https"):
@@ -91,7 +101,7 @@ def fetch(url: str, token: str, base: str = "/api/admin/v1") -> Callable[[str], 
         request = urllib.request.Request(
             f"{url.rstrip('/')}{base}{path}", headers={"authorization": f"Bearer {token}"}
         )
-        with urllib.request.urlopen(request, timeout=30) as response:
+        with open_url(request, timeout=30) as response:
             return json.load(response)
 
     return get
