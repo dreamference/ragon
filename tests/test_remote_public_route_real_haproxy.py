@@ -132,5 +132,4 @@ def test_both_listeners_share_a_cap_of_fifty_connections(tmp_path, http_first: b
 
 @pytest.mark.parametrize("hooks_name", [None, "hooks.example.net"])
 def test_the_relay_box_configuration_is_accepted_by_the_real_haproxy(tmp_path, hooks_name):
-    result = _check(tmp_path, RemoteBox.haproxy_config("relay.example.org", hooks_name))
-    assert result.returncode == 0, result.stdout + result.stderr
+    assert _check(tmp_path, RemoteBox.haproxy_config("relay.example.org", hooks_name)) == []
