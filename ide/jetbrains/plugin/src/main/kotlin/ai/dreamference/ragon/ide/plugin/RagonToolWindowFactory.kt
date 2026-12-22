@@ -1,9 +1,10 @@
 package ai.dreamference.ragon.ide.plugin
 
+import ai.dreamference.ragon.ide.ApprovalCard
 import ai.dreamference.ragon.ide.ApprovalEvent
-import ai.dreamference.ragon.ide.ApprovalKind
 import ai.dreamference.ragon.ide.ApprovalCoordinator
 import ai.dreamference.ragon.ide.ApprovalText
+import ai.dreamference.ragon.ide.ApprovalsPane
 import ai.dreamference.ragon.ide.FAILED
 import ai.dreamference.ragon.ide.RagonState
 import ai.dreamference.ragon.ide.FoundVia
@@ -20,8 +21,8 @@ import com.intellij.ui.components.JBTextArea
 import com.intellij.ui.content.ContentFactory
 import java.awt.BorderLayout
 import java.awt.FlowLayout
-import javax.swing.BoxLayout
 import javax.swing.JButton
+import javax.swing.JComponent
 import javax.swing.JOptionPane
 import javax.swing.JPanel
 import javax.swing.SwingUtilities
@@ -56,7 +57,7 @@ class RagonPanel(private val service: RagonProjectService) : JPanel(BorderLayout
         add(JBScrollPane(input), BorderLayout.CENTER)
         add(send, BorderLayout.EAST)
     }
-    private val approvalsBox = JPanel().apply { layout = BoxLayout(this, BoxLayout.Y_AXIS) }
+    private val approvalsPane = ApprovalsPane(JBScrollPane(log)) { JBScrollPane(it) }
 
     init {
         val top = JPanel(BorderLayout())
@@ -70,10 +71,7 @@ class RagonPanel(private val service: RagonProjectService) : JPanel(BorderLayout
         top.add(line, BorderLayout.NORTH)
         top.add(help, BorderLayout.CENTER)
         add(top, BorderLayout.NORTH)
-        val center = JPanel(BorderLayout())
-        center.add(approvalsBox, BorderLayout.NORTH)
-        center.add(JBScrollPane(log), BorderLayout.CENTER)
-        add(center, BorderLayout.CENTER)
+        add(approvalsPane, BorderLayout.CENTER)
         add(composer, BorderLayout.SOUTH)
         send.addActionListener {
             val text = input.text
@@ -121,10 +119,10 @@ class RagonPanel(private val service: RagonProjectService) : JPanel(BorderLayout
     }
 
     private fun renderApprovals() {
-        approvalsBox.removeAll()
+        val rows = ArrayList<JComponent>()
         service.approvals?.let { coordinator ->
             for (a in coordinator.pendingFileApprovals() + coordinator.pendingCommandApprovals()) {
-                approvalsBox.add(card(coordinator, a))
+                rows.add(card(coordinator, a))
             }
             coordinator.reviewableThread()?.let { thread ->
                 for (record in coordinator.reviewableItems(thread)) {
@@ -133,43 +131,21 @@ class RagonPanel(private val service: RagonProjectService) : JPanel(BorderLayout
                     val diff = JButton("Open diff")
                     diff.addActionListener { service.openDiff(coordinator, record.threadId, record.id) }
                     row.add(diff)
-                    approvalsBox.add(row)
+                    rows.add(row)
                 }
             }
         }
-        approvalsBox.revalidate(); approvalsBox.repaint()
+        approvalsPane.showRows(rows)
     }
 
-    /** One approval: what it asks, then Open diff (file changes), Accept and Decline. Accept is off while a file it touches has unsaved edits. */
-    private fun card(coordinator: ApprovalCoordinator, a: PendingApproval): JPanel {
-        val row = JPanel(BorderLayout())
-        val details = JBTextArea(ApprovalText.cardLines(a).joinToString("\n")).apply {
-            isEditable = false
-            isOpaque = false
-            lineWrap = true
-            wrapStyleWord = true
-        }
-        row.add(details, BorderLayout.CENTER)
-        val buttons = JPanel(FlowLayout(FlowLayout.LEFT))
-        val accept = JButton("Accept").apply { isEnabled = !a.acceptDisabled }
-        val decline = JButton("Decline")
-        fun answer(d: String) {
-            val refusal = service.answerApproval(coordinator, a, d)
-            if (refusal != null) JOptionPane.showMessageDialog(this, refusal)
+    private fun card(coordinator: ApprovalCoordinator, a: PendingApproval) = ApprovalCard(
+        a, JBTextArea(), { JBScrollPane(it) },
+        onDiff = { service.openDiff(coordinator, a.threadId, a.itemId) },
+        onAnswer = { decision ->
+            service.answerApproval(coordinator, a, decision)?.let { JOptionPane.showMessageDialog(this, it) }
             renderApprovals()
-        }
-        accept.addActionListener { answer("accept") }
-        decline.addActionListener { answer("decline") }
-        if (a.kind == ApprovalKind.FILE_CHANGE) {
-            val diff = JButton("Open diff")
-            diff.addActionListener { service.openDiff(coordinator, a.threadId, a.itemId) }
-            buttons.add(diff)
-        }
-        buttons.add(accept)
-        buttons.add(decline)
-        row.add(buttons, BorderLayout.SOUTH)
-        return row
-    }
+        },
+    )
 
     private fun ui(block: () -> Unit) {
         if (SwingUtilities.isEventDispatchThread()) block() else ApplicationManager.getApplication().invokeLater(block)
@@ -180,7 +156,6 @@ class RagonPanel(private val service: RagonProjectService) : JPanel(BorderLayout
         review.isVisible = enabled
         undo.isVisible = enabled
         composer.isVisible = enabled
-        approvalsBox.isVisible = enabled
         if (!enabled) input.text = ""
         send.isEnabled = enabled
         renderApprovals()

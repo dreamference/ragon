@@ -21,6 +21,7 @@ val repoRoot = layout.projectDirectory.dir("../../..")
 
 tasks.test {
     useTestNG()
+    systemProperty("java.awt.headless", "true")   // the approval card is laid out without a display
     systemProperty("ragon.repo", repoRoot.asFile.canonicalPath)
     testLogging { events("failed"); exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }
 }

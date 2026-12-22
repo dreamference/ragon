@@ -71,7 +71,7 @@ class ApprovalsTest {
         val r = Rig(); r.c.handleServerMessage(change()); r.c.handleServerMessage(request())
         r.buffers.dirty.add("/work/p/f.txt")
         val view = r.c.pendingFileApprovals().single()
-        assertTrue(view.acceptDisabled); assertEquals("Save or revert f.txt first", view.dirtyMessage)
+        assertFalse(view.acceptDisabled); assertEquals("Save or revert f.txt first", view.dirtyMessage)
         for (d in listOf("accept", "acceptForSession")) {
             val lost = r.c.answerFromDiff("th", "i1", d, 7, r.c.revisionOf("th", "i1")!!) as AnswerResult.Lost
             assertEquals("dirtyBuffer", lost.reason); assertEquals(listOf("f.txt"), lost.dirtyFiles)
