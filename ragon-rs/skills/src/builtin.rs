@@ -88,6 +88,7 @@ mod tests {
         assert!(std::fs::read_to_string(&file).unwrap().starts_with("---\nname: doc"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_file_that_is_already_right_is_not_rewritten_and_a_missing_one_is_restored() {
         use std::os::unix::fs::MetadataExt;
