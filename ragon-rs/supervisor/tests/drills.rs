@@ -237,6 +237,45 @@ fn a_terminated_supervisor_stops_the_engine_and_exits_cleanly() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The local telemetry writer runs in the supervisor exactly while the switch is on: a producer's
+/// record is stored, a clean stop takes the endpoints away, and off makes nothing.
+#[cfg(unix)]
+#[test]
+fn the_supervisor_runs_the_telemetry_writer_only_while_it_is_switched_on() {
+    use ragon_log::telemetry::{Operation, Producer, Record, Severity};
+    for on in [true, false] {
+        let dir = state_dir(if on { "tel-on" } else { "tel-off" });
+        let port = free_port();
+        std::fs::write(dir.join("config.toml"), format!("[features]\ntelemetry = {on}\n")).unwrap();
+        let mut sup = Command::new(SUPERVISOR)
+            .args(["server", "run", "--state-dir"])
+            .arg(&dir)
+            .args(["--port", &port.to_string()])
+            .args(engine_args(port, &[]))
+            .env("CODEX_HOME", &dir)
+            .env("XDG_STATE_HOME", &dir)
+            .spawn()
+            .unwrap();
+        wait_until(30, "healthy engine", || healthy_pid(&dir).is_some());
+        let place = dir.join("dreamference/logs/telemetry");
+        assert_eq!(place.join("engine.sock").exists(), on);
+        let producer = Producer::start(on, "engine", &place).unwrap();
+        let event = Record::event(Operation::registered("engine", "engine.request").unwrap(), Severity::Info, 1);
+        assert_eq!(producer.emit(&event), on);
+        assert!(producer.flush(Duration::from_secs(10)));
+        assert!(Command::new("kill").args(["-TERM", &sup.id().to_string()]).status().unwrap().success());
+        assert!(sup.wait().unwrap().success());
+        if on {
+            assert!(!place.join("engine.sock").exists());
+            let counters = std::fs::read_to_string(place.join("counters.json")).unwrap();
+            assert!(counters.contains("\"written\":1"), "{counters}");
+        } else {
+            assert!(!dir.join("dreamference").exists());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 /// The node's hooks, recorded: one sidecar (a second stand-in, as `ragon web --lan` on a Mac) and
 /// every state the supervisor reports.
 #[cfg(unix)]
