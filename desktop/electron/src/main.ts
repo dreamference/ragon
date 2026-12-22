@@ -1240,9 +1240,7 @@ export async function main(options: MainOptions): Promise<void> {
       }
       case "dialog/open-image": {
         const chosen = await dialog.showOpenDialog(own, { title: "A picture for the pet", properties: ["openFile"], filters: [{ name: "Pictures", extensions: ["png", "gif", "webp", "svg", "jpg", "jpeg"] }] });
-        const picked = chosen.canceled ? null : chosen.filePaths[0] ?? null;
-        if (picked) pickedFolders.set(own, picked);
-        return picked;
+        return chosen.canceled ? null : chosen.filePaths[0] ?? null;
       }
       case "project/knowledge-list":
       case "project/knowledge-add":

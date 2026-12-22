@@ -1,7 +1,7 @@
 // The PACKAGED app against the REAL `ragon` (audit row 47). The other specs in this folder run the
 // unpackaged main process against stand-in.ts, which answers any unknown JSON-RPC method with an empty
 // list and ignores unknown flags, so a renamed app-server method, a flag `ragon` no longer takes, a
-// fuse that is off or a Chromium that cannot start its sandbox would leave them green. These five start
+// fuse that is off or a Chromium that cannot start its sandbox would leave them green. These tests start
 // what `npm run package` leaves in out/Ragon-linux-<arch>/ (fuses flipped, asar integrity on, the
 // `ragon` of the release build inside resources/) and drive it over the debug port (debug-port.ts):
 // the real `ragon app-server` talks to a model server of ours (real-stub.ts) through
