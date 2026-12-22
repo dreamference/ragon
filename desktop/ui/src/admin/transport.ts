@@ -113,7 +113,13 @@ export async function webSession(): Promise<Session | "refused" | null> {
     headers: { Authorization: `Bearer ${token}` }, cache: "no-store", redirect: "error",
   });
   if (storedAccountToken() !== token) return null;
-  if (reply.status === 401 || reply.status === 403) return "refused";
+  if (reply.status === 401 || reply.status === 403) {
+    const { error } = (await reply.json().catch(() => null)) ?? {};
+    // The secondary, Windows forwarder and browser guard can all fail closed during an outage.
+    const unavailable = error?.code === "accounts_unavailable"
+      || (typeof error === "string" ? error : error?.message) === "authentication server unreachable";
+    return unavailable || storedAccountToken() !== token ? null : "refused";
+  }
   if (!reply.ok) return null;
   const profile = await reply.json();
   if (typeof profile.username !== "string" || profile.service || profile.forwarder) return null;

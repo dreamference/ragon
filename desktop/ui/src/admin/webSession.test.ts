@@ -48,3 +48,17 @@ it.each([
   expect(seen).toEqual([stored ? "/ragon/v1/users/me" : "/ragon/v1/setup"]);
   expect(store.get("ragon.account.token") ?? null).toBe(stored);
 });
+
+it.each([
+  ["secondary", { error: { code: "invalid_api_key", message: "authentication server unreachable" } }],
+  ["Windows forwarder", { error: "authentication server unreachable" }],
+  ["browser guard", { error: { code: "accounts_unavailable" } }],
+])("keeps the browser credential when the %s reports an outage as 401", async (_source, body) => {
+  const localStorage = { getItem: vi.fn(() => "sample.token.value"), setItem: vi.fn(), removeItem: vi.fn() };
+  vi.stubGlobal("localStorage", localStorage);
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json(body, { status: 401 })));
+
+  expect(await webSession()).toBeNull();
+  expect(localStorage.setItem).not.toHaveBeenCalled();
+  expect(localStorage.removeItem).not.toHaveBeenCalled();
+});

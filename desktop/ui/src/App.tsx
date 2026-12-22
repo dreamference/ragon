@@ -296,6 +296,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const webSignInRequired = HOST === "web" && webAccount === "refused";
   const adminSession = HOST === "web" ? (webAccount === "refused" ? null : webAccount) : account;
   const allowed = !POPOUT && canAdmin(adminSession);
+  const canOpenAdmin = allowed || webSignInRequired;
   const principal = allowed ? JSON.stringify([adminSession.accounts, adminSession.user]) : null;
   const previewTransport = useMemo(() => adminPreview && principal ? mockPrimary() : null, [adminPreview, principal]);
   const [connectAttempt, setConnectAttempt] = useState(0);
@@ -311,10 +312,10 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     const changed = principalChanged(previousPrincipal.current, principal);
     previousPrincipal.current = principal;
     if (changed) setConnectedAdmin(undefined);
-    if ((changed || (accountResolved && !allowed)) && readAdminRoute(adminSearch)) {
+    if (!webSignInRequired && (changed || (accountResolved && !allowed)) && readAdminRoute(adminSearch)) {
       navigateAdmin(null, "replace");
     }
-  }, [accountResolved, adminSearch, allowed, principal]);
+  }, [accountResolved, adminSearch, allowed, principal, webSignInRequired]);
   useEffect(() => {
     if (!adminOpen || !principal || adminPreview || !readAdminRoute(adminLocation())) return;
     let active = true;
@@ -1230,7 +1231,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
 
   const selectMode = (mode: View | "admin") => {
     if (mode === "admin") {
-      if (allowed && !adminOpen) {
+      if (canOpenAdmin && !adminOpen) {
         setConnectAttempt(attempt => attempt + 1);
         navigateAdmin({ area: "dashboard" });
       }
@@ -3280,11 +3281,12 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       })
       .catch(() => setCloudEnvs([]));
   };
-  if (webSignInRequired) {
+  if (adminOpen && webSignInRequired) {
     return <main className="startup">
       <RagonMark size={24} />
       <h1>Sign in</h1>
       <a href="/signin?reauth=1">Sign in with your Ragon account</a>
+      <button type="button" onClick={() => navigateAdmin(null)}>Back to chat</button>
     </main>;
   }
   if (adminOpen && allowed) {
@@ -3299,7 +3301,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
 
   if (state.server !== "ready" && !lost) {
     return <StartupScreen state={state.server} stderr={state.stderr} protocolErrors={state.protocolErrors} notices={state.notices} onRetry={connect}
-      modes={allowed ? <ModeSwitch view={view} admin select={selectMode} /> : null} />;
+      modes={canOpenAdmin ? <ModeSwitch view={view} admin select={selectMode} /> : null} />;
   }
 
   // The latest /review's findings, shown on their lines in the review pane (DESKTOP §16 B12).
@@ -3547,7 +3549,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         <div className="sidebar-body" hidden={pageOpen}>
         <div className="sidebar-header">
           <AskWorkSwitch view={view} onPick={showView} keys={{ ask: shortcutLabel("viewAsk"), work: shortcutLabel("viewWork") }} />
-          {allowed ? <button className="admin-enter" onClick={() => selectMode("admin")}>{sharedText("mode.admin")}</button> : null}
+          {canOpenAdmin ? <button className="admin-enter" onClick={() => selectMode("admin")}>{sharedText("mode.admin")}</button> : null}
           <span className="spacer" />
           <TipButton label={desktopText(activitySide ? "hideActivity" : "viewActivity")} keys={shortcutLabel("activityView")} pressed={activitySide} icon="bell" className="bell-button" onClick={commands.activityView} />
           <TipButton label={sharedText("admin.audit.auditText.search")} keys={shortcutLabel("searchChats")} icon="search" onClick={() => setSearchOpen(true)} />
