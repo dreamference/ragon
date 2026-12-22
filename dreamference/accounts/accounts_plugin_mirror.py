@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any, Final
 from dreamference.accounts.accounts_error import AccountsError
 from dreamference.accounts.accounts_plugin_git import GIT_PREFIX, AccountsPluginGit
 from dreamference.accounts.accounts_remote_io import exclusive, read_json_strict, write_json
+from dreamference.config.airgapped_resolver import AIRGAPPED_OFF, AIRGAPPED_ON
 
 if TYPE_CHECKING:
     from dreamference.accounts.accounts_oauth import AccountsOauth, Answer
@@ -50,7 +51,6 @@ TICKET_TTL_S: Final[int] = 300
 TICKET_DIGEST_LEN: Final[int] = 32
 READ_CHUNK: Final[int] = 65536
 LOOPBACK_ACCOUNTS_HOST: Final[str] = "127.0.0.1:18100"
-AIRGAPPED_ON: Final[str] = "on"
 SCOPE_GLOBAL: Final[str] = "GLOBAL"
 TRUE_WORD: Final[str] = "true"
 BUNDLE_INFIX: Final[str] = "/bundle/"
@@ -120,17 +120,14 @@ class AccountsPluginMirror:
         return self.local_override or (self.default_install_dir() / LOCAL_INDEX_DIR)
 
     def is_airgapped(self) -> bool:
-        """Return True when ``/airgapped`` is ``on`` on this node."""
+        """Return True unless the node explicitly allows plugins under its air-gap policy."""
         if self._airgapped_fn is not None:
             return self._airgapped_fn()
         if os.environ.get("DREAMFERENCE_RAGON_AIRGAPPED", "").strip().lower() == AIRGAPPED_ON:
             return True
-        from dreamference.config.airgapped_resolver import AirgappedResolver
         from dreamference.config.dreamference_config import DreamferenceConfig
 
-        if Path(AirgappedResolver.binary()).is_file():
-            return DreamferenceConfig.resolve_airgapped_level() == AIRGAPPED_ON
-        return DreamferenceConfig().ragon_airgapped == AIRGAPPED_ON
+        return DreamferenceConfig.resolve_airgapped_level() != AIRGAPPED_OFF
 
     # ----- archive verification & loading -------------------------------------------------
 
