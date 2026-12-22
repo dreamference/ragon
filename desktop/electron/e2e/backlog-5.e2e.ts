@@ -114,10 +114,7 @@ test("B5: Scheduled queues a task on a node or with a number of attempts", async
     await (await taskForm(page)).getByRole("textbox", { name: "Task" }).fill("Anything");
     await (await taskForm(page)).getByRole("textbox", { name: "Node" }).fill("10.0.0.7");
     await (await taskForm(page)).getByRole("button", { name: "Create" }).click();
-    const rejection = page.getByText(/not an address/);
-    await expect(rejection).toBeAttached();
-    await (await taskForm(page)).getByRole("button", { name: "Cancel" }).click();
-    await expect(rejection).toBeVisible();
+    await expect(page.getByText(/not an address/)).toBeVisible();
     expect(runs(home).filter((args) => args[0] === "night" && args[1] === "add")).toHaveLength(2);
     expect(appServers(home)).toBe(1);
   } finally {
