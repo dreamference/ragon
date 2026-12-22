@@ -38,8 +38,9 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
+use crate::attachments::Media;
 use crate::hooks::{self, Gate, Handler};
-use crate::hub::{Inbound, Media, Outbound};
+use crate::hub::{Inbound, Outbound};
 use crate::lines::{self, Lang, Line};
 use crate::store::{now_secs, private_dir};
 
@@ -880,7 +881,8 @@ impl Shared {
         let request = Request::parse(body)?;
         let callback = request.callback.as_deref().and_then(|text| self.accept_callback(text));
         let id = request.id.clone().map(RequestId::Vendor).unwrap_or_else(|| RequestId::Fallback {
-            text: request.utterance.clone(), block: request.block.clone(), timestamp: request.timestamp.clone(), media: request.media.clone(),
+            text: request.utterance.clone(), block: request.block.clone(), timestamp: request.timestamp.clone(),
+            media: if self.options.images { request.media.clone() } else { Attached::None },
             callback: if request.timestamp.is_none() { request.callback.clone() } else { None },
         });
         let mut state = self.lock();
@@ -919,9 +921,8 @@ impl Shared {
         if chat.callback.as_ref().is_some_and(|c| c.at.elapsed() >= window) {
             chat.callback = None;
         }
-        if request.media != Attached::None {
+        if self.options.images && request.media != Attached::None {
             let say = |line: Line<'_>| reply(&[lines::render(&line, lang)], &[]);
-            if !self.options.images { return say(Line::ImageFailed); }
             if (self.options.airgapped)() { return say(Line::Airgapped); }
             let Attached::Some(kind, url) = &request.media else { return say(Line::ImageFailed) };
             if kind != "image" { return say(Line::ImagesOnly); }
@@ -1260,17 +1261,17 @@ struct Request {
 /// What the request carries under `params.media`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Attached {
-    /// No media object at all.
+    /// No media object, or an explicit null.
     None,
     /// A media object with a string type and a string url.
     Some(String, String),
-    /// A media object that is not that: refused, never taken for plain text.
+    /// A non-null media value without those fields, refused when images are enabled.
     Malformed,
 }
 
 impl Attached {
     fn parse(media: Option<&Value>) -> Self {
-        let Some(media) = media else { return Self::None };
+        let Some(media) = media.filter(|value| !value.is_null()) else { return Self::None };
         match (media.get("type").and_then(Value::as_str), media.get("url").and_then(Value::as_str)) {
             (Some(kind), Some(url)) if !url.is_empty() => Self::Some(kind.to_string(), url.to_string()),
             _ => Self::Malformed,
@@ -1375,6 +1376,60 @@ fn inline(line: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+    use tokio::task::JoinHandle;
+    use tokio::time::timeout;
+
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
+    const HOOKS_ORIGIN: &str = "https://hooks.test";
+    const TEST_WAIT: Duration = Duration::from_secs(3);
+
+    fn paired_config(dir: &std::path::Path) -> KakaoConfig {
+        let mut config = KakaoConfig::new("bot-1");
+        config.users.insert("paired".into());
+        config.save(dir).unwrap();
+        config
+    }
+
+    fn request(text: &str, params: Value) -> Vec<u8> {
+        json!({
+            "bot": {"id": "bot-1"},
+            "userRequest": {"user": {"id": "paired"}, "utterance": text, "params": params}
+        }).to_string().into_bytes()
+    }
+
+    async fn send(adapter: &Kakao, text: &str, params: Value) -> Value {
+        let response = (adapter.handler())(request(text, params)).await.unwrap();
+        serde_json::from_slice(&response).unwrap()
+    }
+
+    fn response_text(response: &Value) -> &Value {
+        &response["template"]["outputs"][0]["simpleText"]["text"]
+    }
+
+    fn local_media_client() -> reqwest::Client {
+        media_client_builder().no_proxy().build().unwrap()
+    }
+
+    async fn serve(app: axum::Router) -> (String, JoinHandle<()>) {
+        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (url, server)
+    }
+
+    fn image_file(bytes: Vec<u8>) -> Outbound {
+        Outbound::File { chat: chat_key("paired"), name: "test.png".into(), bytes }
+    }
+
+    fn image_token(response: &Value) -> &str {
+        response.pointer("/template/outputs/0/simpleImage/imageUrl")
+            .and_then(Value::as_str)
+            .and_then(|url| url.strip_prefix("https://hooks.test/kakao-media/"))
+            .expect("image uses hooks origin")
+    }
 
     #[tokio::test]
     async fn image_switch_controls_download_and_delivery() {
@@ -1392,57 +1447,321 @@ mod tests {
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         for enabled in [false, true] {
             let dir = tempfile::tempdir().unwrap();
-            let mut config = KakaoConfig::new("bot-1");
-            config.users.insert("paired".into());
-            config.save(dir.path()).unwrap();
+            let config = paired_config(dir.path());
             let (hub, mut inbound) = mpsc::channel(4);
             let image = format!("http://{address}/image");
             let allowed = image.clone();
             let adapter = Kakao::new(dir.path().into(), &config, hub, Options {
                 images: enabled,
-                media_base: Some("https://hooks.test".into()),
-                media_client: Some(media_client_builder().no_proxy().build().unwrap()),
+                media_base: Some(HOOKS_ORIGIN.into()),
+                media_client: Some(local_media_client()),
                 media_ok: Arc::new(move |url| url.as_str() == allowed),
                 ..Options::new(&config)
             });
-            let request = |text, params| json!({
-                "bot": {"id": "bot-1"},
-                "userRequest": {"user": {"id": "paired"}, "utterance": text, "params": params}
-            }).to_string().into_bytes();
-            let handle = adapter.handler();
-            let initial = handle(request("a caption", json!({"media": {"type": "image", "url": image}}))).await.unwrap();
-            let initial: Value = serde_json::from_slice(&initial).unwrap();
+            let initial = send(&adapter, "a caption", json!({"media": {"type": "image", "url": image}})).await;
             if enabled {
-                let received = tokio::time::timeout(Duration::from_secs(3), inbound.recv()).await.unwrap();
+                let received = timeout(TEST_WAIT, inbound.recv()).await.unwrap();
                 let Some(Inbound::Media { text, attachments, .. }) = received else { panic!("expected an image turn") };
                 assert_eq!(text, "a caption");
                 assert_eq!(attachments[0].mime, "image/png");
-                assert_eq!(attachments[0].bytes, b"\x89PNG\r\n\x1a\n");
+                assert_eq!(attachments[0].bytes, PNG);
             } else {
-                assert_eq!(initial["template"]["outputs"][0]["simpleText"]["text"], lines::render(&Line::ImageFailed, Lang::En));
+                assert!(matches!(inbound.try_recv(), Ok(Inbound::Text { chat, text }) if chat == chat_key("paired") && text == "a caption"));
+                assert_eq!(send(&adapter, "a caption", json!({})).await, initial, "ignored media does not change retry identity");
                 assert!(matches!(inbound.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
             }
             assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), usize::from(enabled));
 
-            adapter.render(Outbound::File {
-                chat: chat_key("paired"), name: "test.png".into(), bytes: b"\x89PNG\r\n\x1a\n".to_vec(),
-            }).await;
-            let response = handle(request("/answer", json!({}))).await.unwrap();
-            let response: Value = serde_json::from_slice(&response).unwrap();
-            let url = response.pointer("/template/outputs/0/simpleImage/imageUrl").and_then(Value::as_str);
+            send(&adapter, "ordinary text", json!({"media": null})).await;
+            assert!(matches!(inbound.try_recv(), Ok(Inbound::Text { text, .. }) if text == "ordinary text"));
+            send(&adapter, "ordinary text", json!({})).await;
+            assert!(matches!(inbound.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
+
+            adapter.render(image_file(PNG.to_vec())).await;
+            let response = send(&adapter, "/answer", json!({})).await;
             if enabled {
-                let token = url.and_then(|url| url.strip_prefix("https://hooks.test/kakao-media/")).expect("image uses hooks origin");
+                let token = image_token(&response);
                 let serve = adapter.media().expect("media route");
                 let served = serve(token).expect("image available once");
                 assert_eq!(served.mime, "image/png");
-                assert_eq!(served.bytes.as_slice(), b"\x89PNG\r\n\x1a\n");
+                assert_eq!(served.bytes.as_slice(), PNG);
                 assert!(serve(token).is_none());
             } else {
-                assert!(url.is_none());
+                assert!(response.pointer("/template/outputs/0/simpleImage").is_none());
                 assert!(adapter.media().is_none());
             }
         }
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn image_urls_use_the_default_https_host_allowlist() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = paired_config(dir.path());
+        let (hub, mut inbound) = mpsc::channel(4);
+        let adapter = Kakao::new(dir.path().into(), &config, hub, Options {
+            images: true,
+            ..Options::new(&config)
+        });
+        for allowed in ["https://talk.kakaocdn.net/image", "https://k.kakaocdn.net/image"] {
+            assert!(adapter.shared.accept_media(allowed).is_some(), "{allowed}");
+        }
+        for refused in [
+            "https://images.example/image",
+            "http://talk.kakaocdn.net/image",
+            "https://talk.kakaocdn.net:8443/image",
+            "https://bot-api.kakao.com/image",
+        ] {
+            // Check before starting a fetch, so even a failed assertion stays offline.
+            assert!(adapter.shared.accept_media(refused).is_none(), "{refused}");
+            let response = send(&adapter, "image", json!({"media": {"type": "image", "url": refused}})).await;
+            assert_eq!(response_text(&response), &lines::render(&Line::ImageFailed, Lang::En));
+        }
+        assert!(matches!(inbound.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
+    }
+
+    #[tokio::test]
+    async fn image_download_checks_status_type_bytes_size_and_redirects() {
+        use axum::body::{Body, Bytes};
+        use axum::http::{StatusCode, header::CONTENT_TYPE};
+        use axum::response::Redirect;
+        use axum::routing::get;
+
+        let app = axum::Router::new()
+            .route("/png", get(|| async { ([(CONTENT_TYPE, "image/png")], PNG) }))
+            .route("/redirect", get(|| async { Redirect::temporary("/png") }))
+            .route("/missing", get(|| async { (StatusCode::NOT_FOUND, [(CONTENT_TYPE, "image/png")], PNG) }))
+            .route("/text", get(|| async { ([(CONTENT_TYPE, "text/plain")], PNG) }))
+            .route("/wrong-bytes", get(|| async { ([(CONTENT_TYPE, "image/png")], "plain text") }))
+            .route("/stream", get(|| async {
+                // The stream has no Content-Length. Cross 20 MiB in multiple chunks.
+                let mut first = vec![0; 1024 * 1024];
+                first[..PNG.len()].copy_from_slice(PNG);
+                let rest = Bytes::from(vec![0; 1024 * 1024]);
+                let stream = futures::stream::iter(
+                    std::iter::once(Bytes::from(first)).chain(std::iter::repeat_n(rest, 20))
+                        .map(Ok::<_, std::convert::Infallible>)
+                );
+                ([(CONTENT_TYPE, "image/png")], Body::from_stream(stream))
+            }));
+        let (base, server) = serve(app).await;
+        let dir = tempfile::tempdir().unwrap();
+        let config = paired_config(dir.path());
+        let (hub, _) = mpsc::channel(4);
+        let adapter = Kakao::new(dir.path().into(), &config, hub, Options {
+            images: true,
+            media_client: Some(local_media_client()),
+            ..Options::new(&config)
+        });
+        let url = |path| reqwest::Url::parse(&format!("{base}/{path}")).unwrap();
+        let png = adapter.shared.download(url("png")).await;
+        assert!(matches!(png, Ok(media) if media.mime == "image/png" && media.bytes == PNG));
+        for path in ["redirect", "missing", "text", "wrong-bytes"] {
+            assert!(matches!(adapter.shared.download(url(path)).await, Err(Fetch::Failed)), "{path}");
+        }
+        let response = adapter.shared.media_client.as_ref().unwrap().get(url("stream")).send().await.unwrap();
+        assert_eq!(response.content_length(), None);
+        drop(response);
+        assert!(matches!(adapter.shared.download(url("stream")).await, Err(Fetch::TooLarge)));
+        server.abort();
+    }
+
+    // A loopback peer that accepts the request and then leaves the connection open. For HTTP it
+    // can declare a body without producing it. For HTTPS it stops during connection setup.
+    async fn stalled_peer(reply: &'static [u8]) -> (std::net::SocketAddr, tokio::sync::oneshot::Receiver<()>, JoinHandle<()>) {
+        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (ready, observed) = tokio::sync::oneshot::channel();
+        let peer = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut first = [0; 1];
+            socket.read_exact(&mut first).await.unwrap();
+            socket.write_all(reply).await.unwrap();
+            let _ = ready.send(());
+            std::future::pending::<()>().await;
+            drop(socket);
+        });
+        (addr, observed, peer)
+    }
+
+    #[tokio::test]
+    async fn oversized_content_length_is_refused_before_reading_the_body() {
+        let (addr, _, peer) = stalled_peer(b"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: 20971521\r\n\r\n").await;
+        let dir = tempfile::tempdir().unwrap();
+        let config = paired_config(dir.path());
+        let (hub, _) = mpsc::channel(4);
+        let adapter = Kakao::new(dir.path().into(), &config, hub, Options {
+            images: true,
+            media_client: Some(local_media_client()),
+            ..Options::new(&config)
+        });
+        let url = reqwest::Url::parse(&format!("http://{addr}/image")).unwrap();
+        assert!(matches!(timeout(TEST_WAIT, adapter.shared.download(url)).await, Ok(Err(Fetch::TooLarge))));
+        peer.abort();
+    }
+
+    #[tokio::test]
+    async fn image_client_bounds_connection_setup_and_the_whole_response() {
+        let client = local_media_client();
+        let (addr, connected, peer) = stalled_peer(b"").await;
+        let connecting = tokio::spawn(client.get(format!("https://{addr}/image")).send());
+        timeout(TEST_WAIT, connected).await.unwrap().unwrap();
+        tokio::time::pause();
+        let result = timeout(Duration::from_secs(9), connecting).await.expect("connection deadline").unwrap();
+        assert!(result.unwrap_err().is_timeout());
+        tokio::time::resume();
+        peer.abort();
+
+        let (addr, _, peer) = stalled_peer(b"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: 8\r\n\r\n").await;
+        let response = timeout(TEST_WAIT, client.get(format!("http://{addr}/image")).send()).await.unwrap().unwrap();
+        tokio::time::pause();
+        let result = timeout(Duration::from_secs(61), response.bytes()).await.expect("whole response deadline");
+        assert!(result.unwrap_err().is_timeout());
+        peer.abort();
+    }
+
+    #[tokio::test]
+    async fn air_gap_blocks_image_receipt_and_discards_an_in_flight_download() {
+        use tokio::sync::{Notify, Semaphore};
+
+        let requested = Arc::new(Notify::new());
+        let release = Arc::new(Semaphore::new(0));
+        let (request_seen, finish_response) = (requested.clone(), release.clone());
+        let (base, server) = serve(axum::Router::new().route("/image", axum::routing::get(move || {
+            let (request_seen, finish_response) = (request_seen.clone(), finish_response.clone());
+            async move {
+                request_seen.notify_one();
+                let _permit = finish_response.acquire().await.unwrap();
+                ([(axum::http::header::CONTENT_TYPE, "image/png")], PNG)
+            }
+        }))).await;
+        let image = format!("{base}/image");
+        let allowed = image.clone();
+        let air_gap = Arc::new(AtomicBool::new(true));
+        let read_air_gap = air_gap.clone();
+        let dir = tempfile::tempdir().unwrap();
+        let config = paired_config(dir.path());
+        let (hub, mut inbound) = mpsc::channel(4);
+        let adapter = Kakao::new(dir.path().into(), &config, hub, Options {
+            images: true,
+            airgapped: Arc::new(move || read_air_gap.load(Ordering::SeqCst)),
+            media_ok: Arc::new(move |url| url.as_str() == allowed),
+            media_client: Some(local_media_client()),
+            ..Options::new(&config)
+        });
+        let params = json!({"media": {"type": "image", "url": image}});
+        let blocked = send(&adapter, "blocked image", params.clone()).await;
+        assert_eq!(response_text(&blocked), &lines::render(&Line::Airgapped, Lang::En));
+        assert_eq!(adapter.shared.fetches.available_permits(), MAX_FETCHES);
+
+        air_gap.store(false, Ordering::SeqCst);
+        send(&adapter, "download started", params).await;
+        timeout(TEST_WAIT, requested.notified()).await.unwrap();
+        air_gap.store(true, Ordering::SeqCst);
+        release.add_permits(1);
+        let _fetches = timeout(TEST_WAIT, adapter.shared.fetches.acquire_many(MAX_FETCHES as u32)).await.unwrap().unwrap();
+        assert!(matches!(inbound.try_recv(), Err(mpsc::error::TryRecvError::Empty)));
+        let answer = send(&adapter, "/answer", json!({})).await;
+        assert_eq!(response_text(&answer), &lines::render(&Line::Airgapped, Lang::En));
+        server.abort();
+    }
+
+    #[test]
+    fn image_delivery_checks_expiry_pairing_and_air_gap_at_use() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = paired_config(dir.path());
+        let (hub, _) = mpsc::channel(4);
+        let air_gap = Arc::new(AtomicBool::new(false));
+        let read_air_gap = air_gap.clone();
+        let adapter = Kakao::new(dir.path().into(), &config, hub, Options {
+            images: true,
+            media_base: Some(HOOKS_ORIGIN.into()),
+            airgapped: Arc::new(move || read_air_gap.load(Ordering::SeqCst)),
+            ..Options::new(&config)
+        });
+        let serve = adapter.media().unwrap();
+        let bytes = Arc::new(PNG.to_vec());
+        let mint = |window| adapter.shared.lock().media.mint(&bytes, "image/png", window, "paired").unwrap();
+        let live = || mint(Duration::from_secs(30));
+
+        assert!(serve(&live()).is_some());
+        assert!(serve(&mint(Duration::ZERO)).is_none(), "expired");
+
+        let token = live();
+        air_gap.store(true, Ordering::SeqCst);
+        assert!(serve(&token).is_none(), "air gap enabled after minting");
+        air_gap.store(false, Ordering::SeqCst);
+        assert!(serve(&token).is_none(), "denial consumes the token");
+
+        let token = live();
+        let second = live();
+        config.users.clear();
+        config.save(dir.path()).unwrap();
+        assert!(serve(&token).is_none(), "pairing revoked after minting");
+        config.users.insert("paired".into());
+        config.save(dir.path()).unwrap();
+        assert!(serve(&second).is_none(), "revocation cleared the user's other tokens");
+    }
+
+    #[tokio::test]
+    async fn failed_image_callback_revokes_its_url_and_answer_mints_a_fresh_one() {
+        let (posted, mut received) = mpsc::channel(1);
+        let (base, server) = serve(axum::Router::new().route("/callback", axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
+            let posted = posted.clone();
+            async move {
+                posted.send(body).await.unwrap();
+                axum::http::StatusCode::SERVICE_UNAVAILABLE
+            }
+        }))).await;
+        let callback = format!("{base}/callback");
+        let allowed = callback.clone();
+        let dir = tempfile::tempdir().unwrap();
+        let config = paired_config(dir.path());
+        let (hub, _inbound) = mpsc::channel(4);
+        let adapter = Kakao::new(dir.path().into(), &config, hub, Options {
+            images: true,
+            media_base: Some(HOOKS_ORIGIN.into()),
+            callback_ok: Arc::new(move |url| url.as_str() == allowed),
+            client: Some(client_builder().no_proxy().build().unwrap()),
+            ..Options::new(&config)
+        });
+        let mut start: Value = serde_json::from_slice(&request("draw", json!({}))).unwrap();
+        start["userRequest"]["callbackUrl"] = json!(callback);
+        (adapter.handler())(serde_json::to_vec(&start).unwrap()).await.unwrap();
+        adapter.render(image_file(PNG.to_vec())).await;
+        let page = timeout(TEST_WAIT, received.recv()).await.unwrap().unwrap();
+        let _posts = timeout(TEST_WAIT, adapter.shared.posts.acquire_many(MAX_POSTS as u32)).await.unwrap().unwrap();
+        let old = image_token(&page);
+        let serve = adapter.media().unwrap();
+        assert!(serve(old).is_none());
+        let answer = send(&adapter, "/answer", json!({})).await;
+        let fresh = image_token(&answer);
+        assert_ne!(old, fresh);
+        assert_eq!(serve(fresh).unwrap().bytes.as_slice(), PNG);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn image_delivery_limits_each_file_to_ten_mib() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = paired_config(dir.path());
+        let (hub, _inbound) = mpsc::channel(4);
+        let adapter = Kakao::new(dir.path().into(), &config, hub, Options {
+            images: true,
+            media_base: Some(HOOKS_ORIGIN.into()),
+            ..Options::new(&config)
+        });
+        send(&adapter, "draw", json!({})).await;
+        let mut image = vec![0; 10 * 1024 * 1024 + 1];
+        image[..PNG.len()].copy_from_slice(PNG);
+        adapter.render(image_file(image.clone())).await;
+        let response = send(&adapter, "/answer", json!({})).await;
+        assert_eq!(response_text(&response), &lines::render(&Line::ImageNotSent, Lang::En));
+        assert!(response.pointer("/template/outputs/0/simpleImage").is_none());
+        image.pop();
+        adapter.render(image_file(image)).await;
+        let response = send(&adapter, "/more", json!({})).await;
+        assert_eq!(adapter.media().unwrap()(image_token(&response)).unwrap().bytes.len(), 10 * 1024 * 1024);
     }
 
     #[test]
