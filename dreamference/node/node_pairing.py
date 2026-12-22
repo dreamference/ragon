@@ -1432,9 +1432,9 @@ class NodePairing:
         with LinkAuthorization.lock(root):
             state = AdvisorState.read(root)
             aliases = (record["node"],) if state.peer_node else (record["name"], record["node"])
+            cls.record_path(record["node"]).unlink(missing_ok=True)
             if (state.peer_node or state.peer) in aliases:
                 LinkAuthorization.revoke(root)
-            cls.record_path(record["node"]).unlink(missing_ok=True)
         warning = ""
         if ask_node and cls.run(record, "unpair").returncode != 0:
             warning = (
