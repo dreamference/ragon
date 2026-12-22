@@ -504,26 +504,28 @@ class ModelGateControl:
         except (PermissionError, ConnectionError):
             await self.answer_json(writer, 403, {"detail": "This host is not available to you"})
             return
-        if not await self.accept(writer, headers):
+        client = None
+        try:
+            if not await self.accept(writer, headers):
+                await self.answer_json(writer, 400, {"detail": "Missing Sec-WebSocket-Key"})
+                return
+            client = WsLink(reader, writer, server_side=True)
+            self.log(f"remote control attached host={host.server_id}")
+            await self.race([self.pump(client, link), self.pump(link, client)])
+        finally:
+            # Also when the upgrade cannot be written or this is cancelled: a stream left open would
+            # count against the host's limit for as long as the host stays linked.
             await link.close()
-            await self.answer_json(writer, 400, {"detail": "Missing Sec-WebSocket-Key"})
-            return
-        client = WsLink(reader, writer, server_side=True)
-        self.log(f"remote control attached host={host.server_id}")
+            if client is not None:
+                with contextlib.suppress(OSError, ConnectionError):
+                    await client.close()
+                self.log(f"remote control closed host={host.server_id}")
 
-        async def up() -> None:
-            while (message := await client.recv()) is not None:
-                await link.send(message)
-
-        async def down() -> None:
-            while (message := await link.recv()) is not None:
-                await client.send(message)
-
-        await self.race([up(), down()])
-        await link.close()
-        with contextlib.suppress(OSError, ConnectionError):
-            await client.close()
-        self.log(f"remote control closed host={host.server_id}")
+    @staticmethod
+    async def pump(source: Any, sink: Any) -> None:  # noqa: ANN401
+        """Hands on every message of one link to the other until the first one ends."""
+        while (message := await source.recv()) is not None:
+            await sink.send(message)
 
     @staticmethod
     async def race(work: list[Awaitable[Any]]) -> Any:  # noqa: ANN401
