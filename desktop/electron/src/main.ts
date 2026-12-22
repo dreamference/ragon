@@ -580,10 +580,168 @@ export async function main(options: MainOptions): Promise<void> {
       return ragon ? countsAsOn(await airgapped(ragon, thread)) : false;
     },
   );
-  let editors: Editor[] | null = null;
   /** Settings › Node: the last list the window was given, whose choices alone it may send back. */
   const nodes = new Nodes();
   const tasks = new Tasks((event) => deliver({ channel: "task://event", payload: event }));
+  const adminSession = new AdminSession(codexHome, app.getPath("home"));
+  const adminForwarder = new AdminForwarder(() => adminSession.target(), undefined, (nodeId) => adminSession.caFor(nodeId));
+  const accountIpc: AccountIpc = { server, ragon: () => findRagon(resourcesPath()), locale: () => app.getLocale(), session: adminSession, companyLogin };
+  const handle = createMessageHandler({
+    accountIpc, adminForwarder, adminSession, appWindows, hub, offline, openWindow, newWindow,
+    paintTheme, petStatus, prefs, previews, nodes, server, session, showThread, syncHost, tasks, terminals,
+    send, sendPet, sendTerminals, sendWindows, syncNight, syncPet, syncQuick, syncRecall,
+    quickStatus: () => quickStatus, saveWindowState: options.audit === null,
+  });
+
+  // The system's theme changed, or the preference did (themeSource): every window repaints its own
+  // background and the overlay's symbols, and each page, the pet's included, is told (theme.ts).
+  // Electron on Linux does not always pass a system change on to the page's media query, so the
+  // message, not the query, is what the page follows.
+  nativeTheme.on("updated", paintTheme);
+
+  // A second instance (the single-instance lock hands it over), or a `ragon://` link: show what it
+  // asked for in the most recent window, or in a new one when none is open; never a second app.
+  app.on("second-instance", (_event, argv, _cwd, data) => {
+    const extra = (data as { argv?: string[] } | undefined)?.argv ?? argv.slice(1);
+    const asked = require("./args").workTarget(extra) as WorkTarget | null;
+    // `ragon://quick`: the box, as the shortcut opens it (a Wayland desktop's own key binding).
+    if (asked?.page === "quick") return toggleQuick();
+    if (asked) showView("work", asked);
+    else showView("ask");
+  });
+  app.on("open-url", (event, url) => {
+    event.preventDefault();
+    const asked = require("./args").linkTarget(url) as WorkTarget;
+    if (asked.page === "quick") return toggleQuick();
+    showView("work", asked);
+  });
+  app.on("window-all-closed", () => {
+    tasks.stopAll();
+    server.stop();
+    app.quit();
+  });
+  app.on("before-quit", () => {
+    syncHost?.stop();
+    server.stop();
+  });
+  // Incognito questions open when the app quits, or left by one that crashed, are deleted
+  // (DESKTOP_PARITY_CLAUDE §4.3); never in the audit's session, which touches no question.
+  const sweep = () => {
+    try {
+      server.incognito("sweep");
+    } catch {
+      // No home folder: no Ask folders either.
+    }
+  };
+  if (options.audit === null) {
+    sweep();
+    app.on("will-quit", sweep);
+  }
+  // Node's own teardown, after the last window and before the process ends, waits for every file-system
+  // request still pending, and a read a macOS folder-access prompt holds never ends: the main process
+  // stayed alive, windowless, after SIGTERM (a Mac test), past the fallback below. With such a
+  // read pending, the app ends here, at the last moment JavaScript runs, without that teardown.
+  const hardExit = () => process.kill(process.pid, "SIGKILL");
+  app.on("will-quit", () => {
+    if (userFs.pendingCalls() > 0) hardExit();
+  });
+  // A SIGTERM (logging out, `kill`, a service manager) or a Ctrl+C in the terminal that started the
+  // app quits it as the menu's Quit does, the agent's server and the tasks with it; a quit that has
+  // not finished within five seconds (on a Mac one stopped the server and left the window open)
+  // ends the app regardless.
+  for (const signal of ["SIGTERM", "SIGINT"] as const) {
+    process.on(signal, () => {
+      tasks.stopAll();
+      server.stop();
+      setTimeout(() => (userFs.pendingCalls() > 0 ? hardExit() : app.exit(0)), 5_000);
+      app.quit();
+    });
+  }
+
+  // The e2e's stand-in for a folder-access prompt nobody answers: a read of a FIFO no one writes,
+  // which holds a libuv worker for good (app.e2e.ts, "quits while a read hangs").
+  if (process.env.RAGON_TEST_PENDING_READ) void userFs.readText(process.env.RAGON_TEST_PENDING_READ).catch(() => {});
+
+  // The windows open when the app last quit, where they were (window-state.ts), then the one
+  // `ragon app` asked for: no argument opens Ask, a folder, a thread or `--work` open Work, in the most
+  // recent window. The audit's session opens one hidden window and no other.
+  const restored = options.audit === null ? session.restored() : [];
+  for (const [index, saved] of restored.entries()) {
+    const last = index === restored.length - 1;
+    openWindow({ kind: "full", view: last ? (options.work ? "work" : "ask") : saved.view, bounds: saved.bounds, maximized: saved.maximized, target: last ? options.work ?? undefined : undefined });
+  }
+  if (restored.length === 0) showView(options.work ? "work" : "ask", options.work ?? undefined);
+  // The pet, when Settings › Pets has it on (never in the egress audit's session).
+  if (options.audit === null) syncPet();
+  // Earlier questions (recall.ts): the skill and the copies' folder as Settings › Memories says.
+  if (options.audit === null) syncRecall();
+  // Quick Entry's shortcut, when Settings › General has it on (never in the audit's session).
+  if (options.audit === null) syncQuick();
+  if (options.audit !== null) {
+    let serverStarted = true;
+    try {
+      server.start();
+    } catch (error) {
+      serverStarted = false;
+      console.error(`ragon-app: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    // The preview tab under audit: the audit's page in a preview, laid over the (hidden) window as a tab would be.
+    const page = auditPreview();
+    const host = recent(["full"]);
+    if (page && host) {
+      void previews.open(host, "audit", page, null).then(() => previews.place("audit", { x: 0, y: 0, width: 800, height: 600 }, true))
+        .catch((error) => console.error(`ragon-app: the audit's preview: ${error instanceof Error ? error.message : String(error)}`));
+    }
+    setTimeout(() => {
+      // Quits 0 only when the window mounted and shook hands with the server (audit.ts).
+      const verdict = auditVerdict({ serverStarted, handshakeDone: server.ready, pageProblems: auditPageProblems, serverExit: server.running ? null : server.lastExit });
+      for (const problem of verdict.problems) console.error(`ragon-app: audit: ${problem}`);
+      server.stop();
+      app.exit(verdict.code);
+    }, options.audit * 1000);
+  }
+}
+
+interface MessageHandlerContext {
+  accountIpc: AccountIpc;
+  adminForwarder: AdminForwarder;
+  adminSession: Pick<AdminSession, "clear">;
+  appWindows: Map<number, AppWindow>;
+  hub: WindowHub;
+  offline: (thread: string | null, what: string, cwd?: string | null) => Promise<void>;
+  openWindow: (opening: Opening) => BrowserWindow;
+  newWindow: (from: BrowserWindow, view?: View) => void;
+  paintTheme: () => void;
+  petStatus: PetStatus;
+  prefs: Prefs;
+  previews: Previews;
+  nodes: Nodes;
+  server: AppServer;
+  session: WindowSession;
+  showThread: (thread: string | null) => void;
+  syncHost: Pick<SyncHost, "start"> | null;
+  tasks: Tasks;
+  terminals: TerminalMirror;
+  send: (target: BrowserWindow, message: ForView) => void;
+  sendPet: () => void;
+  sendTerminals: () => void;
+  sendWindows: () => void;
+  syncNight: () => void;
+  syncPet: () => void;
+  syncQuick: () => void;
+  syncRecall: () => void;
+  quickStatus: () => QuickStatus;
+  saveWindowState: boolean;
+}
+
+/** The full-window IPC router. Electron's listener supplies the verified sender window. */
+export function createMessageHandler({
+  accountIpc, adminForwarder, adminSession, appWindows, hub, offline, openWindow, newWindow,
+  paintTheme, petStatus, prefs, previews, nodes, server, session, showThread, syncHost, tasks, terminals,
+  send, sendPet, sendTerminals, sendWindows, syncNight, syncPet, syncQuick, syncRecall,
+  quickStatus, saveWindowState,
+}: MessageHandlerContext) {
+  let editors: Editor[] | null = null;
   /** The worktree root the page read from the agent's config, or `$CODEX_HOME/worktrees`. */
   const worktreeRoot = (root: string | null) => {
     if (root) return worktree.checkWorktreeRoot(root);
@@ -601,10 +759,7 @@ export async function main(options: MainOptions): Promise<void> {
   /** MCP bundles picked and shown, not installed yet (DESKTOP §16 B45): the token the page holds, to the file and the name it was shown. */
   const pickedBundles = new Map<string, { file: string; name: string }>();
 
-  const adminSession = new AdminSession(codexHome, app.getPath("home"));
-  const adminForwarder = new AdminForwarder(() => adminSession.target(), undefined, (nodeId) => adminSession.caFor(nodeId));
-  const accountIpc: AccountIpc = { server, ragon: () => findRagon(resourcesPath()), locale: () => app.getLocale(), session: adminSession, companyLogin };
-  async function handle(message: FromView, own: BrowserWindow): Promise<unknown> {
+  return async function handle(message: FromView, own: BrowserWindow): Promise<unknown> {
     // Admin mode: checked against `adminActions` here, then forwarded over HTTPS under the pin (admin-forward.ts).
     if (typeof message.type === "string" && message.type.startsWith("admin/")) return adminForwarder.forward(message);
     // Every account/ message goes to the router in ipc-account.ts, which names the ones it answers.
@@ -641,7 +796,7 @@ export async function main(options: MainOptions): Promise<void> {
         const view: View = message.view === "work" ? "work" : "ask";
         if (entry && entry.kind === "full" && entry.view !== view) {
           entry.view = view;
-          if (options.audit === null) session.update(String(own.webContents.id), { view });
+          if (saveWindowState) session.update(String(own.webContents.id), { view });
         }
         hub.show(String(own.webContents.id), typeof message.thread === "string" ? message.thread : null);
         sendWindows();
@@ -1097,7 +1252,7 @@ export async function main(options: MainOptions): Promise<void> {
         return written;
       }
       case "quick/status":
-        return quickStatus;
+        return quickStatus();
       case "window/minimize":
         own.minimize();
         return null;
@@ -1196,115 +1351,7 @@ export async function main(options: MainOptions): Promise<void> {
       default:
         throw new Error(`the app's windows do not send ${(message as { type: string }).type}`);
     }
-  }
-
-  // The system's theme changed, or the preference did (themeSource): every window repaints its own
-  // background and the overlay's symbols, and each page, the pet's included, is told (theme.ts).
-  // Electron on Linux does not always pass a system change on to the page's media query, so the
-  // message, not the query, is what the page follows.
-  nativeTheme.on("updated", paintTheme);
-
-  // A second instance (the single-instance lock hands it over), or a `ragon://` link: show what it
-  // asked for in the most recent window, or in a new one when none is open; never a second app.
-  app.on("second-instance", (_event, argv, _cwd, data) => {
-    const extra = (data as { argv?: string[] } | undefined)?.argv ?? argv.slice(1);
-    const asked = require("./args").workTarget(extra) as WorkTarget | null;
-    // `ragon://quick`: the box, as the shortcut opens it (a Wayland desktop's own key binding).
-    if (asked?.page === "quick") return toggleQuick();
-    if (asked) showView("work", asked);
-    else showView("ask");
-  });
-  app.on("open-url", (event, url) => {
-    event.preventDefault();
-    const asked = require("./args").linkTarget(url) as WorkTarget;
-    if (asked.page === "quick") return toggleQuick();
-    showView("work", asked);
-  });
-  app.on("window-all-closed", () => {
-    tasks.stopAll();
-    server.stop();
-    app.quit();
-  });
-  app.on("before-quit", () => {
-    syncHost?.stop();
-    server.stop();
-  });
-  // Incognito questions open when the app quits, or left by one that crashed, are deleted
-  // (DESKTOP_PARITY_CLAUDE §4.3); never in the audit's session, which touches no question.
-  const sweep = () => {
-    try {
-      server.incognito("sweep");
-    } catch {
-      // No home folder: no Ask folders either.
-    }
   };
-  if (options.audit === null) {
-    sweep();
-    app.on("will-quit", sweep);
-  }
-  // Node's own teardown, after the last window and before the process ends, waits for every file-system
-  // request still pending, and a read a macOS folder-access prompt holds never ends: the main process
-  // stayed alive, windowless, after SIGTERM (a Mac test), past the fallback below. With such a
-  // read pending, the app ends here, at the last moment JavaScript runs, without that teardown.
-  const hardExit = () => process.kill(process.pid, "SIGKILL");
-  app.on("will-quit", () => {
-    if (userFs.pendingCalls() > 0) hardExit();
-  });
-  // A SIGTERM (logging out, `kill`, a service manager) or a Ctrl+C in the terminal that started the
-  // app quits it as the menu's Quit does, the agent's server and the tasks with it; a quit that has
-  // not finished within five seconds (on a Mac one stopped the server and left the window open)
-  // ends the app regardless.
-  for (const signal of ["SIGTERM", "SIGINT"] as const) {
-    process.on(signal, () => {
-      tasks.stopAll();
-      server.stop();
-      setTimeout(() => (userFs.pendingCalls() > 0 ? hardExit() : app.exit(0)), 5_000);
-      app.quit();
-    });
-  }
-
-  // The e2e's stand-in for a folder-access prompt nobody answers: a read of a FIFO no one writes,
-  // which holds a libuv worker for good (app.e2e.ts, "quits while a read hangs").
-  if (process.env.RAGON_TEST_PENDING_READ) void userFs.readText(process.env.RAGON_TEST_PENDING_READ).catch(() => {});
-
-  // The windows open when the app last quit, where they were (window-state.ts), then the one
-  // `ragon app` asked for: no argument opens Ask, a folder, a thread or `--work` open Work, in the most
-  // recent window. The audit's session opens one hidden window and no other.
-  const restored = options.audit === null ? session.restored() : [];
-  for (const [index, saved] of restored.entries()) {
-    const last = index === restored.length - 1;
-    openWindow({ kind: "full", view: last ? (options.work ? "work" : "ask") : saved.view, bounds: saved.bounds, maximized: saved.maximized, target: last ? options.work ?? undefined : undefined });
-  }
-  if (restored.length === 0) showView(options.work ? "work" : "ask", options.work ?? undefined);
-  // The pet, when Settings › Pets has it on (never in the egress audit's session).
-  if (options.audit === null) syncPet();
-  // Earlier questions (recall.ts): the skill and the copies' folder as Settings › Memories says.
-  if (options.audit === null) syncRecall();
-  // Quick Entry's shortcut, when Settings › General has it on (never in the audit's session).
-  if (options.audit === null) syncQuick();
-  if (options.audit !== null) {
-    let serverStarted = true;
-    try {
-      server.start();
-    } catch (error) {
-      serverStarted = false;
-      console.error(`ragon-app: ${error instanceof Error ? error.message : String(error)}`);
-    }
-    // The preview tab under audit: the audit's page in a preview, laid over the (hidden) window as a tab would be.
-    const page = auditPreview();
-    const host = recent(["full"]);
-    if (page && host) {
-      void previews.open(host, "audit", page, null).then(() => previews.place("audit", { x: 0, y: 0, width: 800, height: 600 }, true))
-        .catch((error) => console.error(`ragon-app: the audit's preview: ${error instanceof Error ? error.message : String(error)}`));
-    }
-    setTimeout(() => {
-      // Quits 0 only when the window mounted and shook hands with the server (audit.ts).
-      const verdict = auditVerdict({ serverStarted, handshakeDone: server.ready, pageProblems: auditPageProblems, serverExit: server.running ? null : server.lastExit });
-      for (const problem of verdict.problems) console.error(`ragon-app: audit: ${problem}`);
-      server.stop();
-      app.exit(verdict.code);
-    }, options.audit * 1000);
-  }
 }
 
 /**
