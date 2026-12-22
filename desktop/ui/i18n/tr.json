@@ -1107,6 +1107,7 @@
   "admin.ask.send": "Gönder",
   "admin.ask.bytes": "{used} / {limit} bayt",
   "admin.ask.intro": "Bu sayfa hakkında soru sorun, bir ayarı bulun veya bir değişiklik hazırlayın. Siz sayfada onaylayana kadar hiçbir şey değişmez.",
+  "admin.ask.advisorIntro": "Bu sayfa hakkında soru sorun veya bir ayarı bulmak için yardım alın.",
   "admin.ask.sessionOnly": "Bu konuşma yalnızca bu Admin oturumu boyunca saklanır.",
   "admin.ask.log": "Konuşma",
   "admin.ask.you": "Siz",

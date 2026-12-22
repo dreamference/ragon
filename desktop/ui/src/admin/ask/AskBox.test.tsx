@@ -14,13 +14,41 @@ const transport = mockPrimary();
 const ports: AskPorts = { answer: { ask: async () => ({ kind: "answer", text: "Sample answer" }) } };
 const session: Session = { reachable: true, accounts: true, local: false, signedIn: true, user: "sample-account", role: "admin", apiKey: false };
 
-function Harness({ phone, user, acting = true }: { phone: boolean; user: string; acting?: boolean }) {
+function Harness({ phone, user, acting = true, locale = "fr" }: {
+  phone: boolean; user: string; acting?: boolean; locale?: "en" | "fr";
+}) {
   const box = useAskBox({
     acting, ports, transport, session: { ...session, user }, area: "dashboard", node: transport.nodes[0],
-    phone, locale: "fr", openArea() {}, openJob() {},
+    phone, locale, openArea() {}, openJob() {},
   });
   return <>{box.button}{box.panel}</>;
 }
+
+it.each([
+  { layout: "desktop", phone: false, mode: "advisor", acting: false },
+  { layout: "phone", phone: true, mode: "advisor", acting: false },
+  { layout: "desktop", phone: false, mode: "acting", acting: true },
+  { layout: "phone", phone: true, mode: "acting", acting: true },
+])("shows the $mode empty-state wording on $layout", ({ phone, acting }) => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  localStorage.clear();
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  try {
+    act(() => root.render(<Harness phone={phone} user="sample-account" acting={acting} locale="en" />));
+    act(() => host.querySelector<HTMLButtonElement>('[data-testid="ask-open"]')!.click());
+    const panel = host.querySelector(phone ? "dialog" : "aside.ask-panel");
+    const intro = panel?.querySelector(".ask-intro p");
+    expect(intro?.textContent).toBe(acting
+      ? "Ask about this page, find a setting or prepare a change. Nothing changes until you confirm it on the page."
+      : "Ask about this page or get help finding a setting.");
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+    localStorage.clear();
+    vi.unstubAllGlobals();
+  }
+});
 
 it("carries no Preview label on desktop and phone and shows the notice once per user", async () => {
   await loadAdminLocale("fr");

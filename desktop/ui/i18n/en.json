@@ -1111,6 +1111,7 @@
   "admin.ask.send": "Send",
   "admin.ask.bytes": "{used} of {limit} bytes",
   "admin.ask.intro": "Ask about this page, find a setting or prepare a change. Nothing changes until you confirm it on the page.",
+  "admin.ask.advisorIntro": "Ask about this page or get help finding a setting.",
   "admin.ask.sessionOnly": "This conversation is kept only for this Admin session.",
   "admin.ask.log": "Conversation",
   "admin.ask.you": "You",

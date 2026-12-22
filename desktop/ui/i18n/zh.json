@@ -1107,6 +1107,7 @@
   "admin.ask.send": "发送",
   "admin.ask.bytes": "{used} / {limit} 字节",
   "admin.ask.intro": "询问此页面、查找设置或准备更改。在你于页面上确认之前，不会有任何更改。",
+  "admin.ask.advisorIntro": "你可以询问有关此页面的问题，或请求帮助查找设置。",
   "admin.ask.sessionOnly": "此对话仅保留到本次管理会话结束。",
   "admin.ask.log": "对话",
   "admin.ask.you": "你",

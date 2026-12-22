@@ -1107,6 +1107,7 @@
   "admin.ask.send": "Tuma",
   "admin.ask.bytes": "{used} kati ya baiti {limit}",
   "admin.ask.intro": "Uliza kuhusu ukurasa huu, tafuta mpangilio au andaa mabadiliko. Hakuna kinachobadilika hadi uthibitishe kwenye ukurasa.",
+  "admin.ask.advisorIntro": "Uliza kuhusu ukurasa huu au omba usaidizi kupata mpangilio.",
   "admin.ask.sessionOnly": "Mazungumzo haya yanahifadhiwa kwa kipindi hiki cha Admin pekee.",
   "admin.ask.log": "Mazungumzo",
   "admin.ask.you": "Wewe",

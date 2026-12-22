@@ -1107,6 +1107,7 @@
   "admin.ask.send": "Enviar",
   "admin.ask.bytes": "{used} de {limit} bytes",
   "admin.ask.intro": "Pergunte sobre esta página, encontre uma configuração ou prepare uma alteração. Nada muda até que você confirme na página.",
+  "admin.ask.advisorIntro": "Pergunte sobre esta página ou peça ajuda para encontrar uma configuração.",
   "admin.ask.sessionOnly": "Esta conversa é mantida apenas durante esta sessão de Admin.",
   "admin.ask.log": "Conversa",
   "admin.ask.you": "Você",

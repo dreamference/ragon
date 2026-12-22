@@ -1107,6 +1107,7 @@
   "admin.ask.send": "送信",
   "admin.ask.bytes": "{used} / {limit} バイト",
   "admin.ask.intro": "このページについて質問したり、設定を探したり、変更を準備したりできます。ページで確認するまで何も変わりません。",
+  "admin.ask.advisorIntro": "このページについて質問したり、設定を探す手助けを求めたりできます。",
   "admin.ask.sessionOnly": "この会話は今回の管理セッションの間だけ保持されます。",
   "admin.ask.log": "会話",
   "admin.ask.you": "あなた",

@@ -417,7 +417,10 @@ function AskPanelBody({ store, text, phone, area, node, model, field, row, close
     {modelState !== "ready" && <p role="status" className="ask-state" data-testid={modelState === "busy" ? "ask-busy" : "ask-down"}>
       {t(modelState === "busy" ? "admin.ask.busy" : "admin.ask.down")}</p>}
     <ol className="ask-log" role="log" aria-live="polite" aria-label={t("admin.ask.log")}>
-      {snap.turns.length === 0 && <li className="ask-intro"><p>{t("admin.ask.intro")}</p><p>{t("admin.ask.sessionOnly")}</p></li>}
+      {snap.turns.length === 0 && <li className="ask-intro">
+        <p>{t(acting ? "admin.ask.intro" : "admin.ask.advisorIntro")}</p>
+        <p>{t("admin.ask.sessionOnly")}</p>
+      </li>}
       {snap.turns.map(turn => <li key={turn.id} className="ask-turn" data-testid="ask-turn" data-turn={turn.id}>
         <p className="ask-q"><span className="ask-who">{t("admin.ask.you")}</span> <span dir="auto">{turn.words}</span></p>
         {turn.reply && <div className="ask-a" data-testid="ask-reply"
