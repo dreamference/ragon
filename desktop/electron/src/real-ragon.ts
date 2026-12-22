@@ -37,6 +37,55 @@ export function realVersion(ragon: string): string {
 }
 
 /**
+ * The packaged Ragon executable for real-app e2e specs: `RAGON_GATE_APP` when set, else the binary
+ * `npm run package` left under `<electronDir>/out/` on Linux, macOS or Windows.
+ */
+export function packagedRealApp(electronDir: string = path.join(__dirname, ".."), env: NodeJS.ProcessEnv = process.env): string | null {
+  const named = env.RAGON_GATE_APP?.trim();
+  let found: string | null = null;
+  if (named && fs.existsSync(named)) {
+    found = named;
+  } else if (!named) {
+    const out = path.join(electronDir, "out");
+    try {
+      for (const dir of fs.readdirSync(out).sort()) {
+        const candidates: string[] = [];
+        if (dir.startsWith("Ragon-linux-")) candidates.push(path.join(out, dir, "Ragon"));
+        else if (dir.startsWith("Ragon-darwin-")) candidates.push(path.join(out, dir, "Ragon.app", "Contents", "MacOS", "Ragon"));
+        else if (dir.startsWith("Ragon-win32-")) candidates.push(path.join(out, dir, "Ragon.exe"));
+        const hit = candidates.find((file) => fs.existsSync(file));
+        if (hit) {
+          found = hit;
+          break;
+        }
+      }
+    } catch {
+      // No out/ folder yet.
+    }
+  }
+  if (!found && env.RAGON_REQUIRE_REAL === "1") {
+    throw new Error("RAGON_REQUIRE_REAL=1 but no packaged Ragon app was found (RAGON_GATE_APP or out/)");
+  }
+  return found;
+}
+
+/**
+ * Verifies that Revert restored `filePath` on disk to `expectedContent`; throws when the file is
+ * missing or still holds un-reverted content so a no-op Revert always fails the spec.
+ */
+export function assertDiskRestored(filePath: string, expectedContent: string): void {
+  let actual: string;
+  try {
+    actual = fs.readFileSync(filePath, "utf8");
+  } catch {
+    throw new Error(`Revert did not restore ${filePath} on disk (file missing)`);
+  }
+  if (actual !== expectedContent) {
+    throw new Error(`Revert did not restore ${filePath} on disk`);
+  }
+}
+
+/**
  * Runs `body` with the process's environment isolated from this machine's own Ragon settings (a
  * scratch HOME and CODEX_HOME, no level or config path set), as the launcher would see a fresh user.
  */
