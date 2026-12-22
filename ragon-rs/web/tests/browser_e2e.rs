@@ -962,3 +962,230 @@ async fn browser_ask_chat_streams_stops_and_survives_reopen_on_an_installed_buil
         );
     }
 }
+
+/// Row 65 (tracker #14): Browser Admin route generation and request dispatch. A real Chromium
+/// compiles and runs the production `desktop/ui/src/admin/restRequest.ts` builder against a real
+/// `ragon web` server wired to `admin::runtime::install`, the real accounts service, and the real
+/// `ragon-admin` CLI in an isolated home, proving reads, inline and async actions + operation
+/// status, path parameters, bodyless DELETEs, and refusals.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs Chromium and playwright: run by the release check with --ignored"]
+async fn browser_admin_rest_requests_dispatch_reads_actions_deletes_and_refusals() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let modules = env("RAGON_BROWSER_E2E_MODULES")
+        .expect("RAGON_BROWSER_E2E_MODULES names a folder with node_modules/playwright");
+    let dir = PathBuf::from("/tmp").join(format!("browser-admin-rest-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let home = dir.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    struct Scratch(PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            if let Ok(entries) = std::fs::read_dir(self.0.join("home")) {
+                for entry in entries.flatten() {
+                    let name = entry.file_name();
+                    let name = name.to_string_lossy();
+                    if name.starts_with(".job-") && name.ends_with(".pid") {
+                        if let Ok(raw) = std::fs::read_to_string(entry.path()) {
+                            if let Ok(pid) = raw.trim().parse::<i32>() {
+                                if pid > 1 {
+                                    let _ = Command::new("kill").arg(pid.to_string()).status();
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _scratch = Scratch(dir.clone());
+
+    let store = home.join(".local/share/dreamference/accounts/accounts.db");
+    std::fs::create_dir_all(store.parent().unwrap()).unwrap();
+    let users = seed(&dir, &store);
+    let accounts_port = free_port();
+    let _accounts = start_accounts(&dir, &store, accounts_port);
+
+    let node_id = "11111111-1111-4111-8111-111111111111";
+    let cfg_dir = home.join(".config/dreamference");
+    std::fs::create_dir_all(&cfg_dir).unwrap();
+    std::fs::write(cfg_dir.join("node-id"), format!("{node_id}\n")).unwrap();
+    std::fs::write(
+        cfg_dir.join("node-advertise.json"),
+        json!({ "name": "box", "advertise": false, "auth": "primary" }).to_string(),
+    )
+    .unwrap();
+
+    let tensorizer_marker = home.join(".cache/dreamference/tensorizer/marker.bin");
+    std::fs::create_dir_all(tensorizer_marker.parent().unwrap()).unwrap();
+    std::fs::write(&tensorizer_marker, b"cached-tensor").unwrap();
+
+    let bin_dir = home.join(".local/bin");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    let root = repo_root();
+    let py = python();
+    let admin_bin = bin_dir.join("ragon-admin");
+    std::fs::write(
+        &admin_bin,
+        format!(
+            "#!/bin/sh\nexport PATH=\"$HOME/.local/bin:$PATH\"\nexport PYTHONPATH={root:?}\nexec {py:?} -c \"import sys; from dreamference.cli import main; sys.exit(main())\" \"$@\"\n"
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&admin_bin, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    // Isolated service-manager shim under the disposable HOME so AdminJobs runs the real
+    // `ragon-admin admin-exec --job <id>` worker without touching the host's user systemd bus.
+    let systemctl_bin = bin_dir.join("systemctl");
+    std::fs::write(
+        &systemctl_bin,
+        r#"#!/bin/sh
+[ "$1" = "--user" ] && shift
+cmd="$1"
+shift
+case "$cmd" in
+  daemon-reload) exit 0 ;;
+  start)
+    [ "$1" = "--no-block" ] && shift
+    id="${1#ragon-admin-job@}"
+    id="${id%.service}"
+    nohup "$HOME/.local/bin/ragon-admin" admin-exec --job "$id" </dev/null >/dev/null 2>&1 &
+    echo "$!" > "$HOME/.job-$id.pid"
+    exit 0
+    ;;
+  is-active)
+    id="${1#ragon-admin-job@}"
+    id="${id%.service}"
+    pid=$(cat "$HOME/.job-$id.pid" 2>/dev/null || true)
+    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+      echo "active"
+      exit 0
+    fi
+    echo "inactive"
+    exit 3
+    ;;
+  stop)
+    [ "$1" = "--no-block" ] && shift
+    id="${1#ragon-admin-job@}"
+    id="${id%.service}"
+    pid=$(cat "$HOME/.job-$id.pid" 2>/dev/null || true)
+    [ -n "$pid" ] && kill "$pid" 2>/dev/null || true
+    exit 0
+    ;;
+esac
+exit 1
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&systemctl_bin, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    let web_port = free_port();
+    let user_toml = cfg_dir.join("config.toml");
+    let config = Config {
+        accounts_addr: format!("127.0.0.1:{accounts_port}"),
+        accounts_url: Some(format!("http://127.0.0.1:{accounts_port}")),
+        user_config: Some(user_toml.clone()),
+        ..Config::for_test(&dir, home.join(".ragon"), web_port)
+    };
+    let served = Server::new(config).unwrap();
+    let clock = served.admin.clock.clone();
+    let audit_file = dir.join("admin-audit.jsonl");
+    let keys_file = dir.join("admin-keys.json");
+    served.admin.set_parts(move |parts| {
+        parts.audit = std::sync::Arc::new(ragon_web_server::admin::AuditFile::new(audit_file));
+        parts.keys = std::sync::Arc::new(ragon_web_server::admin::KeyStore::new(
+            clock,
+            Some(keys_file),
+        ));
+    });
+    ragon_web_server::admin::runtime::install(&served, &home);
+
+    std::fs::write(
+        served.config.state_dir.join("served-account.json"),
+        json!({ "user_id": users["ann"]["user_id"], "username": "ann" }).to_string(),
+    )
+    .unwrap();
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", web_port)).await.unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let serving = tokio::spawn(server::serve(served.clone(), vec![listener], async move {
+        let _ = stopped.await;
+    }));
+
+    let driver_cfg = json!({
+        "url": format!("http://127.0.0.1:{web_port}"),
+        "accounts": format!("http://127.0.0.1:{accounts_port}"),
+        "root": root,
+        "modules": modules,
+        "node_id": node_id,
+        "ann": users["ann"],
+    });
+    let marker_probe = tensorizer_marker.clone();
+    let toml_probe = user_toml.clone();
+    let verdict = tokio::task::spawn_blocking(move || {
+        let mut child = Command::new(env("RAGON_BROWSER_E2E_NODE").unwrap_or_else(|| "node".to_string()))
+            .arg(repo_root().join("scripts/qa/web_browser_admin_rest_drive.mjs"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .expect("node runs the Admin REST browser driver");
+        let mut stdin = child.stdin.take().unwrap();
+        writeln!(stdin, "{driver_cfg}").unwrap();
+        let mut checks: Vec<(String, bool, String)> = Vec::new();
+        let mut finished = false;
+        for line in std::io::BufReader::new(child.stdout.take().unwrap()).lines() {
+            let line = line.unwrap();
+            let Ok(seen) = serde_json::from_str::<Value>(&line) else { continue };
+            if let Some(name) = seen.get("probe").and_then(Value::as_str) {
+                let value = match name {
+                    "tensorizer_exists" => json!(marker_probe.exists()),
+                    "labs_on" => {
+                        let raw = std::fs::read_to_string(&toml_probe).unwrap_or_default();
+                        json!(raw.contains("diffusion_sidecar = true"))
+                    }
+                    other => panic!("unknown probe {other}"),
+                };
+                writeln!(stdin, "{}", json!({ "value": value })).unwrap();
+            } else if let Some(name) = seen.get("check").and_then(Value::as_str) {
+                let ok = seen["ok"].as_bool().unwrap_or(false);
+                let detail = seen["detail"].as_str().unwrap_or("").to_string();
+                println!("{} {name} {detail}", if ok { "ok  " } else { "FAIL" });
+                checks.push((name.to_string(), ok, detail));
+            } else if seen.get("done").is_some() {
+                finished = true;
+                break;
+            }
+        }
+        drop(stdin);
+        let _ = child.wait();
+        (checks, finished)
+    })
+    .await
+    .unwrap();
+    let _ = stop.send(());
+    let _ = serving.await;
+
+    let (checks, finished) = verdict;
+    assert!(finished, "the Admin REST browser driver did not finish");
+    let failed: Vec<_> = checks.iter().filter(|(_, ok, _)| !ok).collect();
+    assert!(failed.is_empty(), "failed checks: {failed:#?}");
+    for expected in [
+        "65 read nodes",
+        "65 catalogue read",
+        "65 path-param read",
+        "65 inline action",
+        "65 refusal rejects",
+        "65 async action",
+        "65 operation-status",
+        "65 refusal on bodyless DELETE",
+        "65 bodyless-delete revokeOwnKey",
+        "65 bodyless-delete signOut",
+    ] {
+        assert!(
+            checks.iter().any(|(name, ok, _)| *ok && name.starts_with(expected)),
+            "missing passing check for {expected}"
+        );
+    }
+}
