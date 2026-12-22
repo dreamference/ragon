@@ -940,3 +940,4 @@
 /tests/coverage/python_branch.json          @dreamference/quality
 /.github/workflows/google-service-container.yml @dreamference/web
 /tests/fixtures/google-service/                @dreamference/web
+/tests/test_release_desk_archive_sums.py          @dreamference/release
