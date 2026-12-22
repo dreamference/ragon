@@ -871,16 +871,20 @@ impl Events {
         }
         let chat = chat_key(channel);
         if !crate::groups::Groups::load(&self.dir).is_allowed(&chat) { return; }
-        // `/stop` and the Stop button; approvals of a group's turns are declined, so no other button acts.
+        // `/stop`, the Stop button, and the buttons of an approval; the hub decides who may use them.
+        let pressed = data.pointer("/data/custom_id").and_then(Value::as_str).unwrap_or_default();
+        let answer = crate::telegram::approval_callback(pressed).filter(|_| data["type"].as_u64() == Some(3));
         let (stop, ack) = match data["type"].as_u64() {
             Some(2) => (data.pointer("/data/name").and_then(Value::as_str) == Some("stop"), json!({ "type": 4, "data": { "content": "Received.", "flags": EPHEMERAL } })),
-            Some(3) => (data.pointer("/data/custom_id").and_then(Value::as_str) == Some(STOP_ID), json!({ "type": 6 })),
+            Some(3) => (pressed == STOP_ID, json!({ "type": 6 })),
             _ => return,
         };
-        if !stop {
-            return;
-        }
-        let inbound = Inbound::GroupStop { chat, sender: sender.to_owned() };
+        let sender = sender.to_owned();
+        let inbound = match answer {
+            Some((approval, choice)) => Inbound::GroupAnswer { chat, sender, approval, choice },
+            None if stop => Inbound::GroupStop { chat, sender },
+            None => return,
+        };
         let callback = format!("/interactions/{id}/{token}/callback");
         if self.api.guild_request(Method::POST, &callback, ack).await {
             let _ = self.hub.send(inbound);
