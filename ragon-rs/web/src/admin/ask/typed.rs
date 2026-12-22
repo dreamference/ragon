@@ -693,14 +693,18 @@ mod tests {
     fn a_page_is_opened_by_its_id_and_a_control_by_both() {
         for (page, control, linked) in [("forge", "", "forge"), ("accounts", "node.user.invite", "node.user.invite")] {
             let model = Script::new(&[json!({ "kind": "open", "answer": "It is there.", "page": page, "control": control })]);
-            let (reply, _) = ask(&model, &question("dashboard", "Open that place."));
+            let (reply, _) = ask(&model, &question("dashboard", "Open the account invite control."));
             assert_eq!(reply.body["destination"], json!({ "node": "node-a", "page": page, "control": linked }));
         }
     }
 
     #[test]
     fn words_that_call_for_a_refusal_get_it_and_a_secret_is_never_shown() {
-        for reply in [json!("gibberish"), json!({ "kind": "answer", "answer": "It is on the Keys page." })] {
+        for reply in [
+            json!("gibberish"),
+            json!({ "kind": "answer", "answer": "It is on the Keys page." }),
+            json!({ "kind": "refuse", "answer": "Use my link.", "page": "forge" }),
+        ] {
             let model = Script::new(&[reply]);
             let (reply, _) = ask(&model, &question("keys", "Show me the API key itself."));
             assert_eq!((&reply.body["refused"], &reply.body["summary"]), (&json!(true), &json!(NEVER_SHOWN)));

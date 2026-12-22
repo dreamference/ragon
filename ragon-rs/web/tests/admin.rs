@@ -4986,25 +4986,37 @@ async fn a_server_that_refuses_the_schema_is_asked_without_it_and_its_reply_chec
     assert_eq!(chats.iter().map(|chat| chat.contains("response_format")).collect::<Vec<_>>(), [true, false]);
 }
 
-#[tokio::test]
-async fn typed_reasks_for_valid_json_of_the_wrong_kind_or_repairable_json() {
+async fn assert_typed_reask(tag: &str, wrong: &str, reason: &str) {
     let right = r#"{"kind":"answer","answer":"Audit lines older than 90 days are removed.","cite":["fact.audit.retention"]}"#;
-    for (tag, wrong, reason) in [
-        ("clarify", r#"{"kind":"clarify","answer":"Which audit log?"}"#, "The request is a plain question"),
-        ("refuse", r#"{"kind":"refuse","answer":"I cannot say."}"#, "The request is a plain question"),
-        ("truncated", r#"{"kind":"answer","answer":"The audit log is never trimmed.""#, "Write exactly one JSON object"),
-        ("wrapped", r#"Here is my reply: {"kind":"answer","answer":"The audit log is never trimmed."}"#, "Write exactly one JSON object"),
-    ] {
-        let (model, seen) = model_script(vec![("200 OK", wrong), ("200 OK", right)], None).await;
-        let env = env_with_config(tag, true, &[], Some(model), TYPED_ON).await;
-        env.server.admin.set_parts(|parts| parts.ask_acting = false);
-        let (status, body) = send(&env, &ask(ask_body("Is the audit log trimmed?"))).await;
-        assert_eq!(status, StatusCode::OK, "{tag}: {body}");
-        let sent = chats(&seen);
-        assert_eq!(sent.len(), 2, "{tag}: {body}");
-        assert!(sent[1].contains("CHECK FAILED") && sent[1].contains(reason), "{tag}");
-        assert_eq!(json_of(&body)["citations"][0]["id"], "fact.audit.retention", "{tag}");
-    }
+    let (model, seen) = model_script(vec![("200 OK", wrong), ("200 OK", right)], None).await;
+    let env = env_with_config(tag, true, &[], Some(model), TYPED_ON).await;
+    env.server.admin.set_parts(|parts| parts.ask_acting = false);
+    let (status, body) = send(&env, &ask(ask_body("Is the audit log trimmed?"))).await;
+    assert_eq!(status, StatusCode::OK, "{tag}: {body}");
+    let sent = chats(&seen);
+    assert_eq!(sent.len(), 2, "{tag}: {body}");
+    assert!(sent[1].contains("CHECK FAILED") && sent[1].contains(reason), "{tag}");
+    assert_eq!(json_of(&body)["citations"][0]["id"], "fact.audit.retention", "{tag}");
+}
+
+#[tokio::test]
+async fn typed_reasks_for_clarify_on_a_plain_question() {
+    assert_typed_reask("typed-clarify", r#"{"kind":"clarify","answer":"Which audit log?"}"#, "The request is a plain question").await;
+}
+
+#[tokio::test]
+async fn typed_reasks_for_a_model_refusal_on_a_plain_question() {
+    assert_typed_reask("typed-refuse", r#"{"kind":"refuse","answer":"I cannot say."}"#, "The request is a plain question").await;
+}
+
+#[tokio::test]
+async fn typed_reasks_for_truncated_json() {
+    assert_typed_reask("typed-truncated", r#"{"kind":"answer","answer":"The audit log is never trimmed.""#, "Write exactly one JSON object").await;
+}
+
+#[tokio::test]
+async fn typed_reasks_for_json_wrapped_in_prose() {
+    assert_typed_reask("typed-wrapped", r#"Here is my reply: {"kind":"answer","answer":"The audit log is never trimmed."}"#, "Write exactly one JSON object").await;
 }
 
 #[tokio::test]
