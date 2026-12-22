@@ -130,6 +130,10 @@ jobs:
           APPLE_DEVELOPER_ID_P12_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_P12_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: scripts/macos/import_identity.sh
+      - name: Sidecar runtime
+        run: |
+          python3 scripts/mac_sidecars_bundle.py build --out sidecars-bundle
+          test -x sidecars-bundle/python/bin/python3
       # Builds the Metal ragon-serve, bundles the libraries it loads, signs them (ad hoc, or with the
       # identity import_identity.sh put in MAC_SIGN_IDENTITY), packs and verifies the tarball, and
       # writes its SHA256SUMS line beside it.
@@ -144,7 +148,7 @@ jobs:
             exit 1
           fi
           version="${INPUT_VERSION:-0.0.0-dev}"
-          python3 scripts/mac_engine_tarball.py build --engine-src engine-src --version "$version" --out dist
+          python3 scripts/mac_engine_tarball.py build --engine-src engine-src --sidecars sidecars-bundle --version "$version" --out dist
           ls -l dist
       # Apple's notary knows each file from here on. Notarising does not change the files, so the
       # tarball built above is the one released; a bare binary cannot carry a stapled ticket.

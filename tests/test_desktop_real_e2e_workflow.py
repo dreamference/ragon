@@ -49,6 +49,10 @@ def test_the_step_runs_the_real_spec_on_the_made_package_under_the_sandbox_profi
     assert "install-sandbox-profile.sh" in script and "--no-sandbox" not in script
     # The bundled ragon is the one the build made (resources/ragon), checked before the specs start.
     assert "resources/ragon" in script
+    # The command review spec has its own opt-in (RAGON_REVIEW_E2E_APP), which this step does not set.
+    assert "RAGON_REVIEW_E2E_APP" not in script and "RAGON_REVIEW_E2E_APP" not in step.get(
+        "env", {}
+    )
     # Every spec of every real-*.e2e.ts file must pass, counted from the files; a skip is a failure.
     # real-command-review.e2e.ts has its own opt-in and is not part of the count.
     count = re.search(r"^\s*(expected=.*)$", script, re.M)
@@ -82,8 +86,8 @@ def test_the_stand_in_run_leaves_the_packaged_app_specs_to_their_own_step():
     # Otherwise the earlier "Electron e2e specs" step reports them skipped and its skip guard fails the job.
     config = (E2E / "playwright.config.ts").read_text()
     assert re.search(
-        r'testIgnore:\s*process\.env\.RAGON_REAL_E2E === "1" \? \[\] : '
-        r"/real-\.\*\\\.e2e\\\.ts/",
+        r'testIgnore:\s*\[\s*\.\.\.\(process\.env\.RAGON_REAL_E2E === "1" \? \[\] : '
+        r"\[/real-\(\?!command-review\\\.\)\.\*\\\.e2e\\\.ts\$/\]",
         config,
     )
     step = next(s for s in desktop_steps() if s.get("name") == "Electron e2e specs")

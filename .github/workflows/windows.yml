@@ -111,6 +111,16 @@ jobs:
             cp -r "ragon-rs/$crate" "$RUNNER_TEMP/$crate"
             (cd "$RUNNER_TEMP/$crate" && cargo test --release)
           done
+      - name: Test the Windows sidecars for the nightly gate
+        if: github.workflow == 'Release dry run' && matrix.target == 'x86_64-pc-windows-msvc'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mv ragon-rs/Cargo.toml ragon-rs/Cargo.toml.launcher
+          trap 'mv ragon-rs/Cargo.toml.launcher ragon-rs/Cargo.toml' EXIT
+          for crate in supervisor search-service; do
+            cargo test --release --no-fail-fast --manifest-path "ragon-rs/$crate/Cargo.toml"
+          done
       - name: Test the web commands
         working-directory: ragon-web-rs
         run: cargo test --release --locked

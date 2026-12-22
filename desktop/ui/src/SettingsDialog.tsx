@@ -7,6 +7,8 @@
 
 import { useCallback, useEffect, useMemo, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 
+import { DesktopLanguageSetting, desktopLabel, useDesktopText } from "./i18n/desktop";
+import type { AdminLocale } from "./i18n";
 import * as bridge from "./bridge";
 import { Icon } from "./icons";
 import { chordOf, conflicts, keyLabel, KEYMAP, shortcutLabel, type KeyAction } from "./keymap";
@@ -21,14 +23,14 @@ import type { RpcClient } from "./rpc";
 import type { Listen } from "./turns";
 import { ACROSS_REPOS_KEY, type WorktreeSettings } from "./worktrees";
 
-export type SettingsPage = "general" | "documents" | "profile" | "shortcuts" | "appearance" | "configuration" | "personalization" | "archived" | "git" | "worktrees" | "browser" | "pets" | "suggestions" | "agents" | "node" | "voice" | "notifications" | "connections" | "hooks" | "import";
+export type SettingsPage = "general" | "documents" | "profile" | "shortcuts" | "appearance" | "configuration" | "approvals" | "personalization" | "archived" | "git" | "worktrees" | "browser" | "pets" | "suggestions" | "agents" | "node" | "voice" | "notifications" | "connections" | "hooks" | "import";
 
 /** Pages that moved into another (R29, R33): an old link or saved choice still lands somewhere. */
-export function settingsPageOf(id: string | null | undefined): SettingsPage | null {
+export function settingsPageOf(id: string | null | undefined, reviewSettings = false): SettingsPage | null {
   if (id === "project") return "general";
   if (id === "node") return "connections";
   if (id === "memories") return "personalization";
-  return id && PAGES.some((page) => page.id === id) ? (id as SettingsPage) : null;
+  return id && PAGES.some((page) => page.id === id && (!page.reviewSettings || reviewSettings)) ? (id as SettingsPage) : null;
 }
 
 /** What Hooks and Import need of the agent's server (they are the Customize panes, now in Settings). */
@@ -40,7 +42,9 @@ export interface CustomizeHost {
 }
 
 export interface SettingsProps {
+  language?: { locale: AdminLocale | null; choice: AdminLocale | null };
   customize?: CustomizeHost | null;
+  reviewSettings?: boolean;
   page: SettingsPage;
   setPage: (page: SettingsPage) => void;
   prefs: Prefs;
@@ -67,7 +71,7 @@ export interface SettingsProps {
 const GROUPS = ["Personal", "Integrations", "Coding", "Archived", "Ragon"] as const;
 type Group = (typeof GROUPS)[number];
 
-const PAGES: { id: SettingsPage; label: string; group: Group; desktopOnly?: boolean; words?: string }[] = [
+const PAGES: { id: SettingsPage; label: string; group: Group; desktopOnly?: boolean; reviewSettings?: boolean; words?: string }[] = [
   { id: "general", label: "General", group: "Personal", words: "notifications terminal enter behaviour follow-up queue steer sleep prevent file open command output text size paste attachment quick entry tray shell editor" },
   { id: "appearance", label: "Appearance", group: "Personal", words: "theme accent font colour mode" },
   { id: "voice", label: "Voice", group: "Personal", desktopOnly: true, words: "microphone dictation language" },
@@ -82,6 +86,7 @@ const PAGES: { id: SettingsPage; label: string; group: Group; desktopOnly?: bool
   { id: "connections", label: "Connections", group: "Integrations", desktopOnly: true, words: "node nodes pairing pair device remote access phone web air-gapped" },
   { id: "import", label: "Import", group: "Integrations", desktopOnly: true, words: "bring over another agent setup instructions skills sessions" },
   { id: "browser", label: "Browser", group: "Integrations", desktopOnly: true },
+  { id: "approvals", label: "Command review", group: "Coding", desktopOnly: true, reviewSettings: true, words: "approval policy reviewer permissions" },
   { id: "git", label: "Git", group: "Coding", desktopOnly: true, words: "branch prefix commit pull request draft force push review delivery instructions" },
   { id: "worktrees", label: "Worktrees", group: "Coding", desktopOnly: true, words: "worktree root auto-delete limit old" },
   { id: "hooks", label: "Hooks", group: "Coding", words: "trust review run before after turn" },
@@ -90,27 +95,29 @@ const PAGES: { id: SettingsPage; label: string; group: Group; desktopOnly?: bool
 ];
 
 /** The pages a search leaves (R17): the label or a word of the page contains the query; groups with none are dropped. */
-export function settingsNavigation(query: string, desktop: boolean): { group: Group; pages: typeof PAGES }[] {
+export function settingsNavigation(query: string, desktop: boolean, locale: AdminLocale | null = null, reviewSettings = false): { group: Group; pages: typeof PAGES }[] {
   const q = query.trim().toLowerCase();
-  const pages = PAGES.filter((page) => (!page.desktopOnly || desktop) && (!q || `${page.label} ${page.words ?? ""}`.toLowerCase().includes(q)));
+  const pages = PAGES.map(page => page.id === "appearance" && locale
+    ? { ...page, label: desktopLabel("appearance", locale) } : page).filter((page) => (!page.desktopOnly || desktop) && (!page.reviewSettings || reviewSettings) && (!q || `${page.label} ${page.words ?? ""}`.toLowerCase().includes(q)));
   return GROUPS.map((group) => ({ group, pages: pages.filter((page) => page.group === group) })).filter((entry) => entry.pages.length);
 }
 
 /** Settings as a page in the main window (R17): its navigation takes the sidebar's place, the page the main area. */
 export function SettingsDialog(props: SettingsProps) {
   const [query, setQuery] = useState("");
-  const groups = settingsNavigation(query, bridge.git.available());
+  const { text, shared } = useDesktopText();
+  const groups = settingsNavigation(query, bridge.git.available(), props.language?.locale, props.reviewSettings);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => { if (event.key === "Escape" && !event.defaultPrevented) props.onClose(); };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [props.onClose]);
   return (
-    <section className="settings-view" aria-label="Settings">
+    <section className="settings-view" aria-label={shared("admin.shell.areas.settings")}>
       <aside className="sidebar settings-sidebar">
-        <button className="nav-row settings-home" onClick={props.onClose} title="Back to the app"><Icon name="x" size={14} />Back to the app</button>
-        <h2>Settings</h2>
-        <input type="search" className="settings-search" value={query} placeholder="Search settings" aria-label="Search settings" onChange={(event) => setQuery(event.target.value)} />
+        <button className="nav-row settings-home" onClick={props.onClose} title={text("backToApp")}><Icon name="x" size={14} />{text("backToApp")}</button>
+        <h2>{shared("admin.shell.areas.settings")}</h2>
+        <input type="search" className="settings-search" value={query} placeholder={shared("admin.settings.settingsEn.search")} aria-label={shared("admin.settings.settingsEn.search")} onChange={(event) => setQuery(event.target.value)} />
         <nav className="settings-nav" aria-label="Settings pages">
           {groups.map(({ group, pages }) => (
             <div key={group} className="settings-group">
@@ -128,6 +135,7 @@ export function SettingsDialog(props: SettingsProps) {
         {props.page === "profile" ? <Profile /> : null}
         {props.page === "shortcuts" ? <Shortcuts {...props} /> : null}
         {props.page === "appearance" ? <AppearancePage {...props} /> : null}
+        {props.page === "approvals" && props.reviewSettings ? <CommandReview {...props} /> : null}
         {props.page === "configuration" ? <Configuration {...props} /> : null}
         {props.page === "personalization" ? <Personalization {...props} /> : null}
         {props.page === "archived" ? <Archived {...props} /> : null}
@@ -139,7 +147,7 @@ export function SettingsDialog(props: SettingsProps) {
         {props.page === "suggestions" ? <Suggestions {...props} /> : null}
         {props.page === "agents" ? <Agents {...props} /> : null}
         {props.page === "notifications" ? <NotificationsPage {...props} /> : null}
-        {props.page === "connections" && bridge.git.available() ? <ConnectionsPage notice={props.notice} /> : null}
+        {props.page === "connections" && bridge.git.available() ? <ConnectionsPage {...props} /> : null}
         {props.page === "hooks" || props.page === "import" ? <CustomizePane {...props} /> : null}
       </main>
     </section>
@@ -484,7 +492,8 @@ const THEME_LABELS: Record<ThemeChoice, string> = { system: "System", light: "Li
  * Appearance: the theme (System follows the system's, live), then the accent, canvas and text
  * colours of the theme shown and the fonts of both; a theme is a small JSON file.
  */
-function AppearancePage({ prefs, onChange, notice }: SettingsProps) {
+function AppearancePage({ prefs, onChange, notice, language }: SettingsProps) {
+  const { text } = useDesktopText();
   const shown = useShownTheme();
   const set = (values: Appearance) => onChange({ appearance: cleanAppearance({ ...prefs.appearance, ...values }) });
   // The colours belong to the theme shown: the light set at the top level, the dark one under `dark`.
@@ -510,7 +519,8 @@ function AppearancePage({ prefs, onChange, notice }: SettingsProps) {
   };
   return (
     <>
-      <h3>Appearance</h3>
+      <h3>{text("appearance")}</h3>
+      {language ? <DesktopLanguageSetting choice={language.choice} /> : null}
       <fieldset>
         <legend>Mode</legend>
         <span className="segmented theme-choice" role="radiogroup" aria-label="Mode">
@@ -611,6 +621,31 @@ function Configuration({ readConfig, writeConfig, notice }: SettingsProps) {
   );
 }
 
+function CommandReview({ prefs, onChange }: SettingsProps) {
+  return (
+    <>
+      <h3>Command review</h3>
+      <p>These choices apply when you start a new Work task.</p>
+      <SettingCard>
+        <SettingRow title="Reviewer" note="Who receives approval requests.">
+          <select aria-label="Reviewer" value={prefs.commandReviewer} onChange={(event) => onChange({ commandReviewer: event.target.value as Prefs["commandReviewer"] })}>
+            <option value="default">Use agent default</option>
+            <option value="user">Ask me</option>
+          </select>
+        </SettingRow>
+        <SettingRow title="When to ask" note="When to request approval under the task’s permissions.">
+          <select aria-label="When to ask" value={prefs.commandApprovalPolicy} onChange={(event) => onChange({ commandApprovalPolicy: event.target.value as Prefs["commandApprovalPolicy"] })}>
+            <option value="default">Use agent default</option>
+            <option value="on-request">On request</option>
+            <option value="untrusted">For untrusted commands</option>
+            <option value="never">Never ask</option>
+          </select>
+        </SettingRow>
+      </SettingCard>
+    </>
+  );
+}
+
 function Personalization(props: SettingsProps) {
   const { notice } = props;
   const [file, setFile] = useState<{ path: string; text: string } | null>(null);
@@ -687,10 +722,23 @@ function NotificationsPage(props: SettingsProps) {
 }
 
 /** Settings › Connections (owner answer 12): the nodes, the paired devices and remote access. */
-function ConnectionsPage({ notice }: { notice: (error: unknown) => void }) {
+function ConnectionsPage({ notice, prefs, onChange }: SettingsProps) {
+  const [awakeAvailable, setAwakeAvailable] = useState(false);
+  useEffect(() => {
+    let open = true;
+    bridge.remoteAwakeAvailable().then((available) => {
+      if (open) setAwakeAvailable(available);
+    }).catch(() => {
+      if (open) setAwakeAvailable(false);
+    });
+    return () => { open = false; };
+  }, []);
   return (
     <>
       <h3>Connections</h3>
+      {awakeAvailable ? <SwitchRow title="Keep computer awake"
+        note="Keeps this computer available for remote connections while Ragon is running and plugged in."
+        checked={prefs.keepRemoteAwake} onChange={(value) => onChange({ keepRemoteAwake: value })} /> : null}
       <NodePage notice={notice} />
       <StatusBlock kind="devices" title="Pairing and remote access" notice={notice}
         note="A phone or another computer signs in to this machine's web page by a pairing code, and each pairing can be revoked. A node somewhere else on the internet joins with a remote code."

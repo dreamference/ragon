@@ -189,6 +189,77 @@ def test_move_copies_verifies_and_removes_losing_nothing(tmp_path):
     assert again["move"] == [] and again["already"] == [THEIR_SIGNAL, THEIR_OLDER]
 
 
+@pytest.mark.parametrize("separator", ["/", "\\"])
+def test_recorded_rollout_rejects_parent_segments(tmp_path, separator):
+    """Reject an invalid stored path before testing whether it exists."""
+    home = tmp_path / "home"
+    (home / "sessions").mkdir(parents=True)
+    recorded = separator.join(("", "previous", "sessions", "..", "unused.jsonl"))
+    with pytest.raises(AccountsError, match="rollout path"):
+        AccountsThreadMove._rollout_rel(home, THEIR_SIGNAL, recorded)
+
+
+def test_rollout_lookup_rejects_a_redirected_sessions_directory(tmp_path):
+    """Refuse a sessions directory that resolves outside the selected home."""
+    home = tmp_path / "home"
+    home.mkdir()
+    other = tmp_path / "other"
+    other.mkdir()
+    (home / "sessions").symlink_to(other, target_is_directory=True)
+    with pytest.raises(AccountsError, match="rollout path"):
+        AccountsThreadMove._rollout_rel(home, THEIR_SIGNAL, "")
+
+
+def test_prepare_root_refuses_redirected_sessions_before_chmod(tmp_path):
+    """Validate the destination sessions directory before setting permissions."""
+    root = tmp_path / "root"
+    root.mkdir()
+    other = tmp_path / "other"
+    other.mkdir()
+    (root / "sessions").symlink_to(other, target_is_directory=True)
+    with (
+        patch.object(Path, "chmod", side_effect=AssertionError("chmod started")),
+        pytest.raises(AccountsError, match="rollout path"),
+    ):
+        AccountsThreadMove.prepare_root(tmp_path / "home", root, "7")
+    assert not (root / "web").exists()
+
+
+def test_move_refuses_redirected_destination_before_backup(tmp_path):
+    """Check the account's destination before any backup or move writes."""
+    home = _home(tmp_path)
+    root = tmp_path / "root"
+    other = tmp_path / "other"
+    other.mkdir()
+    (root / "sessions/2026").mkdir(parents=True)
+    (root / "sessions/2026/11").symlink_to(other, target_is_directory=True)
+    backup = tmp_path / "backup"
+    with (
+        patch.object(AccountsThreadMove, "_backup", side_effect=AssertionError("backup started")),
+        pytest.raises(AccountsError, match="rollout path"),
+    ):
+        AccountsThreadMove.move(home, root, [THEIR_SIGNAL], backup)
+    assert not backup.exists()
+    assert list(other.iterdir()) == []
+
+
+def test_restore_refuses_invalid_rollout_before_writing(tmp_path):
+    """Check recorded rollout paths before restoring any account files."""
+    backup = tmp_path / "backup"
+    backup.mkdir()
+    record = {
+        "home": str(tmp_path / "home"),
+        "root": str(tmp_path / "root"),
+        "backup": str(backup),
+        "moved": {THEIR_SIGNAL: {"files": {"sessions/../unused.jsonl": ""}}},
+    }
+    with (
+        patch.object(AccountsThreadMove, "_restore", side_effect=AssertionError("restore started")),
+        pytest.raises(AccountsError, match="rollout path"),
+    ):
+        AccountsThreadMove.restore(record)
+
+
 def test_a_move_that_does_not_verify_restores_the_owners_home(tmp_path):
     home = _home(tmp_path)
     root = tmp_path / "root"

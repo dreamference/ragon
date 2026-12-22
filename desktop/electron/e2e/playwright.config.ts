@@ -10,10 +10,15 @@ process.env.TMPDIR = fs.realpathSync(os.tmpdir());
 
 export default defineConfig({
   testDir: ".",
-  testMatch: /.*\.e2e\.ts/,
+  // The MCP proof has its own opt-in and does not change the release's real-app test count.
+  testMatch: process.env.RAGON_MCP_SIGNIN_E2E === "1" ? /mcp-signin\.e2e\.ts$/ : /^(?!.*mcp-signin\.e2e\.ts$).*\.e2e\.ts$/,
   // The packaged-app specs (real-*.e2e.ts) run in their own step with RAGON_REAL_E2E=1; in the stand-in
   // run they would only be reported as skipped, and the release build fails a run with a skipped spec.
-  testIgnore: process.env.RAGON_REAL_E2E === "1" ? [] : /real-.*\.e2e\.ts/,
+  // real-command-review.e2e.ts has its own opt-in and is not part of that count.
+  testIgnore: [
+    ...(process.env.RAGON_REAL_E2E === "1" ? [] : [/real-(?!command-review\.).*\.e2e\.ts$/]),
+    ...(process.env.RAGON_REVIEW_E2E_APP ? [] : [/real-command-review\.e2e\.ts$/]),
+  ],
   outputDir: "results",
   timeout: 120_000,
   retries: 0,

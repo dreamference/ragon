@@ -4,6 +4,12 @@
 name: Search service conformance
 
 on:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      full:
+        type: boolean
+        default: true
   pull_request:
   push:
     branches: [main]
@@ -12,11 +18,19 @@ permissions:
   contents: read
 
 concurrency:
-  group: search-conformance-${{ github.ref }}
-  cancel-in-progress: true
+  group: search-service-conformance-${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  select:
+    uses: ./.github/workflows/amd-linux-platform.yml
+    with:
+      full: ${{ inputs.full || false }}
+      selector_only: true
+
   conformance:
+    needs: select
+    if: needs.select.outputs.run == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -36,4 +50,21 @@ jobs:
         run: |
           pip install -e ".[dev]" pytest
           RAGON_SEARCH_SERVICE_FIXTURE_BIN="$PWD/ragon-rs/search-service/target/debug/examples/conformance_server" \
-            python -m pytest tests/test_sidecar_search_conformance.py -q
+            python -m pytest tests/test_sidecar_search_conformance.py -q --junitxml="$RUNNER_TEMP/search.xml"
+          python - <<'PYTHON'
+          import json
+          import os
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+
+          cases = json.loads(Path("tests/data/sidecar_conformance/cases.json").read_text())
+          prefix = "test_the_built_service_answers_every_recorded_case"
+          expected = {f"{prefix}[{case['name']}]" for case in cases["sidecars"]["search"]["cases"]}
+          report = ET.parse(Path(os.environ["RUNNER_TEMP"]) / "search.xml")
+          passed = {case.attrib["name"] for case in report.iter("testcase")
+                    if case.attrib["name"].startswith(prefix) and not any(
+                        case.find(status) is not None for status in ("skipped", "failure", "error"))}
+          if not expected or passed != expected:
+              raise SystemExit(f"Built-service case mismatch: missing {expected - passed}, extra {passed - expected}")
+          print(f"Built-service fixture cases passed: {len(passed)}/{len(expected)}")
+          PYTHON

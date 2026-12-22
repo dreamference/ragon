@@ -1655,8 +1655,8 @@ if [ "$MAC_NODE" = 1 ]; then
         step failed "node daemon: \`ragon server install\` failed (this release's ragon may not have it), see $LOG"
     fi
 
-    # Releases carrying the packed sidecars install them from the verified,
-    # root-owned engine payload. Older payloads contain only the engine.
+    # The sidecars install from the verified, root-owned engine payload. A payload without them
+    # is a broken release: say so and exit non-zero (it used to skip them and exit 0).
     sidecars="$MAC_PREFIX/engine/sidecars"
     if [ -z "$MAC_BROKEN" ] && [ -d "$sidecars" ]; then
         sidecar_args=(install --bundle "$sidecars")
@@ -1666,6 +1666,8 @@ if [ "$MAC_NODE" = 1 ]; then
         else
             step failed "sidecar daemons: the packed runtime could not install them"
         fi
+    elif [ -z "$MAC_BROKEN" ]; then
+        step failed "sidecar daemons: this engine payload has no sidecars/ (search, speech and image search not installed); use a release that packs them"
     fi
 
     # No egress audit on a Mac in 0.9.10: `ragon audit egress` is the Windows one (it answers "this

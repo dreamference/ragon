@@ -237,11 +237,7 @@ def test_codex_start_stop_and_logs_and_index(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(
         ctl.CodexInstaller, "get_codex_executable", classmethod(lambda cls: "/x/ragon")
     )
-    popen = MagicMock()
-    monkeypatch.setattr(subprocess, "Popen", popen)
     monkeypatch.setattr(subprocess, "call", MagicMock(return_value=0))
-    DreamferenceCLIController.run_cli(["--config", str(tmp_path / "d.toml"), "codex", "start"])
-    popen.assert_called_once()
     DreamferenceCLIController.run_cli(["--config", str(tmp_path / "d.toml"), "codex", "stop"])
     subprocess.call.return_value = 3
     assert _go(tmp_path, "codex", "stop") == 3

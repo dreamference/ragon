@@ -119,26 +119,30 @@ class AccountsEnterpriseStore:
         Returns:
             dict[str, Any]: The staged revision.
         """
-        current = self.staged_or_active() or {}
-        sealed = current.pop("sealed_secret", None)
-        current.pop("revision", None)
-        settings = {
-            "issuer": "",
-            "client_id": "",
-            "label": "",
-            "web_origin": "",
-            "ca": "",
-            "endpoints": None,
-            "approved": False,
-            **current,
-        }
-        if any(name in changes and changes[name] != settings[name] for name in ("issuer", "ca")):
-            settings.update(endpoints=None, approved=False)
-        settings.update(changes)
-        if secret is not None:
-            sealed = self.box.seal(secret, CLIENT_SECRET)
-        revision = int(self.state("revision", "0")) + 1
+        # Serialize both the settings read and revision allocation across CLI processes.
         with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            current = self.staged_or_active() or {}
+            sealed = current.pop("sealed_secret", None)
+            current.pop("revision", None)
+            settings = {
+                "issuer": "",
+                "client_id": "",
+                "label": "",
+                "web_origin": "",
+                "ca": "",
+                "endpoints": None,
+                "approved": False,
+                **current,
+            }
+            if any(
+                name in changes and changes[name] != settings[name] for name in ("issuer", "ca")
+            ):
+                settings.update(endpoints=None, approved=False)
+            settings.update(changes)
+            if secret is not None:
+                sealed = self.box.seal(secret, CLIENT_SECRET)
+            revision = int(self.state("revision", "0")) + 1
             self.db.execute(
                 "INSERT OR REPLACE INTO enterprise_state VALUES ('revision', ?)", (str(revision),)
             )
@@ -148,19 +152,19 @@ class AccountsEnterpriseStore:
             )
         return {**settings, "revision": revision, "sealed_secret": sealed}
 
-    def activate(self, revision: int) -> bool:
-        """Makes the staged revision the active one, only if it is still `revision`."""
+    def activate(self, tested: dict[str, Any]) -> bool:
+        """Promotes the tested settings if they are still current, or accepts an active retest."""
         with self.db:
-            row = self.db.execute(
-                "SELECT revision, settings, secret FROM enterprise_config"
-                " WHERE slot = ? AND revision = ?",
-                (SLOT_STAGED, revision),
-            ).fetchone()
-            if row is None:
+            self.db.execute("BEGIN IMMEDIATE")
+            staged = self.config(SLOT_STAGED)
+            if staged is None:
+                return self.config(SLOT_ACTIVE) == tested
+            if staged != tested:
                 return False
             self.db.execute(
-                "INSERT OR REPLACE INTO enterprise_config VALUES (?, ?, ?, ?)",
-                (SLOT_ACTIVE, *tuple(row)),
+                "INSERT OR REPLACE INTO enterprise_config"
+                " SELECT ?, revision, settings, secret FROM enterprise_config WHERE slot = ?",
+                (SLOT_ACTIVE, SLOT_STAGED),
             )
             self.db.execute("DELETE FROM enterprise_config WHERE slot = ?", (SLOT_STAGED,))
         return True

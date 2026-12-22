@@ -117,6 +117,17 @@ export class AppServer {
   /** The app's own requests (`request`), by id: their answers stop here and reach no window. */
   private readonly own = new Map<string, (answer: unknown) => void>();
   private ownCount = 0;
+  private handoffThread: string | null = null;
+
+  /** While history and Git are being captured, other windows cannot start new work in this chat. */
+  async duringHandoff<T>(threadId: string, operation: () => Promise<T>): Promise<T> {
+    this.handoffThread = threadId;
+    try {
+      return await operation();
+    } finally {
+      this.handoffThread = null;
+    }
+  }
 
   /**
    * One request the app itself makes (the sign-in form, login.ts): it is not a window's message and
@@ -267,7 +278,12 @@ export class AppServer {
     const child = this.child;
     if (!child || !child.running) throw new Error("the agent's server is not running");
     const method = typeof vetted.method === "string" ? vetted.method : null;
-    const cwd = (vetted.params as { cwd?: unknown } | undefined)?.cwd;
+    const params = vetted.params as { cwd?: unknown; threadId?: unknown } | undefined;
+    if (this.handoffThread && params?.threadId === this.handoffThread &&
+        (method === "turn/start" || method === "turn/steer" || method?.startsWith("thread/queue/"))) {
+      throw new Error("Wait for this chat handoff to finish.");
+    }
+    const cwd = params?.cwd;
     if (method && POLICY.threadOpeners.has(method) && "id" in vetted && typeof cwd === "string" && isFolder(root, cwd)) {
       this.openers.set(JSON.stringify(vetted.id), cwd);
     }

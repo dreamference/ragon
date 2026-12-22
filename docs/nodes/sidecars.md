@@ -1,8 +1,10 @@
 # Sidecars on every node
 
-<p><strong>Planned</strong> Sidecars and the forge on Windows and macOS nodes are not shipped yet. This page describes the design and is not a statement of what those nodes do today.</p>
+A node also provides search, image search, voice input and a private Git server, next to the model, and every client uses them the same way.
 
-A node runs four sidecars next to the model server. A client cannot tell which platform answers: the ports on loopback, the paths and the JSON are the same everywhere.
+<p><strong>Planned</strong> for Windows and macOS nodes: these four services are not shipped there yet. DGX Spark and Linux AMD nodes have them.</p>
+
+A node runs these four services, called sidecars, next to the model server. A client cannot tell which platform answers: the ports on loopback, the paths and the JSON are the same everywhere.
 
 | Sidecar | Answers | Port (loopback) |
 | --- | --- | --- |
@@ -15,20 +17,20 @@ A node runs four sidecars next to the model server. A client cannot tell which p
 
 | | DGX Spark | Linux AMD | Windows | macOS |
 | --- | --- | --- | --- | --- |
-| Web search | container | container | Ragon WSL2 distribution | native, Ragon's packed Python |
-| Image search | container | container | Ragon WSL2 distribution | native, ONNX on the CPU |
-| Speech-to-text | container, CPU | container, CPU | WSL2 distribution, CPU | native, CPU |
-| Forge | container | container | Ragon WSL2 distribution | native, the project's build |
-| Memory bound | container caps | container caps | `.wslconfig` and container caps | launchd limits |
+| Web search | container | container | native | native |
+| Image search | container | container | native | native, on the CPU |
+| Speech-to-text | container, CPU | container, CPU | native, CPU | native, CPU |
+| Forge | container | container | native | native |
+| Memory bound | container limits | container limits | service limits | service limits |
 
-DGX Spark and Linux AMD nodes do not change.
+DGX Spark and Linux AMD nodes already work this way.
 
 ## What holds on every platform
 
 - Every sidecar listens on loopback only. The forge's SSH and web ports follow the node's other firewall rules.
 - Each sidecar has a memory cap. The caps are subtracted from the engine's budget at `server start`.
 - A failed sidecar does not take the node out. The feature that needs it answers "not available on this node" with the reason, and `ragon server status` lists each sidecar's state.
-- The image embedder and the speech model download on first use, after the same consent prompt as other downloads.
+- The image and speech models download on first use, after the same consent question as other downloads.
 - After a reboot with nobody signed in, every sidecar comes back within the node's health limit.
 - `/airgapped on` stops the web-search sidecar's outbound queries and refuses `ragon-search` with the same sentence as on Linux. The egress audit covers every sidecar process.
 
@@ -36,8 +38,8 @@ DGX Spark and Linux AMD nodes do not change.
 
 The messenger bridges, the Google service, the remote-access control plane and the fleet hub stay off these nodes. No sidecar uses the GPU.
 
-## The one reboot (Windows)
+## Setup
 
-Enabling WSL needs one reboot. The installer tells you so, never reboots without being asked, and carries on when you run it a second time. macOS needs no reboot.
+There is nothing extra to install and no reboot on either platform. Windows has one optional route through WSL2, which needs one reboot; the installer never reboots by itself.
 
 See [Windows sidecars](windows-sidecars.md) and [macOS sidecars](mac-sidecars.md).

@@ -1,7 +1,7 @@
 // A file tab (DESKTOP_PARITY §2.8): a file read through the server's `fs/readFile`, highlighted,
 // with line numbers, followed with `fs/watch` so the agent's edits show as they land. Opened from
-// the file tree, the review pane or a message; `line` (1-based) is scrolled to and marked. Read
-// only; Open in editor hands the file to the editor chosen in Settings.
+// the file tree, the review pane or a message; `line` (1-based) is scrolled to and marked. Open
+// in editor hands the file to the editor chosen in Settings.
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
@@ -19,7 +19,7 @@ type Loaded =
   | { status: "error"; message: string }
   | { status: "large"; bytes: number }
   | { status: "binary"; bytes: number }
-  | { status: "text"; text: string; bytes: number };
+  | { status: "text"; text: string; bytes: number; data: string };
 
 let nextWatch = 1;
 
@@ -40,6 +40,10 @@ export function FileView(props: FileViewProps) {
   const { path, client, listen, notice } = props;
   const [loaded, setLoaded] = useState<Loaded>({ status: "loading" });
   const [force, setForce] = useState(false);
+  const [editable, setEditable] = useState(false);
+  const [edit, setEdit] = useState<{ base: string; text: string; bom: boolean; crlf: boolean } | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [conflict, setConflict] = useState<string | null>(null);
   const [marked, setMarked] = useState<number | null>(props.line);
   const body = useRef<HTMLDivElement>(null);
 
@@ -49,7 +53,7 @@ export function FileView(props: FileViewProps) {
       if (size !== null && size > LARGEST_SHOWN && !force) return setLoaded({ status: "large", bytes: size });
       const answer = await client.request("fs/readFile", { path });
       const file = decodeFile(answer.dataBase64);
-      setLoaded(file.text === null ? { status: "binary", bytes: file.bytes } : { status: "text", text: file.text, bytes: file.bytes });
+      setLoaded(file.text === null ? { status: "binary", bytes: file.bytes } : { status: "text", text: file.text, bytes: file.bytes, data: answer.dataBase64 });
     } catch (error) {
       setLoaded({ status: "error", message: error instanceof Error ? error.message : String(error) });
     }
@@ -59,6 +63,47 @@ export function FileView(props: FileViewProps) {
     setLoaded({ status: "loading" });
     void load();
   }, [load]);
+
+  useEffect(() => {
+    let current = true;
+    setEditable(false);
+    if (loaded.status === "text") {
+      void bridge.fileEditable(path).then((allowed) => {
+        if (current) setEditable(allowed);
+      }).catch(() => {});
+    }
+    return () => { current = false; };
+  }, [path, props.root, loaded.status]);
+
+  const beginEdit = () => {
+    if (loaded.status !== "text") return;
+    setEdit({
+      base: loaded.data,
+      text: loaded.text,
+      bom: loaded.data.startsWith("77u/"),
+      crlf: loaded.text.includes("\r\n") && !loaded.text.replaceAll("\r\n", "").includes("\n"),
+    });
+  };
+
+  const save = async (expected: string) => {
+    if (!edit || saving) return;
+    setSaving(true);
+    try {
+      const text = (edit.bom ? "\ufeff" : "") + (edit.crlf ? edit.text.replace(/\r?\n/g, "\r\n") : edit.text);
+      const result = await bridge.saveFileEdit(path, expected, text);
+      if (result.saved) {
+        setEdit(null);
+        setConflict(null);
+        void load();
+      } else {
+        setConflict(result.current);
+      }
+    } catch (error) {
+      notice(error);
+    } finally {
+      setSaving(false);
+    }
+  };
 
   // Follow the file: a change the agent (or anyone) makes reads it again.
   useEffect(() => {
@@ -106,30 +151,55 @@ export function FileView(props: FileViewProps) {
         <span className="spacer" />
         <button className="link-button" title="Name this file in the composer" onClick={() => props.onMention(marked ? `${path}:${marked}` : path)}>Mention</button>
         {bridge.git.available() ? <button className="link-button" title="Open in the editor chosen in Settings" onClick={openEditor}>Open in editor</button> : null}
-        <button className="icon" title="Read the file again" aria-label="Reload the file" onClick={() => void load()}><Icon name="undo" size={13} /></button>
+        {edit ? (
+          <>
+            <button className="link-button" disabled={saving || conflict !== null} onClick={() => void save(edit.base)}>Save</button>
+            <button className="link-button" disabled={saving} onClick={() => { setEdit(null); setConflict(null); }}>Cancel edit</button>
+          </>
+        ) : editable && loaded.status === "text" ? (
+          <button className="link-button" onClick={beginEdit}>Edit</button>
+        ) : null}
+        <button className="icon" title="Read the file again" aria-label="Reload the file" disabled={edit !== null} onClick={() => void load()}><Icon name="undo" size={13} /></button>
       </div>
-      {loaded.status === "loading" ? <p className="empty small">Reading…</p> : null}
-      {loaded.status === "error" ? <div className="notice">{loaded.message}</div> : null}
-      {loaded.status === "binary" ? <p className="empty small">A binary file ({sizeLabel(loaded.bytes)}): nothing to show as text.</p> : null}
-      {loaded.status === "large" ? (
-        <p className="empty small">
-          This file is {sizeLabel(loaded.bytes)}, too large to show here without slowing the window.{" "}
-          <button className="link-button" onClick={() => setForce(true)}>Show it anyway</button>
-        </p>
-      ) : null}
-      {loaded.status === "text" ? (
-        <div className="code-view" ref={body} role="region" aria-label={`${shown}, ${lines} lines`}>
-          <div className="code-gutter" aria-hidden="true">
-            {numbers.map((number) => (
-              <span key={number} className={number === marked ? "marked" : ""} onClick={() => setMarked(number === marked ? null : number)}>{number}</span>
-            ))}
-          </div>
-          <div className="code-text">
-            {marked ? <div className="line-mark" style={{ top: (marked - 1) * LINE_HEIGHT }} /> : null}
-            <pre className="hljs"><code dangerouslySetInnerHTML={{ __html: html }} /></pre>
-          </div>
+      {edit && conflict !== null ? (
+        <div className="notice" role="group" aria-label="File changed on disk">
+          The file changed on disk. Overwrite the version found when you tried to save?
+          {" "}<button className="link-button" disabled={saving} onClick={() => void save(conflict)}>Overwrite</button>
+          {" "}<button className="link-button" disabled={saving} onClick={() => setConflict(null)}>Keep editing</button>
         </div>
       ) : null}
+      {edit ? (
+        <textarea className="file-edit" aria-label="File contents" spellCheck={false} value={edit.text} disabled={saving}
+          onChange={(event) => setEdit({ ...edit, text: event.target.value })}
+          onKeyDown={(event) => {
+            if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "s") return;
+            event.preventDefault();
+            if (conflict === null) void save(edit.base);
+          }} />
+      ) : <>
+        {loaded.status === "loading" ? <p className="empty small">Reading…</p> : null}
+        {loaded.status === "error" ? <div className="notice">{loaded.message}</div> : null}
+        {loaded.status === "binary" ? <p className="empty small">A binary file ({sizeLabel(loaded.bytes)}): nothing to show as text.</p> : null}
+        {loaded.status === "large" ? (
+          <p className="empty small">
+            This file is {sizeLabel(loaded.bytes)}, too large to show here without slowing the window.{" "}
+            <button className="link-button" onClick={() => setForce(true)}>Show it anyway</button>
+          </p>
+        ) : null}
+        {loaded.status === "text" ? (
+          <div className="code-view" ref={body} role="region" aria-label={`${shown}, ${lines} lines`}>
+            <div className="code-gutter" aria-hidden="true">
+              {numbers.map((number) => (
+                <span key={number} className={number === marked ? "marked" : ""} onClick={() => setMarked(number === marked ? null : number)}>{number}</span>
+              ))}
+            </div>
+            <div className="code-text">
+              {marked ? <div className="line-mark" style={{ top: (marked - 1) * LINE_HEIGHT }} /> : null}
+              <pre className="hljs"><code dangerouslySetInnerHTML={{ __html: html }} /></pre>
+            </div>
+          </div>
+        ) : null}
+      </>}
     </div>
   );
 }
