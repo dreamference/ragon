@@ -932,5 +932,7 @@
 
 /scripts/coverage.py                        @dreamference/quality
 /tests/coverage/components.toml             @dreamference/quality
+/tests/test_first_run_e2e.py                     @dreamference/quality
+/tests/fixtures/first_run/                       @dreamference/quality
 /tests/test_component_coverage.py           @dreamference/quality
 /tests/coverage/python_branch.json          @dreamference/quality
