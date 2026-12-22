@@ -80,7 +80,7 @@ def test_the_baseline_names_every_rust_crate_and_both_typescript_packages():
 
 
 def test_a_new_python_module_has_tests():
-    """A module that is not in the baseline must be named by some test file."""
+    """A module that is not in the baseline must be imported or patched by name in some test."""
     known = {f for u in baseline()["codebases"]["python"]["units"].values() for f in u["files"]}
     tests = "\n".join(
         p.read_text(errors="ignore")
@@ -92,10 +92,13 @@ def test_a_new_python_module_has_tests():
         rel = path.relative_to(ROOT).as_posix()
         if path.name == "__init__.py" or rel in known:
             continue
-        if path.stem not in tests:
+        dotted = rel.removesuffix(".py").replace("/", ".")
+        if dotted not in tests and f"test_{path.stem}" not in "\n".join(
+            p.name for p in (ROOT / "tests").rglob("*.py")
+        ):
             untested.append(rel)
     assert not untested, (
-        f"new modules no test mentions (add tests, then re-record the baseline): {untested}"
+        f"new modules no test names (add tests, then re-record the baseline): {untested}"
     )
 
 
@@ -191,3 +194,56 @@ def test_llvm_cov_paths_map_to_crates():
 def test_a_fresh_measurement_has_not_fallen_below_the_baseline():
     current = json.loads(Path(os.environ["RAGON_COVERAGE_CURRENT"]).read_text())
     assert coverage.compare(baseline(), current) == []
+
+
+def test_a_unit_or_code_base_the_run_did_not_measure_is_not_compared():
+    base = synthetic()
+    partial = copy.deepcopy(base)
+    del partial["codebases"]["python"]
+    del partial["codebases"]["rust"]
+    assert coverage.compare(base, partial) == []
+    assert coverage.compare(base, {"codebases": {}}) == []
+
+
+def test_a_unit_that_lost_every_line_fails():
+    base = synthetic()
+    gone = copy.deepcopy(base)
+    gone["codebases"]["python"]["units"]["dreamference/a"]["files"]["dreamference/a/x.py"] = [
+        0,
+        0,
+        0,
+        0,
+    ]
+    assert any("python dreamference/a" in p for p in coverage.compare(base, gone))
+
+
+def test_a_standalone_crate_run_keeps_only_its_own_files():
+    report = {
+        "data": [
+            {
+                "files": [
+                    {
+                        "filename": "/w/repo/ragon-web-rs/src/a.rs",
+                        "summary": {"lines": {"count": 10, "covered": 9}},
+                    },
+                    {
+                        "filename": "/w/repo/ragon-rs/airgapped/src/b.rs",
+                        "summary": {"lines": {"count": 10, "covered": 1}},
+                    },
+                ]
+            }
+        ]
+    }
+    units = coverage.rust_files([("ragon-web-rs", report)])
+    assert set(units) == {"ragon-web-rs"}
+    assert set(coverage.rust_files([(None, report)])) == {"ragon-web-rs", "ragon-rs/airgapped"}
+    assert coverage.rust_unit("/w/src/codex-rs/ragon/build.rs") == (
+        "ragon-rs (launcher)",
+        "ragon-rs/build.rs",
+    )
+
+
+def test_the_dev_extra_pins_the_coverage_tools():
+    setup = (ROOT / "setup.py").read_text()
+    assert "pytest-cov==" in setup
+    assert "coverage==" in setup
