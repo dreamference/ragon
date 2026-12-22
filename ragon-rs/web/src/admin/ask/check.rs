@@ -374,6 +374,20 @@ fn spoken(id: &str) -> String {
 /// What the history keeps is that of the reply shown, never the attempt the pass set aside.
 pub async fn answer(model: &dyn Model, reference: &Reference, catalogue: &AdminCatalogue, question: &Question, history: &[(String, String)], settings: Settings) -> (Reply, Option<String>) {
     let (first, kept, first_raw) = answer_with_raw(model, reference, catalogue, question, history).await;
+    if !settings.acting
+        && question.pending.is_none()
+        && confirms_by_words(&question.words)
+        && (first.body.get("clarify").is_some() || lacks_an_input(&first))
+    {
+        let reply = checked(
+            reference,
+            catalogue,
+            question,
+            r#"{"answer":"There is no review to confirm. Ask can show you where to make the change.","refuse":true}"#,
+        );
+        let kept = Some(history_turn(&reply));
+        return (reply, kept);
+    }
     if !settings.enabled || exempt(&first) {
         return (first, kept);
     }
@@ -509,6 +523,43 @@ mod tests {
     fn run(model: &Script, question: &Question, settings: Settings) -> (Reply, Option<String>) {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
         runtime.block_on(answer(model, Reference::installed(), &catalogue(), question, &[], settings))
+    }
+
+    #[tokio::test]
+    async fn advisor_bare_confirmation_replaces_invite_clarification_without_retrying() {
+        let reference = Reference::installed();
+        let catalogue = catalogue();
+        let confirmation = question("accounts", "Yes, do it.");
+        let previous = advised(reference, "node-a", "node.user.invite");
+        let history = [("Make a regular invite good for a day.".into(), history_turn(&previous))];
+
+        for first in [
+            r#"{"answer":"I can create an invite.","propose":{"action":"node.user.invite","node":"node-a","inputs":{"role":"user","expires":"24h"}}}"#,
+            r#"{"ask":"How long should the invitation stay open?"}"#,
+        ] {
+            let model = Script::new(vec![Ok(first)]);
+            let settings = Settings { acting: false, ..Settings::default() };
+            let (reply, kept) = answer_in_mode(&model, reference, &catalogue, &confirmation, &history, settings).await;
+            assert_eq!(model.calls(), 1);
+            assert_eq!(reply.body["refused"], true);
+            assert!(reply.body.get("clarify").is_none());
+            assert!(reply.body.get("needs").is_none());
+            assert!(reply.body["review"].is_null());
+            assert!(reply.proposal.is_none());
+            assert_eq!(serde_json::from_str::<Value>(&kept.unwrap()).unwrap()["refuse"], true);
+        }
+    }
+
+    #[tokio::test]
+    async fn invite_questions_still_pass_through_in_acting_mode_and_on_incomplete_advice() {
+        let reference = Reference::installed();
+        let catalogue = catalogue();
+        for (acting, words) in [(true, "Yes, do it."), (false, "Make a regular invite.")] {
+            let model = Script::new(vec![Ok(r#"{"ask":"How long should the invitation stay open?"}"#)]);
+            let settings = Settings { acting, model_check: false, ..Settings::default() };
+            let (reply, _) = answer_in_mode(&model, reference, &catalogue, &question("accounts", words), &[], settings).await;
+            assert_eq!(reply.body["clarify"], "How long should the invitation stay open?");
+        }
     }
 
     #[test]
