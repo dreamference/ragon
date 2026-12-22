@@ -6,7 +6,8 @@
 #
 # It never tags, never signs with the release key, never asks for the `release` environment (so
 # no Apple signing either) and never touches a release: those are release.yml's `release` job only.
-# What it uploads stays as this run's artifacts. On failure it opens, or updates, the one issue
+# It uploads build artifacts to the run. An opt-in dispatch also records build provenance.
+# On failure it opens, or updates, the one issue
 # titled "Release dry run failing" with the failed jobs; the next green run closes it.
 #
 # There is no `schedule:` here: a node's timer ragon-release-dry-run.timer (02:07 UTC) dispatches
@@ -17,6 +18,10 @@ name: Release dry run
 on:
   workflow_dispatch:
     inputs:
+      attest_build:
+        description: "Generate signed build provenance for the dry-run artifacts"
+        type: boolean
+        default: false
       windows_x64_runner:
         description: "Runner for the x86-64 Windows build: box (the WINDOWS_X64_RUNNER variable's, if set) or github"
         type: choice
@@ -165,3 +170,36 @@ jobs:
           else
             gh issue create --title "$TITLE" --body-file body.md
           fi
+
+  attest:
+    needs: [gate, build]
+    if: ${{ inputs.attest_build && needs.gate.outputs.run == 'true' && needs.build.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: build-output
+          pattern: '!release-note-row-*'
+      - name: Hash the dry-run assets
+        shell: bash
+        run: |
+          cd build-output
+          find . -type f -print0 | LC_ALL=C sort -z | xargs -0r sha256sum > ../dry-run-subjects.sha256
+          test -s ../dry-run-subjects.sha256
+      - name: Attest build provenance
+        id: provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: dry-run-subjects.sha256
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: dry-run-build-provenance
+          path: |
+            dry-run-subjects.sha256
+            ${{ steps.provenance.outputs.bundle-path }}
+          if-no-files-found: error
