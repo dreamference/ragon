@@ -12,6 +12,7 @@ Covers audit row 158 and `b-night-08` without mocking `NightShiftAutomations`,
 
 For Rust coverage, build `cargo build --manifest-path ragon-rs/automations/Cargo.toml
 --example night_cli_probe` and set `RAGON_NIGHT_CLI_PROBE` to the absolute binary path.
+With `RAGON_RELEASE_GATE=1`, a missing probe fails the Rust cases.
 """
 
 from __future__ import annotations
@@ -100,11 +101,46 @@ print(f"Queued {task_id}")
 @pytest.fixture(scope="module")
 def rust_automation_probe() -> Path:
     binary = os.environ.get("RAGON_NIGHT_CLI_PROBE")
-    if not binary:
-        pytest.skip("RAGON_NIGHT_CLI_PROBE (the built night_cli_probe example) is not set")
-    probe = Path(binary)
-    assert probe.is_absolute() and probe.is_file(), probe
-    return probe
+    if binary:
+        probe = Path(binary)
+        if probe.is_absolute() and probe.is_file():
+            return probe
+    message = "RAGON_NIGHT_CLI_PROBE must point to the built night_cli_probe example"
+    if os.environ.get("RAGON_RELEASE_GATE") == "1":
+        pytest.fail(message)
+    pytest.skip(message)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Night Shift automations run on Linux")
+@pytest.mark.parametrize("release_gate", [False, True], ids=["optional", "required"])
+@pytest.mark.parametrize("missing_file", [False, True], ids=["unset", "missing-file"])
+def test_rust_probe_requirement(tmp_path: Path, release_gate: bool, missing_file: bool) -> None:
+    env = os.environ.copy()
+    env.pop("RAGON_RELEASE_GATE", None)
+    env.pop("RAGON_NIGHT_CLI_PROBE", None)
+    if release_gate:
+        env["RAGON_RELEASE_GATE"] = "1"
+    if missing_file:
+        env["RAGON_NIGHT_CLI_PROBE"] = str(tmp_path / "night_cli_probe")
+    target = (
+        f"{Path(__file__).resolve()}::"
+        "test_night_every_cli_add_list_drop_round_trips_through_rust_automation_store[rust]"
+    )
+    result = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-rs", "-p", "no:cacheprovider", target],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    output = result.stdout + result.stderr
+    assert "RAGON_NIGHT_CLI_PROBE must point to the built night_cli_probe example" in output
+    if release_gate:
+        assert result.returncode == pytest.ExitCode.TESTS_FAILED, output
+        assert "1 error" in output, output
+    else:
+        assert result.returncode == pytest.ExitCode.OK, output
+        assert "1 skipped" in output, output
 
 
 def _run_cli(argv: list[str]) -> int:
