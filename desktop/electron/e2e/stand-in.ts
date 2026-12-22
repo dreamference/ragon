@@ -674,6 +674,21 @@ export async function newProject(page: Page, name: string, goal?: string): Promi
   return ((await header.getAttribute("title")) ?? "").split("\n")[1] ?? "";
 }
 
+/**
+ * Deletes the folder Ragon made for the project whose folder name is `folder`, as a user would outside the app.
+ * The path comes from the scratch home alone, never from the page, and nothing is deleted unless it is a real
+ * directory whose canonical path is exactly that one under the home. Answers the path.
+ */
+export function deleteProjectFolder(home: string, folder: string): string {
+  const parent = path.join(fs.realpathSync.native(home), "ragon-projects", "local");
+  const place = path.join(parent, folder);
+  if (path.dirname(place) !== parent || !fs.lstatSync(place).isDirectory() || fs.realpathSync.native(place) !== place) {
+    throw new Error(`not a project folder of this test: ${place}`);
+  }
+  fs.rmSync(place, { recursive: true });
+  return place;
+}
+
 /** A folder's last part, as the project chip reads it: Windows paths use backslashes. */
 export function folderName(folder: string): string {
   return folder.split(/[\\/]/).filter(Boolean).pop() ?? folder;
