@@ -203,10 +203,10 @@ function parseNightStatusJson(raw: string): NightStatusAnswer {
 }
 
 /**
- * Whether Night Shift runs by itself, and in which window: on Linux with `ragon-admin` present,
- * `ragon-admin night status --json` (dreamference/night_shift/night_shift_scheduler.py); without
- * `ragon-admin` (a client-only install), the `night-shift` automation or legacy `ragon-night.timer`
- * file directly. Elsewhere than Linux there is no timer.
+ * Whether Night Shift runs by itself, and in which window. On Linux, read the
+ * `night-shift` automation or legacy `ragon-night.timer` file. With
+ * `RAGON_NIGHT_STATUS_JSON=1` and `ragon-admin` available, use its JSON status.
+ * Other platforms have no timer.
  */
 export async function nightStatus(
   home: string,
@@ -216,7 +216,7 @@ export async function nightStatus(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<NightStatusAnswer> {
   if (platform !== "linux") return { timer: "unsupported", window: null };
-  if (admin) {
+  if (admin && env.RAGON_NIGHT_STATUS_JSON === "1") {
     const raw = await runStdout(admin, ["night", "status", "--json"], home, {
       ...env,
       HOME: home,

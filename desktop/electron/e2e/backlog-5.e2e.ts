@@ -19,7 +19,7 @@ function writeRealAdmin(dir: string): string {
   const admin = path.join(dir, "ragon-admin");
   fs.writeFileSync(
     admin,
-    `#!/usr/bin/env bash\nset -euo pipefail\nexec ${JSON.stringify(PYTHON)} -I -c 'import sys; sys.path.insert(0, sys.argv[1]); sys.argv = ["ragon-admin", *sys.argv[2:]]; from dreamference.cli import main; main()' ${JSON.stringify(REPO)} "$@"\n`,
+    `#!/usr/bin/env bash\nset -euo pipefail\nprintf '%s\\n' "$@" >> "$HOME/night-status-args"\nexec ${JSON.stringify(PYTHON)} -I -c 'import sys; sys.path.insert(0, sys.argv[1]); sys.argv = ["ragon-admin", *sys.argv[2:]]; from dreamference.cli import main; main()' ${JSON.stringify(REPO)} "$@"\n`,
     { mode: 0o755 },
   );
   return admin;
@@ -61,7 +61,7 @@ test("B5: Scheduled shows Night Shift timer changes from real ragon-admin", asyn
   const binDir = process.platform === "linux" ? fs.mkdtempSync(path.join(os.tmpdir(), "ragon-b5-admin-")) : null;
   const realAdmin = binDir ? writeRealAdmin(binDir) : null;
   const { page, home, close } = await open({
-    env: realAdmin ? { RAGON_ADMIN: realAdmin } : undefined,
+    env: realAdmin ? { RAGON_ADMIN: realAdmin, RAGON_NIGHT_STATUS_JSON: "1" } : undefined,
     prepare: (home) => {
       if (process.platform === "linux") setRealNightTimer(home, "01:00-07:00");
     },
@@ -76,6 +76,7 @@ test("B5: Scheduled shows Night Shift timer changes from real ragon-admin", asyn
       process.platform === "linux" ? "Night Shift is on: it works through the queue every night, 01:00-07:00." : "Night Shift has no timer on this computer: queued tasks run on Run now, or on the node that takes them.",
     );
     if (process.platform === "linux") {
+      expect(fs.readFileSync(path.join(home, "night-status-args"), "utf8")).toContain("night\nstatus\n--json\n");
       setRealNightTimer(home, null);
       await view.getByRole("button", { name: "Close", exact: true }).click();
       await page.getByRole("button", { name: /Scheduled/ }).click();

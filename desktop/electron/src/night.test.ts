@@ -20,7 +20,7 @@ function writeRealAdmin(dir: string): string {
   const admin = path.join(dir, "ragon-admin");
   fs.writeFileSync(
     admin,
-    `#!/usr/bin/env bash\nset -euo pipefail\nexec ${JSON.stringify(PYTHON)} -I -c 'import sys; sys.path.insert(0, sys.argv[1]); sys.argv = ["ragon-admin", *sys.argv[2:]]; from dreamference.cli import main; main()' ${JSON.stringify(REPO)} "$@"\n`,
+    `#!/usr/bin/env bash\nset -euo pipefail\nprintf '%s\\n' "$@" > "$HOME/night-status-args"\nexec ${JSON.stringify(PYTHON)} -I -c 'import sys; sys.path.insert(0, sys.argv[1]); sys.argv = ["ragon-admin", *sys.argv[2:]]; from dreamference.cli import main; main()' ${JSON.stringify(REPO)} "$@"\n`,
     { mode: 0o755 },
   );
   return admin;
@@ -235,14 +235,30 @@ if (process.argv[4] === "list") {
     expect(await nightStatus(home, "linux", codex)).toEqual({ timer: "off", window: null });
   });
 
+  it("uses the timer files by default even when given an admin program", async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-night-status-default-"));
+    try {
+      const units = path.join(home, ".config", "systemd", "user");
+      fs.mkdirSync(units, { recursive: true });
+      fs.writeFileSync(path.join(units, "ragon-night.timer"), "# Night Shift window: 01:30-06:15\n");
+      const unusableAdmin = path.join(home, "ragon-admin");
+      expect(await nightStatus(home, "linux", path.join(home, ".ragon"), unusableAdmin, {}))
+        .toEqual({ timer: "on", window: "01:30-06:15" });
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   it.runIf(process.platform === "linux")("calls the real ragon-admin night status --json on a scratch home with the timer on and off, and the chip follows", async () => {
     const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "ragon-night-real-admin-")));
     const codexHome = path.join(home, ".ragon");
     const binDir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-night-real-bin-"));
     try {
       const admin = writeRealAdmin(binDir);
+      const env = { ...process.env, RAGON_NIGHT_STATUS_JSON: "1" };
 
-      const initial = await nightStatus(home, "linux", codexHome, admin);
+      const initial = await nightStatus(home, "linux", codexHome, admin, env);
+      expect(fs.readFileSync(path.join(home, "night-status-args"), "utf8")).toBe("night\nstatus\n--json\n");
       expect(initial).toEqual({ timer: "off", window: null });
       expect(nightTimerChip(initial)).toEqual({
         className: "night-timer off",
@@ -250,7 +266,7 @@ if (process.argv[4] === "list") {
       });
 
       setRealNightTimer(home, codexHome, "01:30-06:15");
-      const enabled = await nightStatus(home, "linux", codexHome, admin);
+      const enabled = await nightStatus(home, "linux", codexHome, admin, env);
       expect(enabled).toEqual({ timer: "on", window: "01:30-06:15" });
       expect(nightTimerChip(enabled)).toEqual({
         className: "night-timer on",
@@ -258,7 +274,7 @@ if (process.argv[4] === "list") {
       });
 
       setRealNightTimer(home, codexHome, null);
-      const disabled = await nightStatus(home, "linux", codexHome, admin);
+      const disabled = await nightStatus(home, "linux", codexHome, admin, env);
       expect(disabled).toEqual({ timer: "off", window: null });
       expect(nightTimerChip(disabled)).toEqual({
         className: "night-timer off",
