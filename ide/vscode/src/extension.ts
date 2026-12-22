@@ -22,6 +22,7 @@ import { diffPathKey, DiffDocuments, DiffSession, nativeDiffsEnabled, OPEN_DIFF_
 import { devContainersEnabled, offerInstall, placement } from "./container";
 import { FAILED, PolicyFilter, isRefusal } from "./policy";
 import { startContextSocket, type IpcEditorApi } from "./ipc";
+import { sessionCompatibility, versionCheckEnabled } from "./session";
 import { STRINGS } from "./strings";
 import { MEDIA_DIR, PRELOAD_FILE, SCRIPT_FILE, STYLE_FILE, webviewHtml } from "./webview";
 
@@ -53,6 +54,7 @@ export interface ExtensionOptions {
   airgapped?: (ragon: string, thread: string | null, env: NodeJS.ProcessEnv, cwd: string | null) => Promise<AirgapStatus>;
   airgappedOn?: AppServerOptions["airgappedOn"];
   setAirgappedDefault?: (ragon: string, level: "off" | "on", env: NodeJS.ProcessEnv) => Promise<string>;
+  compatibility?: typeof sessionCompatibility;
 }
 
 interface WebviewSurface {
@@ -99,6 +101,7 @@ function attachSurface(
   options: ExtensionOptions,
   documents: DiffDocuments | null,
   onDisposed?: () => void,
+  ownVersion?: string,
 ): vscode.Disposable {
   fill(surface.webview, extensionUri);
 
@@ -143,6 +146,9 @@ function attachSurface(
       // The webview is already closing.
     }
   };
+
+  /** The version check in flight, if any: a second start joins it, a stop cancels it. */
+  let starting: { cancelled: boolean; done: Promise<unknown> } | null = null;
 
   const resolveBinary = (): Found | null =>
     locateRagon({ setting: executableSetting(), env, platform });
@@ -242,6 +248,27 @@ function attachSurface(
     }
   }
 
+  function startServer(found: Found): ReturnType<AppServer["start"]> {
+    const started = server.start(found);
+    if (disposed) {
+      server.stop();
+      throw new Error("the panel is closed");
+    }
+    ensureAuthWatch();
+    return started;
+  }
+
+  /** `work/start` with `[features] ide_version_check` on: no child until the executable's version passes (IE-5). */
+  async function checkedStart(found: Found, attempt: { cancelled: boolean }): Promise<unknown> {
+    const result = await (options.compatibility ?? sessionCompatibility)(found.path, env, ownVersion, platform);
+    if (disposed) throw new Error("the panel is closed");
+    if (attempt.cancelled) throw new Error("The session start was cancelled.");
+    if (result.level === "refuse") throw new Error(result.message);
+    const started = startServer(found);
+    if (result.level === "warn" && started.started) void vscode.window.showWarningMessage(result.message);
+    return started;
+  }
+
   async function dispatchMessage(message: unknown): Promise<unknown> {
     if (isAccountMessage(message)) {
       const answer = await gate.handle(message);
@@ -256,15 +283,18 @@ function attachSurface(
           const setting = executableSetting();
           const found = locateRagon({ setting, env, platform });
           if (!found) throw new Error(notInstalled(setting, platform).message);
-          const started = server.start(found);
-          if (disposed) {
-            server.stop();
-            throw new Error("the panel is closed");
-          }
-          ensureAuthWatch();
-          return started;
+          if (!versionCheckEnabled(env)) return startServer(found);
+          if (starting) return starting.done;
+          const attempt = { cancelled: false, done: Promise.resolve<unknown>(undefined) };
+          starting = attempt;
+          attempt.done = checkedStart(found, attempt).finally(() => {
+            if (starting === attempt) starting = null;
+          });
+          return attempt.done;
         }
         case "work/stop":
+          if (starting) starting.cancelled = true;
+          starting = null;
           server.stop();
           return null;
         case "work/target":
@@ -410,6 +440,8 @@ export function activate(context: vscode.ExtensionContext, options: ExtensionOpt
       STRINGS.copyInstallCommand,
     );
   }
+  // The packaged manifest carries the release's version (scripts/package.sh).
+  const ownVersion = context.extension?.packageJSON?.version as string | undefined;
 
   const provider: vscode.WebviewViewProvider = {
     resolveWebviewView(view) {
@@ -421,7 +453,7 @@ export function activate(context: vscode.ExtensionContext, options: ExtensionOpt
       }
       viewSession = attachSurface(view, context.extensionUri, options, documents, () => {
         viewSession = null;
-      });
+      }, ownVersion);
     },
   };
 
@@ -439,7 +471,7 @@ export function activate(context: vscode.ExtensionContext, options: ExtensionOpt
     }
     const tabSession = attachSurface(panel, context.extensionUri, options, documents, () => {
       tabSessions.delete(tabSession);
-    });
+    }, ownVersion);
     tabSessions.add(tabSession);
   });
 

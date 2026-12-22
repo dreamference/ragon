@@ -247,6 +247,19 @@ export function automationsEnabledByRequirements(codexHome: string, platform: No
 }
 
 /**
+ * `[features] ide_version_check` in the home's `config.toml`, for the editor extension: off unless it
+ * says `true`, and off when the file is missing or unreadable.
+ */
+export function ideVersionCheckEnabled(codexHome: string): boolean {
+  try {
+    const parsed = parseToml(fs.readFileSync(path.join(codexHome, "config.toml"), "utf8")) as Record<string, unknown>;
+    return (parsed.features as Record<string, unknown> | undefined)?.ide_version_check === true;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * The system prompt a session under `name` receives: `ragon prompt show <name> --composed`, run in
  * the Ask root with the app-server's own environment, as `ragon web` runs it.
  */
