@@ -13,7 +13,7 @@ Discord reading.
 3. Run `ragon chat discord pair` and send the code it prints to the bot in a direct message, as
    `/pair <code>`, within 10 minutes. The code works once. Then run `ragon chat start`.
 
-Discord is off until you run `ragon chat discord setup`; it ships with Ragon but does nothing before that. The bot answers only you, and only in your direct messages with it: no server channels and no one else's conversations. Anyone else is told once a day
+Discord is off until you run `ragon chat discord setup`; it ships with Ragon but does nothing before that. The bot answers only you, and only in your direct messages with it, unless you turn on [server channels](#server-channels). Anyone else is told once a day
 that the bot is private; servers it is added to are left at once, except one you name as
 `discord_home_server` under `[chat]` so that you can message the bot. A status line with a **Stop**
 button shows while an answer is written, and approvals come as buttons.
@@ -21,6 +21,34 @@ button shows while an answer is written, and approvals come as buttons.
 With `discord_web_url` under `[chat]` set to your HTTPS front for `ragon web`, `/app` and the
 repository notices carry an **Open** button that opens the chat in `ragon web`. Signing in there
 is the same as from any browser: your Ragon username and password.
+
+## Server channels
+
+Server channels are off by default. To use the bot in one, add both lines to the node's
+configuration and restart the bridge with `ragon chat start`:
+
+```toml
+[features]
+messenger_groups = true
+
+[chat]
+discord_groups = true
+```
+
+The bot then stays in the servers it is added to, and stays silent until you allow a channel on the
+primary. Everyone who can read the channel can read the answers, and Discord keeps them.
+
+```text
+ragon chat discord group allow <channel id> [name]
+ragon chat discord group members add <channel id> <user id>
+```
+
+The bot answers you and the members you named, when a message mentions it or replies to one of its
+messages. It gets no other message's text, reads no files there, and declines every approval
+in a channel: use a direct message for work that needs one. `/stop` and the **Stop** button work for
+the same people. `/stop` appears within a minute of allowing the channel.
+
+## Manage Discord
 
 `ragon chat status` lists the paired accounts, `ragon chat discord users` and
 `ragon chat discord remove <id>` manage them, and `ragon chat discord off` deletes the token and the
