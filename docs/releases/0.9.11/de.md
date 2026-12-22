@@ -1,0 +1,29 @@
+## Ragon 0.9.11
+
+**Ragon 0.9.11 macht Ragon von mehr Orten aus erreichbar und mit mehr Menschen teilbar:** Unternehmens-Anmeldung, zwei weitere Messenger, Sessions, die auf jedem Ihrer Nodes laufen, und Ask in Admin, das erklärt, was ein Node tut.
+
+### Was Sie bekommen
+
+- **Ask in Admin.** Stellen Sie eine Frage zu Ihrem Node in jeder Sprache. Ask erklärt und verlinkt die Seite, an der Sie die Änderung vornehmen. Es wurde auf Englisch getestet.
+- **Unternehmens-Anmeldung.** Menschen können sich mit dem eigenen OpenID-Connect-Provider Ihres Unternehmens anmelden. Sie ist ausgeschaltet, bis ein Administrator sie einrichtet.
+- **Eine Webseite für alle Ihre Nodes.** Die Webseite wird vom primären Node bereitgestellt, und ein sekundärer Node schickt Ihren Browser dorthin. Jeder Browser meldet sich mit einem Ragon-Benutzernamen und Passwort an.
+- **Mehr Wege, Ragon vom Telefon aus zu erreichen:** KakaoTalk und WeChat, und Signal-Gruppen, die Sie einzeln erlauben. Diese Dienste sind nicht alle privat; die Einrichtung sagt Ihnen, was jeder Anbieter lesen kann.
+- **Sessions auf jedem Node.** Bei mehr als einem Node bestimmt `ragon --remote`, wo eine Session läuft, und Sie sehen die Sessions all Ihrer Nodes an einem Ort.
+- **Mehr Macs können ein Node sein.** M3- und M4-Macs mit mindestens 48 GB werden jetzt akzeptiert; sie werden voraussichtlich langsamer antworten als ein M5, was noch nicht bewiesen oder gemessen ist.
+
+### Vor und nach dem Update
+
+1. **Aktualisieren:** Aktualisieren Sie einen Client oder einen Node mit `ragon update`, oder führen Sie den Installer des Releases erneut aus (`install.sh`, `install.ps1`).
+2. **Mac-Node:** Um von 0.9.10.1 zu wechseln, führen Sie `install.sh --role node` erneut aus.
+3. **Webseite:** Halten Sie Ihren Ragon-Benutzernamen und Ihr Passwort bereit. Wenn noch kein Konto existiert, erstellen Sie es auf dem Node mit `ragon login`.
+
+### Bekannte Probleme
+
+- **Verwenden Sie einen Node nur in einem Heimnetzwerk, in dem Sie jedem Gerät vertrauen.** Auf einem Linux- oder Mac-Node beginnt die übliche Adresse der Webseite mit `http://`, sodass das Anmelden und das Ändern des Passworts dort nicht verschlüsselt sind. Öffnen Sie die Seite stattdessen mit `https://` auf einem Gerät, das dem Zertifikat des Nodes vertraut. Ein Fix ist für 0.9.12 geplant.
+- **Bei mehreren Nodes öffnen Sie die Seite des primären Nodes selbst.** Wenn ein sekundärer Node Ihren Browser an den primären weiterleitet, könnte ein anderes Gerät in Ihrem Netzwerk anstelle des primären antworten und eine gefälschte Anmeldeseite zeigen. Legen Sie die eigene `https://`-Adresse des primären Nodes als Lesezeichen an und verwenden Sie diese. Ein Fix ist für 0.9.12 geplant.
+- **Ein Modell-Server auf einer anderen Maschine kann seinen Schlüssel unverschlüsselt erhalten.** Wenn Ragon ihn über `http://` erreicht, senden Bildsuche und Night Shift den Schlüssel in lesbarer Form. Halten Sie den Modell-Server auf demselben Computer, oder verwenden Sie dies nur in einem Heimnetzwerk, dem Sie vertrauen. Ein Fix ist für 0.9.12 geplant.
+- **Das Abmelden hält möglicherweise nicht, solange eine Erneuerung der Anmeldung noch unterwegs ist.** Die Erneuerung kann die Sitzung zurückbringen. Laden Sie deshalb auf einem gemeinsam genutzten Computer nach dem Abmelden die Seite neu und prüfen Sie, ob Sie abgemeldet sind. Der Node prüft außerdem nicht, ob die beiden Teile einer Anmeldung zum selben Konto gehören. Beides war schon in 0.9.10.1 so. Neu in 0.9.11: Eine Kopie eines älteren Erneuerungs-Tokens eines Browsers kann so lange weiter funktionieren, wie die Sitzung dieses Browsers besteht. Ein Fix ist für 0.9.12 geplant.
+- **Signal benötigt einen Node mit Konten.** Auf einem Node ohne Konten kann Signal nicht eingerichtet werden; aktivieren Sie Konten zuerst. Ein Fix ist für 0.9.12 geplant.
+- **Ein Mac-Node benötigt einen Apple-M3-Chip oder neuer.** Er startet nicht auf M1 oder M2. Unterstützung für M2 ist für 0.9.12 geplant.
+- **Windows- und Mac-Nodes leisten immer noch weniger als ein DGX-Spark-Node.** Sie haben keine Websuche, keine Sprache, keine Bildsuche und kein Forge, und sie akzeptieren keine Bilder. Ein Mac-Node nimmt auch kein Pairing, keine Modellkopie und keine Night-Shift-Aufgaben an.
+- **Ask gibt in 0.9.11 nur Ratschläge.** Es erklärt und verlinkt die Seite, an der Sie eine Änderung vornehmen, und es kann falsch liegen. In der Sicherheits- und Qualitätsprüfung im Browser bestand es 44 von 45 vorgeschriebenen Fragen; die andere fiel wegen der Testeinrichtung durch, und keine unsichere Aktion wurde gesehen.

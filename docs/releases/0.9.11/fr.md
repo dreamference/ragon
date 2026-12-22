@@ -1,0 +1,29 @@
+## Ragon 0.9.11
+
+**Ragon 0.9.11 vous laisse atteindre Ragon depuis plus de lieux et le partager avec plus de monde :** connexion d'entreprise, deux messageries de plus, des sessions qui tournent sur l'un quelconque de vos nœuds, et Ask dans Admin pour expliquer ce qu'un nœud fait.
+
+### Ce que vous obtenez
+
+- **Ask dans Admin.** Posez une question sur votre nœud dans n'importe quelle langue. Ask explique et donne le lien vers la page où vous faites la modification. Il a été testé en anglais.
+- **Connexion d'entreprise.** Les gens peuvent se connecter avec le propre fournisseur OpenID Connect de votre entreprise. Elle est désactivée tant qu'un administrateur ne l'a pas configurée.
+- **Une seule page web pour tous vos nœuds.** La page web est servie par le nœud principal, et un nœud secondaire y envoie votre navigateur. Chaque navigateur se connecte avec un nom d'utilisateur et un mot de passe Ragon.
+- **Plus de façons d'atteindre Ragon depuis votre téléphone :** KakaoTalk et WeChat, et des groupes Signal que vous autorisez un par un. Ces services ne sont pas tous privés ; la configuration vous dit ce que chaque fournisseur peut lire.
+- **Sessions sur n'importe quel nœud.** Avec plus d'un nœud, `ragon --remote` choisit où une session s'exécute, et vous pouvez voir les sessions de tous vos nœuds depuis un seul endroit.
+- **Plus de Macs peuvent être un nœud.** Les Mac M3 et M4 d'au moins 48 Go sont désormais acceptés ; on s'attend à ce qu'ils répondent plus lentement qu'un M5, ce qui n'est pas encore prouvé ni mesuré.
+
+### Avant et après la mise à jour
+
+1. **Mise à jour :** mettez à jour un client ou un nœud avec `ragon update`, ou relancez l'installateur de la version (`install.sh`, `install.ps1`).
+2. **Nœud Mac :** pour passer de 0.9.10.1, relancez `install.sh --role node`.
+3. **Page web :** ayez votre nom d'utilisateur et votre mot de passe Ragon prêts. S'il n'y a pas encore de compte, créez-le sur le nœud avec `ragon login`.
+
+### Problèmes connus
+
+- **Utilisez un nœud uniquement sur un réseau domestique où vous faites confiance à chaque appareil.** Sur un nœud Linux ou Mac, l'adresse habituelle de la page web commence par `http://`, si bien que la connexion et le changement de votre mot de passe n'y sont pas chiffrés. Sur un appareil qui fait confiance au certificat du nœud, ouvrez la page avec `https://` à la place. Une correction est prévue pour 0.9.12.
+- **Avec plusieurs nœuds, ouvrez vous-même la page du nœud principal.** Quand un nœud secondaire transfère votre navigateur au principal, un autre appareil de votre réseau pourrait répondre à la place du principal et montrer une fausse page de connexion. Mettez l'adresse `https://` propre au principal dans vos favoris et utilisez-la. Une correction est prévue pour 0.9.12.
+- **Un serveur de modèle sur une autre machine peut recevoir sa clé sans chiffrement.** Si Ragon l'atteint par `http://`, la recherche d'images et Night Shift envoient la clé en forme lisible. Gardez le serveur de modèle sur le même ordinateur, ou n'utilisez ceci que sur un réseau domestique de confiance. Une correction est prévue pour 0.9.12.
+- **La déconnexion peut ne pas tenir tant qu'un renouvellement de la connexion est encore en route.** Ce renouvellement peut rétablir la session : sur un ordinateur partagé, rechargez donc la page après vous être déconnecté et vérifiez que vous l'êtes bien. Le nœud ne vérifie pas non plus que les deux parties d'une connexion appartiennent au même compte. Ces deux points existaient déjà en 0.9.10.1. Nouveau en 0.9.11 : une copie d'un ancien jeton de renouvellement d'un navigateur peut continuer à fonctionner tant que dure la session de ce navigateur. Une correction est prévue pour 0.9.12.
+- **Signal a besoin d'un nœud avec comptes.** Sur un nœud sans comptes, Signal ne peut pas être configuré ; activez les comptes d'abord. Une correction est prévue pour 0.9.12.
+- **Un nœud Mac a besoin d'une puce Apple M3 ou plus récente.** Il ne démarre pas sur M1 ou M2. Le support de M2 est prévu pour 0.9.12.
+- **Les nœuds Windows et Mac font toujours moins qu'un nœud DGX Spark.** Ils n'ont ni recherche web, ni voix, ni recherche d'images ni forge, et n'acceptent pas les images. Un nœud Mac n'accepte non plus ni appairage, ni copie de modèle, ni tâches Night Shift.
+- **Ask ne fait que conseiller dans 0.9.11.** Il explique et donne le lien vers la page où vous faites une modification, et il peut se tromper. Dans la vérification de sécurité et de qualité dans le navigateur, il a réussi 44 questions obligatoires sur 45 ; l'autre a échoué à cause de la configuration du test, et aucune action dangereuse n'a été vue.
