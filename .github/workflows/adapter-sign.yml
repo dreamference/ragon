@@ -8,6 +8,12 @@
 # drafter base against the registry's pins and their digests. Any failure stops the job before
 # anything is signed; a signature that does not verify against ragon-rs/release-signing.pub stops it
 # before anything is uploaded. The steps are scripts/adapters/sign_manifest.py's stages.
+#
+# An opt-in dry-run workflow_dispatch passing `scratch_repo` runs in a separate `scratch` job under
+# `environment: adapter-scratch` instead of `release`: it never receives `RELEASE_SIGNING_KEY` or
+# `HF_ADAPTER_TOKEN`, signs only with a one-shot session key, uploads only to the single designated
+# scratch repository `dreamference/adapter-sign-scratch` using `HF_ADAPTER_SCRATCH_TOKEN` (scoped to
+# that repository alone), and has neither repository write permissions nor a catalogue PR step.
 name: Adapter signing
 
 on:
@@ -22,12 +28,12 @@ on:
         required: true
         type: string
       scratch_repo:
-        description: "Optional scratch repository (<org>/<repo> or <org>/<repo>@<commit>) for a dry-run dispatch: signs with a one-shot session key, uploads only there, and skips the catalogue PR"
+        description: "Optional designated scratch target (dreamference/adapter-sign-scratch or dreamference/adapter-sign-scratch@<commit>) for an isolated dry-run dispatch"
         required: false
         default: ""
         type: string
       stage_fixture:
-        description: "With scratch_repo: build an uncommitted fixture manifest from scratch_repo@commit"
+        description: "With scratch_repo: build an uncommitted fixture manifest from dreamference/adapter-sign-scratch@<commit>"
         required: false
         default: false
         type: boolean
@@ -37,18 +43,17 @@ on:
         default: false
         type: boolean
 
-# Read-only by default; only the signing job may write, and only what it needs. Every action is
-# pinned to a commit, with its tag in a comment, as in release.yml.
+# Read-only by default; only the production signing job may write to this repository. Every action
+# is pinned to a commit, with its tag in a comment, as in release.yml.
 permissions:
   contents: read
 
-# One signing run at a time: two pushes never race each other's upload or catalogue branch.
-concurrency:
-  group: adapter-sign
-  cancel-in-progress: false
-
 jobs:
   sign:
+    if: github.event_name != 'workflow_dispatch' || inputs.scratch_repo == ''
+    concurrency:
+      group: adapter-sign
+      cancel-in-progress: false
     permissions:
       # The catalogue's branch and its pull request.
       contents: write
@@ -81,16 +86,10 @@ jobs:
           EVENT: ${{ github.event_name }}
           BEFORE: ${{ github.event.before }}
           REQUESTED: ${{ inputs.manifest }}
-          SCRATCH_REPO: ${{ inputs.scratch_repo }}
           STAGE_FIXTURE: ${{ inputs.stage_fixture }}
           BAD_SIGNATURE: ${{ inputs.bad_signature }}
-          HF_ADAPTER_TOKEN: ${{ secrets.HF_ADAPTER_TOKEN }}
         run: |
-          if [[ -n "$SCRATCH_REPO" && "$EVENT" != "workflow_dispatch" ]]; then
-            echo "::error::scratch_repo is only allowed on workflow_dispatch"
-            exit 1
-          fi
-          if [[ -z "$SCRATCH_REPO" && ( "$STAGE_FIXTURE" == "true" || "$BAD_SIGNATURE" == "true" ) ]]; then
+          if [[ "$STAGE_FIXTURE" == "true" || "$BAD_SIGNATURE" == "true" ]]; then
             echo "::error::stage_fixture and bad_signature require scratch_repo"
             exit 1
           fi
@@ -108,20 +107,12 @@ jobs:
               echo "::error::'$manifest' is not adapters/<name>/<version>/manifest.json"
               exit 1
             fi
-            if [[ "$STAGE_FIXTURE" == "true" && ! -f "$manifest" ]]; then
-              python scripts/adapters/sign_manifest.py fixture "$manifest" --scratch-repo "$SCRATCH_REPO"
-            fi
             if [[ ! -f "$manifest" ]]; then
               echo "::error::$manifest is not in this commit"
               exit 1
             fi
           done < manifests.txt
           echo "count=$(grep -c . manifests.txt || true)" >> "$GITHUB_OUTPUT"
-          if [[ -n "$SCRATCH_REPO" ]]; then
-            echo "scratch=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "scratch=false" >> "$GITHUB_OUTPUT"
-          fi
           cat manifests.txt
       # Every manifest is checked before any is signed: a hash that differs, a base that is not the
       # registry's or a missing field stops the job with nothing signed.
@@ -129,51 +120,30 @@ jobs:
         if: steps.find.outputs.count != '0'
         env:
           HF_ADAPTER_TOKEN: ${{ secrets.HF_ADAPTER_TOKEN }}
-          SCRATCH_REPO: ${{ inputs.scratch_repo }}
         run: |
-          scratch_args=()
-          if [[ -n "$SCRATCH_REPO" ]]; then
-            scratch_args=(--scratch-repo "$SCRATCH_REPO")
-          fi
           while read -r manifest; do
-            python scripts/adapters/sign_manifest.py check "$manifest" "${scratch_args[@]}"
+            python scripts/adapters/sign_manifest.py check "$manifest"
           done < manifests.txt
       - name: Sign and verify
         if: steps.find.outputs.count != '0'
         env:
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
           HF_ADAPTER_TOKEN: ${{ secrets.HF_ADAPTER_TOKEN }}
-          SCRATCH_REPO: ${{ inputs.scratch_repo }}
-          BAD_SIGNATURE: ${{ inputs.bad_signature }}
         run: |
           # The key exists on disk only for this step, readable by its owner alone, and is removed
           # however the step ends. `sign` checks the manifest again, signs under ragon-adapter
           # and verifies the signature against ragon-rs/release-signing.pub: a key that is not a
-          # release key stops the job here, before anything is uploaded. A scratch dry run uses a
-          # one-shot session key instead so it never signs scratch uploads with the release key.
+          # release key stops the job here, before anything is uploaded.
+          if [[ -z "$RELEASE_SIGNING_KEY" ]]; then
+            echo "::error::The RELEASE_SIGNING_KEY secret is not set; adapters are signed with the release key."
+            exit 1
+          fi
           key="$(mktemp -d)/release-ed25519"
           trap 'rm -f "$key"' EXIT
-          scratch_args=()
-          if [[ -n "$SCRATCH_REPO" ]]; then
-            ssh-keygen -q -t ed25519 -N "" -C scratch-dry-run -f "$key"
-            mkdir -p signed
-            if [[ "$BAD_SIGNATURE" != "true" ]]; then
-              mv "$key.pub" signed/scratch-trusted.pub
-            else
-              rm -f "$key.pub"
-              cp ragon-rs/release-signing.pub signed/scratch-trusted.pub
-            fi
-            scratch_args=(--scratch-repo "$SCRATCH_REPO" --trusted-keys signed/scratch-trusted.pub)
-          else
-            if [[ -z "$RELEASE_SIGNING_KEY" ]]; then
-              echo "::error::The RELEASE_SIGNING_KEY secret is not set; adapters are signed with the release key."
-              exit 1
-            fi
-            ( umask 077 && printf '%s\n' "$RELEASE_SIGNING_KEY" > "$key" )
-          fi
+          ( umask 077 && printf '%s\n' "$RELEASE_SIGNING_KEY" > "$key" )
           while read -r manifest; do
             IFS=/ read -r _ name version _ <<< "$manifest"
-            python scripts/adapters/sign_manifest.py sign "$manifest" --key "$key" --out "signed/$name/$version" "${scratch_args[@]}"
+            python scripts/adapters/sign_manifest.py sign "$manifest" --key "$key" --out "signed/$name/$version"
           done < manifests.txt
           rm -f "$key"
           # Everything attested: each manifest and its signature.
@@ -190,26 +160,21 @@ jobs:
         if: steps.find.outputs.count != '0'
         env:
           HF_ADAPTER_TOKEN: ${{ secrets.HF_ADAPTER_TOKEN }}
-          SCRATCH_REPO: ${{ inputs.scratch_repo }}
         run: |
           if [[ -z "$HF_ADAPTER_TOKEN" ]]; then
             echo "::error::The HF_ADAPTER_TOKEN secret is not set; nothing was published."
             exit 1
           fi
-          scratch_args=()
-          if [[ -n "$SCRATCH_REPO" ]]; then
-            scratch_args=(--scratch-repo "$SCRATCH_REPO" --trusted-keys signed/scratch-trusted.pub)
-          fi
           while read -r manifest; do
             IFS=/ read -r _ name version _ <<< "$manifest"
             python scripts/adapters/sign_manifest.py publish "$manifest" \
               --signature "signed/$name/$version/manifest.json.sig" \
-              --entry-out "entries/$name-$version.json" "${scratch_args[@]}"
+              --entry-out "entries/$name-$version.json"
           done < manifests.txt
       # The catalogue entry goes back through review like any change: a pull request, never a push
-      # to main, so the next release carries the pin (§6.1). Scratch dry runs skip the catalogue PR.
+      # to main, so the next release carries the pin (§6.1).
       - name: Open the catalogue pull request
-        if: steps.find.outputs.count != '0' && steps.find.outputs.scratch == 'false'
+        if: steps.find.outputs.count != '0'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -237,3 +202,116 @@ jobs:
             done
           } > body.md
           gh pr create --base main --head "$branch" --title "Adapters: catalogue ${titles[*]}" --body-file body.md
+
+  scratch:
+    if: github.event_name == 'workflow_dispatch' && inputs.scratch_repo != ''
+    concurrency:
+      group: adapter-sign-scratch
+      cancel-in-progress: false
+    permissions:
+      # Scratch dry runs never push branches or open pull requests in this repository.
+      contents: read
+      id-token: write
+      attestations: write
+    # Isolated from `release`: holds only HF_ADAPTER_SCRATCH_TOKEN (a fine-grained token scoped
+    # solely to dreamference/adapter-sign-scratch), never RELEASE_SIGNING_KEY or HF_ADAPTER_TOKEN.
+    environment: adapter-scratch
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: pip install "huggingface_hub==1.33.0"
+      - name: Find the manifests
+        id: find
+        env:
+          EVENT: ${{ github.event_name }}
+          REQUESTED: ${{ inputs.manifest }}
+          SCRATCH_REPO: ${{ inputs.scratch_repo }}
+          STAGE_FIXTURE: ${{ inputs.stage_fixture }}
+          HF_ADAPTER_SCRATCH_TOKEN: ${{ secrets.HF_ADAPTER_SCRATCH_TOKEN }}
+        run: |
+          if [[ "$EVENT" != "workflow_dispatch" ]]; then
+            echo "::error::scratch_repo is only allowed on workflow_dispatch"
+            exit 1
+          fi
+          if ! [[ "$SCRATCH_REPO" =~ ^dreamference/adapter-sign-scratch(@[0-9a-f]{40})?$ ]]; then
+            echo "::error::scratch_repo must target dreamference/adapter-sign-scratch"
+            exit 1
+          fi
+          printf '%s\n' "$REQUESTED" > manifests.txt
+          while read -r manifest; do
+            if ! [[ "$manifest" =~ ^adapters/[a-z0-9][a-z0-9-]{0,39}/[0-9]+\.[0-9]+\.[0-9]+/manifest\.json$ ]]; then
+              echo "::error::'$manifest' is not adapters/<name>/<version>/manifest.json"
+              exit 1
+            fi
+            if [[ "$STAGE_FIXTURE" == "true" && ! -f "$manifest" ]]; then
+              python scripts/adapters/sign_manifest.py fixture "$manifest" --scratch-repo "$SCRATCH_REPO"
+            fi
+            if [[ ! -f "$manifest" ]]; then
+              echo "::error::$manifest is not in this commit"
+              exit 1
+            fi
+          done < manifests.txt
+          echo "count=$(grep -c . manifests.txt || true)" >> "$GITHUB_OUTPUT"
+          cat manifests.txt
+      - name: Check
+        if: steps.find.outputs.count != '0'
+        env:
+          HF_ADAPTER_SCRATCH_TOKEN: ${{ secrets.HF_ADAPTER_SCRATCH_TOKEN }}
+          SCRATCH_REPO: ${{ inputs.scratch_repo }}
+        run: |
+          while read -r manifest; do
+            python scripts/adapters/sign_manifest.py check "$manifest" --scratch-repo "$SCRATCH_REPO"
+          done < manifests.txt
+      - name: Sign and verify
+        if: steps.find.outputs.count != '0'
+        env:
+          HF_ADAPTER_SCRATCH_TOKEN: ${{ secrets.HF_ADAPTER_SCRATCH_TOKEN }}
+          SCRATCH_REPO: ${{ inputs.scratch_repo }}
+          BAD_SIGNATURE: ${{ inputs.bad_signature }}
+        run: |
+          key="$(mktemp -d)/scratch-ed25519"
+          trap 'rm -f "$key"' EXIT
+          ssh-keygen -q -t ed25519 -N "" -C scratch-dry-run -f "$key"
+          mkdir -p signed
+          if [[ "$BAD_SIGNATURE" != "true" ]]; then
+            mv "$key.pub" signed/scratch-trusted.pub
+          else
+            rm -f "$key.pub"
+            cp ragon-rs/release-signing.pub signed/scratch-trusted.pub
+          fi
+          while read -r manifest; do
+            IFS=/ read -r _ name version _ <<< "$manifest"
+            python scripts/adapters/sign_manifest.py sign "$manifest" --key "$key" \
+              --out "signed/$name/$version" \
+              --scratch-repo "$SCRATCH_REPO" \
+              --trusted-keys signed/scratch-trusted.pub
+          done < manifests.txt
+          rm -f "$key"
+          (cd signed && sha256sum */*/manifest.json */*/manifest.json.sig) > attested.sha256
+          cat attested.sha256
+      - name: Attest build provenance
+        if: steps.find.outputs.count != '0'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: attested.sha256
+      - name: Publish to Hugging Face
+        if: steps.find.outputs.count != '0'
+        env:
+          HF_ADAPTER_SCRATCH_TOKEN: ${{ secrets.HF_ADAPTER_SCRATCH_TOKEN }}
+          SCRATCH_REPO: ${{ inputs.scratch_repo }}
+        run: |
+          if [[ -z "$HF_ADAPTER_SCRATCH_TOKEN" ]]; then
+            echo "::error::The HF_ADAPTER_SCRATCH_TOKEN secret is not set; nothing was published."
+            exit 1
+          fi
+          while read -r manifest; do
+            IFS=/ read -r _ name version _ <<< "$manifest"
+            python scripts/adapters/sign_manifest.py publish "$manifest" \
+              --signature "signed/$name/$version/manifest.json.sig" \
+              --scratch-repo "$SCRATCH_REPO" \
+              --trusted-keys signed/scratch-trusted.pub
+          done < manifests.txt
