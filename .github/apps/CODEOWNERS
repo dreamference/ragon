@@ -257,6 +257,10 @@
 /dreamference/runner/agent_privilege_guard.py     @dreamference/security @dreamference/agent
 /tests/test_agent_no_new_privileges.py           @dreamference/quality
 /ragon-rs/src/update.rs                          @dreamference/release
+/ragon-rs/src/update_e2e.rs                      @dreamference/release
+/tests/test_install_node_upgrade_e2e.py          @dreamference/release
+/ragon-rs/src/update_rollback.rs                 @dreamference/release
+/ragon-rs/update-rollback/                       @dreamference/release
 /ragon-rs/src/desk_release.rs                     @dreamference/release
 /ragon-rs/src/node_update.rs                      @dreamference/release
 /ragon-rs/src/mac_node_update.rs                  @dreamference/release

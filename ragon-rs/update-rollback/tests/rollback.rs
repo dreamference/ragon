@@ -1,0 +1,638 @@
+//! The Linux cases of specs/DREAMFERENCE_RAGON_UPDATE_ROLLBACK.md §10, on a test install.
+
+mod support;
+
+use ragon_update_rollback::{Engine, Outcome, State, entry};
+use std::fs;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::process::Command;
+use support::{Machine, N, N1, N2};
+
+fn updated(root: &std::path::Path) -> Machine {
+    let mut machine = Machine::new(root);
+    assert_eq!(machine.update(true, N1).unwrap(), Outcome::Done);
+    machine
+}
+
+/// `action` refuses with every one of `words`, and the machine is as it was.
+fn refuses(
+    machine: &mut Machine,
+    words: &[&str],
+    action: impl FnOnce(&mut Machine) -> Result<Outcome, String>,
+) {
+    let (before, running) = (machine.files(), machine.running.clone());
+    let why = action(machine).unwrap_err();
+    for word in words {
+        assert!(why.contains(word), "{why:?} does not name {word:?}");
+    }
+    assert_eq!(machine.files(), before);
+    assert_eq!((machine.running.clone(), machine.open), (running, true));
+}
+
+#[test]
+fn b1_update_then_roll_back() {
+    let root = tempfile::tempdir().unwrap();
+    let mut machine = Machine::new(root.path());
+    let before = machine.files();
+    assert_eq!(machine.update(true, N1).unwrap(), Outcome::Done);
+    machine.assert_installed(N1, &[N, N1]);
+    assert_eq!(machine.record().previous.unwrap().version, N);
+
+    assert_eq!(machine.rollback().unwrap(), Outcome::Done);
+    machine.assert_installed(N, &[N]);
+    // Everything but the record is byte for byte what it was, the launch record included.
+    let (mut after, mut before) = (machine.files(), before);
+    after.remove(&machine.layout.record());
+    before.remove(&machine.layout.record());
+    assert_eq!(after, before);
+    machine.boot();
+    machine.assert_installed(N, &[N]);
+}
+
+#[test]
+fn b1_only_one_version_back_is_kept() {
+    let root = tempfile::tempdir().unwrap();
+    let mut machine = updated(root.path());
+    machine.update(true, N2).unwrap();
+    machine.assert_installed(N2, &[N1, N2]);
+    machine.rollback().unwrap();
+    machine.assert_installed(N1, &[N1]);
+}
+
+#[test]
+fn b2_a_full_volume_stops_the_update_before_any_file_changes() {
+    for volume in ["generations", "state", ""] {
+        let root = tempfile::tempdir().unwrap();
+        let mut machine = Machine::new(root.path());
+        let path = root.path().join(volume);
+        // Room for the preallocated part alone is not enough.
+        machine
+            .free
+            .insert(path.clone(), machine.layout.reserve_bytes);
+        refuses(
+            &mut machine,
+            &[
+                "Not enough room",
+                path.to_str().unwrap(),
+                "2 MB needed",
+                "1 MB free",
+            ],
+            |machine| machine.update(true, N1),
+        );
+        machine.free.clear();
+        assert_eq!(machine.update(true, N1).unwrap(), Outcome::Done);
+    }
+}
+
+#[test]
+fn b2_a_rollback_needs_room_only_for_the_copies() {
+    let root = tempfile::tempdir().unwrap();
+    let mut machine = updated(root.path());
+    machine.free.insert(machine.layout.generations.clone(), 0);
+    machine.free.insert(machine.layout.state.clone(), 1000);
+    refuses(&mut machine, &["Not enough room"], Machine::rollback);
+    machine.free.remove(&machine.layout.state.clone());
+    assert_eq!(machine.rollback().unwrap(), Outcome::Done);
+}
+
+#[test]
+fn b3_switch_off_refuses_and_keeps_nothing() {
+    // Never on: no record, so nothing is kept and nothing is created.
+    let root = tempfile::tempdir().unwrap();
+    let mut bare = Machine::open_at(root.path());
+    for (enabled, words) in [(false, "rollback is off"), (true, "not set up")] {
+        let (code, out) = bare.cli(enabled, &["--rollback", "--yes"], None);
+        assert_eq!((code, out.lines().count()), (1, 1), "{out}");
+        assert!(out.contains(words), "{out}");
+    }
+    assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
+
+    // On, then off: refused, and the next update commits through the record without a kept version.
+    let root = tempfile::tempdir().unwrap();
+    let mut machine = updated(root.path());
+    let before = machine.files();
+    let (code, out) = machine.cli(false, &["--rollback", "--yes"], None);
+    assert_eq!(code, 1);
+    assert!(out.contains("rollback is off"), "{out}");
+    assert_eq!(machine.files(), before);
+    assert_eq!(machine.update(false, N2).unwrap(), Outcome::Done);
+    machine.assert_installed(N2, &[N2]);
+    assert_eq!(machine.record().previous, None);
+}
+
+/// Run `action` and lose power at every effect in turn. After each loss, `check` gets the machine
+/// before anything recovered. Returns the number of points tried.
+fn at_every_point(
+    prepare: impl Fn(&std::path::Path) -> Machine,
+    action: impl Fn(&mut Machine) -> Result<Outcome, String>,
+    check: impl Fn(&mut Machine, usize),
+) -> usize {
+    for point in 0.. {
+        let root = tempfile::tempdir().unwrap();
+        let mut machine = prepare(root.path());
+        machine.effects = 0;
+        machine.crash_at = Some(point);
+        if catch_unwind(AssertUnwindSafe(|| action(&mut machine))).is_ok() {
+            return point;
+        }
+        check(&mut machine, point);
+    }
+    unreachable!()
+}
+
+/// What may run right after power returns, before any recovery.
+fn assert_entries_obey(machine: &mut Machine) {
+    let record = machine.record();
+    machine.boot();
+    match record.state {
+        State::Stable | State::Claimed => {
+            assert_eq!(machine.running, Some(record.installed.version))
+        }
+        _ => assert_eq!(machine.running, None),
+    }
+}
+
+#[test]
+fn b4_an_update_that_loses_power_anywhere_ends_whole() {
+    let points = at_every_point(
+        Machine::new,
+        |machine| machine.update(true, N1),
+        |machine, point| {
+            assert_entries_obey(machine);
+            let committed = machine.record().installed.version == N1;
+            machine
+                .resume()
+                .unwrap_or_else(|why| panic!("point {point}: {why}"));
+            if committed {
+                machine.assert_installed(N1, &[N, N1]);
+            } else {
+                machine.assert_installed(N, &[N]);
+                assert_eq!(machine.update(true, N1).unwrap(), Outcome::Done);
+            }
+        },
+    );
+    assert!(points > 15, "only {points} points");
+}
+
+#[test]
+fn b4_a_rollback_that_loses_power_anywhere_ends_whole() {
+    let points = at_every_point(updated, Machine::rollback, |machine, point| {
+        assert_entries_obey(machine);
+        let begun = machine.record();
+        machine
+            .resume()
+            .unwrap_or_else(|why| panic!("point {point}: {why}"));
+        // Before the hold it is dropped; from the hold on it starts again.
+        if begun.state == State::Claimed
+            || (begun.state == State::Stable && begun.installed.version == N1)
+        {
+            machine.assert_installed(N1, &[N, N1]);
+            assert_eq!(machine.rollback().unwrap(), Outcome::Done);
+        }
+        machine.assert_installed(N, &[N]);
+    });
+    assert!(points > 15, "only {points} points");
+}
+
+#[test]
+fn b4_a_recovery_that_loses_power_anywhere_ends_whole() {
+    for (update, sick) in [(true, false), (false, false), (false, true)] {
+        // Interrupt the operation while the target is being checked, then the recovery everywhere.
+        let prepare = |root: &std::path::Path| {
+            let mut machine = if update {
+                Machine::new(root)
+            } else {
+                updated(root)
+            };
+            if sick {
+                machine.sick.insert(N1.into());
+            }
+            for point in 0.. {
+                machine.effects = 0;
+                machine.crash_at = Some(point);
+                let run = |machine: &mut Machine| {
+                    if update {
+                        machine.update(true, N1)
+                    } else {
+                        machine.rollback()
+                    }
+                };
+                catch_unwind(AssertUnwindSafe(|| run(&mut machine))).unwrap_err();
+                if machine.record().state == State::Checking {
+                    break;
+                }
+                machine.boot();
+                machine.resume().unwrap();
+                if !update && machine.record().previous.is_none() {
+                    let sick = std::mem::take(&mut machine.sick);
+                    machine.update(true, N1).unwrap();
+                    machine.sick = sick;
+                }
+            }
+            machine.boot();
+            machine
+        };
+        let points = at_every_point(prepare, Machine::resume, |machine, point| {
+            assert_entries_obey(machine);
+            machine
+                .resume()
+                .unwrap_or_else(|why| panic!("point {point}: {why}"));
+            let version = machine.record().installed.version;
+            assert!(
+                !sick || version == N,
+                "point {point}: went back to a broken version"
+            );
+            let kept: &[&str] = if version == N1 { &[N, N1] } else { &[N] };
+            machine.assert_installed(&version, kept);
+        });
+        assert!(points > 7, "only {points} points");
+    }
+}
+
+/// Lose power at the first effect after which the record satisfies `reached`.
+fn crash_when(
+    machine: &mut Machine,
+    action: impl Fn(&mut Machine) -> Result<Outcome, String>,
+    reached: impl Fn(&ragon_update_rollback::Record) -> bool,
+) {
+    let root = machine.root.clone();
+    let copy = root.with_extension("copy");
+    for point in 0.. {
+        let _ = fs::remove_dir_all(&copy);
+        let copied = Command::new("cp").arg("-a").args([&root, &copy]).status();
+        assert!(copied.unwrap().success());
+        machine.effects = 0;
+        machine.crash_at = Some(point);
+        catch_unwind(AssertUnwindSafe(|| action(machine)))
+            .expect_err("the operation ended before the record got there");
+        if reached(&machine.record()) {
+            fs::remove_dir_all(&copy).unwrap();
+            machine.boot();
+            return;
+        }
+        fs::remove_dir_all(&root).unwrap();
+        fs::rename(&copy, &root).unwrap();
+        machine.boot();
+    }
+}
+
+#[test]
+fn b4_a_rollback_starts_again_only_once() {
+    let checking = |record: &ragon_update_rollback::Record| record.state == State::Checking;
+    for healthy in [true, false] {
+        let root = tempfile::tempdir().unwrap();
+        let mut machine = updated(&root.path().join("machine"));
+        if !healthy {
+            machine.sick.insert(N1.into());
+        }
+        crash_when(&mut machine, Machine::rollback, checking);
+        crash_when(&mut machine, Machine::resume, |record| {
+            checking(record) && record.retries == 1
+        });
+        // The version that worked comes back; a broken one is not worth going back to.
+        if healthy {
+            assert!(matches!(machine.resume().unwrap(), Outcome::Returned(_)));
+            machine.assert_installed(N1, &[N, N1]);
+        } else {
+            assert_eq!(machine.resume().unwrap(), Outcome::Done);
+            machine.assert_installed(N, &[N]);
+        }
+    }
+}
+
+#[test]
+fn b4_an_interrupted_return_is_not_tried_as_a_rollback_again() {
+    let root = tempfile::tempdir().unwrap();
+    let mut machine = updated(&root.path().join("machine"));
+    machine.sick.insert(N.into());
+    crash_when(&mut machine, Machine::rollback, |record| record.returning);
+    machine.log.clear();
+    assert!(matches!(machine.resume().unwrap(), Outcome::Returned(_)));
+    assert!(
+        !machine.log.contains(&format!("start {N}")),
+        "{:?}",
+        machine.log
+    );
+    machine.assert_installed(N1, &[N, N1]);
+}
+
+#[test]
+fn b4_an_unreadable_record_starts_nothing() {
+    let root = tempfile::tempdir().unwrap();
+    let mut machine = updated(root.path());
+    let good = fs::read_to_string(machine.layout.record()).unwrap();
+    let broken = [
+        String::new(),
+        good[..good.len() / 2].into(),
+        good.replace("\"format\": 0", "\"format\": 99"),
+        good.replace("\"stable\"", "\"adopting\""),
+        good.replace("\"stable\"", "\"held\""),
+        good.replace("\"id\": \"0.9.13\"", "\"id\": \"../elsewhere\""),
+    ];
+    for text in broken {
+        assert_ne!(text, good);
+        fs::write(machine.layout.record(), &text).unwrap();
+        machine.boot();
+        assert_eq!(machine.running, None, "{text}");
+        machine.alerts.clear();
+        machine.resume().unwrap_err();
+        assert_eq!(machine.alerts.len(), 1);
+        machine.rollback().unwrap_err();
+        machine.update(true, N2).unwrap_err();
+        assert_eq!(fs::read_to_string(machine.layout.record()).unwrap(), text);
+    }
+    fs::remove_file(machine.layout.record()).unwrap();
+    entry(&machine.layout).unwrap_err();
+}
+
+#[test]
+fn b4_an_unguarded_start_refuses_before_the_hold() {
+    let root = tempfile::tempdir().unwrap();
+    let mut machine = updated(root.path());
+    machine.guards = Err("the container ragon-search restarts on its own".into());
+    machine.log.clear();
+    refuses(&mut machine, &["ragon-search"], Machine::rollback);
+    refuses(&mut machine, &["ragon-search"], |machine| {
+        machine.update(true, N2)
+    });
+    assert!(machine.log.is_empty());
+}
+
+#[test]
+fn b6_what_the_previous_version_needs_is_checked_first() {
+    let root = tempfile::tempdir().unwrap();
+    let mut machine = updated(root.path());
+    machine.log.clear();
+    let previous = machine.layout.generation(N);
+
+    machine.images.remove("sha256:engine-0.9.12");
+    refuses(
+        &mut machine,
+        &["image engine", "sha256:engine-0.9.12"],
+        Machine::rollback,
+    );
+    machine.images.insert("sha256:engine-0.9.12".into());
+
+    let blob = root.path().join("models/blob-0.9.12");
+    fs::rename(&blob, root.path().join("models/away")).unwrap();
+    refuses(
+        &mut machine,
+        &["model main revision 0.9.12"],
+        Machine::rollback,
+    );
+    fs::rename(root.path().join("models/away"), &blob).unwrap();
+
+    let program = previous.join("ragon-web");
+    let good = fs::read(&program).unwrap();
+    fs::write(&program, "#!/bin/sh\necho other\n").unwrap();
+    refuses(&mut machine, &["ragon-web was changed"], Machine::rollback);
+    fs::write(&program, good).unwrap();
+    fs::write(previous.join("extra"), "").unwrap();
+    refuses(&mut machine, &["extra was added"], Machine::rollback);
+    fs::remove_file(previous.join("extra")).unwrap();
+
+    for (name, format, words) in [
+        ("accounts.db", "8", "cannot read accounts.db"),
+        ("new.db", "1", "does not know"),
+    ] {
+        let good = machine.stores.clone();
+        machine
+            .stores
+            .as_mut()
+            .unwrap()
+            .insert(name.into(), format.into());
+        refuses(&mut machine, &[words], Machine::rollback);
+        machine.stores = good;
+    }
+    let good = std::mem::replace(
+        &mut machine.stores,
+        Err("accounts.db is not readable".into()),
+    );
+    refuses(&mut machine, &["not readable"], Machine::rollback);
+    machine.stores = good;
+
+    assert!(
+        machine.log.is_empty(),
+        "a service was touched: {:?}",
+        machine.log
+    );
+    assert_eq!(machine.rollback().unwrap(), Outcome::Done);
+}
+
+#[test]
+fn b6_a_running_job_ends_the_attempt() {
+    let root = tempfile::tempdir().unwrap();
+    let mut machine = updated(root.path());
+    machine.job = Some("a Night Shift job is running".into());
+    machine.log.clear();
+    let why = machine.rollback().unwrap_err();
+    assert!(
+        why.contains("Night Shift") && why.contains("0.9.13 stays installed"),
+        "{why}"
+    );
+    assert!(!machine.log.contains(&"stop".into()), "{:?}", machine.log);
+    machine.assert_installed(N1, &[N, N1]);
+    machine.job = None;
+    assert_eq!(machine.rollback().unwrap(), Outcome::Done);
+}
+
+#[test]
+fn b6_a_store_that_changes_until_the_hold_returns_to_the_installed_version() {
+    let root = tempfile::tempdir().unwrap();
+    let mut machine = updated(root.path());
+    machine.store_after_stop = Some("8".into());
+    assert!(
+        matches!(machine.rollback().unwrap(), Outcome::Returned(why) if why.contains("cannot read accounts.db"))
+    );
+    assert!(!machine.log.contains(&"start 0.9.12".into()));
+    machine.assert_installed(N1, &[N, N1]);
+}
+
+#[test]
+fn b7_the_question() {
+    let root = tempfile::tempdir().unwrap();
+    let mut machine = updated(root.path());
+    let before = machine.files();
+    for (args, answer, words) in [
+        (&["--rollback"][..], None, "--yes"),
+        (&["--rollback"], Some("\n"), "Nothing was changed"),
+        (&["--rollback"], Some("n\n"), "Nothing was changed"),
+        (&["--rollback"], Some(""), "Nothing was changed"),
+    ] {
+        let (code, out) = machine.cli(true, args, answer);
+        assert_eq!(code, 1, "{out}");
+        assert!(out.contains(words), "{out}");
+        assert_eq!(machine.files(), before);
+    }
+    let (code, out) = machine.cli(true, &["--rollback", "--check", "--json"], None);
+    let plan: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(
+        (code, &plan["installed"], &plan["previous"]),
+        (0, &N1.into(), &N.into())
+    );
+    assert_eq!(machine.files(), before);
+
+    let (code, out) = machine.cli(true, &["--rollback"], Some("y\n"));
+    assert_eq!(code, 0, "{out}");
+    for words in [
+        "Installed: 0.9.13. Previous: 0.9.12.",
+        "ragon-web, ragon-engine",
+        "will load",
+        "not rolled back",
+    ] {
+        assert!(out.contains(words), "{out}");
+    }
+    machine.assert_installed(N, &[N]);
+
+    let (code, out) = machine.cli(true, &["--rollback", "--yes"], None);
+    assert_eq!(code, 1);
+    assert!(out.contains("no previous version"), "{out}");
+    machine.assert_installed(N, &[N]);
+}
+
+#[test]
+fn b7_the_answer_counts_only_for_the_versions_it_named() {
+    let root = tempfile::tempdir().unwrap();
+    let mut machine = updated(root.path());
+    let layout = machine.layout.clone();
+    let plan = Engine {
+        layout: &layout,
+        host: &mut machine,
+        enabled: true,
+    }
+    .plan()
+    .unwrap();
+    machine.update(true, N2).unwrap();
+    let mut engine = Engine {
+        layout: &layout,
+        host: &mut machine,
+        enabled: true,
+    };
+    assert!(
+        engine
+            .rollback(&plan, "test")
+            .unwrap_err()
+            .contains("changed since the question")
+    );
+    machine.assert_installed(N2, &[N1, N2]);
+}
+
+#[test]
+fn b8_the_rescue_program_works_when_the_launcher_does_not() {
+    let root = tempfile::tempdir().unwrap();
+    let machine = updated(root.path());
+    let launcher = machine.layout.generation(N1).join("ragon");
+    fs::write(&launcher, "#!/bin/sh\nexit 1\n").unwrap();
+
+    // cargo builds the examples beside the tests.
+    let tests = std::env::current_exe().unwrap();
+    let rescue = tests
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("examples/rescue_fixture");
+    assert!(
+        rescue.exists(),
+        "build the example first: cargo test runs it, cargo test --test does not"
+    );
+    // Without a network where the kernel lets an ordinary user make an empty one.
+    let isolated = Command::new("unshare")
+        .args(["-cn", "true"])
+        .status()
+        .is_ok_and(|status| status.success());
+    let mut command = if isolated {
+        let mut command = Command::new("unshare");
+        command.arg("-cn").arg(&rescue);
+        command
+    } else {
+        eprintln!("no network namespace here: the rollback runs with the network on");
+        Command::new(&rescue)
+    };
+    let output = command
+        .arg(root.path())
+        .args(["--rollback", "--yes"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let mut machine = Machine::open_at(root.path());
+    machine.boot();
+    machine.assert_installed(N, &[N]);
+}
+
+#[test]
+fn a_version_that_fails_its_check_is_replaced_by_the_one_before() {
+    let root = tempfile::tempdir().unwrap();
+    let mut machine = Machine::new(root.path());
+    machine.sick.insert(N1.into());
+    assert!(matches!(
+        machine.update(true, N1).unwrap(),
+        Outcome::Returned(_)
+    ));
+    machine.assert_installed(N, &[N]);
+
+    machine.sick.clear();
+    machine.update(true, N1).unwrap();
+    machine.sick.insert(N.into());
+    assert!(matches!(machine.rollback().unwrap(), Outcome::Returned(_)));
+    machine.assert_installed(N1, &[N, N1]);
+
+    // Neither is healthy: the target stays, somebody is told, and nothing more is tried.
+    machine.sick.insert(N1.into());
+    machine.alerts.clear();
+    assert!(matches!(machine.rollback().unwrap(), Outcome::Unhealthy(_)));
+    machine.assert_installed(N, &[N]);
+    assert_eq!(
+        (machine.record().result.as_str(), machine.alerts.len()),
+        ("unhealthy", 1)
+    );
+}
+
+#[test]
+fn a_missing_set_of_copies_refuses_before_the_hold() {
+    let root = tempfile::tempdir().unwrap();
+    let mut machine = updated(root.path());
+    fs::remove_dir_all(machine.layout.state.join("saved").join(N)).unwrap();
+    machine.log.clear();
+    refuses(&mut machine, &["saved"], Machine::rollback);
+    assert!(machine.log.is_empty());
+}
+
+#[test]
+fn a_copy_that_cannot_be_restored_starts_nothing() {
+    let root = tempfile::tempdir().unwrap();
+    let mut machine = updated(root.path());
+    fs::write(
+        machine.layout.state.join("saved").join(N).join("0"),
+        "damaged",
+    )
+    .unwrap();
+    machine.alerts.clear();
+    assert!(machine.rollback().unwrap_err().contains("needs repair"));
+    assert_eq!(machine.record().state, State::Repair);
+    assert_eq!((machine.running.clone(), machine.alerts.len()), (None, 1));
+    machine.boot();
+    assert_eq!(machine.running, None);
+    machine.resume().unwrap_err();
+}
+
+#[test]
+fn only_one_operation_at_a_time() {
+    use std::os::fd::AsRawFd;
+    let root = tempfile::tempdir().unwrap();
+    let mut machine = updated(root.path());
+    for lock in [
+        machine.layout.state.join("update.lock"),
+        machine.layout.install_lock.clone(),
+    ] {
+        let file = fs::File::open(&lock).unwrap();
+        // SAFETY: `file` owns a live descriptor.
+        assert_eq!(unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) }, 0);
+        refuses(
+            &mut machine,
+            &["another update or rollback is running"],
+            Machine::rollback,
+        );
+    }
+    assert_eq!(machine.rollback().unwrap(), Outcome::Done);
+}
