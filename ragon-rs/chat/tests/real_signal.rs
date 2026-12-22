@@ -60,8 +60,6 @@ fn start_bridge(fx: &Fixture, key: &str) -> (PathBuf, tokio::task::JoinHandle<Re
     }
     .save(&state)
     .unwrap();
-    // A cookie the web server never issued: the bridge may fall back to it, and the server refuses it.
-    ragon_signal::state::save_cookie(&state, "ragon_device=never-issued").unwrap();
     ragon_signal::state::save_binding(&state, &AccountBinding { username: "alice".into(), key: key.into(), identity: "+15550000".into() }).unwrap();
     let daemon = {
         let (state, runtime) = (state.clone(), dir.join("run"));
@@ -129,8 +127,8 @@ async fn a_made_up_binding_key_gets_the_owner_no_turn() {
     let (log, daemon) = start_bridge(&fx, "sk-ragon-not-a-key");
     let status_path = fx.dir.join("signal/run/status.json");
     let delivered_path = fx.dir.join("signal/delivered-ms");
-    // Wait for signal-cli to deliver the owner's envelope. The daemon must stay alive and
-    // switch to its fallback cookie, which it does only after the binding gets a socket 401.
+    // Wait for signal-cli to deliver the owner's envelope and for the live daemon to report
+    // the binding's socket rejection. This fixture has no device cookie to fall back to.
     let wait_for_refusal = async {
         loop {
             if let Ok(delivered) = std::fs::read_to_string(&delivered_path)
@@ -138,7 +136,12 @@ async fn a_made_up_binding_key_gets_the_owner_no_turn() {
                 && let Ok(status) = std::fs::read_to_string(&status_path)
             {
                 let status: Value = serde_json::from_str(&status).unwrap();
-                if status["credential"] == "device" && status["updatedMs"].as_u64().is_some_and(|updated| updated >= delivered_ms) {
+                let refused = status["lastError"]
+                    .as_str()
+                    .is_some_and(|error| error.starts_with("ragon web refused the bridge: HTTP error: 401"));
+                if refused && status["credential"] == "binding"
+                    && status["updatedMs"].as_u64().is_some_and(|updated| updated >= delivered_ms)
+                {
                     return status;
                 }
             }
@@ -147,7 +150,7 @@ async fn a_made_up_binding_key_gets_the_owner_no_turn() {
     };
     let status = tokio::time::timeout(Duration::from_secs(12), wait_for_refusal)
         .await
-        .expect("signal-cli must deliver the owner's message and the daemon must fall back after the binding refusal");
+        .expect("signal-cli must deliver the owner's message and the live daemon must report the binding's socket 401");
     assert_eq!(status["running"], true);
     assert_eq!(status["webConnected"], false);
     let heard = tokio::time::timeout(Duration::from_secs(2), fx.frames.recv()).await;
