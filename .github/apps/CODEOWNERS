@@ -636,6 +636,9 @@
 /ragon-rs/model-transfer/src/tests_stream.rs     @dreamference/nodes
 /ragon-rs/model-transfer/src/tests_hub_install.rs @dreamference/nodes
 /dreamference/vllm_server/model_gate*.py        @dreamference/nodes @dreamference/models
+/tests/fixtures/gate_ca0/                        @dreamference/nodes @dreamference/docs
+/tests/test_gate_ca0_inventory.py                @dreamference/nodes @dreamference/docs
+/specs/claude-api/build_case_inventory.py        @dreamference/docs
 /dreamference/vllm_server/wifi_power_save.py    @dreamference/nodes
 /dreamference/vllm_server/network_retry_forever.py    @dreamference/nodes
 /dreamference/vllm_server/psi_guard_unit.py     @dreamference/models @dreamference/nodes
