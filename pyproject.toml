@@ -92,4 +92,5 @@ markers = [
     "installed_binary: the test runs the built `ragon` (and may reach the model server); everything else is offline by construction (tests/conftest.py)",
     "forge_container: the test runs a throwaway Forgejo in Docker (tests/test_forge_private.py); skipped unless RAGON_FORGE_CONTAINER_TESTS=1",
     "keycloak_container: the test runs a throwaway Keycloak in Docker (tests/test_accounts_enterprise_keycloak.py); skipped unless RAGON_KEYCLOAK_CONTAINER_TESTS=1",
+    "night_systemd_container: the test runs a throwaway Linux user systemd in Docker (tests/test_night_shift_timer.py, tests/test_night_shift_migrate.py); skipped unless RAGON_NIGHT_SYSTEMD_CONTAINER_TESTS=1",
 ]
