@@ -49,6 +49,10 @@
 /specs/DREAMFERENCE_RAGON_OUTPUT_PREPROCESSING.md @dreamference/docs
 /specs/DREAMFERENCE_RAGON_ADMIN_UI.md            @dreamference/docs
 /specs/DREAMFERENCE_RAGON_ADMIN_REST_API.md             @dreamference/docs
+/docs/terminal/scripts.md                               @dreamference/docs
+/docs/terminal/configuration.md                         @dreamference/docs
+/docs/terminal/web-search.md                            @dreamference/docs
+/docs/terminal/code-search.md                           @dreamference/docs
 /docs/reference/admin-client.html                       @dreamference/docs
 /docs/reference/admin-client.py                         @dreamference/docs
 /docs/reference/admin-rest.md                           @dreamference/docs

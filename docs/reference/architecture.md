@@ -1,55 +1,35 @@
 # Architecture
 
-Ragon is a set of local services around one model server. Everything below runs on the DGX Spark.
+See how the Ragon terminal, desktop app and browser connect to the model on your node.
 
-Ragon is made by **Dreamference**, and its Python side is the `dreamference` package. That is why
-settings and paths are named `dreamference.toml`, `DREAMFERENCE_VLLM_HOST` and
-`~/.local/share/dreamference/`.
+To check the connection from a machine with Ragon installed, run:
 
-[![The terminal, browser and desktop paths to the model server and helpers.](../assets/service-routes.svg)](../assets/service-routes.svg)
+```bash
+ragon doctor
+```
 
-| Part | What it is | Where it runs |
+## What runs where
+
+The diagram shows the default ports in a typical local setup.
+
+![Connections from the terminal, browser and desktop to the model server and helpers.](../assets/service-routes.svg)
+
+| Part | Where it runs | What it does |
 |---|---|---|
-| Model server | ragon-serve (or SGLang, or vLLM) serving the main model through the standard `/v1` chat API | Docker container, port 8000 |
-| `ragon` | The terminal agent | A native binary, linked from `~/.local/bin` |
-| `ragon web` | Ask and Work in a browser, relayed to `ragon app-server` | Part of `ragon`, port 3100 |
-| SearXNG | Metasearch: queries public search engines for web search | Docker container, reachable only from this machine |
-| Whisper | Speech-to-text for the microphone button, on the CPU (`ragon-admin voice start`) | Docker container, reachable only from this machine |
-| Google service | Read-only Gmail, Drive and Calendar for `/apps` | Docker container, reachable only from this machine |
-| Image search | Finds images for the `image_search` tool and keeps them on this machine (`ragon-admin images start`) | Docker container, reachable only from this machine |
-| `ragon-app` | An Electron window showing Ask and Work, with its own `ragon app-server` | Native app |
-| `ragon-admin` | Manages all of the above | Python CLI |
+| Model server | Ragon node | Runs the local model and answers requests from Ragon clients. |
+| Terminal agent | Your terminal, on the node or another computer | Reads and edits your workspace, runs commands and sends requests to the model. |
+| Desktop app | The computer where you open it | Runs Ask and Work and connects to your node. |
+| Web app | Served by `ragon web` and opened in a browser | Provides Ask and Work, including access for paired devices. |
+| Helper services | The node, where installed and enabled | Search the web, find images, transcribe speech and connect to Google services you authorize. |
 
-The sidecars share one Docker network, `dreamference-sidecars`; image search reaches the model
-server through the host's bridge address, because the model server shares the host's network.
+Installation and service management vary by node platform. See [Nodes](../nodes/overview.md) and [Sidecars](../nodes/sidecars.md).
 
 ## How `ragon` is built
 
-[![Pinned source, patches and the launcher feed the exported copy that Cargo builds.](../assets/build-route.svg)](../assets/build-route.svg)
+![The source, patches and launcher are combined before building the terminal binary.](../assets/build-route.svg)
 
-- **Pinned source.** The source Ragon was forked from sits in the repository pinned to a stable
-  release, and is never edited in place.
-- **Built from a copy.** `ragon-admin codex build` exports that release to a scratch directory,
-  adds Ragon's launcher crate, applies a short series of patches, and compiles.
-  - The patches are small: the product name in the interface, and one-line hooks into the launcher.
-  - The rest of Ragon's changes live in the launcher: finding the model, the prompt, and the
-    removed cloud-only commands.
-- **Easy to upgrade.** Moving to a newer upstream release is a change of pin plus refreshing
-  whichever patches stop applying.
-- **Two programs.** The build produces `ragon` and `codex-code-mode-host`, the helper that runs
-  the agent's Code Mode JavaScript in its own V8 engine. They are installed side by side.
-- **Rebuilt only when needed.** A build is recorded against the exact source, patches and launcher
-  it came from, so an unchanged tree is not rebuilt.
+The installer supplies a native terminal binary and the helpers for your platform. Building from source uses a pinned copy of the upstream terminal agent plus Ragon's launcher and patches.
 
 ## Keeping the host alive
 
-On the DGX Spark the GPU and the operating system share one pool of memory. A model load that
-overshoots doesn't just fail: it can push the whole machine into a stall. Ragon guards against
-that in two layers:
-
-1. **Before a load.** `ragon-admin server start` inspects swap, kernel memory settings and whether
-   an out-of-memory guard (`earlyoom` or `systemd-oomd`) is present and configured. If loading
-   could freeze the host, it stops and explains what to change.
-2. **During a load.** A watchdog samples the kernel's memory-pressure signal (PSI) every
-   second. If pressure spikes, or stays high, it kills the model container before the host stalls,
-   through the fastest route the host can still take.
+The GPU and operating system on a DGX Spark share memory. Before a model load, Ragon's Linux node checks whether the machine can recover from memory pressure. While the model loads, a watchdog can stop the model container if memory pressure gets too high.

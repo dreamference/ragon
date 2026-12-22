@@ -32,7 +32,6 @@ BASELINE = {
     "README.md": 1,
     "docs/nodes/accounts.md": 4,
     "docs/extend/skills.md": 3,
-    "docs/terminal/overview.md": 1,
     "website/i18n/en.json": 1,
 }
 LINK = "](http"
