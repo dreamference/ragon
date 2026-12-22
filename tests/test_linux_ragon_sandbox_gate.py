@@ -72,3 +72,6 @@ def test_rust_sandbox_test_enforces_release_gate_and_danger_full_access_failure(
     assert "daemon_protected_read_refused" in source
     assert "configured_protected_read_refused" in source
     assert "observed.all_enforced().is_err()" in source
+    assert "std::process::id()" not in source
+    assert "env_clear()" in source
+    assert "configured profile did not permit an in-workspace write" in source
