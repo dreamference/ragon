@@ -10,7 +10,7 @@ use crate::read_tools::{
 };
 use crate::snapshot::{NameTree, SnapshotQuery, ax_string, read_documents};
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::io::{self, Write};
 use std::sync::Mutex;
 
@@ -36,13 +36,13 @@ pub const NO_DISPLAY_HANDOFF_REFUSAL: &str =
     "sign-in needs a display; this session continues signed out";
 
 /// Tool refusal when `browser_press` cannot tell what Enter would reach: nothing on the page
-/// reports the focus, or it is inside a frame this server cannot look into or of another site.
+/// reports the focus, or it is outside the verified top-level document.
 pub const ENTER_RECIPIENT_REFUSAL: &str = "not sent: cannot tell what Enter would reach; \
-     click or type into a field of this page first, or call browser_handoff";
+     focus a field in the main document, or call browser_handoff";
 
 /// `browser_type` typed its text, but what Enter would then send is not what was approved.
-pub const TYPED_NOT_SUBMITTED: &str = "the text was typed but not submitted: the focus or the \
-     form changed; take a snapshot, then press Enter to ask again";
+pub const TYPED_NOT_SUBMITTED: &str = "the text was typed but not submitted: the recipient, \
+     text or destination could not be verified; take a snapshot, then press Enter to ask again";
 
 const MAX_FORM_FILL_FIELDS: usize = 64;
 const MAX_SELECT_VALUES: usize = 64;
@@ -412,7 +412,7 @@ impl<A: ActionGate> ActDispatcher<A> {
             backend_id,
             single_line,
             docs_fingerprint,
-            approved_page_url,
+            action_url,
             planned,
         ) = {
             let mut session = read_dispatcher.session().lock().unwrap();
@@ -446,7 +446,14 @@ impl<A: ActionGate> ActDispatcher<A> {
             let single_line = ctrl.is_single_line_input();
             let sanitized_text = sanitize_text_for_input(text, single_line);
             let typed = submit.then_some((backend_id, sanitized_text.as_str()));
-            let target = inspection.build_action_target(ctrl, typed);
+            let (action_url, target) = if submit {
+                let Some(target) = inspection.build_enter_target(ctrl, typed) else {
+                    return ToolOutput::error(ENTER_RECIPIENT_REFUSAL);
+                };
+                (inspection.page_url, target)
+            } else {
+                (pre_url.clone(), inspection.build_action_target(ctrl, None))
+            };
             let planned = PlannedAction::Type {
                 reference: reference.to_owned(),
                 text: text.to_owned(),
@@ -459,7 +466,7 @@ impl<A: ActionGate> ActDispatcher<A> {
                 backend_id,
                 single_line,
                 inspection.documents,
-                inspection.page_url,
+                action_url,
                 planned,
             )
         };
@@ -467,7 +474,7 @@ impl<A: ActionGate> ActDispatcher<A> {
         if let Err(denied) = self.action_gate.before_action(
             read_dispatcher.session(),
             &session_id,
-            &pre_url,
+            &action_url,
             &planned,
             call,
         ) {
@@ -480,10 +487,34 @@ impl<A: ActionGate> ActDispatcher<A> {
 
         {
             let mut session = read_dispatcher.session().lock().unwrap();
-            if let Err(err) = verify_same_documents(&mut session, &docs_fingerprint) {
+            let sanitized = sanitize_text_for_input(text, single_line);
+            if submit {
+                let current = match inspect_active_page(&mut session, &session_id, &[backend_id]) {
+                    Ok(inspection) => inspection,
+                    Err(err) => return ToolOutput::error(err.to_string()),
+                };
+                let Some(ctrl) = current.controls.get(&backend_id) else {
+                    return ToolOutput::error(crate::snapshot::STALE_REF);
+                };
+                if ctrl.secret_kind().is_some() {
+                    return ToolOutput::error(SECRET_FIELD_REFUSAL);
+                }
+                if current.scope_has_filled_secret(ctrl.form_scope) {
+                    return ToolOutput::error(SECRET_SUBMIT_REFUSAL);
+                }
+                if let Err(msg) = ctrl.validate_typeable() {
+                    return ToolOutput::error(msg);
+                }
+                let target = current.build_enter_target(ctrl, Some((backend_id, &sanitized)));
+                if current.page_url != action_url || current.documents != docs_fingerprint
+                    || !matches!(&planned, PlannedAction::Type { target: approved, .. }
+                        if target.as_ref() == Some(approved))
+                {
+                    return ToolOutput::error(crate::snapshot::STALE_REF);
+                }
+            } else if let Err(err) = verify_same_documents(&mut session, &docs_fingerprint) {
                 return ToolOutput::error(err.to_string());
             }
-            let sanitized = sanitize_text_for_input(text, single_line);
             if let Err(err) =
                 focus_clear_and_insert_text(&mut session, &session_id, backend_id, &sanitized)
             {
@@ -514,15 +545,12 @@ impl<A: ActionGate> ActDispatcher<A> {
                 let recipient = post_type
                     .enter_recipient()
                     .filter(|ctrl| ctrl.backend_node_id == backend_id)
-                    .map(|ctrl| {
-                        let held = ctrl.current_value().unwrap_or_default();
-                        let text = if same_text(held, &sanitized) { &sanitized } else { held };
-                        post_type.build_action_target(ctrl, Some((backend_id, text)))
-                    });
+                    .filter(|ctrl| ctrl.enter_text() == Some(sanitized.as_str()))
+                    .and_then(|ctrl| post_type.build_enter_target(ctrl, Some((backend_id, &sanitized))));
                 let approved = matches!(&planned, PlannedAction::Type { target, .. }
                     if recipient.as_ref() == Some(target));
                 if !approved
-                    || post_type.page_url != approved_page_url
+                    || post_type.page_url != action_url
                     || post_type.documents != docs_fingerprint
                 {
                     return ToolOutput::error(TYPED_NOT_SUBMITTED);
@@ -537,7 +565,7 @@ impl<A: ActionGate> ActDispatcher<A> {
         if let Err(denied) = self.action_gate.after_action(
             read_dispatcher.session(),
             &session_id,
-            &pre_url,
+            &action_url,
             &planned,
             call,
         ) {
@@ -786,11 +814,12 @@ impl<A: ActionGate> ActDispatcher<A> {
             (session_id, pre_url, plan)
         };
         let planned = &plan.action;
+        let action_url = if parsed_key.can_submit_form() { &plan.page_url } else { &pre_url };
 
         if let Err(denied) = self.action_gate.before_action(
             read_dispatcher.session(),
             &session_id,
-            &pre_url,
+            action_url,
             planned,
             call,
         ) {
@@ -818,7 +847,7 @@ impl<A: ActionGate> ActDispatcher<A> {
         if let Err(denied) = self.action_gate.after_action(
             read_dispatcher.session(),
             &session_id,
-            &pre_url,
+            action_url,
             planned,
             call,
         ) {
@@ -997,11 +1026,14 @@ struct SelectOptionInfo {
 #[derive(Clone, Debug)]
 struct ControlInfo {
     backend_node_id: u32,
+    in_main_document: bool,
+    form_binding_unverified: bool,
     tag: String,
     attributes: HashMap<String, String>,
     role: String,
     accessible_name: String,
     ax_value: Option<String>,
+    contenteditable_text: Option<String>,
     ax_protected: bool,
     ax_editable: bool,
     ax_expanded: Option<bool>,
@@ -1021,6 +1053,8 @@ struct FormMeta {
     is_html_form: bool,
     action: Option<String>,
     method: Option<String>,
+    default_submitter: Option<u32>,
+    binding_unverified: bool,
     field_ids: Vec<u32>,
     has_any_secret: bool,
     has_filled_secret: bool,
@@ -1060,9 +1094,6 @@ fn plan_press(
     if let Some(refusal) = check_press_refusal(&inspection, parsed_key) {
         return Err(refusal.to_owned());
     }
-    if parsed_key.can_submit_form() && inspection.enter_recipient().is_none() {
-        return Err(ENTER_RECIPIENT_REFUSAL.to_owned());
-    }
     let focused = inspection
         .focused_backend_id
         .and_then(|id| inspection.controls.get(&id));
@@ -1072,15 +1103,18 @@ fn plan_press(
     {
         return Err(ATTACHED_DOWNLOAD_REFUSAL.to_owned());
     }
-    let target = focused.map(|ctrl| {
-        // Enter can send the focused field's text: the prompt shows that text even when no
-        // form lists the field.
-        let sent = (parsed_key.can_submit_form()
-            && ctrl.is_text_editor()
-            && ctrl.secret_kind().is_none())
-        .then(|| (ctrl.backend_node_id, ctrl.current_value().unwrap_or_default()));
-        inspection.build_action_target(ctrl, sent)
-    });
+    let target = if parsed_key.can_submit_form() {
+        let ctrl = inspection.enter_recipient().ok_or(ENTER_RECIPIENT_REFUSAL)?;
+        // Show the exact editor value even when there is no enclosing form.
+        let sent = if ctrl.is_text_editor() && ctrl.secret_kind().is_none() {
+            Some((ctrl.backend_node_id, ctrl.enter_text().ok_or(ENTER_RECIPIENT_REFUSAL)?))
+        } else {
+            None
+        };
+        Some(inspection.build_enter_target(ctrl, sent).ok_or(ENTER_RECIPIENT_REFUSAL)?)
+    } else {
+        focused.map(|ctrl| inspection.build_action_target(ctrl, None))
+    };
     Ok(PressPlan {
         action: PlannedAction::Press {
             key: raw_key.to_owned(),
@@ -1092,34 +1126,31 @@ fn plan_press(
     })
 }
 
-/// Equal apart from white space, which an editable element stores and reports in its own way.
-fn same_text(a: &str, b: &str) -> bool {
-    let solid = |c: &char| !c.is_whitespace();
-    a.chars().filter(solid).eq(b.chars().filter(solid))
-}
-
 struct PageInspection {
     documents: Vec<crate::snapshot::Document>,
     /// The main document's address, fragment included.
     page_url: String,
+    /// The main document's URL and reported effective origin agree.
+    main_document_verified: bool,
+    base_url: Option<url::Url>,
     controls: HashMap<u32, ControlInfo>,
     forms: HashMap<FormScopeId, FormMeta>,
     /// The focused element. `None` when no element of a readable document has the focus: it is
     /// on the page itself, or in a frame that runs in another process.
     focused_backend_id: Option<u32>,
-    /// The focused element is in the page's own origin, the one an approval names.
-    focus_in_page_origin: bool,
+    /// The focus came from the top-level AX tree.
+    focus_in_main_document: bool,
     /// The focus moved between frames while they were read.
     focus_ambiguous: bool,
     has_open_listbox_popup: bool,
 }
 
 impl PageInspection {
-    /// The control that Enter would reach, when that is certain and an approval naming the
-    /// page's origin covers it. A frame or plug-in element hides the real recipient.
+    /// Enter is supported only in the verified top-level document. A frame or plug-in
+    /// element hides the real recipient.
     fn enter_recipient(&self) -> Option<&ControlInfo> {
         self.focused_backend_id
-            .filter(|_| self.focus_in_page_origin && !self.focus_ambiguous)
+            .filter(|_| self.focus_in_main_document && !self.focus_ambiguous)
             .and_then(|id| self.controls.get(&id))
             .filter(|ctrl| {
                 !matches!(
@@ -1127,6 +1158,40 @@ impl PageInspection {
                     "iframe" | "frame" | "fencedframe" | "object" | "embed"
                 )
             })
+    }
+
+    fn build_enter_target(&self, ctrl: &ControlInfo, typed: Option<(u32, &str)>) -> Option<ActionTarget> {
+        if !self.main_document_verified || !ctrl.in_main_document || ctrl.form_binding_unverified
+            || self.forms.get(&ctrl.form_scope).is_some_and(|form| form.binding_unverified)
+        {
+            return None;
+        }
+        let mut target = self.build_action_target(ctrl, typed);
+        if target.in_form {
+            // Implicit submission from a single-line input activates the form's default button.
+            if ctrl.is_single_line_input() && !ctrl.is_native_submit_control()
+                && let Some(submitter) = self.forms.get(&ctrl.form_scope)
+                    .and_then(|meta| meta.default_submitter)
+                    .and_then(|id| self.controls.get(&id))
+            {
+                if let Some(action) = submitter.attr("formaction") {
+                    target.form_action = Some(action.to_owned());
+                }
+                if let Some(method) = submitter.attr("formmethod") {
+                    target.form_method = Some(normalize_form_method(Some(method)));
+                }
+            }
+            // An empty action uses the document address, even when a <base> is present.
+            let action = target.form_action.as_deref().unwrap_or_default()
+                .trim_matches([' ', '\t', '\n', '\r', '\x0c']);
+            let endpoint = if action.is_empty() {
+                self.page_url.clone()
+            } else {
+                url::Url::options().base_url(self.base_url.as_ref()).parse(action).ok()?.into()
+            };
+            target.form_action = Some(endpoint);
+        }
+        Some(target)
     }
 
     fn scope_has_any_secret(&self, scope: FormScopeId) -> bool {
@@ -1479,6 +1544,23 @@ impl ControlInfo {
             .as_deref()
             .filter(|v| !v.is_empty())
             .or_else(|| self.attr("value").filter(|v| !v.is_empty()))
+    }
+
+    /// For native text controls Chromium AX reads the live inner editor. The attribute holds
+    /// the default and may be stale. For contenteditable, require the DOM text and the
+    /// rendered AX value to agree so that collapsed or hidden text cannot pass for a match.
+    fn enter_text(&self) -> Option<&str> {
+        let value = self.ax_value.as_deref().unwrap_or_default();
+        match self.tag.as_str() {
+            "textarea" => Some(value),
+            "input" => match self.input_type_lower().as_str() {
+                "text" | "search" | "tel" => Some(value),
+                "email" | "url" if value.trim_matches([' ', '\t', '\n', '\r', '\x0c']) == value
+                    && !self.attributes.contains_key("multiple") => Some(value),
+                _ => None,
+            },
+            _ => self.contenteditable_text.as_deref().filter(|text| *text == value),
+        }
     }
 
     fn is_filled(&self) -> bool {
@@ -1922,13 +2004,15 @@ fn inspect_active_page(
     required_ids: &[u32],
 ) -> io::Result<PageInspection> {
     let frame_tree = session.snapshot_query_active(SnapshotQuery::Document)?;
-    let page_url = document_address(&frame_tree["frameTree"]["frame"]);
-    let page_origin_frames = page_origin_frames(&frame_tree["frameTree"]);
+    let main_frame = &frame_tree["frameTree"]["frame"];
+    let page_url = document_address(main_frame);
+    let main_frame_id = main_frame["id"].as_str().unwrap_or_default().to_owned();
+    let main_origin_verified = has_matching_effective_origin(main_frame, &page_url);
     let documents = read_documents(frame_tree)?;
 
     let mut ax_by_backend: HashMap<u32, AxNodeSummary> = HashMap::new();
     let mut focused_backend_id: Option<u32> = None;
-    let mut focus_in_page_origin = false;
+    let mut focus_in_main_document = false;
     let mut focus_ambiguous = false;
     let mut has_open_listbox_popup = false;
 
@@ -1961,7 +2045,7 @@ fn inspect_active_page(
             if focused && !ignored && role != "RootWebArea" {
                 focus_ambiguous |= focused_backend_id.is_some_and(|id| id != backend_id);
                 focused_backend_id = Some(backend_id);
-                focus_in_page_origin = page_origin_frames.contains(&document.frame_id);
+                focus_in_main_document = document.frame_id == main_frame_id;
             }
             let expanded = ax_bool_prop(node, "expanded");
             if expanded == Some(true) && matches!(role, "combobox" | "textbox" | "searchbox") {
@@ -2004,8 +2088,10 @@ fn inspect_active_page(
         controls: HashMap::new(),
         forms: HashMap::new(),
         next_scope_seed: 1,
+        in_main_document: true,
     };
     builder.walk_scope(root);
+    builder.in_main_document = false;
 
     // Out-of-process iframe fallback: describe any target node not embedded under `DOM.getDocument`.
     for &req_id in required_ids {
@@ -2025,11 +2111,13 @@ fn inspect_active_page(
 
     Ok(PageInspection {
         documents,
+        main_document_verified: main_origin_verified && root["documentURL"].as_str() == Some(&page_url),
+        base_url: root["baseURL"].as_str().and_then(|url| url::Url::parse(url).ok()),
         page_url,
         controls: builder.controls,
         forms: builder.forms,
         focused_backend_id,
-        focus_in_page_origin,
+        focus_in_main_document,
         focus_ambiguous,
         has_open_listbox_popup,
     })
@@ -2042,34 +2130,12 @@ fn document_address(frame: &Value) -> String {
     format!("{}{}", part("url"), part("urlFragment"))
 }
 
-/// The ids of the main frame and of the frames that share its origin. An `about:` document
-/// (`srcdoc`, or a frame a script fills) has the origin of the frame that holds it.
-fn page_origin_frames(root: &Value) -> HashSet<String> {
-    let origin = |tree: &Value| {
-        url::Url::parse(tree["frame"]["url"].as_str()?)
-            .ok()
-            .map(|url| url.origin())
-    };
-    let page_origin = origin(root);
-    let mut same = HashSet::new();
-    let mut pending = vec![(root, true)];
-    while let Some((tree, in_origin)) = pending.pop() {
-        if in_origin && let Some(id) = tree["frame"]["id"].as_str() {
-            same.insert(id.to_owned());
-        }
-        for child in tree["childFrames"].as_array().into_iter().flatten() {
-            let inherits = child["frame"]["url"]
-                .as_str()
-                .is_some_and(|url| url.starts_with("about:"));
-            let matches = if inherits {
-                in_origin
-            } else {
-                page_origin.is_some() && origin(child) == page_origin
-            };
-            pending.push((child, matches));
-        }
-    }
-    same
+/// The top-level page must have a non-opaque effective HTTP(S) origin reported by the browser.
+fn has_matching_effective_origin(frame: &Value, address: &str) -> bool {
+    url::Url::parse(address).is_ok_and(|url| {
+        matches!(url.scheme(), "http" | "https")
+            && frame["securityOrigin"].as_str() == Some(url.origin().ascii_serialization().as_str())
+    })
 }
 
 fn ax_bool_prop(node: &Value, prop_name: &str) -> Option<bool> {
@@ -2095,11 +2161,18 @@ fn ax_checked_prop(node: &Value) -> Option<bool> {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+struct EnclosingForms {
+    prompt: Option<FormScopeId>,
+    native: Option<FormScopeId>,
+}
+
 struct InspectionBuilder<'a> {
     ax_by_backend: &'a HashMap<u32, AxNodeSummary>,
     controls: HashMap<u32, ControlInfo>,
     forms: HashMap<FormScopeId, FormMeta>,
     next_scope_seed: u32,
+    in_main_document: bool,
 }
 
 impl<'a> InspectionBuilder<'a> {
@@ -2117,7 +2190,7 @@ impl<'a> InspectionBuilder<'a> {
         self.collect_form_and_element_ids(scope_root, &mut form_ids, &mut elements_by_id);
         self.walk_node(
             scope_root,
-            None,
+            EnclosingForms::default(),
             unformed,
             &form_ids,
             &elements_by_id,
@@ -2167,14 +2240,13 @@ impl<'a> InspectionBuilder<'a> {
     fn walk_node(
         &mut self,
         node: &Value,
-        ancestor_container: Option<FormScopeId>,
+        mut enclosing: EnclosingForms,
         unformed: FormScopeId,
         form_ids: &HashMap<String, FormScopeId>,
         elements_by_id: &HashMap<String, Value>,
         in_download_link: bool,
     ) {
         let node_type = node["nodeType"].as_u64().unwrap_or(0);
-        let mut current_container = ancestor_container;
         let mut child_download_link = in_download_link;
 
         if node_type == 1 {
@@ -2185,14 +2257,24 @@ impl<'a> InspectionBuilder<'a> {
             if let Some(backend_id) = dom_backend_id(node) {
                 let ax = self.ax_by_backend.get(&backend_id);
                 if tag == "form" || is_aria_form_container(&tag, &attrs, ax) {
-                    current_container = Some(FormScopeId::Container(backend_id));
+                    enclosing.prompt = Some(FormScopeId::Container(backend_id));
+                }
+                if tag == "form" {
+                    enclosing.native = enclosing.prompt;
                 }
 
-                let effective_scope = attrs
-                    .get("form")
-                    .and_then(|fid| form_ids.get(fid).copied())
-                    .or(current_container)
-                    .unwrap_or(unformed);
+                let named_form = attrs.get("form");
+                let explicit = named_form.and_then(|id| form_ids.get(id).copied());
+                let effective_scope = explicit.or(enclosing.prompt).unwrap_or(unformed);
+                // An ARIA container can hide the browser's real form association from the
+                // prompt. Do not approve Enter on that incomplete view of the form.
+                let described_form = self.forms.get(&effective_scope)
+                    .filter(|form| form.is_html_form).map(|_| effective_scope);
+                let actual_form = if named_form.is_some() { explicit } else { enclosing.native };
+                let form_binding_unverified = actual_form != described_form;
+                if form_binding_unverified && let Some(scope) = actual_form.or(described_form) {
+                    self.forms.entry(scope).or_default().binding_unverified = true;
+                }
 
                 let select_options = if tag == "select" {
                     collect_select_options(node, self.ax_by_backend)
@@ -2225,13 +2307,16 @@ impl<'a> InspectionBuilder<'a> {
                 let accessible_name = ax.map(|a| a.accessible_name.clone()).unwrap_or_default();
                 let file_label =
                     tag == "label" && label_opens_file_chooser(node, &attrs, elements_by_id);
-                let ctrl = ControlInfo {
+                let mut ctrl = ControlInfo {
                     backend_node_id: backend_id,
+                    in_main_document: self.in_main_document,
+                    form_binding_unverified,
                     tag,
                     attributes: attrs,
                     role,
                     accessible_name,
                     ax_value: ax.and_then(|a| a.value.clone()),
+                    contenteditable_text: None,
                     ax_protected: ax.is_some_and(|a| a.protected),
                     ax_editable: ax.is_some_and(|a| a.editable),
                     ax_expanded: ax.and_then(|a| a.expanded),
@@ -2241,6 +2326,15 @@ impl<'a> InspectionBuilder<'a> {
                     file_label,
                     download_link,
                 };
+                if ctrl.is_contenteditable_attr() {
+                    ctrl.contenteditable_text = plain_editable_text(node);
+                }
+                if ctrl.is_native_submit_control()
+                    && let Some(form) = self.forms.get_mut(&effective_scope)
+                    && form.is_html_form
+                {
+                    form.default_submitter.get_or_insert(backend_id);
+                }
                 self.controls.insert(backend_id, ctrl);
             }
         }
@@ -2249,7 +2343,7 @@ impl<'a> InspectionBuilder<'a> {
             for child in children {
                 self.walk_node(
                     child,
-                    current_container,
+                    enclosing,
                     unformed,
                     form_ids,
                     elements_by_id,
@@ -2263,7 +2357,9 @@ impl<'a> InspectionBuilder<'a> {
             }
         }
         if let Some(content_doc) = node.get("contentDocument").filter(|v| v.is_object()) {
+            let was_in_main_document = std::mem::replace(&mut self.in_main_document, false);
             self.walk_scope(content_doc);
+            self.in_main_document = was_in_main_document;
         }
     }
 
@@ -2285,6 +2381,38 @@ impl<'a> InspectionBuilder<'a> {
             }
         }
     }
+}
+
+/// Read the simple DOM that Blink creates for plain text and multiline insertions. Rich markup
+/// can change how a chat interprets the text, so an unrecognized tree cannot authorize Enter.
+fn plain_editable_text(node: &Value) -> Option<String> {
+    fn append_inline(node: &Value, text: &mut String) -> Option<()> {
+        match node["nodeType"].as_u64()? {
+            3 => text.push_str(node["nodeValue"].as_str()?),
+            1 if node["localName"] == "br" => text.push('\n'),
+            _ => return None,
+        }
+        Some(())
+    }
+
+    let mut text = String::new();
+    for (index, child) in node["children"].as_array().into_iter().flatten().enumerate() {
+        if child["nodeType"] == 1 && child["localName"] == "div" {
+            if index != 0 {
+                text.push('\n');
+            }
+            if let Some(children) = child["children"].as_array()
+                && !(children.len() == 1 && children[0]["localName"] == "br")
+            {
+                for part in children {
+                    append_inline(part, &mut text)?;
+                }
+            }
+        } else {
+            append_inline(child, &mut text)?;
+        }
+    }
+    Some(text)
 }
 
 /// An anchor that saves instead of navigating: `download`, or a `blob:` / `data:` address.
@@ -3362,6 +3490,7 @@ fn parse_select_values(arguments: &Value) -> Result<Vec<String>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashSet;
     use crate::devtools::DevToolsPipe;
     use crate::elicit::{DENIED_BY_USER_MESSAGE, NEEDS_APPROVAL_MESSAGE};
     use crate::mcp::run_with_elicitor;
@@ -3571,6 +3700,7 @@ mod tests {
         on_input: Option<fn(&mut MockPage)>,
         /// One child frame: its address and accessibility nodes.
         child_frame: Option<(String, Vec<Value>)>,
+        child_origin: Option<&'static str>,
     }
 
     impl ActMockState {
@@ -3607,6 +3737,7 @@ mod tests {
                 history_index: 0,
                 on_input: None,
                 child_frame: None,
+                child_origin: None,
             }));
             let bg_state = Arc::clone(&state);
             std::thread::spawn(move || Self::run_loop(bg_state, browser_read, browser_write));
@@ -3860,7 +3991,10 @@ mod tests {
                         .child_frame
                         .iter()
                         .map(|(url, _)| {
-                            json!({"frame": {"id": "child-frame", "loaderId": "c1", "url": url}})
+                            json!({"frame": {
+                                "id": "child-frame", "loaderId": "c1", "url": url,
+                                "securityOrigin": self.child_origin,
+                            }})
                         })
                         .collect();
                     json!({
@@ -3872,6 +4006,9 @@ mod tests {
                                     "id": "main-frame",
                                     "loaderId": page.loader_id,
                                     "url": page.url,
+                                    "securityOrigin": page.dom_root.get("securityOrigin").cloned().unwrap_or_else(|| {
+                                        json!(url::Url::parse(&page.url).ok().map(|u| u.origin().ascii_serialization()))
+                                    }),
                                 },
                                 "childFrames": children,
                             }
@@ -3890,7 +4027,10 @@ mod tests {
                 (Some(sid), "Accessibility.getPartialAXTree") => {
                     let backend_id = params["backendNodeId"].as_u64().unwrap_or(0);
                     let page = self.current_page.as_ref().unwrap();
-                    let (ax, _) = page.sync_dynamic_state();
+                    let (mut ax, _) = page.sync_dynamic_state();
+                    if let Some((_, child_nodes)) = &self.child_frame {
+                        ax.extend(child_nodes.iter().cloned());
+                    }
                     let target = ax
                         .iter()
                         .find(|n| n["backendDOMNodeId"].as_u64() == Some(backend_id))
@@ -3908,7 +4048,10 @@ mod tests {
                 }
                 (Some(sid), "DOM.getDocument") => {
                     let page = self.current_page.as_ref().unwrap();
-                    let (_, dom) = page.sync_dynamic_state();
+                    let (_, mut dom) = page.sync_dynamic_state();
+                    for name in ["documentURL", "baseURL"] {
+                        dom.as_object_mut().unwrap().entry(name).or_insert_with(|| json!(page.url));
+                    }
                     json!({"id": id, "sessionId": sid, "result": {"root": dom}})
                 }
                 (Some(sid), "DOM.describeNode") => {
@@ -6363,8 +6506,9 @@ mod tests {
                 .push(json!("30"));
             page.ax_nodes
                 .push(ax_labeled(30, role, "Write to the team", true, &[]));
-            page.dom_root = dom_doc(vec![dom_el(30, tag, attrs, vec![])]);
-            page.field_values.insert(30, "draft for the team".to_owned());
+            let draft = "draft for the team";
+            page.dom_root = dom_doc(vec![dom_el(30, tag, attrs, vec![dom_text(draft)])]);
+            page.field_values.insert(30, draft.to_owned());
             page.focused_id = Some(30);
         }
         fixture
@@ -6515,25 +6659,26 @@ mod tests {
         }
     }
 
+    fn chat_child_ax() -> Vec<Value> {
+        let mut node = ax_labeled(40, "textbox", "Support chat", true, &[]);
+        node["properties"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"name": "focused", "value": {"value": true}}));
+        let mut root = ax_root("Support");
+        root["nodeId"] = json!("child-root");
+        root["frameId"] = json!("child-frame");
+        root["childIds"] = json!(["40"]);
+        node["parentId"] = json!("child-root");
+        vec![root, node]
+    }
+
     #[test]
     fn enter_is_refused_unasked_when_its_recipient_is_unknown() {
         let press = |fixture: &MutationFixture, key: &str| {
             let (rd, ad, _state, _recorded, _dir, channel, _turn) = fixture;
             let args = json!({"key": key});
             call_with_answers(rd, ad, channel, "turn-1", "browser_press", args, |_| "once")
-        };
-        let child_editor = || {
-            let mut node = ax_labeled(40, "textbox", "Support chat", true, &[]);
-            node["properties"]
-                .as_array_mut()
-                .unwrap()
-                .push(json!({"name": "focused", "value": {"value": true}}));
-            let mut root = ax_root("Support");
-            root["nodeId"] = json!("child-root");
-            root["frameId"] = json!("child-frame");
-            root["childIds"] = json!(["40"]);
-            node["parentId"] = json!("child-root");
-            vec![root, node]
         };
         for case in ["nothing", "document", "frame element", "plug-in", "other origin", "unmapped"] {
             for key in ["Enter", "NumpadEnter", "Control+Enter"] {
@@ -6558,7 +6703,7 @@ mod tests {
                         "other origin" => {
                             page.dom_root = dom_doc(vec![dom_el(40, "textarea", &[], vec![])]);
                             state.child_frame =
-                                Some(("http://127.0.0.1:9999/chat".to_owned(), child_editor()));
+                                Some(("http://127.0.0.1:9999/chat".to_owned(), chat_child_ax()));
                         }
                         "unmapped" => {
                             page.dom_root = dom_doc(vec![]);
@@ -6573,25 +6718,48 @@ mod tests {
                 assert_eq!(input_events(&fixture.3), 0, "{case} {key}");
             }
         }
-        // A frame of the page's own origin is covered by an approval that names that origin.
-        for url in ["http://127.0.0.1:8080/widget", "about:srcdoc"] {
+        // A URL may match the page while the effective origin is opaque. Even a verified
+        // same-origin child needs its own document and endpoint binding before it can send.
+        for (url, origin) in [
+            ("http://127.0.0.1:8080/widget/chat", "null"),
+            ("about:srcdoc", "null"),
+            ("about:srcdoc", "http://127.0.0.1:8080"),
+            ("about:blank", "http://other.example"),
+            ("http://127.0.0.1:8080/widget/chat", "http://127.0.0.1:8080"),
+        ] {
             let fixture = chat_fixture("textarea", &[], "textbox");
             {
                 let mut state = fixture.2.lock().unwrap();
                 let page = state.current_page.as_mut().unwrap();
                 page.focused_id = None;
-                page.dom_root = dom_doc(vec![dom_el(40, "textarea", &[], vec![])]);
-                state.child_frame = Some((url.to_owned(), child_editor()));
+                let mut frame = dom_el(50, "iframe", &[], vec![]);
+                frame["contentDocument"] = dom_doc(vec![dom_el(
+                    39, "form", &[("action", "send")],
+                    vec![dom_el(40, "textarea", &[], vec![])],
+                )]);
+                page.dom_root = dom_doc(vec![frame]);
+                state.child_frame = Some((url.to_owned(), chat_child_ax()));
+                state.child_origin = Some(origin);
             }
             let (result, prompts) = press(&fixture, "Enter");
-            assert_eq!(result["result"]["isError"], false, "{url}: {result}");
-            assert_eq!(prompts.len(), 1, "{url}: {prompts:?}");
-            assert_eq!(enter_presses(&fixture.3), 1, "{url}");
+            assert_eq!(error_text(&result), ENTER_RECIPIENT_REFUSAL, "{url} ({origin})");
+            assert!(prompts.is_empty(), "{url}: {prompts:?}");
+
+            let (rd, ad, _, recorded, _, channel, _) = &fixture;
+            let reference = ref_of(rd, ad, channel, "Support chat");
+            let (result, prompts) = call_with_answers(
+                rd, ad, channel, "turn-1", "browser_type",
+                json!({"ref": reference, "text": "draft", "submit": true}),
+                |_| "once",
+            );
+            assert_eq!(error_text(&result), ENTER_RECIPIENT_REFUSAL, "{url} ({origin})");
+            assert!(prompts.is_empty(), "{url}: {prompts:?}");
+            assert_eq!(input_events(recorded), 0, "{url} ({origin})");
         }
         // Two elements reporting the focus: it moved while the frames were read.
         let fixture = chat_fixture("textarea", &[], "textbox");
         fixture.2.lock().unwrap().child_frame =
-            Some(("http://127.0.0.1:8080/widget".to_owned(), child_editor()));
+            Some(("http://127.0.0.1:8080/widget".to_owned(), chat_child_ax()));
         for key in ["Enter", "a"] {
             let (result, _) = press(&fixture, key);
             assert_eq!(error_text(&result), STALE_REF, "{key}");
@@ -6602,7 +6770,7 @@ mod tests {
     #[test]
     fn enter_is_not_sent_when_its_recipient_changes_while_the_question_is_open() {
         type Change = fn(&mut MockPage);
-        let changes: [(&str, Change, &str); 10] = [
+        let changes: [(&str, Change, &str); 12] = [
             ("focus moved", |p| p.focused_id = Some(31), STALE_REF),
             ("focus lost", |p| p.focused_id = None, ENTER_RECIPIENT_REFUSAL),
             (
@@ -6630,6 +6798,16 @@ mod tests {
                 STALE_REF,
             ),
             ("room changed", |p| p.url.push_str("#/other-room"), STALE_REF),
+            (
+                "the DOM and frame addresses disagree",
+                |p| p.dom_root["documentURL"] = json!("http://127.0.0.1:8080/different"),
+                ENTER_RECIPIENT_REFUSAL,
+            ),
+            (
+                "effective origin became opaque",
+                |p| p.dom_root["securityOrigin"] = json!("null"),
+                ENTER_RECIPIENT_REFUSAL,
+            ),
             ("document replaced", |p| p.loader_id = "l2".to_owned(), STALE_REF),
             (
                 "focus moved to a secret field",
@@ -6669,17 +6847,48 @@ mod tests {
     }
 
     #[test]
+    fn enter_approval_cannot_follow_focus_into_a_child_that_changes_address() {
+        let (rd, ad, state, recorded, _dir, channel, _turn) = chat_form_fixture();
+        let mut frame = dom_el(50, "iframe", &[], vec![]);
+        frame["contentDocument"] = dom_doc(vec![dom_el(39, "form", &[("action", "send")], vec![
+            dom_el(40, "textarea", &[], vec![]),
+        ])]);
+        {
+            let mut state = state.lock().unwrap();
+            let page = state.current_page.as_mut().unwrap();
+            page.dom_root["children"][0]["children"][0]["children"].as_array_mut().unwrap().push(frame);
+            state.child_origin = Some("http://127.0.0.1:8080");
+            state.child_frame = Some((
+                "http://127.0.0.1:8080/widgets/chat#room-one".to_owned(), Vec::new(),
+            ));
+        }
+        let (result, prompts) = call_with_answers(
+            &rd, &ad, &channel, "turn-1", "browser_press", json!({"key": "Enter"}),
+            |_| {
+                let mut state = state.lock().unwrap();
+                state.current_page.as_mut().unwrap().focused_id = None;
+                let (address, ax) = state.child_frame.as_mut().unwrap();
+                *address = "http://127.0.0.1:8080/widgets/chat#room-two".to_owned();
+                *ax = chat_child_ax();
+                "once"
+            },
+        );
+        assert_eq!(prompts.len(), 1, "{prompts:?}");
+        assert_eq!(error_text(&result), ENTER_RECIPIENT_REFUSAL);
+        assert_eq!(input_events(&recorded), 0);
+    }
+
+    #[test]
     fn type_with_submit_presses_enter_only_in_the_approved_field_with_the_approved_form() {
         type Change = fn(&mut MockPage);
         let changes: [(&str, Change, Option<&str>); 7] = [
             ("nothing", |_| {}, None),
-            // An editable element may report its line breaks differently.
             (
                 "white space",
                 |p| {
                     p.field_values.insert(30, "line one line two".to_owned());
                 },
-                None,
+                Some(TYPED_NOT_SUBMITTED),
             ),
             ("focus moved", |p| p.focused_id = Some(31), Some(TYPED_NOT_SUBMITTED)),
             ("focus lost", |p| p.focused_id = None, Some(TYPED_NOT_SUBMITTED)),
@@ -6731,38 +6940,108 @@ mod tests {
     }
 
     #[test]
-    fn frames_of_the_page_origin_are_told_apart_from_frames_of_other_sites() {
-        let frame = |id: &str, url: &str, children: Vec<Value>| {
-            json!({"frame": {"id": id, "url": url}, "childFrames": children})
-        };
-        let tree = frame(
-            "main",
-            "https://a.example/page#top",
-            vec![
-                frame("same", "https://a.example/widget", vec![]),
-                frame("srcdoc", "about:srcdoc", vec![]),
-                frame(
-                    "other",
-                    "https://b.example/",
-                    vec![
-                        frame("blank-in-other", "about:blank", vec![]),
-                        frame("back-again", "https://a.example/deep", vec![]),
-                    ],
-                ),
-                frame("scheme", "http://a.example/", vec![]),
-                frame("port", "https://a.example:8443/", vec![]),
-                frame("sibling", "https://sub.a.example/", vec![]),
-                frame("data", "data:text/html,x", vec![]),
-                frame("empty", "", vec![]),
-            ],
-        );
-        let mut same: Vec<_> = page_origin_frames(&tree).into_iter().collect();
-        same.sort();
-        assert_eq!(same, ["back-again", "main", "same", "srcdoc"]);
+    fn plain_contenteditable_send_checks_both_the_dom_and_rendered_value() {
+        let scope = FormScopeId::Unformed(1);
+        let text = "line one\nline two";
+        let node = dom_el(30, "div", &[("contenteditable", "")], vec![
+            dom_text("line one"), dom_el(31, "div", &[], vec![dom_text("line two")]),
+        ]);
+        let mut editor = control(30, "div", &[("contenteditable", "")], "Message", Some(text), scope);
+        editor.contenteditable_text = plain_editable_text(&node);
+        assert_eq!(editor.enter_text(), Some(text));
+        let mut changed = node.clone();
+        changed["children"][0]["nodeValue"] = json!("line  one");
+        editor.contenteditable_text = plain_editable_text(&changed);
+        assert_eq!(editor.enter_text(), None, "rendered whitespace alone is lossy");
+        changed["children"][0] = dom_el(32, "span", &[], vec![dom_text("line one")]);
+        assert_eq!(plain_editable_text(&changed), None);
+    }
+
+    #[test]
+    fn enter_requires_the_top_level_browser_reported_origin() {
+        for origin in [Value::Null, json!("null"), json!("https://other.example")] {
+            let (rd, ad, state, recorded, _dir, channel, _turn) = chat_fixture("textarea", &[], "textbox");
+            state.lock().unwrap().current_page.as_mut().unwrap().dom_root["securityOrigin"] = origin;
+            let (result, prompts) = call_with_answers(
+                &rd, &ad, &channel, "turn-1", "browser_press", json!({"key": "Enter"}), |_| "once",
+            );
+            assert_eq!(error_text(&result), ENTER_RECIPIENT_REFUSAL);
+            assert!(prompts.is_empty(), "{prompts:?}");
+            assert_eq!(input_events(&recorded), 0);
+        }
         assert_eq!(
             document_address(&json!({"url": "https://a.example/page", "urlFragment": "#/room"})),
             "https://a.example/page#/room"
         );
+    }
+
+    #[test]
+    fn enter_approval_binds_the_resolved_form_destination() {
+        for (tool, change) in [
+            ("browser_press", false), ("browser_press", true),
+            ("browser_type", false), ("browser_type", true),
+        ] {
+            let (rd, ad, state, recorded, _dir, channel, _turn) = chat_form_fixture();
+            let set_base = |page: &mut MockPage| {
+                page.dom_root["baseURL"] = json!("http://127.0.0.1:8080/other/");
+            };
+            {
+                let mut state = state.lock().unwrap();
+                let page = state.current_page.as_mut().unwrap();
+                page.dom_root = chat_form("send", "text");
+                page.dom_root["baseURL"] = json!("http://127.0.0.1:8080/messages/");
+                if change && tool == "browser_type" {
+                    state.on_input = Some(set_base);
+                }
+            }
+            let args = if tool == "browser_press" {
+                json!({"key": "Enter"})
+            } else {
+                let reference = ref_of(&rd, &ad, &channel, "Write to the team");
+                json!({"ref": reference, "text": "line one\nline two", "submit": true})
+            };
+            let (result, prompts) = call_with_answers(
+                &rd, &ad, &channel, "turn-1", tool, args,
+                |_| {
+                    if change && tool == "browser_press" {
+                        set_base(state.lock().unwrap().current_page.as_mut().unwrap());
+                    }
+                    "once"
+                },
+            );
+            assert_eq!(prompts.len(), 1, "{tool}: {result}; {prompts:?}");
+            assert!(prompts[0].contains("/messages/send"), "{tool}: {prompts:?}");
+            if change {
+                let expected = if tool == "browser_press" { STALE_REF } else { TYPED_NOT_SUBMITTED };
+                assert_eq!(error_text(&result), expected, "{tool}");
+                assert_eq!(enter_presses(&recorded), 0, "{tool}");
+            } else {
+                assert_eq!(result["result"]["isError"], false, "{tool}: {result}");
+                assert_eq!(enter_presses(&recorded), 1, "{tool}");
+            }
+        }
+    }
+
+    #[test]
+    fn implicit_enter_uses_the_default_buttons_endpoint() {
+        let scope = FormScopeId::Container(5);
+        let mut inspection = inspection_of(
+            vec![
+                control(30, "input", &[], "Message", Some("hello"), scope),
+                control(42, "button", &[("formaction", "send"), ("formmethod", "post")], "Send", None, scope),
+            ],
+            vec![(scope, FormMeta {
+                is_html_form: true,
+                action: Some("/draft".to_owned()),
+                default_submitter: Some(42),
+                ..FormMeta::default()
+            })],
+        );
+        inspection.page_url = "https://example.test/compose".to_owned();
+        inspection.base_url = url::Url::parse("https://example.test/messages/").ok();
+        let target = inspection.build_enter_target(&inspection.controls[&30], None).unwrap();
+        assert_eq!(target.form_action.as_deref(), Some("https://example.test/messages/send"));
+        assert_eq!(target.form_method.as_deref(), Some("POST"));
     }
 
     /// Mail is read, then another origin is opened: the questions asked and the results.
@@ -7592,6 +7871,8 @@ mod tests {
     ) -> ControlInfo {
         ControlInfo {
             backend_node_id: id,
+            in_main_document: true,
+            form_binding_unverified: false,
             tag: tag.to_owned(),
             attributes: attrs
                 .iter()
@@ -7600,6 +7881,7 @@ mod tests {
             role: if tag == "button" { "button" } else { "textbox" }.to_owned(),
             accessible_name: name.to_owned(),
             ax_value: value.map(str::to_owned),
+            contenteditable_text: None,
             ax_protected: false,
             ax_editable: tag == "input",
             ax_expanded: None,
@@ -7701,7 +7983,9 @@ mod tests {
     ) -> PageInspection {
         PageInspection {
             page_url: String::new(),
-            focus_in_page_origin: true,
+            focus_in_main_document: true,
+            main_document_verified: true,
+            base_url: None,
             focus_ambiguous: false,
             documents: Vec::new(),
             controls: controls

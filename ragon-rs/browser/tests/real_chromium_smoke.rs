@@ -175,10 +175,29 @@ fn main_pages(outside_port: u16) -> impl Fn(&str, &str) -> Option<(String, Vec<(
              onkeydown=\"if(event.key==='Enter')fetch('/chat-sent')\">other draft</textarea>\
              <textarea id=\"box\" aria-label=\"Message\">hi team</textarea>{CHAT_SCRIPT}"
         )),
-        "/chat-rich" => html(format!(
-            "<!doctype html><title>Chat</title><div id=\"box\" role=\"textbox\" \
-             aria-label=\"Message\" contenteditable></div>{CHAT_SCRIPT}"
-        )),
+        "/chat-rich" | "/chat-exact-area" | "/chat-rewrites-area" | "/chat-rewrites-input"
+        | "/chat-rewrites-rich" => {
+            let editor = match path {
+                "/chat-exact-area" | "/chat-rewrites-area" => "<textarea id=box aria-label=Message></textarea>",
+                "/chat-rewrites-input" => "<input id=box aria-label=Message>",
+                _ => "<div id=box role=textbox aria-label=Message contenteditable></div>",
+            };
+            let rewrite = path.starts_with("/chat-rewrites");
+            html(format!(
+                "<!doctype html><title>Chat</title>{editor}<script>
+                 const box = document.getElementById('box'); box.focus();
+                 if ({rewrite}) box.addEventListener('input', () => {{
+                     if (box.isContentEditable) box.innerText = 'first line second line';
+                     else box.value = 'first line second line';
+                 }});
+                 box.addEventListener('keydown', e => {{
+                     if (e.key !== 'Enter') return;
+                     e.preventDefault();
+                     fetch('/chat-payload/' + encodeURIComponent(box.isContentEditable ? box.innerText : box.value));
+                 }});
+                 </script>"
+            ))
+        },
         "/chat-sent" => html("sent".into()),
         "/buy" => html("<!doctype html><title>Bought</title><h1>Bought</h1>".into()),
         "/delete" => html("deleted".into()),
@@ -698,21 +717,9 @@ fn real_chromium_gates_hold_over_the_devtools_pipe() {
     assert!(Client::text(&result).contains("cannot tell what Enter would reach"), "{result}");
     assert_eq!(client.prompts.len(), asked);
 
-    // 8c. A frame of the page's own origin: its box is read, asked about and sent once.
-    focus_in_frame(&mut client, "Own chat", &main);
-    let (asked, before) = (client.prompts.len(), sent());
-    let result = client.call("browser_press", enter.clone());
-    eprintln!("Enter in the page's own frame: {result}");
-    settle();
-    assert_eq!(result["isError"], false, "{result}");
-    assert_eq!(client.prompts.len(), asked + 1);
-    assert!(client.prompts[asked].contains("hi team"), "{}", client.prompts[asked]);
-    assert_eq!(sent(), before + 1);
-
-    // 8d. A frame of another site, and one of another origin that Chromium keeps in the page's
-    //     process: refused without a question, and the key is not sent. The same key sent
-    //     straight to the browser does reach the frame, so the focus really was there.
-    for (button, server) in [("Other chat", &main), ("Sibling chat", &sibling)] {
+    // 8c. Enter requires a top-level recipient even if the frame has the page's origin.
+    // The test sends a key directly afterwards to verify that the frame had focus.
+    for (button, server) in [("Own chat", &main), ("Other chat", &main), ("Sibling chat", &sibling)] {
         focus_in_frame(&mut client, button, server);
         let sent = || server.count("GET", "/chat-sent");
         let (asked, before) = (client.prompts.len(), sent());
@@ -734,20 +741,32 @@ fn real_chromium_gates_hold_over_the_devtools_pipe() {
         assert_eq!(sent(), before + 1, "{button}: the frame never had the focus, so this proves nothing");
     }
 
-    // 8e. `browser_type` with `submit` still sends the approved text, line breaks included.
-    for page in ["/chat-two", "/chat-rich"] {
+    // 8d. Check the exact payload received for unchanged editors, and no send after a rewrite.
+    let payloads = || main.requests().iter().filter(|r| r.path.starts_with("/chat-payload/")).count();
+    for (page, text, sends) in [
+        ("/chat-exact-area", "first line\nsecond line", true),
+        ("/chat-rich", "first line\nsecond line", true),
+        ("/chat-rewrites-area", "first line\nsecond line", false),
+        ("/chat-rewrites-input", "first  line second line", false),
+        ("/chat-rewrites-rich", "first line\nsecond line", false),
+    ] {
         let _ = client.call("browser_open", json!({"url": format!("{main_origin}{page}")}));
         let (reference, _) = client.find_control("Message");
-        let (asked, before) = (client.prompts.len(), sent());
+        let (asked, before) = (client.prompts.len(), payloads());
         let result = client.call(
             "browser_type",
-            json!({"ref": reference, "text": "first line\nsecond line", "submit": true}),
+            json!({"ref": reference, "text": text, "submit": true}),
         );
-        eprintln!("type with submit on {page}: {result}");
         settle();
-        assert_eq!(result["isError"], false, "{page}: {result}");
         assert_eq!(client.prompts.len(), asked + 1, "{page}");
-        assert_eq!(sent(), before + 1, "{page}");
+        assert_eq!(result["isError"], !sends, "{page}: {result}");
+        assert_eq!(payloads(), before + usize::from(sends), "{page}");
+        if sends {
+            assert_eq!(
+                main.count("GET", "/chat-payload/first%20line%0Asecond%20line"),
+                before + 1, "{page}: different payload reached the server"
+            );
+        }
     }
 
     let _ = client.call("browser_close", json!({}));
