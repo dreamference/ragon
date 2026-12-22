@@ -1,5 +1,5 @@
 {
- "comment": "The app-server protocol of the pinned Codex (rust-v0.158.0), method by method, grouped by DESKTOP_PARITY \u00a71.4's domains. tests/test_desktop_parity.py checks it against the generated types in this folder (and against the submodule's schema when it is there): a Codex bump that adds, removes or renames a method fails until this file, the spec's \u00a71.4 and ragon-rs/web/policy.json have been reviewed.",
+ "comment": "The patched app-server protocol (rust-v0.158.0), method by method, grouped by DESKTOP_PARITY \u00a71.4's domains. tests/test_desktop_parity.py checks it against the generated types in this folder (and against the embedded experimental snapshot): a Codex bump that adds, removes or renames a method fails until this file, the spec's \u00a71.4 and ragon-rs/web/policy.json have been reviewed.",
  "kinds": {
   "ClientRequest": {
    "Session": [
@@ -24,6 +24,9 @@
     "account/usage/read",
     "account/workspaceMessages/read",
     "getAuthStatus"
+   ],
+   "Ragon account": [
+    "account/ragon/signIn"
    ],
    "Models and modes": [
     "collaborationMode/list",
