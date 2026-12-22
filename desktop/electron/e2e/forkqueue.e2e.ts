@@ -32,7 +32,7 @@ test("a fork from the first of two turns, an edit in a new thread, and two queue
 
     // Two turns in a new Work thread.
     await mode(page, "Work");
-    await workIn(page, fetcher);
+    await workIn(app, page, fetcher);
     await composer.fill("Make the retry test deterministic.");
     await page.keyboard.press("Enter");
     await expect(page.locator(".turn")).toHaveCount(1, { timeout: 15_000 });

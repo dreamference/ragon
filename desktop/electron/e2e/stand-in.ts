@@ -4,7 +4,7 @@
 // it is run with to `runs.jsonl`. Never the real `ragon`, never the model server.
 import fs from "node:fs";
 import path from "node:path";
-import type { Page } from "@playwright/test";
+import { expect, type ElectronApplication, type Page } from "@playwright/test";
 import { binName, writeBin } from "./node-bin";
 
 const thread = (id: string, cwd: string, name: string | null, preview: string, updatedAt: number, turns: unknown[] = []) => ({
@@ -182,7 +182,7 @@ const config = { features: { memories: false }, memories: {}, desktop: null };
 // hooks.state as config/batchWrite leaves it: a hook is trusted once its trusted_hash is its current hash.
 const hookState = {};
 // Projects (item 13), as the server keeps them: roots in order, metadata replaced whole on update.
-const projects = [];
+const projects = fs.existsSync(${JSON.stringify(path.join(home, "projects.json"))}) ? JSON.parse(fs.readFileSync(${JSON.stringify(path.join(home, "projects.json"))}, "utf8")) : [];
 const hookOf = (key, base) => {
   const state = hookState[key] || {};
   const trustStatus = base.isManaged ? "managed" : state.trusted_hash === base.currentHash ? "trusted" : state.trusted_hash ? "modified" : "untrusted";
@@ -661,18 +661,29 @@ export const runs = (home: string): string[][] => {
   }
 };
 
-/** Work in a folder: a project named after it (made once, through the project dialog), selected as the place a new chat starts. */
-export async function workIn(page: Page, folder: string): Promise<void> {
-  const name = folder.split("/").filter(Boolean).pop() ?? folder;
-  const existing = page.locator(".server-project h2", { hasText: name });
-  if ((await existing.count()) === 0) {
-    await page.getByRole("button", { name: "New project" }).first().click();
-    const dialog = page.getByRole("dialog", { name: "New project" });
-    await dialog.getByRole("textbox", { name: "Project name" }).fill(name);
-    await dialog.getByRole("textbox", { name: "Folder to add" }).fill(folder);
-    await page.keyboard.press("Enter");
-    await dialog.getByRole("button", { name: "Create project" }).click();
-    await existing.first().waitFor();
-  }
-  await existing.first().click();
+/** A project made the way a user makes one: a name (and what to work on) in the New project dialog. Answers the folder Ragon gave it. */
+export async function newProject(page: Page, name: string, goal?: string): Promise<string> {
+  await page.getByRole("button", { name: "New project" }).first().click();
+  const dialog = page.getByRole("dialog", { name: "New project" });
+  await dialog.getByRole("textbox", { name: "Name", exact: true }).fill(name);
+  if (goal) await dialog.getByRole("textbox", { name: "What do you want to work on?" }).fill(goal);
+  await dialog.getByRole("button", { name: "Create project" }).click();
+  await expect(dialog).toHaveCount(0);
+  const header = page.locator(".server-project h2", { hasText: name });
+  await expect(header).toBeVisible();
+  return ((await header.getAttribute("title")) ?? "").split("\n")[1] ?? "";
+}
+
+/** Work in a folder that exists: New chat and File › Open Folder by their keys, the folder chooser answered with `folder` (once). */
+export async function workIn(app: ElectronApplication, page: Page, folder: string): Promise<void> {
+  await app.evaluate(({ dialog }, chosen) => {
+    const real = dialog.showOpenDialog;
+    dialog.showOpenDialog = (async () => {
+      dialog.showOpenDialog = real;
+      return { canceled: false, filePaths: [chosen] };
+    }) as typeof dialog.showOpenDialog;
+  }, folder);
+  await page.keyboard.press("ControlOrMeta+n");
+  await page.keyboard.press("ControlOrMeta+o");
+  await expect(page.locator(".project-chip")).toHaveText(folder.split("/").filter(Boolean).pop() ?? folder);
 }

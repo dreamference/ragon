@@ -272,7 +272,7 @@ test("New thread with a folder named starts nothing until the first message, whi
     const page = await app.firstWindow();
     await page.waitForLoadState("domcontentloaded");
     await expect.poll(() => received(home).some((m) => m.method === "initialize"), { timeout: 30_000 }).toBe(true);
-    await workIn(page, project);
+    await workIn(app, page, project);
     await page.getByRole("button", { name: "New chat" }).click();
     await page.waitForTimeout(1_000);
     // No empty thread was started by the click.
