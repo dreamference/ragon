@@ -444,6 +444,15 @@ fn macos_refuses_an_image_whose_program_is_outside_the_app() {
 }
 
 #[test]
+fn an_unknown_platform_never_downloads_another_platforms_installer() {
+    let home = tempfile::tempdir().unwrap();
+    let mut installer = OfficeInstaller::on(None);
+    installer.ask = never_asked;
+    let error = installer.acquire(&env_without_network(home.path(), false), &home.path().join("desk"), &consent()).unwrap_err();
+    assert!(error.contains("no LibreOffice download for this platform"), "{error}");
+}
+
+#[test]
 fn linux_keeps_an_earlier_suite_when_the_archive_has_no_program() {
     let home = tempfile::tempdir().unwrap();
     let root = home.path().join("desk");
