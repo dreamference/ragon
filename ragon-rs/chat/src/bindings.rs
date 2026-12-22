@@ -22,7 +22,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 /// The chat kinds a pairing code can be for (the primary checks the same list).
-pub const KINDS: [&str; 5] = ["telegram", "discord", "matrix", "kakao", "wechat"];
+pub const KINDS: [&str; 6] = ["telegram", "discord", "matrix", "kakao", "wechat", "wecom"];
 
 /// How long an unbound chat is left alone after it was told how to pair.
 pub const HINT_EVERY_SECS: u64 = 24 * 60 * 60;
@@ -513,7 +513,7 @@ impl Primary {
             .await
             .map_err(|_| Refused::Unreachable)?;
         let status = response.status();
-        let value: Value = if kind == crate::kakao::ADAPTER {
+        let value: Value = if matches!(kind, "wecom" | crate::kakao::ADAPTER) {
             if response.content_length().is_some_and(|len| len > MAX_REDEEM_REPLY as u64) {
                 return Err(Refused::Unreachable);
             }
@@ -529,11 +529,17 @@ impl Primary {
         if status.is_success() {
             let field = |name: &str| value.get(name).and_then(Value::as_str).map(str::to_string);
             return match (field("username"), field("key")) {
-                (Some(username), Some(key)) if kind != crate::kakao::ADAPTER || (!username.trim().is_empty() && !key.trim().is_empty()) => Ok(Redeemed { username, key }),
+                (Some(username), Some(key)) if !matches!(kind, "wecom" | crate::kakao::ADAPTER) || (!username.trim().is_empty() && !key.trim().is_empty()) => Ok(Redeemed { username, key }),
                 _ => Err(Refused::Unreachable),
             };
         }
-        if status.is_client_error() { Err(Refused::Invalid) } else { Err(Refused::Unreachable) }
+        let wrong_code = if kind == "wecom" {
+            status == reqwest::StatusCode::BAD_REQUEST
+                && value.pointer("/error/code").and_then(Value::as_str) == Some("invalid_code")
+        } else {
+            status.is_client_error()
+        };
+        if wrong_code { Err(Refused::Invalid) } else { Err(Refused::Unreachable) }
     }
 }
 
@@ -627,7 +633,21 @@ async fn redeem_and_store(
     identity: &str,
     chat: &str,
 ) -> Result<(Redeemed, String), Refused> {
+    let wecom_setup = if kind == "wecom" {
+        Some(crate::store::WecomConfig::load(dir).ok_or(Refused::Unreachable)?)
+    } else {
+        None
+    };
     let redeemed = primary.redeem(code, kind, identity).await?;
+    let _wecom_lock = if let Some(expected) = wecom_setup {
+        let lock = crate::store::messenger_lock(dir).map_err(|_| Refused::Unreachable)?;
+        if crate::store::WecomConfig::load(dir).as_ref() != Some(&expected) {
+            return Err(Refused::Unreachable);
+        }
+        Some(lock)
+    } else {
+        None
+    };
     persist(dir, &primary, kind, identity, chat, redeemed)
 }
 
@@ -646,13 +666,14 @@ pub(crate) async fn pair_kakao(dir: &Path, home: &Path, code: &str, user: &str, 
 }
 
 fn persist(dir: &Path, primary: &Primary, kind: &str, identity: &str, chat: &str, redeemed: Redeemed) -> Result<(Redeemed, String), Refused> {
-    let mut bindings = if kind == crate::kakao::ADAPTER {
+    let strict = matches!(kind, "wecom" | crate::kakao::ADAPTER);
+    let mut bindings = if strict {
         Bindings::try_load(dir).map_err(|_| Refused::Unreachable)?
     } else {
         Bindings::load(dir)
     };
     bindings.bind(kind, identity, Binding { username: redeemed.username.clone(), key: redeemed.key.clone(), chat: chat.to_string() });
-    bindings.save(dir).map_err(|_| Refused::Unreachable)?;
+    bindings.save_checked(dir, strict).map_err(|_| Refused::Unreachable)?;
     let line = whoami(&redeemed.username, &primary.node);
     Ok((redeemed, line))
 }

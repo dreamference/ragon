@@ -91,7 +91,7 @@ pub fn client_version_number() -> String {
 
 /// An unpredictable number (the standard library's randomly seeded hasher): the `X-WECHAT-UIN`
 /// header and message ids need no more than that.
-fn random_u64() -> u64 {
+pub(crate) fn random_u64() -> u64 {
     let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
     hasher.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos()));
     hasher.finish()
@@ -167,6 +167,7 @@ pub struct IlinkApi {
     http: reqwest::Client,
     root: String,
     token: String,
+    consent: Option<u64>,
     cdn: String,
 }
 
@@ -189,7 +190,27 @@ impl IlinkApi {
     /// address); an empty `token` makes an unauthenticated client (the QR binding).
     pub fn new(root: &str, token: &str) -> IlinkApi {
         let http = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().expect("the HTTP client builds (rustls)");
-        IlinkApi { http, root: root.trim_end_matches('/').to_string(), token: token.to_string(), cdn: CDN_ROOT.to_string() }
+        IlinkApi { http, root: root.trim_end_matches('/').to_string(), token: token.to_string(), consent: None, cdn: CDN_ROOT.to_string() }
+    }
+
+    fn active(&self, dir: &Path) -> Option<WechatConfig> {
+        WechatConfig::load_unchecked(dir).filter(|config| {
+            config.bot_token == self.token
+                && config.baseurl.trim_end_matches('/') == self.root
+                && Some(config.consented) == self.consent
+        })
+    }
+
+    fn authorized(&self, dir: &Path, user: &str, accounts: bool) -> bool {
+        let Some(config) = self.active(dir) else { return false };
+        if paused(dir) {
+            return false;
+        }
+        if accounts {
+            crate::bindings::Bindings::try_load(dir).is_ok_and(|bindings| bindings.get("wechat", user).is_some())
+        } else {
+            config.users.iter().any(|id| id == user)
+        }
     }
 
     fn base_info() -> Value {
@@ -296,7 +317,10 @@ impl IlinkApi {
 
     /// Sends a file or an image: encrypts under a fresh key, asks for an upload slot, puts the
     /// ciphertext on the CDN, then sends the message that points at it.
-    pub async fn send_media(&self, to: &str, name: &str, bytes: &[u8], context_token: &str) -> Result<(), MediaError> {
+    async fn send_media(&self, to: &str, name: &str, bytes: &[u8], context_token: &str, authorized: impl Fn() -> bool) -> Result<(), MediaError> {
+        if !authorized() {
+            return Ok(());
+        }
         use md5::Digest;
         if bytes.len() > wechat_media::LIMIT {
             return Err(MediaError::TooBig);
@@ -317,6 +341,9 @@ impl IlinkApi {
             )
             .await?;
         let param = slot.get("upload_param").and_then(Value::as_str).filter(|p| !p.is_empty() && p.len() <= 4096).ok_or_else(|| ApiError::plain("iLink gave no upload slot"))?;
+        if !authorized() {
+            return Ok(());
+        }
         let url = format!("{}/upload?encrypted_query_param={}&filekey={filekey}", self.cdn, wechat_media::percent(param));
         let response = self
             .http
@@ -338,6 +365,9 @@ impl IlinkApi {
         } else {
             json!({ "type": 4, "file_item": { "media": media, "file_name": wechat_media::clean_name(name, "file"), "len": bytes.len().to_string() } })
         };
+        if !authorized() {
+            return Ok(());
+        }
         self.send_item(to, item, context_token).await?;
         Ok(())
     }
@@ -582,10 +612,10 @@ pub fn target(key: &str) -> Option<&str> {
 
 /// An approval the user may still answer, as the renderer shows it.
 #[derive(Clone, Debug)]
-struct Open {
-    nonce: String,
-    code: String,
-    options: usize,
+pub(crate) struct Open {
+    pub(crate) nonce: String,
+    pub(crate) code: String,
+    pub(crate) options: usize,
 }
 
 impl Open {
@@ -623,7 +653,7 @@ pub enum Reading {
     Refused,
 }
 
-fn read_reply(text: &str, open: &[Open]) -> Reading {
+pub(crate) fn read_reply(text: &str, open: &[Open]) -> Reading {
     let word = text.trim().trim_end_matches(['.', '!', '。', '！']).to_lowercase();
     let words: Vec<&str> = word.split_whitespace().collect();
     let polarity = |w: &str| match w {
@@ -692,7 +722,8 @@ pub enum Step {
 }
 
 impl Poller {
-    pub fn new(api: IlinkApi, config: &WechatConfig, dir: PathBuf, hub: mpsc::UnboundedSender<Inbound>, shared: SharedRef) -> Poller {
+    pub fn new(mut api: IlinkApi, config: &WechatConfig, dir: PathBuf, hub: mpsc::UnboundedSender<Inbound>, shared: SharedRef) -> Poller {
+        api.consent = Some(config.consented);
         Poller {
             api,
             dir,
@@ -714,16 +745,6 @@ impl Poller {
         self
     }
 
-    /// The identities that may talk: the bound ones on a node with accounts, `wechat.json`'s
-    /// `users` otherwise. Read at every message, so `wechat remove` takes effect at once.
-    fn paired(&self) -> Vec<String> {
-        if self.accounts {
-            crate::bindings::Bindings::load(&self.dir).identities("wechat")
-        } else {
-            WechatConfig::load_unchecked(&self.dir).map(|config| config.users).unwrap_or_default()
-        }
-    }
-
     pub async fn run(mut self) {
         loop {
             match self.step().await {
@@ -736,7 +757,7 @@ impl Poller {
 
     /// One round: honours a pause, polls once, handles the answer, keeps the cursor.
     pub async fn step(&mut self) -> Step {
-        if WechatConfig::load_unchecked(&self.dir).is_none() {
+        if self.api.active(&self.dir).is_none() {
             return Step::Stop;
         }
         let state = WechatState::load(&self.dir);
@@ -744,11 +765,18 @@ impl Poller {
         if state.paused_until > now {
             return Step::Again(Duration::from_secs((state.paused_until - now).min(60)));
         }
-        match self.api.get_updates(&state.cursor).await {
+        let response = self.api.get_updates(&state.cursor).await;
+        if self.api.active(&self.dir).is_none() {
+            return Step::Stop;
+        }
+        match response {
             Ok(response) => {
                 self.backoff = Duration::from_secs(1);
                 for message in parse_updates(&response, &self.bot_id) {
                     self.handle(message).await;
+                }
+                if self.api.active(&self.dir).is_none() {
+                    return Step::Stop;
                 }
                 // After the batch: a crash in it replays it (the ids drop what was answered). The
                 // update runs under the state's lock, on what the file holds now.
@@ -781,6 +809,9 @@ impl Poller {
     }
 
     async fn reply(&self, to: &str, context: &str, text: &str) {
+        if !self.api.authorized(&self.dir, to, self.accounts) {
+            return;
+        }
         let _ = self.api.send_text(to, text, context).await;
     }
 
@@ -790,6 +821,9 @@ impl Poller {
 
     /// One user message.
     pub async fn handle(&mut self, message: Incoming) {
+        if paused(&self.dir) || self.api.active(&self.dir).is_none() {
+            return;
+        }
         if !message.id.is_empty() {
             if self.seen.contains(&message.id) {
                 return;
@@ -799,8 +833,7 @@ impl Poller {
                 self.seen.pop_front();
             }
         }
-        let paired = self.paired();
-        if !paired.contains(&message.from) {
+        if !self.api.authorized(&self.dir, &message.from, self.accounts) {
             // iLink delivers only the binder's direct messages, but the check stays. Anyone else is
             // ignored without an answer; the binder of an accounts node may redeem a pairing code.
             if self.accounts && message.from == self.binder {
@@ -824,7 +857,9 @@ impl Poller {
             // A message that carried items never answers an approval, whether or not the items
             // arrived: its caption goes to the hub as the question.
             // (`Inbound::Media` with no attachments is a plain question: no approval reading, no command.)
-            if !attachments.is_empty() || !text.is_empty() {
+            if self.api.authorized(&self.dir, &message.from, self.accounts)
+                && (!attachments.is_empty() || !text.is_empty())
+            {
                 let _ = self.hub.send(Inbound::Media { chat, text, attachments, dropped: Vec::new() });
             }
             return;
@@ -850,6 +885,9 @@ impl Poller {
         let lang = if text.is_empty() { self.language.or_else(|| lock(&self.shared).langs.get(chat).copied()).unwrap_or(Lang::En) } else { self.lang(text) };
         let (mut got, mut too_big, mut lost) = (Vec::new(), false, message.lost);
         for item in &message.media {
+            if !self.api.authorized(&self.dir, &message.from, self.accounts) {
+                return Vec::new();
+            }
             match self.api.download_media(item).await {
                 Ok(bytes) => {
                     let (name, mime) = wechat_media::describe(item, &bytes);
@@ -874,6 +912,12 @@ impl Poller {
         got
     }
 
+    async fn pairing_hint(&self, user: &str, context: &str, text: &str) {
+        if self.api.active(&self.dir).is_some() && !paused(&self.dir) {
+            let _ = self.api.send_text(user, &render(&Line::NotPaired, self.lang(text)), context).await;
+        }
+    }
+
     /// A sender with no binding on a node with accounts (the binder only gets here).
     async fn unpaired(&mut self, message: &Incoming) {
         let Some(context) = message.context.clone() else { return };
@@ -887,11 +931,11 @@ impl Poller {
                 }
                 Err(_) => {
                     self.wrong_codes += 1;
-                    self.reply(&message.from, &context, &render(&Line::NotPaired, self.lang(text))).await;
+                    self.pairing_hint(&message.from, &context, text).await;
                 }
             }
         } else if crate::bindings::hint_due(&self.dir, &chat_key(&message.from), store::now_secs()) {
-            self.reply(&message.from, &context, &render(&Line::NotPaired, self.lang(text))).await;
+            self.pairing_hint(&message.from, &context, text).await;
         }
     }
 }
@@ -937,18 +981,26 @@ pub struct Renderer {
     language: Option<Lang>,
     typing: HashMap<String, tokio::task::JoinHandle<()>>,
     typing_every: Duration,
+    accounts: bool,
     /// Chats whose running turn has had its one "working…" message (KW-3: no edit call).
     working: std::collections::HashSet<String>,
 }
 
 impl Renderer {
-    pub fn new(api: IlinkApi, dir: PathBuf, shared: SharedRef) -> Renderer {
-        Renderer { api, dir, shared, language: None, typing: HashMap::new(), typing_every: TYPING_EVERY, working: std::collections::HashSet::new() }
+    pub fn new(mut api: IlinkApi, dir: PathBuf, shared: SharedRef) -> Renderer {
+        api.consent = WechatConfig::load_unchecked(&dir).map(|config| config.consented);
+        Renderer { api, dir, shared, language: None, accounts: false, typing: HashMap::new(), typing_every: TYPING_EVERY, working: std::collections::HashSet::new() }
     }
 
     #[must_use]
     pub fn with_language(mut self, language: Option<Lang>) -> Renderer {
         self.language = language;
+        self
+    }
+
+    #[must_use]
+    pub fn with_accounts(mut self, accounts: bool) -> Self {
+        self.accounts = accounts;
         self
     }
 
@@ -977,10 +1029,10 @@ impl Renderer {
     /// iLink is reply-only (spec §6.2).
     async fn send(&self, chat: &str, text: &str) {
         let (Some(user), Some(context)) = (target(chat), self.context(chat)) else { return };
-        if paused(&self.dir) {
-            return;
-        }
         for part in crate::render::split(text, MESSAGE_LIMIT) {
+            if !self.api.authorized(&self.dir, user, self.accounts) {
+                return;
+            }
             match self.api.send_text(user, &part, &context).await {
                 Ok(()) => {}
                 Err(err) => {
@@ -1003,11 +1055,9 @@ impl Renderer {
     /// line says so; with no conversation token or while paused nothing is sent at all.
     async fn send_file(&self, chat: &str, name: &str, bytes: &[u8]) {
         let (Some(user), Some(context)) = (target(chat), self.context(chat)) else { return };
-        if paused(&self.dir) {
-            return;
-        }
+        let authorized = || self.api.authorized(&self.dir, user, self.accounts);
         let lang = self.language.or_else(|| lock(&self.shared).langs.get(chat).copied()).unwrap_or(Lang::En);
-        match self.api.send_media(user, name, bytes, &context).await {
+        match self.api.send_media(user, name, bytes, &context, authorized).await {
             Ok(()) => {}
             Err(MediaError::TooBig) => self.send(chat, &render(&Line::TooBig, lang)).await,
             Err(MediaError::Api(err)) => {
@@ -1029,13 +1079,14 @@ impl Renderer {
         }
         let (Some(user), Some(context)) = (target(chat).map(str::to_string), self.context(chat)) else { return };
         let (api, every, dir) = (self.api.clone(), self.typing_every, self.dir.clone());
+        let accounts = self.accounts;
         let task = tokio::spawn(async move {
-            if paused(&dir) {
+            if !api.authorized(&dir, &user, accounts) {
                 return;
             }
             let Some(ticket) = api.typing_ticket(&user, &context).await else { return };
             loop {
-                if paused(&dir) {
+                if !api.authorized(&dir, &user, accounts) {
                     return;
                 }
                 api.send_typing(&user, &ticket, 1).await;
@@ -1101,6 +1152,7 @@ impl Renderer {
             }
             Outbound::ThreadNamed { .. } => {}
             Outbound::File { name, bytes, .. } => self.send_file(&chat, &name, &bytes).await,
+            Outbound::WecomCallback { .. } => {},
             Outbound::TurnEnded { .. } => {
                 self.working.remove(&chat);
                 self.stop_typing(&chat);
@@ -1132,7 +1184,7 @@ pub fn start(
 ) -> String {
     let api = IlinkApi::new(&config.baseurl, &config.bot_token);
     let shared: SharedRef = Arc::default();
-    tokio::spawn(Renderer::new(api.clone(), dir.clone(), shared.clone()).with_language(language).run(outbound));
+    tokio::spawn(Renderer::new(api.clone(), dir.clone(), shared.clone()).with_accounts(accounts).with_language(language).run(outbound));
     let mut poller = Poller::new(api, config, dir, hub, shared).with_accounts(accounts);
     poller.language = language;
     tokio::spawn(poller.run());

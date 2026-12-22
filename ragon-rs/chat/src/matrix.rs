@@ -580,6 +580,7 @@ impl Renderer {
                     self.api.typing(&room, &self.user_id, true).await;
                 }
             }
+            Outbound::WecomCallback { .. } => {},
             Outbound::TurnEnded { .. } => {
                 self.typing.lock().await.last.remove(&room);
                 self.api.typing(&room, &self.user_id, false).await;
