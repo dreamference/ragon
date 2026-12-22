@@ -67,7 +67,7 @@ on:
       build_clients:
         description: "Build the Intel/AMD Linux and macOS clients (build-clients.yml)"
         type: boolean
-        default: false
+        default: true
       macos_runner:
         description: "Runner for the Apple silicon client build: mac (the MACOS_RUNNER variable's self-hosted runner, if set) or github"
         type: string
