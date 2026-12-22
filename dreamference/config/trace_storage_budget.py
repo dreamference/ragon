@@ -4,6 +4,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Final
 
 from dreamference.config.log_file_sink import (
     DIAGNOSTICS_MAX_BYTES,
@@ -12,6 +13,8 @@ from dreamference.config.log_file_sink import (
     TELEMETRY_RECORD_MAX_BYTES,
     TRACE_MAX_BYTES,
 )
+
+TELEMETRY_DISABLED: Final[str] = "telemetry_disabled"
 
 
 @dataclass(frozen=True)
@@ -39,7 +42,7 @@ def record_drop_reason(
         Disabled telemetry is not counted as a capacity drop.
     """
     if not telemetry_enabled:
-        return "telemetry_disabled"
+        return TELEMETRY_DISABLED
     if len(record) > TELEMETRY_RECORD_MAX_BYTES:
         return "record_too_large"
     if queued_bytes + len(record) > TELEMETRY_QUEUE_MAX_BYTES:
@@ -47,7 +50,7 @@ def record_drop_reason(
     return None
 
 
-def reserve_trace_write(
+def reserve_trace_write(  # noqa: PLR0913 - explicit switch, storage accounting and I/O inputs
     record: bytes,
     *,
     trace_bytes: int,
@@ -78,7 +81,7 @@ def reserve_trace_write(
     """
     drops: Counter[str] = Counter()
     reason = record_drop_reason(record, telemetry_enabled=telemetry_enabled)
-    if reason == "telemetry_disabled":
+    if reason == TELEMETRY_DISABLED:
         return False, drops
     if reason is not None:
         drops[reason] += 1
