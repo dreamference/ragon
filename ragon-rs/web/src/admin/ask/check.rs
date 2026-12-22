@@ -383,6 +383,24 @@ fn input_noun<'a>(action: &'a str, name: &str) -> Option<&'a str> {
 }
 
 fn has_input(words: &str, action: &str, name: &str, value: &Value) -> bool {
+    if name == "validate" && !benchmark_safeguards(action).is_empty() {
+        // A standalone setting answers only an action-bound question in history. Here the
+        // administrator must name the benchmark operation in the request itself.
+        let words = words.trim().to_ascii_lowercase();
+        let words = words.strip_prefix("please ").unwrap_or(&words);
+        let Some(boundary) = input_separators(words, action).next() else { return false };
+        let applies = match words[..boundary.start()].trim() {
+            "prepare the benchmark" => true,
+            "set up the benchmark" | "set up swe-bench" => action == "swe-bench.setup",
+            "build the benchmark images" | "build benchmark images" | "build the images" => action == "swe-bench.build-images",
+            _ => false,
+        };
+        // Require a setting in this command. A later sentence might name a different operation.
+        let settings = words[boundary.end()..].split('.').next().unwrap_or_default();
+        let explicit = settings.split([',', ';']).flat_map(|part| part.split(" and "))
+            .any(|part| safeguard_setting(part.trim(), "validation").is_some());
+        return applies && explicit && value.as_bool().is_some_and(|on| named_safeguard(words, "validation") == Some(on));
+    }
     let literal = value.as_str().map_or_else(|| value.to_string(), str::to_owned);
     if literal.is_empty() {
         return false;
@@ -543,9 +561,7 @@ fn gives_value(given: &str, value: &Value, spec: &Value) -> bool {
 fn asked_inputs(reference: &Reference, action: &str, ask: &str) -> Vec<String> {
     let guards: Vec<String> = benchmark_safeguards(action).iter().filter(|(_, label)| ask.contains(label)).map(|(name, _)| name.to_string()).collect();
     if !guards.is_empty() && question_for(action, &guards).as_deref() == Some(ask) {
-        // Two benchmark actions share one question: it does not say which change it is about.
-        let shared = reference.actions.keys().any(|other| other != action && question_for(other, &guards).as_deref() == Some(ask));
-        return if shared { Vec::new() } else { guards };
+        return guards;
     }
     let end = format!("{ASK_CHANGE}{}.", change_words(reference, action));
     let Some(labels) = ask.strip_prefix(ASK_INPUTS).and_then(|rest| rest.strip_suffix(end.as_str())) else { return Vec::new() };
@@ -574,8 +590,16 @@ fn answered_inputs(reference: &Reference, words: &str, kept: &str, action: &str,
             Some(strip_word(given, "is").unwrap_or(given).to_string())
         })
     };
+    let is_validation = |name: &str| name == "validate" && !benchmark_safeguards(action).is_empty();
+    let answer = |clause: &str, name: &str| -> Option<bool> {
+        if is_validation(name) {
+            let on = safeguard_setting(&clause.trim_end_matches('.').to_ascii_lowercase(), "validation")?;
+            return Some(inputs[name].as_bool() == Some(on));
+        }
+        labelled(clause, name).map(|given| matches(name, &given))
+    };
     if let [name] = asked.as_slice()
-        && (matches(name, &words) || labelled(&words, name).is_some_and(|given| matches(name, &given)))
+        && ((!is_validation(name) && matches(name, &words)) || answer(&words, name) == Some(true))
     {
         return asked;
     }
@@ -584,8 +608,8 @@ fn answered_inputs(reference: &Reference, words: &str, kept: &str, action: &str,
     for end in clause.find_iter(&words).filter(|part| !part.as_str().starts_with('"')) {
         let part = words[start..end.start()].trim();
         start = end.end();
-        let Some((name, value)) = asked.iter().find_map(|name| labelled(part, name).map(|value| (name, value))) else { return Vec::new() };
-        if matches(name, &value) { given.push(name.clone()) } else { other.push(name.clone()) }
+        let Some((name, agrees)) = asked.iter().find_map(|name| answer(part, name).map(|agrees| (name, agrees))) else { return Vec::new() };
+        if agrees { given.push(name.clone()) } else { other.push(name.clone()) }
     }
     given.retain(|name| !other.contains(name));
     given
@@ -1189,6 +1213,54 @@ mod tests {
         json!({ "role": "admin", "expires": "1h" }), Some(("Create an admin invite.", &["expires"])), "For one hour.");
     no_redundant_question!(review_443_answer_invite_the_role, "accounts", "node.user.invite",
         json!({ "role": "admin", "expires": "1h" }), Some(("Create an invitation for one hour.", &["role"])), "The admin role.");
+
+    const SETUP: &str = "swe-bench.setup";
+    const IMAGES: &str = "swe-bench.build-images";
+    const VALIDATION: &[&str] = &["validate"];
+
+    no_redundant_question!(review_443_validation_setup_answer, "benchmark", SETUP, json!({ "validate": true }),
+        Some(("Set up the benchmark.", VALIDATION)), "Validation on.");
+    no_redundant_question!(review_443_validation_build_answer, "benchmark", IMAGES, json!({ "validate": false }),
+        Some(("Build the benchmark images.", VALIDATION)), "Disable validation.");
+    no_redundant_question!(review_443_validation_in_setup_request, "benchmark", SETUP, json!({ "validate": true }),
+        None, "Prepare the benchmark with validation on.");
+    no_redundant_question!(review_443_validation_in_build_request, "benchmark", IMAGES, json!({ "validate": false }),
+        None, "Build the benchmark images with validation disabled.");
+
+    #[test]
+    fn review_443_validation_does_not_transfer_to_an_image_build() {
+        let offered = object("I can propose that change.", &[], Value::Null);
+        let retry = |action: &str| json!({ "action": action, "node": "node-a", "inputs": { "validate": true } });
+        let request = "Set up the benchmark.";
+        let (setup, kept) = after_kept(&question("benchmark", request), &[], &offered, retry(SETUP));
+        assert!(setup.proposal.is_none());
+        assert_eq!(needs(&setup), VALIDATION);
+        let history = [(request.to_string(), kept.unwrap())];
+        let (images, kept) = after_kept(&question("benchmark", "Validation on."), &history, &offered, retry(IMAGES));
+        assert!(images.proposal.is_none());
+        assert_eq!(needs(&images), VALIDATION);
+        assert_ne!(setup.body["clarify"], images.body["clarify"]);
+        let next = [history[0].clone(), ("Validation on.".to_string(), kept.unwrap())];
+        let reply = after(&question("benchmark", "Validation on."), &next, &offered, retry(IMAGES));
+        assert!(reply.proposal.is_none() && needs(&reply).is_empty(), "{}", reply.body);
+    }
+
+    #[test]
+    fn review_443_validation_requires_an_explicit_matching_setting() {
+        for words in ["Validation off.", "Validation.", "Validation on and validation off.", "On.", "validate true.",
+                      "Build the benchmark images with validation on.", "Set up the benchmark. Build the images with validation on."] {
+            let reply = stated_input_conversation("benchmark", SETUP, json!({ "validate": true }),
+                Some(("Set up the benchmark.", VALIDATION)), words);
+            assert_eq!(needs(&reply), VALIDATION, "{words}: {}", reply.body);
+        }
+        for words in ["Set up the benchmark, validate true.", "Prepare the benchmark with validation off.",
+                      "Prepare the benchmark with validation on and validation off."] {
+            let reply = stated_input_conversation("benchmark", SETUP, json!({ "validate": true }), None, words);
+            assert_eq!(needs(&reply), VALIDATION, "{words}: {}", reply.body);
+        }
+        let reply = stated_input_conversation("benchmark", SETUP, json!({}), Some(("Set up the benchmark.", VALIDATION)), "Validation on.");
+        assert_eq!(needs(&reply), VALIDATION);
+    }
 
     #[test]
     fn review_443_only_an_answer_with_the_retry_s_value_counts() {
