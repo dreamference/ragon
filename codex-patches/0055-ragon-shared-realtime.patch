@@ -1,0 +1,114 @@
+--- a/codex-rs/app-server/src/message_processor.rs
++++ b/codex-rs/app-server/src/message_processor.rs
+@@ -979,2 +979,8 @@ impl MessageProcessor {
+         }
++        if codex_request.method_name().starts_with("thread/realtime/")
++            && std::env::var_os("RAGON_SHARED_REALTIME_PORT")
++                .is_some_and(|p| p.to_string_lossy().parse::<std::num::NonZeroU16>().is_err())
++        {
++            return Err(invalid_request("Remote realtime is disabled"));
++        }
+         let connection_id = connection_request_id.connection_id;
+--- a/codex-rs/codex-api/src/endpoint/realtime_websocket/methods.rs
++++ b/codex-rs/codex-api/src/endpoint/realtime_websocket/methods.rs
+@@ -1051,6 +1051,10 @@ impl RealtimeWebsocketClient {
+             .map_err(|err| ApiError::Stream(format!("failed to configure websocket TLS: {err}")))?;
+-        let (stream, response) = connector
+-            .connect(request, websocket_config())
+-            .await
+-            .map_err(map_realtime_websocket_connect_error)?;
++        let connection = if std::env::var_os("RAGON_SHARED_REALTIME_PORT").is_some() {
++            connector
++                .connect_loopback_direct(request, websocket_config())
++                .await
++        } else {
++            connector.connect(request, websocket_config()).await
++        };
++        let (stream, response) = connection.map_err(map_realtime_websocket_connect_error)?;
+         info!(
+--- a/codex-rs/core/src/client.rs
++++ b/codex-rs/core/src/client.rs
+@@ -685,2 +685,24 @@ impl ModelClient {
+     ) -> Result<RealtimeWebrtcCallStart> {
++        if std::env::var_os("RAGON_SHARED_REALTIME_PORT").is_some() {
++            let provider = api_provider_override.ok_or_else(|| {
++                CodexErr::InvalidRequest("Missing primary realtime provider".into())
++            })?;
++            let client = codex_http_client::HttpClientBuilder::new()
++                .without_redirects()
++                .build_direct()
++                .map_err(std::io::Error::from)?;
++            let response = ApiRealtimeCallClient::new(
++                ReqwestTransport::from_http_client(client),
++                provider,
++                Arc::new(codex_model_provider::BearerAuthProvider::default()),
++            )
++            .create_with_session_and_headers(sdp, session_config, extra_headers.clone())
++            .await
++            .map_err(codex_api::map_api_error)?;
++            return Ok(RealtimeWebrtcCallStart {
++                sdp: response.sdp,
++                call_id: response.call_id,
++                sideband_headers: extra_headers,
++            });
++        }
+         // Create the media call over HTTP first, then retain matching auth so realtime can attach
+--- a/codex-rs/core/src/realtime_conversation.rs
++++ b/codex-rs/core/src/realtime_conversation.rs
+@@ -1318,2 +1318,6 @@ async fn prepare_realtime_start(
+ ) -> CodexResult<PreparedRealtimeConversationStart> {
++    let shared_port = std::env::var_os("RAGON_SHARED_REALTIME_PORT")
++        .map(|p| p.to_string_lossy().parse::<std::num::NonZeroU16>())
++        .transpose()
++        .map_err(|_| CodexErr::InvalidRequest("Remote realtime is disabled".into()))?;
+     let provider = sess.provider().await;
+@@ -1325,3 +1329,8 @@ async fn prepare_realtime_start(
+     let config = sess.get_config().await;
+-    let (auth, http_client_factory) = match auth_manager.auth_with_http_client_factory().await {
++    let captured_auth = if shared_port.is_some() {
++        None
++    } else {
++        auth_manager.auth_with_http_client_factory().await
++    };
++    let (auth, http_client_factory) = match captured_auth {
+         Some((auth, captured_factory)) if auth.is_chatgpt_auth() || auth.is_api_key_auth() => (
+@@ -1340,3 +1349,3 @@ async fn prepare_realtime_start(
+     let mut api_provider = provider.to_api_provider(Some(AuthMode::ApiKey))?;
+-    let realtime_sideband_base_url = match &transport {
++    let mut realtime_sideband_base_url = match &transport {
+         ConversationStartTransport::ExistingCall {
+@@ -1353,2 +1362,9 @@ async fn prepare_realtime_start(
+     }
++    if let Some(port) = shared_port {
++        let host = std::net::Ipv4Addr::LOCALHOST;
++        api_provider.base_url = format!("http://{host}:{port}/v1");
++        api_provider.headers.clear();
++        api_provider.query_params = None;
++        realtime_sideband_base_url = Some(api_provider.base_url.clone());
++    }
+     let realtime_call_api_provider =
+@@ -1361,2 +1377,5 @@ async fn prepare_realtime_start(
+         };
++    let realtime_call_api_provider = shared_port
++        .map(|_| api_provider.clone())
++        .or(realtime_call_api_provider);
+     let version = params.version.unwrap_or(match &transport {
+@@ -1370,2 +1389,7 @@ async fn prepare_realtime_start(
+         }
++        ConversationStartTransport::ExistingCall { .. } if shared_port.is_some() => {
++            return Err(CodexErr::InvalidRequest(
++                "Remote realtime cannot attach to an existing call".into(),
++            ));
++        }
+         ConversationStartTransport::ExistingCall { .. } => {
+@@ -1407,3 +1431,3 @@ async fn prepare_realtime_start(
+     let mut extra_headers = match transport {
+-        ConversationStartTransport::Websocket => {
++        ConversationStartTransport::Websocket if shared_port.is_none() => {
+             let realtime_api_key = realtime_api_key(auth.as_ref(), &provider)?;
+@@ -1416,3 +1440,4 @@ async fn prepare_realtime_start(
+         }
+-        ConversationStartTransport::Webrtc { .. }
++        ConversationStartTransport::Websocket
++        | ConversationStartTransport::Webrtc { .. }
+         | ConversationStartTransport::ExistingCall { .. } => {
