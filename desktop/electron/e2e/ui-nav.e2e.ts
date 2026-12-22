@@ -111,8 +111,9 @@ test("R14: the search button opens a palette that finds a chat and lists Quick a
 });
 
 test("R15, R16: the menu bar is visible; File, View and Help hold the entries and keys of the spec", async () => {
-  const { app, close } = await open();
+  const { app, page, close } = await open();
   try {
+    await expect(page.getByRole("menubar", { name: "Application menu" }).getByRole("menuitem")).toHaveText(["File", "Edit", "View", "Help"]);
     // The window of this run is never shown (RAGON_HIDDEN), where isMenuBarVisible() is false whatever the setting: the setting and the menu are checked.
     expect(await app.evaluate(({ BrowserWindow, Menu }) => { const window = BrowserWindow.getAllWindows()[0]; return !window.autoHideMenuBar && Menu.getApplicationMenu() !== null; })).toBe(true);
     const file = await menuLabels(app, "File");

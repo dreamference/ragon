@@ -69,7 +69,7 @@ import { WindowHub, type WindowKind } from "./windows";
 import { TerminalMirror } from "./terminal-mirror";
 import { WindowSession, cascade, follow } from "./window-state";
 import * as worktree from "./worktree";
-import { installMenu, installTray, type MenuCommand, keepAwake, notify, showContextMenu, updateTray } from "./shell";
+import { installMenu, installTray, type MenuCommand, keepAwake, notify, showAppMenu, showContextMenu, updateTray } from "./shell";
 import { Notices } from "./notices";
 import { SyncHost } from "./sync-host";
 import { transcribe } from "./voice";
@@ -941,6 +941,9 @@ export async function main(options: MainOptions): Promise<void> {
         await previews.recheck().catch(() => {});
         return lines;
       }
+      case "app/menu":
+        showAppMenu(own, message);
+        return null;
       case "context-menu":
         showContextMenu(own, message);
         return null;

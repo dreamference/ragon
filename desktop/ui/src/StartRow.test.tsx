@@ -67,7 +67,7 @@ describe("StartRow", () => {
     expect(host.querySelector("[role=menu]")).toBeNull();
     render(props({ projects: [] }));
     click(host.querySelector(".project-chip"));
-    expect(host.textContent).toContain("No projects yet.");
+    expect(host.textContent).toContain("No projects found");
   });
   it("offers New task in a folder only when given, and calls New project", () => {
     const onNewTaskInFolder = vi.fn();

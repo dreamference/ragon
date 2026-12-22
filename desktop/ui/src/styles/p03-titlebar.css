@@ -10,8 +10,21 @@ html[data-host="electron"] { --window-controls: calc(100vw - env(titlebar-area-x
 html[data-host="electron"] .bar { padding-right: max(16px, calc(var(--window-controls) + 12px)); -webkit-app-region: drag; }
 html[data-host="electron"] .bar button, html[data-host="electron"] .bar input, html[data-host="electron"] .bar select, html[data-host="electron"] .bar .link-button { -webkit-app-region: no-drag; }
 .bar .menu-toggle { display: none; }
-.bar .title { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 40%; }
-.bar .cwd { color: var(--faint); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* The desktop app's row over the whole window (TitleRow.tsx): the window's controls sit over it, so nothing below leaves room for them. */
+html[data-host="electron"]:has(.title-row) { --title-row: 36px; }
+html[data-host="electron"] :is(.title-row ~ *) { --window-controls: 0px; }
+.title-row ~ .work .settings-view { top: var(--title-row); }
+.title-row { display: flex; align-items: center; gap: 4px; height: var(--title-row); box-sizing: border-box; padding: 0 max(16px, calc(var(--window-controls) + 12px)) 0 calc(env(titlebar-area-x, 0px) + 8px); background: var(--panel); user-select: none; -webkit-app-region: drag; }
+.title-row button { -webkit-app-region: no-drag; }
+.title-row button.icon { width: 28px; height: 28px; justify-content: center; }
+.title-menus { display: flex; gap: 2px; margin-left: 4px; }
+.title-menus button { height: 24px; padding: 0 8px; border: none; border-radius: 10px; background: none; color: var(--muted); font-size: 14px; font-weight: 400; }
+.title-menus button:hover { background: var(--hover); color: var(--text); }
+.bar .title { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; }
+/* The chat's folder is its tooltip: out of the drag region, which swallows the pointer. */
+.bar .title-icon { display: inline-flex; color: var(--muted); -webkit-app-region: no-drag; }
+/* With the sidebar away the rail is too: its width stays free at the left (:where, so a phone's own padding wins). */
+:where(.work.sidebar-hidden:not(.popout, .title-row + .work)) .bar { padding-left: 48px; }
 .spacer { flex: 1; }
 .chip { display: inline-flex; align-items: center; gap: 2px; font-size: 12px; padding: 2px 10px; border-radius: var(--radius-pill); background: var(--hover); color: var(--muted); white-space: nowrap; }
 .chip .link-button { font-size: 12px; padding: 0 0 0 4px; }
