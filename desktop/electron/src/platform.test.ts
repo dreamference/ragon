@@ -65,12 +65,12 @@ describe("programOnPath", () => {
   it("finds an executable in an absolute PATH entry", () => {
     const bin = path.join(dir, "bin");
     fs.mkdirSync(bin);
-    const tool = path.join(bin, "sample-tool");
+    const tool = path.join(bin, process.platform === "win32" ? "sample-tool.exe" : "sample-tool");
     fs.writeFileSync(tool, "#!/bin/sh\n", { mode: 0o755 });
     fs.writeFileSync(path.join(bin, "plain"), "", { mode: 0o644 });
-    expect(programOnPath("sample-tool", "linux", `:rel:${bin}`)).toBe(tool);
-    expect(programOnPath("plain", "linux", bin)).toBeNull();
-    expect(programOnPath("absent", "linux", bin)).toBeNull();
+    expect(programOnPath("sample-tool", process.platform, ["", "rel", bin].join(path.delimiter))).toBe(tool);
+    expect(programOnPath("plain", process.platform, bin)).toBeNull();
+    expect(programOnPath("absent", process.platform, bin)).toBeNull();
   });
 
   it("returns an absolute name as it is and skips relative entries", () => {
