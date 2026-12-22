@@ -388,7 +388,8 @@ jobs:
           # run here, never skip; the flag is for these two files, the rest keeps its own skips.
           RAGON_REQUIRE_REAL=1 npx vitest run src/airgapped.real.test.ts src/automations.real.test.ts
           npm run make
-          # Scan the bundles inside the packaged app.asar.
+          # Again, now that the bundles exist, inside the packaged app.asar: no credential string in the
+          # preload or Work's page.
           npm run test:bundles
       # The account and local-index calls against the ragon this build bundles, not a stand-in script
       # (fake-tests audit rows 102, 104): a field renamed in `ragon login status --json` fails here.
@@ -476,18 +477,27 @@ jobs:
           (cd ../electron && npx playwright install --with-deps chromium)
           export CHROMIUM_EXECUTABLE="$(cd ../electron && node -e 'console.log(require("playwright").chromium.executablePath())')"
           node --test src/admin/hosts.e2e.mjs src/admin/locale.e2e.mjs src/admin/ask/ask.e2e.mjs
-      # The fresh-machine check of the app install: unpack the .deb the way install.sh does (per
-      # user, `dpkg-deb -x`, nothing system-wide), put `ragon-app` on PATH as the installer's link
-      # does, and have it answer `--version` with the version this build carries.
+      # The fresh-machine check of the app install: install the .deb with apt so its Depends and
+      # linux/postinst run (/usr/bin/ragon-app and /etc/apparmor.d/ragon), enforce AppArmor's
+      # unprivileged-userns restriction when the runner kernel supports it, and verify both the
+      # unpacked install.sh layout and `/usr/bin/ragon-app --version` without `--no-sandbox`.
       - name: ragon-app answers after an install
         run: |
-          deb=$(ls desktop/electron/out/make/deb/*/*.deb | head -1)
+          deb=$(ls "$PWD"/desktop/electron/out/make/deb/*/*.deb | head -1)
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends xvfb xauth "$deb"
+          if [ -d /sys/kernel/security/apparmor ]; then
+            sudo apparmor_parser -r -T -W /etc/apparmor.d/ragon
+            if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+              sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1
+            fi
+          fi
           fresh=$(mktemp -d)
           dpkg-deb -x "$deb" "$fresh"
           mkdir -p "$fresh/bin"
           ln -s "$fresh/usr/lib/ragon/Ragon" "$fresh/bin/ragon-app"
-          # --no-sandbox: this call only prints and exits; the runner may restrict user namespaces.
-          answer=$(PATH="$fresh/bin:$PATH" ragon-app --version --no-sandbox)
+          test -x "$fresh/usr/lib/ragon/install-sandbox-profile.sh"
+          answer=$(/usr/bin/ragon-app --version)
           echo "ragon-app --version: $answer"
           # The first line is `<product> <version>` (desktop/electron/src/version.ts).
           case "$answer" in "Ragon "*) ;; *) echo "ragon-app did not answer with its version"; exit 1 ;; esac
@@ -512,6 +522,11 @@ jobs:
             DREAMFERENCE_VLLM_HOST="http://127.0.0.1:$port" \
             timeout 120 xvfb-run -a ragon-app 2>&1 | tee "$scratch/out.log"
           test "${PIPESTATUS[0]}" -eq 0
+      # The same installed app, watched over CDP (tracker #19): `app://-/` renders `.composer`, the
+      # bundled `ragon app-server` initializes, and the renderer stays inside Chromium's sandbox.
+      - name: Installed app renders its composer over CDP inside the sandbox
+        run: |
+          python3 scripts/ci/linux_deb_app_smoke.py --require-apparmor /usr/bin/ragon-app
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: desktop-bundles-${{ matrix.arch }}
@@ -571,6 +586,19 @@ jobs:
           test -x "$RAGON_E2E_RAGON"
           python -m pytest -q tests/test_sync_cli_lifecycle.py
           ragon-admin audit egress --sync
+      # The compaction audit reads what the built `ragon ledger` hook writes. The `test` job has no
+      # binary and skips this file, so it runs here, where the gate turns a skip into a failure.
+      - name: Check the compaction audit reads the built ledger hook
+        run: |
+          python -m pip install pytest
+          export RAGON_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
+          test -x "$RAGON_BIN"
+          RAGON_RELEASE_GATE=1 python -m pytest -q -rs tests/test_night_shift_compaction_audit_real_ledger.py
+      - name: Check Linux node update, Night Shift migration and rollback
+        run: |
+          export RAGON_LINUX_UPDATE_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
+          test -x "$RAGON_LINUX_UPDATE_BIN"
+          python -m pytest -q tests/test_linux_node_update.py
       - name: Test model load stops the code index
         if: ${{ inputs.run_tests }}
         run: |
@@ -709,16 +737,28 @@ jobs:
         working-directory: desktop/electron
         run: |
           npm ci
-          npx playwright install --with-deps chromium
+          PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/ms-playwright" npx playwright install --with-deps chromium
       - name: Test the web pages in a real browser
         run: |
           cd "$HOME/.cache/dreamference/ragon-codex/src/codex-rs"
+          export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/ms-playwright"
           RAGON_BROWSER_E2E_ROOT="$GITHUB_WORKSPACE" \
           RAGON_BROWSER_E2E_MODULES="$GITHUB_WORKSPACE/desktop/electron" \
           RAGON_WEB_UI_DIST="$GITHUB_WORKSPACE/desktop/ui/dist" \
           CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target" \
           CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \
             ~/.cargo/bin/cargo test --release -p ragon-web-server --test browser_e2e --test public_browser -- --ignored --nocapture
+      # Use the same candidate and Chromium as the page tests, with a disposable identity provider.
+      - name: Test company sign-in with Keycloak
+        env:
+          RAGON_CANDIDATE_VERSION: ${{ inputs.version }}
+        run: |
+          image="$(PYTHONPATH="$GITHUB_WORKSPACE/tests" python -c 'from test_accounts_enterprise_keycloak import IMAGE; print(IMAGE)')"
+          docker pull "$image"
+          export RAGON_E2E_RAGON="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
+          export RAGON_E2E_PLAYWRIGHT_DIR="$GITHUB_WORKSPACE/desktop/electron"
+          export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/ms-playwright"
+          python scripts/release_check_suites.py --only keycloak keycloak-browser
       # The real `ragon` just built talks to the real ModelGateService (a Python MockModel behind it):
       # `ragon relay-forward` and `ragon --remote` through the gate (audit row 137). The skip of the
       # binary test is a failure here.
@@ -730,6 +770,9 @@ jobs:
           bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
           export RAGON_BIN="$bin/ragon" RAGON_CONFORM_RAGON="$bin/ragon"
           python -m pytest tests/test_remote_control_t15.py -q -rs
+          # A stale vendor model catalog in a trusted home never reaches a turn (the 0.9.10.1 fault),
+          # against the same ragon: under the release gate a missing binary fails instead of skipping.
+          RAGON_E2E_BIN="$bin/ragon" RAGON_RELEASE_GATE=1 python -m pytest tests/test_stale_model_e2e.py -q -rs
       - name: Package
         run: |
           bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"

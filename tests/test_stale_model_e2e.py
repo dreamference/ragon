@@ -32,13 +32,20 @@ OLD: Final[str] = "old-org/model-a"
 SERVED: Final[str] = "new-org/model-b"
 TURN_TIMEOUT_S: Final[float] = 120.0
 
-pytestmark = [
-    pytest.mark.skipif(
-        not RAGON_BIN or not Path(RAGON_BIN).is_file(),
-        reason="needs a built ragon named by RAGON_E2E_BIN",
-    ),
-    pytest.mark.installed_binary,
-]
+GATE: Final[bool] = os.environ.get("RAGON_RELEASE_GATE") == "1"
+
+pytestmark = [pytest.mark.installed_binary]
+
+
+@pytest.fixture(autouse=True)
+def built_ragon() -> None:
+    """No built ragon: skip, or fail under the release gate (`RAGON_RELEASE_GATE=1`)."""
+    if RAGON_BIN and Path(RAGON_BIN).is_file():
+        return
+    reason = "needs a built ragon named by RAGON_E2E_BIN"
+    if GATE:
+        pytest.fail(reason)
+    pytest.skip(reason)
 
 
 class ModelServer:
