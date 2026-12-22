@@ -148,8 +148,15 @@ export function Composer(props: ComposerProps) {
       const browserEntries: MenuEntry[] = browser && browserCompletion(trigger.query)
         ? [{ key: "browser", label: BROWSER_MENTION, detail: "Let Ragon work in a browser window for this chat", insert: BROWSER_MENTION }]
         : [];
-      setEntries(browserEntries);
-      if (!root) return;
+      if (!root) {
+        setEntries(browserEntries);
+        return;
+      }
+      // Refresh the browser match now and keep the last file results until the search answers.
+      setEntries((previous) => [
+        ...browserEntries,
+        ...previous.filter((entry) => entry.key !== "browser" && entry.insert.startsWith("@")),
+      ]);
       const timer = setTimeout(() => {
         searchFiles(trigger.query).then((files) => {
           if (!current) return;
