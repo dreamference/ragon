@@ -670,10 +670,47 @@ mod tests {
         }
     }
 
+    /// A name no other call in this process gets. The clock alone is not enough: macOS reads it in whole
+    /// microseconds, so two parallel tests could be handed one folder.
+    fn scratch_name() -> String {
+        static CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let clock = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        format!("ragon-bindings-{}-{clock}-{call}", std::process::id())
+    }
+
     fn dir() -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("ragon-bindings-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = std::env::temp_dir().join(scratch_name());
+        std::fs::create_dir(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn parallel_tests_never_share_a_scratch_folder() {
+        const THREADS: usize = 16;
+        const CALLS: usize = 20_000;
+        let start = std::sync::Barrier::new(THREADS);
+        let names: Vec<String> = std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..THREADS)
+                .map(|_| scope.spawn(|| {
+                    start.wait();
+                    (0..CALLS).map(|_| scratch_name()).collect::<Vec<_>>()
+                }))
+                .collect();
+            workers.into_iter().flat_map(|worker| worker.join().unwrap()).collect()
+        });
+        let distinct: std::collections::HashSet<&String> = names.iter().collect();
+        assert_eq!(distinct.len(), THREADS * CALLS);
+
+        // `dir` itself: `create_dir` refuses a folder that is already there.
+        let dirs: Vec<PathBuf> = std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..THREADS).map(|_| scope.spawn(dir)).collect();
+            workers.into_iter().map(|worker| worker.join().unwrap()).collect()
+        });
+        assert_eq!(dirs.iter().collect::<std::collections::HashSet<_>>().len(), THREADS);
+        for dir in dirs {
+            std::fs::remove_dir(dir).unwrap();
+        }
     }
 
     #[test]
