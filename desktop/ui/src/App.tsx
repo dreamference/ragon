@@ -261,7 +261,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const [account, setAccount] = useState<AccountState | null>(null);
   const [accountPutAway, setAccountPutAway] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
-  const [webAccount, setWebAccount] = useState<Session | null>(null);
+  const [webAccount, setWebAccount] = useState<Session | "refused" | null>(null);
   const [accountResolved, setAccountResolved] = useState(false);
   const adminSearch = useSyncExternalStore(watchAdminRoute, adminLocation, () => "");
   const adminOpen = readAdminRoute(adminSearch) !== null;
@@ -293,7 +293,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     window.addEventListener("storage", refresh);
     return () => { ++accountRead.current; window.clearInterval(timer); window.removeEventListener("storage", refresh); };
   }, [readAccount]);
-  const adminSession = HOST === "web" ? webAccount : account;
+  const webSignInRequired = HOST === "web" && webAccount === "refused";
+  const adminSession = HOST === "web" ? (webAccount === "refused" ? null : webAccount) : account;
   const allowed = !POPOUT && canAdmin(adminSession);
   const principal = allowed ? JSON.stringify([adminSession.accounts, adminSession.user]) : null;
   const previewTransport = useMemo(() => adminPreview && principal ? mockPrimary() : null, [adminPreview, principal]);
@@ -3279,6 +3280,13 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       })
       .catch(() => setCloudEnvs([]));
   };
+  if (webSignInRequired) {
+    return <main className="startup">
+      <RagonMark size={24} />
+      <h1>Sign in</h1>
+      <a href="/signin?reauth=1">Sign in with your Ragon account</a>
+    </main>;
+  }
   if (adminOpen && allowed) {
     const modes = <ModeSwitch view="admin" admin select={selectMode} />;
     if (!adminTransport) {

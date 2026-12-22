@@ -82,15 +82,24 @@ export function canAdmin(s: Session | null): s is Session {
 }
 
 // Installed by the web bridge on the node's page. Native sessions use their own transport.
+const deviceSession = () => (globalThis as typeof globalThis & {
+  ragonDeviceSession?: { check(): Promise<{ token: string | null; refused: boolean }> };
+}).ragonDeviceSession;
+
+const storedAccountToken = () => localStorage.getItem("ragon.account.token");
+const accountAccess = async () => deviceSession()?.check() ?? { token: storedAccountToken(), refused: false };
+
 export async function accountToken(): Promise<string | null> {
-  const page = globalThis as typeof globalThis & { ragonDeviceSession?: { access(): Promise<string | null> } };
-  return page.ragonDeviceSession ? page.ragonDeviceSession.access() : localStorage.getItem("ragon.account.token");
+  return (await accountAccess()).token;
 }
 
 // The web Account page uses the same signed-in profile. A missing profile cannot attest locality.
-export async function webSession(): Promise<Session | null> {
-  const token = await accountToken();
+export async function webSession(): Promise<Session | "refused" | null> {
+  const { token, refused } = await accountAccess();
+  if (refused) return "refused";
   if (!token) {
+    // A failed renewal is distinct from a browser that has no stored credential.
+    if (storedAccountToken()) return null;
     // The web server does not serve /ragon/v1/info (it is the gate's own document): never probe it.
     const setup = await fetch("/ragon/v1/setup", { cache: "no-store" });
     if (!setup.ok) return null;
@@ -103,6 +112,8 @@ export async function webSession(): Promise<Session | null> {
   const reply = await fetch("/ragon/v1/users/me", {
     headers: { Authorization: `Bearer ${token}` }, cache: "no-store", redirect: "error",
   });
+  if (storedAccountToken() !== token) return null;
+  if (reply.status === 401 || reply.status === 403) return "refused";
   if (!reply.ok) return null;
   const profile = await reply.json();
   if (typeof profile.username !== "string" || profile.service || profile.forwarder) return null;
