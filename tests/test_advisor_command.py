@@ -604,7 +604,7 @@ def test_the_pinned_source_reads_the_listing_and_every_file_at_its_revision() ->
     def get(url: str):
         urls.append(url)
         if "/api/" in url:
-            return Response(b'[{"type":"file","path":"config.json"}]')
+            return Response(b'[{"type":"file","path":"config.json","size":2}]')
         return Response(b'{"weight_map":{}}')
 
     revision = "a" * 40

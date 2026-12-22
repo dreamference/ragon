@@ -12,9 +12,11 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 from pathlib import Path
 
 import pytest
+from advisor_stage_peer import StagePeer, write_key
 
 from dreamference.advisor import (
     AdvisorEnv,
@@ -22,6 +24,7 @@ from dreamference.advisor import (
     AdvisorState,
     HuggingFaceSource,
     LinkReading,
+    ManifestEntry,
     ModelHashError,
     ModelStore,
     ProcessAdvisorEngine,
@@ -51,10 +54,15 @@ def digest(stem: str) -> str:
 def fake_get(url: str) -> Response:
     if url.endswith("?recursive=1"):
         files = [
-            {"type": "file", "path": "a.safetensors", "lfs": {"oid": digest("a")}},
-            {"type": "file", "path": "b.safetensors", "lfs": {"oid": digest("b")}},
-            {"type": "file", "path": "mixed.safetensors", "lfs": {"oid": digest("mixed")}},
-            {"type": "file", "path": "config.json", "lfs": None},
+            {"type": "file", "path": "a.safetensors", "size": 6, "lfs": {"oid": digest("a")}},
+            {"type": "file", "path": "b.safetensors", "size": 6, "lfs": {"oid": digest("b")}},
+            {
+                "type": "file",
+                "path": "mixed.safetensors",
+                "size": 10,
+                "lfs": {"oid": digest("mixed")},
+            },
+            {"type": "file", "path": "config.json", "size": 2, "lfs": None},
             {"type": "directory", "path": "sub"},
         ]
         return Response(json.dumps(files).encode())
@@ -83,10 +91,24 @@ def test_hf_manifest_splits_the_halves_by_layer() -> None:
 def test_hf_refuses_a_weight_file_without_a_hash() -> None:
     def get(url: str) -> Response:
         if "tree" in url:
-            return Response(json.dumps([{"type": "file", "path": "x.safetensors"}]).encode())
+            return Response(
+                json.dumps([{"type": "file", "path": "x.safetensors", "size": 1}]).encode()
+            )
         return Response(json.dumps({"weight_map": {}}).encode())
 
     with pytest.raises(RuntimeError, match="no published hash"):
+        HuggingFaceSource("r/m", get).manifest()
+
+
+@pytest.mark.parametrize("size", [None, -1, "6"])
+def test_hf_refuses_a_file_without_a_size(size: object) -> None:
+    def get(url: str) -> Response:
+        if "tree" in url:
+            row = {"type": "file", "path": "x.safetensors", "size": size, "lfs": {"oid": "0"}}
+            return Response(json.dumps([row]).encode())
+        return Response(json.dumps({"weight_map": {}}).encode())
+
+    with pytest.raises(RuntimeError, match="no published size"):
         HuggingFaceSource("r/m", get).manifest()
 
 
@@ -144,15 +166,18 @@ PROBE_HOST = "probe-peer.test"
 
 
 class Keys:
+    """This box's real pairing key; the peer's public key is a word until a `StagePeer` has one."""
+
     def __init__(self, tmp_path: Path) -> None:
         self.path = tmp_path / "pairing_key"
-        self.path.write_text("PRIVATE")
+        self.peer = "ssh-ed25519 AAAApeer"
+        write_key(self.path)
 
     def private_key(self) -> Path:
         return self.path
 
     def peer_public(self, peer: str) -> str:
-        return "ssh-ed25519 AAAApeer"
+        return self.peer
 
 
 @pytest.fixture
@@ -221,6 +246,7 @@ def test_fresh_pair_remove_and_setup_again_keeps_the_model(tmp_path: Path) -> No
     spawn = Spawner()
     engine = ProcessAdvisorEngine(root, lambda: "h", binary=sys.executable, spawn=spawn)
     engine.link_port = _free_port()
+    engine.peer_ready = lambda: True
     lines: list[str] = []
     service = AdvisorService(
         AdvisorEnv(
@@ -475,14 +501,16 @@ def _own_process_engine(root: Path, half: int) -> ProcessAdvisorEngine:
 
 def test_live_stage_status_requires_its_own_endpoint(root: Path) -> None:
     engine = _own_process_engine(root, 1)
+    engine.peer_ready = lambda: True
     with socket.socket() as endpoint:
         endpoint.bind(("localhost", 0))
         engine.link_port = endpoint.getsockname()[1]
         assert not engine.healthy()
         endpoint.listen()
         assert engine.healthy()
-        with endpoint.accept()[0]:
-            pass
+        engine.peer_ready = lambda: False
+        assert not engine.healthy()  # this half listens, the pair does not answer
+    engine.peer_ready = lambda: True
     assert not engine.healthy()
 
 
@@ -727,7 +755,7 @@ def test_combined_setup_serves_http_end_to_end(tmp_path: Path) -> None:
     """Setup, link files, endpoint, one answer, a lost peer and remove, on one fresh half-0 box.
 
     The spawned process is the real `dreamference.advisor.http_server` over a fake stage program;
-    the peer is a listening socket. The assertions use the launcher client's own two calls.
+    the peer replies over the stage link. The assertions use the launcher client's own two calls.
     """
     root = tmp_path / "fresh"
     (root / "model").mkdir(parents=True)
@@ -751,11 +779,10 @@ def test_combined_setup_serves_http_end_to_end(tmp_path: Path) -> None:
 
         def set_default_target(self, target: str) -> None: ...
 
-    peer = socket.socket()
-    peer.bind(("127.0.0.1", 0))
-    peer.listen()
+    keys = Keys(tmp_path)
+    peer = StagePeer(keys)
     engine = ProcessAdvisorEngine(root, lambda: "localhost", binary=str(stage), spawn=spawn)
-    engine.port, engine.link_port = _free_port(), peer.getsockname()[1]
+    engine.port, engine.link_port = _free_port(), peer.port
     service = AdvisorService(
         AdvisorEnv(
             root,
@@ -763,7 +790,7 @@ def test_combined_setup_serves_http_end_to_end(tmp_path: Path) -> None:
             HuggingFaceSource("r/m", fake_get),
             Host(),
             Probe(),
-            Keys(tmp_path),
+            keys,
             ModelStore.manifest_digest(HuggingFaceSource("r/m", fake_get).manifest()),
         ),
         lambda line: None,
@@ -861,13 +888,13 @@ class Box:
 
     def __init__(self, folder: Path, stage: str) -> None:
         self.root = folder / "advisor"
-        self.peer = socket.create_server(("localhost", 0))
+        self.host, self.keys, self.lines = Desktop(), Keys(folder), []
+        self.peer = StagePeer(self.keys)
         self.peer_address: str | None = "localhost"
         self.engine = ProcessAdvisorEngine(
             self.root, lambda: self.peer_address, binary=str(_stage(folder / "stage", stage))
         )
-        self.engine.port, self.engine.link_port = _free_port(), self.peer.getsockname()[1]
-        self.host, self.keys, self.lines = Desktop(), Keys(folder), []
+        self.engine.port, self.engine.link_port = _free_port(), self.peer.port
         source = HuggingFaceSource("r/m", fake_get)
         pin = ModelStore.manifest_digest(source.manifest())
         env = AdvisorEnv(self.root, self.engine, source, self.host, GoodLink(), self.keys, pin)
@@ -1046,14 +1073,275 @@ def test_a_failed_second_setup_brings_the_first_one_back(box) -> None:
     assert one.engine._pid() not in (None, front)
 
 
-def test_the_pinned_digest_is_the_digest_of_the_recorded_release_manifest() -> None:
-    """The fixture is the 44 entries the pinned commit lists (name, sha256, half)."""
-    from dreamference.advisor.hf_model_source import MANIFEST_SHA256
-    from dreamference.advisor.manifest_entry import ManifestEntry
+# ---- the engine's process belongs to the setup until a later command can find it ---------------
 
-    rows = json.loads(
-        (Path(__file__).parent / "fixtures" / "advisor" / "release_manifest.json").read_text()
-    )
-    entries = [ManifestEntry(name, sha, half) for name, sha, half in rows]
+
+def _running(program: Path) -> list[int]:
+    """Every process whose command names `program`: the front, the stage, or one still at its gate."""
+    found = []
+    for command in Path("/proc").glob("[0-9]*/cmdline"):
+        with contextlib.suppress(OSError):
+            if os.fsencode(program) in command.read_bytes():
+                found.append(int(command.parent.name))
+    return found
+
+
+@pytest.mark.parametrize("fault", ["the disk is full", "interrupted", "no start time"])
+def test_an_engine_that_could_not_be_recorded_does_not_stay_running(
+    box, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    one = box()
+    spawned: list[int] = []
+    spawn, write, fired = one.engine._spawn, Path.write_text, []
+
+    def track(*args: object) -> int:
+        spawned.append(spawn(*args))
+        return spawned[-1]
+
+    def refuse(path: Path, *args: object, **kwargs: object) -> int:
+        if path == one.root / "engine.pid":
+            fired.append(path)
+            raise KeyboardInterrupt if fault == "interrupted" else OSError(28, "No space left")
+        return write(path, *args, **kwargs)
+
+    monkeypatch.setattr(one.engine, "_spawn", track)
+    with monkeypatch.context() as broken:
+        if fault == "no start time":
+            broken.setattr(one.engine, "_identity", lambda pid: fired.append(pid))
+        else:
+            broken.setattr(Path, "write_text", refuse)
+        with contextlib.suppress(KeyboardInterrupt):
+            one.service.setup(0, "peer")
+    assert fired and len(spawned) == 1
+    assert one.service.remove() == 0
+    left = [pid for pid in (*spawned, *one.engine._group(spawned[0])) if one.engine._pid_alive(pid)]
+    for pid in left:
+        os.kill(pid, signal.SIGKILL)
+    assert left == [], "remove succeeded and the engine still runs"
+    assert not (one.root / "engine.pid").exists()
+    assert one.service.status() == 3
+    assert one.host.target == "graphical.target"
+
+
+KILLED_SETUP = """
+import os, signal, sys
+from pathlib import Path
+from dreamference.advisor import ProcessAdvisorEngine
+
+root, stage = Path(sys.argv[1]), sys.argv[2]
+write = Path.write_text
+
+def die(path, *args, **kwargs):
+    if path.name == "engine.pid":
+        (root / "spawned").touch()
+        os.kill(os.getpid(), signal.SIGKILL)
+    return write(path, *args, **kwargs)
+
+Path.write_text = die
+ProcessAdvisorEngine(root, lambda: None, binary=stage).load(root, 1)
+"""
+
+
+def test_a_setup_killed_before_the_record_leaves_no_engine(root: Path) -> None:
+    # A name of its own: another run on this machine may use the same temporary path.
+    stage = _stage(root / f"stage-{uuid.uuid4().hex}", "import time; time.sleep(60)")
+    done = subprocess.run([sys.executable, "-c", KILLED_SETUP, str(root), str(stage)], timeout=60)
+    assert done.returncode == -signal.SIGKILL and (root / "spawned").exists()
+    deadline = time.monotonic() + 5
+    while _running(stage) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    left = _running(stage)
+    for pid in left:
+        os.kill(pid, signal.SIGKILL)
+    assert left == [], "nothing recorded the engine, so nothing can stop it"
+
+
+# ---- the model a setup starts with is the one it verified ---------------------------------------
+
+
+def test_a_purge_between_the_fetch_and_the_start_fails_the_setup(box) -> None:
+    one = box()
+    fetched, resume = threading.Event(), threading.Event()
+    fetch, results = one.service.store.fetch, []
+
+    def paused(*args: object) -> list[str]:
+        names = fetch(*args)
+        fetched.set()
+        assert resume.wait(20)
+        return names
+
+    one.service.store.fetch = paused
+    setup = threading.Thread(target=lambda: results.append(one.service.setup(0, "peer")))
+    setup.start()
+    try:
+        assert fetched.wait(20) and one.service.store.present()
+        assert one.service.remove(purge=True) == 0
+    finally:
+        resume.set()
+        setup.join(30)
+    assert not one.service.store.present()
+    assert results == [1], one.lines
+    assert any("deleted or changed" in line for line in one.lines)
+    assert one.service.status() == 3
+    assert one.engine._pid() is None and one.host.target == "graphical.target"
+    one.service.store.fetch = fetch
+    assert one.service.setup(0, "peer") == 0, one.lines
+
+
+def test_a_purge_during_the_download_ends_it(box) -> None:
+    one = box()
+    source = one.service.env.source
+    opened, served = source.open, []
+
+    def purged_midway(name: str):
+        served.append(name)
+        if len(served) == 2:
+            assert one.service.remove(purge=True) == 0
+        return opened(name)
+
+    source.open = purged_midway
+    assert one.service.setup(0, "peer") == 1, one.lines
+    assert len(served) == 2  # no hours of download for a model that cannot be complete
+    assert one.service.status() == 3 and one.engine._pid() is None
+
+
+def test_a_pair_without_its_model_is_not_healthy(box) -> None:
+    one = box()
+    assert one.service.setup(0, "peer") == 0, one.lines
+    assert one.service.status() == 0
+    one.service.store.purge()
+    assert one.service.status() == 1
+    assert "model: missing (0 bytes)" in one.lines
+
+
+# ---- the pair answers only when the other half does ---------------------------------------------
+
+
+@pytest.mark.parametrize("peer", ["an open port", "silent", "http", "short", "another key"])
+def test_a_peer_that_is_no_advisor_stage_does_not_make_the_pair_healthy(box, peer: str) -> None:
+    one = box()
+    one.peer.close()
+    if peer == "an open port":
+        one.peer = socket.create_server(("localhost", 0))
+        one.engine.link_port = one.peer.getsockname()[1]
+    else:
+        other = peer == "another key"
+        one.peer = StagePeer(one.keys, reply="error" if other else peer, pinned=not other)
+        one.engine.link_port = one.peer.port
+    assert one.service.setup(0, "peer") == 0, one.lines  # setup needs only its own front
+    assert one.service.status() == 1
+    assert "engine: NOT answering" in one.lines
+    if peer not in ("an open port", "another key"):
+        assert one.peer.hellos  # it was asked
+
+
+def test_the_question_to_the_peer_is_the_links_hello_and_never_takes_its_link(box) -> None:
+    one = box()
+    assert one.service.setup(0, "peer") == 0, one.lines
+    assert one.service.status() == 0 and one.service.status() == 0
+    assert "engine: answering" in one.lines
+    assert one.peer.adopted == 0
+    head, body = one.peer.hellos[0][:40], one.peer.hellos[0][40:]
+    golden = "474c4d530100010000000000000000000100000000000000" + "00" * 12
+    assert head.hex() == golden + len(body).to_bytes(4, "little").hex()
+    asked = json.loads(body)
+    assert set(asked) == set(StagePeer.identity)
+    assert asked["row_bytes"] == asked["fragment_bytes"] == 0  # no stage can accept it
+    assert not list(one.root.glob(".hello-*"))  # the key's copy for ssl is gone
+
+
+def test_half_1_asks_half_0_whether_the_pair_answers(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capfd
+) -> None:
+    from dreamference.advisor.ssh_peer_status import SshPeerStatus
+    from dreamference.node.node_serve import NodeServe
+
+    for body, ready in ((b"ready\n", True), (b"not ready\n", False), (b"", False)):
+        with monkeypatch.context() as patched:
+            fixture_ssh(patched, "advisor-status", body)
+            assert SshPeerStatus(FixturePair()).ready("peer") is ready  # type: ignore[arg-type]
+
+    root = tmp_path / ".local/share/dreamference/advisor"
+    root.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(ProcessAdvisorEngine, "healthy", lambda self: self.root == root)
+    peer = "ssh-ed25519 AAAApeer"
+    (root / "link.peers").write_text(peer + "\n")
+    tag = NodeServe.key_tag(peer)
+    for half, asker, said in (
+        (0, tag, "ready\n"),
+        (0, NodeServe.key_tag("ssh-ed25519 AAAAother"), "not ready\n"),  # its pair is another one
+        (0, None, "not ready\n"),
+        (1, tag, "not ready\n"),  # only half 0 has asked the other half
+    ):
+        AdvisorState(installed=True, half=half).write(root)
+        assert NodeServe.serve("advisor-status", asker) == 0
+        assert capfd.readouterr().out == said
+    assert NodeServe.serve("advisor-status now", tag) == 2
+
+
+# ---- the size of the download ---------------------------------------------------------------------
+
+
+def _release() -> tuple[list[ManifestEntry], dict[str, int]]:
+    """The 44 entries the pinned commit lists, and the size of each."""
+    path = Path(__file__).parent / "fixtures" / "advisor" / "release_manifest.json"
+    rows = json.loads(path.read_text())
+    return [ManifestEntry(*row[:3]) for row in rows], {row[0]: row[3] for row in rows}
+
+
+def test_the_page_states_what_each_box_downloads_from_the_pinned_release(tmp_path: Path) -> None:
+    from dreamference.advisor.hf_model_source import MANIFEST_SHA256
+
+    entries, sizes = _release()
+
+    class Release:
+        def manifest(self) -> list[ManifestEntry]:
+            return entries
+
+    page = (Path(__file__).parent.parent / "docs" / "dev" / "advisor.md").read_text()
+    for half in (0, 1):
+        wanted = ModelStore(tmp_path, MANIFEST_SHA256).wanted(Release(), half)
+        size = sum(sizes[entry.name] for entry in wanted)
+        assert size == 204_476_282_862  # the bytes the pinned commit lists
+        assert f"about {size / 1e9:.0f} GB free on each box" in page
+    assert "only this box's half" not in page
+
+
+def _free(monkeypatch: pytest.MonkeyPatch, free: int) -> None:
+    import shutil
+
+    monkeypatch.setattr(shutil, "disk_usage", lambda path: shutil._ntuple_diskusage(99, 99, free))
+
+
+def test_a_disk_without_room_is_refused_before_anything_is_fetched(
+    box, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    one = box()
+    source, opened = one.service.env.source, []
+    fetch = source.open
+    source.open = lambda name: opened.append(name) or fetch(name)
+    _free(monkeypatch, 17)  # half 0 needs 6 + 10 + 2 bytes
+    assert one.service.setup(0, "peer") == 1
+    assert opened == [] and not one.service.store.present()
+    assert any("still to download" in line and "free" in line for line in one.lines), one.lines
+    assert one.host.target == "graphical.target" and one.files() == {}
+    _free(monkeypatch, 18)
+    assert one.service.setup(0, "peer") == 0, one.lines
+    assert any("The model takes" in line for line in one.lines)
+    assert one.service.remove() == 0
+    (one.root / "model" / "config.json").unlink()
+    _free(monkeypatch, 2)  # only the missing file counts
+    assert one.service.setup(0, "peer") == 0, one.lines
+    _free(monkeypatch, 0)
+    assert one.service.setup(0, "peer") == 0, one.lines
+
+
+def test_the_pinned_digest_is_the_digest_of_the_recorded_release_manifest() -> None:
+    """The fixture is the 44 entries the pinned commit lists (name, sha256, half, size)."""
+    from dreamference.advisor.hf_model_source import MANIFEST_SHA256
+
+    entries, _ = _release()
     assert len(entries) == 44
     assert ModelStore.manifest_digest(entries) == MANIFEST_SHA256

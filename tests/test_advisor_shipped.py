@@ -3,10 +3,11 @@
 import json
 import socket
 import sys
-import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+from advisor_stage_peer import StagePeer, public_line, write_key
 from test_advisor_real import FAKE_STAGE, _chat, _free_port, _tokenizer_json, fake_get
 
 from dreamference.advisor import AdvisorState, HuggingFaceSource, ModelStore
@@ -17,7 +18,9 @@ operation, *rest = sys.argv[-1].split()
 if operation == "advisor-probe":
     sys.stdout.buffer.write(bytes(int(rest[0])))
 elif operation == "advisor-key":
-    print("ssh-ed25519 AAAApeer")
+    print(open({peer!r}).read())
+elif operation == "advisor-status":
+    print(open({status!r}).read())
 else:
     sys.exit(2)
 """
@@ -26,7 +29,8 @@ else:
 def _program(folder: Path, name: str, text: str) -> None:
     folder.mkdir(exist_ok=True)
     path = folder / name
-    path.write_text(text.format(python=sys.executable))
+    far = {word: str(folder / word) for word in ("peer", "status")}
+    path.write_text(text.format(python=sys.executable, **far))
     path.chmod(0o755)
 
 
@@ -87,25 +91,30 @@ def test_the_shipped_setup_refuses_an_untrusted_peer_in_one_line(
         assert not (tmp_path / ".local/share/dreamference/advisor/state.json").exists()
 
 
-def test_the_shipped_setup_runs_a_real_engine_and_remove_stops_it(
-    shipped, tmp_path: Path, monkeypatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """Default environment throughout; the network's far ends (ssh, the checkpoint) are fixtures."""
-    from dreamference.advisor import hf_model_source, process_engine, ssh_link_probe
+LISTENING_STAGE = """#!{python}
+import socket, sys, time
+link = socket.create_server(("localhost", int(sys.argv[sys.argv.index("--listen") + 1])))
+time.sleep(60)
+"""
+
+
+@pytest.fixture
+def paired(shipped, tmp_path: Path, monkeypatch) -> Path:
+    """A box paired with "peer"; the network's far ends (ssh, the checkpoint) are fixtures."""
+    from dreamference.advisor import hf_model_source, process_engine
     from dreamference.advisor.ssh_reply import SshReply
     from dreamference.advisor.systemd_host import SystemdHost
     from dreamference.cli import advisor_command
     from dreamference.node.node_pairing import NodePairing
 
     NodePairing.key_path().parent.mkdir(parents=True)
-    NodePairing.key_path().write_text("PRIVATE")
-    Path(f"{NodePairing.key_path()}.pub").write_text("ssh-ed25519 AAAAown me@box\n")
+    own = write_key(NodePairing.key_path())
+    Path(f"{NodePairing.key_path()}.pub").write_text(f"{public_line(own)} me@box\n")
     _program(tmp_path / "bin", "far-end", FAKE_SSH)
     read = SshReply.read
     monkeypatch.setattr(
         SshReply, "read", lambda argv, **limits: read(["far-end", *argv[1:]], **limits)
     )
-    _program(tmp_path / "bin", "ragon-glm53-pair", FAKE_STAGE)
     _pair("peer", "a" * 32, address="localhost", address_fixed=True)
     root = tmp_path / ".local/share/dreamference/advisor"
     (root / "model").mkdir(parents=True)
@@ -124,24 +133,67 @@ def test_the_shipped_setup_runs_a_real_engine_and_remove_stops_it(
     monkeypatch.setattr(process_engine, "DEFAULT_PORT", _free_port())
     # The front is started as `python -m`: it finds the package from the checkout.
     monkeypatch.setenv("PYTHONPATH", str(Path(__file__).resolve().parent.parent))
-    with socket.create_server(("localhost", 0)) as peer:
-        port = peer.getsockname()[1]
-        monkeypatch.setattr(process_engine, "LINK_PORT", port)
-        monkeypatch.setattr(ssh_link_probe, "SSH_PORT", port)
-        try:
-            code = shipped("setup", "--half", "0", "--peer", "peer", "--keep-desktop")
-            assert code == 0, capsys.readouterr().out
-            deadline = time.monotonic() + 30
-            while shipped("status") != 0 and time.monotonic() < deadline:
-                time.sleep(0.2)
-            assert shipped("status") == 0, (root / "engine.log").read_text()
-            assert "engine: answering" in capsys.readouterr().out
-            status, answer = _chat(AdvisorState.read(root).url)
-            assert (status, answer["choices"][0]["message"]["content"]) == (200, "advice given")
-        finally:
-            removed = shipped("remove")
-    assert removed == 0
+    return root
+
+
+def _stopped(shipped, root: Path) -> None:
     assert shipped("status") == 3
     assert not list(root.glob("link.k*")) and not (root / "engine.pid").exists()
+
+
+def test_the_shipped_setup_runs_a_real_engine_and_remove_stops_it(
+    shipped, paired: Path, tmp_path: Path, monkeypatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Default environment throughout: half 0, and a stage 1 that replies over the link."""
+    from dreamference.advisor import process_engine, ssh_link_probe
+    from dreamference.node.node_pairing import NodePairing
+
+    _program(tmp_path / "bin", "ragon-glm53-pair", FAKE_STAGE)
+    far = SimpleNamespace(path=NodePairing.key_path(), peer="")
+    peer = StagePeer(far)
+    (tmp_path / "bin" / "peer").write_text(far.peer)
+    monkeypatch.setattr(process_engine, "LINK_PORT", peer.port)
+    monkeypatch.setattr(ssh_link_probe, "SSH_PORT", peer.port)
+    try:
+        code = shipped("setup", "--half", "0", "--peer", "peer", "--keep-desktop")
+        assert code == 0, capsys.readouterr().out
+        assert shipped("status") == 0, (paired / "engine.log").read_text()
+        assert "engine: answering" in capsys.readouterr().out
+        status, answer = _chat(AdvisorState.read(paired).url)
+        assert (status, answer["choices"][0]["message"]["content"]) == (200, "advice given")
+        assert peer.adopted == 0
+        peer.close()
+        with socket.create_server(("localhost", peer.port)):  # a port with no Advisor behind it
+            assert shipped("status") == 1
+            assert "engine: NOT answering" in capsys.readouterr().out
+    finally:
+        peer.close()
+        removed = shipped("remove")
+    assert removed == 0
+    _stopped(shipped, paired)
     with pytest.raises(OSError):
         socket.create_connection(("127.0.0.1", process_engine.DEFAULT_PORT), timeout=2)
+
+
+def test_the_shipped_half_1_is_healthy_only_when_half_0_says_so(
+    shipped, paired: Path, tmp_path: Path, monkeypatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from dreamference.advisor import process_engine, ssh_link_probe
+
+    _program(tmp_path / "bin", "ragon-glm53-pair", LISTENING_STAGE)
+    (tmp_path / "bin" / "peer").write_text("ssh-ed25519 AAAApeer")
+    monkeypatch.setattr(process_engine, "LINK_PORT", _free_port())
+    try:
+        with socket.create_server(("localhost", 0)) as ssh:
+            monkeypatch.setattr(ssh_link_probe, "SSH_PORT", ssh.getsockname()[1])
+            code = shipped("setup", "--half", "1", "--peer", "peer", "--keep-desktop")
+        assert code == 0, capsys.readouterr().out
+        for said, healthy in (("not ready", 1), ("ready", 0)):
+            (tmp_path / "bin" / "status").write_text(said)
+            assert shipped("status") == healthy, said
+        (tmp_path / "bin" / "status").unlink()  # a peer that cannot answer the request
+        assert shipped("status") == 1
+    finally:
+        removed = shipped("remove")
+    assert removed == 0
+    _stopped(shipped, paired)

@@ -1,7 +1,6 @@
 """Answers one chat by running the stage-0 program once."""
 
 import json
-import socket
 import subprocess
 import tempfile
 from collections.abc import Callable, Sequence
@@ -9,10 +8,13 @@ from pathlib import Path
 
 from dreamference.advisor.generation_error import GenerationError
 from dreamference.advisor.http_constants import (
+    KEY_FLAG,
     PEER_FLAG,
     PEER_PROBE_S,
+    PEERS_FLAG,
     RUN_TIMEOUT_S,
 )
+from dreamference.advisor.stage_hello import StageHello
 
 
 class StageGenerator:
@@ -40,6 +42,7 @@ class StageGenerator:
         self._run = run
         self._decode = decode or self._decode_ids
         self.scratch = scratch
+        self._hello = self._peer_hello()
 
     @staticmethod
     def _decode_ids(ckpt: Path, ids: list[int]) -> str:
@@ -47,24 +50,20 @@ class StageGenerator:
 
         return Tokenizer.from_file(str(ckpt / "tokenizer.json")).decode(ids)
 
-    @property
-    def peer(self) -> tuple[str, int] | None:
-        """The (host, port) stage 1 listens on, from the command."""
+    def _peer_hello(self) -> StageHello | None:
+        """The question to stage 1, from the command's address and link keys."""
         if PEER_FLAG not in self.stage_argv:
             return None
-        host, _, port = self.stage_argv[self.stage_argv.index(PEER_FLAG) + 1].rpartition(":")
-        return host, int(port)
+        address, key, peers = (
+            self.stage_argv[self.stage_argv.index(flag) + 1]
+            for flag in (PEER_FLAG, KEY_FLAG, PEERS_FLAG)
+        )
+        host, _, port = address.rpartition(":")
+        return StageHello((host, int(port)), Path(key), Path(peers))
 
     def peer_up(self) -> bool:
-        """Whether the peer's stage-1 link port accepts a connection."""
-        target = self.peer
-        if target is None:
-            return False
-        try:
-            with socket.create_connection(target, timeout=PEER_PROBE_S):
-                return True
-        except OSError:
-            return False
+        """Whether the peer's stage replies over the stage link; an open port alone does not count."""
+        return self._hello is not None and self._hello.answered(PEER_PROBE_S)
 
     def complete(self, messages: list[dict], max_tokens: int) -> str:
         """The answer text for `messages`.

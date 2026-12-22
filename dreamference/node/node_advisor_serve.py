@@ -1,4 +1,4 @@
-"""The two fixed requests the Advisor pair asks of a paired node: a bounded probe stream and the pairing key."""
+"""The three fixed requests the Advisor pair asks of a paired node: a probe stream, its key, its status."""
 
 import sys
 from pathlib import Path
@@ -8,6 +8,7 @@ from dreamference.node.node_pairing import KEY_NAME
 
 PROBE_OPERATION: Final[str] = "advisor-probe"
 KEY_OPERATION: Final[str] = "advisor-key"
+STATUS_OPERATION: Final[str] = "advisor-status"
 MAX_PROBE_BYTES: Final[int] = 64 * 1024 * 1024
 CHUNK: Final[int] = 1 << 20
 KEY_TYPE: Final[str] = "ssh-ed25519"
@@ -16,16 +17,45 @@ REFUSED: Final[int] = 2
 
 
 class NodeAdvisorServe:
-    """Answers `advisor-probe <bytes>` and `advisor-key` from a paired node; nothing else."""
+    """Answers `advisor-probe <bytes>`, `advisor-key` and `advisor-status` from a paired node."""
 
     @classmethod
-    def serve(cls, operation: str, arguments: list[str]) -> int | None:
-        """Runs one of the two requests; None when the shape is not one of them."""
+    def serve(cls, operation: str, arguments: list[str], key_tag: str | None = None) -> int | None:
+        """Runs one of the three requests; None when the shape is not one of them."""
         if operation == PROBE_OPERATION and len(arguments) == 1 and arguments[0].isdecimal():
             return cls.probe(int(arguments[0]))
         if operation == KEY_OPERATION and not arguments:
             return cls.public_key()
+        if operation == STATUS_OPERATION and not arguments:
+            return cls.status(key_tag)
         return None
+
+    @staticmethod
+    def status(key_tag: str | None) -> int:
+        """Prints `ready` when half 0 runs here and the asking box's half answered it.
+
+        Half 1 never asks back, so two boxes set up as the same half cannot ask each other forever.
+        """
+        from dreamference.advisor.link_authorization import STATE_REL
+        from dreamference.advisor.link_binding import PEERS_NAME
+        from dreamference.advisor.process_engine import ProcessAdvisorEngine
+        from dreamference.advisor.state import AdvisorState
+        from dreamference.node.node_serve import NodeServe
+
+        root = Path.home() / STATE_REL
+        state = AdvisorState.read(root)
+        try:
+            asker_is_peer = NodeServe.key_tag((root / PEERS_NAME).read_text("utf-8")) == key_tag
+        except (OSError, IndexError):
+            asker_is_peer = False
+        ready = (
+            asker_is_peer
+            and state.installed
+            and state.half == 0
+            and ProcessAdvisorEngine(root, lambda: None).healthy()
+        )
+        sys.stdout.write("ready\n" if ready else "not ready\n")
+        return 0
 
     @staticmethod
     def probe(size: int) -> int:
