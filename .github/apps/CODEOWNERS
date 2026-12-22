@@ -155,6 +155,7 @@
 /ragon-rs/desk-env/pins/                         @dreamference/agent
 /codex                                          @dreamference/agent
 /codex-patches/                                 @dreamference/agent
+/codex-patches/app-server-exports-experimental.json.zst @dreamference/agent
 /codex-tests/                                   @dreamference/agent
 /codex-tests/prompt_history.py                    @dreamference/agent
 /claude-plugin/                                 @dreamference/agent
