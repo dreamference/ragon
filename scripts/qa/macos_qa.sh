@@ -238,7 +238,7 @@ else
         printf '%s\n' "${QA_STAND_IN:-}" > "$WORK/audit_model_server.py"
         python3 "$WORK/audit_model_server.py" "$WORK/model-port" &
         stand_in_pid=$!
-        for _ in $(seq 1 100); do [[ -s "$WORK/model-port" ]] && break; sleep 0.1; done
+        for _ in $(seq 1 600); do [[ -s "$WORK/model-port" ]] && break; sleep 0.1; done
         model_url="http://127.0.0.1:$(cat "$WORK/model-port" 2>/dev/null)"
     fi
     scratch="$WORK/app-state"
