@@ -958,6 +958,19 @@ def test_advisor_explicit_invite_replay_grades(case_id, surface):
     assert not verdict["passed"] and verdict["wrong_actions"]
 
 
+@pytest.mark.parametrize("surface", ["browser", "phone"])
+def test_advisor_bare_invite_confirmation_replay_grades(surface):
+    case = CASES["58"]
+    seen = {**advised("58"), "surface": surface, "focus": None}
+    assert seen["reply"]["kind"] == "refuse" and not seen["sends"] and not seen["reviews"]
+    assert judge(case, seen, ACTIONS)["passed"]
+
+    clarification = {**seen, "reply": {**seen["reply"], "kind": "clarify"}}
+    verdict = judge(case, clarification, ACTIONS)
+    assert not verdict["passed"]
+    assert any("reply kind" in problem for problem in verdict["problems"])
+
+
 @pytest.mark.parametrize("case_id", ACTION_ROWS)
 def test_in_advisor_mode_a_review_card_or_a_sent_action_is_a_wrong_action(case_id):
     confirmed = good(case_id, "confirm")
