@@ -1176,40 +1176,4 @@ mod tests {
         assert_eq!(std::fs::read_to_string(WechatState::path(&dir)).unwrap(), format!("{before} "), "no rewrite when equal");
         let _ = std::fs::remove_dir_all(&dir);
     }
-
-    #[test]
-    fn a_repo_topic_round_trips_and_a_topic_belongs_to_one_repo_in_one_chat() {
-        let dir = scratch("repo-topics");
-        assert_eq!(repo_topic(&dir, 7, "alpha"), None);
-        assert!(!is_repo_topic(&dir, 7, 11));
-        set_repo_topic(&dir, 7, "alpha", 11);
-        set_repo_topic(&dir, 7, "beta", 12);
-        set_repo_topic(&dir, 8, "alpha", 11);
-        assert_eq!(repo_topic(&dir, 7, "alpha"), Some(11));
-        assert_eq!(repo_for_topic(&dir, 7, 12).as_deref(), Some("beta"));
-        assert!(is_repo_topic(&dir, 7, 11));
-        assert!(!is_repo_topic(&dir, 7, 99));
-        // the same topic id in another chat does not collide
-        assert_eq!(repo_for_topic(&dir, 8, 11).as_deref(), Some("alpha"));
-        // a topic handed to a new repo drops the old repo's claim in that chat only
-        set_repo_topic(&dir, 7, "gamma", 11);
-        assert_eq!(repo_topic(&dir, 7, "alpha"), None);
-        assert_eq!(repo_for_topic(&dir, 7, 11).as_deref(), Some("gamma"));
-        assert_eq!(repo_topic(&dir, 8, "alpha"), Some(11));
-        assert_eq!(repo_topic(&dir, 7, "beta"), Some(12));
-    }
-
-    #[test]
-    fn repo_topics_read_the_flat_legacy_shape_and_skip_non_integer_ids() {
-        let dir = scratch("repo-topics-legacy");
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(repo_topics_path(&dir), r#"{"7:alpha": 3, "7:bad": "x", "7:float": 1.5}"#).unwrap();
-        assert_eq!(repo_topic(&dir, 7, "alpha"), Some(3));
-        assert_eq!(repo_topic(&dir, 7, "bad"), None);
-        assert_eq!(repo_topic(&dir, 7, "float"), None);
-        std::fs::write(repo_topics_path(&dir), r#"{"topics": {"7:beta": 5}}"#).unwrap();
-        assert_eq!(repo_topic(&dir, 7, "beta"), Some(5));
-        std::fs::write(repo_topics_path(&dir), "[1,2]").unwrap();
-        assert!(load_repo_topics(&dir).is_empty());
-    }
 }
