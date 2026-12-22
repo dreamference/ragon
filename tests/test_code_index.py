@@ -9,10 +9,14 @@ import hashlib
 import inspect
 import io
 import os
+import shutil
+import signal
 import subprocess
 import sys
 import tarfile
+import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -479,3 +483,161 @@ def test_tests_cannot_reach_the_user_systemd():
         subprocess.run(["systemctl", "--user", "stop", "ragon-index-*"])
     with pytest.raises(AssertionError, match="real systemd command"):
         subprocess.run(["systemd-run", "--user", "--scope", "true"])
+
+
+def _setup_fixture_indexer(tmp_path, monkeypatch):
+    from dreamference.cli.dreamference_cli_controller import main
+
+    worker = b"""#!/usr/bin/python3
+import ast
+import fcntl
+import json
+import os
+import signal
+import sys
+from pathlib import Path
+
+assert sys.argv[1:4] == ["cli", "--quiet", "index_repository"]
+source = Path(json.loads(sys.argv[4])["repo_path"]) / "sample.py"
+cache = Path(os.environ["CBM_CACHE_DIR"])
+with (cache / "worker.lock").open("w") as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    symbols = [node.name for node in ast.parse(source.read_text()).body]
+    (cache / "ready").write_text("\\n".join(symbols))
+    (cache / "ready").replace(cache / "symbols")
+    signal.pause()
+"""
+    name = "codebase-memory-mcp"
+    bundle = _archive(name, worker)
+    pin = PinnedTool(hashlib.sha256(bundle).hexdigest(), name, "fixture", "fixture", name)
+    monkeypatch.setattr(code_setup, "INSTALL_DIR", str(tmp_path / "install"))
+    monkeypatch.setattr(code_setup, "INDEXERS_DIR", str(tmp_path / "indexers"))
+    monkeypatch.setattr(CodeIndexSetup, "pins", classmethod(lambda cls: [pin]))
+    monkeypatch.setattr(CodeIndexSetup, "_download", classmethod(lambda cls, url: bundle))
+    monkeypatch.setattr(CodeIndexSetup, "find_toolchains", classmethod(lambda cls: {}))
+    monkeypatch.setattr(CodeIndexSetup, "install_npm_indexers", classmethod(lambda cls: True))
+    monkeypatch.setattr(sys, "argv", ["ragon-admin", "code", "setup"])
+    with pytest.raises(SystemExit) as setup_exit:
+        main()
+    assert setup_exit.value.code == 0
+    assert CodeIndexSetup.is_installed(pin)
+
+
+def _index_process_env(tmp_path, cache):
+    shims = tmp_path / "shims"
+    shims.mkdir()
+    scopes = tmp_path / "scopes"
+    scopes.mkdir()
+    # The router starts its real sandbox command. The scope shim records the PID that execs it.
+    commands = {
+        "systemd-run": """for arg do
+    case "$arg" in --unit=*) unit=${arg#--unit=};; esac
+    shift
+    [ "$arg" != "--" ] || break
+done
+printf '%s\\n' "$$" > "$TEST_INDEX_SCOPES/$unit.scope"
+exec "$@"
+""",
+        "systemctl": 'case "$2" in show-environment|set-property) exit 0;; *) exit 1;; esac\n',
+        "docker": "exit 0\n",
+    }
+    for name, script in commands.items():
+        path = shims / name
+        path.write_text("#!/bin/sh\n" + script)
+        path.chmod(0o755)
+    return {
+        "PATH": f"{shims}:/usr/bin:/bin",
+        "HOME": os.environ["HOME"],
+        "XDG_RUNTIME_DIR": str(tmp_path / "runtime"),
+        "RAGON_CODE_TOOLS_DIR": CodeIndexSetup.bin_dir(),
+        "RAGON_CODE_INDEXERS_DIR": str(tmp_path / "indexers"),
+        "RAGON_CODE_SCRATCH_DIR": str(tmp_path / "scratch"),
+        "DREAMFERENCE_VLLM_HOST": "http://localhost:0",
+        "CBM_CACHE_DIR": str(cache),
+        "TEST_INDEX_SCOPES": str(scopes),
+    }
+
+
+def _wait_for_fixture_index(index, indexed, log):
+    startup_deadline = time.monotonic() + 10
+    while not indexed.exists() and index.poll() is None and time.monotonic() < startup_deadline:
+        time.sleep(0.02)
+    assert indexed.exists(), log.read_text()
+    assert indexed.read_text() == "indexed_symbol"
+    assert index.poll() is None
+
+
+def test_model_load_stops_a_running_code_index(tmp_path, monkeypatch):
+    """Run the release router and check that its indexer exits before model preflight."""
+    binary = os.environ.get("RAGON_TEST_CODE_BINARY")
+    if not binary:
+        pytest.skip("set RAGON_TEST_CODE_BINARY to the ragon-code binary built from this checkout")
+
+    import fcntl
+
+    from conftest import REAL_STOP_INDEX_SCOPES
+
+    from dreamference.hardware.hardware_manager import HardwareManager
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "sample.py").write_text("def indexed_symbol(): pass\n")
+    router = tmp_path / "ragon-code"
+    shutil.copy2(binary, router)
+    cache = tmp_path / "cache"
+    indexed = cache / "symbols"
+    _setup_fixture_indexer(tmp_path, monkeypatch)
+    env = _index_process_env(tmp_path, cache)
+
+    manager = VLLMServerManager()
+    monkeypatch.setattr(manager, "is_docker_available", lambda: True)
+    monkeypatch.setattr(manager, "ensure_docker_image", lambda image: True)
+    monkeypatch.setattr(
+        HardwareManager, "detect_gb10_hardware", lambda: SimpleNamespace(is_gb10=True)
+    )
+    monkeypatch.setattr(VLLMServerManager, "_stop_index_scopes", REAL_STOP_INDEX_SCOPES)
+
+    class PreflightReachedError(Exception):
+        """End the fake load before it can touch host hardware or start a model."""
+
+    def stop_scope(command, **kwargs):
+        assert command[:3] == ["systemctl", "--user", "stop"]
+        for scope in Path(env["TEST_INDEX_SCOPES"]).glob(command[3]):
+            os.kill(int(scope.read_text()), signal.SIGTERM)
+        return subprocess.CompletedProcess(command, 0)
+
+    def preflight():
+        remaining = max(0, deadline - time.monotonic())
+        try:
+            assert index.wait(timeout=remaining) == 0, log.read_text()
+        except subprocess.TimeoutExpired:
+            pytest.fail("the running code index did not stop within 5 seconds of model load")
+        with (cache / "worker.lock").open() as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert "deferred: stopped" in log.read_text()
+        raise PreflightReachedError
+
+    log = tmp_path / "router.log"
+    with (
+        log.open("w") as output,
+        subprocess.Popen(
+            [str(router), "index", "--wait"],
+            cwd=repo,
+            env=env,
+            stdout=output,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        ) as index,
+    ):
+        try:
+            _wait_for_fixture_index(index, indexed, log)
+
+            monkeypatch.setattr(subprocess, "run", stop_scope)
+            monkeypatch.setattr(manager, "check_host_safety", preflight)
+            deadline = time.monotonic() + 5
+            with pytest.raises(PreflightReachedError):
+                manager.start_server(model="fixture", docker_image="fixture")
+        finally:
+            if index.poll() is None:
+                os.killpg(index.pid, signal.SIGKILL)
+                index.wait(timeout=5)
