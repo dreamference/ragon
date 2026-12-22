@@ -445,37 +445,6 @@ def compare_bars(ours: dict[str, Any], other: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def digest_report(arm: dict[str, Any], prompt_tokens: str, sessions: str) -> dict[str, Any]:
-    """One arm as the scalar report the nightly digest (scripts/qa/windows_speed_digest.py) reads.
-
-    Picks the named long-prompt length and session count out of the arm's bar maps: `box` is the
-    machine id, `prompt_set` the prompts hash, and `first_word_s`, `writing_tps`, `sessions_tps`
-    the three bars.
-
-    Raises:
-        ValueError: When the arm lacks the identity fields, the date, or a chosen row.
-    """
-    picks = ((BAR_TTFT, prompt_tokens), (BAR_STEADY, "all"), (BAR_CONCURRENT, sessions))
-    values = []
-    for bar, key in picks:
-        rows = _bar_map(arm, bar)
-        if key not in rows:
-            raise ValueError(f"{bar}: no row {key!r} (have {sorted(rows)})")
-        values.append(rows[key])
-    shown = [_shown(v) for v in values]
-    if not all(isinstance(v, float) for v in shown):
-        raise ValueError("a bar is out of the range a scalar report can show")
-    # The chosen rows are part of the identity: the digest only compares reports of the same
-    # prompt set, so two different row choices of one arm can never be paired as a regression.
-    return {
-        "box": _text(arm, "machine_id"),
-        "prompt_set": f"{_text(arm, 'prompts_sha256')}#prompt_tokens={prompt_tokens},sessions={sessions}",
-        "rows": {"prompt_tokens": prompt_tokens, "sessions": sessions},
-        "date": _text(arm, "date"),
-        "bars": dict(zip(("first_word_s", "writing_tps", "sessions_tps"), shown, strict=True)),
-    }
-
-
 def result_json(
     model: str,
     host: str,
@@ -554,21 +523,21 @@ def _load_record(path: str) -> object:
 
 
 def _recorded_mode(args: argparse.Namespace) -> int:
-    """The two offline modes: --compare (exit 0 all met, 1 a bar lost, 2 refused) and --digest."""
+    """The offline mode --compare: exit 0 all bars met, 1 a bar lost, 2 refused."""
     try:
-        paths = args.compare or [args.digest]
+        paths = args.compare
         records = [_load_record(p) for p in paths]
-        if args.compare:
-            outcome = compare_bars(*records)
-        else:
-            if not isinstance(records[0], dict):
-                raise ValueError("a record is not a JSON object")
-            outcome = digest_report(records[0], args.prompt_tokens, args.sessions)
-    except (ValueError, OSError, RecursionError) as err:  # JSONDecodeError is a ValueError
+        outcome = compare_bars(*records)
+    except (
+        ValueError,
+        OSError,
+        RecursionError,
+        ArithmeticError,
+    ) as err:  # JSONDecodeError is a ValueError
         print(f"refused: {err}", file=sys.stderr)  # noqa: T201
         return 2
     print(json.dumps(outcome, indent=2, allow_nan=False))  # noqa: T201
-    return 0 if args.digest or outcome["all_met"] else 1
+    return 0 if outcome["all_met"] else 1
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -582,20 +551,12 @@ def main(argv: list[str] | None = None) -> int:
         metavar=("OURS", "OTHER"),
         help="compare two recorded bar records (no server needed) and print the result",
     )
-    parser.add_argument(
-        "--digest",
-        metavar="ARM",
-        default=None,
-        help="print one recorded arm as the scalar report of the nightly digest (see --prompt-tokens)",
-    )
-    parser.add_argument("--prompt-tokens", default="32768", help="long-prompt row for --digest")
-    parser.add_argument("--sessions", default="4", help="session-count row for --digest")
     parser.add_argument("--out", default=None, help="write the full result as JSON here")
     parser.add_argument(
         "--no-prefill", action="store_true", help="skip the 13K-token prefill probe"
     )
     args = parser.parse_args(argv)
-    if args.compare or args.digest:
+    if args.compare:
         return _recorded_mode(args)
     if args.out and args.runs < PUBLISH_MIN_RUNS:
         parser.error(f"--out writes a publishable row: --runs must be at least {PUBLISH_MIN_RUNS}")
