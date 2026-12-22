@@ -30,12 +30,13 @@ interface Session {
   close: () => Promise<void>;
 }
 
-async function open(extraEnv: Record<string, string> = {}): Promise<Session> {
+async function open(extraEnv: Record<string, string> = {}, options?: { remoteSessions: boolean }): Promise<Session> {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-app-p2-"));
   const codexHome = path.join(home, ".ragon");
   const askRoot = path.join(codexHome, "ask");
   const { fetcher, website } = projectFolders(home);
   for (const folder of [path.join(askRoot, "q-1a2b3c"), fetcher, website]) fs.mkdirSync(folder, { recursive: true });
+  if (options) fs.writeFileSync(path.join(codexHome, "config.toml"), `[features]\nremote_sessions = ${options.remoteSessions}\n`);
   const ragon = writeStandIn(home, askRoot);
   const app = await launch({
     args: [main],
@@ -778,6 +779,39 @@ test("13 subagents and memories: the panel of a thread's subagents with Stop, th
     await close();
   }
 });
+
+for (const remoteSessions of [true, false]) {
+  test(`Connections keep computer awake with remote_sessions=${remoteSessions}`, async () => {
+    const { app, page, close } = await open({}, { remoteSessions });
+    try {
+      await page.keyboard.press("ControlOrMeta+,");
+      const settings = page.getByRole("region", { name: "Settings" });
+      await settings.getByRole("button", { name: "Connections", exact: true }).click();
+      const toggle = settings.getByRole("checkbox", { name: "Keep computer awake", exact: true });
+      const stored = async () => {
+        const file = await app.evaluate(({ app }) => app.getPath("userData"));
+        return JSON.parse(fs.readFileSync(path.join(file, "prefs.json"), "utf8")).keepRemoteAwake;
+      };
+      if (remoteSessions) {
+        await expect(toggle).toBeVisible();
+        await expect(toggle).not.toBeChecked();
+        await toggle.check();
+        await expect.poll(stored).toBe(true);
+        await toggle.uncheck();
+        await expect.poll(stored).toBe(false);
+      } else {
+        const available = await page.evaluate(() => {
+          const host = window as Window & { electronBridge: { sendMessageFromView(message: object): Promise<unknown> } };
+          return host.electronBridge.sendMessageFromView({ type: "connections/awake-available" });
+        });
+        expect(available).toBe(false);
+        await expect(toggle).toHaveCount(0);
+      }
+    } finally {
+      await close();
+    }
+  });
+}
 
 test("14 notifications and sleep: a finished turn notifies as Settings say, named by its thread, a click shows it; sleep is held while it runs", async () => {
   const { app, page, home, shoot, close } = await open();

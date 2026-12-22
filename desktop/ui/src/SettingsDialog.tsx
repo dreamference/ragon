@@ -139,7 +139,7 @@ export function SettingsDialog(props: SettingsProps) {
         {props.page === "suggestions" ? <Suggestions {...props} /> : null}
         {props.page === "agents" ? <Agents {...props} /> : null}
         {props.page === "notifications" ? <NotificationsPage {...props} /> : null}
-        {props.page === "connections" && bridge.git.available() ? <ConnectionsPage notice={props.notice} /> : null}
+        {props.page === "connections" && bridge.git.available() ? <ConnectionsPage {...props} /> : null}
         {props.page === "hooks" || props.page === "import" ? <CustomizePane {...props} /> : null}
       </main>
     </section>
@@ -687,10 +687,23 @@ function NotificationsPage(props: SettingsProps) {
 }
 
 /** Settings › Connections (owner answer 12): the nodes, the paired devices and remote access. */
-function ConnectionsPage({ notice }: { notice: (error: unknown) => void }) {
+function ConnectionsPage({ notice, prefs, onChange }: SettingsProps) {
+  const [awakeAvailable, setAwakeAvailable] = useState(false);
+  useEffect(() => {
+    let open = true;
+    bridge.remoteAwakeAvailable().then((available) => {
+      if (open) setAwakeAvailable(available);
+    }).catch(() => {
+      if (open) setAwakeAvailable(false);
+    });
+    return () => { open = false; };
+  }, []);
   return (
     <>
       <h3>Connections</h3>
+      {awakeAvailable ? <SwitchRow title="Keep computer awake"
+        note="Keeps this computer available for remote connections while Ragon is running and plugged in."
+        checked={prefs.keepRemoteAwake} onChange={(value) => onChange({ keepRemoteAwake: value })} /> : null}
       <NodePage notice={notice} />
       <StatusBlock kind="devices" title="Pairing and remote access" notice={notice}
         note="A phone or another computer signs in to this machine's web page by a pairing code, and each pairing can be revoked. A node somewhere else on the internet joins with a remote code."

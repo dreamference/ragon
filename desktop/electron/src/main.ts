@@ -54,6 +54,7 @@ import { writeWorkAttachment } from "./attachments";
 import { listMemoryFiles, writeMemoryFile } from "./memoryfiles";
 import * as mcpb from "./mcpb";
 import { Nodes, statusText } from "./nodes";
+import { RemoteAwake, remoteSessionsEnabled, watchExternalPower } from "./remote-awake";
 import { docsAdd, docsReindex, docsRemove, docsStatus, locate, syncKnowledge } from "./docs";
 import { Tasks } from "./tasks";
 import { WindowHub, type WindowKind } from "./windows";
@@ -129,6 +130,8 @@ export async function main(options: MainOptions): Promise<void> {
   const show = options.audit === null && !process.env.RAGON_HIDDEN;
 
   const prefs = new Prefs(app.getPath("userData"));
+  const remoteAwake = new RemoteAwake(options.audit === null && remoteSessionsEnabled(codexHome()), watchExternalPower);
+  remoteAwake.setPreference(prefs.read().keepRemoteAwake === true);
   // The theme (theme.ts): the preference is nativeTheme's source before any window opens, so the
   // first paint, the native menus and the page's media query all have it.
   nativeTheme.themeSource = themeChoice(prefs.read().theme);
@@ -1151,10 +1154,13 @@ export async function main(options: MainOptions): Promise<void> {
         const stat = await userFs.statOrNull(message.path).catch(() => null);
         return stat?.isFile() ? stat.size : null;
       }
+      case "connections/awake-available":
+        return remoteAwake.available;
       case "prefs/read":
         return prefs.read();
       case "prefs/write": {
         const written = prefs.write(message.values);
+        if ("keepRemoteAwake" in message.values) remoteAwake.setPreference(written.keepRemoteAwake === true);
         if (["petShown", "petSize", "petImage"].some((key) => key in (message.values ?? {}))) syncPet();
         if ("recallQuestions" in (message.values ?? {})) syncRecall();
         if (["nightSeen", "nightRead"].some((key) => key in (message.values ?? {}))) syncNight();
@@ -1295,6 +1301,7 @@ export async function main(options: MainOptions): Promise<void> {
     app.quit();
   });
   app.on("before-quit", () => {
+    remoteAwake.setPreference(false);
     syncHost?.stop();
     closeLocalWebSession();
     server.stop();

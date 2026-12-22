@@ -575,6 +575,8 @@ export const nodes = {
   use: (choice: string) => send<string>({ type: "node/use", choice }),
 };
 
+export const remoteAwakeAvailable = () => send<boolean>({ type: "connections/awake-available" });
+
 /** Settings › Notifications and Connections: the messenger bridges' or the paired devices' own status lines. */
 export const statusText = (kind: "messengers" | "devices") => send<string>({ type: "status/text", kind });
 
