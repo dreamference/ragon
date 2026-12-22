@@ -494,7 +494,7 @@ diff --git a/codex-rs/app-server-protocol/src/protocol/common.rs b/codex-rs/app-
 diff --git a/codex-rs/app-server-protocol/src/protocol/v2/account.rs b/codex-rs/app-server-protocol/src/protocol/v2/account.rs
 --- a/codex-rs/app-server-protocol/src/protocol/v2/account.rs
 +++ b/codex-rs/app-server-protocol/src/protocol/v2/account.rs
-@@ -829 +829,35 @@
+@@ -829 +829,37 @@
  }
 +
 +#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, JsonSchema, TS)]
