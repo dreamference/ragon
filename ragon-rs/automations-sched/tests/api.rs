@@ -564,6 +564,70 @@ fn a_foreign_branch_name_is_refused_and_survives() {
     assert!(!git_cmd(&repo, &["branch", "--list", "precious"]).is_empty());
 }
 
+/// A finished run whose worktree has `staged only` in the index and `on_disk` in the file.
+fn staged_run(run: &str, on_disk: &str) -> (Rig, TempDir, std::path::PathBuf, std::path::PathBuf) {
+    let (rig, work, repo, wt) = managed_rig(run);
+    let branch = format!("automation/fix-answer/{run}");
+    git_cmd(&repo, &["worktree", "add", "-q", wt.to_str().unwrap(), "-b", &branch, "HEAD"]);
+    std::fs::write(wt.join("lib.rs"), "staged only\n").unwrap();
+    git_cmd(&wt, &["add", "lib.rs"]);
+    std::fs::write(wt.join("lib.rs"), on_disk).unwrap();
+    let mut rec = finished(run, "fix-answer", NOW, true);
+    rec.worktree = Some(wt.to_string_lossy().into_owned());
+    rec.branch = Some(branch);
+    rig.store.save_run(&rec).unwrap();
+    (rig, work, repo, wt)
+}
+
+#[test]
+fn discard_keeps_a_staged_version_that_differs_from_the_file_on_disk() {
+    for (run, on_disk) in [("run-staged-1", "one\n"), ("run-staged-2", "edited again\n")] {
+        let (rig, _work, repo, wt) = staged_run(run, on_disk);
+        let out = call(&rig, "POST", &format!("/api/automations/runs/{run}/discard"), &[], Value::Null);
+        assert_eq!(out.status, 200, "{:?}", out.body);
+        assert_eq!(out.body["discarded"], true);
+        assert!(!wt.exists());
+        let disk_ref = format!("refs/ragon/snapshots/{run}");
+        let staged_ref = format!("{disk_ref}-staged");
+        assert_eq!(out.body["snapshot_ref"], disk_ref.as_str());
+        assert_eq!(out.body["staged_snapshot_ref"], staged_ref.as_str());
+        assert_eq!(git_cmd(&repo, &["show", &format!("{disk_ref}:lib.rs")]), on_disk.trim());
+        assert_eq!(git_cmd(&repo, &["show", &format!("{staged_ref}:lib.rs")]), "staged only");
+    }
+}
+
+#[test]
+fn discard_adds_no_staged_snapshot_when_the_file_on_disk_is_the_staged_one() {
+    let (rig, _work, repo, wt) = staged_run("run-staged-3", "staged only\n");
+    let out = call(&rig, "POST", "/api/automations/runs/run-staged-3/discard", &[], Value::Null);
+    assert_eq!(out.status, 200, "{:?}", out.body);
+    assert!(!wt.exists());
+    assert!(out.body["staged_snapshot_ref"].is_null());
+    assert_eq!(git_cmd(&repo, &["show", "refs/ragon/snapshots/run-staged-3:lib.rs"]), "staged only");
+    assert!(git_cmd(&repo, &["for-each-ref", "refs/ragon/snapshots/run-staged-3-staged"]).is_empty());
+}
+
+#[test]
+fn discard_is_refused_while_the_index_has_an_unresolved_conflict() {
+    let (rig, _work, repo, wt) = staged_run("run-staged-4", "staged only\n");
+    git_cmd(&wt, &["commit", "-q", "-m", "ours"]);
+    std::fs::write(repo.join("lib.rs"), "theirs\n").unwrap();
+    git_cmd(&repo, &["commit", "-q", "-am", "theirs"]);
+    let theirs = git_cmd(&repo, &["rev-parse", "HEAD"]);
+    let merge = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&wt)
+        .args(["-c", "user.name=Ragon", "-c", "user.email=ragon@localhost", "merge", &theirs])
+        .output()
+        .unwrap();
+    assert!(!merge.status.success(), "the merge must conflict");
+    assert_eq!(git_cmd(&wt, &["diff", "--name-only", "--diff-filter=U"]), "lib.rs");
+    let out = call(&rig, "POST", "/api/automations/runs/run-staged-4/discard", &[], Value::Null);
+    assert_eq!(out.status, 409, "{:?}", out.body);
+    assert!(wt.exists(), "nothing removed");
+    assert!(!git_cmd(&repo, &["branch", "--list", "automation/fix-answer/run-staged-4"]).is_empty());
+}
+
 #[test]
 fn discard_keeps_a_branch_tip_that_differs_from_the_worktree_head() {
     let (rig, _work, repo, wt) = managed_rig("run-4");

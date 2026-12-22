@@ -1137,6 +1137,7 @@ impl Api {
 
         let snapshot_ref_name = format!("{SNAPSHOTS_REF_PREFIX}/{}", record.run_id);
         let mut snapshot_sha: Option<String> = None;
+        let mut staged_ref: Option<String> = None;
 
         if let Some(wt) = wt_path.as_deref().filter(|p| p.is_dir()) {
             let (wt_head, head_tree, tree) = match worktree_tree(wt) {
@@ -1163,6 +1164,22 @@ impl Api {
                     return error(500, format!("not discarded: could not update snapshot ref ({err})"));
                 }
                 snapshot_sha = Some(wt_head);
+            }
+            // The snapshot above holds the files on disk. A staged version that differs from them
+            // exists only in the worktree's index, which the removal below deletes.
+            let staged_tree = match git_trimmed(wt, &["write-tree"]) {
+                Ok(tree) => tree,
+                Err(msg) => return error(409, format!("not discarded: could not snapshot staged changes ({msg})")),
+            };
+            if staged_tree != head_tree && staged_tree != tree {
+                let msg = format!("Ragon snapshot of staged changes in {}", record.run_id);
+                let name = format!("{snapshot_ref_name}-staged");
+                if let Err(err) = git_commit_tree(wt, &staged_tree, &wt_head_for_branch, &msg)
+                    .and_then(|commit| git_trimmed(wt, &["update-ref", &name, &commit]))
+                {
+                    return error(500, format!("not discarded: could not snapshot staged changes ({err})"));
+                }
+                staged_ref = Some(name);
             }
             let Some(root) = repo_root.as_deref() else {
                 return error(500, "not discarded: could not locate main repository to remove worktree");
@@ -1221,6 +1238,7 @@ impl Api {
                     "discarded": true,
                     "snapshot": snapshot_sha,
                     "snapshot_ref": snapshot_ref_out,
+                    "staged_snapshot_ref": staged_ref,
                     "run": self.enrich_run_json(&record),
                 }),
             ),
