@@ -10,7 +10,7 @@ use crate::read_tools::{
 };
 use crate::snapshot::{NameTree, SnapshotQuery, ax_string, read_documents};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
 use std::sync::Mutex;
 
@@ -34,6 +34,15 @@ pub const SUGGESTION_KEY_REFUSAL: &str =
 /// Tool refusal when `browser_handoff` is called on a headless / no-display session (§6.3).
 pub const NO_DISPLAY_HANDOFF_REFUSAL: &str =
     "sign-in needs a display; this session continues signed out";
+
+/// Tool refusal when `browser_press` cannot tell what Enter would reach: nothing on the page
+/// reports the focus, or it is inside a frame this server cannot look into or of another site.
+pub const ENTER_RECIPIENT_REFUSAL: &str = "not sent: cannot tell what Enter would reach; \
+     click or type into a field of this page first, or call browser_handoff";
+
+/// `browser_type` typed its text, but what Enter would then send is not what was approved.
+pub const TYPED_NOT_SUBMITTED: &str = "the text was typed but not submitted: the focus or the \
+     form changed; take a snapshot, then press Enter to ask again";
 
 const MAX_FORM_FILL_FIELDS: usize = 64;
 const MAX_SELECT_VALUES: usize = 64;
@@ -397,7 +406,15 @@ impl<A: ActionGate> ActDispatcher<A> {
             Err(msg) => return ToolOutput::error(msg),
         };
 
-        let (session_id, pre_url, backend_id, single_line, docs_fingerprint, planned) = {
+        let (
+            session_id,
+            pre_url,
+            backend_id,
+            single_line,
+            docs_fingerprint,
+            approved_page_url,
+            planned,
+        ) = {
             let mut session = read_dispatcher.session().lock().unwrap();
             let (session_id, backend_id) = match session.resolve_active_element(reference) {
                 Ok(pair) => pair,
@@ -442,6 +459,7 @@ impl<A: ActionGate> ActDispatcher<A> {
                 backend_id,
                 single_line,
                 inspection.documents,
+                inspection.page_url,
                 planned,
             )
         };
@@ -483,6 +501,31 @@ impl<A: ActionGate> ActDispatcher<A> {
                     || post_type.any_scope_has_filled_secret() && scope.is_none()
                 {
                     return ToolOutput::error(SECRET_SUBMIT_REFUSAL);
+                }
+                // Enter goes to whatever has the focus now: it must be the approved field, with
+                // the approved text, form and destination.
+                if post_type
+                    .controls
+                    .get(&backend_id)
+                    .is_some_and(|ctrl| ctrl.secret_kind().is_some())
+                {
+                    return ToolOutput::error(SECRET_FIELD_REFUSAL);
+                }
+                let recipient = post_type
+                    .enter_recipient()
+                    .filter(|ctrl| ctrl.backend_node_id == backend_id)
+                    .map(|ctrl| {
+                        let held = ctrl.current_value().unwrap_or_default();
+                        let text = if same_text(held, &sanitized) { &sanitized } else { held };
+                        post_type.build_action_target(ctrl, Some((backend_id, text)))
+                    });
+                let approved = matches!(&planned, PlannedAction::Type { target, .. }
+                    if recipient.as_ref() == Some(target));
+                if !approved
+                    || post_type.page_url != approved_page_url
+                    || post_type.documents != docs_fingerprint
+                {
+                    return ToolOutput::error(TYPED_NOT_SUBMITTED);
                 }
                 let enter = ParsedKey::parse("Enter").expect("Enter is valid");
                 if let Err(err) = dispatch_parsed_key(&mut session, &session_id, &enter) {
@@ -726,7 +769,7 @@ impl<A: ActionGate> ActDispatcher<A> {
             Err(msg) => return ToolOutput::error(msg),
         };
 
-        let (session_id, pre_url, docs_fingerprint, planned) = {
+        let (session_id, pre_url, plan) = {
             let mut session = read_dispatcher.session().lock().unwrap();
             let session_id = match session.active_session_id() {
                 Ok(sid) => sid.to_owned(),
@@ -736,48 +779,19 @@ impl<A: ActionGate> ActDispatcher<A> {
                 Ok(u) => u.to_owned(),
                 Err(err) => return ToolOutput::error(err.to_string()),
             };
-            let inspection = match inspect_active_page(&mut session, &session_id, &[]) {
-                Ok(ins) => ins,
-                Err(err) => return ToolOutput::error(err.to_string()),
+            let plan = match plan_press(&mut session, &session_id, raw_key, &parsed_key) {
+                Ok(plan) => plan,
+                Err(msg) => return ToolOutput::error(msg),
             };
-
-            if let Some(refusal) = check_press_refusal(&inspection, &parsed_key) {
-                return ToolOutput::error(refusal);
-            }
-            if session.is_attached_runtime()
-                && parsed_key.can_activate_button()
-                && inspection
-                    .focused_backend_id
-                    .and_then(|id| inspection.controls.get(&id))
-                    .is_some_and(|ctrl| ctrl.download_link)
-            {
-                return ToolOutput::error(ATTACHED_DOWNLOAD_REFUSAL);
-            }
-
-            let focused_target = inspection
-                .focused_backend_id
-                .and_then(|id| inspection.controls.get(&id))
-                .map(|ctrl| {
-                    // Enter can send the focused field's text: the prompt shows that text even
-                    // when no form lists the field.
-                    let sent = (parsed_key.can_submit_form()
-                        && ctrl.is_text_editor()
-                        && ctrl.secret_kind().is_none())
-                    .then(|| (ctrl.backend_node_id, ctrl.current_value().unwrap_or_default()));
-                    inspection.build_action_target(ctrl, sent)
-                });
-            let planned = PlannedAction::Press {
-                key: raw_key.to_owned(),
-                focused: focused_target,
-            };
-            (session_id, pre_url, inspection.documents, planned)
+            (session_id, pre_url, plan)
         };
+        let planned = &plan.action;
 
         if let Err(denied) = self.action_gate.before_action(
             read_dispatcher.session(),
             &session_id,
             &pre_url,
-            &planned,
+            planned,
             call,
         ) {
             return denied;
@@ -789,8 +803,12 @@ impl<A: ActionGate> ActDispatcher<A> {
 
         {
             let mut session = read_dispatcher.session().lock().unwrap();
-            if let Err(err) = verify_same_documents(&mut session, &docs_fingerprint) {
-                return ToolOutput::error(err.to_string());
+            // The key goes to whatever has the focus now, and the answer may have taken minutes:
+            // plan again, refusals included, and send only what was approved.
+            match plan_press(&mut session, &session_id, raw_key, &parsed_key) {
+                Ok(now) if now.is_still(&plan, &parsed_key) => {}
+                Ok(_) => return ToolOutput::error(crate::snapshot::STALE_REF),
+                Err(msg) => return ToolOutput::error(msg),
             }
             if let Err(err) = dispatch_parsed_key(&mut session, &session_id, &parsed_key) {
                 return ToolOutput::error(err.to_string());
@@ -801,7 +819,7 @@ impl<A: ActionGate> ActDispatcher<A> {
             read_dispatcher.session(),
             &session_id,
             &pre_url,
-            &planned,
+            planned,
             call,
         ) {
             return denied;
@@ -1008,15 +1026,109 @@ struct FormMeta {
     has_filled_secret: bool,
 }
 
+/// One `browser_press` as planned from the page's state at one moment.
+struct PressPlan {
+    documents: Vec<crate::snapshot::Document>,
+    page_url: String,
+    focused_backend_id: Option<u32>,
+    action: PlannedAction,
+}
+
+impl PressPlan {
+    /// Whether the key would still do what `approved` said: the same documents, address and
+    /// focused element and, for a key that can submit or activate, the same form and values.
+    fn is_still(&self, approved: &Self, key: &ParsedKey) -> bool {
+        self.documents == approved.documents
+            && self.page_url == approved.page_url
+            && self.focused_backend_id == approved.focused_backend_id
+            && (!key.can_activate_button() || self.action == approved.action)
+    }
+}
+
+/// Inspect the page, apply every refusal of `browser_press` and describe the action for the gate.
+fn plan_press(
+    session: &mut BrowserSession,
+    session_id: &str,
+    raw_key: &str,
+    parsed_key: &ParsedKey,
+) -> Result<PressPlan, String> {
+    let inspection =
+        inspect_active_page(session, session_id, &[]).map_err(|err| err.to_string())?;
+    if inspection.focus_ambiguous {
+        return Err(crate::snapshot::STALE_REF.to_owned());
+    }
+    if let Some(refusal) = check_press_refusal(&inspection, parsed_key) {
+        return Err(refusal.to_owned());
+    }
+    if parsed_key.can_submit_form() && inspection.enter_recipient().is_none() {
+        return Err(ENTER_RECIPIENT_REFUSAL.to_owned());
+    }
+    let focused = inspection
+        .focused_backend_id
+        .and_then(|id| inspection.controls.get(&id));
+    if session.is_attached_runtime()
+        && parsed_key.can_activate_button()
+        && focused.is_some_and(|ctrl| ctrl.download_link)
+    {
+        return Err(ATTACHED_DOWNLOAD_REFUSAL.to_owned());
+    }
+    let target = focused.map(|ctrl| {
+        // Enter can send the focused field's text: the prompt shows that text even when no
+        // form lists the field.
+        let sent = (parsed_key.can_submit_form()
+            && ctrl.is_text_editor()
+            && ctrl.secret_kind().is_none())
+        .then(|| (ctrl.backend_node_id, ctrl.current_value().unwrap_or_default()));
+        inspection.build_action_target(ctrl, sent)
+    });
+    Ok(PressPlan {
+        action: PlannedAction::Press {
+            key: raw_key.to_owned(),
+            focused: target,
+        },
+        page_url: inspection.page_url,
+        focused_backend_id: inspection.focused_backend_id,
+        documents: inspection.documents,
+    })
+}
+
+/// Equal apart from white space, which an editable element stores and reports in its own way.
+fn same_text(a: &str, b: &str) -> bool {
+    let solid = |c: &char| !c.is_whitespace();
+    a.chars().filter(solid).eq(b.chars().filter(solid))
+}
+
 struct PageInspection {
     documents: Vec<crate::snapshot::Document>,
+    /// The main document's address, fragment included.
+    page_url: String,
     controls: HashMap<u32, ControlInfo>,
     forms: HashMap<FormScopeId, FormMeta>,
+    /// The focused element. `None` when no element of a readable document has the focus: it is
+    /// on the page itself, or in a frame that runs in another process.
     focused_backend_id: Option<u32>,
+    /// The focused element is in the page's own origin, the one an approval names.
+    focus_in_page_origin: bool,
+    /// The focus moved between frames while they were read.
+    focus_ambiguous: bool,
     has_open_listbox_popup: bool,
 }
 
 impl PageInspection {
+    /// The control that Enter would reach, when that is certain and an approval naming the
+    /// page's origin covers it. A frame or plug-in element hides the real recipient.
+    fn enter_recipient(&self) -> Option<&ControlInfo> {
+        self.focused_backend_id
+            .filter(|_| self.focus_in_page_origin && !self.focus_ambiguous)
+            .and_then(|id| self.controls.get(&id))
+            .filter(|ctrl| {
+                !matches!(
+                    ctrl.tag.as_str(),
+                    "iframe" | "frame" | "fencedframe" | "object" | "embed"
+                )
+            })
+    }
+
     fn scope_has_any_secret(&self, scope: FormScopeId) -> bool {
         self.forms
             .get(&scope)
@@ -1809,10 +1921,15 @@ fn inspect_active_page(
     session_id: &str,
     required_ids: &[u32],
 ) -> io::Result<PageInspection> {
-    let documents = read_documents(session.snapshot_query_active(SnapshotQuery::Document)?)?;
+    let frame_tree = session.snapshot_query_active(SnapshotQuery::Document)?;
+    let page_url = document_address(&frame_tree["frameTree"]["frame"]);
+    let page_origin_frames = page_origin_frames(&frame_tree["frameTree"]);
+    let documents = read_documents(frame_tree)?;
 
     let mut ax_by_backend: HashMap<u32, AxNodeSummary> = HashMap::new();
     let mut focused_backend_id: Option<u32> = None;
+    let mut focus_in_page_origin = false;
+    let mut focus_ambiguous = false;
     let mut has_open_listbox_popup = false;
 
     for document in &documents {
@@ -1840,8 +1957,11 @@ fn inspect_active_page(
                 continue;
             };
             let focused = ax_bool_prop(node, "focused") == Some(true);
-            if focused && !ignored {
+            // The document itself is marked too, whether or not one of its elements has the focus.
+            if focused && !ignored && role != "RootWebArea" {
+                focus_ambiguous |= focused_backend_id.is_some_and(|id| id != backend_id);
                 focused_backend_id = Some(backend_id);
+                focus_in_page_origin = page_origin_frames.contains(&document.frame_id);
             }
             let expanded = ax_bool_prop(node, "expanded");
             if expanded == Some(true) && matches!(role, "combobox" | "textbox" | "searchbox") {
@@ -1905,11 +2025,51 @@ fn inspect_active_page(
 
     Ok(PageInspection {
         documents,
+        page_url,
         controls: builder.controls,
         forms: builder.forms,
         focused_backend_id,
+        focus_in_page_origin,
+        focus_ambiguous,
         has_open_listbox_popup,
     })
+}
+
+/// A frame's address with its fragment, which DevTools reports apart: many chats keep the room
+/// they show there.
+fn document_address(frame: &Value) -> String {
+    let part = |name: &str| frame[name].as_str().unwrap_or_default();
+    format!("{}{}", part("url"), part("urlFragment"))
+}
+
+/// The ids of the main frame and of the frames that share its origin. An `about:` document
+/// (`srcdoc`, or a frame a script fills) has the origin of the frame that holds it.
+fn page_origin_frames(root: &Value) -> HashSet<String> {
+    let origin = |tree: &Value| {
+        url::Url::parse(tree["frame"]["url"].as_str()?)
+            .ok()
+            .map(|url| url.origin())
+    };
+    let page_origin = origin(root);
+    let mut same = HashSet::new();
+    let mut pending = vec![(root, true)];
+    while let Some((tree, in_origin)) = pending.pop() {
+        if in_origin && let Some(id) = tree["frame"]["id"].as_str() {
+            same.insert(id.to_owned());
+        }
+        for child in tree["childFrames"].as_array().into_iter().flatten() {
+            let inherits = child["frame"]["url"]
+                .as_str()
+                .is_some_and(|url| url.starts_with("about:"));
+            let matches = if inherits {
+                in_origin
+            } else {
+                page_origin.is_some() && origin(child) == page_origin
+            };
+            pending.push((child, matches));
+        }
+    }
+    same
 }
 
 fn ax_bool_prop(node: &Value, prop_name: &str) -> Option<bool> {
@@ -3209,7 +3369,6 @@ mod tests {
     use crate::snapshot::STALE_REF;
     use crate::tools;
     use crate::turn;
-    use std::collections::HashSet;
     use std::io::{BufRead, BufReader, PipeReader, PipeWriter, Read};
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::path::{Path, PathBuf};
@@ -3408,6 +3567,10 @@ mod tests {
         /// Navigation history of the one tab: urls and the current index.
         history: Vec<String>,
         history_index: usize,
+        /// What the page's `input` handler does when text arrives.
+        on_input: Option<fn(&mut MockPage)>,
+        /// One child frame: its address and accessibility nodes.
+        child_frame: Option<(String, Vec<Value>)>,
     }
 
     impl ActMockState {
@@ -3442,6 +3605,8 @@ mod tests {
                 refuse_auto_attach: HashSet::new(),
                 history: Vec::new(),
                 history_index: 0,
+                on_input: None,
+                child_frame: None,
             }));
             let bg_state = Arc::clone(&state);
             std::thread::spawn(move || Self::run_loop(bg_state, browser_read, browser_write));
@@ -3691,6 +3856,13 @@ mod tests {
                 }
                 (Some(sid), "Page.getFrameTree") => {
                     let page = self.current_page.as_ref().unwrap();
+                    let children: Vec<Value> = self
+                        .child_frame
+                        .iter()
+                        .map(|(url, _)| {
+                            json!({"frame": {"id": "child-frame", "loaderId": "c1", "url": url}})
+                        })
+                        .collect();
                     json!({
                         "id": id,
                         "sessionId": sid,
@@ -3700,10 +3872,15 @@ mod tests {
                                     "id": "main-frame",
                                     "loaderId": page.loader_id,
                                     "url": page.url,
-                                }
+                                },
+                                "childFrames": children,
                             }
                         }
                     })
+                }
+                (Some(sid), "Accessibility.getFullAXTree") if params["frameId"] == "child-frame" => {
+                    let nodes = self.child_frame.as_ref().map(|(_, nodes)| nodes.clone());
+                    json!({"id": id, "sessionId": sid, "result": {"nodes": nodes}})
                 }
                 (Some(sid), "Accessibility.getFullAXTree") => {
                     let page = self.current_page.as_ref().unwrap();
@@ -3875,6 +4052,9 @@ mod tests {
                         && let Some(fid) = page.focused_id
                     {
                         page.field_values.entry(fid).or_default().push_str(&text);
+                        if let Some(on_input) = self.on_input {
+                            on_input(page);
+                        }
                     }
                     json!({"id": id, "sessionId": sid, "result": {}})
                 }
@@ -6256,6 +6436,335 @@ mod tests {
         }
     }
 
+    /// A chat page whose form also holds a second message box (31) and a hint (32).
+    fn chat_form_fixture() -> MutationFixture {
+        let fixture = chat_fixture("textarea", &[("name", "message")], "textbox");
+        {
+            let mut state = fixture.2.lock().unwrap();
+            let page = state.current_page.as_mut().unwrap();
+            for id in ["31", "32"] {
+                page.ax_nodes[0]["childIds"].as_array_mut().unwrap().push(json!(id));
+            }
+            page.ax_nodes.push(ax_labeled(31, "textbox", "Write to the boss", true, &[]));
+            page.ax_nodes.push(ax_labeled(32, "textbox", "Hint", true, &[]));
+            page.dom_root = chat_form("/room", "text");
+        }
+        fixture
+    }
+
+    fn chat_form(action: &str, hint_type: &str) -> Value {
+        dom_doc(vec![dom_el(
+            29,
+            "form",
+            &[("action", action), ("method", "post")],
+            vec![
+                dom_el(30, "textarea", &[("name", "message")], vec![]),
+                dom_el(31, "textarea", &[("name", "other")], vec![]),
+                dom_el(32, "input", &[("type", hint_type), ("name", "hint")], vec![]),
+            ],
+        )])
+    }
+
+    fn error_text(result: &Value) -> &str {
+        assert_eq!(result["result"]["isError"], true, "{result}");
+        result["result"]["content"][0]["text"].as_str().unwrap()
+    }
+
+    /// Text typed or a key pressed: anything that reached the page's input.
+    fn input_events(recorded: &RecordedCalls) -> usize {
+        calls(recorded, "Input.dispatchKeyEvent").len() + calls(recorded, "Input.insertText").len()
+    }
+
+    #[test]
+    fn a_denied_submit_or_send_forbids_enter_in_a_chat_editor_whatever_the_prompt_would_say() {
+        for (policy, asks) in [
+            ("submit = \"deny\"\nsend = \"ask\"\n", false),
+            ("submit = \"ask\"\nsend = \"deny\"\n", false),
+            ("submit = \"ask\"\nsend = \"ask\"\n", true),
+        ] {
+            for (tool, key) in [
+                ("browser_press", "Enter"),
+                ("browser_press", "Control+Enter"),
+                ("browser_type", ""),
+            ] {
+                let (rd, ad, _state, recorded, dir, channel, _turn) = chat_form_fixture();
+                crate::policy::write_user_policy(dir.path(), policy);
+                let args = if tool == "browser_type" {
+                    let reference = ref_of(&rd, &ad, &channel, "Write to the team");
+                    json!({"ref": reference, "text": "line one\nline two", "submit": true})
+                } else {
+                    json!({"key": key})
+                };
+                let (result, prompts) =
+                    call_with_answers(&rd, &ad, &channel, "turn-1", tool, args, |_| "once");
+                let case = format!("{policy}{tool} {key}: {result}");
+                if asks {
+                    assert_eq!(result["result"]["isError"], false, "{case}");
+                    assert_eq!(prompts.len(), 1, "{case}");
+                    assert_eq!(enter_presses(&recorded), 1, "{case}");
+                } else {
+                    assert_eq!(
+                        error_text(&result),
+                        crate::mutations::BLOCKED_BY_POLICY_MESSAGE,
+                        "{case}"
+                    );
+                    assert!(prompts.is_empty(), "{case}");
+                    assert_eq!(input_events(&recorded), 0, "{case}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn enter_is_refused_unasked_when_its_recipient_is_unknown() {
+        let press = |fixture: &MutationFixture, key: &str| {
+            let (rd, ad, _state, _recorded, _dir, channel, _turn) = fixture;
+            let args = json!({"key": key});
+            call_with_answers(rd, ad, channel, "turn-1", "browser_press", args, |_| "once")
+        };
+        let child_editor = || {
+            let mut node = ax_labeled(40, "textbox", "Support chat", true, &[]);
+            node["properties"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"name": "focused", "value": {"value": true}}));
+            let mut root = ax_root("Support");
+            root["nodeId"] = json!("child-root");
+            root["frameId"] = json!("child-frame");
+            root["childIds"] = json!(["40"]);
+            node["parentId"] = json!("child-root");
+            vec![root, node]
+        };
+        for case in ["nothing", "document", "frame element", "plug-in", "other origin", "unmapped"] {
+            for key in ["Enter", "NumpadEnter", "Control+Enter"] {
+                let fixture = chat_fixture("textarea", &[], "textbox");
+                {
+                    let mut state = fixture.2.lock().unwrap();
+                    let page = state.current_page.as_mut().unwrap();
+                    page.focused_id = None;
+                    match case {
+                        "document" => {
+                            page.ax_nodes[0]["backendDOMNodeId"] = json!(1);
+                            page.focused_id = Some(1);
+                        }
+                        "frame element" => {
+                            page.dom_root = dom_doc(vec![dom_el(30, "iframe", &[], vec![])]);
+                            page.focused_id = Some(30);
+                        }
+                        "plug-in" => {
+                            page.dom_root = dom_doc(vec![dom_el(30, "embed", &[], vec![])]);
+                            page.focused_id = Some(30);
+                        }
+                        "other origin" => {
+                            page.dom_root = dom_doc(vec![dom_el(40, "textarea", &[], vec![])]);
+                            state.child_frame =
+                                Some(("http://127.0.0.1:9999/chat".to_owned(), child_editor()));
+                        }
+                        "unmapped" => {
+                            page.dom_root = dom_doc(vec![]);
+                            page.focused_id = Some(30);
+                        }
+                        _ => {}
+                    }
+                }
+                let (result, prompts) = press(&fixture, key);
+                assert_eq!(error_text(&result), ENTER_RECIPIENT_REFUSAL, "{case} {key}");
+                assert!(prompts.is_empty(), "{case} {key}: {prompts:?}");
+                assert_eq!(input_events(&fixture.3), 0, "{case} {key}");
+            }
+        }
+        // A frame of the page's own origin is covered by an approval that names that origin.
+        for url in ["http://127.0.0.1:8080/widget", "about:srcdoc"] {
+            let fixture = chat_fixture("textarea", &[], "textbox");
+            {
+                let mut state = fixture.2.lock().unwrap();
+                let page = state.current_page.as_mut().unwrap();
+                page.focused_id = None;
+                page.dom_root = dom_doc(vec![dom_el(40, "textarea", &[], vec![])]);
+                state.child_frame = Some((url.to_owned(), child_editor()));
+            }
+            let (result, prompts) = press(&fixture, "Enter");
+            assert_eq!(result["result"]["isError"], false, "{url}: {result}");
+            assert_eq!(prompts.len(), 1, "{url}: {prompts:?}");
+            assert_eq!(enter_presses(&fixture.3), 1, "{url}");
+        }
+        // Two elements reporting the focus: it moved while the frames were read.
+        let fixture = chat_fixture("textarea", &[], "textbox");
+        fixture.2.lock().unwrap().child_frame =
+            Some(("http://127.0.0.1:8080/widget".to_owned(), child_editor()));
+        for key in ["Enter", "a"] {
+            let (result, _) = press(&fixture, key);
+            assert_eq!(error_text(&result), STALE_REF, "{key}");
+        }
+        assert_eq!(input_events(&fixture.3), 0);
+    }
+
+    #[test]
+    fn enter_is_not_sent_when_its_recipient_changes_while_the_question_is_open() {
+        type Change = fn(&mut MockPage);
+        let changes: [(&str, Change, &str); 10] = [
+            ("focus moved", |p| p.focused_id = Some(31), STALE_REF),
+            ("focus lost", |p| p.focused_id = None, ENTER_RECIPIENT_REFUSAL),
+            (
+                "draft changed",
+                |p| {
+                    p.field_values.insert(30, "another text".to_owned());
+                },
+                STALE_REF,
+            ),
+            (
+                "another field changed",
+                |p| {
+                    p.field_values.insert(31, "smuggled".to_owned());
+                },
+                STALE_REF,
+            ),
+            (
+                "destination changed",
+                |p| p.dom_root = chat_form("https://elsewhere.example/collect", "text"),
+                STALE_REF,
+            ),
+            (
+                "address changed",
+                |p| p.url = "http://127.0.0.1:8080/other-room".to_owned(),
+                STALE_REF,
+            ),
+            ("room changed", |p| p.url.push_str("#/other-room"), STALE_REF),
+            ("document replaced", |p| p.loader_id = "l2".to_owned(), STALE_REF),
+            (
+                "focus moved to a secret field",
+                |p| {
+                    p.dom_root = chat_form("/room", "password");
+                    p.focused_id = Some(32);
+                },
+                SECRET_FIELD_REFUSAL,
+            ),
+            (
+                "a secret was filled in",
+                |p| {
+                    p.dom_root = chat_form("/room", "password");
+                    p.field_values.insert(32, "hunter2".to_owned());
+                },
+                SECRET_SUBMIT_REFUSAL,
+            ),
+        ];
+        for (case, change, refusal) in changes {
+            let (rd, ad, state, recorded, _dir, channel, _turn) = chat_form_fixture();
+            let (result, prompts) = call_with_answers(
+                &rd,
+                &ad,
+                &channel,
+                "turn-1",
+                "browser_press",
+                json!({"key": "Enter"}),
+                |_| {
+                    change(state.lock().unwrap().current_page.as_mut().unwrap());
+                    "once"
+                },
+            );
+            assert_eq!(prompts.len(), 1, "{case}: {prompts:?}");
+            assert_eq!(error_text(&result), refusal, "{case}");
+            assert_eq!(input_events(&recorded), 0, "{case}: a key reached the page");
+        }
+    }
+
+    #[test]
+    fn type_with_submit_presses_enter_only_in_the_approved_field_with_the_approved_form() {
+        type Change = fn(&mut MockPage);
+        let changes: [(&str, Change, Option<&str>); 7] = [
+            ("nothing", |_| {}, None),
+            // An editable element may report its line breaks differently.
+            (
+                "white space",
+                |p| {
+                    p.field_values.insert(30, "line one line two".to_owned());
+                },
+                None,
+            ),
+            ("focus moved", |p| p.focused_id = Some(31), Some(TYPED_NOT_SUBMITTED)),
+            ("focus lost", |p| p.focused_id = None, Some(TYPED_NOT_SUBMITTED)),
+            (
+                "text replaced",
+                |p| {
+                    p.field_values.insert(30, "another text".to_owned());
+                },
+                Some(TYPED_NOT_SUBMITTED),
+            ),
+            (
+                "destination changed",
+                |p| p.dom_root = chat_form("https://elsewhere.example/collect", "text"),
+                Some(TYPED_NOT_SUBMITTED),
+            ),
+            (
+                "the field turned secret",
+                |p| {
+                    p.dom_root = dom_doc(vec![dom_el(30, "input", &[("type", "password")], vec![])]);
+                },
+                Some(SECRET_SUBMIT_REFUSAL),
+            ),
+        ];
+        for (case, change, refusal) in changes {
+            let (rd, ad, state, recorded, _dir, channel, _turn) = chat_form_fixture();
+            let reference = ref_of(&rd, &ad, &channel, "Write to the team");
+            state.lock().unwrap().on_input = Some(change);
+            let (result, prompts) = call_with_answers(
+                &rd,
+                &ad,
+                &channel,
+                "turn-1",
+                "browser_type",
+                json!({"ref": reference, "text": "line one\nline two", "submit": true}),
+                |_| "once",
+            );
+            assert_eq!(prompts.len(), 1, "{case}: {prompts:?}");
+            match refusal {
+                Some(refusal) => {
+                    assert_eq!(error_text(&result), refusal, "{case}");
+                    assert_eq!(enter_presses(&recorded), 0, "{case}");
+                }
+                None => {
+                    assert_eq!(result["result"]["isError"], false, "{case}: {result}");
+                    assert_eq!(enter_presses(&recorded), 1, "{case}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn frames_of_the_page_origin_are_told_apart_from_frames_of_other_sites() {
+        let frame = |id: &str, url: &str, children: Vec<Value>| {
+            json!({"frame": {"id": id, "url": url}, "childFrames": children})
+        };
+        let tree = frame(
+            "main",
+            "https://a.example/page#top",
+            vec![
+                frame("same", "https://a.example/widget", vec![]),
+                frame("srcdoc", "about:srcdoc", vec![]),
+                frame(
+                    "other",
+                    "https://b.example/",
+                    vec![
+                        frame("blank-in-other", "about:blank", vec![]),
+                        frame("back-again", "https://a.example/deep", vec![]),
+                    ],
+                ),
+                frame("scheme", "http://a.example/", vec![]),
+                frame("port", "https://a.example:8443/", vec![]),
+                frame("sibling", "https://sub.a.example/", vec![]),
+                frame("data", "data:text/html,x", vec![]),
+                frame("empty", "", vec![]),
+            ],
+        );
+        let mut same: Vec<_> = page_origin_frames(&tree).into_iter().collect();
+        same.sort();
+        assert_eq!(same, ["back-again", "main", "same", "srcdoc"]);
+        assert_eq!(
+            document_address(&json!({"url": "https://a.example/page", "urlFragment": "#/room"})),
+            "https://a.example/page#/room"
+        );
+    }
+
     /// Mail is read, then another origin is opened: the questions asked and the results.
     fn carry_flow(attached: bool, answer: &'static str) -> (Vec<Value>, Vec<String>, RecordedCalls) {
         let (rd, ad, _state, recorded, _dir, channel, _turn) = mutation_fixture_with(
@@ -7191,6 +7700,9 @@ mod tests {
         forms: Vec<(FormScopeId, FormMeta)>,
     ) -> PageInspection {
         PageInspection {
+            page_url: String::new(),
+            focus_in_page_origin: true,
+            focus_ambiguous: false,
             documents: Vec::new(),
             controls: controls
                 .into_iter()

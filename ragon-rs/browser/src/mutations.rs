@@ -20,7 +20,7 @@ use crate::read_tools::{
 };
 use crate::triggers::{
     Category, action_endpoint, action_fields, classify_action, classify_request, grant_app,
-    tool_name,
+    policy_categories, tool_name,
 };
 use std::io::Write;
 use std::path::PathBuf;
@@ -176,7 +176,15 @@ impl MutationGate {
             return Err(Self::denied(SECRET_SUBMIT_REFUSAL));
         }
         let policy = MutationPolicy::load(&self.codex_home, &self.requirements_file);
-        if policy.for_category(category) == CategoryPolicy::Deny {
+        // The prompt shows `category` alone, but a `deny` for anything else the action is holds too.
+        let mut governing = vec![category];
+        if phase == Phase::Action {
+            governing.extend(policy_categories(&action, &page_url));
+        }
+        if governing
+            .iter()
+            .any(|c| policy.for_category(*c) == CategoryPolicy::Deny)
+        {
             return Err(Self::denied(BLOCKED_BY_POLICY_MESSAGE));
         }
         let validated = validate_navigation_url(target_url)

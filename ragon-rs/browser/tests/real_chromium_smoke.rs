@@ -155,6 +155,30 @@ fn main_pages(outside_port: u16) -> impl Fn(&str, &str) -> Option<(String, Vec<(
         "/chat-editable" => html(format!(
             "<!doctype html><title>Chat</title><h1>Chat</h1><div id=\"box\" contenteditable>hi team</div>{CHAT_SCRIPT}"
         )),
+        // The same box in a frame of the page's own origin, in one of another site, which Chromium
+        // runs in another process, and in one of another port of this host, which it does not.
+        "/chat-host" => html(
+            "<!doctype html><title>Host</title><body style=\"margin:0\">\
+             <iframe id=\"f\" style=\"display:block;width:300px;height:200px\"></iframe>\
+             <button onclick=\"f.src='/chat-frame'\">Own chat</button>\
+             <button onclick=\"f.src='http://control.test:'+location.port+'/chat-frame'\">Other chat</button>\
+             <button onclick=\"f.src='http://127.0.0.1:'+location.hash.slice(1)+'/chat-frame'\">Sibling chat</button>".into(),
+        ),
+        "/chat-frame" => html(format!(
+            "<!doctype html><body style=\"margin:0\">\
+             <textarea id=\"box\" style=\"width:200px;height:100px\">hi team</textarea>{CHAT_SCRIPT}"
+        )),
+        // Two boxes that both send; the second lies at a known place.
+        "/chat-two" => html(format!(
+            "<!doctype html><title>Chat</title><body style=\"margin:0\">\
+             <textarea style=\"display:block;width:200px;height:100px\" \
+             onkeydown=\"if(event.key==='Enter')fetch('/chat-sent')\">other draft</textarea>\
+             <textarea id=\"box\" aria-label=\"Message\">hi team</textarea>{CHAT_SCRIPT}"
+        )),
+        "/chat-rich" => html(format!(
+            "<!doctype html><title>Chat</title><div id=\"box\" role=\"textbox\" \
+             aria-label=\"Message\" contenteditable></div>{CHAT_SCRIPT}"
+        )),
         "/chat-sent" => html("sent".into()),
         "/buy" => html("<!doctype html><title>Bought</title><h1>Bought</h1>".into()),
         "/delete" => html("deleted".into()),
@@ -235,6 +259,8 @@ struct Client {
     answer: String,
     /// The prompts the server showed, in order.
     prompts: Vec<String>,
+    /// Runs once while the next question is open, before it is answered.
+    before_answer: Option<Box<dyn FnOnce()>>,
 }
 
 impl Client {
@@ -261,6 +287,9 @@ impl Client {
             if message["method"] == "elicitation/create" {
                 let params = message["params"].to_string();
                 self.prompts.push(params);
+                if let Some(run) = self.before_answer.take() {
+                    run();
+                }
                 let reply = json!({
                     "jsonrpc": "2.0", "id": message["id"],
                     "result": {"action": "accept", "content": {"decision": self.answer}},
@@ -287,11 +316,11 @@ impl Client {
             .unwrap_or_default()
     }
 
-    /// The `(ref, accessible name)` of the first button or link whose name contains `label`.
+    /// The `(ref, accessible name)` of the first button, link or text box whose name contains `label`.
     fn find_control(&mut self, label: &str) -> (String, String) {
         let snapshot = Self::text(&self.call("browser_snapshot", json!({})));
         for line in snapshot.lines().map(str::trim_start) {
-            if !(line.starts_with("button \"") || line.starts_with("link \"")) {
+            if !["button \"", "link \"", "textbox \""].iter().any(|role| line.starts_with(role)) {
                 continue;
             }
             let (Some(open), Some(close)) = (line.find('"'), line.rfind('"')) else {
@@ -462,6 +491,7 @@ fn real_chromium_gates_hold_over_the_devtools_pipe() {
         next_id: 0,
         answer: "deny".into(),
         prompts: Vec::new(),
+        before_answer: None,
     };
 
     let main_origin = format!("http://127.0.0.1:{}", main.port);
@@ -615,6 +645,110 @@ fn real_chromium_gates_hold_over_the_devtools_pipe() {
     let opened = client.call("browser_open", json!({"url": format!("http://control.test:{}/collect", outside.port)}));
     assert_eq!(opened["isError"], false, "{opened}");
     assert_eq!(outside.count("GET", "/collect"), 1, "{:?}", outside.requests());
+
+    // 8. Enter goes only to a recipient that is known and is still the approved one.
+    let sent = || main.count("GET", "/chat-sent");
+    let click_at = |x: u32, y: u32| {
+        let dispatcher = Arc::clone(&dispatcher);
+        move || {
+            let mut session = dispatcher.session().lock().unwrap();
+            let tab = session.active_session_id().unwrap().to_owned();
+            for kind in ["mousePressed", "mouseReleased"] {
+                let event = json!({"type": kind, "x": x, "y": y, "button": "left", "clickCount": 1});
+                session.send_command("Input.dispatchMouseEvent", event, Some(&tab)).unwrap();
+            }
+        }
+    };
+    // Load the chat in a frame and click into its box. The frame is opened by a click because a
+    // frame's request is let through only while a tool is waiting for the page.
+    let sibling = Fixture::start(main_pages(outside.port));
+    let chat_host = format!("{main_origin}/chat-host#{}", sibling.port);
+    let focus_in_frame = |client: &mut Client, button: &str, server: &Fixture| {
+        let loaded = server.count("GET", "/chat-frame");
+        let _ = client.call("browser_open", json!({"url": chat_host}));
+        let result = client.click(button);
+        settle();
+        assert!(server.count("GET", "/chat-frame") > loaded, "{button}: no frame: {result}");
+        click_at(20, 20)();
+    };
+    let enter = json!({"key": "Enter"});
+    client.answer = "once".into();
+
+    // 8a. The focus moves to another box while the question is open: nothing is sent.
+    let _ = client.call("browser_open", json!({"url": format!("{main_origin}/chat-two")}));
+    let (asked, before) = (client.prompts.len(), sent());
+    client.before_answer = Some(Box::new(click_at(20, 20)));
+    let result = client.call("browser_press", enter.clone());
+    eprintln!("Enter after the focus moved: {result}");
+    settle();
+    assert_eq!(client.prompts.len(), asked + 1);
+    assert!(Client::text(&result).contains("the page changed"), "{result}");
+    assert_eq!(sent(), before, "Enter reached a box that was not approved");
+    // The same press with nothing moving, asked about the box that has the focus now, is sent.
+    let result = client.call("browser_press", enter.clone());
+    settle();
+    assert_eq!(result["isError"], false, "{result}");
+    assert!(client.prompts[asked + 1].contains("other draft"), "{}", client.prompts[asked + 1]);
+    assert_eq!(sent(), before + 1);
+
+    // 8b. Nothing has the focus: refused without a question.
+    let _ = client.call("browser_open", json!({"url": form}));
+    let asked = client.prompts.len();
+    let result = client.call("browser_press", enter.clone());
+    assert!(Client::text(&result).contains("cannot tell what Enter would reach"), "{result}");
+    assert_eq!(client.prompts.len(), asked);
+
+    // 8c. A frame of the page's own origin: its box is read, asked about and sent once.
+    focus_in_frame(&mut client, "Own chat", &main);
+    let (asked, before) = (client.prompts.len(), sent());
+    let result = client.call("browser_press", enter.clone());
+    eprintln!("Enter in the page's own frame: {result}");
+    settle();
+    assert_eq!(result["isError"], false, "{result}");
+    assert_eq!(client.prompts.len(), asked + 1);
+    assert!(client.prompts[asked].contains("hi team"), "{}", client.prompts[asked]);
+    assert_eq!(sent(), before + 1);
+
+    // 8d. A frame of another site, and one of another origin that Chromium keeps in the page's
+    //     process: refused without a question, and the key is not sent. The same key sent
+    //     straight to the browser does reach the frame, so the focus really was there.
+    for (button, server) in [("Other chat", &main), ("Sibling chat", &sibling)] {
+        focus_in_frame(&mut client, button, server);
+        let sent = || server.count("GET", "/chat-sent");
+        let (asked, before) = (client.prompts.len(), sent());
+        let result = client.call("browser_press", enter.clone());
+        eprintln!("Enter in the frame of {button}: {result}");
+        settle();
+        assert!(Client::text(&result).contains("cannot tell what Enter would reach"), "{button}: {result}");
+        assert_eq!(client.prompts.len(), asked, "{button}");
+        assert_eq!(sent(), before, "{button}: Enter reached the frame");
+        {
+            let mut session = dispatcher.session().lock().unwrap();
+            let tab = session.active_session_id().unwrap().to_owned();
+            for kind in ["keyDown", "keyUp"] {
+                let event = json!({"type": kind, "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13, "text": "\r"});
+                session.send_command("Input.dispatchKeyEvent", event, Some(&tab)).unwrap();
+            }
+        }
+        settle();
+        assert_eq!(sent(), before + 1, "{button}: the frame never had the focus, so this proves nothing");
+    }
+
+    // 8e. `browser_type` with `submit` still sends the approved text, line breaks included.
+    for page in ["/chat-two", "/chat-rich"] {
+        let _ = client.call("browser_open", json!({"url": format!("{main_origin}{page}")}));
+        let (reference, _) = client.find_control("Message");
+        let (asked, before) = (client.prompts.len(), sent());
+        let result = client.call(
+            "browser_type",
+            json!({"ref": reference, "text": "first line\nsecond line", "submit": true}),
+        );
+        eprintln!("type with submit on {page}: {result}");
+        settle();
+        assert_eq!(result["isError"], false, "{page}: {result}");
+        assert_eq!(client.prompts.len(), asked + 1, "{page}");
+        assert_eq!(sent(), before + 1, "{page}");
+    }
 
     let _ = client.call("browser_close", json!({}));
     drop(client);

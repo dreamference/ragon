@@ -194,19 +194,26 @@ fn has_word(tokens: &[String], lowered: &str, words: &[&str]) -> bool {
     })
 }
 
-/// Category named by words in a control's accessible name or a form action path.
+/// Category named by words in a control's accessible name or a form action path: the most
+/// sensitive of [`word_categories`].
 pub fn classify_words(text: &str) -> Option<Category> {
+    word_categories(text).into_iter().max()
+}
+
+/// Every category whose words appear in `text`.
+fn word_categories(text: &str) -> Vec<Category> {
     let lowered = text.to_lowercase();
     let toks = tokens(text);
+    let mut found = Vec::new();
     if has_word(&toks, &lowered, PURCHASE_WORDS) {
-        return Some(Category::Purchase);
+        found.push(Category::Purchase);
     }
     let cancel_account = toks.iter().any(|t| t == "cancel")
         && toks
             .iter()
             .any(|t| ACCOUNT_WORDS.iter().any(|word| t == word));
     if cancel_account || has_word(&toks, &lowered, DELETE_WORDS) {
-        return Some(Category::Delete);
+        found.push(Category::Delete);
     }
     let sign_in_with = toks
         .windows(3)
@@ -218,12 +225,12 @@ pub fn classify_words(text: &str) -> Option<Category> {
             .windows(2)
             .any(|w| w[0] == "continue" && w[1] == "with");
     if sign_in_with || has_word(&toks, &lowered, GRANT_WORDS) {
-        return Some(Category::Grant);
+        found.push(Category::Grant);
     }
     if has_word(&toks, &lowered, SEND_WORDS) {
-        return Some(Category::Send);
+        found.push(Category::Send);
     }
-    None
+    found
 }
 
 fn is_safe_method(method: &str) -> bool {
@@ -365,38 +372,65 @@ fn is_clickable(target: &ActionTarget) -> bool {
         || is_submit_control(target)
 }
 
-/// The category of Enter in an editor. In a multi-line one (a `<textarea>` or an editable
-/// element) Enter only does more than add a line when the page's own handler sends the text, as
-/// chat boxes do, so it is at least a send. That handler may use a connection that is already
-/// open (a WebSocket), which request interception never pauses: this question is the only gate.
-fn classify_enter_in_editor(target: &ActionTarget, page_url: &str) -> Option<Category> {
-    let floor = if target.tag.eq_ignore_ascii_case("input") {
-        Category::Submit
-    } else {
-        Category::Send
-    };
-    classify_target(target, true, page_url).max(Some(floor))
+/// Every category Enter in an editor falls under. It is always a submit. In a multi-line editor
+/// (a `<textarea>` or an editable element) Enter only does more than add a line when the page's
+/// own handler sends the text, as chat boxes do, so there it is a send too. That handler may use
+/// a connection that is already open (a WebSocket), which request interception never pauses:
+/// the question before the key is the only gate.
+fn enter_in_editor_categories(target: &ActionTarget, page_url: &str) -> Vec<Category> {
+    let mut found = word_categories(&target.accessible_name);
+    if let Some(action) = effective_action(target, page_url) {
+        found.extend(word_categories(&path_of(&action)));
+        if is_grant_endpoint(&action) {
+            found.push(Category::Grant);
+        }
+    }
+    found.push(Category::Submit);
+    if !target.tag.eq_ignore_ascii_case("input") {
+        found.push(Category::Send);
+    }
+    found
 }
 
-/// A focused frame element: the key goes to a document this server could not look into.
-fn is_opaque_frame(target: &ActionTarget) -> bool {
-    matches!(
-        target.tag.to_ascii_lowercase().as_str(),
-        "iframe" | "frame" | "object" | "embed"
-    )
+/// The editor that `action` presses Enter in, if it does.
+fn enter_in_editor(action: &PlannedAction) -> Option<&ActionTarget> {
+    match action {
+        PlannedAction::Type {
+            submit: true,
+            target,
+            ..
+        } => Some(target),
+        PlannedAction::Press {
+            key,
+            focused: Some(target),
+        } if target.editable => ParsedKey::parse(key)
+            .is_ok_and(|k| k.can_submit_form())
+            .then_some(target),
+        _ => None,
+    }
+}
+
+/// Every category whose policy governs a planned action. The prompt carries one label, the most
+/// sensitive; a `deny` for any other category that applies still forbids the action (§7.4).
+pub fn policy_categories(action: &PlannedAction, page_url: &str) -> Vec<Category> {
+    let mut found = enter_in_editor(action)
+        .map(|target| enter_in_editor_categories(target, page_url))
+        .unwrap_or_default();
+    found.extend(classify_action(action, page_url));
+    found
 }
 
 fn classify_action_on_controls(action: &PlannedAction, page_url: &str) -> Option<Category> {
+    if let Some(target) = enter_in_editor(action) {
+        return enter_in_editor_categories(target, page_url)
+            .into_iter()
+            .max();
+    }
     match action {
         // Any role, not only the usual clickable ones: a `div role=tab` named "Delete" still is.
         PlannedAction::Click { target, .. } => {
             classify_target(target, is_submit_control(target), page_url)
         }
-        PlannedAction::Type {
-            submit: true,
-            target,
-            ..
-        } => classify_enter_in_editor(target, page_url),
         PlannedAction::Press {
             key,
             focused: Some(target),
@@ -407,9 +441,7 @@ fn classify_action_on_controls(action: &PlannedAction, page_url: &str) -> Option
             let enter_submits = parsed.can_submit_form()
                 && target.in_form
                 && (target.tag.eq_ignore_ascii_case("input") || parsed.has_modifier());
-            if parsed.can_submit_form() && (target.editable || is_opaque_frame(target)) {
-                classify_enter_in_editor(target, page_url)
-            } else if enter_submits {
+            if enter_submits {
                 classify_target(target, true, page_url)
             } else if parsed.can_activate_button() && on_button {
                 classify_target(target, is_submit_control(target), page_url)
@@ -758,12 +790,25 @@ mod tests {
             ..target("div", "Next", None)
         };
         assert_eq!(classify_action(&press("Enter", disguised), page), Some(Category::Send));
-        // A focused frame hides which control gets the key.
-        let frame = ActionTarget {
-            role: "Iframe".to_owned(),
-            ..target("iframe", "Support", None)
+        // The policy of every category that applies counts, not only the one in the prompt.
+        let governing = |field: ActionTarget| {
+            let mut found = policy_categories(&press("Enter", field), page);
+            found.sort();
+            found.dedup();
+            found
         };
-        assert_eq!(classify_action(&press("Enter", frame), page), Some(Category::Send));
+        assert_eq!(
+            governing(editor("textarea", "Write here", None)),
+            [Category::Submit, Category::Send]
+        );
+        assert_eq!(
+            governing(editor("input", "Write here", Some("/orders/send"))),
+            [Category::Submit, Category::Send, Category::Purchase]
+        );
+        assert_eq!(
+            governing(editor("input", "Write here", None)),
+            [Category::Submit]
+        );
         // A control that takes no text keeps its own rule.
         let list = ActionTarget {
             role: "combobox".to_owned(),
