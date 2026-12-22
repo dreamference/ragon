@@ -203,6 +203,9 @@ def test_download_model_functions():
 def test_tensorizer_functions(tmp_path, monkeypatch):
     from dreamference.hardware import ModelDownloader, get_tensorized_path, is_model_tensorized
 
+    # A class attribute, computed from `~` at import: the home isolation does not reach it.
+    monkeypatch.setattr(ModelDownloader, "TENSORIZER_CACHE_HOME", tmp_path / "tensorizer")
+
     # Test checking non-existent model tensorization
     assert is_model_tensorized("qwen2.5-coder-32b") is False or isinstance(
         is_model_tensorized("qwen2.5-coder-32b"), bool

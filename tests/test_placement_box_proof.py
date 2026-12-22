@@ -240,6 +240,7 @@ def test_a_non_tls_attach_check_error_fails_the_refusal_case(monkeypatch):
     assert any("bare address is refused" in f for f in proof.failed)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="run_session drives a pty (pty.fork, termios)")
 def test_a_failed_exec_in_the_session_child_exits_127():
     result = proof_script.run_session(["/nonexistent/ragon-binary"], 3)
     assert result.code == 127

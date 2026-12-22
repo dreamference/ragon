@@ -136,15 +136,18 @@ def test_the_extension_reaches_open_vsx_only_after_a_published_release() -> None
     assert "environment" not in extension["vsix"]
     assert extension["open-vsx"]["if"] == "${{ inputs.publish }}"
     assert extension["open-vsx"]["environment"] == "release"
-    assert "uses: actions/download-artifact" in (WORKFLOWS / "ide-extension.yml").read_text(encoding="utf-8")
+    assert "uses: actions/download-artifact" in (WORKFLOWS / "ide-extension.yml").read_text(
+        encoding="utf-8"
+    )
     # One asset name in the script that packs it, the workflow that uploads it and the command that
     # downloads it (`ragon ide install`), and one extension id in the manifest and that command.
     root = WORKFLOWS.parent.parent
-    assert (
-        'out="ragon-vscode-$version.vsix"'
-        in (root / "ide" / "vscode" / "scripts" / "package.sh").read_text(encoding="utf-8")
+    assert 'out="ragon-vscode-$version.vsix"' in (
+        root / "ide" / "vscode" / "scripts" / "package.sh"
+    ).read_text(encoding="utf-8")
+    assert "ragon-vscode-$VERSION.vsix" in (WORKFLOWS / "ide-extension.yml").read_text(
+        encoding="utf-8"
     )
-    assert "ragon-vscode-$VERSION.vsix" in (WORKFLOWS / "ide-extension.yml").read_text(encoding="utf-8")
     installer = (root / "ragon-rs" / "src" / "ide_install.rs").read_text(encoding="utf-8")
     assert 'format!("ragon-vscode-{}.vsix"' in installer
     manifest = json.loads((root / "ide" / "vscode" / "package.json").read_text(encoding="utf-8"))
@@ -425,9 +428,9 @@ def test_every_e2e_suite_runs_in_ci_and_a_skip_fails_the_run() -> None:
 
 def test_the_desktop_job_runs_every_admin_e2e_mjs_suite() -> None:
     """Admin .e2e.mjs suites match neither Vitest nor Playwright; only a `node --test` line runs them."""
-    steps = yaml.safe_load((WORKFLOWS / "release-build.yml").read_text(encoding="utf-8"))["jobs"]["desktop"][
-        "steps"
-    ]
+    steps = yaml.safe_load((WORKFLOWS / "release-build.yml").read_text(encoding="utf-8"))["jobs"][
+        "desktop"
+    ]["steps"]
     ui = ROOT / "desktop" / "ui"
     on_disk = {p.relative_to(ui).as_posix() for p in (ui / "src" / "admin").rglob("*.e2e.mjs")}
     assert on_disk
