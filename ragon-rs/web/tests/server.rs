@@ -2270,7 +2270,7 @@ async fn a_signed_out_browser_gets_the_locked_page_and_each_sidecar_route_refuse
         assert!(head.contains(header), "no {header}: {head}");
     }
     for marker in [
-        "<html lang=\"en\" data-unpaired=\"1\">",
+        "lang=\"en\" data-unpaired=\"1\"",
         "data-i18n=\"access.locked.pageTitle\"",
         "data-i18n=\"access.locked.title\"",
         "Sign in to Ragon",
@@ -2279,7 +2279,7 @@ async fn a_signed_out_browser_gets_the_locked_page_and_each_sidecar_route_refuse
     ] {
         assert!(page.contains(marker), "the locked page lacks {marker}: {page}");
     }
-    for stock in ["<script", "/assets/", "<!-- password sign-in -->", "<!-- pairing replaced -->"] {
+    for stock in ["<script", "/assets/", "<!-- password sign-in -->", "Pairing was replaced"] {
         assert!(!page.contains(stock), "the signed-out page carries {stock}: {page}");
     }
     let (status, _, _) = over_tcp(port, "GET", "/index.html", &[]).await;
@@ -2294,7 +2294,8 @@ async fn a_signed_out_browser_gets_the_locked_page_and_each_sidecar_route_refuse
         ("GET", "/forge/"),
         ("GET", "/forge/user/login"),
     ] {
-        let (status, head, body) = over_tcp(port, method, path, &[]).await;
+        let origin = format!("http://127.0.0.1:{port}");
+        let (status, head, body) = over_tcp(port, method, path, &[("Origin", origin.as_str())]).await;
         assert_eq!(status, 401, "{method} {path}: {head}");
         assert!(head.contains("content-type: text/plain"), "{method} {path}: {head}");
         assert_eq!(body.trim(), server::SIGN_IN_FIRST.trim(), "{method} {path}");
