@@ -1251,10 +1251,17 @@ export async function main(options: MainOptions): Promise<void> {
     server.stop();
     app.quit();
   });
-  app.on("before-quit", () => {
+  app.on("before-quit", (event) => {
     syncHost?.stop();
     closeLocalWebSession();
     server.stop();
+    // The timer exits directly after evaluating the verdict. An ordinary quit skips that check.
+    if (options.audit !== null) {
+      event.preventDefault();
+      console.error("ragon-app: audit: quit before the startup verdict");
+      tasks.stopAll();
+      app.exit(1);
+    }
   });
   // Incognito questions open when the app quits, or left by one that crashed, are deleted
   // (DESKTOP_PARITY_CLAUDE §4.3); never in the audit's session, which touches no question.
@@ -1350,6 +1357,7 @@ export async function main(options: MainOptions): Promise<void> {
         });
         for (const problem of verdict.problems) console.error(`ragon-app: audit: ${problem}`);
         server.stop();
+        if (verdict.code === 0) console.log("ragon-app: startup audit passed");
         app.exit(verdict.code);
       })();
     }, options.audit * 1000);

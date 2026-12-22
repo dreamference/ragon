@@ -109,7 +109,7 @@ test.describe("the app on its bundled ragon and a model of ours", () => {
   const runAudit = async (
     extraEnv: Record<string, string> = {},
     prepare?: (home: string) => Record<string, string> | void,
-  ): Promise<{ code: number | null; signal: NodeJS.Signals | null; stderr: string; homeSeededPrefs: boolean }> => {
+  ): Promise<{ code: number | null; signal: NodeJS.Signals | null; stdout: string; stderr: string; homeSeededPrefs: boolean }> => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-audit-e2e-"));
     try {
       fs.mkdirSync(path.join(home, ".ragon"), { recursive: true });
@@ -135,16 +135,18 @@ test.describe("the app on its bundled ragon and a model of ours", () => {
       const prefsFile = path.join(home, ".local", "share", "dev.dreamference.ragon", "prefs.json");
       const homeSeededPrefs = fs.existsSync(prefsFile);
       const extraArgs = (process.env.RAGON_E2E_APP_ARGS ?? "").split(/\s+/).filter(Boolean);
-      const child = spawn(exe!, extraArgs, { env, stdio: ["ignore", "ignore", "pipe"] });
+      const child = spawn(exe!, extraArgs, { env, stdio: ["ignore", "pipe", "pipe"] });
+      let stdout = "";
       let stderr = "";
+      child.stdout?.on("data", (chunk: Buffer) => {
+        stdout = (stdout + chunk.toString("utf8")).slice(-16_384);
+      });
       child.stderr?.on("data", (chunk: Buffer) => {
         stderr = (stderr + chunk.toString("utf8")).slice(-16_384);
       });
       try {
-        const [code, signal] = (child.exitCode === null && child.signalCode === null
-          ? await once(child, "exit")
-          : [child.exitCode, child.signalCode]) as [number | null, NodeJS.Signals | null];
-        return { code, signal, stderr, homeSeededPrefs };
+        const [code, signal] = await once(child, "close") as [number | null, NodeJS.Signals | null];
+        return { code, signal, stdout, stderr, homeSeededPrefs };
       } finally {
         await stopApp(child);
       }
@@ -154,7 +156,7 @@ test.describe("the app on its bundled ragon and a model of ours", () => {
   };
 
   test("the eight-second audit exits cleanly after the composer mounts and bundled ragon initializes", async () => {
-    test.setTimeout(45_000);
+    test.setTimeout(75_000);
     // Launch directly against an unseeded first-run HOME (welcomed unset, so WelcomeDialog opens over .composer)
     // without attaching CDP against the 8s self-exit timer, and place a failing decoy `ragon` on PATH and ~/.local/bin.
     const clean = await runAudit({}, (home) => {
@@ -165,6 +167,7 @@ test.describe("the app on its bundled ragon and a model of ours", () => {
     });
     expect(clean.homeSeededPrefs).toBe(false);
     expect([clean.code, clean.signal], clean.stderr).toEqual([0, null]);
+    expect(clean.stdout).toContain("ragon-app: startup audit passed");
     expect(clean.stderr).not.toContain("ragon-app: audit:");
 
     // Negative control: when the app-server exits without completing initialize/initialized, RAGON_APP_AUDIT exits 1.
@@ -176,6 +179,32 @@ test.describe("the app on its bundled ragon and a model of ours", () => {
     expect(broken.code, broken.stderr).toBe(1);
     expect(broken.stderr).toContain("ragon-app: audit: the bundled ragon app-server exited with status 42");
     expect(broken.stderr).toContain("ragon-app: audit: the window never completed the app-server handshake");
+
+    // Give CDP time to attach in the early-quit control. The clean eight-second run above has no CDP.
+    for (const audit of ["30", ""] as const) {
+      await test.step(audit ? "early renderer quit fails the audit" : "ordinary renderer quit exits cleanly", async () => {
+        app = await launchOverCdp(exe!, {
+          DREAMFERENCE_VLLM_HOST: stub.url,
+          RAGON_APP_AUDIT: audit,
+          RAGON_HIDDEN: "1",
+        }, 15_000);
+        let stderr = "";
+        app.child.stderr?.on("data", (chunk: Buffer) => {
+          stderr = (stderr + chunk.toString("utf8")).slice(-16_384);
+        });
+        const exited = once(app.child, "close");
+        await app.page.evaluate(() => {
+          const bridge = (window as unknown as {
+            electronBridge: { sendMessageFromView(message: unknown): Promise<unknown> };
+          }).electronBridge;
+          setTimeout(() => void bridge.sendMessageFromView({ type: "app/quit" }).catch(() => undefined), 0);
+        });
+        expect(await exited, stderr).toEqual([audit ? 1 : 0, null]);
+        if (audit) expect(stderr).toContain("ragon-app: audit: quit before the startup verdict");
+        await closeDriven(app);
+        app = null;
+      });
+    }
   });
 
   test("an Ask turn: the page reaches the real app-server, which asks the model and the answer comes back", async () => {
