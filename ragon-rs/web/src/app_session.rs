@@ -30,7 +30,8 @@ const BEAT: Duration = Duration::from_secs(1);
 const BEATS_PER_BYTE: u32 = 5;
 /// The node's switch for accounts (`dreamference/node/node_settings.py`).
 const ACCOUNTS_VARIABLE: &str = "DREAMFERENCE_ACCOUNTS_ENABLED";
-/// The claim of an access token that names its session (`dreamference/accounts/accounts_jwt.py`).
+/// The claim of an access token that names its session: a number the accounts service never gives
+/// twice (`dreamference/accounts/accounts_jwt.py`; vectors/access-token.json).
 const SESSION_CLAIM: &str = "https://ragon.dev/auth";
 
 /// Whether accounts are on, as the node reads it (`NodeSettings.accounts_enabled`): the variable
@@ -58,7 +59,7 @@ pub(crate) enum Holder {
     /// Accounts are off on this node: whoever runs programs as this user.
     NoAccounts,
     /// One sign-in of one account.
-    SignIn { user_id: String, sid: String },
+    SignIn { user_id: String, sid: u64 },
 }
 
 /// The home's active sign-in in `auth.json` as it stands on disk, with its access token. Only the
@@ -70,7 +71,7 @@ fn recorded_sign_in(codex_home: &Path) -> Option<(Holder, String)> {
     let user_id = text(tokens.get("account_id"))?;
     let token = text(tokens.get("access_token"))?;
     let claims: Value = serde_json::from_slice(&crate::telegram_app::base64url_decode(token.split('.').nth(1)?)?).ok()?;
-    let sid = text(claims.get(SESSION_CLAIM)?.get("sid"))?;
+    let sid = claims.get(SESSION_CLAIM)?.get("sid")?.as_u64()?;
     Some((Holder::SignIn { user_id, sid }, token))
 }
 
