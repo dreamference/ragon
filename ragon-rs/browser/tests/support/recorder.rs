@@ -213,7 +213,7 @@ impl Recorder {
 /// non-empty download guid).
 pub fn assert_only_allowlisted_methods(recorder: &Recorder) -> Result<(), String> {
     let created = recorder.created_targets();
-    let sessions: HashSet<String> = recorder.0.lock().unwrap().sessions.clone();
+    let sessions: HashSet<String> = recorder.state.lock().unwrap().sessions.clone();
     let mut bad = Vec::new();
     for request in recorder.requests() {
         let list = if request.session_id.is_some() { SESSION_METHODS } else { BROWSER_METHODS };
@@ -257,7 +257,7 @@ pub fn assert_never_attached_to_user_tabs(
     user_tab_ids: &[String],
 ) -> Result<(), String> {
     let created = recorder.created_targets();
-    let sessions: HashSet<String> = recorder.0.lock().unwrap().sessions.clone();
+    let sessions: HashSet<String> = recorder.state.lock().unwrap().sessions.clone();
     let mut bad = Vec::new();
     for request in recorder.requests() {
         let serialized = request.params.to_string();
