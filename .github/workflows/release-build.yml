@@ -425,7 +425,8 @@ jobs:
           app_dir=$(ls -d out/Ragon-linux-* | head -1)
           test -x "$app_dir/Ragon" && test -x "$app_dir/resources/ragon" || { echo "no packaged app with a bundled ragon in out/"; exit 1; }
           "$app_dir/install-sandbox-profile.sh"
-          RAGON_REAL_E2E=1 xvfb-run -a npx playwright test -c e2e/playwright.config.ts 'real-.*\.e2e\.ts$' 2>&1 | tee e2e-real.log
+          RAGON_REAL_E2E=1 xvfb-run -a npx playwright test -c e2e/playwright.config.ts 'real-(?!gate-approval\.).*\.e2e\.ts$' 2>&1 | tee e2e-real.log
+          # The approval specs have their own step and count, below.
           # A skip or a missing spec is a spec that guarded nothing.
           grep -Eq '^ +11 passed([[:space:]]|$)' e2e-real.log || { echo "the packaged-app specs did not all pass"; exit 1; }
           if grep -Eq '^ +[0-9]+ (skipped|failed)' e2e-real.log; then echo "packaged-app specs skipped or failed"; exit 1; fi
