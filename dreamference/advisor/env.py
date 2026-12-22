@@ -1,5 +1,6 @@
 """The seams one advisor command runs against."""
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -21,3 +22,4 @@ class AdvisorEnv:
     probe: LinkProbe
     keys: LinkKeys
     manifest_sha256: str | None = None  # pinned in the build; None refuses every fetch
+    peer_id: Callable[[str], str] | None = None

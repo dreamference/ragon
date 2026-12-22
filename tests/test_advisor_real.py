@@ -3,6 +3,8 @@
 import hashlib
 import io
 import json
+import os
+import socket
 import subprocess
 import sys
 from pathlib import Path
@@ -151,7 +153,7 @@ def test_engine_lifecycle_survives_a_new_object(root: Path) -> None:
     try:
         ProcessAdvisorEngine(root, lambda: "h", spawn=spawn).load(Path("/m"), 1)
         again = ProcessAdvisorEngine(root, lambda: "h")  # a later command: only the pid file
-        assert again.healthy()
+        assert not again.healthy()
         again.unload()
         assert not again.healthy()
         spawn.procs[0].wait(timeout=5)
@@ -197,7 +199,7 @@ def test_fresh_pair_remove_and_setup_again_keeps_the_model(tmp_path: Path) -> No
     )
     try:
         assert service.setup(1, "peer") == 0, lines
-        assert service.status() == 0
+        assert service.status() == 1
         assert AdvisorState.read(root).peer == "peer"
         assert service.remove() == 0
         assert service.status() == 3
@@ -206,48 +208,80 @@ def test_fresh_pair_remove_and_setup_again_keeps_the_model(tmp_path: Path) -> No
         lines.clear()
         assert service.setup(1, "peer") == 0, lines
         assert any("already here" in line for line in lines)
-        assert service.status() == 0
+        assert service.status() == 1
     finally:
         engine.unload()
         spawn.reap()
 
 
-def test_probe_measures_through_the_pair_link() -> None:
-    class Pair:
-        def link_argv(self, peer: str) -> list[str]:
-            return ["ssh", f"u@{PROBE_HOST}", "advisor-pair"]
+class FixturePair:
+    def link_argv(self, peer: str) -> list[str]:
+        return ["ssh", f"u@{PROBE_HOST}", "advisor-pair"]
 
-    ran: list[list[str]] = []
 
-    def run(argv, **kw):
-        ran.append(argv)
-        return subprocess.CompletedProcess(argv, 0, b"\0" * 1_000_000, b"")
+def fixture_ssh(
+    monkeypatch: pytest.MonkeyPatch, command: str, stdout: bytes, stderr: bytes = b""
+) -> None:
+    real_popen = subprocess.Popen
+
+    def popen(argv, *args, **kwargs):
+        if argv[:1] != ["ssh"]:
+            return real_popen(argv, *args, **kwargs)
+        assert argv == ["ssh", f"u@{PROBE_HOST}", command]
+        script = (
+            f"import sys; sys.stderr.buffer.write({stderr!r}); sys.stdout.buffer.write({stdout!r})"
+        )
+        return real_popen([sys.executable, "-c", script], *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", popen)
+
+
+def test_probe_measures_through_the_pair_link(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("dreamference.advisor.ssh_link_probe.PROBE_BYTES", 8)
+    fixture_ssh(monkeypatch, "advisor-probe 8", bytes(8))
 
     ticks = iter(x * 0.5 for x in range(100))
-    probe = SshLinkProbe(Pair(), run, lambda: next(ticks))  # type: ignore[arg-type]
-    probe._connect_s = lambda address: 0.001  # type: ignore[method-assign]
+    probe = SshLinkProbe(FixturePair(), clock=lambda: next(ticks))  # type: ignore[arg-type]
+    monkeypatch.setattr(probe, "_connect_s", lambda address: 0.001)
     reading = probe.measure("peer")
-    assert ran[0][-1] == "advisor-probe 67108864" and "advisor-pair" not in ran[0]
     assert reading.rtt_ms == pytest.approx(1.0)
-    assert reading.mbit_s == pytest.approx(16.0)
+    assert reading.mbit_s == pytest.approx(0.000128)
 
 
-def test_ssh_link_keys_asks_the_dispatcher_for_the_peer_key() -> None:
-    class Pair:
-        def link_argv(self, peer: str) -> list[str]:
-            return ["ssh", f"u@{PROBE_HOST}", "advisor-pair"]
+@pytest.mark.parametrize(
+    ("stdout", "stderr", "message"),
+    [
+        (bytes(7), b"", "expected 8 probe bytes"),
+        (bytes(9), b"", "stdout exceeds"),
+        (bytes(8), bytes(16385), "stderr exceeds"),
+    ],
+)
+def test_probe_enforces_reply_sizes(monkeypatch, stdout, stderr, message) -> None:
+    monkeypatch.setattr("dreamference.advisor.ssh_link_probe.PROBE_BYTES", 8)
+    fixture_ssh(monkeypatch, "advisor-probe 8", stdout, stderr)
+    probe = SshLinkProbe(FixturePair())  # type: ignore[arg-type]
+    monkeypatch.setattr(probe, "_connect_s", lambda address: 0.001)
+    with pytest.raises(RuntimeError, match=message):
+        probe.measure("peer")
 
-    def run(argv: list[str], **kw: object) -> subprocess.CompletedProcess[str]:
-        assert argv[-1] == "advisor-key" and "advisor-pair" not in argv
-        return subprocess.CompletedProcess(argv, 0, stdout="ssh-ed25519 AAAAkey comment\n")
 
-    assert SshLinkKeys(Pair(), run).peer_public("p") == "ssh-ed25519 AAAAkey"  # type: ignore[arg-type]
-    bad = SshLinkKeys(
-        Pair(),  # type: ignore[arg-type]
-        lambda argv, **kw: subprocess.CompletedProcess(argv, 0, stdout="ssh-rsa AAAA x\n"),
-    )
-    with pytest.raises(RuntimeError, match="ed25519"):
-        bad.peer_public("p")
+@pytest.mark.parametrize(
+    ("stdout", "stderr", "message"),
+    [
+        (b"ssh-ed25519 AAAAkey comment\n", b"", None),
+        (b"ssh-rsa AAAA x\n", b"", "ed25519"),
+        (b"ssh-ed25519 AAAAkey " + b"x" * 4096, b"", "stdout exceeds"),
+        (b"ssh-ed25519 AAAAkey\n", bytes(16385), "stderr exceeds"),
+    ],
+)
+def test_ssh_link_keys_bounds_the_dispatcher_reply(monkeypatch, stdout, stderr, message) -> None:
+    fixture_ssh(monkeypatch, "advisor-key", stdout, stderr)
+    keys = SshLinkKeys(FixturePair())  # type: ignore[arg-type]
+    if message:
+        with pytest.raises(RuntimeError, match=message):
+            keys.peer_public("p")
+    else:
+        assert keys.peer_public("p") == "ssh-ed25519 AAAAkey"
 
 
 # ---- the dispatcher answers exactly the two bounded requests ----------------------------------
@@ -330,14 +364,8 @@ def test_setup_from_a_normally_paired_state_supplies_the_engine_its_link_files(
     if NodePairing.ensure_key() is None:
         pytest.skip("ssh-keygen is not available")
 
-    class Pair:
-        def link_argv(self, peer: str) -> list[str]:
-            return ["ssh", f"u@{PROBE_HOST}", "advisor-pair"]
-
-    keys = SshLinkKeys(
-        Pair(),  # type: ignore[arg-type]
-        lambda argv, **kw: subprocess.CompletedProcess(argv, 0, stdout="ssh-ed25519 AAAApeer\n"),
-    )
+    fixture_ssh(monkeypatch, "advisor-key", b"ssh-ed25519 AAAApeer\n")
+    keys = SshLinkKeys(FixturePair())  # type: ignore[arg-type]
 
     class Probe:
         def measure(self, peer: str) -> LinkReading:
@@ -382,7 +410,7 @@ def test_a_stale_pid_is_neither_healthy_nor_signalled(
     )
     pidfile = root / "engine.pid"
     pidfile.write_text("4242 100")
-    assert engine.healthy()
+    assert engine._pid() == 4242
     identities[4242] = "999"  # the number now names another process
     assert not engine.healthy()
     engine.unload()
@@ -396,9 +424,159 @@ def test_a_stale_pid_is_neither_healthy_nor_signalled(
     assert not engine.healthy()
 
 
-def test_the_real_start_identity_tells_a_live_process_from_a_reused_number() -> None:
-    import os
+def test_live_stage_status_requires_its_own_endpoint(root, monkeypatch) -> None:
+    engine = ProcessAdvisorEngine(root, lambda: None)
+    pid = os.getpid()
+    (root / "engine.pid").write_text(f"{pid} {engine._start_identity(pid)}")
+    AdvisorState(installed=True, half=1).write(root)
+    with socket.socket() as endpoint:
+        endpoint.bind(("localhost", 0))
+        port = endpoint.getsockname()[1]
+        monkeypatch.setattr("dreamference.advisor.process_engine.LINK_PORT", port)
+        assert not engine.healthy()
+        endpoint.listen()
+        assert engine.healthy()
+        with endpoint.accept()[0]:
+            pass
+    assert not engine.healthy()
 
+
+def test_driver_health_requires_its_established_link(root, monkeypatch) -> None:
+    engine = ProcessAdvisorEngine(root, lambda: None)
+    pid = os.getpid()
+    (root / "engine.pid").write_text(f"{pid} {engine._start_identity(pid)}")
+    AdvisorState(installed=True, half=0).write(root)
+    with socket.socket() as endpoint:
+        endpoint.bind(("localhost", 0))
+        endpoint.listen()
+        port = endpoint.getsockname()[1]
+        monkeypatch.setattr("dreamference.advisor.process_engine.LINK_PORT", port)
+        assert not engine.healthy()
+        with socket.create_connection(endpoint.getsockname()):
+            assert engine.healthy()
+        assert not engine.healthy()
+
+
+@pytest.mark.parametrize("kind", ["index", "tree", "config"])
+def test_hf_refuses_over_limit_metadata_before_parsing_or_accepting_it(monkeypatch, kind) -> None:
+    monkeypatch.setattr(
+        "dreamference.advisor.hf_model_source.METADATA_FILE_LIMIT", 1024, raising=False
+    )
+
+    def get(url: str) -> Response:
+        response = fake_get(url)
+        matches = (
+            (kind == "tree" and url.endswith("?recursive=1"))
+            or (kind == "index" and url.endswith(".index.json"))
+            or (kind == "config" and url.endswith("/config.json"))
+        )
+        return Response(response.getvalue() + b" " * 1024) if matches else response
+
+    with pytest.raises(RuntimeError, match="metadata exceeds"):
+        HuggingFaceSource("r/m", get).manifest()
+
+
+def test_hf_refuses_metadata_over_the_manifest_budget(monkeypatch) -> None:
+    sizes = [
+        len(fake_get(url).getvalue())
+        for url in ("model.safetensors.index.json", "?recursive=1", "/resolve/r/config.json")
+    ]
+    monkeypatch.setattr(
+        "dreamference.advisor.hf_model_source.METADATA_TOTAL_LIMIT", sum(sizes) - 1, raising=False
+    )
+    with pytest.raises(RuntimeError, match="metadata exceeds"):
+        HuggingFaceSource("r/m", fake_get).manifest()
+
+
+@pytest.mark.parametrize("incoming", [False, True])
+def test_unpair_after_setup_stops_only_the_stage_for_that_peer(
+    monkeypatch, tmp_path, incoming
+) -> None:
+    from dreamference.cli.advisor_command import AdvisorCommand
+    from dreamference.node.node_pairing import NodePairing
+    from dreamference.node.node_serve import NodeServe
+
+    class Probe:
+        def measure(self, peer: str) -> LinkReading:
+            return LinkReading(1.0, 9000.0)
+
+    root = AdvisorCommand.default_env().root
+    source = HuggingFaceSource("r/m", fake_get)
+    spawn = Spawner()
+    engine = ProcessAdvisorEngine(root, lambda: None, spawn=spawn)
+    env = AdvisorEnv(
+        root,
+        engine,
+        source,
+        AdvisorCommand.default_env().system,
+        Probe(),
+        Keys(tmp_path),
+        ModelStore.manifest_digest(source.manifest()),
+    )
+    ids = ("a" * 32, "b" * 32)
+    records = [
+        {"name": name, "node": node} for name, node in zip(("peer", "other"), ids, strict=True)
+    ]
+    for record in records:
+        path = NodePairing.record_path(record["node"])
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(record))
+    monkeypatch.setattr(NodePairing, "run", lambda *args: subprocess.CompletedProcess(args, 255))
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda argv, **kwargs: subprocess.CompletedProcess(argv, 0),  # ssh-keygen -R
+    )
+    auth = NodeServe.authorized_keys()
+    auth.parent.mkdir(parents=True, exist_ok=True)
+    tag = NodeServe.key_tag("ssh-ed25519 AAAApeer")
+    other_tag = NodeServe.key_tag("ssh-ed25519 AAAAother")
+    auth.write_text(
+        "\n".join(
+            NodePairing.authorized_line(key, f"node serve-job --key {key_tag}")
+            for key, key_tag in (
+                ("ssh-ed25519 AAAApeer", tag),
+                ("ssh-ed25519 AAAAother", other_tag),
+            )
+        )
+        + "\n"
+    )
+    service = AdvisorService(env, lambda line: None)
+    try:
+        assert service.setup(1, "peer", keep_desktop=True) == 0
+        if incoming:
+            assert NodeServe.serve("unpair", other_tag) == 0
+        else:
+            assert NodePairing.remove("other")
+        assert spawn.procs[0].poll() is None
+        assert (root / "link.peers").is_file()
+        # Restore the unrelated pairing to check it survives removal of the advisor peer.
+        if incoming:
+            auth.write_text(
+                auth.read_text()
+                + NodePairing.authorized_line(
+                    "ssh-ed25519 AAAAother", f"node serve-job --key {other_tag}"
+                )
+                + "\n"
+            )
+            assert NodeServe.serve("unpair", tag) == 0
+            assert other_tag in auth.read_text()
+        else:
+            other = NodePairing.record_path(ids[1])
+            other.write_text(json.dumps(records[1]))
+            assert NodePairing.remove("peer")
+            assert other.exists()
+        assert not (root / "link.peers").exists()
+        assert not (root / "link.key").exists()
+        assert service.status() == 3
+        assert (root / "model" / "b.safetensors").exists()
+        spawn.procs[0].wait(timeout=5)
+    finally:
+        engine.unload()
+        spawn.reap()
+
+
+def test_the_real_start_identity_tells_a_live_process_from_a_reused_number() -> None:
     mine = ProcessAdvisorEngine._start_identity(os.getpid())
     assert mine and mine == ProcessAdvisorEngine._start_identity(os.getpid())
     assert ProcessAdvisorEngine._start_identity(2**22 + 12345) is None

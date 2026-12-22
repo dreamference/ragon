@@ -2,11 +2,14 @@
 
 import os
 import signal
+import socket
 import subprocess
 import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Final
+
+from dreamference.advisor.state import AdvisorState
 
 ENGINE_BINARY: Final[str] = "ragon-glm53-pair"
 FIRST_LAYER_OF_HALF_1: Final[int] = 24
@@ -20,6 +23,9 @@ KEY_NAME: Final[str] = "link.key"
 PEERS_NAME: Final[str] = "link.peers"
 IDENTITY_FIELD: Final[int] = 19  # starttime, counted from the field after the command name
 PS_TIMEOUT_S: Final[int] = 5
+PROBE_TIMEOUT_S: Final[float] = 1.0
+TCP_ESTABLISHED: Final[str] = "01"
+TCP_LISTEN: Final[str] = "0A"
 
 
 class ProcessAdvisorEngine:
@@ -162,7 +168,52 @@ class ProcessAdvisorEngine:
                 os.kill(pid, signal.SIGKILL)
         (self.root / PID_NAME).unlink(missing_ok=True)
 
+    @staticmethod
+    def _link_sockets(pid: int, half: int) -> set[str]:
+        """Returns TCP states for this process's stage-link sockets on the node."""
+        proc = Path(f"/proc/{pid}")
+        sockets = set()
+        for fd in (proc / "fd").iterdir():
+            try:
+                target = str(fd.readlink())
+            except FileNotFoundError:
+                continue
+            if target.startswith("socket:["):
+                sockets.add(target[8:-1])
+        if not sockets:
+            return set()
+        port_column = 1 if half == 1 else 2
+        return ProcessAdvisorEngine._tcp_states(proc, "tcp", sockets, port_column) | (
+            ProcessAdvisorEngine._tcp_states(proc, "tcp6", sockets, port_column)
+        )
+
+    @staticmethod
+    def _tcp_states(proc: Path, table: str, sockets: set[str], port_column: int) -> set[str]:
+        port = f":{LINK_PORT:04X}"
+        try:
+            with (proc / "net" / table).open(encoding="ascii") as rows:
+                next(rows, None)
+                return {
+                    fields[3]
+                    for row in rows
+                    if (fields := row.split())[9] in sockets and fields[port_column].endswith(port)
+                }
+        except FileNotFoundError:
+            return set()  # IPv6 may be disabled.
+
     def healthy(self) -> bool:
-        """True while the engine process runs."""
+        """Requires a live stage and an established or answering stage-link endpoint."""
         pid = self._pid()
-        return pid is not None and self._alive(pid)
+        half = AdvisorState.read(self.root).half
+        if pid is None or half not in (0, 1) or not self._alive(pid):
+            return False
+        try:
+            states = self._link_sockets(pid, half)
+            if TCP_ESTABLISHED not in states:
+                if half != 1 or TCP_LISTEN not in states:
+                    return False
+                with socket.create_connection(("localhost", LINK_PORT), timeout=PROBE_TIMEOUT_S):
+                    pass
+        except OSError:
+            return False
+        return self._pid() == pid and self._alive(pid)

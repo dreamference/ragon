@@ -1090,13 +1090,22 @@ class NodePairing:
         Returns:
             str: A warning when the node did not confirm, else an empty string.
         """
+        from dreamference.advisor.link_authorization import STATE_REL, LinkAuthorization
+        from dreamference.advisor.state import AdvisorState
+
+        root = Path.home() / STATE_REL
+        with LinkAuthorization.lock(root):
+            state = AdvisorState.read(root)
+            aliases = (record["node"],) if state.peer_node else (record["name"], record["node"])
+            if (state.peer_node or state.peer) in aliases:
+                LinkAuthorization.revoke(root)
+            cls.record_path(record["node"]).unlink(missing_ok=True)
         warning = ""
         if ask_node and cls.run(record, "unpair").returncode != 0:
             warning = (
                 f"⚠️  {record['name']} did not confirm; its authorized_keys may still hold the key "
                 f"(remove the line ending in `{KEY_COMMENT}` there)."
             )
-        cls.record_path(record["node"]).unlink(missing_ok=True)
         (cls.nodes_dir() / "model-probe" / f"{record['node']}.json").unlink(missing_ok=True)
         subprocess.run(
             [
