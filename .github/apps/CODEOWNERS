@@ -420,6 +420,7 @@
 /scripts/messenger_live/                        @dreamference/messengers
 /scripts/messenger_live/matrix_homeserver.sh    @dreamference/messengers
 /.github/workflows/matrix-homeserver.yml        @dreamference/messengers
+/tests/integration/matrix_homeserver_smoke.py   @dreamference/messengers
 
 # Night Shift
 /dreamference/night_shift/                      @dreamference/night-shift
