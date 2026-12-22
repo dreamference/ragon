@@ -19,7 +19,7 @@ import { StartRow, type StartNode } from "./StartRow";
 import { TitleRow } from "./TitleRow";
 import { Composer, PermissionPicker, type ComposerAttachment } from "./ComposerView";
 import { advisorLine } from "./advisor";
-import { PromptHistory, collaborationMode, reviewTarget, composeInput, effortChoices, effortFor, hasEffortLevels, isLongPaste, isServed, keyAnswer, mentionPath, modelFallbackLine, parseShell, parseSlash, pasteLabel, rememberModel, servedModels, turnErrorText, turnModel, userTexts, type SlashCommand } from "./composer";
+import { PromptHistory, browserMentioned, browserState, collaborationMode, reviewTarget, composeInput, effortChoices, effortFor, hasEffortLevels, isLongPaste, isServed, keyAnswer, mentionPath, modelFallbackLine, parseShell, parseSlash, pasteLabel, rememberModel, servedModels, turnErrorText, turnModel, userTexts, type SlashCommand } from "./composer";
 import { Icon, RagonMark } from "./icons";
 import { changeDiff, revertQuestion, underDirectory } from "./diff";
 import { draftKeyOf, withDraft } from "./drafts";
@@ -132,6 +132,8 @@ import {
 } from "./repos";
 import { PathMenu, pathOf, type PathAction, type PathMenuState } from "./PathMenu";
 import { QuestionCard } from "./QuestionCard";
+import { BrowserFirstRunCard } from "./BrowserFirstRunCard";
+import { decodeFirstRun, firstRunPath, firstRunToShow, parseBrowserComposer, parseFirstRun, switchablePath, withSeen, type BrowserFirstRun } from "./browserFirstRun";
 import { showsWelcome, WelcomeDialog, type WelcomeChoice } from "./WelcomeDialog";
 import { accountView, chipText, isGate, type AccountState } from "./account";
 import { AccountGate } from "./AccountGate";
@@ -1167,6 +1169,29 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     };
   }, [search, view, askRoot, state.server, client, notice]);
 
+  const [browserNote, setBrowserNote] = useState<BrowserFirstRun | null>(null);
+  const [browserComposer, setBrowserComposer] = useState<boolean | null>(null);
+  const [browserChats, setBrowserChats] = useState<ReadonlySet<string>>(new Set());
+  useEffect(() => {
+    setBrowserNote(null);
+    setBrowserComposer(null);
+    setBrowserChats(new Set());
+    if (HOST !== "electron" || state.server !== "ready" || !askRoot) return;
+    let current = true;
+    const codexHome = askRoot.replace(/[\\/]+ask[\\/]*$/, "");
+    const read = (path: string) => client.request("fs/readFile", { path })
+      .then((answer) => decodeFirstRun(answer.dataBase64), () => null);
+    void Promise.all([read(switchablePath(codexHome)), read(firstRunPath(codexHome))]).then(([status, note]) => {
+      if (!current) return;
+      setBrowserComposer(parseBrowserComposer(status));
+      setBrowserNote(parseFirstRun(note));
+    });
+    return () => {
+      current = false;
+    };
+  }, [state.server, askRoot, client]);
+  const browserCard = browserComposer !== null && browserNote ? firstRunToShow(browserNote, prefs.browserFirstRunSeen) : null;
+  const browserSwitchable = browserComposer === true && airgap?.level === "off";
   // The folder the composer's `@` and `$` look in: the shown thread's, or the new thread's.
   const composeRoot = view === "work" ? (selected?.thread.cwd ?? (newCwd.trim() || null)) : (selected?.thread.cwd ?? null);
   // Asked for the chat in front and its folder: at that chat's or that project's `/airgapped on` the launcher looks for no node.
@@ -1338,7 +1363,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
 
   // A second send while the first one's thread is still starting starts no second thread.
   const startingThread = useRef(false);
-  const startThread = async (): Promise<Thread | null> => {
+  const startThread = async (browserUse = false): Promise<Thread | null> => {
     if (startingThread.current) return null;
     const cwd = (startingProject ? primaryFolder(startingProject) : null) ?? newCwd.trim();
     if (startingProject && !primaryFolder(startingProject)) {
@@ -1352,10 +1377,11 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     dispatch({ type: "dropNotice", message: NAME_THE_FOLDER });
     startingThread.current = true;
     try {
-      if (newChoice.mode === "worktree" && HOST === "electron" && bridge.git.available()) return await startInWorktree(cwd);
+      if (newChoice.mode === "worktree" && HOST === "electron" && bridge.git.available()) return await startInWorktree(cwd, browserUse);
       const chatRepoFields = HOST === "web" && isChatRepoCwd(cwd) ? { prompt: CHAT_WORK_PROMPT } : {};
       const reviewFields = await commandReviewFields();
-      const started = await client.request("thread/start", { cwd, model: servedModel, permissions: profile, ...chatRepoFields, ...projectFields(true), ...windowToolFields(), ...deskViewField(cwd, prefsRef.current.folderViews), ...reviewFields } as ParamsOf<"thread/start">);
+      const started = await client.request("thread/start", { cwd, model: servedModel, permissions: profile, ...chatRepoFields, ...projectFields(true), ...windowToolFields(), ...deskViewField(cwd, prefsRef.current.folderViews), ...(browserUse ? { browserUse: true } : {}), ...reviewFields } as ParamsOf<"thread/start">);
+      if (browserUse) setBrowserChats((chats) => new Set(chats).add(started.thread.id));
       dispatch({ type: "opened", thread: started.thread });
       setDrawer(false);
       return started.thread;
@@ -1379,10 +1405,11 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   };
 
   /** A new thread in a new managed worktree (§2.6): created, bound to the thread, its setup run, the oldest cleaned up. */
-  const startInWorktree = async (cwd: string): Promise<Thread> => {
+  const startInWorktree = async (cwd: string, browserUse = false): Promise<Thread> => {
     const reviewFields = await commandReviewFields();
     const created = await bridge.worktrees.create(cwd, newChoice.base, newChoice.withChanges && !newChoice.base, wtSettings.root);
-    const started = await client.request("thread/start", { cwd: created.cwd, model: servedModel, permissions: profile, ...projectFields(true), ...windowToolFields(), ...reviewFields } as ParamsOf<"thread/start">);
+    const started = await client.request("thread/start", { cwd: created.cwd, model: servedModel, permissions: profile, ...projectFields(true), ...windowToolFields(), ...(browserUse ? { browserUse: true } : {}), ...reviewFields } as ParamsOf<"thread/start">);
+    if (browserUse) setBrowserChats((chats) => new Set(chats).add(started.thread.id));
     await bridge.worktrees.bind(created.root, started.thread.id).catch(notice);
     setLink(started.thread.id, { checkout: created.root, cwd: created.cwd, source: created.sourceRoot, sourceCwd: cwd, location: "worktree", snapshot: null });
     dispatch({ type: "opened", thread: started.thread });
@@ -1665,7 +1692,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     }
     const from = draftKeyRef.current;
     const starting = !selected;
-    const target = selected?.thread ?? (await startThread());
+    // `@Browser` in a new chat turns browser use on for that chat when only the user's own settings had it off (§10.3).
+    const target = selected?.thread ?? (await startThread(browserSwitchable && browserNote === null && browserMentioned(message)));
     if (!target) return;
     // A pasted image has no path of its own: the main process writes it under $CODEX_HOME first (B13).
     let images: string[];
@@ -4120,6 +4148,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           <GoalRow key={selected.thread.id} goal={state.goals[selected.thread.id] ?? null} editing={goalEditing} setEditing={setGoalEditing}
             onSet={(objective) => setGoal({ objective, status: "active" })} onStatus={(status) => setGoal({ status })} onClear={clearGoal} />
         ) : null}
+        {view === "work" && browserCard ? (
+          <BrowserFirstRunCard note={browserCard} onDismiss={() => updatePrefs({ browserFirstRunSeen: withSeen(prefs.browserFirstRunSeen, browserCard.key) })} />
+        ) : null}
         {canCompose && !selected && !(view === "work" && activeCloudTask) ? (
           <StartRow
             mode={view === "work" && !selected && HOST === "electron" && (Boolean(newBranches && bridge.git.available()) || cloudEnvs.length > 0 || newChoice.mode === "cloud") ? newChoice.mode : null}
@@ -4176,6 +4207,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             running={Boolean(selected?.activeTurnId)} sending={sending}
             enterBehaviour={prefs.enterBehaviour} followUp={prefs.followUp}
             root={view === "work" ? composeRoot : null}
+            browser={view === "work" && browserComposer !== null ? browserState(browserNote !== null, browserSwitchable, selected?.thread.id ?? null, browserChats) : null}
             context={{ view, hasThread: selected !== null }} contextCount={contextCount}
             history={promptHistory} threadTexts={userTexts(selected)}
             attachments={attachments} onRemoveAttachment={removeFile}
