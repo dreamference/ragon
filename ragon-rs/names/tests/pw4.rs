@@ -614,8 +614,10 @@ fn ipv6_forms_that_carry_a_private_ipv4_are_refused() {
     }
     let nat64 = std::net::Ipv6Addr::new(0x64, 0xff9b, 0, 0, 0, 0, 0x0808, 0x0808);
     assert!(ragon_names::rules::check_address(&nat64.to_string()).is_err());
-    for a in ["2002:808:808::", "2606:4700::1111"] {
-        assert!(ragon_names::rules::check_address(a).is_ok(), "{a}");
+    let six_to_four = std::net::Ipv6Addr::new(0x2002, 0xc633, 0x6407, 0, 0, 0, 0, 0);
+    let global = std::net::Ipv6Addr::new(0x2001, 0x0200, 0, 0, 0, 0, 0, 1);
+    for address in [six_to_four, global] {
+        assert!(ragon_names::rules::check_address(&address.to_string()).is_ok(), "{address}");
     }
 }
 
