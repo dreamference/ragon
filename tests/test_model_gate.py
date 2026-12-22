@@ -1515,6 +1515,11 @@ def test_primary_serves_only_staged_desktop_distribution_assets(live, monkeypatc
 
     monkeypatch.setenv("RAGON_DESKTOP_DISTRIBUTION", str(distribution))
     placement = live["state"] / "placement.json"
+    placement.write_text("{", encoding="utf-8")
+    with pytest.raises(urllib.error.HTTPError) as malformed:
+        urllib.request.urlopen(f"{base}/{asset}", timeout=5)
+    assert malformed.value.code == 404
+
     placement.write_text('{"role":"primary","node_id":"P"}', encoding="utf-8")
     with urllib.request.urlopen(f"{base}/{asset}", timeout=5) as response:
         assert response.read() == payload
