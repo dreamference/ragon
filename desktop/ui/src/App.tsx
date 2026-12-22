@@ -451,6 +451,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const [syncedOpen, setSyncedOpen] = useState(false);
   /** The agent message board (Phase 3 item 10): whether config.toml has it on, and its view. */
   const [board, setBoard] = useState<{ on: boolean; sqliteHome: string | null }>({ on: false, sqliteHome: null });
+  const [reviewSettings, setReviewSettings] = useState(false);
   const [boardOpen, setBoardOpen] = useState(false);
   /** Suggested follow-ups (Phase 3 item 7), by thread, until a new turn starts there. */
   const [suggestions, setSuggestions] = useState<Record<string, string[]>>({});
@@ -688,6 +689,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         // Local or Worktree for new threads: the user's choice, shared with `/worktree on|off`.
         setNewChoice((choice) => ({ ...choice, mode: defaultCheckout(desktop) }));
         setBoard({ on: boardOn(config), sqliteHome: sqliteHome(config) });
+        const features = config?.features as Record<string, unknown> | undefined;
+        setReviewSettings(HOST === "electron" && features?.desktop_review_settings === true);
       }).catch(() => {});
       client.request("configRequirements/read", undefined).then((answer) => {
         setConfigRequirements((answer as { requirements?: { allowedApprovalPolicies?: string[] | null; allowedSandboxModes?: string[] | null } | null }).requirements ?? null);
@@ -1210,6 +1213,15 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   };
   const askToolFields = (): Record<string, unknown> => (HOST === "ide" ? {} : { windowTools: [AUTOMATION_TOOL] });
 
+  const commandReviewFields = (): Pick<ParamsOf<"thread/start">, "approvalPolicy" | "approvalsReviewer"> => {
+    if (!reviewSettings) return {};
+    const { commandApprovalPolicy, commandReviewer } = prefsRef.current;
+    return {
+      ...(commandApprovalPolicy === "default" ? {} : { approvalPolicy: commandApprovalPolicy }),
+      ...(commandReviewer === "default" ? {} : { approvalsReviewer: commandReviewer }),
+    };
+  };
+
   // A second send while the first one's thread is still starting starts no second thread.
   const startingThread = useRef(false);
   const startThread = async (): Promise<Thread | null> => {
@@ -1228,7 +1240,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     try {
       if (newChoice.mode === "worktree" && HOST === "electron" && bridge.git.available()) return await startInWorktree(cwd);
       const chatRepoFields = HOST === "web" && isChatRepoCwd(cwd) ? { prompt: CHAT_WORK_PROMPT } : {};
-      const started = await client.request("thread/start", { cwd, model: servedModel, permissions: profile, ...chatRepoFields, ...projectFields(true), ...windowToolFields(), ...deskViewField(cwd, prefsRef.current.folderViews) } as ParamsOf<"thread/start">);
+      const started = await client.request("thread/start", { cwd, model: servedModel, permissions: profile, ...chatRepoFields, ...projectFields(true), ...windowToolFields(), ...deskViewField(cwd, prefsRef.current.folderViews), ...commandReviewFields() } as ParamsOf<"thread/start">);
       dispatch({ type: "opened", thread: started.thread });
       setDrawer(false);
       return started.thread;
@@ -1254,7 +1266,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   /** A new thread in a new managed worktree (§2.6): created, bound to the thread, its setup run, the oldest cleaned up. */
   const startInWorktree = async (cwd: string): Promise<Thread> => {
     const created = await bridge.worktrees.create(cwd, newChoice.base, newChoice.withChanges && !newChoice.base, wtSettings.root);
-    const started = await client.request("thread/start", { cwd: created.cwd, model: servedModel, permissions: profile, ...projectFields(true), ...windowToolFields() } as ParamsOf<"thread/start">);
+    const started = await client.request("thread/start", { cwd: created.cwd, model: servedModel, permissions: profile, ...projectFields(true), ...windowToolFields(), ...commandReviewFields() } as ParamsOf<"thread/start">);
     await bridge.worktrees.bind(created.root, started.thread.id).catch(notice);
     setLink(started.thread.id, { checkout: created.root, cwd: created.cwd, source: created.sourceRoot, sourceCwd: cwd, location: "worktree", snapshot: null });
     dispatch({ type: "opened", thread: started.thread });
@@ -2075,7 +2087,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       entries.push({ id: project.cwd, kind: "project", label: project.cwd.split(/[\\/]/).filter(Boolean).pop() ?? project.cwd, detail: project.cwd, shortcut: null });
     }
     // Every Settings page is in the palette (R17).
-    for (const { pages } of settingsNavigation("", bridge.git.available())) {
+    for (const { pages } of settingsNavigation("", bridge.git.available(), language.locale, reviewSettings)) {
       for (const page of pages) entries.push({ id: page.id, kind: "settings", label: page.label, detail: "Settings", shortcut: page.id === "general" ? shortcutLabel("settings") : page.id === "shortcuts" ? shortcutLabel("shortcuts") : null });
     }
     return entries;
@@ -2196,7 +2208,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     try {
       const params = isAskThread(open.parent, askRoot)
         ? { model: servedModel, prompt: ASK_PROMPT, ...askToolFields() }
-        : { cwd: open.parent.cwd, model: servedModel, permissions: profile, ...(open.parent.projectId ? { projectId: open.parent.projectId } : {}), ...windowToolFields() };
+        : { cwd: open.parent.cwd, model: servedModel, permissions: profile, ...(open.parent.projectId ? { projectId: open.parent.projectId } : {}), ...windowToolFields(), ...commandReviewFields() };
       const started = await client.request("thread/start", params as unknown as ParamsOf<"thread/start">);
       await client.request("thread/name/set", { threadId: started.thread.id, name: keptName(open.title) });
       await client.request("turn/start", { threadId: started.thread.id, input: turnInput(keptMessage(open.title, messages), []) });
@@ -2242,7 +2254,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       return;
     }
     if (target.page === "settings") {
-      const page = settingsPageOf(target.settingsPage) ?? "general";
+      const page = settingsPageOf(target.settingsPage, reviewSettings) ?? "general";
       setSettingsPage(page);
       return setSettingsOpen(true);
     }
@@ -3989,7 +4001,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             bridge.openWebLink(url, thread).catch((error: unknown) => notice(`The link was not opened: ${error instanceof Error ? error.message : String(error)}`));
           }} />
       ) : null}
-      {settingsOpen ? <SettingsDialog language={language.locale ? language : undefined} customize={{ client, listen, cwd: composeRoot, airgapped: airgap?.level === "on" }} page={settingsPage} setPage={setSettingsPage} prefs={prefs} onChange={updatePrefs} onClose={() => setSettingsOpen(false)} worktrees={wtSettings} onWorktree={(key, value) => void writeWorktreeSetting(key, value)}
+      {settingsOpen ? <SettingsDialog reviewSettings={reviewSettings} language={language.locale ? language : undefined} customize={{ client, listen, cwd: composeRoot, airgapped: airgap?.level === "on" }} page={settingsPage} setPage={setSettingsPage} prefs={prefs} onChange={updatePrefs} onClose={() => setSettingsOpen(false)} worktrees={wtSettings} onWorktree={(key, value) => void writeWorktreeSetting(key, value)}
         listArchived={listArchived} unarchive={unarchiveThread} notice={notice}
         removedProjects={serverProjects.filter(isRemoved)} restoreProject={(project) => void setProjectMetadata(project, { [REMOVED_KEY]: null }, `Restore ${project.name}`)}
         readConfig={readConfig} writeConfig={async (keyPath, value) => {
