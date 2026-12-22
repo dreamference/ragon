@@ -7,9 +7,14 @@ call to `ragon update` was never exercised. Here neither is replaced:
   `ragon update` (and fails if it stops), keeping the previous binary;
 * test 2 runs the action against the real built `ragon` (a launcher built with the
   `standin-release` cargo feature, path in RAGON_STANDIN_BINARY) and a loopback signed release
-  signed with a synthetic key; the new version shows and the previous binary is kept.
+  signed with a synthetic key; the dashboard shows the new version and the previous binary is kept.
 
-Nothing leaves loopback; every key is made in the test's tmp_path.
+Test 2 is skipped without the binary. Selected on purpose, a missing binary fails it:
+
+    RAGON_STANDIN_REQUIRED=1 RAGON_STANDIN_BINARY=<ragon> pytest tests/test_admin_update_real_binary.py
+
+The child processes get an environment the test makes: a PATH with only its own tools, no
+credentials, and a dead proxy for everything but loopback. Every key is made in tmp_path.
 """
 
 from __future__ import annotations
@@ -37,6 +42,10 @@ from dreamference.node.node_identity import NodeIdentity
 
 LOCAL_NODE = "11111111-1111-4111-8111-111111111111"
 NEW_VERSION = "9.9.9"
+# Nothing listens on the discard port: a request that is not to loopback fails there.
+DEAD_PROXY = "http://127.0.0.1:9"
+# Read by `ragon update` in a `standin-release` build only, so its name is in no other binary.
+STANDIN_API_NAME = b"RAGON_STANDIN_RELEASE_API"
 REPO = "test/ragon"
 TARGETS = ("x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu")
 PROGRAMS = ("ragon", "codex-code-mode-host", "ragon-search", "ragon-fetch")
@@ -154,6 +163,42 @@ def release(tmp_path: Path) -> Iterator[tuple[LoopbackRelease, Path]]:
     server.close()
 
 
+def _isolate_environment(monkeypatch: pytest.MonkeyPatch, home: Path, tools: Path) -> None:
+    """Leave the child processes only what the test gives them.
+
+    No PATH-found `ragon-admin` or `gh`, no inherited token or proxy, and no route to anything but
+    loopback.
+    """
+    tools.mkdir()
+    for name in ("sh", "ssh-keygen"):
+        found = shutil.which(name)
+        assert found, f"{name} is needed"
+        (tools / name).symlink_to(found)
+    for name in list(os.environ):
+        monkeypatch.delenv(name)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("PATH", str(tools))
+    for name in ("http_proxy", "https_proxy", "all_proxy"):
+        monkeypatch.setenv(name, DEAD_PROXY)
+        monkeypatch.setenv(name.upper(), DEAD_PROXY)
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
+
+
+def test_the_isolated_environment_reaches_no_installed_tool_and_no_credential(
+    update_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GH_TOKEN", "synthetic-token")
+    _isolate_environment(monkeypatch, update_home, tmp_path / "tools")
+    child = subprocess.run(
+        ["sh", "-c", 'command -v ragon-admin gh; echo "token=${GH_TOKEN:-none} $https_proxy"'],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert child.stdout == f"token=none {DEAD_PROXY}\n"
+
+
 def test_update_run_invokes_ragon_update_and_keeps_the_previous_binary(
     update_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -172,8 +217,11 @@ def test_update_run_invokes_ragon_update_and_keeps_the_previous_binary(
         AdminUpdatePowerActions, "_ragon_executable", staticmethod(lambda: str(binary))
     )
 
+    assert _run("dashboard.summary")["fields"]["version"] == "0.9.10"
+
     result = _run("update.run")
 
+    assert _run("dashboard.summary")["fields"]["version"] == "0.9.11"
     assert result["ok"] is True, result
     assert result["fields"]["previousVersion"] == "0.9.10"
     assert result["fields"]["version"] == "0.9.11"
@@ -191,7 +239,11 @@ def test_update_run_against_the_real_built_ragon_and_a_loopback_signed_release(
 ) -> None:
     built = os.environ.get("RAGON_STANDIN_BINARY", "")
     if not built or not Path(built).is_file():
-        pytest.skip("RAGON_STANDIN_BINARY: a ragon built with the standin-release feature")
+        missing = "RAGON_STANDIN_BINARY: a ragon built with the standin-release feature"
+        if os.environ.get("RAGON_STANDIN_REQUIRED"):
+            pytest.fail(missing)
+        pytest.skip(missing)
+    assert STANDIN_API_NAME in Path(built).read_bytes(), "built without standin-release"
     if platform.machine() not in ("x86_64", "aarch64", "arm64"):
         pytest.skip("the release stand-in carries x86_64 and aarch64 Linux targets")
     server, public = release
@@ -204,15 +256,15 @@ def test_update_run_against_the_real_built_ragon_and_a_loopback_signed_release(
     monkeypatch.setattr(
         AdminUpdatePowerActions, "_ragon_executable", staticmethod(lambda: str(binary))
     )
+    _isolate_environment(monkeypatch, update_home, tmp_path / "tools")
     monkeypatch.setenv("RAGON_RELEASE_REPO", REPO)
     monkeypatch.setenv("RAGON_STANDIN_RELEASE_API", server.url)
     monkeypatch.setenv("RAGON_STANDIN_RELEASE_KEYS", str(public))
-    for name in ("GH_TOKEN", "GITHUB_TOKEN"):
-        monkeypatch.delenv(name, raising=False)
 
     result = _run("update.run")
 
     assert result["ok"] is True, result
+    assert _run("dashboard.summary")["fields"]["version"] == NEW_VERSION
     assert result["fields"]["version"] == NEW_VERSION
     assert result["fields"]["previousVersion"] != NEW_VERSION
     assert result["fields"]["changed"] is True
