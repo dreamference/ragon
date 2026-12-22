@@ -3,7 +3,7 @@
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -124,6 +124,42 @@ fn safe(session: &str) -> String {
 impl Store {
     pub fn new(root: &Path) -> Store {
         Store { root: root.to_path_buf() }
+    }
+
+    pub fn preview(&self, session: &str) -> Option<Preview> {
+        private_dir(&self.root);
+        let path = self.root.join(format!("{}.preview", safe(session)));
+        let mut options = fs::OpenOptions::new();
+        options.read(true).write(true).create(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let lease = options.open(path.with_extension("preview-lock")).ok()?;
+        lease.try_lock().ok()?;
+        let _ = fs::remove_file(&path);
+        let file = options.create_new(true).open(&path).ok()?;
+        Some(Preview { path, file, _lease: lease })
+    }
+
+    pub fn current_preview(&self, session: &str) -> Option<String> {
+        let path = self.root.join(format!("{}.preview", safe(session)));
+        let lease = fs::OpenOptions::new().write(true).open(path.with_extension("preview-lock")).ok()?;
+        match lease.try_lock() {
+            Ok(()) => {
+                let _ = fs::remove_file(path); // Clean up after an interrupted process.
+                None
+            }
+            Err(std::fs::TryLockError::WouldBlock) => {
+                if !fs::symlink_metadata(&path).ok()?.is_file() { return None; }
+                let mut text = String::new();
+                let limit = (crate::schema::MAX_ANSWER_CHARS * 4) as u64;
+                fs::File::open(path).ok()?.take(limit).read_to_string(&mut text).ok()?;
+                (!text.is_empty()).then_some(text)
+            }
+            Err(_) => None,
+        }
     }
 
     pub fn load(&self, session: &str) -> Option<State> {
@@ -249,5 +285,26 @@ mod tests {
     fn the_time_is_written_in_utc() {
         assert_eq!(iso(0), "1970-01-01T00:00:00Z");
         assert_eq!(iso(1_766_145_600), "2025-12-19T12:00:00Z");
+    }
+}
+
+/// A transient status line for this hook, distinct from its final JSON on stdout.
+pub struct Preview {
+    _lease: fs::File,
+    path: PathBuf,
+    file: fs::File,
+}
+
+impl Preview {
+    pub fn append(&mut self, text: &str) -> std::io::Result<()> {
+        self.file.write_all(text.as_bytes())
+    }
+}
+
+impl Drop for Preview {
+    fn drop(&mut self) {
+        let _ = self.file.set_len(0);
+        let _ = fs::remove_file(&self.path);
+        let _ = fs::remove_file(self.path.with_extension("preview-lock"));
     }
 }

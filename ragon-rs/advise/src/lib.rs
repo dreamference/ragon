@@ -14,7 +14,9 @@ pub mod packet;
 pub mod resolve;
 pub mod rollout;
 pub mod schema;
+pub mod setup;
 pub mod store;
+pub mod stream;
 pub mod stub;
 
 pub use hook::{Env, Event, Level, ask, run_hook};

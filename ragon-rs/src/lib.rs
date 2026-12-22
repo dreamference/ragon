@@ -423,6 +423,9 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         std::process::exit(compat_print::run(&user_args).await);
     }
     let subcommand = first_positional(command, &user_args);
+    // The advisor's variables come from its setup state only, set when a session starts; the
+    // `advise` hook a session starts keeps what its parent handed it (advise.rs).
+    advise::export_setup_env_for(subcommand.map(|index| user_args[index].as_str()));
     if let Some((name, reason)) = removed_command(&user_args, subcommand) {
         bail!("`ragon {name}` is not available: {reason}.");
     }
@@ -1615,12 +1618,17 @@ fn vllm_host_from_toml(text: &str) -> Option<String> {
 
 /// `DREAMFERENCE_CONFIG_PATH`, then `./dreamference.toml`, then `~/.config/dreamference/config.toml`.
 pub(crate) fn config_file() -> Option<PathBuf> {
+    config_file_at(Path::new(""))
+}
+
+/// Resolve the same config as a command started in this working directory.
+pub(crate) fn config_file_at(cwd: &Path) -> Option<PathBuf> {
     if let Ok(path) = std::env::var("DREAMFERENCE_CONFIG_PATH")
         && !path.is_empty()
     {
-        return Some(PathBuf::from(path));
+        return Some(cwd.join(path));
     }
-    let local = PathBuf::from("dreamference.toml");
+    let local = cwd.join("dreamference.toml");
     if local.is_file() {
         return Some(local);
     }

@@ -22,9 +22,11 @@ name = "ragon-advise-probe"
 path = "src/bin/probe.rs"
 
 [dependencies]
+tokio = { workspace = true, features = ["rt", "macros", "time", "net"] }
 serde_json = { workspace = true }
 # https to a paired node, trusting only that node's pinned CA (AD1 F2); the same client the launcher uses.
 reqwest = { workspace = true, features = ["blocking", "rustls-tls-native-roots"] }
+sha2 = { workspace = true }
 
 # The real-channel test (tests/tls.rs): a TLS server whose certificate a generated CA signed.
 [dev-dependencies]
