@@ -39,6 +39,7 @@ import { runRagon } from "./account";
 import { automationsRequest, closeLocalWebSession, localWebSession } from "./automations";
 import { boardFile, readBoards } from "./board";
 import { Prefs } from "./prefs";
+import { McpSignin, MCP_SIGNIN_BLOCKED } from "./mcp-signin";
 import { AppServer } from "./server";
 import { insights, readPersonal, writePersonal } from "./insights";
 import { monitorChip } from "./monitor";
@@ -160,8 +161,9 @@ export async function main(options: MainOptions): Promise<void> {
   const deliver = (message: ForView) => {
     if (message.channel === "work://message") {
       // The server ended a login on its own: this process forgets it (a cancelled one is already forgotten).
-      const ended = message.payload as { method?: unknown; params?: { loginId?: unknown } } | null;
+      const ended = message.payload as { method?: unknown; params?: { loginId?: unknown; name?: unknown; threadId?: unknown } } | null;
       if (ended?.method === "account/login/completed" && typeof ended.params?.loginId === "string") companyLogin.finished(ended.params.loginId);
+      if (ended?.method === "mcpServer/oauthLogin/completed" && ended.params?.threadId == null && typeof ended.params?.name === "string") mcpSignin.finished(ended.params.name);
       // A finished turn, an approval or a question waiting: a notification, as Settings › Notifications says;
       // a click shows the thread.
       const notice = notices.take(message.payload, () => prefs.read());
@@ -178,6 +180,7 @@ export async function main(options: MainOptions): Promise<void> {
       return;
     }
     if (message.channel === "work://exit") {
+      mcpSignin.reset();
       syncHost?.stop();
       hub.reset();
       terminals.clear();
@@ -573,6 +576,10 @@ export async function main(options: MainOptions): Promise<void> {
     const level = ragon ? await airgappedLevel(ragon, thread, cwd) : { level: "off" as const, source: "" };
     if (countsAsOn(level)) throw new Error(`airgapped is on (${level.source}): ${what} would reach the network`);
   };
+  const mcpSignin = new McpSignin(codexHome, () => findRagon(resourcesPath()), server, async ({ thread, cwd }) => {
+    const ragon = findRagon(resourcesPath());
+    if (!ragon || countsAsOn(await airgappedLevel(ragon, thread, cwd))) throw new Error(MCP_SIGNIN_BLOCKED);
+  }, (url) => shell.openExternal(url));
   /** Preview tabs (preview.ts): their rules read Settings › Browser and the thread's air-gap level. */
   const previews = new Previews(
     (target, event) => send(target, { channel: "preview://event", payload: event }),
@@ -873,6 +880,14 @@ export async function main(options: MainOptions): Promise<void> {
         await offline(message.thread, "a push", root);
         return git.push(root, Boolean(message.force));
       }
+      case "mcp/signin-available":
+        return mcpSignin.enabled();
+      case "mcp/signin-start":
+        return mcpSignin.start(message.name, message);
+      case "mcp/signin-open":
+        return mcpSignin.open(message.name, message);
+      case "mcp/signout":
+        return mcpSignin.signOut(message.name);
       case "open/url": {
         // A link in an answer, after the page has shown its full address and the user said open.
         const url = webUrl(message.url);

@@ -358,6 +358,9 @@
 /desktop/electron/src/stand-in.test.ts           @dreamference/desktop
 
 # Desktop
+/desktop/electron/e2e/mcp-oauth.ts               @dreamference/desktop
+/desktop/electron/e2e/mcp-signin.e2e.ts          @dreamference/desktop
+/desktop/electron/src/mcp-signin.ts             @dreamference/desktop
 /desktop/                                       @dreamference/desktop
 /desktop/ui/src/admin/CheckStatus.test.ts        @dreamference/desktop
 /desktop/ui/src/admin/CheckStatus.tsx            @dreamference/desktop

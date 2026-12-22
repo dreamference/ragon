@@ -864,6 +864,13 @@ export const mcpBundles = {
   list: () => send<InstalledBundle[]>({ type: "mcpb/list" }),
 };
 
+export const mcpSignin = {
+  enabled: () => mcpBundles.available() ? send<boolean>({ type: "mcp/signin-available" }) : Promise.resolve(false),
+  start: (name: string, thread: string | null, cwd: string | null) => send<string>({ type: "mcp/signin-start", name, thread, cwd }),
+  open: (name: string, thread: string | null, cwd: string | null) => send<void>({ type: "mcp/signin-open", name, thread, cwd }),
+  signOut: (name: string) => send<void>({ type: "mcp/signout", name }),
+};
+
 export const recall = {
   available: () => host() === "electron",
   index: () => send<Record<string, number>>({ type: "recall/index" }),
