@@ -390,7 +390,7 @@ jobs:
       - name: Install the builder
         run: |
           pip install --no-deps -e .
-          pip install requests rich
+          pip install requests rich "cryptography>=42.0"  # cryptography: dreamference.remote imports it
       - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
         with:
           targets: x86_64-pc-windows-msvc
@@ -404,6 +404,33 @@ jobs:
       - name: Build ragon
         shell: bash
         run: python -c "import sys; from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; sys.exit(0 if B.build(force=True) else 1)"
+      # The public web service's command line, as the install script writes it, must be accepted by the
+      # real ragon.exe (a `ragon web public-service` that does not exist registered a service that
+      # could not start).
+      - name: Public web service command line
+        shell: bash
+        run: |
+          python - <<'PY'
+          import os, shlex, subprocess, sys, tempfile
+          from pathlib import Path
+          from dreamference.remote.remote_windows_service import SSH_DEFAULT, RemoteWindowsService as S
+          from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B
+          # The build's installed copy: cargo's own output is codex.exe.
+          ragon = B.executable_path()
+          # Not TEMP: its short form (RUNNER~1) has a `~`, which the generator refuses.
+          state = tempfile.mkdtemp(dir=os.environ["RUNNER_TEMP"])
+          config = Path(state, "service.json")
+          config.write_text(S.service_config("relay.example.org", "tunnel", state, SSH_DEFAULT))
+          line = S.command_line(ragon, state)
+          # Everything after the quoted program is what the service manager passes.
+          words = [w.strip('"') for w in shlex.split(line.split('" ', 1)[1], posix=False)]
+          argv = [ragon, *words, "--check"]
+          done = subprocess.run(argv, capture_output=True, text=True)
+          print(done.returncode, done.stdout, done.stderr)
+          # --check prints the tunnel program of the configuration it read.
+          if done.returncode or done.stdout.strip() != SSH_DEFAULT:
+              sys.exit(f"ragon.exe did not accept the service's command line (exit {done.returncode})")
+          PY
       - name: Launcher test environment
         run: |
           python -c "import os; from dreamference.runner.codex_branded_builder import BUILD_CACHE_DIR as C, CodexBrandedBuilder as B; src = os.path.join(C, 'src'); env = dict(B.fetch_rusty_v8(src), RAGON_EXPORT=os.path.join(src, 'codex-rs'), CARGO_TARGET_DIR=os.path.join(C, 'target'), CARGO_PROFILE_RELEASE_DEBUG='none', CARGO_PROFILE_RELEASE_STRIP='debuginfo'); open(os.environ['GITHUB_ENV'], 'a').write(''.join(f'{k}={v}\n' for k, v in env.items()))"
