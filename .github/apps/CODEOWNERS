@@ -165,6 +165,8 @@
 /install.ps1                                    @dreamference/release
 /tests/windows/install-fit.tests.ps1             @dreamference/release
 /tests/windows/node-proof.ps1                    @dreamference/quality
+/.github/workflows/windows-node-proof.yml       @dreamference/quality
+/tests/test_windows_node_proof_workflow.py      @dreamference/quality
 /setup.py                                       @dreamference/release
 /pyproject.toml                                 @dreamference/release
 /Dockerfile                                     @dreamference/release
