@@ -238,6 +238,54 @@ pub(crate) fn with_session_lines<G: crate::read_tools::NavigationGate>(
     output
 }
 
+/// The browser in use and the active page's address, for the terminal line.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+type CallPlace = (Option<&'static str>, Option<String>);
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn call_place<G: crate::read_tools::NavigationGate>(
+    dispatcher: &crate::read_tools::BrowserDispatcher<G>,
+) -> CallPlace {
+    dispatcher
+        .session()
+        .lock()
+        .map(|session| {
+            (
+                session.browser_label(),
+                session.active_url().ok().map(str::to_owned),
+            )
+        })
+        .unwrap_or_default()
+}
+
+/// [`with_session_lines`] with the one-line summary of the call at the top and the browser
+/// choice right below it (`BU25`, §10.3 and §5.1). `before` is where the call started: a call
+/// that closed the browser is still named after it.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn with_terminal_lines<G: crate::read_tools::NavigationGate>(
+    dispatcher: &crate::read_tools::BrowserDispatcher<G>,
+    before: CallPlace,
+    tool: &str,
+    arguments: &Value,
+    output: ToolOutput,
+) -> ToolOutput {
+    let notice = dispatcher
+        .session()
+        .lock()
+        .ok()
+        .and_then(|mut session| session.take_choice_notice());
+    let after = call_place(dispatcher);
+    let output = with_session_lines(dispatcher, output);
+    crate::summary::with_summary_lines(
+        output,
+        after.0.or(before.0),
+        notice.as_deref(),
+        tool,
+        arguments,
+        after.1.or(before.1).as_deref(),
+    )
+}
+
 fn serve_stdio() -> io::Result<()> {
     let home = ragon_airgapped::codex_home()
         .ok_or_else(|| io::Error::other("could not resolve CODEX_HOME"))?;
@@ -287,13 +335,17 @@ pub(crate) fn dispatch_session<W: Write>(
     dispatcher: crate::read_tools::BrowserDispatcher<crate::read_tools::ConfigNavigationGate>,
 ) -> impl Fn(&str, &Value, &Call<'_, W>) -> ToolOutput + Send + Sync {
     let act_dispatcher = crate::act_tools::ActDispatcher::with_action_gate(
-        crate::mutations::MutationGate::with_origin_gate(home, requirements, dispatcher.shared_origin_gate()),
+        crate::mutations::MutationGate::with_origin_gate(home.clone(), requirements.clone(), dispatcher.shared_origin_gate()),
     );
     // The closure owns the dispatcher; the watcher ends with it.
     let dispatcher = std::sync::Arc::new(dispatcher);
     crate::read_tools::watch_airgap(std::sync::Arc::downgrade(&dispatcher));
     move |name: &str, arguments: &Value, call: &Call<'_, W>| {
         dispatcher.prepare_call(call);
+        // Read at each call, as `browser_use` is; an unreadable config leaves the lines off.
+        let summaries = BrowserConfig::load(&home, &requirements).is_ok_and(|config| config.summaries_enabled());
+        dispatcher.limit_saved_shots(summaries);
+        let before = summaries.then(|| call_place(&dispatcher));
         let output = dispatcher
             .dispatch_read_tool(name, arguments, call)
             .or_else(|| act_dispatcher.dispatch_act_tool(&dispatcher, name, arguments, call))
@@ -302,7 +354,10 @@ pub(crate) fn dispatch_session<W: Write>(
         if let Some(refusal) = dispatcher.airgap_refusal() {
             return refusal;
         }
-        with_session_lines(&dispatcher, output)
+        match before {
+            Some(before) => with_terminal_lines(&dispatcher, before, name, arguments, output),
+            None => with_session_lines(&dispatcher, output),
+        }
     }
 }
 

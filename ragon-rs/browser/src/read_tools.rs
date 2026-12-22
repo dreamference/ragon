@@ -21,6 +21,7 @@ use std::fs::File;
 use std::io::{self, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use url::{Origin, Url};
@@ -47,6 +48,10 @@ const DRAIN_SLICE: Duration = Duration::from_millis(100);
 const DEFAULT_POLL_INTERVAL: Duration = Duration::from_millis(40);
 const MAX_CONSOLE_ENTRIES: usize = 512;
 const MAX_PENDING_REQUESTS: usize = 256;
+/// The most screenshot files kept for one thread with `browser_summaries` on; a longer thread
+/// stops saving, not working.
+const MAX_SHOTS_PER_THREAD: u64 = 2_000;
+const SHOT_NOT_SAVED: &str = "screenshot not saved: this thread keeps no more files";
 const MAX_SCREENSHOT_BYTES: usize = 24 * 1024 * 1024;
 const PNG_SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 const PRIVATE_FILE: FileMode = FileMode::from_bits_truncate(0o600);
@@ -1043,6 +1048,27 @@ impl BrowserSession {
         self.runtime
             .as_ref()
             .is_some_and(BrowserRuntime::is_attached)
+    }
+
+    /// Which browser the calls use, for the terminal line (`BU25`): `your browser` or
+    /// `clean browser`; `None` before the first choice.
+    pub fn browser_label(&self) -> Option<&'static str> {
+        let attached = match &self.runtime {
+            Some(runtime) => runtime.is_attached(),
+            None => {
+                let kind = self
+                    .chooser
+                    .as_ref()
+                    .and_then(|chooser| chooser.lock().ok())
+                    .and_then(|chooser| chooser.kind())?;
+                kind == crate::choice::Kind::Attached
+            }
+        };
+        Some(if attached {
+            "your browser"
+        } else {
+            "clean browser"
+        })
     }
 
     /// Active agent tab's `targetId`, for bringing the window forward on hand-off.
@@ -2740,6 +2766,8 @@ pub struct BrowserDispatcher<G: NavigationGate = ConfigNavigationGate> {
     session: Mutex<BrowserSession>,
     gate: G,
     shot_counters: Mutex<HashMap<String, u64>>,
+    /// Keep at most [`MAX_SHOTS_PER_THREAD`] files (`browser_summaries`).
+    limit_shots: AtomicBool,
     /// Every conversation that called a browser tool: they all share the one browser.
     threads: Mutex<HashSet<Option<String>>>,
     /// The session's clean browser, reachable while a call holds the session.
@@ -2775,11 +2803,17 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
             session: Mutex::new(session),
             gate,
             shot_counters: Mutex::new(HashMap::new()),
+            limit_shots: AtomicBool::new(false),
             threads: Mutex::new(HashSet::new()),
             #[cfg(test)]
             after_read_handler: Mutex::new(None),
             poll_interval: DEFAULT_POLL_INTERVAL,
         }
+    }
+
+    /// Whether a thread's saved screenshots are capped; follows the `browser_summaries` switch.
+    pub(crate) fn limit_saved_shots(&self, limit: bool) {
+        self.limit_shots.store(limit, Ordering::Relaxed);
     }
 
     pub fn set_poll_interval(&mut self, poll_interval: Duration) {
@@ -3739,14 +3773,19 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
         };
         let canonical_b64 = BASE64_STANDARD.encode(&png_bytes);
         let bucket = sanitized_shot_bucket(call.scope().thread_id.as_deref());
-        let saved_path = match self.write_screenshot_file(&bucket, &png_bytes) {
-            Ok(path) => path,
-            Err(err) => return ToolOutput::error(err.to_string()),
-        };
-        ToolOutput::image_png(canonical_b64, saved_path.display().to_string())
+        match self.write_screenshot_file(&bucket, &png_bytes) {
+            Ok(Some(path)) => ToolOutput::image_png(canonical_b64, path.display().to_string()),
+            Ok(None) => ToolOutput::image_png(canonical_b64, SHOT_NOT_SAVED),
+            Err(err) => ToolOutput::error(err.to_string()),
+        }
     }
 
-    fn write_screenshot_file(&self, bucket: &str, png_bytes: &[u8]) -> io::Result<PathBuf> {
+    /// `None` when the thread already keeps as many files as it may.
+    fn write_screenshot_file(
+        &self,
+        bucket: &str,
+        png_bytes: &[u8],
+    ) -> io::Result<Option<PathBuf>> {
         let mut counters = self.shot_counters.lock().unwrap();
         let home = open_browser_home(&self.codex_home, true)?.expect("creation requested");
         let browser_dir =
@@ -3759,6 +3798,9 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
 
         let counter = counters.entry(bucket.to_owned()).or_insert(0);
         loop {
+            if *counter >= MAX_SHOTS_PER_THREAD && self.limit_shots.load(Ordering::Relaxed) {
+                return Ok(None);
+            }
             *counter = counter
                 .checked_add(1)
                 .ok_or_else(|| io::Error::other("screenshot counter exhausted"))?;
@@ -3783,11 +3825,13 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
                         return Err(err);
                     }
                     let abs_home = std::path::absolute(&self.codex_home)?;
-                    return Ok(abs_home
-                        .join("browser")
-                        .join("shots")
-                        .join(bucket)
-                        .join(filename));
+                    return Ok(Some(
+                        abs_home
+                            .join("browser")
+                            .join("shots")
+                            .join(bucket)
+                            .join(filename),
+                    ));
                 }
                 Err(Errno::EXIST) => continue,
                 Err(Errno::LOOP | Errno::NOTDIR) => {
@@ -8433,5 +8477,158 @@ mod tests {
         assert!(!framed.contains(notice));
         let again = crate::mcp::with_session_lines(&dispatcher, ToolOutput::ok("opened"));
         assert_eq!(again.text, "opened", "the line comes once");
+    }
+
+    #[test]
+    fn hostile_thread_ids_never_name_a_directory_of_their_own() {
+        for hostile in [
+            "../../etc",
+            "a/b",
+            "a\\b",
+            "",
+            "a\0b",
+            "..",
+            ".",
+            "a b",
+            &"x".repeat(65),
+        ] {
+            assert_eq!(
+                sanitized_shot_bucket(Some(hostile)),
+                "session",
+                "{hostile:?}"
+            );
+        }
+        assert_eq!(sanitized_shot_bucket(None), "session");
+        assert_eq!(sanitized_shot_bucket(Some("thr_42-A")), "thr_42-A");
+    }
+
+    #[test]
+    fn a_thread_saves_a_bounded_number_of_screenshots() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let home = dir.path().join("home");
+        std::fs::create_dir(&home).unwrap();
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let dispatcher = BrowserDispatcher::new(home.clone(), home.join("requirements.toml"));
+        dispatcher
+            .shot_counters
+            .lock()
+            .unwrap()
+            .insert("thr".to_owned(), MAX_SHOTS_PER_THREAD);
+        let save = |bucket: &str| dispatcher.write_screenshot_file(bucket, VALID_PNG).unwrap();
+        dispatcher.limit_saved_shots(true);
+        assert_eq!(save("thr"), None);
+        assert!(save("other").is_some());
+        dispatcher.limit_saved_shots(false);
+        assert!(save("thr").is_some(), "no cap while the switch is off");
+    }
+
+    /// Runs `calls` through the server's own dispatch closure, on a node's clean browser that
+    /// already has one tab, with `config` as the user's `config.toml`.
+    fn dispatched(config: &str, calls: &[(&str, Value)]) -> Vec<ToolOutput> {
+        use crate::choice::{LazyBrowserRuntime, Seams, Situation};
+        struct Live;
+        impl crate::reverse::CallContext for Live {
+            fn session_id(&self) -> &str {
+                "thr"
+            }
+            fn epoch(&self) -> u64 {
+                1
+            }
+            fn live(&self) -> bool {
+                true
+            }
+            fn ask(&self, _: &crate::elicit::ApprovalPrompt) -> crate::elicit::Outcome {
+                crate::elicit::Outcome::Denied(crate::elicit::DenyReason::PolicyDenied)
+            }
+        }
+        let dir = crate::downloads::canonical_tempdir();
+        let home = dir.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::write(home.join("config.toml"), config).unwrap();
+        let requirements = home.join("requirements.toml");
+        let (mock, ..) = MockChromium::spawn(sample_pages(), false);
+        let mock = Mutex::new(Some(mock));
+        let session = BrowserSession::with_choice(LazyBrowserRuntime::new(
+            |_| Situation {
+                attended: true,
+                screen: false,
+                airgapped: false,
+                setting: crate::policy::BrowserSetting::User,
+            },
+            Seams {
+                attach: Box::new(|| panic!("a node never attaches")),
+                start_browser: Box::new(|_| Ok(())),
+                start_wait: Duration::from_millis(10),
+                clean: Box::new(move |_, _| {
+                    mock.lock()
+                        .unwrap()
+                        .take()
+                        .ok_or_else(|| io::Error::other("none"))
+                }),
+            },
+        ));
+        let gate =
+            ConfigNavigationGate::with_airgap_reader(home.clone(), requirements.clone(), |_| {
+                ragon_airgapped::Level::Off
+            });
+        let dispatcher = BrowserDispatcher::with_session_and_gate(home.clone(), session, gate);
+        dispatcher
+            .session()
+            .lock()
+            .unwrap()
+            .create_agent_tab(&home)
+            .unwrap();
+        let dispatch = crate::mcp::dispatch_session(home, requirements, dispatcher);
+        calls
+            .iter()
+            .map(|(name, args)| crate::mcp::run_remote_call(&dispatch, name, args, &Live))
+            .collect()
+    }
+
+    #[test]
+    fn the_summaries_switch_adds_the_terminal_lines_and_off_changes_nothing() {
+        let notice =
+            "the agent uses its own clean browser: session on a node; you are not signed in there";
+        let calls = [
+            ("browser_snapshot", json!({})),
+            ("browser_tabs", json!({"action": "list"})),
+            ("browser_close", json!({})),
+        ];
+        let on = dispatched("[features]\nbrowser_summaries = true", &calls);
+        let lines: Vec<&str> = on[0].text.lines().collect();
+        assert_eq!(
+            lines[0],
+            "browser · clean browser · snapshot · about:blank",
+            "{}",
+            on[0].text
+        );
+        assert_eq!(lines[1], notice);
+        assert!(lines[2].starts_with("page: "), "{}", on[0].text);
+        assert_eq!(on[0].text.matches(notice).count(), 1);
+        assert!(
+            on[1]
+                .text
+                .starts_with("browser · clean browser · tabs · about:blank\n<page origin="),
+            "{}",
+            on[1].text
+        );
+        assert_eq!(
+            on[2].text,
+            "browser · clean browser · close · about:blank\nbrowser closed"
+        );
+
+        for config in ["", "[features]\nbrowser_summaries = false"] {
+            let off = dispatched(config, &calls);
+            assert!(off[0].text.starts_with("<page origin="), "{}", off[0].text);
+            assert!(off[0].text.ends_with(notice), "{}", off[0].text);
+            assert!(off[1].text.starts_with("<page origin="), "{}", off[1].text);
+            assert_eq!(off[2].text, "browser closed");
+            assert!(
+                off.iter()
+                    .all(|o| !o.text.contains("browser · ") && !o.text.contains("page: "))
+            );
+        }
     }
 }
