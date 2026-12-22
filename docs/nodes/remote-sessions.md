@@ -47,3 +47,16 @@ ragon --remote <primary address> --watch <host id>
 ```
 
 A watch is read-only: the administrator sees the account's threads and progress but cannot change anything. Each watch writes an audit line on the primary.
+
+## Using the phone page
+
+Open the primary's [web page](../apps/web.md#a-phone-or-another-computer) in your phone's browser
+and sign in. Use the primary's address on the local network or on your
+[private overlay](remote.md). You can open a session and respond to its approval prompts from
+the phone. For work that keeps running after you close the browser, use
+[cloud tasks on your nodes](remote.md#cloud-tasks-on-your-nodes).
+
+!!! warning "Public web sign-in"
+    Anyone who obtains a public-facing administrator's password can sign in to the node as that
+    administrator. That account can reach the admin pages and use Full Access, which can run
+    commands and access files and connected apps under the node account.

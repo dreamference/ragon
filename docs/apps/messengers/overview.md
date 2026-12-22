@@ -39,8 +39,7 @@ messenger_groups = true
 ```
 
 - For WeCom, run `ragon chat wecom setup` and then `ragon chat start`. Tencent can read the bot's
-  messages. To add a group, use `ragon chat wecom group allow <chatid>` and name each permitted
-  member with `ragon chat wecom group name <chatid> <userid>`.
+  messages. To add a group and name its members, follow [Groups on each messenger](groups.md).
 - To use the shared KakaoTalk relay, run `ragon chat kakao relay on` before
   `ragon chat kakao setup`. The shared relay reads messages and replies while forwarding them.
   A configured private hooks listener takes precedence.
