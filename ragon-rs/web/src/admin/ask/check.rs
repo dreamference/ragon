@@ -643,35 +643,37 @@ mod tests {
         assert!(reply.body["clarify"].as_str().is_some_and(|text| text.contains(asks)), "{}", reply.body);
     }
 
-    fn missing_group_with_config(config: &str, calls: usize) -> Reply {
+    fn missing_group_with_config(config: &str, calls: usize) -> (Reply, Option<String>) {
         let first = object("Review it.", &[], json!({ "action": "node.group.remove", "node": "node-a", "inputs": {} }));
         let model = Script::new(vec![Ok(&first), Err(ModelError::Busy)]);
-        let (reply, kept) = run(&model, &accounts("Remove a group."), Settings::parse(config));
-        assert_eq!(kept, Some(history_turn(&reply)));
+        let result = run(&model, &accounts("Remove a group."), Settings::parse(config));
         assert_eq!(model.calls(), calls);
-        reply
+        result
     }
 
     #[test]
     fn missing_group_clarification_is_off_by_default_without_self_check() {
         for config in ["[ask]\nself_check = false\n", "[ask]\nself_check = false\nclarify_without_self_check = false\n"] {
-            let reply = missing_group_with_config(config, 1);
+            let (reply, kept) = missing_group_with_config(config, 1);
             assert!(reply.proposal.is_none());
             assert_eq!(reply.body["needs"], json!(["group"]));
             assert!(reply.body.get("clarify").is_none(), "{}", reply.body);
+            assert!(kept.is_none());
         }
     }
 
     #[test]
     fn missing_group_clarification_can_be_enabled_without_self_check() {
-        let reply = missing_group_with_config("[ask]\nself_check = false\nclarify_without_self_check = true\n", 1);
+        let (reply, kept) = missing_group_with_config("[ask]\nself_check = false\nclarify_without_self_check = true\n", 1);
         still_asks(&reply, json!(["group"]), "State each of these for the change: group.");
+        assert_eq!(kept, Some(history_turn(&reply)));
     }
 
     #[test]
     fn asks_for_missing_group_with_self_check_on() {
-        let reply = missing_group_with_config("[ask]\nself_check = true\nclarify_without_self_check = false\n", 2);
+        let (reply, kept) = missing_group_with_config("[ask]\nself_check = true\nclarify_without_self_check = false\n", 2);
         still_asks(&reply, json!(["group"]), "State each of these for the change: group.");
+        assert_eq!(kept, Some(history_turn(&reply)));
     }
 
     #[test]
