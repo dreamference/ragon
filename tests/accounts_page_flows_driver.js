@@ -56,10 +56,9 @@ async function submitPassword(page) {
       if (action === "bindings") {
         // Deliver the real binding response after the panel is visible, to exercise the loading race.
         await page.route("**/api/admin/v1/account/bindings", async (route) => {
-          const response = await route.fetch();
           await page.locator("#signed-in").waitFor();
           await new Promise((resolve) => setTimeout(resolve, 500));
-          await route.fulfill({ response });
+          await route.continue();
         });
       }
       await openAccount(page);
@@ -73,11 +72,16 @@ async function submitPassword(page) {
         const row = page.locator("#bindings tr")
           .filter({ has: page.getByRole("cell", { name: env.KIND, exact: true }) })
           .filter({ has: page.getByRole("cell", { name: env.CHAT_IDENTITY, exact: true }) });
-        await row.waitFor();
         if (action === "bindings") {
-          const cells = await row.locator("td").allTextContents();
-          out.binding = cells.slice(0, 2);
+          try {
+            await row.waitFor();
+            const cells = await row.locator("td").allTextContents();
+            out.binding = cells.slice(0, 2);
+          } finally {
+            await page.unrouteAll({ behavior: "wait" });
+          }
         } else if (action === "unlink") {
+          await row.waitFor();
           await row.getByRole("button").click();
           await row.waitFor({ state: "hidden" });
         } else {
