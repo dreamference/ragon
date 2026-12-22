@@ -284,6 +284,7 @@ CLOSE_BRACE: Final[int] = ord("}")
 # Answered by the gate itself, open to anyone, even while a run holds the gate: who this node is
 # and the CA its certificate is signed by (specs/DREAMFERENCE_AUTH.md §5.1, §6).
 INFO_PATH: Final[str] = "/ragon/v1/info"
+VERSION_PATH: Final[str] = "/ragon/v1/version"
 CA_PATH: Final[str] = "/ragon/v1/ca.pem"
 # The install script a managed Codex daemon's updater fetches and pipes to `/bin/sh -s` (patch
 # 0045 points it here instead of the vendor's): it runs `ragon update`, nothing else (spec Q3, A9).
@@ -1157,12 +1158,12 @@ class ModelGateService:
         return info
 
     async def answer_node_route(self, writer: asyncio.StreamWriter, method: str, path: str) -> bool:
-        """Answers `/ragon/v1/info`, `/ragon/v1/ca.pem` and `/ragon/v1/install.sh`.
+        """Answers the node info, version, CA and install script routes.
 
         True when the path was one of them.
         """
         route = path.split("?", 1)[0]
-        if route not in (INFO_PATH, CA_PATH, INSTALL_PATH) or method not in (
+        if route not in (INFO_PATH, VERSION_PATH, CA_PATH, INSTALL_PATH) or method not in (
             METHOD_GET,
             METHOD_HEAD,
         ):
@@ -1180,6 +1181,11 @@ class ModelGateService:
             )
         elif route == INFO_PATH:
             await self.respond(writer, 200, "OK", self.node_info(), head_only=head_only)
+        elif route == VERSION_PATH:
+            node = self.read_json(Path(self.state_dir) / NODE_FILE) or {}
+            await self.respond(
+                writer, 200, "OK", {"version": node.get("version")}, head_only=head_only
+            )
         elif self.ca_pem is None:
             await self.respond(
                 writer,
