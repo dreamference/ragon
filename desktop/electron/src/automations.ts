@@ -1096,7 +1096,7 @@ async function signInLocalWeb(codexHome: string, port: number): Promise<string |
     return null;
   }
   try {
-    const res = await loopbackRequest(port, "GET", `/login?code=${issued.code}`, {});
+    const res = await loopbackRequest(port, "GET", `/login?code=${issued.code}&bridge=1`, {});
     const rawSetCookie = res.headers["set-cookie"];
     const cookies = Array.isArray(rawSetCookie) ? rawSetCookie : rawSetCookie ? [rawSetCookie] : [];
     const found = cookies.map((entry) => entry.split(";")[0]?.trim() ?? "").find((entry) => entry.includes("="));

@@ -131,12 +131,17 @@ describe("desktop automations bridge", () => {
     const server = http.createServer((req, res) => {
       const url = new URL(req.url ?? "/", "http://127.0.0.1");
       if (url.pathname === "/login") {
+        if (url.searchParams.get("bridge") !== "1") {
+          res.writeHead(303, { Location: "/" });
+          res.end();
+          return;
+        }
         const code = url.searchParams.get("code") ?? "";
         const hash = crypto.createHash("sha256").update(code, "utf8").digest("hex");
         const codeFile = path.join(webDir, "logins", hash);
         if (fs.existsSync(codeFile)) {
           fs.unlinkSync(codeFile);
-          res.writeHead(302, { "Set-Cookie": "ragon_session=testcookie; HttpOnly" });
+          res.writeHead(303, { Location: "/", "Set-Cookie": "ragon_session=testcookie; HttpOnly" });
           res.end();
           return;
         }
@@ -178,11 +183,16 @@ describe("desktop automations bridge", () => {
     const server = http.createServer((req, res) => {
       const url = new URL(req.url ?? "/", "http://127.0.0.1");
       if (url.pathname === "/login") {
+        if (url.searchParams.get("bridge") !== "1") {
+          res.writeHead(303, { Location: "/" });
+          res.end();
+          return;
+        }
         const hash = crypto.createHash("sha256").update(url.searchParams.get("code") ?? "", "utf8").digest("hex");
         const codeFile = path.join(webDir, "logins", hash);
         if (fs.existsSync(codeFile)) {
           fs.unlinkSync(codeFile);
-          res.writeHead(302, { "Set-Cookie": "ragon_session=dropcookie; HttpOnly" });
+          res.writeHead(303, { Location: "/", "Set-Cookie": "ragon_session=dropcookie; HttpOnly" });
         } else res.writeHead(401);
         res.end();
         return;
