@@ -743,3 +743,26 @@ def test_cargo_mutants_reject_incomplete_or_inconsistent_runs(tmp_path, fields):
     result = normalized_run(tmp_path, {"rust:ragon-airgapped": native})
     assert result.returncode == 2
     assert not result.stdout
+
+
+@pytest.mark.parametrize(
+    ("metric", "with_python", "heading"),
+    [
+        ("regions", False, "TypeScript branches / Rust regions"),
+        ("regions", True, "Python and TypeScript branches / Rust regions"),
+        ("branches", False, "Branches"),
+    ],
+)
+def test_heading_names_the_metric_of_the_typescript_rows(tmp_path, metric, with_python, heading):
+    write_rust_reports(tmp_path, "ragon-rs")
+    counts = {"lines": {"total": 20, "covered": 15}, "branches": {"total": 6, "covered": 3}}
+    summary = tmp_path / "typescript" / "coverage-summary.json"
+    summary.parent.mkdir()
+    summary.write_text(json.dumps({"total": counts, "/work/desktop/ui/src/a.ts": counts}))
+    command = [*TABLE, "--rust-json", tmp_path, "--rust-metric", metric]
+    command += ["--ts-json", f"ts:desktop-ui={summary}"]
+    if with_python:
+        command += ["--python-json", FIXTURE]
+    table = subprocess.check_output(command, text=True).splitlines()
+    assert table[0].split("\t")[3] == f"{heading} (covered/total)"
+    assert "ts:desktop-ui\t1\t15/20 (75.0%)\t3/6 (50.0%)\tunknown" in table

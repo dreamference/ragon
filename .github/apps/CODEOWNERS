@@ -938,6 +938,10 @@
 /desktop/ui/src/slowerMode.ts                @dreamference/desktop
 /desktop/ui/src/slowerMode.test.ts           @dreamference/desktop
 /tests/test_ask_conformance_fixture.py        @dreamference/quality
+/dreamference/vllm_server/model_gate_exec_entry.py    @dreamference/models @dreamference/nodes
+/dreamference/vllm_server/model_gate_exec_harness.py  @dreamference/models @dreamference/nodes
+/dreamference/vllm_server/model_gate_exec_registry.py @dreamference/models @dreamference/nodes
+/tests/test_model_gate_exec_registry.py          @dreamference/models @dreamference/nodes
 /tests/test_model_gate_control_content_length.py @dreamference/models @dreamference/nodes
 /tests/test_advisor_command.py                  @dreamference/nodes
 /tests/test_advisor_link_nan.py                  @dreamference/nodes
@@ -1050,6 +1054,8 @@
 /tests/fixtures/first_run/                       @dreamference/quality
 /tests/test_component_coverage.py           @dreamference/quality
 /tests/coverage/python_branch.json          @dreamference/quality
+/tests/coverage/typescript_electron.json    @dreamference/quality
+/tests/coverage/typescript_ui.json          @dreamference/quality
 /.github/workflows/google-service-container.yml @dreamference/web
 /tests/fixtures/google-service/                @dreamference/web
 /tests/test_release_desk_archive_sums.py          @dreamference/release
