@@ -228,7 +228,8 @@ def test_a_reset_account_must_set_a_new_password_at_its_next_sign_in(world):
     account(world, "t-real-reset")
     one_time = world["store"].reset_password("t-real-reset")
     status, data, _, _ = loopback(world).sign_in("t-real-reset", one_time)
-    assert status != 200 or "must_change" in data or "new password" in data.lower(), data
+    assert status == 400
+    assert json.loads(data)["error"]["code"] == "password_change_required"
     fresh = password()
     assert loopback(world).sign_in("t-real-reset", one_time, new_password=fresh)[0] == 200
     assert loopback(world).sign_in("t-real-reset", fresh)[0] == 200
@@ -267,15 +268,13 @@ def test_ten_wrong_tries_from_the_home_network_address_lock_it_and_a_forged_head
         # a guesser that rotates a forged forwarding address on every try
         guesser = Client(lan, world["port"], {"X-Forwarded-For": f"203.0.113.{n}"})
         guesser.sign_in("t-real-lock", password())
-    assert Client(lan, world["port"]).sign_in("t-real-lock", secret)[0] == 429, (
-        "a right password is refused while locked"
-    )
-    assert (
-        Client(lan, world["port"], {"X-Forwarded-For": "203.0.113.250"}).sign_in(
-            "t-real-lock", secret
-        )[0]
-        == 429
-    )
+    for headers in ({}, {"X-Forwarded-For": "203.0.113.250"}):
+        status, _, _, reply = Client(lan, world["port"], headers).sign_in("t-real-lock", secret)
+        assert status == 400, "a right password is refused while locked"
+        retry_after = next(
+            (value for name, value in reply.items() if name.lower() == "retry-after"), "0"
+        )
+        assert 0 < int(retry_after) <= 900
     assert loopback(world).sign_in("t-real-lock", secret)[0] == 200, (
         "the owner at the machine is never locked out"
     )
