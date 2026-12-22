@@ -244,8 +244,14 @@ const scenarios = {
       const watch = r => seen.push({ path: new URL(r.url()).pathname, status: r.status(), body: text(r) });
       context.on("response", watch);
       const refused = page.waitForResponse(r => new URL(r.url()).pathname === refusal && r.status() >= 400).then(() => true, () => false);
-      await page.goto("/?admin=dashboard");
+      await page.goto("/");
       check(`62 the ${what} stored token is refused`, await refused, JSON.stringify(seen.map(r => [r.path, r.status])));
+      const enterAdmin = page.getByRole("button", { name: "Admin", exact: true });
+      const prompt = page.getByRole("link", { name: "Sign in with your Ragon account" });
+      const chatVisible = await enterAdmin.waitFor({ timeout: 5000 }).then(async () => !(await prompt.isVisible()), () => false);
+      check(`62 with the ${what} stored token chat stays open outside Admin`, chatVisible);
+      if (chatVisible) await enterAdmin.click();
+      else await page.goto("/?admin=dashboard");
       check(`62 with the ${what} stored token Admin stays closed`, !(await adminUp(page, 8_000)), await page.evaluate(() => document.body.innerText.replace(/\s+/g, " ").slice(0, 160)));
       await page.waitForTimeout(3000); // an Admin that did open has asked for its data by now
       context.off("response", watch);
@@ -263,10 +269,13 @@ const scenarios = {
         (got.match(/eyJ[\w-]+\.[\w-]+\.[\w-]+|"(?:access|refresh)_token"\s*:\s*"(?!expired\.token\.value)[^"]+/g) || []).length;
       check(`62 no route hands the browser the server's account session (${what})`, old.status >= 400 && tokens === 0, `browser-session=${old.status} tokens_seen=${tokens}`);
 
-      const prompt = page.getByRole("link", { name: "Sign in with your Ragon account" });
       const offered = await prompt.waitFor({ timeout: 5000 }).then(() => true, () => false);
       check(`62 with the ${what} stored token the page prompts for sign-in`, offered);
       if (!offered) continue;
+      await page.getByRole("button", { name: "Back to chat" }).click();
+      check(`62 leaving Admin with the ${what} stored token returns to chat`,
+        await enterAdmin.waitFor({ timeout: 5000 }).then(async () => !(await prompt.isVisible()), () => false));
+      await enterAdmin.click();
       await prompt.click();
       await page.waitForURL(url => url.pathname === "/signin");
       await page.waitForSelector("#signin:not([hidden])");
