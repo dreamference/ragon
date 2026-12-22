@@ -13,6 +13,8 @@
 // `rg`); never the Codex app's analytics flag.
 
 import { command } from "./platform";
+import fs from "node:fs";
+import { parse } from "smol-toml";
 import path from "node:path";
 
 import { airgapped, airgappedOn, countsAsOn } from "./airgapped";
@@ -36,6 +38,8 @@ export interface ServerEvents {
 export interface AppServerOptions {
   /** Require `ragon` to resolve inside `resourcesPath` (unless `RAGON_BIN` is set), never `PATH` or user install dirs. */
   bundledOnly?: boolean;
+  /** The release this app is, for the update notice; without it the node is never asked. */
+  appVersion?: string;
 }
 
 /**
@@ -45,7 +49,19 @@ export interface AppServerOptions {
  */
 export type ServerObserver = (message: unknown, kind: "serverRequest" | "notification" | "response") => boolean;
 
+/** The desktop owns this opt-in under [features] in the user's config.toml. */
+function updateNoticeEnabled(home: string | null): boolean {
+  if (!home) return false;
+  try {
+    const config = parse(fs.readFileSync(path.join(home, "config.toml"), "utf8"));
+    return (config.features as Record<string, unknown> | undefined)?.desktop_update_notice === true;
+  } catch {
+    return false;
+  }
+}
+
 export class AppServer {
+  private updateVersion: string | null = null;
   private child: ChildProcess | null = null;
   private generation = 0;
   private approvalReviewAdvertised = false;
@@ -85,7 +101,7 @@ export class AppServer {
   /** Starts `ragon app-server` if it is not running. */
   start(): Started {
     const home = codexHome();
-    if (this.child) return { served_model: home ? servedModel(home) : null, slower_mode: home ? slowerMode(home) : null, started: false, ask_root: this.askRootFor(home), approve_for_me: this.approvalReviewAvailable(home), ...this.telemetry() };
+    if (this.child) return { served_model: home ? servedModel(home) : null, slower_mode: home ? slowerMode(home) : null, started: false, ask_root: this.askRootFor(home), update_version: this.updateVersion, approve_for_me: this.approvalReviewAvailable(home), ...this.telemetry() };
     const ragon = findRagon(this.resourcesPath, process.env, process.platform, { bundledOnly: this.options.bundledOnly });
     if (!ragon) throw new Error("ragon is not installed: build it with `ragon-admin codex build`, or install Ragon");
     const env: NodeJS.ProcessEnv = { ...process.env, LOG_FORMAT: "json", RUST_LOG: process.env.RUST_LOG ?? "warn" };
@@ -104,6 +120,10 @@ export class AppServer {
     this.approvalReviewHandshake = env.RAGON_DESKTOP_APPROVAL_REVIEW === "1"
       ? new Promise<void>((resolve) => { acknowledgeReview = resolve; })
       : null;
+    const updateNoticeVersion = updateNoticeEnabled(home) ? this.options.appVersion : undefined;
+    delete env.RAGON_DESKTOP_UPDATE_NOTICE_VERSION;
+    if (updateNoticeVersion) env.RAGON_DESKTOP_UPDATE_NOTICE_VERSION = updateNoticeVersion;
+    this.updateVersion = null;
     const generation = ++this.generation;
     const flags = ["-c", "features.code_mode_host=true"];
     if (env.RAGON_DESKTOP_APPROVAL_REVIEW === "1") {
@@ -123,6 +143,12 @@ export class AppServer {
           if (!this.approvalReviewAdvertised && acknowledgeReview && line === "ragon-desktop-approval-review-v1") {
             this.approvalReviewAdvertised = true;
             acknowledgeReview();
+            return;
+          }
+          const update = updateNoticeVersion && /^ragon-desktop-update: ([\w.+-]+)$/.exec(line);
+          if (update) {
+            this.updateVersion = update[1];
+            this.events.deliver({ channel: "desktop/update", payload: update[1] });
             return;
           }
           this.events.deliver({ channel: "work://stderr", payload: line });
