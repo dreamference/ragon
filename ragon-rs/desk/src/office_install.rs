@@ -279,8 +279,8 @@ impl OfficeInstaller {
         }
     }
 
-    /// Takes `--from <file>`: checks its digest, refuses a mismatch, and returns its kind.
-    fn local(&self, file: &Path, sha256: Option<&str>) -> Result<(PathBuf, Kind), String> {
+    /// Copies `--from <file>` into a private directory and verifies the copy used by the installer.
+    fn local(&self, home: &Path, file: &Path, sha256: Option<&str>) -> Result<(PathBuf, Kind, tempfile::TempDir), String> {
         if !file.is_file() {
             return Err(format!("{} is not a file", file.display()));
         }
@@ -295,11 +295,27 @@ impl OfficeInstaller {
             (None, Some(found)) => found,
             (None, None) => return Err(format!("no checksum for {name}: pass --sha256 <hex>")),
         };
-        let actual = fetch::sha256_file(file).map_err(|error| format!("{}: {error}", file.display()))?;
+        let mut builder = tempfile::Builder::new();
+        builder.prefix("office-local-");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(fs::Permissions::from_mode(0o700));
+        }
+        let stage = builder.tempdir_in(home)
+            .map_err(|error| format!("could not stage the LibreOffice installer: {error}"))?;
+        let staged = stage.path().join(file.file_name().unwrap_or_default());
+        {
+            let mut source = fs::File::open(file).map_err(|error| format!("{}: {error}", file.display()))?;
+            let mut copy = fs::File::create_new(&staged).map_err(|error| format!("{}: {error}", staged.display()))?;
+            std::io::copy(&mut source, &mut copy)
+                .map_err(|error| format!("could not stage {}: {error}", file.display()))?;
+        }
+        let actual = fetch::sha256_file(&staged).map_err(|error| format!("{}: {error}", staged.display()))?;
         if actual != expected {
             return Err(format!("{} does not match its checksum; nothing was installed", file.display()));
         }
-        Ok((file.to_path_buf(), kind))
+        Ok((staged, kind, stage))
     }
 
     /// Downloads the pinned file into `dir` (consent first) and returns it.
@@ -434,9 +450,15 @@ impl OfficeSource for OfficeInstaller {
         let download_dir = desk_root.join("office.download");
         let _ = fs::remove_dir_all(&download_dir);
         let outcome = (|| {
-            let (file, kind) = match &request.from {
-                Some(from) => self.local(from, request.sha256.as_deref())?,
-                None => self.download(env, request, &download_dir)?,
+            let (file, kind, _local_stage) = match &request.from {
+                Some(from) => {
+                    let (file, kind, stage) = self.local(&env.codex_home, from, request.sha256.as_deref())?;
+                    (file, kind, Some(stage))
+                }
+                None => {
+                    let (file, kind) = self.download(env, request, &download_dir)?;
+                    (file, kind, None)
+                }
             };
             fs::create_dir_all(desk_root).map_err(|error| error.to_string())?;
             match self.platform.os {
