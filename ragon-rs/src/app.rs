@@ -970,9 +970,13 @@ mod tests {
     /// A CA of its own (its certificate) and a TLS server for `localhost` under it.
     #[cfg(unix)]
     fn node_tls() -> (String, tokio_rustls::TlsAcceptor) {
-        use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
+        use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair};
         let mut authority = CertificateParams::new(Vec::new()).unwrap();
         authority.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        // Not the leaf's default name: a leaf issued by its own name reads as self-signed.
+        authority
+            .distinguished_name
+            .push(DnType::CommonName, "test node authority");
         let authority_key = KeyPair::generate().unwrap();
         let pem = authority.clone().self_signed(&authority_key).unwrap().pem();
         let key = KeyPair::generate().unwrap();
