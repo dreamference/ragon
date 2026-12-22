@@ -2413,7 +2413,7 @@ for (const host of ["web", "electron"]) {
   });
 }
 
-function syntheticKeysAdmin() {
+function syntheticKeysAdmin({ mintCatalogue } = {}) {
   const MISMATCH_MEMBER = "44444444-4444-4444-8444-444444444444";
   const OFFLINE_MEMBER = "55555555-5555-4555-8555-555555555555";
   const UID_ANA = "0123456789abcdef0123456789abcdef";
@@ -2421,6 +2421,7 @@ function syntheticKeysAdmin() {
   const KREF_ANA = "11112222333344445555666677778888";
   const KREF_BO = "9999aaaabbbbccccddddeeeeffff0000";
   const PLANTED_RAW_KEY = `sk-ragon-${"q".repeat(43)}`;
+  const MINTED_VALUE = "synthetic-once-value";
   const PLANTED_HASH = "e".repeat(64);
   const tokens = new Map();
   let tokenSeq = 0;
@@ -2628,6 +2629,7 @@ function syntheticKeysAdmin() {
             "admin.key.revoke": { risk: "change" },
             "node.user.list": { risk: "read" },
             "node.user.stop": { risk: "risky" },
+            ...mintCatalogue,
           },
           messages: {},
         });
@@ -2648,6 +2650,9 @@ function syntheticKeysAdmin() {
         return ok({ items: [] });
       }
       case "admin/stepUp": {
+        if (message.action === "admin.key.mint" && message.password !== "sample-proof") {
+          return { status: 403, body: { error: "bad password" } };
+        }
         if (!message.password) return { status: 403, body: { error: "bad password" } };
         const tok = `keys-step-${++tokenSeq}`;
         tokens.set(tok, `${message.node}:${message.action}:${message.inputsHash}`);
@@ -2748,6 +2753,19 @@ function syntheticKeysAdmin() {
             },
           });
         }
+        if (message.action === "admin.key.mint") {
+          const inputsHash = createHash("sha256").update(JSON.stringify(message.inputs)).digest("hex");
+          if (message.node !== PRIMARY || tokens.get(message.stepUp) !== `${PRIMARY}:admin.key.mint:${inputsHash}`) {
+            return { status: 428, body: { stepUp: "required", risk: "danger" } };
+          }
+          tokens.delete(message.stepUp);
+          const { name, scope, actions, expires } = message.inputs;
+          if (!Array.isArray(actions) || expires !== "90d" || scope !== "admin") return { status: 400, body: { ok: false } };
+          adminKeys.push({
+            name, key: name, scope, actions, created: 1_764_750_000, expires: 1_772_526_000, revocable: true,
+          });
+          return ok({ ok: true, risk: "danger", result: { ok: true, once: { key: MINTED_VALUE } } });
+        }
         if (message.action === "admin.key.revoke") {
           const keyName = message.inputs?.key;
           const found = adminKeys.find(item => item.key === keyName);
@@ -2771,11 +2789,58 @@ function syntheticKeysAdmin() {
     runCalls,
     MISMATCH_MEMBER,
     OFFLINE_MEMBER,
+    MINTED_VALUE,
     PLANTED_RAW_KEY,
     PLANTED_HASH,
     primaryFpLeaf,
     memberFpLeaf,
   };
+}
+
+async function stubKeysRenderer(page, origin, host, fixture, wirePayloads) {
+  await page.exposeFunction("answerKeysAdmin", message => {
+    const out = fixture.answer(message);
+    wirePayloads.push(JSON.stringify(out));
+    return out;
+  });
+  await page.route("**/*", async route => {
+    const request = route.request();
+    const url = new URL(request.url());
+    if (url.origin !== origin) return route.abort();
+    if (url.pathname === "/ragon/v1/users/me") return route.fulfill({ json: { role: "admin", username: "ana" } });
+    if (url.pathname.startsWith("/api/admin/") && host === "web") {
+      const { status, body } = await answerWeb(fixture, request);
+      wirePayloads.push(JSON.stringify(body));
+      return route.fulfill({ status, json: body });
+    }
+    if (/^\/(api|ragon)\//.test(url.pathname)) return route.abort();
+    return route.continue();
+  });
+  await page.addInitScript(hostName => {
+    window.ragonWindowType = hostName;
+    localStorage.setItem("ragon.account.token", "sample-session");
+    localStorage.setItem("ragon.prefs", JSON.stringify({ welcomed: true }));
+    window.electronBridge = {
+      async sendMessageFromView(message) {
+        if (message.type === "prefs/read") return { welcomed: true };
+        if (hostName === "web" && message.type === "work/start") return { started: true, served_model: null };
+        if (message.type === "work/send") {
+          const { id } = message.message;
+          if (id !== undefined) window.postMessage({ channel: "work://message", payload: { id, result: { data: [] } } });
+          return;
+        }
+        if (message.type === "account/state") {
+          return {
+            reachable: true, accounts: true, signedIn: true, user: "ana",
+            role: "admin", lang: "en", text: {}, local: false, apiKey: false,
+          };
+        }
+        if (hostName === "electron" && message.type.startsWith("admin/")) return window.answerKeysAdmin(message);
+        throw new Error(`Unexpected host message ${message.type}`);
+      },
+    };
+  }, host);
+
 }
 
 for (const host of ["web", "electron"]) {
@@ -2786,49 +2851,7 @@ for (const host of ["web", "electron"]) {
     const wirePayloads = [];
     page.setDefaultTimeout(25000);
     try {
-      await page.exposeFunction("answerKeysAdmin", message => {
-        const out = fixture.answer(message);
-        wirePayloads.push(JSON.stringify(out));
-        return out;
-      });
-      await page.route("**/*", async route => {
-        const request = route.request();
-        const url = new URL(request.url());
-        if (url.origin !== origin) return route.abort();
-        if (url.pathname === "/ragon/v1/users/me") return route.fulfill({ json: { role: "admin", username: "ana" } });
-        if (url.pathname.startsWith("/api/admin/") && host === "web") {
-          const { status, body } = await answerWeb(fixture, request);
-          wirePayloads.push(JSON.stringify(body));
-          return route.fulfill({ status, json: body });
-        }
-        if (/^\/(api|ragon)\//.test(url.pathname)) return route.abort();
-        return route.continue();
-      });
-      await page.addInitScript(hostName => {
-        window.ragonWindowType = hostName;
-        localStorage.setItem("ragon.account.token", "sample-session");
-        localStorage.setItem("ragon.prefs", JSON.stringify({ welcomed: true }));
-        window.electronBridge = {
-          async sendMessageFromView(message) {
-            if (message.type === "prefs/read") return { welcomed: true };
-            if (hostName === "web" && message.type === "work/start") return { started: true, served_model: null };
-            if (message.type === "work/send") {
-              const { id } = message.message;
-              if (id !== undefined) window.postMessage({ channel: "work://message", payload: { id, result: { data: [] } } });
-              return;
-            }
-            if (message.type === "account/state") {
-              return {
-                reachable: true, accounts: true, signedIn: true, user: "ana",
-                role: "admin", lang: "en", text: {}, local: false, apiKey: false,
-              };
-            }
-            if (hostName === "electron" && message.type.startsWith("admin/")) return window.answerKeysAdmin(message);
-            throw new Error(`Unexpected host message ${message.type}`);
-          },
-        };
-      }, host);
-
+      await stubKeysRenderer(page, origin, host, fixture, wirePayloads);
       await page.goto(`${origin}/`);
       const button = name => page.getByRole("button", { name, exact: true });
       const link = name => page.getByRole("link", { name, exact: true });
@@ -2919,6 +2942,77 @@ for (const host of ["web", "electron"]) {
         assert.equal(blob.includes(fixture.PLANTED_HASH), false);
         assert.equal(blob.includes("-----BEGIN"), false);
       }
+    } finally {
+      await page.close();
+    }
+  });
+}
+for (const host of ["web", "electron"]) {
+  test(`#430 Admin API key mint in the ${host} renderer`, async () => {
+    const page = await browser.newPage({ bypassCSP: true });
+    const origin = new URL(server.resolvedUrls.local[0]).origin;
+    const ids = ["admin.key.mint", "admin.key.list", "cert.list", "dashboard.summary",
+      "backup.set", "forge.off", "node.user.remove", "airgap.set", "fleet.run"];
+    const mintCatalogue = Object.fromEntries(ids.map(id => [id, policy.adminActions.actions[id]]));
+    const fixture = syntheticKeysAdmin({ mintCatalogue });
+    page.setDefaultTimeout(5000);
+    const mintLabel = "Create Admin API key";
+    const mintCalls = () => fixture.runCalls.filter(call => call.action === "admin.key.mint");
+    try {
+      await stubKeysRenderer(page, origin, host, fixture, []);
+      const enabled = process.env.VITE_ADMIN_KEY_MINT === "1";
+      await page.goto(`${origin}/?admin=keys`);
+      await page.getByText("ops-audit", { exact: true }).waitFor();
+      const form = page.getByRole("region", { name: mintLabel });
+      if (!enabled) {
+        assert.equal(await form.count(), 0, "the default switch hides the mint form");
+        return;
+      }
+
+      await page.getByLabel("Target node").selectOption(MEMBER);
+      await page.getByText(`Verified node UUID: ${MEMBER}`).waitFor();
+      await form.waitFor();
+      const scope = form.getByLabel("Scope");
+      const actions = form.getByLabel("Allowed actions");
+      const options = () => actions.locator("option").allTextContents();
+      assert.deepEqual(await options(), ["cert.list", "dashboard.summary"]);
+      await actions.selectOption(["cert.list"]);
+      await scope.selectOption("operate");
+      assert.deepEqual(await actions.evaluate(el => Array.from(el.selectedOptions)), []);
+      assert.deepEqual(await options(), ["backup.set", "cert.list", "dashboard.summary", "forge.off"]);
+      await scope.selectOption("admin");
+      assert.deepEqual(await options(), ["backup.set", "cert.list", "dashboard.summary", "forge.off", "node.user.remove"]);
+      await actions.selectOption(["cert.list", "node.user.remove"]);
+
+      await form.getByLabel("Admin key name").fill("sample-minted-key");
+      const expiry = form.getByLabel("Expires after");
+      await expiry.fill("91d");
+      const create = form.getByRole("button", { name: mintLabel, exact: true });
+      await create.click();
+      await form.getByRole("alert").waitFor();
+      assert.equal(await page.getByRole("dialog").count(), 0);
+      assert.equal(mintCalls().length, 0);
+
+      await expiry.fill("90d");
+      await create.click();
+      const confirmation = page.getByRole("dialog", { name: mintLabel });
+      const confirm = confirmation.getByRole("button", { name: `${mintLabel} on Primary`, exact: true });
+      assert.equal(await confirm.isDisabled(), true);
+      assert.equal(mintCalls().length, 0);
+      await confirmation.locator('input[type="password"]').fill("sample-proof");
+      await confirm.click();
+
+      const once = page.getByRole("dialog", { name: "Shown once" });
+      await once.locator("output").waitFor();
+      assert.equal(await once.locator("output").textContent(), fixture.MINTED_VALUE);
+      assert.deepEqual(mintCalls(), [{
+        node: PRIMARY, action: "admin.key.mint",
+        inputs: { name: "sample-minted-key", actions: ["cert.list", "node.user.remove"], expires: "90d", scope: "admin" },
+      }]);
+      await once.getByRole("button", { name: "Close", exact: true }).click();
+      assert.equal((await page.locator("body").innerText()).includes(fixture.MINTED_VALUE), false);
+      await page.getByText("sample-minted-key", { exact: true }).waitFor();
+      assert.equal(fixture.runCalls.at(-1).action, "cert.list");
     } finally {
       await page.close();
     }

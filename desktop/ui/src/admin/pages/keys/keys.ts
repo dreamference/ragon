@@ -118,12 +118,17 @@ export interface MockKeysState {
   adminKeysUnavailable?: boolean;
 }
 
+export const ADMIN_KEY_MINT = "admin.key.mint";
+export const ADMIN_KEY_SCOPES = ["read", "operate", "admin"] as const;
+export type AdminKeyScope = typeof ADMIN_KEY_SCOPES[number];
+
 const KEYS_ACTION_IDS = new Set([
   "cert.list",
   "cert.renew",
   "cert.revoke",
   "admin.key.list",
   "admin.key.revoke",
+  ADMIN_KEY_MINT,
 ]);
 
 export function isKeysActionId(actionId: string): boolean {
@@ -159,6 +164,21 @@ export const keysActions: Action[] = [
     command: () => "",
   },
 ];
+
+export const adminKeyMintAction: Action = {
+  id: ADMIN_KEY_MINT,
+  area: "keys",
+  get label() { return keysText.mintLabel; },
+  risk: "danger",
+  inputs: {
+    name: { get label() { return keysText.adminKeyField; }, kind: "name" },
+    scope: { get label() { return keysText.mintScope; }, kind: [...ADMIN_KEY_SCOPES] },
+    actions: { get label() { return keysText.mintActions; }, kind: "list:action" },
+    expires: { get label() { return keysText.mintExpiry; }, kind: "duration:90d" },
+  },
+  effect: (node, inputs) => keysText.mintEffect(String(inputs.name ?? ""), node),
+  command: () => "",
+};
 
 export const mockKeysStopAction: Action = {
   id: "node.user.stop",

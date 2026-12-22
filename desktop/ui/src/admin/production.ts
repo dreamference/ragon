@@ -39,6 +39,9 @@ import {
   sidecarsActions,
 } from "./pages/sidecars/sidecars";
 import {
+  ADMIN_KEY_MINT,
+  ADMIN_KEY_SCOPES,
+  adminKeyMintAction,
   isKeysActionId,
   keysActions,
   registerKeysHelp,
@@ -708,6 +711,21 @@ function allowsOnce(request: Request): boolean {
   return false;
 }
 
+function onceValues(request: Request, raw: unknown): Record<string, string> | undefined {
+  if (raw == null) return undefined;
+  if (request.action === ADMIN_KEY_MINT) {
+    const { key } = object(raw);
+    return typeof key === "string" && key ? { key } : undefined;
+  }
+  if (!allowsOnce(request)) return undefined;
+  return Object.fromEntries(Object.entries(object(raw)).filter(
+    (entry): entry is [string, string] => typeof entry[1] === "string",
+  ));
+}
+
+// Release switch for the Keys pane in the shared Web and Electron renderer.
+const ADMIN_KEY_MINT_IN_APP = import.meta.env.VITE_ADMIN_KEY_MINT === "1";
+
 /** Every action the shell presents on a page (the Ask reference's page side reads this list). */
 export const presentedActions = (): Action[] =>
   [summary, ...groupActions, ...backupActions, ...accountsActions, ...signinActions, ...forgeActions, ...developerActions, ...hostActions, ...sidecarsActions, ...keysActions, ...mountedActions, usage, ...settingsActions, ...nodePages];
@@ -944,7 +962,7 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
       ? String(nextInventory.primary)
       : nextNodes[0].id;
     actions = object(nextCatalogue.actions);
-    available = presentedActions().filter(
+    available = [...presentedActions(), ...(ADMIN_KEY_MINT_IN_APP && accounts ? [adminKeyMintAction] : [])].filter(
       action => Object.hasOwn(actions, action.id) && object(actions[action.id]).risk === action.risk,
     );
     available.push(...catalogueForms(actions, available, nextNodes));
@@ -1170,9 +1188,16 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
       sourceInFlight.set(node, pending);
       return pending;
     },
-    catalogue: node => available.filter(action => (!["placement.show", "placement.set", "node.drain", "node.undrain", "node.primary"].includes(action.id) || node === primary)
+    catalogue: node => available.filter(action => (action.id !== ADMIN_KEY_MINT || node === primary) && (!["placement.show", "placement.set", "node.drain", "node.undrain", "node.primary"].includes(action.id) || node === primary)
       && (!["node.drain", "node.undrain"].includes(action.id) || !releasedPolicy.adminActions.actions[action.id]?.planned)
       && (action.id !== "placement.set" || Object.hasOwn(actions, "placement.show")) && (!action.id.startsWith("chat.group.") || node === inventory.primary) && allowsDeveloperAction(action.id, nodeSources.get(node) ?? null)),
+    adminKeyGrants: scope => Object.entries<AdminRoute>(ADMIN_ROUTES).filter(([id, route]) => {
+      if (route.binding !== "catalogue" || !route.scope || !Object.hasOwn(actions, id)) return false;
+      const policy = object(actions[id]);
+      return policy.noKey !== true && policy.root === "none" && policy.inherit === undefined &&
+        (!route.destructive || scope === "admin") &&
+        ADMIN_KEY_SCOPES.indexOf(route.scope) <= ADMIN_KEY_SCOPES.indexOf(scope);
+    }).map(([id]) => id).sort(),
     picks: (node, list) => picks.get(JSON.stringify([node, list])) ?? [],
     async fetchPicks(node, list) {
       known(node);
@@ -1275,9 +1300,7 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
           return { job: body.id, summary: en.started };
         }
         if (typeof body.summary === "string" && typeof body.changed === "boolean") {
-          const once = !allowsOnce(request) || body.once == null ? undefined : Object.fromEntries(Object.entries(object(body.once)).filter(
-            (entry): entry is [string, string] => typeof entry[1] === "string",
-          ));
+          const once = onceValues(request, body.once);
           return {
             summary: body.summary,
             ...(once && Object.keys(once).length ? { once } : {}),
@@ -1303,9 +1326,7 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
         return { job: body.job, summary: en.started };
       }
       const result = object(body.result);
-      const once = !allowsOnce(request) || result.once == null ? undefined : Object.fromEntries(Object.entries(object(result.once)).filter(
-        (entry): entry is [string, string] => typeof entry[1] === "string",
-      ));
+      const once = onceValues(request, result.once);
       return {
         summary: typeof result.summary === "string" ? result.summary : "",
         ...(object(actions[request.action]).risk === "read" && result.fields != null ? { fields: object(result.fields) } : {}),

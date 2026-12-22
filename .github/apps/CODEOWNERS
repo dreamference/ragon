@@ -763,6 +763,7 @@
 /desktop/ui/src/admin/pages/host/                 @dreamference/desktop
 /desktop/ui/src/admin/pages/sidecars/             @dreamference/desktop
 /desktop/ui/src/admin/pages/keys/                 @dreamference/desktop
+/desktop/ui/src/admin/pages/keys/AdminKeyMintForm.tsx @dreamference/desktop
 /desktop/ui/src/admin/ask/                        @dreamference/desktop
 /desktop/ui/src/admin/ask/AskBox.test.tsx          @dreamference/desktop
 /desktop/ui/src/admin/ask/mode.test.tsx            @dreamference/desktop
