@@ -131,7 +131,10 @@ def test_native_session_reads_claude_files_at_the_configured_scope(server, tmp_p
     """Check the outbound prompt for instructions, rules, hook context and the skill catalogue."""
     binary = Path(os.environ["RAGON_BIN"]).resolve() if "RAGON_BIN" in os.environ else None
     if binary is None:
-        pytest.skip("set RAGON_BIN to the launcher built from this checkout")
+        message = "set RAGON_BIN to the launcher built from this checkout"
+        if os.environ.get("RAGON_RELEASE_GATE") == "1":
+            pytest.fail(message)
+        pytest.skip(message)
     assert binary.is_file(), binary
 
     home = tmp_path / "home"
