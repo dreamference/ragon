@@ -3431,7 +3431,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const titleRow = HOST === "electron" && !POPOUT;
   const navButtons = (
     <>
-      {settingsOpen ? null : <button className="icon sidebar-toggle" aria-label={prefs.sidebarHidden ? "Show sidebar" : "Hide sidebar"} title={`${prefs.sidebarHidden ? "Show" : "Hide"} sidebar (${shortcutLabel("toggleSidebar")})`} onClick={commands.toggleSidebar}><Icon name="panelLeft" size={18} strokeWidth={1.75} /></button>}
+      {settingsOpen ? null : <button className="icon sidebar-toggle" aria-label={prefs.sidebarHidden ? "Show sidebar" : "Hide sidebar"} title={`${prefs.sidebarHidden ? "Show" : "Hide"} sidebar (${shortcutLabel("toggleSidebar")})`} onClick={commands.toggleSidebar}><Icon name="panelLeft" size={18} /></button>}
       <button className="icon nav-button" aria-label="Back" title={`Back (${shortcutLabel("back")})`} disabled={!places.canGoBack} onClick={commands.back}><Icon name="chevronLeft" size={16} /></button>
       <button className="icon nav-button" aria-label="Forward" title={`Forward (${shortcutLabel("forward")})`} disabled={!places.canGoForward} onClick={commands.forward}><Icon name="chevronRight" size={16} /></button>
     </>
@@ -3641,7 +3641,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
 
       <main className={`thread-pane${!selected && canCompose ? " home" : ""}${incognitoShown || (view === "ask" && !selected && incognitoNext) ? " incognito" : ""}`}>
         <header className="bar" onDoubleClick={() => HOST === "electron" && bridge.windowControl("maximize").catch(() => {})}>
-          <button className="icon menu-toggle" aria-label={desktopText("chats")} onClick={() => setDrawer(!drawer)}><Icon name="panelLeft" size={20} strokeWidth={1.75} /></button>
+          <button className="icon menu-toggle" aria-label={desktopText("chats")} onClick={() => setDrawer(!drawer)}><Icon name="panelLeft" size={20} /></button>
           {titleRow ? null : navButtons}
           {selected && !incognitoShown ? <span className="title-icon" title={view === "work" ? selected.thread.cwd || undefined : undefined}><Icon name="folder" size={16} /></span> : null}
           {headerTitle ? <span className="title">{headerTitle}</span> : null}
@@ -4552,7 +4552,7 @@ function Item({ item, folded, progress, onOpenOutput, onUndo }: { item: ThreadIt
               <summary><Icon name="fileDiff" size={14} />{change.kind.type === "add" ? "Added" : change.kind.type === "delete" ? "Deleted" : "Edited"} <code data-path={at(change.path)}>{change.path}</code><DiffStat text={change.diff} />
                 {files && change.kind.type !== "delete" ? (
                   <button className="icon open-file" title="Open in a tab" aria-label={`Open ${change.path} in a tab`}
-                    onClick={(event) => { event.preventDefault(); files.open(at(change.path), null); }}><Icon name="file" size={13} /></button>
+                    onClick={(event) => { event.preventDefault(); files.open(at(change.path), null); }}><Icon name="file" size={14} /></button>
                 ) : null}
                 {onUndo || files?.viewChanges ? (
                   <span className="edit-card-actions">
