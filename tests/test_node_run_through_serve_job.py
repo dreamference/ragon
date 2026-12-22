@@ -1,19 +1,18 @@
-"""`ragon-admin node run / fetch` driven through the real `serve-job` over an SSH stand-in (audit row 137).
+"""Drive node jobs through the forced SSH command with real Git and bubblewrap.
 
-Only the transport is a stand-in: a `ssh` program first on PATH that hands the request it was given
-to `NodeServe.serve` (as sshd does through the forced command, in `SSH_ORIGINAL_COMMAND`) in a
-separate process with its own home. Everything else is the shipped code on both sides: the client's
-`git push` of `refs/jobs/<id>` into the node's bare job repository through `git-receive-pack`, the
-base64 `job-submit` request, the job run in a real `bwrap` worktree, and the result branch brought
-back through `git-upload-pack`. The server process replaces only what the node's own load policy
-reads (other jobs on this machine) and the `systemd-run` unit launch, which a thread stands in for.
+The SSH stand-in passes the command unchanged to NodeServe.serve in a process with its own
+home. A worker thread substitutes for the user unit and runs the real job executor. For
+cancellation, the systemctl stand-in delivers the stop to a waiting disposable job.
 """
 
+import json
 import os
 import shutil
 import subprocess
 import sys
 import textwrap
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -24,13 +23,17 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 SERVER = textwrap.dedent(
     """
-    import os, sys, threading
+    import os, sys
+    from concurrent.futures import ThreadPoolExecutor
+    from pathlib import Path
     from dreamference.node import NodeJob
     from dreamference.node.node_serve import NodeServe
     from dreamference.night_shift.night_shift_host import NightShiftHost
     from dreamference.night_shift.night_shift_queue import NightShiftQueue
 
-    NodeJob.USE_UNIT = False
+    request = os.environ["SSH_ORIGINAL_COMMAND"]
+    NodeJob.USE_UNIT = request.startswith("job-cancel ")
+    NodeJob.node_airgap_level = classmethod(lambda cls: "on")
     NightShiftHost.heavy_jobs = classmethod(lambda cls: [])
     NightShiftHost.mem_available_bytes = classmethod(lambda cls: 64 * 1024**3)
     NightShiftQueue.runner_active = classmethod(lambda cls: False)
@@ -38,25 +41,54 @@ SERVER = textwrap.dedent(
 
     def submit(cls, request, admin):
         record = real_submit(cls, request, admin)
-        threading.Thread(target=NodeJob.execute, args=(record["id"],), daemon=True).start()
+        workers.submit(NodeJob.execute, record["id"])
         return record
 
     NodeJob.submit = classmethod(submit)
-    raise SystemExit(NodeServe.serve(os.environ.get("SSH_ORIGINAL_COMMAND"), None))
+    with ThreadPoolExecutor(max_workers=1) as workers:
+        code = NodeServe.serve(request)
+    if request.startswith("job-submit ") and (Path.home() / "disconnect").exists() and code == 0:
+        # Simulate the connection dropping before the sender gets the job's exit status.
+        code = 255
+    raise SystemExit(code)
     """
 )
 
 SHIM = """#!/bin/sh
 # The last word ssh is given is the request sshd would put in SSH_ORIGINAL_COMMAND.
 for last; do :; done
-SSH_ORIGINAL_COMMAND="$last" HOME="$SERVER_HOME" CODEX_HOME="$SERVER_HOME/.ragon" \\
-  PYTHONPATH="$REPO_ROOT" exec "$SERVER_PYTHON" "$SERVER_SCRIPT"
+exec env -i SSH_ORIGINAL_COMMAND="$last" HOME="$SERVER_HOME" CODEX_HOME="$SERVER_HOME/.ragon" \\
+  PATH="$SERVER_BIN:/usr/bin:/bin" GIT_CONFIG_NOSYSTEM=1 PYTHONPATH="$REPO_ROOT" \\
+  "$SERVER_PYTHON" "$SERVER_SCRIPT"
+"""
+
+SYSTEMCTL_SHIM = """#!/bin/sh
+[ "$#" = 3 ] && [ "$1" = --user ] && [ "$2" = stop ] || exit 2
+case "$3" in
+    ragon-job-????????-????-???.service) ;;
+    *) exit 2 ;;
+esac
+job=${3#ragon-job-}
+job=${job%.service}
+touch "$CODEX_HOME/jobs/$job/tree/stop"
+"""
+
+WAIT_FOR_STOP = """
+echo ready-to-cancel
+while [ ! -f stop ]; do sleep 0.05; done
+rm stop
+echo stop-received
+exit 7
 """
 
 
 @pytest.fixture
 def node_over_ssh_stand_in(tmp_path, monkeypatch):
+    if sys.platform != "linux":
+        pytest.skip("node job execution requires Linux")
     if not shutil.which("bwrap") or not shutil.which("git"):
+        if os.environ.get("RAGON_REQUIRE_NODE_JOB_SANDBOX") == "1":
+            pytest.fail("bwrap and git are needed")
         pytest.skip("bwrap and git are needed")
     probe = subprocess.run(
         [
@@ -72,18 +104,29 @@ def node_over_ssh_stand_in(tmp_path, monkeypatch):
             "true",
         ],
         capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
     )
     if probe.returncode != 0:
-        pytest.skip("this machine does not allow bubblewrap user namespaces")
+        reason = f"bubblewrap user namespaces unavailable: {probe.stderr.strip()}"
+        if os.environ.get("RAGON_REQUIRE_NODE_JOB_SANDBOX") == "1":
+            pytest.fail(reason)
+        pytest.skip(reason)
     server_home = tmp_path / "server-home"
     server_home.mkdir()
     (tmp_path / "server.py").write_text(SERVER)
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    (bin_dir / "ssh").write_text(SHIM)
-    (bin_dir / "ssh").chmod(0o755)
+    for name, script in (("ssh", SHIM), ("systemctl", SYSTEMCTL_SHIM)):
+        executable = bin_dir / name
+        executable.write_text(script)
+        executable.chmod(0o755)
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("SERVER_HOME", str(server_home))
+    monkeypatch.setenv("SERVER_BIN", str(bin_dir))
+    monkeypatch.setenv("GIT_SSH_VARIANT", "ssh")
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     monkeypatch.setenv("REPO_ROOT", str(REPO_ROOT))
     monkeypatch.setenv("SERVER_PYTHON", sys.executable)
     monkeypatch.setenv("SERVER_SCRIPT", str(tmp_path / "server.py"))
@@ -138,3 +181,79 @@ def test_node_run_returns_the_jobs_own_exit_code(node_over_ssh_stand_in, capfd):
     repo, _git, _home = node_over_ssh_stand_in
     assert NodeJobSender.run("member-1", ["bash", "-c", "exit 7"], cwd=str(repo)) == 7
     capfd.readouterr()
+
+
+@pytest.mark.loopback_ssh
+def test_node_fetch_recovers_the_branch_and_output_after_ssh_disconnect(
+    node_over_ssh_stand_in, capfd
+):
+    repo, git, server_home = node_over_ssh_stand_in
+    (server_home / "disconnect").touch()
+    code = NodeJobSender.run(
+        "member-1",
+        [
+            "sh",
+            "-c",
+            'printf "%s\n" "$1" >> data.txt; mkdir artifacts; cp data.txt artifacts/result.txt',
+            "job",
+            "two words; 'still one argument'",
+        ],
+        out="artifacts",
+        cwd=str(repo),
+    )
+    captured = capfd.readouterr()
+    assert code == 255, captured.out + captured.err
+    (sent,) = NodeJobSender.sent_dir().glob("*.json")
+    job_id = sent.stem
+    jobs = server_home / ".ragon" / "jobs"
+    (bare,) = (jobs / "repos").glob("*.git")
+    assert git(f"--git-dir={bare}", "rev-parse", f"refs/jobs/{job_id}") == git("rev-parse", "HEAD")
+    assert not git("branch", "--list", "job/*")
+    assert not NodeJobSender.received_dir(job_id).exists()
+
+    record = jobs / job_id / "record.json"
+    assert not json.loads(record.read_text()).get("fetched")
+    assert NodeJobSender.fetch(job_id) == 0
+    expected = "one\ntwo words; 'still one argument'\n"
+    assert git("show", f"job/{job_id}:data.txt") == expected
+    assert (NodeJobSender.received_dir(job_id) / "artifacts" / "result.txt").read_text() == expected
+    assert json.loads(record.read_text())["fetched"]
+
+
+@pytest.mark.loopback_ssh
+def test_node_cancel_stops_a_running_job_and_logs_replay_its_output(node_over_ssh_stand_in, capfd):
+    repo, _git, server_home = node_over_ssh_stand_in
+    jobs = server_home / ".ragon" / "jobs"
+    with ThreadPoolExecutor(max_workers=1) as workers:
+        run = workers.submit(
+            NodeJobSender.run,
+            "member-1",
+            ["timeout", "20", "sh", "-c", WAIT_FOR_STOP],
+            cwd=str(repo),
+        )
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline and not run.done():
+            log = next(
+                (
+                    path
+                    for path in jobs.glob("*/output.log")
+                    if "ready-to-cancel" in path.read_text()
+                ),
+                None,
+            )
+            if log is not None:
+                break
+            time.sleep(0.05)
+        else:
+            pytest.fail(f"the job never became ready to cancel: {capfd.readouterr()}")
+
+        job_id = log.parent.name
+        assert NodeJobSender.cancel(job_id) == 0
+        assert run.result(timeout=25) != 0
+
+    record = json.loads((log.parent / "record.json").read_text())
+    assert record["status"] == "cancelled"
+    assert record["exit_code"] == 7
+    capfd.readouterr()
+    assert NodeJobSender.logs(job_id) == 7
+    assert capfd.readouterr().out == "ready-to-cancel\nstop-received\n"
