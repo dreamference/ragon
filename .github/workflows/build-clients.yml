@@ -287,6 +287,16 @@ jobs:
           (cd "$work/supervisor" && CARGO_TARGET_DIR="$work/target" cargo test --release) || code=$?
           rm -rf "$work"
           exit "$code"
+      - name: Native user LaunchAgent lifecycle
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        timeout-minutes: 10
+        run: |
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          cp -R ragon-rs/supervisor ragon-rs/node-package "$work/"
+          cd "$work/supervisor"
+          export RAGON_LAUNCHAGENT_TEST_LAUNCHER="$RAGON_BIN/ragon"
+          cargo test --release --test drills user_launchagent_starts_and_removes_the_stand_in -- --exact --ignored --nocapture
       # The launcher's serve-job glue (src/node_job_macos.rs), in the export, V8 and target
       # directory the build used, so the tests reuse its crates.
       - name: Launcher node job tests
