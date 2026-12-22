@@ -22,6 +22,13 @@ const out = path.join(__dirname, "..", "out");
 const exe = packagedAppExecutable(out);
 test.skip(process.env.RAGON_REAL_E2E !== "1", "the packaged-app specs only (RAGON_REAL_E2E=1, after `npm run package`)");
 
+// The app-server also sends requests of its own (the memory agent, with the same tools), and one can
+// reach the stub first; only the request carrying the typed message is the thread under test.
+function asksFor(request: Record<string, unknown>, prompt: string): boolean {
+  const input = Array.isArray(request.input) ? (request.input as { role?: string; content?: { text?: string }[] }[]) : [];
+  return input.some((item) => item.role === "user" && Array.isArray(item.content) && item.content.some((part) => part.text === prompt));
+}
+
 async function switchToWork(page: Page): Promise<void> {
   const modeButton = page.getByRole("button", { name: "Mode", exact: true });
   await expect(modeButton).toBeVisible({ timeout: 90_000 });
@@ -78,7 +85,8 @@ test.describe("Work command approval and Read only against the real ragon app-se
       justification: "Write target.txt with approval",
     };
     let doneText = "done-deny";
-    stub = await startStub((req) => shellCallItem(req, nextCall) ?? messageItem(doneText));
+    let prompt = "Write target.txt first try";
+    stub = await startStub((req) => (asksFor(req, prompt) ? shellCallItem(req, nextCall) : null) ?? messageItem(doneText));
 
     const { page, home } = await launchWorkApp(stub.url, { shellApprovalDeny: true });
     await switchToWork(page);
@@ -90,7 +98,7 @@ test.describe("Work command approval and Read only against the real ragon app-se
 
     // Turn 1: escalated shell write raises an approval card; before answering, and after Deny, the file does not exist.
     // If the approval reply were auto-approved, either `.approval` would never stay waiting or `target.txt` would be written.
-    await composer.fill("Write target.txt first try");
+    await composer.fill(prompt);
     await page.getByRole("button", { name: "Send", exact: true }).click();
 
     const card = page.locator(".approval", { hasText: "Run this command?" });
@@ -110,7 +118,8 @@ test.describe("Work command approval and Read only against the real ragon app-se
       sandboxPermissions: "require_escalated",
       justification: "Write target.txt after approval",
     };
-    await composer.fill("Write target.txt second try");
+    prompt = "Write target.txt second try";
+    await composer.fill(prompt);
     await page.getByRole("button", { name: "Send", exact: true }).click();
 
     const secondCard = page.locator(".approval", { hasText: "Run this command?" });
@@ -126,20 +135,23 @@ test.describe("Work command approval and Read only against the real ragon app-se
 
   test("Deny is off by default: the card offers Allow once and Stop the turn until Settings switches it on", async () => {
     test.setTimeout(240_000);
+    const prompt = "Write switch.txt";
     stub = await startStub(
       (req) =>
-        shellCallItem(req, {
-          command: "printf 'written-by-shell' > switch.txt",
-          sandboxPermissions: "require_escalated",
-          justification: "Write switch.txt with approval",
-        }) ?? messageItem("done-switch"),
+        (asksFor(req, prompt)
+          ? shellCallItem(req, {
+              command: "printf 'written-by-shell' > switch.txt",
+              sandboxPermissions: "require_escalated",
+              justification: "Write switch.txt with approval",
+            })
+          : null) ?? messageItem("done-switch"),
     );
 
     const { page, home } = await launchWorkApp(stub.url);
     await switchToWork(page);
     const projectDir = await createAndSelectProject(page, home, "switchproj");
 
-    await page.getByRole("textbox", { name: "Message", exact: true }).fill("Write switch.txt");
+    await page.getByRole("textbox", { name: "Message", exact: true }).fill(prompt);
     await page.getByRole("button", { name: "Send", exact: true }).click();
 
     const card = page.locator(".approval", { hasText: "Run this command?" });
@@ -165,11 +177,11 @@ test.describe("Work command approval and Read only against the real ragon app-se
 
   test("Read only blocks a shell write on disk without writing the file", async () => {
     test.setTimeout(240_000);
+    const prompt = "Try writing readonly.txt under Read only";
     stub = await startStub(
       (req) =>
-        shellCallItem(req, {
-          command: "printf 'should-be-blocked' > readonly.txt",
-        }) ?? messageItem("done-readonly"),
+        (asksFor(req, prompt) ? shellCallItem(req, { command: "printf 'should-be-blocked' > readonly.txt" }) : null) ??
+        messageItem("done-readonly"),
     );
 
     const { page, home } = await launchWorkApp(stub.url);
@@ -185,7 +197,7 @@ test.describe("Work command approval and Read only against the real ragon app-se
     await expect(page.getByRole("button", { name: "Change permissions: Read only" })).toBeVisible();
 
     const composer = page.getByRole("textbox", { name: "Message", exact: true });
-    await composer.fill("Try writing readonly.txt under Read only");
+    await composer.fill(prompt);
     await page.getByRole("button", { name: "Send", exact: true }).click();
 
     await expect(page.getByText("done-readonly").first()).toBeVisible({ timeout: 60_000 });
