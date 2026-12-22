@@ -418,6 +418,28 @@ fn ad1_f3_air_gap_on_still_consults_the_paired_node() {
     assert!(!stub.requests().is_empty());
 }
 
+#[test]
+fn air_gap_refuses_a_paired_nonlocal_address_before_the_probe() {
+    use std::net::Ipv4Addr;
+
+    let stub = Stub::start(Mode::Normal, vec![]);
+    let mut b = session_box(&stub);
+    b.env.airgap = true;
+    b.env.paired = true;
+    let off_lan = Ipv4Addr::new(192, 0, 2, 1);
+    b.env.url = Some(format!("https://{off_lan}:443"));
+    let reason = "air-gap is on: the paired advisor address is outside the local network";
+    assert_eq!(hook(&b, Event::PostToolUse, &failing_rollout(3), false), None);
+    assert!(session_log(&b)[0].contains(reason));
+    assert_eq!(ragon_advise::ask(&b.env, "why?", &b.dir).unwrap_err(), reason);
+
+    // Both paths refuse before trying to load a CA or resolve a host name.
+    b.env.url = Some("https://advisor.invalid:443".into());
+    assert_eq!(ragon_advise::ask(&b.env, "why?", &b.dir).unwrap_err(), reason);
+    b.env.airgap = false;
+    assert!(ragon_advise::ask(&b.env, "why?", &b.dir).unwrap_err().contains("no pinned CA"));
+}
+
 // ---- AD1 F2: https to a paired node's pinned identity; plain http for this machine only ----------
 
 #[test]

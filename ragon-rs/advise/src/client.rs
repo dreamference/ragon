@@ -3,6 +3,7 @@
 //! trusts the node's pinned CA and nothing else (no system roots, no proxy, no redirect), so the node's
 //! identity, not its name or its address, says it is the paired node (AD1 F2). Plain `http` is for the
 //! same machine only (a loopback address), and the bearer token never goes over it to another.
+use if_addrs::{IfAddr, Interface};
 use serde_json::{Value, json};
 use std::io::{Read, Write};
 use std::net::{IpAddr, TcpStream, ToSocketAddrs};
@@ -50,9 +51,46 @@ pub fn parse_url(url: &str, token: Option<String>) -> Option<Endpoint> {
 
 /// A loopback address literal: the one place plain `http` and a bare token are allowed, because
 /// nothing leaves the machine. A name is not trusted to mean loopback (a hosts file or a resolver
-/// decides what it means); locality of anything else comes from the pinned identity, not the name.
+/// decides what it means).
 pub fn is_loopback(host: &str) -> bool {
     host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
+/// Air-gap uses literal addresses on this machine or on an attached private LAN. Check the same
+/// host that the HTTP client will dial, without resolving names or sending a probe.
+pub(crate) fn is_local(host: &str) -> bool {
+    let Ok(ip) = host.parse::<IpAddr>().map(|ip| ip.to_canonical()) else {
+        return false;
+    };
+    ip.is_loopback()
+        || (lan_address(ip)
+            && if_addrs::get_if_addrs().is_ok_and(|interfaces| interfaces.iter().any(|interface| on_lan(ip, interface))))
+}
+
+fn lan_address(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => ip.is_private() || ip.is_link_local(),
+        // The advisor endpoint does not carry an interface scope for IPv6 link-local addresses.
+        IpAddr::V6(ip) => ip.is_unique_local(),
+    }
+}
+
+fn on_lan(ip: IpAddr, interface: &Interface) -> bool {
+    if !interface.is_oper_up() || interface.is_p2p() || !lan_address(interface.ip()) {
+        return false;
+    }
+    match (ip, &interface.addr) {
+        (IpAddr::V4(ip), IfAddr::V4(addr)) => {
+            addr.prefixlen != 0
+                && Some(ip) != addr.broadcast
+                && ip.to_bits() & addr.netmask.to_bits() == addr.ip.to_bits() & addr.netmask.to_bits()
+        }
+        (IpAddr::V6(ip), IfAddr::V6(addr)) => {
+            addr.prefixlen != 0
+                && ip.to_bits() & addr.netmask.to_bits() == addr.ip.to_bits() & addr.netmask.to_bits()
+        }
+        _ => false,
+    }
 }
 
 /// Whether the endpoint may be called at all: `https` with a pinned CA that parses, or plain `http`
@@ -218,6 +256,34 @@ pub(crate) fn complete_with_timeout(ep: &Endpoint, model: &str, system: &str, us
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::Ipv4Addr;
+
+    #[test]
+    fn a_private_advisor_requires_an_active_local_subnet() {
+        let mut interface = Interface {
+            name: "test".into(),
+            addr: IfAddr::V4(if_addrs::Ifv4Addr {
+                ip: Ipv4Addr::new(192, 168, 1, 2),
+                netmask: Ipv4Addr::new(255, 255, 255, 0),
+                prefixlen: 24,
+                broadcast: Some(Ipv4Addr::new(192, 168, 1, 255)),
+            }),
+            index: None,
+            oper_status: if_addrs::IfOperStatus::Up,
+            is_p2p: false,
+            #[cfg(windows)]
+            adapter_name: String::new(),
+        };
+        let neighbor = Ipv4Addr::new(192, 168, 1, 3).into();
+        assert!(on_lan(neighbor, &interface));
+        assert!(!on_lan(Ipv4Addr::new(192, 168, 2, 3).into(), &interface));
+        assert!(!on_lan(Ipv4Addr::new(192, 168, 1, 255).into(), &interface));
+        interface.is_p2p = true;
+        assert!(!on_lan(neighbor, &interface));
+        interface.is_p2p = false;
+        interface.oper_status = if_addrs::IfOperStatus::Down;
+        assert!(!on_lan(neighbor, &interface));
+    }
 
     #[test]
     fn reply_read_accepts_the_limit_and_stops_one_byte_past_it() {

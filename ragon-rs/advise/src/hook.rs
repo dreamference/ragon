@@ -153,6 +153,9 @@ fn consult(env: &Env, system: &str, user: &str) -> Result<Answer, Ended> {
         return Err(ended("skipped", "air-gap is on: only the paired local node is consulted"));
     }
     let mut endpoint: Endpoint = client::parse_url(url, env.token.clone()).ok_or_else(|| ended("skipped", "advisor address is not an http(s) node address"))?;
+    if env.airgap && !client::is_local(&endpoint.host) {
+        return Err(ended("skipped", "air-gap is on: the paired advisor address is outside the local network"));
+    }
     endpoint.ca_pem = env.ca_file.as_ref().and_then(|path| std::fs::read_to_string(path).ok());
     if let Err(why) = client::check(&endpoint) {
         return Err(ended("skipped", why));
