@@ -417,6 +417,8 @@
 /tests/test_telegram_bridge_sidecar_state.py    @dreamference/messengers
 /tests/test_telegram_bridge_sidecar_edges.py    @dreamference/messengers
 /scripts/messenger_live/                        @dreamference/messengers
+/scripts/messenger_live/matrix_homeserver.sh    @dreamference/messengers
+/.github/workflows/matrix-homeserver.yml        @dreamference/messengers
 
 # Night Shift
 /dreamference/night_shift/                      @dreamference/night-shift
