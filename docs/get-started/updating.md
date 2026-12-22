@@ -38,7 +38,21 @@ The Mac and Windows node updaters restore the previous server if the replacement
 
 ## Go back to an earlier version
 
-`ragon update` follows the latest published release. If a release is withdrawn and an earlier one is the latest again, the same command installs that earlier one. When a node update on a Mac or Windows fails its health check, the updater puts the previous server back by itself and says so in the summary.
+`ragon update` never installs an older version. If your version is newer than the latest release, for example after a release was withdrawn, it says there is nothing to do. To go back, quit the desktop app and run the installer with the version you want in place of `X.Y.Z`.
+
+On a Linux or Mac client:
+
+```bash
+curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role client --version X.Y.Z
+```
+
+On a Windows client, in PowerShell:
+
+```powershell
+& ([scriptblock]::Create((irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1))) -Version X.Y.Z
+```
+
+Going back to an older node release is not a supported rollback yet. When a node update on a Mac or Windows fails its health check, the updater puts the previous server back by itself and says so in the summary.
 
 Your sessions and settings are in `~/.ragon` and an update leaves them in place.
 
