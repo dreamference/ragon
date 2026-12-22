@@ -198,6 +198,7 @@
 /specs/DREAMFERENCE_FIT_CARD.md                 @dreamference/release
 /ragon-rs/release-signing.pub                    @dreamference/release @dreamference/security
 /ragon-rs/src/no_new_privs.rs                    @dreamference/security
+/ragon-rs/src/relay_cmd.rs                       @dreamference/agent
 /dreamference/runner/agent_privilege_guard.py     @dreamference/security @dreamference/agent
 /tests/test_agent_no_new_privileges.py           @dreamference/quality
 /ragon-rs/src/update.rs                          @dreamference/release
