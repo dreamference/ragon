@@ -516,6 +516,14 @@ jobs:
       # the web commands from ragon-web-rs/, the code index router from ragon-code-rs/ and the local
       # file index from ragon-docs-rs/, each a separate --locked build. The file index's build also
       # fetches what it loads (PDFium, ONNX Runtime, its model), pinned; none of that is packaged.
+      # Here the submodule is checked out, so a skipped source check is a failure: a dropped or
+      # no longer applying privacy patch turns the release red before the build.
+      - name: Check the privacy patches in the patched source
+        env:
+          RAGON_REQUIRE_CODEX_SOURCE: "1"
+        run: |
+          python -m pip install pytest
+          python -m pytest -q -rs tests/test_ragon_privacy.py
       - name: Build ragon
         run: ragon-admin codex build --force
       - name: Check sync pairing, session lifecycle and egress
@@ -528,6 +536,12 @@ jobs:
           ragon-admin audit egress --sync
       # Their own tests run the two binaries against a local stand-in for SearXNG and for web
       # pages; the build above has installed the toolchain they need.
+      # The built ragon under strace against a loopback stand-in model: `ragon exec` and the
+      # terminal interface contact no vendor and never open a ChatGPT sign-in left in ~/.codex.
+      - name: Check the built ragon contacts no vendor
+        run: |
+          export RAGON_E2E_RAGON="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
+          RAGON_REQUIRE_BUILT=1 python -m pytest -q -rs tests/test_ragon_no_vendor_contact.py
       - name: Test the web commands
         working-directory: ragon-web-rs
         run: ~/.cargo/bin/cargo test --release --locked
