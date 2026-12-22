@@ -586,6 +586,8 @@ jobs:
       # accounts service (ragon-rs/web/tests/browser_e2e.rs, #[ignore]d in a plain cargo test, so
       # asked for here with --ignored; a missing browser or module fails it, never skips it), and the
       # public internet front over a staging certificate (ragon-rs/web/tests/public_browser.rs).
+      # ragon-rs/web/tests/public_deny_cli.rs runs `ragon-admin web public deny|allow` of this
+      # checkout against the front that reads the list (RAGON_SOURCE_ROOT).
       - name: Install the browser for the web page tests
         working-directory: desktop/electron
         run: |
@@ -594,12 +596,13 @@ jobs:
       - name: Test the web pages in a real browser
         run: |
           cd "$HOME/.cache/dreamference/ragon-codex/src/codex-rs"
+          RAGON_SOURCE_ROOT="$GITHUB_WORKSPACE" \
           RAGON_BROWSER_E2E_ROOT="$GITHUB_WORKSPACE" \
           RAGON_BROWSER_E2E_MODULES="$GITHUB_WORKSPACE/desktop/electron" \
           RAGON_WEB_UI_DIST="$GITHUB_WORKSPACE/desktop/ui/dist" \
           CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target" \
           CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \
-            ~/.cargo/bin/cargo test --release -p ragon-web-server --test browser_e2e --test public_browser -- --ignored --nocapture
+            ~/.cargo/bin/cargo test --release -p ragon-web-server --test browser_e2e --test public_browser --test public_deny_cli -- --ignored --nocapture
       # The real `ragon` just built talks to the real ModelGateService (a Python MockModel behind it):
       # `ragon relay-forward` and `ragon --remote` through the gate (audit row 137). The skip of the
       # binary test is a failure here.
