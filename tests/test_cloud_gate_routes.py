@@ -888,6 +888,8 @@ def test_a_job_and_its_report_pass_between_nodes_of_two_versions(tmp_path, monke
 @pytest.mark.parametrize("to", ["P", "S"])
 def test_only_a_node_known_to_be_older_may_call_without_the_digest(tmp_path, monkeypatch, to):
     path, caller = (mgc.REPORT_PATH, "S") if to == "P" else (mgc.JOB_PATH, "P")
+    # Signed first: a stamp this old makes `NodeCall` forget the ones it gave out just now.
+    stale = older_head(caller, path, b"{}", now=time.time() - 120)
 
     async def go():
         async with cluster(tmp_path) as c:
@@ -914,7 +916,7 @@ def test_only_a_node_known_to_be_older_may_call_without_the_digest(tmp_path, mon
                 refused = [
                     await call(key=OTHER_KEY),
                     await call(b"[]"),
-                    await call(now=time.time() - 120),
+                    await read_at(gate, path, stale, b"{}"),
                 ]
                 stranger = older_head("Z", path, b"{}")
                 refused.append(await read_at(gate, path, stranger, b"{}"))
