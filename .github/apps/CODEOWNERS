@@ -915,3 +915,7 @@
 /scripts/admin_style_shots.mjs                    @dreamference/quality
 /desktop/electron/e2e/admin-style-shots.e2e.ts    @dreamference/desktop
 /scripts/admin_style_app_shots.sh                 @dreamference/quality
+/ragon-rs/web/tests/admin_emergency_real_cli.rs   @dreamference/web
+/tests/test_fleet_hub_fetch_real_script.py       @dreamference/quality
+/tests/test_join_transport_unshipped.py         @dreamference/quality
+/tests/test_node_role_provisioner_shell.py      @dreamference/quality

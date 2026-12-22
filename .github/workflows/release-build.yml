@@ -527,6 +527,7 @@ jobs:
       - name: Test every ragon-rs crate
         run: |
           cd "$HOME/.cache/dreamference/ragon-codex/src/codex-rs"
+          RAGON_ADMIN_PYTHON="$(command -v python)" RAGON_ADMIN_REPO="$GITHUB_WORKSPACE" \
           CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target" \
           CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \
             ~/.cargo/bin/cargo test --release \
