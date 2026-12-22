@@ -101,7 +101,7 @@ import { NewThreadOptions, WorktreeHeader, type NewThreadChoice } from "./Worktr
 import { ApprovalStrip } from "./ApprovalStrip";
 import { ChatMenu } from "./ChatMenu";
 import { chatMenuEntries } from "./chatMenuItems";
-import { blocks, stepsLabel, workedFor } from "./steps";
+import { blocks, stepsLabel, workBlocks, workedFor, type Block } from "./steps";
 import { PositionRail } from "./PositionRail";
 import { commandChoices, FILE_CHOICES, phoneChoices } from "./approvals";
 import { OutputView } from "./OutputView";
@@ -4359,25 +4359,46 @@ function NodePicker() {
   );
 }
 
-function Turn(props: { turn: TurnView; plain?: boolean; last: boolean; onRevert: () => void; onEdit: (() => void) | null; onFork: ((where: "through" | "before") => void) | null; onOpenOutput?: (itemId: string) => void; commandOutput: Prefs["commandOutput"]; versions?: MessageVersions | null; onVersion?: (threadId: string) => void }) {
+/** One turn of a chat: the message, what the agent did, the answer and its buttons. */
+export function Turn(props: { turn: TurnView; plain?: boolean; last: boolean; onRevert: () => void; onEdit: (() => void) | null; onFork: ((where: "through" | "before") => void) | null; onOpenOutput?: (itemId: string) => void; commandOutput: Prefs["commandOutput"]; versions?: MessageVersions | null; onVersion?: (threadId: string) => void }) {
   const { turn } = props;
   const firstMessage = turn.items.find((item) => item.type === "userMessage")?.id;
   /** The reply's words, for the Copy button under it. */
   const lastReply = [...turn.items].reverse().find((item) => item.type === "agentMessage" && item.text);
   const reply = lastReply?.type === "agentMessage" ? lastReply.text : "";
   const worked = turn.status === "completed" ? workedFor(turn.durationMs) : null;
+  const all = blocks(turn.items);
+  // What the turn did before its answer, under a "Worked for" row that folds it (tracker #977); open unless
+  // Settings folds command output, and as the user left it after a click. The answer itself never folds.
+  const work = worked && lastReply ? workBlocks(all, lastReply.id) : new Set<string>();
+  const [choice, setChoice] = useState<boolean | null>(null);
+  const workOpen = choice ?? props.commandOutput !== "collapsed";
+  /** Thinking without words draws nothing. */
+  const silent = (block: Block) => block.kind === "item" && block.item.type === "reasoning" && !block.item.summary.length && !block.item.content.length;
+  const drawn = (block: Block): ReactNode[] => {
+    if (silent(block)) return [];
+    if (block.kind === "steps") return props.plain || props.commandOutput === "hidden" ? [] : [<Steps key={block.id} items={block.items} folded={props.commandOutput === "collapsed"} onOpenOutput={props.onOpenOutput} />];
+    const item = block.item;
+    if (props.plain && item.type !== "userMessage" && item.type !== "agentMessage") return [];
+    return [
+      <Item key={item.id} item={item} folded={props.commandOutput === "collapsed"} progress={turn.progress?.[item.id]} onOpenOutput={props.onOpenOutput} onUndo={props.last && turn.status === "completed" ? props.onRevert : undefined} />,
+      item.id === firstMessage && props.versions ? <VersionSwitch key={`${item.id}-versions`} versions={props.versions} onVersion={props.onVersion} /> : null,
+    ];
+  };
+  const idOf = (block: Block) => (block.kind === "steps" ? block.id : block.item.id);
+  const under = all.filter((block) => work.has(idOf(block))).flatMap(drawn);
+  const row = !worked ? null : under.length ? (
+    <button key="worked" type="button" className="worked-for" aria-expanded={workOpen} onClick={() => setChoice(!workOpen)}>
+      <span>{worked}</span><Icon name={workOpen ? "chevronDown" : "chevronRight"} size={14} />
+    </button>
+  ) : <div key="worked" className="worked-for">{worked}</div>;
+  const shown = all.flatMap((block) => {
+    if (work.has(idOf(block))) return [];
+    return lastReply && idOf(block) === lastReply.id ? [row, ...(workOpen ? under : []), ...drawn(block)] : drawn(block);
+  });
   return (
     <section className={`turn turn-${turn.status}`}>
-      {blocks(turn.items).flatMap((block) => {
-        if (block.kind === "steps") return props.plain || props.commandOutput === "hidden" ? [] : [<Steps key={block.id} items={block.items} folded={props.commandOutput === "collapsed"} onOpenOutput={props.onOpenOutput} />];
-        const item = block.item;
-        if (props.plain && item.type !== "userMessage" && item.type !== "agentMessage") return [];
-        return [
-          worked && item.id === lastReply?.id ? <div key={`${item.id}-worked`} className="worked-for">{worked}</div> : null,
-          <Item key={item.id} item={item} folded={props.commandOutput === "collapsed"} progress={turn.progress?.[item.id]} onOpenOutput={props.onOpenOutput} onUndo={props.last && turn.status === "completed" ? props.onRevert : undefined} />,
-          item.id === firstMessage && props.versions ? <VersionSwitch key={`${item.id}-versions`} versions={props.versions} onVersion={props.onVersion} /> : null,
-        ];
-      })}
+      {shown}
       {turn.status === "inProgress" ? <span className="typing" aria-hidden="true"><i /><i /><i /></span> : null}
       {!props.plain && turn.checklist && turn.status !== "inProgress" ? <TurnChecklist checklist={turn.checklist} /> : null}
       {turn.error ? <div className="turn-error">{turnErrorText(turn.error.message)}</div> : null}
