@@ -1,0 +1,30 @@
+name: Pinned engine host tests
+
+on:
+  push:
+    paths: [ragon-engine, .gitmodules, .github/workflows/engine-ctest.yml, scripts/engine_host_ctest.sh]
+  pull_request:
+    paths: [ragon-engine, .gitmodules, .github/workflows/engine-ctest.yml, scripts/engine_host_ctest.sh]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  engine-ctest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - run: git submodule update --init --depth 1 ragon-engine
+      # Several host tests link ragon_core. They need its compiler and headers, but run without a device.
+      - name: Install build dependencies
+        run: |
+          curl -fsSLo "$RUNNER_TEMP/cuda-keyring.deb" https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/cuda-keyring_1.1-1_all.deb
+          sudo dpkg -i "$RUNNER_TEMP/cuda-keyring.deb"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends cuda-nvcc-13-0 cuda-cudart-dev-13-0 cuda-nvtx-13-0 cuda-driver-dev-13-0 nlohmann-json3-dev libicu-dev libpcre2-dev libpng-dev libwebp-dev libjpeg-dev ninja-build
+      - name: Build and run the pinned host tests
+        run: bash scripts/engine_host_ctest.sh ragon-engine "$RUNNER_TEMP/engine-check"
