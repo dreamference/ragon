@@ -295,6 +295,9 @@ version before using `ragon apply` so Git's three-way apply can use it.
 When a messenger bridge is enabled (`sync_notices_to`), a short notice arrives when the task
 finishes.
 
+Each member's stored tasks, prompts and results together, are limited to 16 MB. The member's oldest
+finished tasks are dropped to make room; a result too large to fit ends the task as failed.
+
 On a Linux node each task gets a network namespace whose only way out is the primary's gate. The
 node needs IPv4 forwarding on (`net.ipv4.ip_forward = 1`, which the node install sets) and IPv6
 available in the kernel: the host side of each task's link has IPv6 switched off, and a node where

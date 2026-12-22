@@ -68,6 +68,8 @@ TURNS_MAX: Final[int] = 200
 TASKS_PER_USER: Final[int] = 200
 ACTIVE_PER_USER: Final[int] = 4
 STATE_LIMIT: Final[int] = 64 << 20
+# What one member's tasks may take of the store, as stored JSON; the rest stays for the others.
+USER_LIMIT: Final[int] = 16 << 20
 CONFIG_LIMIT: Final[int] = 64 << 10
 CREATE_LIMIT: Final[int] = 1 << 20
 JOB_LIMIT_S: Final[float] = 3600.0
@@ -457,10 +459,21 @@ class CloudTasks:
         return self.stored(state, identifier)
 
     def stored(self, state: dict[str, Any], identifier: str) -> tuple[int, dict[str, Any]]:
-        """The `create` answer once the new task is saved; 503 when the store cannot be written."""
+        """The `create` answer once the new task is saved.
+
+        429 when the member's limit is reached, 503 when the store is full or cannot be written.
+        """
+        if not self.fit(state["tasks"][identifier]["user"], state, identifier):
+            return HTTP_TOO_MANY, {
+                "error": {
+                    "message": "Your unfinished cloud tasks use all of your storage limit. "
+                    "Try again when one has finished.",
+                    "code": "too_many_tasks",
+                }
+            }
         try:
             self.save(state)
-        except OSError:
+        except (OSError, ValueError):  # not writable, or full
             return 503, {
                 "error": {"message": "Cloud tasks are unavailable.", "code": "unavailable"}
             }
@@ -482,6 +495,28 @@ class CloudTasks:
         for key, _ in finished[: max(0, len(mine) - TASKS_PER_USER + 1)]:
             tasks.pop(key, None)
         return [t for t in tasks.values() if t.get("user") == user]
+
+    @classmethod
+    def fit(cls, user: str, state: dict[str, Any], keep: str) -> bool:
+        """Keep one member within `USER_LIMIT`: their oldest finished tasks make way.
+
+        False when the unfinished tasks and `keep` alone are over the limit; nothing is dropped.
+        """
+        tasks = state["tasks"]
+        sizes = {k: len(json.dumps(t)) for k, t in tasks.items() if t.get("user") == user}
+        finished = sorted(
+            (k for k in sizes if k != keep and tasks[k].get("status") not in (PENDING, RUNNING)),
+            key=lambda k: tasks[k].get("created_at", 0),
+        )
+        over = sum(sizes.values()) - USER_LIMIT
+        if over > sum(sizes[k] for k in finished):
+            return False
+        for key in finished:
+            if over <= 0:
+                break
+            over -= sizes[key]
+            tasks.pop(key)
+        return True
 
     @classmethod
     def prompt_of(cls, items: list[Any]) -> str:
@@ -680,8 +715,8 @@ class CloudTasks:
             if self._update_pause(task, task.get("node_id") in away, now):
                 changed = True
         if changed:
-            # A store that cannot be written must not fail the request that ran this sync.
-            with contextlib.suppress(OSError):
+            # A store that is full or cannot be written must not fail the request that ran this.
+            with contextlib.suppress(OSError, ValueError):
                 self.save(state)
 
     @staticmethod
@@ -726,9 +761,9 @@ class CloudTasks:
                 task.pop(STARTING_DIFF, None)
                 changed = True
         if changed:
-            # A store that cannot be written must not fail the read that noticed the expiry; the
-            # next write that works keeps it.
-            with contextlib.suppress(OSError):
+            # A store that is full or cannot be written must not fail the read that noticed the
+            # expiry; the next write that works keeps it.
+            with contextlib.suppress(OSError, ValueError):
                 self.save(state)
 
     async def dispatch(self, user: str, identifier: str, place: Place, launch: Launch) -> bool:
@@ -850,9 +885,13 @@ class CloudTasks:
         status, turns, diff, error = checked
         now = self.clock()
         task.update(status=status, turns=turns, diff=diff, error=error, updated_at=now)
+        if not self.fit(task["user"], state, task["id"]):
+            # Accepted, so the node stops resending a result that can never be stored.
+            error = "The result is larger than your cloud task storage limit."
+            task.update(status=FAILED, turns=[], diff="", error=error)
         try:
             self.save(state)
-        except OSError:
+        except (OSError, ValueError):
             return 503, {
                 "error": {"message": "Cloud tasks are unavailable.", "code": "unavailable"}
             }
