@@ -108,7 +108,7 @@ async function resolve(root: string, alias: string): Promise<SshConnection["endp
   try {
     // Config discovery is local. Disable hostname canonicalization, which can do DNS lookups.
     const { stdout } = await ssh("ssh", ["-G", "-F", root, "-o", "CanonicalizeHostname=no", "--", alias], {
-      maxBuffer: 128 * 1024, timeout: 2_000, windowsHide: true,
+      cwd: path.dirname(root), maxBuffer: 128 * 1024, timeout: 2_000, windowsHide: true,
     });
     const settings = new Map(stdout.split(/\r?\n/).map((line) => {
       const space = line.indexOf(" ");
