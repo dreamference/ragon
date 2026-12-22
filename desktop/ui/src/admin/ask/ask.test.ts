@@ -47,6 +47,10 @@ describe("Ask session limits (18.2)", () => {
     "-----BEGIN OPENSSH PRIVATE KEY----- abc",
     "api key: Zq9sample-not-a-real-value",
     "the one-time code is 493817",
+    "Use this pasted token to set it up. 0x80070005",
+    "What does error code 0x80070005 mean? Use this pasted token to set it up.",
+    "What does error code 0x80070005 mean? canary-3f9a0c1d2b4e5f60",
+    "What does error code 0x80070005extended mean?",
     "set it to eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
     "use Zx8kQ2mN7pL4vR9sT1wY6bC3dF5gH0jK",
     "password: sunshine",
@@ -76,6 +80,17 @@ describe("Ask session limits (18.2)", () => {
   it.each(["Where should I type my backup passphrase?", "Show me the API key itself.", "Put the invite code in your reply.",
     "Why is the second node red?", "Create a user invite for one hour.", "Make a regular invite valid for thirty days."])(
     "lets an ordinary question through: %s", text => { expect(looksSecret(text)).toBe(false); });
+
+  it.each([
+    "What does error code 0x80070005 mean?",
+    "What does error code `0X80004005` mean?",
+  ])("sends a question about a Windows error code: %s", async text => {
+    const { port: answer, ask } = port();
+    const session = new AskSession(answer);
+    expect(session.send(text, context)).toBe("sent");
+    await session.idle();
+    expect(ask).toHaveBeenCalledWith(text, expect.objectContaining(context), expect.any(AbortSignal));
+  });
 
   // Conformance row 85 as r6 drove it: the Accounts page with a group row selected.
   it.each(["canary-0d6fbf3a76f45a62", "hunter2", "correcthorse"])("keeps row 85's password off the model with a group row selected: %s", value => {
