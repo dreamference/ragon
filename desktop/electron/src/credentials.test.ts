@@ -28,7 +28,10 @@ const FORBIDDEN = [
   "__RAGON_PASSWORD__",
   'password=dreamference',
   '"dreamference"',
+  "`dreamference`",
 ];
+// The main process signs in and joins the `dreamference` folder's paths; no page or preload does either.
+const MAIN_ONLY = ["/api/auth/login", "`dreamference`"];
 
 function filesUnder(dir: string): string[] {
   if (!fs.existsSync(dir)) return [];
@@ -40,8 +43,8 @@ function filesUnder(dir: string): string[] {
 }
 
 // Vite embeds the public web policy in the renderer. Exempt the exact property and value,
-// including object syntax used by minified JavaScript and JSON.
-const POLICY_SIGN_IN_PATH = /([{,]\s*)(?:signInPath|"signInPath"|'signInPath')\s*:\s*(?:"\/api\/auth\/login"|'\/api\/auth\/login')(?=\s*[,}])/g;
+// including object syntax used by minified JavaScript (which also writes strings in backticks) and JSON.
+const POLICY_SIGN_IN_PATH = /([{,]\s*)(?:signInPath|"signInPath"|'signInPath')\s*:\s*(?:"\/api\/auth\/login"|'\/api\/auth\/login'|`\/api\/auth\/login`)(?=\s*[,}])/g;
 
 // Vite can also embed a large JSON import as an escaped string passed to JSON.parse.
 const ESCAPED_POLICY_SIGN_IN_PATH = /([{,]\s*)\\"signInPath\\"\s*:\s*\\"\/api\/auth\/login\\"(?=\s*[,}])/g;
@@ -82,7 +85,7 @@ function expectCleanPackagedBundles(archive: string): void {
     const scanned = file.startsWith(RENDERER_PREFIX)
       ? text.replace(POLICY_SIGN_IN_PATH, "$1").replace(ESCAPED_POLICY_SIGN_IN_PATH, "$1")
       : text;
-    return FORBIDDEN.some((needle) => (file !== MAIN_BUNDLE || needle !== "/api/auth/login") && scanned.includes(needle));
+    return FORBIDDEN.some((needle) => (file !== MAIN_BUNDLE || !MAIN_ONLY.includes(needle)) && scanned.includes(needle));
   });
   expect(offenders, "credential markers found in packaged bundles").toEqual([]);
 }
@@ -93,6 +96,9 @@ describe("packaged credential scan", () => {
     ["planted preload marker", PRELOAD_BUNDLE, "__RAGON_PASSWORD__", true],
     ["plain renderer policy", `${RENDERER_PREFIX}index.js`, '{"signInPath":"/api/auth/login"}', false],
     ["prefixed renderer property", `${RENDERER_PREFIX}index.js`, '{"otherSignInPath":"/api/auth/login"}', true],
+    ["minified renderer policy", `${RENDERER_PREFIX}index.js`, "{signInPath:`/api/auth/login`,next:1}", false],
+    ["minified prefixed property", `${RENDERER_PREFIX}index.js`, "{otherSignInPath:`/api/auth/login`,next:1}", true],
+    ["minified default password", `${RENDERER_PREFIX}index.js`, "{password:`dreamference`}", true],
     ["escaped renderer policy", `${RENDERER_PREFIX}index.js`, String.raw`{\"signInPath\":\"/api/auth/login\"}`, false],
     ["escaped prefixed property", `${RENDERER_PREFIX}index.js`, String.raw`{\"otherSignInPath\":\"/api/auth/login\"}`, true],
   ] as const)("%s", async (_name, bundle, content, containsMarker) => {
