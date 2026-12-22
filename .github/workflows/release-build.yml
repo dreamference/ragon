@@ -582,6 +582,11 @@ jobs:
           CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target" \
           CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \
             ~/.cargo/bin/cargo test --release -p ragon-image-search -p ragon-names -p ragon-profile -p ragon-search-service
+      - name: Check the documented commands against the built launcher
+        run: |
+          launcher="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
+          RAGON_LAUNCHER_UNDER_TEST="$launcher" RAGON_DOCS_BIN="$(dirname "$launcher")/ragon-docs" \
+            python -m pytest -q tests/test_docs_commands_run.py
       # The sign-in and Account pages in a real Chromium against a real `ragon web` and the real
       # accounts service (ragon-rs/web/tests/browser_e2e.rs, #[ignore]d in a plain cargo test, so
       # asked for here with --ignored; a missing browser or module fails it, never skips it), and the
