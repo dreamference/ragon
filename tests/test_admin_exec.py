@@ -2170,17 +2170,16 @@ def test_server_status_projects_aggregate_monitor_fields_only(monkeypatch):
 
 
 def test_server_logs_are_bounded_and_contain_only_selected_container_events(monkeypatch):
-    from subprocess import CompletedProcess
-
     from dreamference.node.node_advertiser import NodeAdvertiser
 
     monkeypatch.setattr(NodeAdvertiser, "model_port", lambda: 9123)
+    monkeypatch.setattr("dreamference.admin.jobs.AdminJobs.records", classmethod(lambda cls: []))
 
     def docker(argv, **kwargs):
         assert argv[:2] == ["docker", "events"]
         assert "container=dreamference-vllm-9123" in argv
         assert kwargs["timeout"] == 5
-        text = "\n".join(
+        return "\n".join(
             [
                 *(["dreamference-vllm-9123 start"] * 12),
                 "dreamference-vllm-9000 oom",
@@ -2190,9 +2189,8 @@ def test_server_logs_are_bounded_and_contain_only_selected_container_events(monk
                 "dreamference-vllm-9123 oom",
             ]
         )
-        return CompletedProcess(argv, 0, stdout=text)
 
-    monkeypatch.setattr("dreamference.admin.runner.subprocess.run", docker)
+    monkeypatch.setattr("dreamference.admin.start_failure.docker_events", docker)
     answer = AdminRunner.run(
         {"action": "server.logs", "inputs": {"lines": 10}}, platform="linux", airgapped=False
     )
@@ -2202,8 +2200,6 @@ def test_server_logs_are_bounded_and_contain_only_selected_container_events(monk
 
 
 def test_server_reads_coexist_with_active_server_stop_job_lock(monkeypatch):
-    from subprocess import CompletedProcess
-
     from dreamference.cli.monitor_command import MonitorCommand
     from dreamference.node.node_advertiser import NodeAdvertiser
 
@@ -2232,8 +2228,8 @@ def test_server_reads_coexist_with_active_server_stop_job_lock(monkeypatch):
     monkeypatch.setattr(MonitorCommand, "executable", lambda: None)
     monkeypatch.setattr(NodeAdvertiser, "model_port", lambda: 9123)
     monkeypatch.setattr(
-        "dreamference.admin.runner.subprocess.run",
-        lambda argv, **kwargs: CompletedProcess(argv, 0, stdout="dreamference-vllm-9123 stop \n"),
+        "dreamference.admin.start_failure.docker_events",
+        lambda argv, **kwargs: "dreamference-vllm-9123 stop \n",
     )
     status_read = AdminRunner.run(
         {"action": "status", "inputs": {}}, platform="linux", airgapped=False
@@ -3015,6 +3011,8 @@ def test_a44_host_setup_runs_only_verified_helper_verbs(monkeypatch):
     )
     assert setup_start["ok"] is True
     setup_job = setup_start["job"]
+    # `execute_job` reads the real platform; host setup is a Linux job, so macOS needs it pinned.
+    monkeypatch.setattr("sys.platform", "linux")
     assert AdminRunner.execute_job(setup_job) == 0
     assert root_calls == [(["/usr/local/sbin/ragon-node-root", "sysstat"], "sudo -n")]
     setup_record = AdminJobs.read(setup_job)
