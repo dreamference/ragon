@@ -3789,7 +3789,12 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             onNewProject={() => setProjectDialog({ project: null })}
             onNewTaskInFolder={view === "work" && bridge.git.available() ? () => setTaskFolderOpen(true) : undefined}
             needsFiles={looksLikeFilesTask(draft)}
-            onAddFolder={() => void (startingProject ? addProjectFolder(startingProject) : openFolderDialog())} />
+            onAddFolder={() => {
+              if (startingProject) void addProjectFolder(startingProject);
+              // Only the desktop app has a folder chooser, and choosing one moves to Work: elsewhere a new project brings the folder.
+              else if (HOST === "electron" && view === "work") void openFolderDialog();
+              else setProjectDialog({ project: null });
+            }} />
         ) : null}
         {canCompose && fallbackLine ? <p className="turn-note model-fallback" role="status">{fallbackLine}</p> : null}
         {canCompose && !composerHere && selected ? (
