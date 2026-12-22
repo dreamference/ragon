@@ -38,10 +38,6 @@ pub struct Situation {
 }
 
 impl Situation {
-    pub(crate) fn allows_user_browser(self) -> bool {
-        self.attended && self.screen && !self.airgapped && !self.bridge && self.setting == BrowserSetting::User
-    }
-
     /// Whether the chooser could hand this session the user's own browser at all: a person is
     /// there, there is a screen for the consent dialog, the session is not air-gapped, the task
     /// is not a phone bridge's and the setting is not `clean`. Anything else is left to
