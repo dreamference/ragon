@@ -196,6 +196,11 @@ _ARG_USER: Final[str] = "user"
 _ARG_NODE: Final[str] = "node"
 _ARG_SSO: Final[str] = "sso"
 _ARG_ACCOUNTS: Final[str] = "accounts"
+_ARG_FEATURES: Final[str] = "features"
+_PAIRING_V2_COMMANDS: Final[dict[str, str]] = {
+    "push": "Deploy and pair a secondary node from this primary",
+    "request": "Request pairing with a primary node",
+}
 _ARG_NVFP4: Final[str] = "nvfp4"
 _ARG_OK: Final[str] = "ok"
 _ARG_ON: Final[str] = "on"
@@ -2642,6 +2647,12 @@ class DreamferenceCLIController:
             help="Advertise this machine on the local network so clients find it with no address typed",
         )
         node_subparsers = node_parser.add_subparsers(dest="node_command")
+        from dreamference.node.node_settings import NODE_PAIRING_V2, NodeSettings
+
+        node_subparsers.add_parser(_ARG_FEATURES, help="List this node's feature switches as JSON")
+        if NodeSettings.features()[NODE_PAIRING_V2]:
+            for command, help_text in _PAIRING_V2_COMMANDS.items():
+                node_subparsers.add_parser(command, help=help_text)
         AccountsAdmin.add_parser(node_subparsers)
         AccountsKeyAdmin.add_parser(node_subparsers)
         AccountsEnterpriseAdmin.add_parser(node_subparsers)
@@ -5043,6 +5054,15 @@ class DreamferenceCLIController:
         cls._exit_if_secondary_matrix_start(raw_argv if parsed_on_entry else [], args)
         if log_startup:
             setup_logging("admin")
+        if args.command == _ARG_NODE and args.node_command == _ARG_FEATURES:
+            import json
+
+            from dreamference.node.node_settings import NodeSettings
+
+            print(json.dumps(NodeSettings.features()))
+            return
+        if args.command == _ARG_NODE and args.node_command in _PAIRING_V2_COMMANDS:
+            parser.error(f"node {args.node_command} is not available in this build")
         if args.command == _ARG_ADMIN_EXEC:
             from dreamference.admin.runner import AdminRunner
 
