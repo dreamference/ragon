@@ -543,6 +543,7 @@ button.recording { border-color: var(--accent); background: var(--accent-soft); 
 .file-path { flex: 1 1 auto; min-width: 40px; font-family: var(--font-code); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: left; }
 .file-meta { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--faint); }
 .file-tools button { flex: none; }
+.file-edit { flex: 1; min-height: 0; resize: none; padding: 8px 14px; font-family: var(--font-code); font-size: 12.5px; line-height: 20px; }
 .code-view { flex: 1; overflow: auto; display: flex; align-items: flex-start; border-top: 1px solid var(--line); font-family: var(--font-code); font-size: 12.5px; line-height: 20px; }
 .code-gutter { flex: none; display: flex; flex-direction: column; text-align: right; padding: 8px 10px 24px 12px; color: var(--faint); user-select: none; position: sticky; left: 0; background: var(--canvas); }
 .code-gutter span { cursor: pointer; }

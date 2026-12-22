@@ -91,17 +91,101 @@ test.describe("the app on its bundled ragon and a model of ours", () => {
     await stub.close();
   });
 
-  const start = async (): Promise<DrivenApp> => {
+  const start = async (editFiles = false): Promise<DrivenApp> => {
     // The first-run page (its own spec) is marked seen; everything else the real app decides.
     const welcomed = (home: string) => {
       const prefs = path.join(home, ".local", "share", "dev.dreamference.ragon");
       fs.mkdirSync(prefs, { recursive: true });
       fs.mkdirSync(path.join(home, ".ragon"), { recursive: true });
       fs.writeFileSync(path.join(prefs, "prefs.json"), JSON.stringify({ welcomed: true }));
+      const config = path.join(home, ".config", "dreamference");
+      fs.mkdirSync(config, { recursive: true });
+      fs.writeFileSync(path.join(config, "config.toml"), editFiles ? "[features]\ndesktop_file_edit = true\n" : "");
     };
-    app = await launchOverCdp(exe!, { DREAMFERENCE_VLLM_HOST: stub.url, RAGON_HIDDEN: "1" }, 90_000, welcomed);
+    app = await launchOverCdp(exe!, { DREAMFERENCE_VLLM_HOST: stub.url, DREAMFERENCE_CONFIG_PATH: "", RAGON_BIN: "", RAGON_HIDDEN: "1" }, 90_000, welcomed);
     return app;
   };
+
+  async function fileTab(editFiles: boolean): Promise<{ page: DrivenApp["page"]; dir: string; file: string }> {
+    const { page, home } = await start(editFiles);
+    const box = page.getByPlaceholder("Ask anything…");
+    await expect(box).toBeVisible({ timeout: 90_000 });
+    await box.fill("Open a task for the file tab proof.");
+    await page.getByRole("button", { name: "Send" }).click();
+    await expect(page.getByText("pong").first()).toBeVisible({ timeout: 120_000 });
+    const ask = path.join(home, ".ragon", "ask");
+    const dirs = fs.readdirSync(ask, { withFileTypes: true }).filter((entry) => entry.isDirectory() && entry.name.startsWith("q-"));
+    expect(dirs).toHaveLength(1);
+    const dir = path.join(ask, dirs[0].name);
+    const file = path.join(dir, "draft.txt");
+    fs.writeFileSync(file, "initial\n");
+    await page.keyboard.press("ControlOrMeta+Shift+E");
+    await page.getByRole("navigation", { name: "Files" }).getByRole("button", { name: "draft.txt" }).click();
+    await expect(page.getByRole("tabpanel", { name: "draft.txt" }).locator(".code-text")).toContainText("initial");
+    return { page, dir, file };
+  }
+
+  const saveThroughBridge = (page: DrivenApp["page"], file: string, value: string) =>
+    page.evaluate(async ({ file, value }) => {
+      const { electronBridge } = window as unknown as { electronBridge: { sendMessageFromView(message: unknown): Promise<unknown> } };
+      return electronBridge.sendMessageFromView({ type: "file/save-edit", path: file, expected: value, text: "replacement" });
+    }, { file, value: Buffer.from(value).toString("base64") });
+
+  test("file tab stays read-only by default", async () => {
+    test.setTimeout(240_000);
+    const { page, file } = await fileTab(false);
+    const tab = page.getByRole("tabpanel", { name: "draft.txt" });
+    await expect(tab.getByRole("button", { name: "Edit", exact: true })).toHaveCount(0);
+    await expect(saveThroughBridge(page, file, "initial\n")).rejects.toThrow("Desktop file editing is off.");
+    expect(fs.readFileSync(file, "utf8")).toBe("initial\n");
+  });
+
+  test("file tab saves within the task and asks before overwriting disk changes", async () => {
+    test.setTimeout(240_000);
+    const { page, file, dir } = await fileTab(true);
+    const tab = page.getByRole("tabpanel", { name: "draft.txt" });
+    const edit = tab.getByRole("button", { name: "Edit", exact: true });
+    const save = tab.getByRole("button", { name: "Save", exact: true });
+    const draft = tab.getByRole("textbox", { name: "File contents" });
+    await edit.click();
+    await draft.fill("saved in the app\n");
+    await save.click();
+    await expect(tab.locator(".code-text")).toContainText("saved in the app");
+    expect(fs.readFileSync(file, "utf8")).toBe("saved in the app\n");
+
+    await edit.click();
+    await draft.fill("keep my draft\n");
+    fs.writeFileSync(file, "external change\n");
+    await save.click();
+    const question = tab.getByRole("group", { name: "File changed on disk" });
+    await expect(question).toBeVisible();
+    expect(fs.readFileSync(file, "utf8")).toBe("external change\n");
+    await question.getByRole("button", { name: "Keep editing" }).click();
+    await expect(draft).toHaveValue("keep my draft\n");
+    await save.click();
+    await expect(question).toBeVisible();
+    fs.writeFileSync(file, "another external change\n");
+    await question.getByRole("button", { name: "Overwrite" }).click();
+    await expect.poll(() => fs.readFileSync(file, "utf8")).toBe("another external change\n");
+    await expect(question.getByRole("button", { name: "Overwrite" })).toBeEnabled();
+    await question.getByRole("button", { name: "Overwrite" }).click();
+    await expect(tab.locator(".code-text")).toContainText("keep my draft");
+    expect(fs.readFileSync(file, "utf8")).toBe("keep my draft\n");
+
+    const missing = path.join(dir, "missing.txt");
+    const outside = path.join(dir, "..", "outside.txt");
+    const gitDir = path.join(dir, ".git");
+    fs.mkdirSync(gitDir);
+    const gitFile = path.join(gitDir, "config");
+    fs.writeFileSync(gitFile, "protected");
+    fs.writeFileSync(outside, "protected");
+    await expect(saveThroughBridge(page, missing, "")).rejects.toThrow();
+    await expect(saveThroughBridge(page, outside, "protected")).rejects.toThrow(/inside this task/);
+    await expect(saveThroughBridge(page, gitFile, "protected")).rejects.toThrow(/outside Git metadata/);
+    expect(fs.existsSync(missing)).toBe(false);
+    expect(fs.readFileSync(outside, "utf8")).toBe("protected");
+    expect(fs.readFileSync(gitFile, "utf8")).toBe("protected");
+  });
 
   test("an Ask turn: the page reaches the real app-server, which asks the model and the answer comes back", async () => {
     test.setTimeout(240_000);
