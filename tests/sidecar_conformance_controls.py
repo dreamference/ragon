@@ -61,7 +61,7 @@ def main() -> None:
         gate_args,
         "dreamference/forge/forge_settings.py",
         "MEMORY_CAP_GIB: Final[float] = 1.0",
-        "MEMORY_CAP_GIB: Final[float] = 0.5",
+        "MEMORY_CAP_GIB: Final[float] = 0.50",
         "C3: Forge memory=",
     )
     rejects(

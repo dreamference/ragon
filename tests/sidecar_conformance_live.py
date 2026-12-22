@@ -187,6 +187,10 @@ class Node:
                 )
             try:
                 yield
+            except (AssertionError, subprocess.SubprocessError):
+                for card in self.cards().values():
+                    print(card["line"], file=sys.stderr)
+                raise
             finally:
                 (self.state / "stop").touch()
                 try:
@@ -205,12 +209,18 @@ class Node:
             return {}
         return {card["id"]: card for card in cards}
 
-    def wait_for(self, role: str, state: str, reason: str | None = None) -> dict:
+    def wait_for(
+        self, role: str, state: str, reason: str | None = None, *, sampled: bool = False
+    ) -> dict:
         deadline = time.monotonic() + 40
         card: dict = {}
         while time.monotonic() < deadline:
             card = self.cards().get(role, {})
-            if card.get("state") == state and (reason is None or card.get("reason") == reason):
+            if (
+                card.get("state") == state
+                and (reason is None or card.get("reason") == reason)
+                and (not sampled or card.get("memoryBytes") is not None)
+            ):
                 return card
             time.sleep(0.25)
         raise AssertionError(f"{role}: expected {state} ({reason}), got {card.get('line')}")
@@ -256,8 +266,13 @@ def check_live(node: Node) -> None:
     for role in ROLES:
         node.wait_for(role, "running")
     check_forge_ports(node)
+    policy = json.loads((DESCRIPTORS / "policy.json").read_text())["sidecars"]
     for role in ("web", "search"):
-        pid = node.cards()[role]["pid"]
+        card = node.wait_for(role, "running", sampled=True)
+        assert f" of {policy[role]['share_mb']} MiB" in card["line"], (
+            f"C3: unexpected {role} memory share: {card['line']}"
+        )
+        pid = card["pid"]
         listeners = {
             conn.laddr
             for conn in psutil.Process(pid).net_connections(kind="tcp")
@@ -410,14 +425,9 @@ def main() -> None:
     args = parser.parse_args()
     with TemporaryDirectory(prefix="live-") as directory:
         node = Node(Path(directory), args)
-        try:
-            with node.run():
-                check_live(node)
-                check_outages(node)
-        except (AssertionError, subprocess.SubprocessError):
-            for card in node.cards().values():
-                print(card["line"], file=sys.stderr)
-            raise
+        with node.run():
+            check_live(node)
+            check_outages(node)
     with TemporaryDirectory(prefix="memory-") as directory:
         node = Node(Path(directory), args)
         with node.run(low_shares=True):
