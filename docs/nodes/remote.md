@@ -258,7 +258,8 @@ are kept in `~/.config/dreamference/node-power.json`.
 ## Cloud tasks on your nodes
 
 `ragon cloud` runs background coding tasks as isolated jobs on your own nodes rather than on a
-vendor's servers. Turn cloud tasks on and register an environment on the primary:
+vendor's servers. Tasks run on Linux nodes only: one placed on a macOS or Windows node ends as
+failed, because the sandbox there is not proven yet. Turn cloud tasks on and register an environment on the primary:
 
 ```bash
 ragon-admin cloud on
