@@ -1,9 +1,13 @@
 """The release check's env-gated suites fail when unarmed or skipped (fake-tests audit rows 48-49)."""
 
+import hashlib
+import os
 import subprocess
 import sys
+import tarfile
 from pathlib import Path
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -331,3 +335,67 @@ def test_the_plugin_mirror_proof_with_a_real_codex_is_in_the_gate(tmp_path: Path
     codex = tmp_path / "codex"
     codex.write_text("")
     assert rcs.unarmed(suite, {"RAGON_CONFORM_CODEX": str(codex)}) == []
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the job runs on a Linux node")
+@pytest.mark.parametrize(
+    ("version", "damaged", "armed"),
+    [("0.0.1", False, True), ("0.0.1", True, False), ("0.0.2", False, False)],
+)
+def test_the_workflow_arms_the_suites_with_a_checked_codex_of_the_pinned_tag(
+    tmp_path: Path, version: str, damaged: bool, armed: bool
+) -> None:
+    """The step as written, with only the download replaced: a good, a damaged and a wrong archive."""
+    from dreamference.runner.codex_branded_builder import CODEX_RELEASE_TAG
+
+    steps = _workflow_steps()
+    [step] = [s for s in steps if "RAGON_CONFORM_CODEX=" in s.get("run", "")]
+    [suites] = [s for s in steps if "release_check_suites.py" in s.get("run", "")]
+    assert steps.index(step) < steps.index(suites)
+    assert step["env"]["CODEX_TAG"] == CODEX_RELEASE_TAG
+
+    name = f"codex-{os.uname().machine}-unknown-linux-musl"
+    codex = tmp_path / name
+    codex.write_text(f"#!/bin/sh\necho codex-cli {version}\n")
+    codex.chmod(0o755)
+    archive = tmp_path / "served.tar.gz"
+    with tarfile.open(archive, "w:gz") as tar:
+        tar.add(codex, name)
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    if damaged:
+        archive.write_bytes(archive.read_bytes() + b"x")
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    curl = tools / "curl"
+    curl.write_text(
+        f'#!/bin/sh\necho "$@" > {tmp_path}/asked\n'
+        f'while [ "$1" != -o ]; do shift; done\ncp {archive} "$2"\n'
+    )
+    curl.chmod(0o755)
+    environment = tmp_path / "github-env"
+    environment.touch()
+    done = subprocess.run(
+        ["bash", "-c", step["run"]],
+        env={
+            "PATH": f"{tools}:/usr/bin:/bin",
+            "RUNNER_TEMP": str(tmp_path / "runner"),
+            "GITHUB_ENV": str(environment),
+            "CODEX_TAG": "rust-v0.0.1",
+            "SHA256_AARCH64": digest,
+            "SHA256_X86_64": digest,
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    asked = (tmp_path / "asked").read_text()
+    assert f"https://github.com/openai/codex/releases/download/rust-v0.0.1/{name}.tar.gz" in asked
+    assert (done.returncode == 0) is armed, done.stdout + done.stderr
+    written = environment.read_text()
+    if not armed:
+        assert written == ""
+        return
+    key, _, path = written.strip().partition("=")
+    suite = next(s for s in rcs.SUITES if s.name == "plugin-mirror")
+    assert suite.needs == (key,) and rcs.unarmed(suite, {key: path}) == []
