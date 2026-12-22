@@ -542,7 +542,8 @@ def test_the_e2e_step_leaves_no_spec_a_reason_to_skip_but_the_gate_fixtures() ->
     admin = (e2e / "admin-entry.e2e.ts").read_text(encoding="utf-8")
     assert "test.skip(" not in admin
     packaged = next(
-        step for step in workflow("release-build.yml")["jobs"]["desktop"]["steps"]
+        step
+        for step in workflow("release-build.yml")["jobs"]["desktop"]["steps"]
         if step.get("name") == "Packaged Admin against a disposable web primary"
     )
     assert "if" not in packaged
