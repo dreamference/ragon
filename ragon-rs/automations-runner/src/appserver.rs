@@ -63,9 +63,15 @@ pub struct ChildTransport {
     rx: Receiver<Value>,
 }
 
+/// The longest line read from the app-server. The largest item the pinned Codex completes carries
+/// 1 MiB of command output (`UNIFIED_EXEC_OUTPUT_MAX_BYTES`) or of an MCP result's preview
+/// (`MCP_TOOL_CALL_EVENT_RESULT_MAX_BYTES`), and JSON writes one byte of it as up to six
+/// (`\u001b`): a little over 6 MiB. The rest is room for the item's other fields, such as a
+/// command or a patch.
+const MAX_BYTES: u64 = 32 * 1024 * 1024;
+
 // Closing the channel on an oversized or malformed message makes the run fail closed.
 fn receive_messages(mut input: impl BufRead, tx: mpsc::SyncSender<Value>) {
-    const MAX_BYTES: u64 = 1024 * 1024;
     loop {
         let mut line = Vec::new();
         let Ok(n) = std::io::Read::take(&mut input, MAX_BYTES + 1).read_until(b'\n', &mut line) else { break };
@@ -294,10 +300,22 @@ mod tests {
 
     #[test]
     fn oversized_chunked_line_closes_without_forwarding_even_a_valid_suffix() {
-        let payload = format!("{}{{}}\n{{}}\n", " ".repeat(1024 * 1024));
+        let payload = format!("{}{{}}\n{{}}\n", " ".repeat(MAX_BYTES as usize));
         let input = BufReader::with_capacity(11, payload.as_bytes());
         let (tx, rx) = mpsc::sync_channel(2);
         receive_messages(input, tx);
         assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Disconnected)));
+    }
+
+    #[test]
+    fn the_largest_command_output_fits_whatever_its_bytes() {
+        for byte in ["\n", "\u{1b}", "\u{fffd}"] {
+            let event = json!({"method": "item/completed", "params": {"item": {
+                "type": "commandExecution", "aggregatedOutput": byte.repeat(1024 * 1024)}}});
+            let payload = format!("{event}\n");
+            let (tx, rx) = mpsc::sync_channel(2);
+            receive_messages(payload.as_bytes(), tx);
+            assert_eq!(rx.try_recv().unwrap(), event);
+        }
     }
 }
