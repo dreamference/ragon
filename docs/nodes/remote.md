@@ -181,9 +181,10 @@ On a computer signed in to your primary, a bare `--remote` sends the session to 
 ragon --remote                  # the session runs on the primary
 ```
 
-The connection trusts only the certificates your computer stored for the primary when you signed in, and
-uses your signed-in account, so there is nothing to paste. An explicit address after `--remote` goes
-to Codex unchanged, without your account's token.
+The connection trusts the certificate your computer pinned for the primary when you signed in. If your
+model gate is a different node, it trusts that node's pinned certificate too. It uses your signed-in
+account, so there is nothing to paste. An explicit address after `--remote` goes to Codex unchanged,
+without your account's token.
 
 In 0.9.11 a normal installation does not choose between several nodes: the primary runs the session
 itself. `--node` and `ragon node remote place` belong to that unfinished part; see
