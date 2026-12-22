@@ -83,7 +83,7 @@ import { predict } from "./suggestions";
 import { MessageBoardView } from "./MessageBoardView";
 import { boardOn, sqliteHome } from "./board";
 import { DesktopLanguage, desktopLabel, desktopLanguagesEnabled, useDesktopLanguage } from "./i18n/desktop";
-import { adminLocaleAttributes, createAdminI18n } from "./i18n";
+import { adminLocale, adminLocaleAttributes, createAdminI18n } from "./i18n";
 import { SettingsDialog, settingsNavigation, settingsPageOf, type SettingsPage } from "./SettingsDialog";
 import { SideChat } from "./SideChat";
 import { firstMessage, keptMessage, keptName, sideChatParams, sideMessages } from "./sidechatstate";
@@ -427,6 +427,10 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const [scheduledOpen, setScheduledOpen] = useState(false);
   const [userConfig, setUserConfig] = useState<Record<string, unknown> | null>(null);
   const language = useDesktopLanguage(HOST === "electron" && desktopLanguagesEnabled(userConfig));
+  // Admin takes some strings when its modules load. Refresh that route like Admin's own language setting does.
+  useEffect(() => {
+    if (adminOpen && allowed && language.locale && language.locale !== adminLocale()) window.location.reload();
+  }, [adminOpen, allowed, language.locale]);
   const desktopText = (key: Parameters<typeof desktopLabel>[0]) => desktopLabel(key, language.locale);
   const sharedText = createAdminI18n(language.locale ?? "en").t;
   const [configRequirements, setConfigRequirements] = useState<{ allowedApprovalPolicies?: readonly string[] | null; allowedSandboxModes?: readonly string[] | null } | null>(null);
@@ -3148,11 +3152,11 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   if (adminOpen && allowed) {
     const modes = <ModeSwitch view="admin" admin select={selectMode} />;
     if (!adminTransport) {
-      return <AdminConnecting key={language.locale} failed={adminTransport === null} modes={modes}
+      return <AdminConnecting failed={adminTransport === null} modes={modes}
         lastSuccess={connectedAdmin?.principal === principal ? connectedAdmin?.lastSuccess : undefined}
         retry={() => setConnectAttempt(attempt => attempt + 1)} />;
     }
-    return <AdminShell key={JSON.stringify([principal, language.locale])} session={adminSession} transport={adminTransport} modes={modes} ask={adminAsk} />;
+    return <AdminShell key={principal} session={adminSession} transport={adminTransport} modes={modes} ask={adminAsk} />;
   }
 
   if (state.server !== "ready" && !lost) {
