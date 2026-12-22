@@ -1959,8 +1959,10 @@ mod tests {
             () = tokio::time::sleep(Duration::from_secs(20)) => panic!("no server file"),
         }
         let text = std::fs::read_to_string(&file).unwrap();
-        let urls = serde_json::from_str::<Value>(&text).unwrap()["urls"].clone();
-        assert_eq!(urls, json!(["http://127.0.0.1:0/"]), "{text}");
+        let record = serde_json::from_str::<Value>(&text).unwrap();
+        let port = record["port"].as_u64().unwrap();
+        assert_ne!(port, 0, "{text}");
+        assert_eq!(record["urls"], json!([format!("http://127.0.0.1:{port}/")]), "{text}");
         let _ = std::fs::remove_dir_all(&home);
     }
 
