@@ -355,6 +355,11 @@ def test_https_serves_the_node_info_and_the_ca_without_credentials(tls_gate):
     status, body, headers = ask(tls_gate["port"], "/ragon/v1/ca.pem", context=context)
     assert (status, body) == (200, ca_pem)
     assert headers["Content-Type"] == "application/x-pem-file"
+    state = tls_gate["gate"] / "node.json"
+    node = json.loads(state.read_text(encoding="utf-8"))
+    state.write_text(json.dumps({**node, "version": "0.9.12"}), encoding="utf-8")
+    status, body, _ = ask(tls_gate["port"], "/ragon/v1/version", context=context)
+    assert (status, json.loads(body)) == (200, {"version": "0.9.12"})
 
 
 def test_https_carries_credentials_through(tls_gate, remote, signed_in):
@@ -454,9 +459,13 @@ def test_starting_the_gate_stages_the_certificate_and_the_node_info(monkeypatch)
     assert not list(model_gate.GATE_DIR.rglob("ca.key"))
     assert (staged / "ca.pem").read_bytes() == (ModelGateTls.directory() / "ca.pem").read_bytes()
     node = json.loads((model_gate.GATE_DIR / "node.json").read_text(encoding="utf-8"))
+    from dreamference import __version__
+
+    assert node["version"] == __version__
     assert set(node) == {
         "node_id",
         "name",
+        "version",
         "primary_id",
         "primary_name",
         "issuer",
