@@ -87,8 +87,19 @@ def test_workflow_conditions_use_the_caller_event() -> None:
 
 def test_the_release_keeps_only_its_own_jobs_and_calls_the_shared_build() -> None:
     jobs = workflow("release.yml")["jobs"]
-    expected = {"validate", "mac-clients", "build", "suites", "release", "open-vsx", "winget"}
-    assert set(jobs) == expected
+    assert set(jobs) == {
+        "validate",
+        "mac-clients",
+        "build",
+        "suites",
+        "release",
+        "open-vsx",
+        "winget",
+        "jetbrains-marketplace",
+    }
+    # Marketplace versions are permanent: the upload follows the published release.
+    assert jobs["jetbrains-marketplace"]["needs"] == ["release"]
+    assert jobs["jetbrains-marketplace"]["uses"] == "./.github/workflows/jetbrains-plugin.yml"
     assert jobs["build"]["uses"] == "./.github/workflows/release-build.yml"
     assert jobs["release"]["needs"] == ["validate", "build", "mac-clients", "suites"]
     assert "needs.build.result == 'success'" in jobs["release"]["if"]
