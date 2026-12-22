@@ -346,39 +346,86 @@ fn to_ask_for(second: &Reply, second_raw: &str) -> Option<(String, Vec<String>)>
 
 /// An explicit field assignment in a request, such as `group team-Beta` or `note "temporary"`.
 /// A value mentioned on its own does not identify the input it was given for.
-fn has_input(words: &str, name: &str, value: &Value) -> bool {
+fn has_input(words: &str, action: &str, name: &str, value: &Value) -> bool {
     let literal = value.as_str().map_or_else(|| value.to_string(), str::to_owned);
-    let name = spoken(name);
-    static SEPARATOR: OnceLock<regex::Regex> = OnceLock::new();
-    let separator = SEPARATOR.get_or_init(|| regex::Regex::new(r#""[^"]*"|, | with | and |$"#).expect("input separators"));
-    let mut boundaries = separator.find_iter(words).filter(|part| !part.as_str().starts_with('"'));
-    let Some(first) = boundaries.next() else { return false };
-    let request = &words[..first.start()];
-    if literal.is_empty() || request.split_whitespace().any(|word| word.eq_ignore_ascii_case("it")) {
+    if literal.is_empty() {
         return false;
     }
-    let mut start = first.end();
-    boundaries.any(|end| {
-        let clause = words[start..end.start()].trim().trim_end_matches(['.', '!']);
-        start = end.end();
-        let Some(given) = clause.strip_prefix(&name) else { return false };
-        let Some(given) = given.strip_prefix([' ', '=', ':']) else { return false };
-        let given = given.trim();
+    let matches_value = |given: &str| {
+        let given = given.trim().trim_end_matches(['.', '!']);
         given == literal || given.strip_prefix('"').and_then(|given| given.strip_suffix('"')) == Some(literal.as_str())
+    };
+    static SEPARATOR: OnceLock<regex::Regex> = OnceLock::new();
+    let separator = SEPARATOR.get_or_init(|| regex::Regex::new(r#""[^"]*"|, | with | and | in group |$"#).expect("input separators"));
+    let mut boundaries = separator.find_iter(words).filter(|part| {
+        !part.as_str().starts_with('"') && (part.as_str() != " in group " || action == "node.user.invite")
+    });
+    let Some(mut boundary) = boundaries.next() else { return false };
+    let request = words[..boundary.start()].trim();
+    if action == "node.group.remove" && name == "group" {
+        static REMOVE_GROUP: OnceLock<regex::Regex> = OnceLock::new();
+        let remove = REMOVE_GROUP.get_or_init(|| regex::Regex::new(r"(?i)^(?:please\s+)?remove\s+(?:the\s+)?group\s+").expect("group removal request"));
+        if remove.find(request).is_some_and(|prefix| matches_value(&request[prefix.end()..])) {
+            return true;
+        }
+    }
+
+    // An unbound request such as "prepare it" does not name a change for the labelled fields.
+    static UNBOUND: OnceLock<regex::Regex> = OnceLock::new();
+    let unbound = UNBOUND.get_or_init(|| regex::Regex::new(r"(?i)^(?:please\s+)?\w+\s+it\b").expect("unbound request"));
+    if unbound.is_match(request) {
+        return false;
+    }
+    let label = spoken(name);
+    boundaries.any(|end| {
+        let start = if boundary.as_str() == " in group " { boundary.start() + " in ".len() } else { boundary.end() };
+        boundary = end;
+        words[start..end.start()].trim().strip_prefix(&label)
+            .and_then(|given| given.strip_prefix([' ', '=', ':'])).is_some_and(matches_value)
     })
 }
 
 fn invite_request(words: &str) -> &str {
     // The duration parser expects the request itself, separate from labelled optional fields.
-    [", group ", ", note ", " with group ", " with note ", " and group ", " and note "]
+    [", group ", ", note ", " with group ", " with note ", " and group ", " and note ", " in group "]
         .into_iter().filter_map(|separator| words.find(separator)).min()
         .map_or(words, |end| &words[..end])
 }
 
-fn continues_invite(words: &str) -> bool {
-    matches!(normal_words(words).as_str(),
+fn invite_command() -> &'static regex::Regex {
+    static INVITE: OnceLock<regex::Regex> = OnceLock::new();
+    INVITE.get_or_init(|| regex::Regex::new(
+        r"(?i)^(?:please\s+)?(?:(?:create|make|send|generate)\s+(?:an?\s+)?(?:(user|admin)\s+)?invit(?:e|ation)|invite\s+(?:an?\s+)?(?:(user|admin)|someone|person))\b"
+    ).expect("invitation request"))
+}
+
+fn confirms_invite(words: &str) -> bool {
+    matches!(words,
         "use that invite" | "use that invitation" | "create that invite" | "create that invitation"
-        | "go ahead with that invite" | "go ahead with that invitation")
+        | "go ahead with that invite" | "go ahead with that invitation"
+        | "yes" | "yes please" | "yes, please" | "go ahead" | "yes go ahead" | "yes, go ahead")
+}
+
+/// Follow consecutive confirmations and answers to the box's invitation role question back to
+/// the request. Stop at a new request or a turn that does not answer that question.
+fn invite_context<'a>(mut words: &'a str, history: &'a [(String, String)]) -> Option<(&'a str, bool)> {
+    let current = words;
+    let role_question = question_for("node.user.invite", &["role".into()]);
+    let mut answered_role = false;
+    for (asked, kept) in history.iter().rev() {
+        let normalized = normal_words(words);
+        if matches!(normalized.as_str(), "user" | "a user" | "admin" | "an admin")
+            && model_object(kept).get("ask").and_then(Value::as_str) == role_question.as_deref()
+        {
+            answered_role = true;
+        } else if !confirms_invite(&normalized) {
+            break;
+        }
+        words = asked;
+    }
+    let request = invite_request(words);
+    (words != current && (invite_command().is_match(request) || invite_length(request).is_some()))
+        .then_some((words, answered_role))
 }
 
 /// Detect values the administrator explicitly supplied. This is only used to suppress redundant
@@ -389,17 +436,14 @@ fn already_stated(request: &str, action: &str, name: &str, inputs: &Value) -> bo
         if name == "expires" {
             return invite_length(invite).is_some();
         }
-        if name == "role" {
-            static INVITE_ROLE: OnceLock<regex::Regex> = OnceLock::new();
-            let role = INVITE_ROLE.get_or_init(|| regex::Regex::new(
-                r"(?i)^(?:please\s+)?(?:(?:create|make|send|generate)\s+(?:an?\s+)?(?:user|admin)\s+invit(?:e|ation)|invite\s+(?:an?\s+)?(?:user|admin))\b"
-            ).expect("invite role pattern"));
-            if role.is_match(invite) && !invite.split_whitespace().any(|word| matches!(word.to_ascii_lowercase().as_str(), "not" | "instead" | "except" | "or")) {
-                return true;
-            }
+        if name == "role"
+            && invite_command().captures(invite).is_some_and(|captures| captures.get(1).or_else(|| captures.get(2)).is_some())
+            && !normal_words(invite).split_whitespace().any(|word| matches!(word, "not" | "instead" | "except" | "or"))
+        {
+            return true;
         }
     }
-    inputs.get(name).is_some_and(|value| has_input(request, name, value))
+    inputs.get(name).is_some_and(|value| has_input(request, action, name, value))
 }
 
 /// The action of the proposal in what the model wrote.
@@ -506,15 +550,13 @@ pub async fn answer(model: &dyn Model, reference: &Reference, catalogue: &AdminC
                                 }
                             }
                         }
-                        let request = if action == "node.user.invite" && continues_invite(&question.words) {
-                            history.iter().rev().map(|(asked, _)| asked.as_str())
-                                .find(|asked| !continues_invite(asked))
-                                .filter(|asked| invite_length(invite_request(asked)).is_some())
-                                .unwrap_or(&question.words)
-                        } else {
-                            &question.words
-                        };
-                        names.retain(|name| !already_stated(request, &action, name, inputs));
+                        let earlier = if action == "node.user.invite" { invite_context(&question.words, history) } else { None };
+                        names.retain(|name| {
+                            !already_stated(&question.words, &action, name, inputs)
+                                && !earlier.is_some_and(|(request, answered_role)| {
+                                    (answered_role && name == "role") || already_stated(request, &action, name, inputs)
+                                })
+                        });
                     }
                     let shown = if names.is_empty() {
                         // The retry cannot prepare a review with inputs the first reply did not
@@ -907,6 +949,49 @@ mod tests {
         let reply = after(&accounts("Create a new invitation."), &history, &offered, retry);
         assert!(needs(&reply).contains(&"expires".to_string()), "{}", reply.body);
         assert!(reply.proposal.is_none());
+    }
+
+    #[test]
+    fn stated_input_role_answer_keeps_the_invite_length() {
+        let request = "Create an invitation for one hour.";
+        let offered = object("I can propose an invitation.", &[], Value::Null);
+        let retry = invitation(json!({ "role": "admin", "expires": "1h" }));
+        let (asked, kept) = after_kept(&accounts(request), &[], &offered, retry.clone());
+        still_asks(&asked, json!(["role"]), "user or admin");
+        let history = [(request.to_string(), kept.expect("the box keeps its role question"))];
+        let reply = after(&accounts("An admin."), &history, &offered, retry);
+        assert!(reply.proposal.is_none() && reply.body.get("clarify").is_none() && needs(&reply).is_empty(), "{}", reply.body);
+    }
+
+    #[test]
+    fn stated_input_confirmation_keeps_the_invite_request() {
+        let request = "Create a user invite for one hour.";
+        let offered = object("I can propose an invitation.", &[], Value::Null);
+        let retry = invitation(json!({ "role": "user", "expires": "1h" }));
+        let (_, kept) = after_kept(&accounts(request), &[], &offered, retry.clone());
+        let mut history = vec![(request.to_string(), kept.expect("the reply is kept"))];
+        let reply = after(&accounts("Yes, go ahead."), &history, &offered, retry.clone());
+        assert!(reply.proposal.is_none() && reply.body.get("clarify").is_none() && needs(&reply).is_empty(), "{}", reply.body);
+
+        history.push(("Tell me about the group team-Beta.".into(), object("It is on this page.", &[], Value::Null)));
+        let reply = after(&accounts("Yes, go ahead."), &history, &offered, retry);
+        still_asks(&reply, json!(["expires", "role"]), "How long");
+    }
+
+    #[test]
+    fn stated_input_group_in_the_removal_command_is_not_asked_for() {
+        let offered = object("I can propose removing the group.", &[], Value::Null);
+        let retry = json!({ "action": "node.group.remove", "node": "node-a", "inputs": { "group": "team-Beta" } });
+        let reply = after(&accounts("Remove the group team-Beta."), &[], &offered, retry);
+        assert!(reply.proposal.is_none() && reply.body.get("clarify").is_none() && needs(&reply).is_empty(), "{}", reply.body);
+    }
+
+    #[test]
+    fn stated_input_invite_with_in_group_keeps_both_group_and_length() {
+        let offered = object("I can propose an invitation.", &[], Value::Null);
+        let retry = invitation(json!({ "role": "user", "expires": "1h", "group": "team-Beta" }));
+        let reply = after(&accounts("Create a user invite for one hour in group team-Beta."), &[], &offered, retry);
+        assert!(reply.proposal.is_none() && reply.body.get("clarify").is_none() && needs(&reply).is_empty(), "{}", reply.body);
     }
 
     /// A value the catalogue takes for a required input.
