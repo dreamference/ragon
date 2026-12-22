@@ -452,6 +452,13 @@ export async function fileSize(path: string): Promise<number | null> {
   return send<number | null>({ type: "file/size", path });
 }
 
+export function fileEditable(path: string): Promise<boolean> {
+  return host() === "electron" ? send<boolean>({ type: "file/editable", path }) : Promise.resolve(false);
+}
+
+export const saveFileEdit = (path: string, expected: string, text: string) =>
+  send<{ saved: true } | { saved: false; current: string }>({ type: "file/save-edit", path, expected, text });
+
 /** The window's own preferences (desktop/electron/src/prefs.ts), whole. */
 export const readPrefs = () => send<Record<string, unknown>>({ type: "prefs/read" });
 /** Writes some preferences; resolves with all of them. */

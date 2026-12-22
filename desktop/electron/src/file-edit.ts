@@ -1,0 +1,127 @@
+import { constants, type BigIntStats } from "node:fs";
+import fs, { type FileHandle } from "node:fs/promises";
+import path from "node:path";
+import { parse } from "smol-toml";
+
+import * as userFs from "./userfs";
+
+export const FILE_EDIT_LIMIT = 1024 * 1024;
+const decoder = new TextDecoder("utf-8", { fatal: true });
+
+/** Only user settings can enable desktop file editing. */
+export async function desktopFileEdit(config: string): Promise<boolean> {
+  try {
+    const data = parse(await userFs.readText(config)) as { features?: { desktop_file_edit?: unknown } };
+    return data.features?.desktop_file_edit === true;
+  } catch {
+    return false;
+  }
+}
+
+function normalFile(place: unknown): place is string {
+  if (typeof place !== "string" || !path.isAbsolute(place) || place.includes("\0")) return false;
+  if (process.platform === "win32" && !/^[a-z]:[\\/]/i.test(place)) return false;
+  const rest = place.slice(path.parse(place).root.length);
+  const parts = rest.split(process.platform === "win32" ? /[\\/]/ : "/");
+  return !parts.some((part) => part.toLowerCase() === ".git" ||
+    (process.platform === "win32" && (part.includes(":") || /[ .]$/.test(part))));
+}
+
+function regular(stat: BigIntStats): boolean {
+  return stat.isFile() && stat.nlink === 1n && stat.size <= BigInt(FILE_EDIT_LIMIT);
+}
+
+function sameFile(a: BigIntStats, b: BigIntStats): boolean {
+  return a.dev === b.dev && a.ino === b.ino;
+}
+
+function sameVersion(a: BigIntStats, b: BigIntStats): boolean {
+  return sameFile(a, b) && a.size === b.size && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs;
+}
+
+async function scopedFile(place: unknown, roots: string[]): Promise<string> {
+  if (!normalFile(place)) throw new Error("Choose a file outside Git metadata.");
+  const found = await userFs.realPath(place);
+  if (!normalFile(found)) throw new Error("Choose a file outside Git metadata.");
+  for (const root of roots) {
+    if (!normalFile(root)) continue;
+    const directory = await userFs.realPath(root).catch(() => null);
+    if (!directory || !normalFile(directory)) continue;
+    const prefix = directory.endsWith(path.sep) ? directory : directory + path.sep;
+    if (found.startsWith(prefix) && found !== directory) return found;
+  }
+  throw new Error("Choose a file inside this task's folder or an open project.");
+}
+
+function textBytes(bytes: Buffer): void {
+  if (bytes.includes(0)) throw new Error("Only UTF-8 text files can be edited.");
+  decoder.decode(bytes);
+}
+
+async function readBytes(handle: FileHandle): Promise<Buffer> {
+  const data = Buffer.alloc(FILE_EDIT_LIMIT + 1);
+  let length = 0;
+  while (length < data.length) {
+    const { bytesRead } = await handle.read(data, length, data.length - length, length);
+    if (bytesRead === 0) return data.subarray(0, length);
+    length += bytesRead;
+  }
+  throw new Error("This file exceeds the 1 MiB editing limit.");
+}
+
+export type FileSave = { saved: true } | { saved: false; current: string };
+
+export class FileEdits {
+  private readonly saving = new Set<string>();
+
+  async canEdit(place: unknown, roots: string[]): Promise<boolean> {
+    try {
+      return regular(await fs.lstat(await scopedFile(place, roots), { bigint: true }));
+    } catch {
+      return false;
+    }
+  }
+
+  async save(place: unknown, roots: string[], expected: unknown, text: unknown): Promise<FileSave> {
+    if (typeof expected !== "string" || expected.length > Math.ceil(FILE_EDIT_LIMIT / 3) * 4 ||
+      typeof text !== "string" || Buffer.byteLength(text) > FILE_EDIT_LIMIT) {
+      throw new Error("File edits are limited to 1 MiB of text.");
+    }
+    const before = Buffer.from(expected, "base64");
+    const replacement = Buffer.from(text);
+    if (before.toString("base64") !== expected) throw new Error("Read the file again before saving.");
+    textBytes(replacement);
+    const file = await scopedFile(place, roots);
+    if (this.saving.has(file)) throw new Error("A save is already in progress for this file.");
+    this.saving.add(file);
+    try {
+      const entry = await fs.lstat(file, { bigint: true });
+      if (!regular(entry)) throw new Error("Choose an existing, regular text file under 1 MiB.");
+      // Open the existing inode without creating or truncating it. Validate the handle before writing.
+      const flags = constants.O_RDWR | (process.platform === "win32" ? 0 : constants.O_NOFOLLOW | constants.O_NONBLOCK);
+      const handle = await fs.open(file, flags);
+      try {
+        const opened = await handle.stat({ bigint: true });
+        if (!regular(opened) || !sameFile(entry, opened)) throw new Error("The file was replaced. Open it again.");
+        const current = await readBytes(handle);
+        const stillScoped = await scopedFile(place, roots);
+        const linked = await fs.lstat(file, { bigint: true });
+        const latest = await handle.stat({ bigint: true });
+        if (stillScoped !== file || !regular(linked) || !regular(latest) ||
+          !sameVersion(opened, linked) || !sameVersion(opened, latest)) {
+          throw new Error("The file changed while saving. Try again to see the new version.");
+        }
+        if (!before.equals(current)) return { saved: false, current: current.toString("base64") };
+        textBytes(current);
+        // No positional reads moved the handle offset. Write first, then trim any old suffix.
+        await handle.writeFile(replacement);
+        await handle.truncate(replacement.length);
+        return { saved: true };
+      } finally {
+        await handle.close();
+      }
+    } finally {
+      this.saving.delete(file);
+    }
+  }
+}

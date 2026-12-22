@@ -29,6 +29,7 @@ import { webUrl } from "./links";
 import { AdminSession } from "./admin-connection";
 import { AdminForwarder } from "./admin-forward";
 import { codexHome, findAdminTool, findRagon } from "./bridge";
+import { desktopFileEdit, FileEdits } from "./file-edit";
 import { officePreview } from "./office";
 import { findEditors, openCommand, openOrReveal, terminalCommand, type Editor } from "./editors";
 import { environments, writeEnvironment } from "./environments";
@@ -625,6 +626,27 @@ export async function main(options: MainOptions): Promise<void> {
   /** MCP bundles picked and shown, not installed yet (DESKTOP §16 B45): the token the page holds, to the file and the name it was shown. */
   const pickedBundles = new Map<string, { file: string; name: string }>();
 
+  const fileEdits = new FileEdits();
+  const pickedFolders = new WeakMap<BrowserWindow, string>();
+  const fileEditOn = () => desktopFileEdit(process.env.DREAMFERENCE_CONFIG_PATH ||
+    path.join(process.env.XDG_CONFIG_HOME || path.join(app.getPath("home"), ".config"), "dreamference", "config.toml"));
+  const fileEditRoots = async (window: BrowserWindow): Promise<string[]> => {
+    const threadId = hub.shown(String(window.webContents.id));
+    const task = threadId
+      ? server.request("thread/read", { threadId, includeTurns: false }).then((reply) =>
+        (reply as { result?: { thread?: { cwd?: string } } }).result?.thread?.cwd).catch(() => undefined)
+      : undefined;
+    const projects = server.request("project/list", { limit: 200 }).then((reply) =>
+      (reply as { result?: { data?: { roots: { path: string }[]; metadata?: Record<string, string> | null }[] } }).result?.data ?? []);
+    const [cwd, listed] = await Promise.all([task, projects.catch(() => [])]);
+    const opened = pickedFolders.get(window) ?? appWindows.get(window.webContents.id)?.target.cwd;
+    return [
+      ...(cwd ? [cwd] : []),
+      ...(opened ? [opened] : []),
+      ...listed.filter((project) => project.metadata?.["ragon.removed"] !== "1").flatMap((project) => project.roots.map((root) => root.path)),
+    ];
+  };
+
   const adminSession = new AdminSession(codexHome, app.getPath("home"));
   const adminForwarder = new AdminForwarder(() => adminSession.target(), undefined, (nodeId) => adminSession.caFor(nodeId));
   const accountIpc: AccountIpc = { server, ragon: () => findRagon(resourcesPath()), locale: () => app.getLocale(), session: adminSession, companyLogin };
@@ -1149,6 +1171,11 @@ export async function main(options: MainOptions): Promise<void> {
       case "preview/clear":
         await previews.clear();
         return null;
+      case "file/editable":
+        return await fileEditOn() && fileEdits.canEdit(message.path, await fileEditRoots(own));
+      case "file/save-edit":
+        if (!(await fileEditOn())) throw new Error("Desktop file editing is off.");
+        return fileEdits.save(message.path, await fileEditRoots(own), message.expected, message.text);
       case "file/size": {
         if (typeof message.path !== "string" || !path.isAbsolute(message.path)) throw new Error("not an absolute path");
         const stat = await userFs.statOrNull(message.path).catch(() => null);
@@ -1213,7 +1240,9 @@ export async function main(options: MainOptions): Promise<void> {
       }
       case "dialog/open-image": {
         const chosen = await dialog.showOpenDialog(own, { title: "A picture for the pet", properties: ["openFile"], filters: [{ name: "Pictures", extensions: ["png", "gif", "webp", "svg", "jpg", "jpeg"] }] });
-        return chosen.canceled ? null : chosen.filePaths[0] ?? null;
+        const picked = chosen.canceled ? null : chosen.filePaths[0] ?? null;
+        if (picked) pickedFolders.set(own, picked);
+        return picked;
       }
       case "project/knowledge-list":
       case "project/knowledge-add":
@@ -1266,7 +1295,9 @@ export async function main(options: MainOptions): Promise<void> {
       }
       case "dialog/open-folder": {
         const chosen = await dialog.showOpenDialog(own, { title: "Open a project folder", properties: ["openDirectory"] });
-        return chosen.canceled ? null : chosen.filePaths[0] ?? null;
+        const picked = chosen.canceled ? null : chosen.filePaths[0] ?? null;
+        if (picked) pickedFolders.set(own, picked);
+        return picked;
       }
       default:
         throw new Error(`the app's windows do not send ${(message as { type: string }).type}`);

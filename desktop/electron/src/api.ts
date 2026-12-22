@@ -117,6 +117,8 @@ export type FromView =
   /** A file's size before a file tab asks the server for it whole (DESKTOP_PARITY §2.8); null when there is no such file. */
   | { type: "file/size"; path: string }
   | { type: "connections/awake-available" }
+  | { type: "file/editable"; path: string }
+  | { type: "file/save-edit"; path: string; expected: string; text: string }
   /** The window's own preferences (prefs.ts): read whole, or some keys written. */
   | { type: "prefs/read" }
   | { type: "prefs/write"; values: Record<string, unknown> }
