@@ -164,6 +164,8 @@ jobs:
         env:
           RAGON_REQUIRE_HAPROXY: "1"
           RAGON_TEST_MAKENSIS: makensis
+          RAGON_SSHD_CONTAINER_TESTS: "1"
+          RAGON_REQUIRE_SSHD_CONTAINER: "1"
         run: python -m pytest tests/ -q -n auto --dist worksteal
 
   release-note-row:
