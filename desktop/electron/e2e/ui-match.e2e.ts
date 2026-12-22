@@ -9,7 +9,7 @@ import path from "node:path";
 import { expect, test } from "@playwright/test";
 
 import { closeApp, closeLeftovers, launch, mode } from "./apps";
-import { projectFolders, received, writeStandIn } from "./stand-in";
+import { projectFolders, received, workIn, writeStandIn } from "./stand-in";
 import { homeEnv } from "./node-bin";
 
 const main = path.join(__dirname, "..", ".vite", "build", "early-bootstrap.cjs");
@@ -19,7 +19,7 @@ test.skip((process.platform === "linux" && !process.env.DISPLAY) || !fs.existsSy
 test.afterEach(closeLeftovers);
 
 /** `folderless`: names of projects the account already has with no folder (made before the dialog gave each one a folder of its own). */
-async function open(folderless: string[] = []) {
+async function open(folderless: string[] = [], editFiles = false) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-app-uimatch-"));
   const codexHome = path.join(home, ".ragon");
   const askRoot = path.join(codexHome, "ask");
@@ -27,7 +27,9 @@ async function open(folderless: string[] = []) {
   for (const folder of [path.join(askRoot, "q-1a2b3c"), fetcher, website]) fs.mkdirSync(folder, { recursive: true });
   if (folderless.length) fs.writeFileSync(path.join(home, "projects.json"), JSON.stringify(folderless.map((name, index) => ({ id: `proj-${index + 1}`, name, roots: [], metadata: {}, position: index, createdAt: 0, updatedAt: 0, recencyAt: null }))));
   const ragon = writeStandIn(home, askRoot);
-  const app = await launch({ args: [main], env: { ...process.env, ...homeEnv(home), CODEX_HOME: codexHome, RAGON_BIN: ragon, RAGON_HIDDEN: "1" } });
+  const config = path.join(home, "dreamference.toml");
+  if (editFiles) fs.writeFileSync(config, "[features]\ndesktop_file_edit = true\n");
+  const app = await launch({ args: [main], env: { ...process.env, ...homeEnv(home), CODEX_HOME: codexHome, DREAMFERENCE_CONFIG_PATH: config, RAGON_BIN: ragon, RAGON_HIDDEN: "1" } });
   const page = await app.firstWindow();
   await page.waitForLoadState("domcontentloaded");
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setContentSize(1440, 900));
@@ -138,6 +140,38 @@ test("R2: Add folder gives a project with no folder its own, and with no project
     await expect.poll(() => received(home).find((m) => m.method === "thread/start" && m.params?.projectId)?.params).toMatchObject({ projectId: "proj-1", cwd: fs.realpathSync(made) });
   } finally {
     await close();
+  }
+});
+
+test("choosing a pet picture preserves save access to the opened folder", async () => {
+  const { app, page, home, close } = await open([], true);
+  try {
+    const { website } = projectFolders(home);
+    const file = path.join(website, "draft.txt");
+    const picture = path.join(home, "pet.svg");
+    fs.writeFileSync(file, "initial");
+    fs.writeFileSync(picture, '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>');
+    await workIn(app, page, website);
+    await page.keyboard.press("ControlOrMeta+Shift+E");
+    await page.getByRole("navigation", { name: "Files" }).getByRole("button", { name: "draft.txt" }).click();
+    const tab = page.getByRole("tabpanel", { name: "draft.txt" });
+    await tab.getByRole("button", { name: "Edit", exact: true }).click();
+    await tab.getByRole("textbox", { name: "File contents" }).fill("saved after choosing a picture");
+
+    await app.evaluate(({ dialog }, chosen) => {
+      dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [chosen] })) as typeof dialog.showOpenDialog;
+    }, picture);
+    await page.keyboard.press("ControlOrMeta+,");
+    await page.getByRole("navigation", { name: "Settings pages" }).getByRole("button", { name: "Mini & Pets" }).click();
+    await page.getByRole("radio", { name: /^A picture of your own/ }).check();
+    await expect(page.getByRole("radio", { name: /pet\.svg/ })).toBeChecked();
+    await page.keyboard.press("Escape");
+    await tab.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(tab.locator(".code-text")).toContainText("saved after choosing a picture");
+    expect(fs.readFileSync(file, "utf8")).toBe("saved after choosing a picture");
+  } finally {
+    await close();
+    fs.rmSync(home, { recursive: true, force: true });
   }
 });
 
