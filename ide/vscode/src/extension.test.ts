@@ -818,6 +818,14 @@ describe("native IDE diffs and undo", () => {
           threadId, turnId, item: { id: "patch", type: "fileChange", status: done ? "completed" : "inProgress", changes },
         });
       },
+      /** What the agent sends after each patch: one header per file, `[from, to, made]` with `made` for a new file. */
+      turnDiff(...files: [from: string, to: string, made?: boolean][]) {
+        emit("turn/diff/updated", {
+          threadId: "thread", turnId: "turn",
+          diff: files.map(([from, to, made]) =>
+            `diff --git a/${from} b/${to}\n${made ? "new file mode 100644\n" : ""}index 1..2\n--- x\n+++ y\n@@ -1 +1 @@\n-a\n+b\n`).join(""),
+        });
+      },
       finish(status = "completed", threadId = "thread", turnId = "turn") {
         emit("turn/completed", { threadId, turn: { id: turnId, status } });
       },
@@ -950,6 +958,7 @@ describe("native IDE diffs and undo", () => {
         { path: "deleted.txt", kind: { type: "delete" }, diff: "deleted contents\r\n" },
         { ...update("old.txt"), kind: { type: "update", move_path: "moved.txt" } },
       ], true);
+      fixture.turnDiff(["added.txt", "added.txt", true], ["old.txt", "moved.txt"]);
       fixture.finish();
       fs.writeFileSync(local("changed.txt"), "after\nadditional edit\n");
       await registered.commands.get(UNDO_TURN_COMMAND)?.();
@@ -1056,6 +1065,8 @@ describe("native IDE diffs and undo", () => {
         { ...update("old.txt"), kind: { type: "update", move_path: "moved.txt" } },
         { ...update("taken.txt"), kind: { type: "update", move_path: "taken-new.txt" } },
       ], true);
+      fixture.turnDiff(["added.txt", "added.txt", true], ["open.txt", "open.txt", true],
+        ["old.txt", "moved.txt"], ["taken.txt", "taken-new.txt"]);
       fixture.finish();
       fs.writeFileSync(local("added.txt"), "mine\n");
       open.type("unsaved");
@@ -1081,19 +1092,61 @@ describe("native IDE diffs and undo", () => {
     const fixture = withSurface(enabled);
     try {
       const local = (file: string) => path.join(fixture.root, file);
-      fs.writeFileSync(local("edited-new.txt"), "after\n");
-      fs.writeFileSync(local("plain-new.txt"), "same\n", { mode: 0o755 });
       fixture.start();
-      fixture.item([
+      const moves = [
         { ...update("edited.txt"), kind: { type: "update", move_path: "edited-new.txt" } },
         { path: "plain.txt", kind: { type: "update", move_path: "plain-new.txt" }, diff: "\n\nMoved to: plain-new.txt" },
-      ], true);
+      ];
+      // The turn's diff says nothing about a plain move: that its target was free is seen before the move.
+      fixture.item(moves, false);
+      fs.writeFileSync(local("edited-new.txt"), "after\n");
+      fs.writeFileSync(local("plain-new.txt"), "same\n", { mode: 0o755 });
+      fixture.item(moves, true);
       fixture.finish();
       registered.configuration.set("files.autoSave", "afterDelay");
       await registered.commands.get(UNDO_TURN_COMMAND)?.();
       expect(fs.readdirSync(fixture.root).sort()).toEqual(["edited-new.txt", "plain.txt"]);
       expect(fs.statSync(local("plain.txt")).mode & 0o777).toBe(0o755);
       expect(registered.warnings.at(-1)).toContain(`edited.txt (${NATIVE_STRINGS.nativeUndoAutoSave})`);
+    } finally {
+      fixture.dispose();
+    }
+  });
+
+  test.each([
+    ["the turn's diff shows the earlier text", true, NATIVE_STRINGS.nativeUndoReplaced],
+    ["nothing shows whether they were there", false, NATIVE_STRINGS.nativeUndoMaybeReplaced],
+  ])("undo keeps files the agent added or moved over: %s", async (_name, shown, reason) => {
+    const fixture = withSurface(enabled);
+    try {
+      const local = (file: string) => path.join(fixture.root, file);
+      // The working folder is below the repository, and the diff names files from the repository.
+      fs.mkdirSync(path.join(fixture.temp, ".git"));
+      fs.writeFileSync(local("notes.txt"), "mine\n");
+      fs.writeFileSync(local("target.txt"), "mine too\n");
+      const changes = [
+        { path: "notes.txt", kind: { type: "add" }, diff: "after\n" },
+        { ...update("source.txt"), kind: { type: "update", move_path: "target.txt" } },
+        { path: "made.txt", kind: { type: "add" }, diff: "after\n" },
+      ];
+      fixture.start();
+      fixture.item(changes, false);
+      for (const file of ["notes.txt", "target.txt", "made.txt"]) fs.writeFileSync(local(file), "after\n");
+      fixture.item(changes, true);
+      if (shown) {
+        fixture.turnDiff(["workspace/notes.txt", "workspace/notes.txt"], ["workspace/source.txt", "workspace/source.txt"],
+          ["workspace/target.txt", "workspace/target.txt"], ["workspace/made.txt", "workspace/made.txt", true]);
+      }
+      fixture.finish();
+      await registered.commands.get(UNDO_TURN_COMMAND)?.();
+      expect(fs.readdirSync(fixture.root).sort()).toEqual(["notes.txt", "target.txt"]);
+      expect(fs.readFileSync(local("notes.txt"), "utf8")).toBe("after\n");
+      expect(fs.readFileSync(local("target.txt"), "utf8")).toBe("after\n");
+      const warning = registered.warnings.at(-1);
+      expect(warning).toContain(`notes.txt (${reason})`);
+      expect(warning).toContain(`target.txt (${reason})`);
+      expect(warning).toContain(`source.txt (${NATIVE_STRINGS.nativeUndoLinked})`);
+      expect(warning).not.toContain("made.txt");
     } finally {
       fixture.dispose();
     }
@@ -1106,6 +1159,7 @@ describe("native IDE diffs and undo", () => {
       fs.writeFileSync(path.join(fixture.root, "added.txt"), "after\n");
       fixture.start();
       fixture.item([{ path: "added.txt", kind: { type: "add" }, diff: "after\n" }], true);
+      fixture.turnDiff(["added.txt", "added.txt", true]);
       fixture.finish();
       await registered.commands.get(UNDO_TURN_COMMAND)?.();
       expect(registered.warnings.at(-1)).toBe(NATIVE_STRINGS.nativeUndoFailed);
