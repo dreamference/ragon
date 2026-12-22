@@ -14,6 +14,13 @@ import type {
   CloudTaskStatus,
 } from "../../shared/cloud-tasks";
 import { chatRepos, checkoutThreadForCwd, getActiveChatRepoCwd, isChatRepoCwd } from "./repos";
+import type { RemoteControlClientsListResponse } from "./protocol/v2/RemoteControlClientsListResponse";
+import type { RemoteControlPairingStartResponse } from "./protocol/v2/RemoteControlPairingStartResponse";
+import type { RemoteControlPairingStatusResponse } from "./protocol/v2/RemoteControlPairingStatusResponse";
+import type { RemoteControlStatusReadResponse } from "./protocol/v2/RemoteControlStatusReadResponse";
+import type { Transport } from "./rpc";
+import type { TerminalSession } from "./terminal";
+import type { WindowsState } from "./windows";
 
 export type {
   CloudCreateInput,
@@ -23,9 +30,6 @@ export type {
   CloudTaskSnapshot,
   CloudTaskStatus,
 };
-import type { Transport } from "./rpc";
-import type { TerminalSession } from "./terminal";
-import type { WindowsState } from "./windows";
 
 export interface Started {
   served_model: string | null;
@@ -218,6 +222,15 @@ function send<T>(message: object): Promise<T> {
   if (!bridge) return Promise.reject(new Error("this page is not inside Ragon's desktop app"));
   return bridge.sendMessageFromView(message) as Promise<T>;
 }
+
+export const remoteSessions = {
+  status: () => send<RemoteControlStatusReadResponse | null>({ type: "remote-sessions", action: "status" }),
+  access: (enabled: boolean) => send<RemoteControlStatusReadResponse>({ type: "remote-sessions", action: enabled ? "enable" : "disable" }),
+  pair: () => send<RemoteControlPairingStartResponse>({ type: "remote-sessions", action: "pair" }),
+  pairStatus: (code: string) => send<RemoteControlPairingStatusResponse>({ type: "remote-sessions", action: "pair-status", code }),
+  clients: (environmentId: string, cursor: string | null) => send<RemoteControlClientsListResponse>({ type: "remote-sessions", action: "clients", environmentId, cursor }),
+  revoke: (environmentId: string, clientId: string) => send<Record<string, never>>({ type: "remote-sessions", action: "revoke", environmentId, clientId }),
+};
 
 export const adminMessage = (message: { type: string }) =>
   send<{ status: number; body: unknown; retryAfter?: number }>(message);
