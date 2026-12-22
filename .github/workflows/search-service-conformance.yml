@@ -1,23 +1,23 @@
-# The native search service against the recorded search conformance cases, on every pull request:
-# builds the offline fixture server (ragon-rs/search-service/examples/conformance_server.rs) and runs
-# tests/test_sidecar_search_conformance.py against its loopback port. No engine reaches the network.
-name: Search service conformance
+# SC11 on disposable Linux processes with offline search engines and a fresh Forgejo database.
+name: Live sidecar conformance
 
 on:
   pull_request:
   push:
     branches: [main]
+  workflow_call:
 
 permissions:
   contents: read
 
 concurrency:
-  group: search-conformance-${{ github.ref }}
+  group: search-conformance-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   conformance:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -34,6 +34,49 @@ jobs:
         run: cargo build --locked --manifest-path ragon-rs/search-service/Cargo.toml --example conformance_server
       - name: Conformance cases against the built service
         run: |
-          pip install -e ".[dev]" pytest
+          pip install -e ".[dev]" pytest "psutil>=6"
           RAGON_SEARCH_SERVICE_FIXTURE_BIN="$PWD/ragon-rs/search-service/target/debug/examples/conformance_server" \
             python -m pytest tests/test_sidecar_search_conformance.py -q
+
+      - name: Build the web fixture server
+        # ragon-log inherits these from the Codex workspace. Supply the same versions
+        # to build just the web crate and its dependencies on this runner.
+        run: |
+          cat > ragon-rs/Cargo.toml <<'EOF'
+          [workspace]
+          members = ["web"]
+          exclude = ["airgapped", "automations", "automations-sched", "safegit"]
+          resolver = "3"
+          [workspace.dependencies]
+          flate2 = "1.1.8"
+          hmac = "0.12.1"
+          regex = "1.12.3"
+          serde_json = "1"
+          sha2 = "0.10"
+          tempfile = "3.23.0"
+          EOF
+          cargo build --manifest-path ragon-rs/Cargo.toml -p ragon-web-server --example sidecar_conformance
+      - name: Fetch the pinned Forgejo version
+        shell: bash
+        run: |
+          set -euo pipefail
+          source scripts/macos/forge/forge.pin
+          cd "$RUNNER_TEMP"
+          asset="forgejo-${FORGE_TAG#v}-linux-amd64"
+          url="https://codeberg.org/forgejo/forgejo/releases/download/$FORGE_TAG/$asset"
+          curl -fsSLo "$asset" --max-time 120 "$url"
+          curl -fsSL --max-time 20 "$url.sha256" | sha256sum --check --status
+          chmod +x "$asset"
+          echo "SC11_FORGE=$RUNNER_TEMP/$asset" >> "$GITHUB_ENV"
+      - name: Run the live sidecar gate
+        shell: bash
+        run: |
+          set -euo pipefail
+          uid="$(id -u)"
+          sudo systemctl start "user@$uid.service"
+          export XDG_RUNTIME_DIR="/run/user/$uid"
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+          python tests/sidecar_conformance_live.py \
+            --web ragon-rs/target/debug/examples/sidecar_conformance \
+            --search ragon-rs/search-service/target/debug/examples/conformance_server \
+            --forge "$SC11_FORGE"

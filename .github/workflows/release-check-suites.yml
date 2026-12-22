@@ -32,6 +32,9 @@ permissions:
   actions: read
 
 jobs:
+  live-sidecars:
+    uses: ./.github/workflows/search-service-conformance.yml
+
   suites:
     if: ${{ !startsWith(github.event_name, 'pull_request') && vars.RELEASE_CHECK_NODE_RUNNER != '' }}
     runs-on: ${{ fromJSON(vars.RELEASE_CHECK_NODE_RUNNER) }}
