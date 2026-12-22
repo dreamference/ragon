@@ -629,6 +629,8 @@ pub fn withdraw_discord_pairing_codes(dir: &Path) {
 pub struct ThreadRef {
     pub id: String,
     pub name: String,
+    /// The folder a group's task thread works in (MESSENGER_GROUPS GR-6); None for every other thread.
+    pub folder: Option<String>,
 }
 
 /// One chat's threads.
@@ -674,6 +676,7 @@ impl Threads {
                                         Some(ThreadRef {
                                             id: entry.get("id")?.as_str()?.to_string(),
                                             name: entry.get("name").and_then(Value::as_str).unwrap_or_default().to_string(),
+                                            folder: entry.get("folder").and_then(Value::as_str).map(str::to_string),
                                         })
                                     })
                                     .collect()
@@ -724,7 +727,17 @@ impl Threads {
             .chats
             .iter()
             .map(|(key, chat)| {
-                let recent: Vec<Value> = chat.recent.iter().map(|t| json!({ "id": t.id, "name": t.name })).collect();
+                let recent: Vec<Value> = chat
+                    .recent
+                    .iter()
+                    .map(|t| {
+                        let mut entry = json!({ "id": t.id, "name": t.name });
+                        if let Some(folder) = &t.folder {
+                            entry["folder"] = json!(folder);
+                        }
+                        entry
+                    })
+                    .collect();
                 let mut entry = json!({ "current": chat.current, "recent": recent, "last": chat.last_ms });
                 if let Some(topic) = chat.last_topic {
                     entry["last_topic"] = json!(topic);
@@ -916,7 +929,7 @@ mod tests {
         let dir = scratch("threads");
         let mut threads = Threads::load(&dir);
         for n in 0..12 {
-            threads.started("telegram:7", ThreadRef { id: format!("t{n}"), name: format!("q{n}") }, 10);
+            threads.started("telegram:7", ThreadRef { id: format!("t{n}"), name: format!("q{n}"), folder: None }, 10);
         }
         threads.save(&dir).unwrap();
         let threads = Threads::load(&dir);
@@ -935,7 +948,7 @@ mod tests {
         set_last_topic(&dir, 111, Some(5));
         assert_eq!(last_topic(&dir, 111), Some(5));
         let mut threads = Threads::load(&dir);
-        threads.started("telegram:111/9", ThreadRef { id: "t1".into(), name: "q1".into() }, 10);
+        threads.started("telegram:111/9", ThreadRef { id: "t1".into(), name: "q1".into(), folder: None }, 10);
         threads.save(&dir).unwrap();
         assert_eq!(last_topic(&dir, 111), Some(9));
         set_last_topic(&dir, 111, None);
@@ -952,7 +965,7 @@ mod tests {
                     for topic in 0..25 {
                         set_last_topic(&dir, writer, Some(topic));
                         let mut hub = Threads::default();
-                        hub.started(&format!("matrix:{writer}"), ThreadRef { id: format!("t{writer}"), name: "q".into() }, 10);
+                        hub.started(&format!("matrix:{writer}"), ThreadRef { id: format!("t{writer}"), name: "q".into(), folder: None }, 10);
                         hub.save_keeping_topics(&dir, None).unwrap();
                     }
                 })
