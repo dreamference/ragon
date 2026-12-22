@@ -1081,6 +1081,19 @@ fn benchmark_safeguards(action: &str) -> &'static [(&'static str, &'static str)]
     }
 }
 
+/// The box's own question for missing inputs of an invitation or a benchmark; `None` where it has none.
+fn question_for(action: &str, missing: &[String]) -> Option<String> {
+    let lacks = |input: &str| missing.iter().any(|name| name == input);
+    if action == "node.user.invite" && lacks("expires") {
+        return Some("How long should the invitation stay open? State the invite and its duration together, for example: Create a user invite for one hour.".to_string());
+    }
+    if action == "node.user.invite" && lacks("role") {
+        return Some("Which role should the invitation give: user or admin?".to_string());
+    }
+    let guards: Vec<&str> = benchmark_safeguards(action).iter().filter_map(|(name, label)| lacks(name).then_some(*label)).collect();
+    (!guards.is_empty()).then(|| format!("Which safeguards should be on or off? State a setting for each: {}.", guards.join(", ")))
+}
+
 /// A safeguard needs its own explicit setting. Conflicting or unrecognised settings leave it unanswered.
 fn named_safeguard(words: &str, label: &str) -> Option<bool> {
     let words = words.to_ascii_lowercase();
@@ -1142,11 +1155,7 @@ fn invite_length(words: &str) -> Option<u64> {
     });
     let captures = length.captures(words.trim())?;
     let duration = captures.name("after").or_else(|| captures.name("before"))?.as_str().to_ascii_lowercase();
-    spoken_seconds(duration.strip_suffix("-long").unwrap_or(&duration))
-}
-
-/// The seconds of a length of time as it is said, in lower case ("one hour", "24h", "day").
-fn spoken_seconds(duration: &str) -> Option<u64> {
+    let duration = duration.strip_suffix("-long").unwrap_or(&duration);
     let at = duration.find(|c: char| c.is_ascii_whitespace() || c == '-')
         .or_else(|| duration.find(|c: char| c.is_ascii_alphabetic()).filter(|at| *at > 0));
     let (count, unit) = at.map_or(("one", duration), |at| duration.split_at(at));
@@ -2019,20 +2028,13 @@ pub(crate) fn checked_object(reference: &Reference, catalogue: &AdminCatalogue, 
         let propose = &backed;
         match (fleet_node(question, field(propose, "node")), proposed(reference, catalogue, propose)) {
             (_, Err(fields)) => {
-                if !model_refuses && field(propose, "action") == "node.user.invite" && fields.iter().any(|name| name == "expires") && (ungrounded || clarify.is_empty()) {
+                let action = field(propose, "action");
+                let asks = question_for(action, &fields).filter(|_| {
+                    clarify.is_empty() || action != "node.user.invite" || (ungrounded && fields.iter().any(|name| name == "expires"))
+                });
+                if let (false, Some(asks)) = (model_refuses, asks) {
                     answer.clear();
-                    clarify = "How long should the invitation stay open? State the invite and its duration together, for example: Create a user invite for one hour.".to_string();
-                }
-                if !model_refuses && field(propose, "action") == "node.user.invite" && clarify.is_empty() && fields.iter().any(|name| name == "role") {
-                    answer.clear();
-                    clarify = "Which role should the invitation give: user or admin?".to_string();
-                }
-                let guards: Vec<&str> = benchmark_safeguards(field(propose, "action")).iter()
-                    .filter_map(|(name, label)| fields.iter().any(|field| field == name).then_some(*label))
-                    .collect();
-                if !model_refuses && !guards.is_empty() {
-                    answer.clear();
-                    clarify = format!("Which safeguards should be on or off? State a setting for each: {}.", guards.join(", "));
+                    clarify = asks;
                 }
                 missing = fields;
             }

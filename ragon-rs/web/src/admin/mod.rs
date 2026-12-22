@@ -1838,7 +1838,7 @@ async fn ask_admin(server: &Arc<Server>, caller: &Caller, headers: &HeaderMap, b
         deadline: Some(deadline),
     };
     // Checked once more before it is shown, and asked again once when it fails (`[ask] self_check`).
-    let settings = ask::check::Settings::read(server.config.user_config.as_deref());
+    let settings = ask::check::Settings { acting, ..ask::check::Settings::read(server.config.user_config.as_deref()) };
     let (mut reply, mut kept) = ask::check::answer(&model, reference, &server.policy.admin_actions, &question, &history, settings).await;
     if !acting {
         // Advisor mode: a proposal becomes its advisory reply here, in code, whatever the model wrote; no
