@@ -990,14 +990,39 @@ pub(crate) fn server_judge(host: &str, logs: &Path) -> Option<Box<Judge>> {
 /// any fault (a refusal included: the comparison then counts as a tie).
 pub(crate) fn ask_judge(url: String, bearer: Option<String>, body: Value) -> Option<String> {
     on_runtime(async move {
-        let client = crate::proxy::direct_client(JUDGE_TIMEOUT).ok()?;
-        let mut request = client.post(url).json(&body);
-        if let Some(bearer) = bearer {
-            request = request.bearer_auth(bearer);
-        }
-        let reply: Value = request.send().await.ok()?.error_for_status().ok()?.json().await.ok()?;
+        let (client, request) = judge_request(&url, bearer, &body).ok()?;
+        let reply: Value = client.execute(request).await.ok()?.error_for_status().ok()?.json().await.ok()?;
         reply["choices"][0]["message"]["content"].as_str().map(str::to_string)
     })
+}
+
+fn judge_request(
+    url: &str,
+    bearer: Option<String>,
+    body: &Value,
+) -> reqwest::Result<(reqwest::Client, reqwest::Request)> {
+    let bearer = bearer.filter(|_| {
+        reqwest::Url::parse(url).is_ok_and(|url| {
+            url.scheme() == "https"
+                || (url.scheme() == "http"
+                    && url.host_str().is_some_and(|host| {
+                        host.eq_ignore_ascii_case("localhost")
+                            || host.trim_matches(['[', ']']).parse::<std::net::IpAddr>()
+                                .is_ok_and(|ip| ip.is_loopback())
+                    }))
+        })
+    });
+    let mut builder = crate::proxy::direct_client_builder(JUDGE_TIMEOUT);
+    // Keep an authenticated request on the original endpoint, including on redirects.
+    if bearer.is_some() {
+        builder = builder.redirect(reqwest::redirect::Policy::none());
+    }
+    let client = builder.build()?;
+    let mut request = client.post(url).json(body);
+    if let Some(bearer) = bearer {
+        request = request.bearer_auth(bearer);
+    }
+    Ok((client, request.build()?))
 }
 
 /// Runs a future to its end on a runtime of its own, in a thread of its own: `ragon` itself
