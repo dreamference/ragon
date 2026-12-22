@@ -62,9 +62,6 @@ struct BrowserDevice(String);
 #[derive(Clone, Copy)]
 struct AppSession;
 
-/// How long the desktop app's session lasts; the app then signs itself in again.
-const APP_SESSION_LIFETIME: Duration = Duration::from_secs(12 * 60 * 60);
-
 pub(crate) const DEVICE_COOKIE_MAX_AGE: u64 = 400 * 24 * 60 * 60;
 
 /// Sent with every response. The UI build carries its own copy as a `<meta>` tag, whose rules this
@@ -124,8 +121,8 @@ pub struct Server {
     sessions: Mutex<HashSet<String>>,
     pub(crate) public_requests: crate::public::ForwardedSessions,
     bridge_sessions: Mutex<HashSet<String>>,
-    /// The desktop app's sessions (hash -> when issued). Never in `sessions`: they are no owner session.
-    app_sessions: Mutex<HashMap<String, std::time::Instant>>,
+    /// The desktop app's sessions. Never in `sessions`: they are no owner session.
+    pub(crate) app_sessions: crate::app_session::AppSessions,
     /// Account sign-in cookies (`ragon_browser_device`) the accounts service confirmed for the
     /// request in hand: `guard` checks each request's cookie live and records it here, so the
     /// handlers' synchronous [`Server::owner_session`] sees the same answer (hash -> when).
@@ -219,7 +216,7 @@ impl Server {
             sessions: Mutex::new(HashSet::new()),
             public_requests: Default::default(),
             bridge_sessions: Mutex::new(HashSet::new()),
-            app_sessions: Mutex::new(HashMap::new()),
+            app_sessions: crate::app_session::AppSessions::new(),
             verified_browsers: Mutex::new(HashMap::new()),
             pairing_failures: AtomicU32::new(0),
             busy: Mutex::new(HashMap::new()),
@@ -497,27 +494,16 @@ impl Server {
         peer.is_some_and(|peer| peer.to_canonical().is_loopback()) && !self.through_proxy(headers)
     }
 
-    /// Whether the desktop app may act here: this home serves no account, or the app (whose home
-    /// this is) is signed in to the very account it serves. Signed out, or signed in to another
-    /// account, the app has no rights here. Read at every call, so a sign-out counts at once.
-    fn app_account_ok(&self) -> bool {
-        match self.served_account() {
-            Some(served) => signed_in_account(&self.config.codex_home).is_some_and(|own| own == served),
-            // A `served-account.json` that names nobody readable is not a home without accounts.
-            None => !self.config.state_dir.join(SERVED_ACCOUNT).exists(),
+    /// Whether the request carries the desktop app's session: from this machine, and still that of
+    /// the sign-in it was given to (app_session.rs). It is no owner session: `guard` asks for it on
+    /// [`app_call`]'s routes only.
+    async fn app_session(&self, peer: Option<std::net::IpAddr>, headers: &HeaderMap) -> bool {
+        if !self.from_this_machine(peer, headers) {
+            return false;
         }
-    }
-
-    /// Whether the request carries the desktop app's session: from this machine, within the
-    /// session's life, and under the account this server serves. It is no owner session: `guard`
-    /// asks for it on [`app_call`]'s routes only.
-    fn app_session(&self, peer: Option<std::net::IpAddr>, headers: &HeaderMap) -> bool {
-        let known = {
-            let mut sessions = self.app_sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            sessions.retain(|_, issued| issued.elapsed() < APP_SESSION_LIFETIME);
-            auth::cookies(header_str(headers, header::COOKIE), auth::APP_COOKIE).any(|token| sessions.contains_key(&auth::sha256_hex(token)))
-        };
-        known && self.from_this_machine(peer, headers) && self.app_account_ok()
+        let keys: Vec<String> = auth::cookies(header_str(headers, header::COOKIE), auth::APP_COOKIE).map(auth::sha256_hex).collect();
+        // The app sends one cookie; several are not the app.
+        matches!(keys.as_slice(), [key] if crate::app_session::admits(self, key).await)
     }
 
     /// Whether the caller is a phone bridge: a `bridge=1` session (`ragon chat`) or a Signal bridge device.
@@ -885,7 +871,7 @@ async fn guard(State(server): State<Arc<Server>>, mut request: Request, next: Ne
     // A person's browser gets the UI only with an account sign-in. A bridge's session or a Signal
     // bridge's device cookie is a program's credential: it keeps its routes, never a page.
     let peer = request.extensions().get::<axum::extract::ConnectInfo<std::net::SocketAddr>>().map(|info| info.0.ip());
-    let app = app_call(request.method(), path) && server.app_session(peer, headers);
+    let app = app_call(request.method(), path) && server.app_session(peer, headers).await;
     let refused = !public
         && !app
         && (!server.authenticated(path, headers) || (ui_page(path) && server.machine_credential_only(headers)));
@@ -938,12 +924,7 @@ pub fn served_account_in(state_dir: &Path, codex_home: &Path) -> Option<String> 
     if let Some(value) = read(state_dir.join(SERVED_ACCOUNT)) {
         return value.get("user_id").map(|id| id.as_str().map_or_else(|| id.to_string(), str::to_string)).filter(|id| !id.is_empty());
     }
-    signed_in_account(codex_home)
-}
-
-/// The account a home is signed in to: the active entry's account id in `<codex_home>/auth.json`.
-fn signed_in_account(codex_home: &Path) -> Option<String> {
-    let auth: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(codex_home.join("auth.json")).ok()?).ok()?;
+    let auth = read(codex_home.join("auth.json"))?;
     let active = auth.get("active").and_then(serde_json::Value::as_str)?;
     auth.pointer(&format!("/entries/{active}/tokens/account_id")).and_then(serde_json::Value::as_str).filter(|id| !id.is_empty()).map(str::to_string)
 }
@@ -1844,23 +1825,24 @@ pub fn thread_airgapped_on(thread: Option<&str>, cwd: Option<&std::path::Path>) 
 
 /// The desktop app's sign-in: its own code, redeemed with [`auth::APP_HEADER`] by the app's main
 /// process on this machine, for a session that opens [`app_call`]'s routes and no page. A request
-/// a browser made (it names its origin or its fetch site) is refused, and the code is spent.
-fn app_login(server: &Server, peer: Option<std::net::IpAddr>, headers: &HeaderMap, code: &str) -> Response {
+/// a browser made (it names its origin or its fetch site) is refused, and the code is spent. The
+/// app keeps the answer open for as long as it runs: closing it ends the session.
+async fn app_login(server: &Arc<Server>, peer: Option<std::net::IpAddr>, headers: &HeaderMap, code: &str) -> Response {
     let valid = auth::take_app_code(&server.config.state_dir, code);
     let browser = [header::ORIGIN.as_str(), "sec-fetch-site", "sec-fetch-mode"].iter().any(|name| headers.contains_key(*name));
     if !valid || browser || !server.from_this_machine(peer, headers) {
         return json_response(StatusCode::UNAUTHORIZED, json!({ "error": "invalid_code", "error_description": "This code does not sign the app in." }));
     }
-    if !server.app_account_ok() {
-        return json_response(StatusCode::FORBIDDEN, json!({ "error": "wrong_account", "error_description": APP_OTHER_ACCOUNT }));
-    }
     let token = auth::random_hex(32);
-    server
-        .app_sessions
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .insert(auth::sha256_hex(&token), std::time::Instant::now());
-    let mut response = json_response(StatusCode::OK, json!({ "state": "signed_in" }));
+    let Some(body) = crate::app_session::open(server, auth::sha256_hex(&token)).await else {
+        // Where no scheduler runs, the app keeps its automations itself, signed in or not.
+        if !server.automations.installed() {
+            return json_response(StatusCode::SERVICE_UNAVAILABLE, json!({ "error": "no scheduler" }));
+        }
+        return json_response(StatusCode::FORBIDDEN, json!({ "error": "wrong_account", "error_description": APP_OTHER_ACCOUNT }));
+    };
+    let mut response = Response::new(body);
+    response.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
     if let Ok(value) = HeaderValue::from_str(&format!("{}={token}; HttpOnly; SameSite=Strict; Path=/api/", auth::APP_COOKIE)) {
         response.headers_mut().insert(header::SET_COOKIE, value);
     }
@@ -1877,7 +1859,7 @@ async fn login(
     let code = query.get("code").map(String::as_str).unwrap_or_default();
     if headers.contains_key(auth::APP_HEADER) {
         let peer = extensions.get::<axum::extract::ConnectInfo<std::net::SocketAddr>>().map(|info| info.0.ip());
-        return app_login(&server, peer, &headers, code);
+        return app_login(&server, peer, &headers, code).await;
     }
     let valid = auth::take_login_code(&server.config.state_dir, code);
     // Without the app's header a one-time code signs in a phone bridge (`ragon chat`,
@@ -2405,6 +2387,7 @@ pub async fn serve_with(
     }));
     shutdown.await;
     let _ = stop.send(());
+    server.app_sessions.stop();
     for task in tasks {
         let _ = task.await;
     }
