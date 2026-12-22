@@ -621,9 +621,9 @@ export async function main(options: MainOptions): Promise<void> {
       const sites = (typeof stored.previewSites === "object" && stored.previewSites !== null && !Array.isArray(stored.previewSites) ? stored.previewSites : {}) as Record<string, SiteChoice>;
       return { sites, devTools: stored.previewDevTools === true };
     },
-    async (thread) => {
+    async (thread, cwd) => {
       const ragon = findRagon(resourcesPath());
-      return ragon ? countsAsOn(await airgapped(ragon, thread)) : false;
+      return ragon ? countsAsOn(await airgappedLevel(ragon, thread, cwd)) : false;
     },
   );
   let editors: Editor[] | null = null;
@@ -927,12 +927,12 @@ export async function main(options: MainOptions): Promise<void> {
       }
       case "work/advisor-status": {
         const ragon = findRagon(resourcesPath());
-        return ragon ? advisorStatus(ragon) : { state: "unknown", node: null, level: null };
+        return ragon ? advisorStatus(ragon, { cwd: message.cwd, thread: message.thread }) : { state: "unknown", node: null, level: null };
       }
       case "work/advise": {
         const ragon = findRagon(resourcesPath());
         if (!ragon) return { ok: false, reason: "ragon is not installed" };
-        return advise(ragon, message.question, message.cwd);
+        return advise(ragon, message.question, { cwd: message.cwd, thread: message.thread });
       }
       case "work/airgapped-default": {
         const ragon = findRagon(resourcesPath());
@@ -1200,10 +1200,10 @@ export async function main(options: MainOptions): Promise<void> {
         return null;
       }
       case "preview/open":
-        await previews.open(own, String(message.id), String(message.url), message.thread ?? null);
+        await previews.open(own, String(message.id), String(message.url), message.thread ?? null, message.cwd ?? null);
         return null;
       case "preview/navigate":
-        await previews.navigate(String(message.id), String(message.url), message.thread ?? null);
+        await previews.navigate(String(message.id), String(message.url), message.thread ?? null, message.cwd ?? null);
         return null;
       case "preview/go":
         previews.go(String(message.id), message.step === "forward" ? "forward" : "back");
