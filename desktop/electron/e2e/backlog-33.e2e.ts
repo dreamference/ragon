@@ -10,7 +10,7 @@ import { expect, test } from "@playwright/test";
 
 import { closeLeftovers, mode } from "./apps";
 import { main, open } from "./backlog-session";
-import { newProject, received } from "./stand-in";
+import { deleteProjectFolder, newProject, received } from "./stand-in";
 
 test.skip((process.platform === "linux" && !process.env.DISPLAY) || !fs.existsSync(main), "needs a display and the Vite build");
 test.afterEach(closeLeftovers);
@@ -34,7 +34,9 @@ test("B33: Continue in a project forks an Ask question into the project's folder
     // Two projects: one whose folder is then removed.
     await mode(page, "Work");
     const launched = await newProject(page, "Launch");
-    fs.rmSync(await newProject(page, "Gone"), { recursive: true });
+    const gone = await newProject(page, "Gone");
+    // Deleted by the path the scratch home gives, not the one the page says; the page must say the same.
+    expect(gone).toBe(deleteProjectFolder(home, "gone"));
 
     // From the question's own bar: into the folder that is gone, the copy stays in the question's folder; deleted, and said.
     await mode(page, "Ask");
