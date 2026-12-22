@@ -418,7 +418,7 @@ g18_admin_tests() {
 check_G18() {
   # The update tests as a real administrator (G18_TEST_BIN), then `ragon update` over the running
   # node, then a release that really fails (G18_FAIL_CMD).
-  if [ "$dry_run" -eq 1 ]; then planned G18 "$here/mac_update_tests.sh --test-bin ${G18_TEST_BIN:-<G18_TEST_BIN: the launcher test binary>} (an administrator gives the rights at the terminal)"; planned G18 "$RAGON update"; planned G18 "${G18_FAIL_CMD:-<G18_FAIL_CMD: an update to a release whose engine does not serve>}"; record G18 dry "ragon update, then a failing release, listed; each step checks the engine link, the node's ragon, and the process listening on the port"; return; fi
+  if [ "$dry_run" -eq 1 ]; then planned G18 "scripts/mac_update_tests.sh --test-bin <G18_TEST_BIN: the launcher test binary> (an administrator gives the rights at the terminal)"; planned G18 "$RAGON update"; planned G18 "${G18_FAIL_CMD:-<G18_FAIL_CMD: an update to a release whose engine does not serve>}"; record G18 dry "ragon update, then a failing release, listed; each step checks the engine link, the node's ragon, and the process listening on the port"; return; fi
   if [ -z "${G18_FAIL_CMD:-}" ]; then record G18 fail "G18_FAIL_CMD is not set: the rollback needs a real failing release, not a flag"; return; fi
   local g18_tests
   g18_admin_tests || return

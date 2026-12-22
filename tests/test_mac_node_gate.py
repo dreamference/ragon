@@ -879,7 +879,8 @@ def test_dry_run_lists_the_update_tests_and_asks_for_no_rights(
         tmp_path, "--dry-run", "--engine-url", stand_in, env_extra=_administrator(tmp_path)
     )
     assert rows["G18"][0] == "dry"
-    assert "mac_update_tests.sh --test-bin" in text
+    assert "G18: scripts/mac_update_tests.sh --test-bin <G18_TEST_BIN" in text
+    assert str(tmp_path / "administrator") not in text
     assert not (tmp_path / "sudo_calls").exists()
 
 
