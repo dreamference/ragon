@@ -8,6 +8,7 @@ or the model server: the full-screen session is played by a stand-in on a real p
 import hashlib
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -2665,3 +2666,184 @@ def test_secondary_audit_detects_runtime_requires_and_systemd_listed_signal_inst
     NodeSettings.set_self_primary()
     monkeypatch.setattr(EgressAudit, "declared_exceptions", classmethod(lambda cls: []))
     assert EgressAudit.run_ide(ragon_bin="/opt/ragon", vllm_host="http://localhost:8000") == 2
+
+
+class TestNightlyEgressAuditWiring:
+    """The nightly dry run traces --tui and --web under strace and keeps negative controls (#108)."""
+
+    REPO = Path(__file__).resolve().parents[1]
+
+    def _load_workflow(self, name: str) -> dict:
+        import yaml
+
+        return yaml.safe_load((self.REPO / ".github/workflows" / name).read_text(encoding="utf-8"))
+
+    def test_dry_run_turns_the_audit_on(self):
+        dry_run = self._load_workflow("release-dry-run.yml")
+        build_with = dry_run["jobs"]["build"]["with"]
+        assert build_with["audit_egress"] is True
+
+    def test_release_leaves_the_audit_off(self):
+        release = self._load_workflow("release.yml")
+        build_with = release["jobs"]["build"]["with"]
+        assert build_with.get("audit_egress", False) is False
+
+    def test_release_build_has_it_off_by_default_and_gates_the_step_after_build(self):
+        release_build = self._load_workflow("release-build.yml")
+        triggers = release_build.get("on") or release_build.get(True)
+        audit_input = triggers["workflow_call"]["inputs"]["audit_egress"]
+        assert audit_input["type"] == "boolean"
+        assert audit_input["default"] is False
+
+        steps = release_build["jobs"]["ragon"]["steps"]
+        names = [step.get("name") for step in steps]
+        build_index = names.index("Build ragon")
+        audit_index = names.index("Egress audit (TUI and web, under strace)")
+        assert audit_index > build_index
+
+        audit_step = steps[audit_index]
+        assert audit_step["if"] == "${{ inputs.audit_egress }}"
+        run_script = audit_step["run"]
+        assert "apt-get update" in run_script
+        assert "bubblewrap" in run_script
+        assert "strace" in run_script
+        assert "kernel.apparmor_restrict_unprivileged_userns=0" in run_script
+        assert "pexpect" in run_script and "pyte" in run_script
+        assert "scripts/ci_egress_audit.sh" in run_script
+
+    @pytest.mark.parametrize(
+        ("outcomes", "expected_code", "expected_message"),
+        [
+            (["0", "0", "1:target", "1:target"], 0, ""),
+            (
+                ["1", "0", "1:target", "1:target"],
+                1,
+                "ragon-admin audit egress --tui exited 1 (0 expected)",
+            ),
+            (
+                ["0", "1", "1:target", "1:target"],
+                1,
+                "ragon-admin audit egress --web exited 1 (0 expected)",
+            ),
+            (
+                ["2", "0", "1:target", "1:target"],
+                1,
+                "ragon-admin audit egress --tui exited 2 (0 expected)",
+            ),
+            (
+                ["0", "2", "1:target", "1:target"],
+                1,
+                "ragon-admin audit egress --web exited 2 (0 expected)",
+            ),
+            (
+                ["0", "0", "0:clean", "1:target"],
+                1,
+                "the negative control for --tui (an injected external connect) exited 0, 1 expected: "
+                "the audit cannot see an external connect",
+            ),
+            (
+                ["0", "0", "1:target", "0:clean"],
+                1,
+                "the negative control for --web (an injected external connect) exited 0, 1 expected: "
+                "the audit cannot see an external connect",
+            ),
+            (
+                ["0", "0", "2:trace", "1:target"],
+                1,
+                "the negative control for --tui (an injected external connect) exited 2, 1 expected",
+            ),
+            (
+                ["0", "0", "1:other", "1:target"],
+                1,
+                "the negative control for --tui exited 1 without reporting 192.0.2.1:9",
+            ),
+            (
+                ["0", "0", "1:target", "1:other"],
+                1,
+                "the negative control for --web exited 1 without reporting 192.0.2.1:9",
+            ),
+        ],
+    )
+    def test_script_passes_only_when_both_modes_pass_and_both_controls_catch_target(
+        self, tmp_path, monkeypatch, outcomes, expected_code, expected_message
+    ):
+        if shutil.which("curl") is None:
+            pytest.skip("curl is not installed")
+        import socket
+
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        call_log = tmp_path / "calls.jsonl"
+        outcomes_file = tmp_path / "outcomes.txt"
+        outcomes_file.write_text("\n".join(outcomes) + "\n", encoding="utf-8")
+        fake = bin_dir / "ragon-admin"
+        fake.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, os, sys, urllib.request\n"
+            "from pathlib import Path\n"
+            "host = os.environ.get('DREAMFERENCE_VLLM_HOST', '')\n"
+            "with urllib.request.urlopen(f'{host}/v1/models', timeout=5) as resp:\n"
+            "    models_status = resp.status\n"
+            "req = urllib.request.Request(\n"
+            "    f'{host}/v1/responses',\n"
+            "    data=json.dumps({'tools': [{'name': 'exec_command'}], 'input': []}).encode(),\n"
+            "    headers={'Content-Type': 'application/json'},\n"
+            ")\n"
+            "with urllib.request.urlopen(req, timeout=5) as resp:\n"
+            "    sse = resp.read().decode('utf-8', errors='replace')\n"
+            "log_path = Path(os.environ['FAKE_CALL_LOG'])\n"
+            "outcomes = Path(os.environ['FAKE_OUTCOMES']).read_text().splitlines()\n"
+            "existing = log_path.read_text().splitlines() if log_path.exists() else []\n"
+            "idx = len(existing)\n"
+            "entry = {\n"
+            "    'argv': sys.argv[1:],\n"
+            "    'host': host,\n"
+            "    'models_status': models_status,\n"
+            "    'shell_injected': '192.0.2.1' in sse,\n"
+            "    'streamed_delta': 'response.output_text.delta' in sse,\n"
+            "}\n"
+            "with log_path.open('a', encoding='utf-8') as handle:\n"
+            "    handle.write(json.dumps(entry) + '\\n')\n"
+            "spec = outcomes[idx] if idx < len(outcomes) else '9:unexpected'\n"
+            "rc_str, _, kind = spec.partition(':')\n"
+            "if kind == 'target':\n"
+            "    print('connected to 192.0.2.1:9 (1x): not on this machine')\n"
+            "elif kind == 'other':\n"
+            "    print('connected to 127.0.0.1:9999 (1x): a local port that is not on the allowlist')\n"
+            "else:\n"
+            "    print('Egress audit: pass')\n"
+            "sys.exit(int(rc_str))\n",
+            encoding="utf-8",
+        )
+        fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        expected_host = f"http://127.0.0.1:{port}"
+        monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+        monkeypatch.setenv("EGRESS_AUDIT_STUB_PORT", str(port))
+        monkeypatch.setenv("FAKE_CALL_LOG", str(call_log))
+        monkeypatch.setenv("FAKE_OUTCOMES", str(outcomes_file))
+        result = subprocess.run(
+            ["bash", str(self.REPO / "scripts/ci_egress_audit.sh")],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        assert result.returncode == expected_code, result.stdout + result.stderr
+        if expected_message:
+            assert expected_message in result.stdout
+        else:
+            assert "::error::" not in result.stdout
+
+        records = [json.loads(line) for line in call_log.read_text(encoding="utf-8").splitlines()]
+        assert [rec["argv"] for rec in records] == [
+            ["audit", "egress", "--tui"],
+            ["audit", "egress", "--web"],
+            ["audit", "egress", "--tui"],
+            ["audit", "egress", "--web"],
+        ]
+        assert [rec["host"] for rec in records] == [expected_host] * 4
+        assert [rec["models_status"] for rec in records] == [200] * 4
+        assert [rec["shell_injected"] for rec in records] == [False, False, True, True]
+        assert [rec["streamed_delta"] for rec in records] == [True, True, False, False]
