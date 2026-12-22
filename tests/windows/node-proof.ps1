@@ -1849,6 +1849,9 @@ if ($MyInvocation.InvocationName -ne ".") {
         $WslExe = Join-Path $env:SystemRoot "System32\wsl.exe"
         $InstallArgs = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $DrillInstaller, "-Role", "node",
             "-Source", $ReleaseDir, "-Version", $CleanVer, "-NoApp", "-NoSandbox")
+        # A hosted runner is thrown away. On a real machine the engine loads its weights first, and an
+        # install that is stopped half-way leaves the machine half-installed.
+        $InstallMinutes = if ($Hosted) { 7 } else { 60 }
         $SavedWsl = $env:RAGON_ENABLE_WSL
         $SavedClient = $env:RAGON_INSTALL_DIR
         $SavedFit = $env:RAGON_FIT_FIXTURES
@@ -1865,7 +1868,7 @@ if ($MyInvocation.InvocationName -ne ".") {
                 $env:RAGON_FIT_FIXTURES = (Resolve-Path -LiteralPath $FitFixtures).Path
             }
             $env:RAGON_ENABLE_WSL = "1"
-            $Positive = Invoke-LiveStep "install" $WinPs $InstallArgs 7
+            $Positive = Invoke-LiveStep "install" $WinPs $InstallArgs $InstallMinutes
             if ($Positive.ExitCode -ne 0 -and $Hosted) { Write-Host (Hide-JobPassword $Positive.Output) }
             if ($Positive.ExitCode -ne 0) { throw "The positive signed release install failed before proof collection (exit $($Positive.ExitCode))" }
 
@@ -1919,7 +1922,7 @@ if ($MyInvocation.InvocationName -ne ".") {
                 $PreInv.job_user_present -or $PreInv.night_task_present -or $PreInv.firewall_rules.Count) {
                 throw "The positive uninstall left node resources in the rollback baseline"
             }
-            $FailureRun = Invoke-LiveStep "install that fails at sshd -t" $WinPs $InstallArgs 7
+            $FailureRun = Invoke-LiveStep "install that fails at sshd -t" $WinPs $InstallArgs $InstallMinutes
             $PostInv = Get-NodeProofInventory $LiveSpec
         } finally {
             $env:RAGON_ENABLE_WSL = $SavedWsl
