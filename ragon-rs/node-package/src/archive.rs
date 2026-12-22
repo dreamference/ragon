@@ -393,8 +393,10 @@ mod tests {
         let dir = tmp();
         let zip = dir.join("a.zip");
         let mut files = voice_files();
-        let big = vec![b' '; (DESCRIPTOR_CAP as usize) + 1];
-        files[0].1 = &big;
+        // Use valid JSON so a missing size check cannot be masked by a parse error.
+        let mut padded = VOICE_JSON.to_vec();
+        padded.resize(DESCRIPTOR_CAP as usize + 1, b' ');
+        files[0].1 = &padded;
         write_zip(&zip, &files, None);
         assert!(open(&zip).err().unwrap().contains("is larger than"));
         std::fs::remove_dir_all(dir).unwrap();
@@ -485,12 +487,13 @@ mod gap_tests {
 
     #[test]
     fn sums_lines_accept_both_marks_and_skip_lines_without_a_name() {
-        let text = "ABC123  a.zip\r\ndef456 *b.zip\n\nlonelyword\n789abc   \n  0f  c d.zip\n";
+        let text = "ABC123  a.zip\r\ndef456 *b.zip\n\nlonelyword\n789abc   \n  0f  c d.zip\nFEDC \t*d.zip  \n";
         let sums = parse_sums(text);
         assert_eq!(sums.get("a.zip").map(String::as_str), Some("abc123"), "checksums are lower-cased, CRLF trimmed");
         assert_eq!(sums.get("b.zip").map(String::as_str), Some("def456"), "the binary-mode star is dropped");
         assert!(!sums.contains_key("lonelyword") && !sums.contains_key(""), "{sums:?}");
-        assert_eq!(sums.len(), 3, "{sums:?}");
+        assert_eq!(sums.get("d.zip").map(String::as_str), Some("fedc"));
+        assert_eq!(sums.len(), 4, "{sums:?}");
     }
 
     #[test]
@@ -545,6 +548,8 @@ mod gap_tests {
         zip.write_all(b"MZ").unwrap();
         zip.finish().unwrap();
         let err = open(&path).err().unwrap();
+        assert!(err.contains(&format!("has no {MANIFEST}")), "{err}");
+        let err = verify_contents(&path).err().unwrap();
         assert!(err.contains(&format!("has no {MANIFEST}")), "{err}");
         std::fs::remove_dir_all(dir).unwrap();
     }
