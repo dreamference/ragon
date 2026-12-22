@@ -2135,6 +2135,7 @@ def test_server_status_projects_aggregate_monitor_fields_only(monkeypatch):
                         "values": {
                             "sessions": 12,
                             "sessions_resident": 3,
+                            "num_running_reqs": 2,
                             "num_queue_reqs": 0,
                             "holders": ["sample-unverified-holder"],
                             "requests": ["sample-private-request"],
@@ -2160,6 +2161,7 @@ def test_server_status_projects_aggregate_monitor_fields_only(monkeypatch):
         "port": 9123,
         "health": "ok",
         "sessions": 3,
+        "running": 2,
         "queue": 0,
         "kv_pages_total": 1024,
         "kv_pages_free": 256,
