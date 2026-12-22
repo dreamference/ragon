@@ -617,6 +617,16 @@ jobs:
           CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target" \
           CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \
             ~/.cargo/bin/cargo test --release -p ragon-web-server --test browser_e2e --test public_browser -- --ignored --nocapture
+      # The compaction audit on rollouts the built `ragon` writes (tracker #49): its `compacted`
+      # record and its `ragon ledger` hook.
+      - name: Test the compaction audit against the built ragon
+        env:
+          RAGON_RELEASE_GATE: "1"
+        run: |
+          pip install -e ".[dev]" pytest
+          export RAGON_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
+          python -m pytest tests/test_night_shift_compaction_audit_real_rollout.py \
+            tests/test_night_shift_compaction_audit_real_ledger.py -q -rs
       # The real `ragon` just built talks to the real ModelGateService (a Python MockModel behind it):
       # `ragon relay-forward` and `ragon --remote` through the gate (audit row 137). The skip of the
       # binary test is a failure here.

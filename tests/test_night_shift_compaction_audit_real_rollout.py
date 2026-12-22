@@ -1,0 +1,132 @@
+"""The compaction audit reads a rollout the built `ragon` really wrote (tracker #49).
+
+`ragon exec` runs against a scripted `/v1/responses`: the "model" runs a command that changes a
+file and fails, reports a context nearly full, and then writes a summary that names neither. Codex
+compacts and writes the rollout; the audit must find that compaction and report what the summary
+lost. A change of the rollout's records that the audit does not follow fails here. `RAGON_BIN`
+points at a build that is not installed yet; with `RAGON_RELEASE_GATE=1` a missing one fails.
+"""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import ClassVar
+
+import pytest
+
+from dreamference.night_shift import NightShiftCompactionAudit
+
+MODEL = "stand-in/compact-model"
+SUMMARY = "## Handoff\nLooked around the project; nothing to report yet."
+
+pytestmark = [
+    pytest.mark.installed_binary,
+    pytest.mark.skipif(sys.platform == "win32", reason="the scripted command is POSIX shell"),
+]
+
+
+def _binary() -> str:
+    found = os.environ.get("RAGON_BIN") or shutil.which("ragon")
+    if found:
+        return found
+    if os.environ.get("RAGON_RELEASE_GATE") == "1":
+        pytest.fail("RAGON_RELEASE_GATE=1 but no ragon binary (RAGON_BIN) was given")
+    pytest.skip("no ragon binary: set RAGON_BIN")
+
+
+def message(text: str) -> dict:
+    content = [{"type": "output_text", "text": text, "annotations": []}]
+    return {"type": "message", "id": "msg_1", "role": "assistant", "content": content}
+
+
+class Model(BaseHTTPRequestHandler):
+    """First a command with a nearly full context, then the summary, then "done"."""
+
+    requests: ClassVar[int] = 0
+
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        entry = {"id": MODEL, "object": "model", "owned_by": "sglang", "max_model_len": 65536}
+        body = json.dumps({"object": "list", "data": [entry]}).encode()
+        self.send_response(200 if self.path.startswith("/v1/models") else 404)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        Model.requests += 1
+        command = "echo 'x = 1' > util.py; python3 -c 'raise AssertionError(\"boom\")'"
+        call = {
+            "type": "function_call",
+            "id": "fc_1",
+            "call_id": "call_1",
+            "name": "exec_command",
+            "arguments": json.dumps({"cmd": command}),
+        }
+        item = call if Model.requests == 1 else message(SUMMARY if Model.requests == 2 else "done")
+        used = 62000 if Model.requests == 1 else 100
+        usage = {
+            "input_tokens": used,
+            "output_tokens": 5,
+            "total_tokens": used + 5,
+            "input_tokens_details": {"cached_tokens": 0},
+            "output_tokens_details": {"reasoning_tokens": 0},
+        }
+        done = {"id": f"resp_{Model.requests}", "status": "completed", "usage": usage}
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        for event in (
+            {"type": "response.created", "response": {"id": done["id"]}},
+            {"type": "response.output_item.done", "output_index": 0, "item": item},
+            {"type": "response.completed", "response": done},
+        ):
+            self.wfile.write(f"data: {json.dumps(event)}\n\n".encode())
+
+
+def test_the_audit_reports_what_a_real_compaction_lost(tmp_path):
+    binary = _binary()
+    Model.requests = 0
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), Model)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    home, work = tmp_path / "home", tmp_path / "work"
+    (home / ".ragon").mkdir(parents=True)
+    work.mkdir()
+    env = {
+        "PATH": "/usr/bin:/bin",
+        "HOME": str(home),
+        "CODEX_HOME": str(home / ".ragon"),
+        "DREAMFERENCE_VLLM_HOST": f"http://127.0.0.1:{httpd.server_address[1]}",
+        "DREAMFERENCE_CONFIG_PATH": str(tmp_path / "none.toml"),
+        "DREAMFERENCE_RAGON_GMAIL": "false",
+    }
+    try:
+        result = subprocess.run(
+            [binary, "exec", "--skip-git-repo-check", "-s", "danger-full-access", "Change util.py"],
+            cwd=work,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=180,
+            stdin=subprocess.DEVNULL,
+            check=False,
+        )
+    finally:
+        httpd.shutdown()
+    assert result.returncode == 0, result.stderr[-3000:]
+    assert (work / "util.py").exists(), "the scripted command did not run"
+
+    report = NightShiftCompactionAudit.run(home / ".ragon" / "sessions", tmp_path / "night")
+
+    assert report, "the audit found no compaction in the rollout ragon wrote"
+    assert report[0].startswith("1 compaction(s) in 1 session(s)")
+    assert "files changed: 0 of 1" in report[0] and "failed commands: 0 of 1" in report[0]
+    assert "`util.py`" in "\n".join(report[1:])
