@@ -58,6 +58,8 @@ Only tool **outputs** are touched. The call items, the arguments, every message 
 
 Trimming happens only in **batches**. Between two batches the view is byte for byte the same, apart from what the conversation appends. The boundary (the trimmed call ids) is stored in the session's state file (`$CODEX_HOME/masking/<first call_id>.json`, masking's existing store), so a resumed session renders the same view.
 
+**No room.** If `R ≤ 0` (`H ≥ L`), trimming leaves the history and its stored boundary unchanged. The compaction entry reports the call as unhandled in every phase, including `PostTurn`, and Codex runs its size summary. The request entry leaves the history unchanged.
+
 **The marks**, as shares of the room R, so the same rule fits a 32K window and a 94K limit:
 
 - **trigger**: the context reaches `H + 0.70·R`;
@@ -205,6 +207,8 @@ All are unit or fixture tests; no model server is used.
 9. **A model switch in one running session**, in two layers:
    - *Leaf crate:* one process, one policy set once, one state folder, and the **same items and the same size** (26,000, H = 13.2K). With limit 94,144 the call changes nothing (`turn_end` true: handled; false: not handled). With limit 29,491 it runs a batch. Then back to 94,144: no new batch, and the stubs stay byte for byte. Two sessions with different limits, called in turn, do not affect each other. No limit: nothing changes.
    - *Codex core* (against the patched source, a mock model server and two models with those limits; no real machine): the four rows of the §5 switch table in one session each, without a restart. The 26K case must send stubs in the first request to the new model, with no summary. The 40K case must produce exactly one summary, asked of the previous model, and must not be reported as handled. One more case changes the model between two steps of the same turn: the next request must follow the new step's limit, not the turn's first one.
+10. **Nonpositive room:** With protected-only history, run both cases separately: `H = L` (the minimum saving is zero) and `H > L`. In each case both trimming entry points leave the history and stored boundary byte for byte unchanged. The leaf compaction hook returns unhandled even at `PostTurn`, and the patched Codex fixture observes exactly one size summary.
+
 
 ### 9.2 The A/B on a GB10 (gates the default on 64 and 128 GB)
 
@@ -260,8 +264,8 @@ Rows are small enough for a Ragon route row (one leaf-crate or launcher change w
 |---|---|---|---|---|---|
 | T1 | Selection rule and stub: `trim.rs`, `TrimPolicy`, tests 1, 2 | `ragon-rs/masking` | 0.5 | — | Ragon / cheap model |
 | T2 | Marks as shares of R, minimum step, state boundary, prefix-stability fixture test 3 | `ragon-rs/masking` | 0.5 | T1 | Ragon / cheap model |
-| T3 | Leaf-crate entry points: `drop_first` with `limit` and `turn_end`, `apply` without `size`, turn-end below the trigger, resume, marks, tests 4, 5, 7 and the leaf half of 9. Lands together with T3b (the signatures change) | `ragon-rs/masking` | 0.5 | T2 | Ragon / cheap model |
-| T3b | The merged Codex patch (§8), compiled on a build host; test 8 and the Codex half of 9; every mention of patch 0026 updated (`scripts/swe_bench_ab.sh`, `scripts/turn_end_compaction_bench.py`, `docs/dev/codex-build.md`) | `codex-patches`, `codex-tests` | 1 | T3 | cheap model |
+| T3 | Leaf-crate entry points: `drop_first` with `limit` and `turn_end`, `apply` without `size`, turn-end below the trigger, resume, marks, tests 4, 5, 7 and the leaf halves of 9 and 10. Lands together with T3b (the signatures change) | `ragon-rs/masking` | 0.5 | T2 | Ragon / cheap model |
+| T3b | The merged Codex patch (§8), compiled on a build host; test 8 and the Codex halves of 9 and 10; every mention of patch 0026 updated (`scripts/swe_bench_ab.sh`, `scripts/turn_end_compaction_bench.py`, `docs/dev/codex-build.md`) | `codex-patches`, `codex-tests` | 1 | T3 | cheap model |
 | T4 | Launcher: switch, size default, precedence, aliases, instruction sentence, `ragon settings`, test 6 | `ragon-rs/src` | 0.5 | T3b | Ragon / cheap model |
 | T5 | SWE harness: `--trim-old-output`, manifest, report lines of §9.2 | the harness | 0.5 | T4 | Ragon / cheap model |
 | T6 | Engine: pinned head state on the Mac (if question 1 says yes; part of slice 1 then) | engine `metal_serve` | 1 | — | engine lane |
