@@ -165,17 +165,27 @@ class NodeRemove:
     def finish(
         cls, record: dict[str, Any], label: str, wiped: bool, revoked: list[str]
     ) -> dict[str, Any]:
-        """Forgets the pairing and answers; a node that did not confirm is `unconfirmed`, not revoked."""
-        warning = NodePairing.forget(record, ask_node=not wiped)
+        """Reports partial cleanup and keeps the pairing available until revocation completes."""
+        try:
+            warning = NodePairing.forget(record, ask_node=not wiped)
+        except OSError:
+            return cls.answer(
+                False,
+                wiped,
+                revoked,
+                ["pairing"],
+                f"Could not finish local cleanup for {label}; retry removal.",
+            )
+        if warning:
+            result = cls.answer(False, wiped, revoked, ["node-key"], warning)
+            result["unconfirmed"] = ["node-key"]
+            return result
         message = MESSAGES["node.remove.wiped" if wiped else "node.remove.detached"].format(
             name=label
         )
-        # A dead node stays removable, but its own key line is not reported as revoked.
-        revoked = ["host-key", *revoked] if warning else ["pairing", "host-key", *revoked]
-        result = cls.answer(
-            True, wiped, revoked, [], f"{message} {warning}" if warning else message
-        )
-        result["unconfirmed"] = ["node-key"] if warning else []
+        revoked = ["pairing", "host-key", *revoked]
+        result = cls.answer(True, wiped, revoked, [], message)
+        result["unconfirmed"] = []
         # Registration rechecks the fleet pairing after saving. Sweep once after forget as well
         # to remove a registration that completed between the initial sweep and forget.
         try:
