@@ -3,10 +3,14 @@ import { CheckStatus, useCheck, type CheckedValue, type CheckMode } from "../../
 import { ActionForm } from "../../ActionForm";
 import { formatAdminNumber } from "../../../i18n";
 import { en } from "../../english";
+import { startFailureOf, type StartFailure } from "./startFailure";
+import { StartRecovery } from "./StartRecovery";
 import type { AdminTransport, Inputs, NodeInfo, Request, Session } from "../../transport";
 
 const refreshMs = 15_000;
 const tailLines = 30;
+
+interface ServerLogs { events: string[] | undefined; failure: StartFailure | undefined; failedContext: unknown }
 
 function count(value: unknown): string {
   return typeof value === "number" && Number.isFinite(value) && value >= 0
@@ -37,20 +41,33 @@ export function serverControlPort(summary: CheckedValue<Record<string, unknown>>
     ? port : undefined;
 }
 
+/** The event tail and the last failed start. The node names a failed start even when it cannot read its events. */
+export function serverLogsOf(reply: unknown): ServerLogs {
+  const fields = asFields(reply);
+  const failure = startFailureOf(fields);
+  const events = Array.isArray(fields?.events)
+    ? fields.events.slice(-tailLines).filter(event => eventLabel(event) !== undefined) : undefined;
+  if (!events && !failure) throw new Error(en.serverUnavailable);
+  return { events, failure, failedContext: fields?.failed_context };
+}
+
+/** The failure a retry may be offered for: none after a failed read, which keeps the old log lines on screen. */
+export function currentFailure(logs: CheckedValue<ServerLogs>): Pick<ServerLogs, "failure" | "failedContext"> {
+  return logs.phase === "failed" || !logs.value ? { failure: undefined, failedContext: undefined } : logs.value;
+}
+
 export function ServerPage({ node, session, transport, openJob }: {
   node: NodeInfo; session: Session; transport: AdminTransport; openJob(id: string): void;
 }) {
   const { check: summary, run: runSummary } = useCheck<Record<string, unknown>>("pending");
-  const { check: logs, run: runLogs } = useCheck<string[]>("pending");
+  const { check: logs, run: runLogs } = useCheck<ServerLogs>("pending");
   const refreshSummary = useCallback((mode: CheckMode = "interactive") => runSummary(async () => {
     const fields = asFields(await transport.read(node.id, "status", {}));
     if (!fields || typeof fields.health !== "string") throw new Error(en.serverUnavailable);
     return fields;
   }, mode), [node.id, transport, runSummary]);
   const refreshLogs = useCallback((mode: CheckMode = "interactive") => runLogs(async () => {
-    const events = asFields(await transport.read(node.id, "server.logs", { lines: tailLines }))?.events;
-    if (!Array.isArray(events)) throw new Error(en.serverUnavailable);
-    return events.slice(-tailLines).filter(event => eventLabel(event) !== undefined);
+    return serverLogsOf(await transport.read(node.id, "server.logs", { lines: tailLines }));
   }, mode), [node.id, transport, runLogs]);
 
   useEffect(() => {
@@ -65,7 +82,8 @@ export function ServerPage({ node, session, transport, openJob }: {
   }, [refreshSummary, refreshLogs]);
 
   const status = summary.value;
-  const events = logs.value;
+  const events = logs.value?.events;
+  const { failure, failedContext } = currentFailure(logs);
   const holders = Array.isArray(status?.holders) ? status.holders.slice(0, 128).filter(
     name => typeof name === "string" && /^[A-Za-z0-9._-]{1,32}$/.test(name),
   ) : undefined;
@@ -120,6 +138,7 @@ export function ServerPage({ node, session, transport, openJob }: {
       <button disabled>{en.startServer}</button>
       <button disabled>{en.restartServer}</button>
     </>}
+    <StartRecovery {...{ failure, failedContext, status, start, node, session, openJob }} transport={lifecycle} />
     {stop ? <ActionForm key={`stop-${port}`} action={stop} {...{ node, session, openJob }} transport={lifecycle} /> : <button disabled>{en.stop}</button>}
     {(!start || !stop) && <p>{en.serverControlsUnavailable}</p>}
   </>;
