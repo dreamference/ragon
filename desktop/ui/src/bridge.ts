@@ -239,6 +239,9 @@ export const monitorStatus = () => send<MonitorChip>({ type: "monitor/status" })
 export const airgappedDefault = (level: "off" | "on") => send<string>({ type: "work/airgapped-default", level });
 export const contextMenu = (x: number, y: number, editable: boolean, selection: string) =>
   send<void>({ type: "context-menu", x, y, editable, selection });
+/** The application menu's names in the title row (TitleRow.tsx); the main process opens that menu there. */
+export type AppMenuName = "File" | "Edit" | "View" | "Help";
+export const appMenu = (name: AppMenuName, x: number, y: number) => send<void>({ type: "app/menu", name, x, y });
 /** One file in `git status`: index and work-tree letters ("." none, "?" untracked). */
 export interface GitFile {
   path: string;

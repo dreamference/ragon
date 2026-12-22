@@ -16,6 +16,7 @@ import * as bridge from "./bridge";
 import { needsNodeChoice, otherNodeChoices, pickable } from "./nodechoice";
 import { copyText } from "./clipboard";
 import { StartRow, type StartNode } from "./StartRow";
+import { TitleRow } from "./TitleRow";
 import { Composer, PermissionPicker, type ComposerAttachment } from "./ComposerView";
 import { advisorLine } from "./advisor";
 import { PromptHistory, collaborationMode, reviewTarget, composeInput, effortChoices, effortFor, hasEffortLevels, isLongPaste, isServed, keyAnswer, mentionPath, modelFallbackLine, parseShell, parseSlash, pasteLabel, rememberModel, servedModels, turnErrorText, turnModel, userTexts, type SlashCommand } from "./composer";
@@ -27,7 +28,7 @@ import { deskViewField, folderViewMode, withFolderView } from "./desk";
 import type { FsReadDirectoryEntry } from "./protocol/v2/FsReadDirectoryEntry";
 import { ThreadLoader } from "./loader";
 import { inGitInternals, resolvedPath } from "./files";
-import { effectiveKeymap, keyAction, keyLabel, matches, setOverrides, shortcutLabel } from "./keymap";
+import { effectiveKeymap, keyAction, keyLabel, matches, setOverrides, macKeys, shortcutLabel } from "./keymap";
 import { renderMarkdown } from "./markdown";
 import { APPEARANCE_TOKENS, DEFAULT_PREFS, appearanceFor, loadPrefs, savePrefs, type Prefs, type WorktreeLink } from "./prefs";
 import { theme, useShownTheme } from "./theme";
@@ -433,6 +434,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const [planAvailable, setPlanAvailable] = useState(false);
   const [extensions, setExtensions] = useState<ExtensionsTab | null>(null);
   const [scheduledOpen, setScheduledOpen] = useState(false);
+  /** Where an open page draws its own sidebar (PageSide.tsx). */
+  const [pageSide, setPageSide] = useState<HTMLElement | null>(null);
   const [userConfig, setUserConfig] = useState<Record<string, unknown> | null>(null);
   const language = useDesktopLanguage(HOST === "electron" && desktopLanguagesEnabled(userConfig));
   // Admin takes some strings when its modules load. Refresh that route like Admin's own language setting does.
@@ -3387,6 +3390,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     setNightUnseen(0);
   };
   /** The rail's places: each one closes the others, so Back returns to where the window was. */
+  const pageOpen = !POPOUT && (scheduledOpen || extensions !== null);
   const openSpace = (space: "scheduled" | "customize" | "activity" | null) => {
     setScheduledOpen(space === "scheduled");
     setActivityOpen(space === "activity");
@@ -3423,13 +3427,30 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   /** A dialog over the whole window: a preview's view (drawn above the page) hides under it. */
   const overlayOpen = settingsOpen || menuOpen !== false || fileSearch !== null || scheduledOpen || extensions !== null || editingEnv || activityOpen || boardOpen || linkAsked !== null || continuing !== null || outputTarget !== null;
   const title = incognitoShown ? "Incognito question" : selected ? selected.thread.name || selected.thread.preview || (view === "ask" ? desktopText("newQuestion") : desktopText("newChat")) : view === "ask" ? (incognitoNext ? "New incognito question" : desktopText("newQuestion")) : "Ragon";
+  /** What the header says: an open chat's name. The home screens have none, except that incognito always says so. */
+  const headerTitle = selected || (view === "ask" && incognitoNext) ? title : null;
   const canCompose = canComposeHere({ view, hasThread: selected !== null, newCwd, project: startingProject });
   const placeholder = selected?.activeTurnId
     ? desktopText(prefs.followUp === "queue" ? "queueFollowUp" : "steerTurn")
     : view === "ask" ? desktopText("askPlaceholder") : desktopText("workPlaceholder");
 
+  /** The desktop app's main windows have a row of their own over everything (TitleRow.tsx); a pop-out, a browser and the phone keep these in the header. */
+  const titleRow = HOST === "electron" && !POPOUT;
+  const navButtons = (
+    <>
+      {settingsOpen ? null : <button className="icon sidebar-toggle" aria-label={prefs.sidebarHidden ? "Show sidebar" : "Hide sidebar"} title={`${prefs.sidebarHidden ? "Show" : "Hide"} sidebar (${shortcutLabel("toggleSidebar")})`} onClick={commands.toggleSidebar}><Icon name="panelLeft" size={18} strokeWidth={1.75} /></button>}
+      <button className="icon nav-button" aria-label="Back" title={`Back (${shortcutLabel("back")})`} disabled={!places.canGoBack} onClick={commands.back}><Icon name="chevronLeft" size={16} /></button>
+      <button className="icon nav-button" aria-label="Forward" title={`Forward (${shortcutLabel("forward")})`} disabled={!places.canGoForward} onClick={commands.forward}><Icon name="chevronRight" size={16} /></button>
+    </>
+  );
+
   return (
     <DesktopLanguage.Provider value={language.locale}>
+    {titleRow ? (
+      <TitleRow mac={macKeys()} onMenu={(name, x, y) => void bridge.appMenu(name, x, y).catch(notice)} onMaximize={() => void bridge.windowControl("maximize").catch(() => {})}>
+        {navButtons}
+      </TitleRow>
+    ) : null}
     <div {...(language.locale ? adminLocaleAttributes(language.locale) : {})} className={`work view-${view}${POPOUT ? " popout sidebar-hidden" : ""}${drawer ? " drawer-open" : ""}${showWorkspaceTabs ? (prefs.layout === "tabs" ? " review-open tabs-full" : " review-open") : ""}${prefs.sidebarHidden ? " sidebar-hidden" : ""}${showDeskWorkspace ? " plain-work" : ""}`} data-selected-repo={selectedRepo ?? undefined} data-approval-requested={approvalRequested ? "1" : undefined} onContextMenu={(event) => {
       // In the desktop app the context menu is native, drawn by the main process
       // (desktop/electron/src/shell.ts); a browser keeps its own, which a phone needs to copy.
@@ -3459,7 +3480,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
               onWhatsNew={() => window.open(`${DOCS_URL}releases/release-notes/`, "_blank", "noopener")} onGuide={() => window.open(DOCS_URL, "_blank", "noopener")}
               onLogOut={account && accountFace.kind === "signedIn" ? signOutNow : null} />
           )} />
-        <div className="sidebar-body">
+        {pageOpen ? <div className="sidebar-body" ref={setPageSide} /> : null}
+        <div className="sidebar-body" hidden={pageOpen}>
         <div className="sidebar-header">
           <AskWorkSwitch view={view} onPick={showView} keys={{ ask: shortcutLabel("viewAsk"), work: shortcutLabel("viewWork") }} />
           {allowed ? <button className="admin-enter" onClick={() => selectMode("admin")}>{sharedText("mode.admin")}</button> : null}
@@ -3501,8 +3523,14 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             <h2 className="section-label">{desktopText("questions")}</h2>
             {asks.length === 0 ? <p className="empty small">{desktopText(found ? "noMatches" : "noQuestions")}</p> : null}
             {asks.filter((thread) => found || !prefs.pinnedThreads.includes(thread.id)).map((thread) => threadRow(thread, askTitle(thread)))}
+            {found ? null : (
+              <div className="section-head">
+                <h2 className="section-label">{desktopText("projects")}</h2>
+                <button className="icon new-project-button" aria-label={sharedText("app.projectText.newTitle")} title={sharedText("app.projectText.newTitle")} onClick={() => setProjectDialog({ project: null })}><Icon name="plus" size={14} /></button>
+              </div>
+            )}
+            {!found && listedProjects.length === 0 ? <p className="empty no-projects">{desktopText("noProjects")}</p> : null}
             {found ? null : listedProjects.map((project) => projectSection(project, askOfProject(project.id).filter((thread) => !prefs.pinnedThreads.includes(thread.id)), "ask"))}
-            {found ? null : <button className="nav-row new-project-button" onClick={() => setProjectDialog({ project: null })}><Icon name="folderTree" />{sharedText("app.projectText.newTitle")}</button>}
           </>
         ) : (
           <>
@@ -3621,11 +3649,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       <main className={`thread-pane${!selected && canCompose ? " home" : ""}${incognitoShown || (view === "ask" && !selected && incognitoNext) ? " incognito" : ""}`}>
         <header className="bar" onDoubleClick={() => HOST === "electron" && bridge.windowControl("maximize").catch(() => {})}>
           <button className="icon menu-toggle" aria-label={desktopText("chats")} onClick={() => setDrawer(!drawer)}><Icon name="panelLeft" size={20} strokeWidth={1.75} /></button>
-          {settingsOpen ? null : <button className="icon sidebar-toggle" aria-label={prefs.sidebarHidden ? "Show sidebar" : "Hide sidebar"} title={`${prefs.sidebarHidden ? "Show" : "Hide"} sidebar (${shortcutLabel("toggleSidebar")})`} onClick={commands.toggleSidebar}><Icon name="panelLeft" size={18} strokeWidth={1.75} /></button>}
-          <button className="icon nav-button" aria-label="Back" title={`Back (${shortcutLabel("back")})`} disabled={!places.canGoBack} onClick={commands.back}><Icon name="chevronLeft" size={16} /></button>
-          <button className="icon nav-button" aria-label="Forward" title={`Forward (${shortcutLabel("forward")})`} disabled={!places.canGoForward} onClick={commands.forward}><Icon name="chevronRight" size={16} /></button>
-          <span className="title">{title}</span>
-          {selected && view === "work" ? <span className="cwd">{selected.thread.cwd}</span> : null}
+          {titleRow ? null : navButtons}
+          {selected && !incognitoShown ? <span className="title-icon" title={view === "work" ? selected.thread.cwd || undefined : undefined}><Icon name="folder" size={16} /></span> : null}
+          {headerTitle ? <span className="title">{headerTitle}</span> : null}
           <span className="spacer" />
           {POPOUT ? <button className={`icon bar-action${onTop ? " active" : ""}`} aria-pressed={onTop} title="Keep this window above the others" aria-label="Always on top" onClick={() => void bridge.alwaysOnTop(!onTop).then(setOnTop).catch(notice)}><Icon name="pin" size={16} /></button> : null}
           {askFolder ? (
@@ -3794,8 +3820,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
                 onOpen={(id) => void openThread(id)} onEdit={() => setProjectDialog({ project: startingProject })} onLeave={() => setNewProject(null)} />
             ) : <div className="empty ask-empty">
               <RagonMark size={56} />
-              <h1>{sharedText("admin.ask.title")}</h1>
-              <p>{desktopText(airgap?.level === "on" ? "askWithoutProjectOffline" : "askWithoutProject")}</p>
+              <h1 title={desktopText(airgap?.level === "on" ? "askWithoutProjectOffline" : "askWithoutProject")}>{sharedText("admin.ask.title")}</h1>
             </div>
           ) : (
             <div className="empty ask-empty work-empty">
@@ -3958,7 +3983,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
               <button className={`icon mic${dictation === "recording" ? " recording" : ""}`} onClick={() => void toggleDictation()}
                 disabled={dictation === "transcribing"} aria-pressed={dictation === "recording"}
                 title={dictation === "recording" ? "Stop and write down what you said" : dictation === "transcribing" ? "Writing it down…" : "Dictate (speech-to-text on this machine)"}
-                aria-label={dictation === "recording" ? "Stop dictation" : "Dictate"}>{dictation === "transcribing" ? "…" : <Icon name="mic" size={18} />}</button>
+                aria-label={dictation === "recording" ? "Stop dictation" : "Dictate"}>{dictation === "transcribing" ? "…" : <Icon name="mic" size={18} strokeWidth={2.25} />}</button>
             ) : null}
             </>}
             onVoice={canDictate && dictation === "idle" ? () => void toggleDictation() : null}
@@ -4084,7 +4109,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         }}
         memoryStatus={memoryStatus} resetMemories={resetMemories} /> : null}
       {scheduledOpen ? (
-        <ScheduledView projects={projects(state, askRoot, (thread) => projectFolder(thread, links)).map((project) => project.cwd)} defaultProject={workFolder ?? null}
+        <ScheduledView sidebar={pageSide} projects={projects(state, askRoot, (thread) => projectFolder(thread, links)).map((project) => project.cwd)} defaultProject={workFolder ?? null}
           seen={prefs.nightSeen} onSeen={(at) => { updatePrefs({ nightSeen: at, nightRead: [] }); setNightUnseen(0); }}
           read={prefs.nightRead} onRead={(id) => { if (!prefsRef.current.nightRead.includes(id)) updatePrefs({ nightRead: markRead(prefsRef.current.nightRead, id) }); }} onClose={() => { setScheduledOpen(false); setScheduledRun(null); }} notice={notice}
           fromThread={selected && view === "work" ? { title: workLabel(selected.thread), context: threadContext(selected) } : null}
@@ -4143,7 +4168,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           }}
           onSettings={() => setSettingsOpen(true)} onClose={() => setSearchOpen(false)} />
       ) : null}
-      {extensions ? <ExtensionsView thread={selected?.thread.id ?? null} airgapped={airgap?.level === "on"} client={client} listen={listen} cwd={composeRoot} tab={extensions} setTab={setExtensions} onClose={() => { setExtensions(null); setPluginFocus(null); }} notice={notice} focusPlugin={pluginFocus} /> : null}
+      {extensions ? <ExtensionsView sidebar={scheduledOpen ? null : pageSide} thread={selected?.thread.id ?? null} airgapped={airgap?.level === "on"} client={client} listen={listen} cwd={composeRoot} tab={extensions} setTab={setExtensions} onClose={() => { setExtensions(null); setPluginFocus(null); }} notice={notice} focusPlugin={pluginFocus} /> : null}
       {fileSearch !== null && composeRoot ? (
         <FileSearch root={composeRoot} search={searchFiles} initial={fileSearch}
           front={paneActive?.kind === "file" && tabsShown ? paneActive.path : null}

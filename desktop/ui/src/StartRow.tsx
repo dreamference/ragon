@@ -73,12 +73,12 @@ export function StartRow(props: {
       <span className="picker-anchor">
         <button className="chip project-chip" aria-haspopup="menu" aria-expanded={menu === "project"} aria-label={projectChipName(props.project, props.folder)}
           onClick={() => (menu === "project" ? close() : setMenu("project"))}>
-          <Icon name="folderTree" size={12} /><span className="chip-label">{projectChipName(props.project, props.folder)}</span><Icon name="chevronDown" size={12} />
+          <Icon name="folderTree" size={16} /><span className="chip-label">{projectChipName(props.project, props.folder)}</span><Icon name="chevronDown" size={12} />
         </button>
         {menu === "project" ? (
           <div className="picker project-menu" role="menu" aria-label="Projects" onKeyDown={(event) => event.key === "Escape" && close()}>
             <input type="search" role="searchbox" autoFocus aria-label="Search projects" placeholder="Search projects" value={query} onChange={(event) => setQuery(event.target.value)} />
-            {shown.length === 0 ? <p className="empty small">{props.projects.length === 0 ? "No projects yet." : "Nothing matches."}</p> : null}
+            {shown.length === 0 ? <p className="empty none-found">{props.projects.length === 0 ? "No projects found" : "Nothing matches."}</p> : null}
             {shown.map((project) => (
               <button key={project.id} role="menuitemradio" aria-checked={project.id === props.project?.id} onClick={() => { close(); props.onChoose(project.id); }}>
                 <Icon name="folderTree" /><span className="picker-name">{project.name}</span><PickerCheck on={project.id === props.project?.id} />
@@ -93,7 +93,7 @@ export function StartRow(props: {
       </span>
       <span className="picker-anchor">
         <button className="chip location-chip" aria-haspopup="menu" aria-expanded={menu === "location"} onClick={() => { if (menu === "location") close(); else { setMenu("location"); props.onLocation(); } }}>
-          <Icon name={props.mode === "worktree" ? "gitFork" : "monitor"} size={12} /><span className="chip-label">{locationLabel(props.mode ?? "local")}</span><Icon name="chevronDown" size={12} />
+          <Icon name={props.mode === "worktree" ? "gitFork" : "monitor"} size={16} /><span className="chip-label">{locationLabel(props.mode ?? "local")}</span><Icon name="chevronDown" size={12} />
         </button>
         {menu === "location" ? (
           <div className="picker location-menu" role="menu" aria-label="Work in" onKeyDown={(event) => event.key === "Escape" && close()}>
