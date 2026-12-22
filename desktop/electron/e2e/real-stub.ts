@@ -14,7 +14,7 @@ export interface Stub {
 
 const sse = (events: { type: string }[]): string => events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join("");
 
-export async function startStub(answer: string): Promise<Stub> {
+export async function startStub(answer: string | ((body: Record<string, unknown>) => string)): Promise<Stub> {
   const requests: Record<string, unknown>[] = [];
   const server = http.createServer((req, res) => {
     const chunks: Buffer[] = [];
@@ -25,18 +25,22 @@ export async function startStub(answer: string): Promise<Stub> {
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ object: "list", data: [{ id: "stub-model", object: "model", owned_by: "ci", max_model_len: 32768 }] }));
       } else if (req.method === "POST" && path === "/v1/responses") {
+        let body: Record<string, unknown> = {};
         try {
-          requests.push(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+          body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
         } catch {
-          requests.push({});
+          // Kept as an empty body: the spec sees that a request came.
         }
+        requests.push(body);
+        const text = typeof answer === "string" ? answer : answer(body);
+        const id = requests.length;
         const usage = { input_tokens: 1, input_tokens_details: null, output_tokens: 1, output_tokens_details: null, total_tokens: 2 };
         res.writeHead(200, { "Content-Type": "text/event-stream" });
         res.end(
           sse([
-            { type: "response.created", response: { id: "resp-1" } } as never,
-            { type: "response.output_item.done", item: { type: "message", role: "assistant", id: "msg-1", content: [{ type: "output_text", text: answer }] } } as never,
-            { type: "response.completed", response: { id: "resp-1", usage } } as never,
+            { type: "response.created", response: { id: `resp-${id}` } } as never,
+            { type: "response.output_item.done", item: { type: "message", role: "assistant", id: `msg-${id}`, content: [{ type: "output_text", text }] } } as never,
+            { type: "response.completed", response: { id: `resp-${id}`, usage } } as never,
           ]),
         );
       } else {
