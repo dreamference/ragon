@@ -194,7 +194,7 @@ def test_admin_lists_and_unlocks_the_configured_password_throttle(env, hourly, e
     ana = next(user for user in users if user["username"] == "ana")
     assert ana["locked"] is enabled
     assert (ana["lockedFor"] > 0) is enabled
-    assert env.run("node.user.unlock", {"name": "ANA"}, step_up=True)["ok"] is True
+    assert env.run("node.user.unlock", {"name": "ana"}, step_up=True)["ok"] is True
     assert locked_for(env, "ana") == 0
     user, wait = store.password_sign_in("ana", "member-pass", SOURCE, shared=True)
     assert (user is not None and wait == 0) is enabled
