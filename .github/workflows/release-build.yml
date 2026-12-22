@@ -410,9 +410,9 @@ jobs:
           # debug-port.e2e.ts skips without a Chrome: hand it the one Playwright just installed.
           export RAGON_E2E_CHROME="$(node -e 'console.log(require("playwright").chromium.executablePath())')"
           # E7 runs separately below with its own packaged app and accounts fixture.
-          xvfb-run -a npm run e2e -- --grep-invert 'E7:' 2>&1 | tee e2e.log
-          # A skipped spec guards nothing. Only the fixture-bound specs may skip here: they need
-          # the release gate's own inputs (RAGON_GATE_E7_DIR, RAGON_E2E_NODE), which this job lacks.
+          xvfb-run -a npm run e2e -- --grep-invert 'gate-signin\.e2e\.ts' 2>&1 | tee e2e.log
+          # A skipped spec guards nothing. The remaining fixture-bound specs need their own gate
+          # inputs (such as RAGON_E2E_NODE), which this run does not supply.
           if grep -E '^ +- +[0-9]+ ' e2e.log | grep -vE 'node-pieces|node-chat|admin-entry|web-signin|gate-forge|admin-style-shots'; then echo "playwright skipped specs that must run"; exit 1; fi
       # Audit row 47: the specs above run the unpackaged main process against stand-in.ts. These five run the
       # PACKAGED app `npm run make` left (fuses flipped, asar integrity on) with the `ragon` this build made
