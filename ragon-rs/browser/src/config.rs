@@ -41,6 +41,11 @@ struct RequirementsDocument {
 #[derive(Default, Deserialize)]
 struct Features {
     browser_use: Option<bool>,
+    browser_idle_close: Option<bool>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    browser_user_rules: Option<bool>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    browser_summaries: Option<bool>,
 }
 
 #[derive(Default, Deserialize)]
@@ -157,6 +162,34 @@ impl BrowserConfig {
                 .browser_use
                 .or(self.user.features.browser_use)
                 .unwrap_or(true)
+    }
+
+    /// Enables the BU29 memory scope, host-safety checks and idle close.
+    pub(crate) fn idle_close_enabled(&self) -> bool {
+        self.enabled()
+            && self.managed.features.browser_idle_close != Some(false)
+            && self.user.features.browser_idle_close == Some(true)
+    }
+
+    /// Enable the additional rules for the user's browser when explicitly configured.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn browser_user_rules_enabled(&self) -> bool {
+        self.managed
+            .features
+            .browser_user_rules
+            .or(self.user.features.browser_user_rules)
+            .unwrap_or(false)
+    }
+
+    /// Whether tool results carry the terminal summary lines (`BU25`): off unless configured,
+    /// and a requirements value wins over the user's.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn summaries_enabled(&self) -> bool {
+        self.managed
+            .features
+            .browser_summaries
+            .or(self.user.features.browser_summaries)
+            .unwrap_or(false)
     }
 
     pub fn allow_history_access(&self) -> bool {
@@ -409,6 +442,29 @@ fn windows_program_data_dir() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn summaries_are_off_by_default_and_requirements_win() {
+        for (user, managed, expected) in [
+            ("", "", false),
+            ("[features]\nbrowser_use = true", "", false),
+            ("[features]\nbrowser_summaries = true", "", true),
+            ("[features]\nbrowser_summaries = false", "", false),
+            (
+                "[features]\nbrowser_summaries = true",
+                "[feature_requirements]\nbrowser_summaries = false",
+                false,
+            ),
+            ("", "[features]\nbrowser_summaries = true", true),
+        ] {
+            let config = BrowserConfig {
+                user: toml::from_str(user).unwrap(),
+                managed: toml::from_str(managed).unwrap(),
+            };
+            assert_eq!(config.summaries_enabled(), expected, "{user:?} {managed:?}");
+        }
+    }
 
     #[test]
     fn reads_upstream_keys_and_applies_requirements_precedence() {

@@ -36,6 +36,7 @@ pub struct Snapshot {
     pub text: String,
     pub max_tokens: usize,
     pub truncated: bool,
+    pub(crate) rendered_refs: usize,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -113,6 +114,7 @@ impl Snapshots {
             text: String::new(),
             max_tokens: max_tokens.unwrap_or(DEFAULT_MAX_TOKENS),
             truncated: false,
+            rendered_refs: 0,
         };
         let mut elements = HashMap::new();
         for (index, document) in documents.iter().enumerate() {
@@ -164,6 +166,7 @@ impl Snapshots {
             text: String::new(),
             max_tokens: max_tokens.unwrap_or(DEFAULT_MAX_TOKENS),
             truncated: false,
+            rendered_refs: 0,
         };
         let same_documents = self
             .tabs
@@ -509,6 +512,7 @@ impl Snapshots {
                     snapshot.text.push_str(&line);
                     child_depth += 1;
                     if let Some(backend_node_id) = backend_node_id {
+                        snapshot.rendered_refs += 1;
                         self.last_ref = next_ref;
                         elements.insert(
                             reference,
@@ -887,7 +891,11 @@ mod tests {
             {"nodeId": "2", "backendDOMNodeId": 8, "role": {"value": "button"}, "properties": []},
         ]});
         let secrets: HashSet<u32> = [7].into();
-        let marked = mark_secret_nodes(tree.clone(), SnapshotQuery::Tree { frame_id: "f" }, &secrets);
+        let marked = mark_secret_nodes(
+            tree.clone(),
+            SnapshotQuery::Tree { frame_id: "f" },
+            &secrets,
+        );
         assert!(has_editable_value(&marked["nodes"][0]));
         assert!(!has_editable_value(&marked["nodes"][1]));
         // Only trees are touched.
@@ -1509,7 +1517,9 @@ mod tests {
         for needle in ["", "   ", "\t\n"] {
             let mut snapshots = Snapshots::default();
             let error = snapshots
-                .find("tab", needle, None, |_, _| panic!("no request for a blank needle"))
+                .find("tab", needle, None, |_, _| {
+                    panic!("no request for a blank needle")
+                })
                 .unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
         }
@@ -1517,7 +1527,10 @@ mod tests {
 
     #[test]
     fn find_matches_name_or_role_case_insensitively_with_ancestor_and_neighbours() {
-        let mut nodes = vec![root(1, "frame", &["2"]), node(2, "main", "", &["3", "4", "5", "6"])];
+        let mut nodes = vec![
+            root(1, "frame", &["2"]),
+            node(2, "main", "", &["3", "4", "5", "6"]),
+        ];
         nodes[1]["parentId"] = json!("1");
         for (id, role, name) in [
             (3, "button", "Save"),
@@ -1534,10 +1547,18 @@ mod tests {
             .capture("tab", None, request("tab", "doc", nodes.clone()))
             .unwrap();
         let cancel_line = |text: &str| {
-            text.lines().find(|line| line.contains("\"Cancel\"")).unwrap().to_owned()
+            text.lines()
+                .find(|line| line.contains("\"Cancel\""))
+                .unwrap()
+                .to_owned()
         };
         let found = snapshots
-            .find("tab", "  cAnCeL ", None, request("tab", "doc", nodes.clone()))
+            .find(
+                "tab",
+                "  cAnCeL ",
+                None,
+                request("tab", "doc", nodes.clone()),
+            )
             .unwrap();
         // The ancestor and both neighbours come along; the far sibling does not.
         assert!(found.text.contains("main"));

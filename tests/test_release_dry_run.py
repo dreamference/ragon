@@ -45,6 +45,7 @@ PUBLISHING: Final = (
     "attest-build-provenance",
     "ovsx",
     "OVSX_PAT",
+    "VSCE_PAT",
 )
 
 
@@ -104,7 +105,7 @@ def test_the_release_keeps_only_its_own_jobs_and_calls_the_shared_build() -> Non
         assert passed[name] == f"${{{{ inputs.{name} }}}}", name
 
 
-def test_the_extension_reaches_open_vsx_only_after_a_published_release() -> None:
+def test_the_extension_reaches_the_marketplaces_only_after_a_published_release() -> None:
     # Row I11 of specs/DREAMFERENCE_RAGON_IDE_EXTENSION.md: the upload runs after `release`, never
     # for a draft or a pre-release, and from the run's own .vsix; the shared build never asks for it.
     jobs = workflow("release.yml")["jobs"]
@@ -119,7 +120,10 @@ def test_the_extension_reaches_open_vsx_only_after_a_published_release() -> None
         "!inputs.prerelease",
     ):
         assert condition in upload["if"], condition
-    assert upload["secrets"] == {"OVSX_PAT": "${{ secrets.OVSX_PAT }}"}
+    assert upload["secrets"] == {
+        "OVSX_PAT": "${{ secrets.OVSX_PAT }}",
+        "VSCE_PAT": "${{ secrets.VSCE_PAT }}",
+    }
     release_inputs = trigger(workflow("release.yml"))["workflow_dispatch"]["inputs"]
     build_inputs = trigger(workflow("release-build.yml"))["workflow_call"]["inputs"]
     assert release_inputs["build_ide_extension"]["default"] is False
@@ -129,6 +133,7 @@ def test_the_extension_reaches_open_vsx_only_after_a_published_release() -> None
     assert "inputs.build_ide_extension" in build["if"]
     assert "publish" not in build["with"] and "secrets" not in build
     ide_workflow = workflow("ide-extension.yml")
+    assert trigger(ide_workflow)["workflow_call"]["secrets"]["VSCE_PAT"] == {"required": False}
     dispatch_inputs = trigger(ide_workflow)["workflow_dispatch"]["inputs"]
     assert set(dispatch_inputs) == {"version", "publish", "artifact_run_id"}
     extension = ide_workflow["jobs"]
@@ -152,6 +157,60 @@ def test_the_extension_reaches_open_vsx_only_after_a_published_release() -> None
     assert 'format!("ragon-vscode-{}.vsix"' in installer
     manifest = json.loads((root / "ide" / "vscode" / "package.json").read_text(encoding="utf-8"))
     assert f'EXTENSION_ID: &str = "{manifest["publisher"]}.{manifest["name"]}";' in installer
+
+
+def _run_marketplace_upload(tmp_path: Path, token: str) -> subprocess.CompletedProcess[str]:
+    steps = workflow("ide-extension.yml")["jobs"]["open-vsx"]["steps"]
+    upload = next(
+        step for step in steps if step.get("name") == "Upload to Visual Studio Marketplace"
+    )
+    assert upload["env"] == {
+        "VSCE_PAT": "${{ secrets.VSCE_PAT }}",
+        "VERSION": "${{ inputs.version }}",
+    }
+    working_directory = tmp_path / upload["working-directory"]
+    publisher = working_directory / "node_modules" / ".bin" / "vsce"
+    publisher.parent.mkdir(parents=True)
+    publisher.write_text(
+        '#!/bin/sh\nprintf "%s\\n" "$@" > "$GITHUB_WORKSPACE/publish-args"\n'
+        '[ "$VSCE_PAT" = fixture-only ] && [ -f "$3" ]\n',
+        encoding="utf-8",
+    )
+    publisher.chmod(publisher.stat().st_mode | stat.S_IEXEC)
+    artifact = tmp_path / "ragon-vscode" / "ragon-vscode-0.9.12.vsix"
+    artifact.parent.mkdir()
+    artifact.write_bytes(b"fixture VSIX")
+    return subprocess.run(
+        ["bash", "-e", "-c", upload["run"]],
+        cwd=working_directory,
+        env={
+            "GITHUB_WORKSPACE": str(tmp_path),
+            "PATH": os.defpath,
+            "VERSION": "0.9.12",
+            "VSCE_PAT": token,
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_visual_studio_marketplace_uploads_the_release_vsix_with_token(tmp_path: Path) -> None:
+    result = _run_marketplace_upload(tmp_path, "fixture-only")
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / "publish-args").read_text(encoding="utf-8").splitlines() == [
+        "publish",
+        "--packagePath",
+        str(tmp_path / "ragon-vscode" / "ragon-vscode-0.9.12.vsix"),
+        "--skip-duplicate",
+    ]
+
+
+def test_visual_studio_marketplace_skips_without_token(tmp_path: Path) -> None:
+    result = _run_marketplace_upload(tmp_path, "")
+    assert result.returncode == 0, result.stderr
+    assert "VSCE_PAT is not set. Skipping Visual Studio Marketplace upload" in result.stdout
+    assert not (tmp_path / "publish-args").exists()
 
 
 def test_only_the_release_job_can_write_and_only_a_dispatch_starts_it() -> None:
@@ -386,6 +445,14 @@ def test_the_e2e_step_leaves_no_spec_a_reason_to_skip_but_the_gate_fixtures() ->
 
 def test_desktop_release_runs_electron_tests_with_the_staged_launcher() -> None:
     steps = workflow("release-build.yml")["jobs"]["desktop"]["steps"]
+    bundled = next(s for s in steps if s.get("name") == "Bundled binaries")
+    for variable, binary in (
+        ("RAGON_AUTOMATIONS_BIN", "ragon-automations"),
+        ("RAGON_AUTOMATION_RUNNER_BIN", "ragon-automation-run-one"),
+    ):
+        companion = f"$RUNNER_TEMP/companions/{binary}"
+        assert f'gunzip -c "dist/{binary}-$target.gz" > "{companion}"' in bundled["run"]
+        assert f'echo "{variable}={companion}" >> "$GITHUB_ENV"' in bundled["run"]
     step = next(
         s
         for s in steps
@@ -396,6 +463,9 @@ def test_desktop_release_runs_electron_tests_with_the_staged_launcher() -> None:
     )
     lines = step["run"].splitlines()
     assert lines.index('test -x "$RAGON_REAL_BIN"') < lines.index("npm test")
+    assert any(
+        "RAGON_REQUIRE_REAL=1" in line and "src/automations.real.test.ts" in line for line in lines
+    )
 
 
 def test_every_e2e_suite_runs_in_ci_and_a_skip_fails_the_run() -> None:

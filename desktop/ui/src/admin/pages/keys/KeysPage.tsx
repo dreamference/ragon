@@ -1,6 +1,6 @@
 import { askAnchor, askRow } from "../../ask/anchors";
 import { useEffect, useRef, useState } from "react";
-import { ActionForm, Confirmation, submit } from "../../ActionForm";
+import { Confirmation, submit } from "../../ActionForm";
 import { Help } from "../../help/Help";
 import {
   compareNullableNumber,
@@ -14,8 +14,10 @@ import {
   type SortState,
 } from "../../TableToolbar";
 import { needsStepUp, type Action, type AdminTransport, type NodeInfo, type Request, type Session } from "../../transport";
+import { AdminKeyMintForm } from "./AdminKeyMintForm";
 import { keysText as text } from "./english";
 import {
+  ADMIN_KEY_MINT,
   buildAdminKeyRevokeRequest,
   buildRegularKeyRevokeRequest,
   classifyCertificateExpiry,
@@ -367,9 +369,7 @@ export function KeysPage({
   const primaryActions =
     node.id === transport.primary ? localActions : transport.catalogue(transport.primary);
   const certListAction = localActions.find(entry => entry.id === "cert.list");
-  const mintAction =
-    localActions.find(entry => entry.id === "admin.key.mint")
-    ?? primaryActions.find(entry => entry.id === "admin.key.mint");
+  const mintAction = primaryActions.find(entry => entry.id === ADMIN_KEY_MINT);
   const stopAction =
     localActions.find(entry => entry.id === "node.user.stop")
     ?? primaryActions.find(entry => entry.id === "node.user.stop");
@@ -583,15 +583,10 @@ export function KeysPage({
           <p>{text.certsLoading}</p>
         ) : (
           <>
-            {mintAction && (
-              <ActionForm
-                action={mintAction}
-                node={primaryNode ?? node}
-                session={session}
-                transport={transport}
-                openJob={openJob}
-              />
-            )}
+            {mintAction && primaryNode && primaryNode.state !== "offline" && session.signedIn &&
+              session.role === "admin" && !session.apiKey && (
+                <AdminKeyMintForm action={mintAction} node={primaryNode} transport={transport} onMint={refresh} />
+              )}
             <KeysInventoryTable
               snapshot={snapshot}
               primaryDisplayName={primaryDisplayName}

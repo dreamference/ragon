@@ -26,6 +26,10 @@ pub struct ToolOutput {
     pub text: String,
     pub image_png: Option<String>,
     pub is_error: bool,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) place: Option<CallPlace>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) snapshot_counts: Option<(usize, usize)>,
 }
 
 impl ToolOutput {
@@ -34,6 +38,10 @@ impl ToolOutput {
             text: text.into(),
             image_png: None,
             is_error: false,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            place: None,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            snapshot_counts: None,
         }
     }
 
@@ -42,6 +50,10 @@ impl ToolOutput {
             text: text.into(),
             image_png: Some(data.into()),
             is_error: false,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            place: None,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            snapshot_counts: None,
         }
     }
 
@@ -50,7 +62,17 @@ impl ToolOutput {
             text: text.into(),
             image_png: None,
             is_error: true,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            place: None,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            snapshot_counts: None,
         }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn at(mut self, browser: Option<&'static str>, url: Option<&str>) -> Self {
+        self.place = Some((browser, url.map(str::to_owned)));
+        self
     }
 
     pub fn denied(outcome: Outcome) -> Self {
@@ -136,6 +158,12 @@ impl<'a, W: Write> Call<'a, W> {
 
     pub fn is_turn_live(&self) -> bool {
         self.remote.is_none_or(|r| r.live()) && self.guard.is_turn_live()
+    }
+
+    /// An unattended read-only run (BR-2): code that would act without asking, because a policy
+    /// file already allows it, must still refuse. Records the denial for the run's report.
+    pub fn deny_if_unattended(&self, category: &str, origin: &str) -> bool {
+        self.elicitor.deny_unattended(category, origin)
     }
 
     pub fn authorize(&self, prompt: &ApprovalPrompt) -> Outcome {
@@ -238,22 +266,91 @@ pub(crate) fn with_session_lines<G: crate::read_tools::NavigationGate>(
     output
 }
 
+/// The browser in use and the active page's address, for the terminal line.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) type CallPlace = (Option<&'static str>, Option<String>);
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn call_place<G: crate::read_tools::NavigationGate>(
+    dispatcher: &crate::read_tools::BrowserDispatcher<G>,
+) -> CallPlace {
+    dispatcher
+        .session()
+        .lock()
+        .map(|session| {
+            (
+                session.browser_label(),
+                session.active_url().ok().map(str::to_owned),
+            )
+        })
+        .unwrap_or_default()
+}
+
+/// [`with_session_lines`] with the one-line summary of the call at the top and the browser
+/// choice right below it (`BU25`, §10.3 and §5.1). For refusals before an operation can
+/// capture a place, use the place where the call started.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn with_terminal_lines<G: crate::read_tools::NavigationGate>(
+    dispatcher: &crate::read_tools::BrowserDispatcher<G>,
+    before: CallPlace,
+    tool: &str,
+    arguments: &Value,
+    mut output: ToolOutput,
+) -> ToolOutput {
+    let notice = dispatcher
+        .session()
+        .lock()
+        .ok()
+        .and_then(|mut session| session.take_choice_notice());
+    let place = output.place.take().unwrap_or(before);
+    let output = with_session_lines(dispatcher, output);
+    crate::summary::with_summary_lines(
+        output,
+        place.0,
+        notice.as_deref(),
+        tool,
+        arguments,
+        place.1.as_deref(),
+    )
+}
+
 fn serve_stdio() -> io::Result<()> {
     let home = ragon_airgapped::codex_home()
         .ok_or_else(|| io::Error::other("could not resolve CODEX_HOME"))?;
     let requirements = system_requirements_file();
     let enabled = || BrowserConfig::load(&home, &requirements).map(|config| config.enabled());
     enabled()?;
+    // BR-2: a run with nobody to answer and the marker set by the runner browses read-only.
+    let unattended = crate::unattended::is_on(|name| std::env::var_os(name));
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
-        return run_with_feature_and_elicitor(
-            io::BufReader::new(io::stdin()),
-            io::stdout(),
-            std::env::var(turn::CHANNEL_ENV).ok(),
-            DEFAULT_TIMEOUT,
-            enabled,
-            production_dispatch(home.clone(), requirements.clone()),
+        let dispatcher = std::sync::Arc::new(
+            crate::read_tools::BrowserDispatcher::new(home.clone(), requirements.clone())
         );
+        return std::thread::scope(|scope| {
+            let (stop, stopped) = std::sync::mpsc::channel::<()>();
+            if dispatcher.idle_close_enabled() {
+                let reaper = std::sync::Arc::clone(&dispatcher);
+                scope.spawn(move || {
+                    while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+                        stopped.recv_timeout(crate::guard::IDLE_CHECK_EVERY)
+                    {
+                        reaper.close_if_idle();
+                    }
+                });
+            }
+            let result = run_with_feature_and_elicitor(
+                io::BufReader::new(io::stdin()),
+                io::stdout(),
+                std::env::var(turn::CHANNEL_ENV).ok(),
+                DEFAULT_TIMEOUT,
+                enabled,
+                unattended,
+                dispatch_session(home.clone(), requirements.clone(), dispatcher),
+            );
+            drop(stop);
+            result
+        });
     }
     #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
     return run_with_feature_and_elicitor(
@@ -262,11 +359,12 @@ fn serve_stdio() -> io::Result<()> {
         std::env::var(turn::CHANNEL_ENV).ok(),
         DEFAULT_TIMEOUT,
         enabled,
+        unattended,
         |name, _arguments, _call| ToolOutput::error(format!("{name} is not implemented yet.")),
     );
     #[cfg(not(unix))]
-    run_messages(io::stdin().lock(), io::stdout().lock(), enabled, |_, _| {
-        SCOPE_REQUIRED.into()
+    run_messages(io::stdin().lock(), io::stdout().lock(), enabled, |name, params| {
+        unavailable_tool(name, &params["arguments"], unattended)
     })
 }
 
@@ -277,32 +375,38 @@ pub fn production_dispatch<W: Write>(
     requirements: std::path::PathBuf,
 ) -> impl Fn(&str, &Value, &Call<'_, W>) -> ToolOutput + Send + Sync {
     let dispatcher = crate::read_tools::BrowserDispatcher::new(home.clone(), requirements.clone());
-    dispatch_session(home, requirements, dispatcher)
+    dispatch_session(home, requirements, std::sync::Arc::new(dispatcher))
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) fn dispatch_session<W: Write>(
     home: std::path::PathBuf,
     requirements: std::path::PathBuf,
-    dispatcher: crate::read_tools::BrowserDispatcher<crate::read_tools::ConfigNavigationGate>,
+    dispatcher: std::sync::Arc<crate::read_tools::BrowserDispatcher>,
 ) -> impl Fn(&str, &Value, &Call<'_, W>) -> ToolOutput + Send + Sync {
     let act_dispatcher = crate::act_tools::ActDispatcher::with_action_gate(
-        crate::mutations::MutationGate::with_origin_gate(home, requirements, dispatcher.shared_origin_gate()),
+        crate::mutations::MutationGate::with_origin_gate(home.clone(), requirements.clone(), dispatcher.shared_origin_gate()),
     );
     // The closure owns the dispatcher; the watcher ends with it.
-    let dispatcher = std::sync::Arc::new(dispatcher);
     crate::read_tools::watch_airgap(std::sync::Arc::downgrade(&dispatcher));
     move |name: &str, arguments: &Value, call: &Call<'_, W>| {
+        let _running = dispatcher.begin_call();
         dispatcher.prepare_call(call);
+        // Read at each call, as `browser_use` is; an unreadable config leaves the lines off.
+        let summaries = BrowserConfig::load(&home, &requirements).is_ok_and(|config| config.summaries_enabled());
+        let before = summaries.then(|| call_place(&dispatcher));
         let output = dispatcher
-            .dispatch_read_tool(name, arguments, call)
+            .dispatch_read_tool_with_summaries(name, arguments, call, summaries)
             .or_else(|| act_dispatcher.dispatch_act_tool(&dispatcher, name, arguments, call))
             .unwrap_or_else(|| ToolOutput::error(format!("{name} is not implemented yet.")));
         // Switched on during the call: its browser is gone, so its own error would mislead.
         if let Some(refusal) = dispatcher.airgap_refusal() {
             return refusal;
         }
-        with_session_lines(&dispatcher, output)
+        match before {
+            Some(before) => with_terminal_lines(&dispatcher, before, name, arguments, output),
+            None => with_session_lines(&dispatcher, output),
+        }
     }
 }
 
@@ -355,7 +459,7 @@ fn run_with_feature(
     );
 
     #[cfg(not(unix))]
-    run_messages(input, output, enabled, |_, _| SCOPE_REQUIRED.into())
+    run_messages(input, output, enabled, |_, _| ToolOutput::error(SCOPE_REQUIRED).to_json())
 }
 
 /// Dispatches managed browser calls with an owned lifecycle independent of stdio.
@@ -383,16 +487,32 @@ where
     W: Write + Send,
     F: Fn(&str, &Value, &Call<'_, W>) -> ToolOutput + Send + Sync,
 {
-    run_with_feature_and_elicitor(input, output, channel, timeout, || Ok(true), dispatch)
+    run_with_feature_and_elicitor(input, output, channel, timeout, || Ok(true), false, dispatch)
+}
+
+/// The unattended read-only server loop (BR-2): no turn channel, every approval denied without
+/// asking, only reading tools reach `dispatch`, each denial returned in that call's MCP result.
+#[cfg(unix)]
+pub fn run_unattended<W, F>(
+    input: impl BufRead,
+    output: W,
+    dispatch: F,
+) -> io::Result<()>
+where
+    W: Write + Send,
+    F: Fn(&str, &Value, &Call<'_, W>) -> ToolOutput + Send + Sync,
+{
+    run_with_feature_and_elicitor(input, output, None, DEFAULT_TIMEOUT, || Ok(true), true, dispatch)
 }
 
 #[cfg(unix)]
 fn run_with_feature_and_elicitor<W, E, F>(
-    input: impl BufRead,
+    mut input: impl BufRead,
     output: W,
     channel: Option<String>,
     timeout: Duration,
     enabled: E,
+    unattended: bool,
     dispatch: F,
 ) -> io::Result<()>
 where
@@ -407,8 +527,7 @@ where
 
     let read_result = std::thread::scope(|scope| -> io::Result<()> {
         let loop_result: io::Result<()> = (|| {
-            for line in input.lines() {
-                let line = line?;
+            while let Some(line) = read_message(&mut input)? {
                 if line.trim().is_empty() {
                     continue;
                 }
@@ -480,15 +599,32 @@ where
                     continue;
                 }
                 let call_scope = CallScope::from_params(&params);
-                let Ok(turn) = turns.before_call(&params) else {
-                    writer.write_message(&json!({
-                        "jsonrpc": "2.0",
-                        "id": id,
-                        "result": ToolOutput::error(SCOPE_REQUIRED).to_json(),
-                    }))?;
-                    continue;
+                let denials = unattended.then(std::sync::Arc::<crate::unattended::Denials>::default);
+                let guard = if let Some(log) = &denials {
+                    // BR-2: no turn to watch and nobody to ask. The tool list is checked here,
+                    // before the call reaches a dispatcher or a page.
+                    let arguments = params.get("arguments").unwrap_or(&Value::Null);
+                    if let Err(category) = crate::unattended::check_tool(&name, arguments) {
+                        log.tool(&name, category);
+                        writer.write_message(&json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": log.finish(ToolOutput::error(crate::unattended::READ_ONLY_MESSAGE).to_json()),
+                        }))?;
+                        continue;
+                    }
+                    elicitor.begin_call(Some(id.clone()), call_scope).0
+                } else {
+                    let Ok(turn) = turns.before_call(&params) else {
+                        writer.write_message(&json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": ToolOutput::error(SCOPE_REQUIRED).to_json(),
+                        }))?;
+                        continue;
+                    };
+                    elicitor.begin_turn_call(Some(id.clone()), call_scope, turn).0
                 };
-                let (guard, _) = elicitor.begin_turn_call(Some(id.clone()), call_scope, turn);
                 // A compare-exchange loop: `fetch_update` is deprecated for `try_update` on the
                 // newest toolchains, and the older ones do not have `try_update` yet.
                 let reserved = loop {
@@ -504,15 +640,18 @@ where
                     }
                 };
                 if !reserved {
+                    let busy = ToolOutput::error(TOO_MANY_CALLS).to_json();
+                    let result = match denials { Some(log) => log.finish(busy), None => busy };
                     writer.write_message(&json!({
                         "jsonrpc": "2.0",
                         "id": id,
-                        "result": ToolOutput::error(TOO_MANY_CALLS).to_json(),
+                        "result": result,
                     }))?;
                     continue;
                 }
                 let arguments = params.get("arguments").cloned().unwrap_or(Value::Null);
                 let writer_ref = &writer;
+                let call_elicitor = denials.as_ref().map(|log| elicitor.clone().with_unattended(log.clone()));
                 let elicitor_ref = &elicitor;
                 let dispatch_ref = &dispatch;
                 let in_flight_ref = &in_flight;
@@ -521,14 +660,15 @@ where
                     let call = Call {
                         guard: &guard,
                         writer: writer_ref,
-                        elicitor: elicitor_ref,
+                        elicitor: call_elicitor.as_ref().unwrap_or(elicitor_ref),
                         remote: None,
                     };
-                    let output = dispatch_ref(&name, &arguments, &call);
+                    let output = dispatch_ref(&name, &arguments, &call).to_json();
+                    let result = match denials { Some(log) => log.finish(output), None => output };
                     let _ = writer_ref.write_message(&json!({
                         "jsonrpc": "2.0",
                         "id": id,
-                        "result": output.to_json(),
+                        "result": result,
                     }));
                 });
             }
@@ -552,20 +692,44 @@ fn run_with_feature_and_dispatcher(
     let mut turns = turn::Session::new(channel);
     run_messages(input, output, enabled, |name, params| {
         match turns.before_call(params) {
-            Ok(turn) => dispatch(name, &params["arguments"], turn),
-            Err(_) => SCOPE_REQUIRED.into(),
+            Ok(turn) => ToolOutput::error(dispatch(name, &params["arguments"], turn)).to_json(),
+            Err(_) => ToolOutput::error(SCOPE_REQUIRED).to_json(),
         }
     })
 }
 
+#[cfg(any(not(unix), test))]
+fn unavailable_tool(name: &str, arguments: &Value, unattended: bool) -> Value {
+    let unavailable = ToolOutput::error(SCOPE_REQUIRED).to_json();
+    if !unattended {
+        return unavailable;
+    }
+    let log = crate::unattended::Denials::default();
+    if let Err(category) = crate::unattended::check_tool(name, arguments) {
+        log.tool(name, category);
+        return log.finish(ToolOutput::error(crate::unattended::READ_ONLY_MESSAGE).to_json());
+    }
+    log.finish(unavailable)
+}
+
+// Bound the bytes consumed before UTF-8 or JSON parsing, including an unterminated frame.
+fn read_message(input: &mut impl BufRead) -> io::Result<Option<String>> {
+    const MAX_BYTES: u64 = 1024 * 1024;
+    let mut line = String::new();
+    let n = io::Read::take(input, MAX_BYTES + 1).read_line(&mut line)?;
+    if n as u64 > MAX_BYTES {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "browser request exceeds frame limit"));
+    }
+    Ok((n != 0).then_some(line))
+}
+
 fn run_messages(
-    input: impl BufRead,
+    mut input: impl BufRead,
     mut output: impl Write,
     enabled: impl Fn() -> io::Result<bool>,
-    mut dispatch: impl FnMut(&str, &Value) -> String,
+    mut dispatch: impl FnMut(&str, &Value) -> Value,
 ) -> std::io::Result<()> {
-    for line in input.lines() {
-        let line = line?;
+    while let Some(line) = read_message(&mut input)? {
         if line.trim().is_empty() {
             continue;
         }
@@ -585,13 +749,13 @@ fn run_messages(
 
 /// The reply to one message, or `None` for a notification.
 pub fn handle(message: &Value) -> Option<Value> {
-    handle_with(message, &|| Ok(true), |_, _| SCOPE_REQUIRED.into())
+    handle_with(message, &|| Ok(true), |_, _| ToolOutput::error(SCOPE_REQUIRED).to_json())
 }
 
 fn handle_with(
     message: &Value,
     enabled: &impl Fn() -> io::Result<bool>,
-    dispatch: impl FnOnce(&str, &Value) -> String,
+    dispatch: impl FnOnce(&str, &Value) -> Value,
 ) -> Option<Value> {
     let id = message.get("id")?.clone();
     let method = message
@@ -627,8 +791,7 @@ fn handle_with(
                 .and_then(Value::as_str)
                 .unwrap_or_default();
             if tools::all().iter().any(|t| t.name == name) {
-                let text = dispatch(name, &params);
-                Ok(json!({"isError": true, "content": [{"type": "text", "text": text}]}))
+                Ok(dispatch(name, &params))
             } else {
                 Err(json!({"code": -32602, "message": format!("unknown tool: {name}")}))
             }
@@ -644,6 +807,24 @@ fn handle_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn oversized_chunked_request_aborts_before_dispatch_or_reply() {
+        let wire = format!("{}{}\n", " ".repeat(1024 * 1024), r#"{"id":1,"method":"tools/list"}"#);
+        let input = io::BufReader::with_capacity(17, wire.as_bytes());
+        let mut out = Vec::new();
+        let result = run(input, &mut out);
+        assert!(result.is_err());
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn unavailable_platform_reports_each_gated_tool_without_dispatch() {
+        let result = unavailable_tool("browser_click", &json!({}), true);
+        assert_eq!(result["isError"], true);
+        assert!(result["_meta"]["ragon/browserDenials"][0].as_str().unwrap().contains("click"));
+        assert!(unavailable_tool("browser_click", &json!({}), false).get("_meta").is_none());
+    }
 
     fn ask(lines: &[Value]) -> Vec<Value> {
         let input: String = lines.iter().map(|l| format!("{l}\n")).collect();

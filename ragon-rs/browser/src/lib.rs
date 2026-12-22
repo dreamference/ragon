@@ -16,6 +16,8 @@ pub mod devtools;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod downloads;
 pub mod elicit;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod guard;
 pub mod mcp;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod mutations;
@@ -30,7 +32,10 @@ pub mod reverse_wire;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod scope;
 pub mod snapshot;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod summary;
 pub mod tools;
+pub mod unattended;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod triggers;
 #[cfg(any(target_os = "linux", target_os = "macos"))]

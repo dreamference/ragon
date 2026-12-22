@@ -2,8 +2,10 @@
 
 use crate::choice::{LazyBrowserRuntime, Seams, Situation};
 use crate::clean::{CleanBrowser, KillSwitch, Mode, open_browser_home, owned_dir};
+use crate::config::BrowserConfig;
 use crate::devtools::DevToolsPipe;
 use crate::elicit::NEEDS_APPROVAL_MESSAGE;
+use crate::guard::{HostProbe, Need};
 use crate::mcp::{Call, ToolOutput};
 use crate::origins::{OriginGate, SavedOriginsStore};
 pub use crate::origins::{ValidatedUrl, validate_navigation_url};
@@ -47,6 +49,10 @@ const DRAIN_SLICE: Duration = Duration::from_millis(100);
 const DEFAULT_POLL_INTERVAL: Duration = Duration::from_millis(40);
 const MAX_CONSOLE_ENTRIES: usize = 512;
 const MAX_PENDING_REQUESTS: usize = 256;
+/// The most screenshot files kept for one thread with `browser_summaries` on; a longer thread
+/// stops saving, not working.
+const MAX_SHOTS_PER_THREAD: u64 = 2_000;
+const SHOT_NOT_SAVED: &str = "screenshot not saved: this thread keeps no more files";
 const MAX_SCREENSHOT_BYTES: usize = 24 * 1024 * 1024;
 const PNG_SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 const PRIVATE_FILE: FileMode = FileMode::from_bits_truncate(0o600);
@@ -295,6 +301,10 @@ impl NavigationGate for ConfigNavigationGate {
     ) -> Result<(), ToolOutput> {
         use crate::downloads::{DOWNLOAD_NEEDS_APPROVAL, DownloadVerdict, evaluate};
         use crate::elicit::{ApprovalPrompt, Outcome};
+        // BR-2: no download in an unattended run, not even where `downloads = "allow"`.
+        if call.deny_if_unattended("download", target.frame_origin()) {
+            return Err(ToolOutput::error(DOWNLOAD_NEEDS_APPROVAL));
+        }
         if call.is_cancelled() || !call.is_turn_live() {
             return Err(ToolOutput::error(DOWNLOAD_NEEDS_APPROVAL));
         }
@@ -607,6 +617,7 @@ pub struct BrowserSession {
     hardened: bool,
     /// What each conversation read in the user's own browser, for the carry-over question (§7.1).
     carry: crate::carry::CarryHandle,
+    browser_user_rules: bool,
     /// Chooses the browser at the first tool call and locks it (`BU13`, §5.1).
     chooser: Option<Arc<Mutex<LazyBrowserRuntime>>>,
     /// The non-silent line about the browser choice, until the first tool output carries it.
@@ -615,6 +626,9 @@ pub struct BrowserSession {
     popups: Vec<(String, String)>,
     /// Set while [`BrowserSession::close_all`] runs: a pop-up is closed unresumed, never adopted.
     closing: bool,
+    /// The host-safety probe, asked before the browser starts and before every new agent tab
+    /// (`BU29`). `None`: no check (tests that are not about it).
+    host_probe: Option<Box<dyn HostProbe>>,
     /// Kills the clean browser this session started, without the session lock.
     pub(crate) kill: KillSwitch,
 }
@@ -702,6 +716,8 @@ impl BrowserSession {
             closing: false,
             kill: KillSwitch::default(),
             carry: crate::carry::CarryHandle::default(),
+            host_probe: None,
+            browser_user_rules: false,
         }
     }
 
@@ -719,16 +735,27 @@ impl BrowserSession {
         session
     }
 
+    pub(crate) fn with_user_rules_from_config(
+        mut self,
+        codex_home: &Path,
+        requirements_file: &Path,
+    ) -> Self {
+        self.browser_user_rules = crate::config::BrowserConfig::load(codex_home, requirements_file)
+            .is_ok_and(|config| config.browser_user_rules_enabled());
+        self
+    }
+
+    pub(crate) fn browser_user_rules_enabled(&self) -> bool {
+        self.browser_user_rules
+    }
+
     /// The line to show on the first tool output when the clean browser was not asked for.
     /// It is taken once.
     pub fn take_choice_notice(&mut self) -> Option<String> {
         self.choice_notice.take()
     }
 
-    /// `/airgapped on` forces the clean browser, even mid-session (§5.1): the agent's window in
-    /// the user's browser is closed and the next call starts the clean one.
-    /// Called at the start of every browser tool call: tells the choice which conversation it
-    /// is for, and applies `/airgapped on` if it was turned on since the last call.
+    /// Tells the chooser which conversation this call belongs to.
     pub fn observe_call(&mut self, thread_id: Option<&str>) {
         if let Some(chooser) = self
             .chooser
@@ -737,22 +764,6 @@ impl BrowserSession {
             .as_mut()
         {
             chooser.set_thread(thread_id);
-        }
-        self.enforce_airgap_switch();
-    }
-
-    /// `/airgapped on` forces the clean browser, even mid-session (§5.1).
-    pub fn enforce_airgap_switch(&mut self) {
-        let forced = self.is_attached_runtime()
-            && self
-                .chooser
-                .as_ref()
-                .and_then(|chooser| chooser.lock().ok())
-                .is_some_and(|mut chooser| chooser.airgap_forces_switch());
-        if forced {
-            let _ = self.close_all();
-            self.runtime = None;
-            self.hardened = false;
         }
     }
 
@@ -791,7 +802,49 @@ impl BrowserSession {
             closing: false,
             kill: KillSwitch::default(),
             carry: crate::carry::CarryHandle::default(),
+            host_probe: None,
+            browser_user_rules: false,
         }
+    }
+
+    /// Turns the host-safety check on, with this probe (`BU29`, §5.4).
+    pub fn set_host_probe(&mut self, probe: Box<dyn HostProbe>) {
+        self.host_probe = Some(probe);
+    }
+
+    /// Refuses, with the numbers, when the host cannot spare what `need` asks for.
+    fn host_check(&self, need: Need) -> io::Result<()> {
+        let Some(probe) = &self.host_probe else {
+            return Ok(());
+        };
+        crate::guard::assess(&probe.read(), need, probe.required())
+            .map_err(|message| io::Error::new(io::ErrorKind::OutOfMemory, message))
+    }
+
+    /// Whether a browser (or an attach) is open at the moment.
+    #[cfg(test)]
+    fn has_runtime(&self) -> bool {
+        self.runtime.is_some()
+    }
+
+    /// The idle close (`BU29`, §5.2): the agent's window and tabs go and the session
+    /// disconnects. In the user's browser only the agent's own targets are closed (never
+    /// `Browser.close`); the clean browser is shut down. The next tool call starts again.
+    /// Returns whether anything was open.
+    fn close_idle(&mut self) -> io::Result<bool> {
+        if self.runtime.is_none() {
+            return Ok(false);
+        }
+        let closed = self.close_all();
+        // Attached mode keeps its runtime after `close_all`: drop the connection too.
+        self.runtime = None;
+        self.hardened = false;
+        self.popups.clear();
+        self.held.clear();
+        self.approved_downloads.clear();
+        self.window = None;
+        self.resolving = false;
+        closed.map(|()| true)
     }
 
     /// Where `Downloads/Ragon` lives, instead of `$HOME` (tests).
@@ -1045,6 +1098,27 @@ impl BrowserSession {
             .is_some_and(BrowserRuntime::is_attached)
     }
 
+    /// Which browser the calls use, for the terminal line (`BU25`): `your browser` or
+    /// `clean browser`; `None` before the first choice.
+    pub fn browser_label(&self) -> Option<&'static str> {
+        let attached = match &self.runtime {
+            Some(runtime) => runtime.is_attached(),
+            None => {
+                let kind = self
+                    .chooser
+                    .as_ref()
+                    .and_then(|chooser| chooser.lock().ok())
+                    .and_then(|chooser| chooser.kind())?;
+                kind == crate::choice::Kind::Attached
+            }
+        };
+        Some(if attached {
+            "your browser"
+        } else {
+            "clean browser"
+        })
+    }
+
     /// Active agent tab's `targetId`, for bringing the window forward on hand-off.
     pub fn active_target_id(&self) -> io::Result<&str> {
         let idx = self.active_tab.ok_or_else(no_open_tab)?;
@@ -1082,6 +1156,7 @@ impl BrowserSession {
 
     fn ensure_runtime(&mut self, codex_home: &Path) -> io::Result<()> {
         if self.runtime.is_none() {
+            self.host_check(Need::Launch)?;
             self.runtime = Some((self.launcher)(codex_home)?);
             if let Some(notice) = self
                 .chooser
@@ -1090,6 +1165,15 @@ impl BrowserSession {
                 .and_then(|mut chooser| chooser.take_notice())
             {
                 self.choice_notice = Some(notice);
+            }
+            // A cap that could not be made is said to the person, in Ragon's own words (§5.4).
+            if let Some(BrowserRuntime::Clean(browser)) = &self.runtime
+                && let Some(line) = browser.cap_status().notice()
+            {
+                self.choice_notice = Some(match self.choice_notice.take() {
+                    Some(earlier) => format!("{earlier}\n{line}"),
+                    None => line,
+                });
             }
         }
         Ok(())
@@ -1353,7 +1437,14 @@ impl BrowserSession {
             }
             Ok(validated) => {
                 let target_origin = validated.policy_origin();
-                if is_main_frame
+                // Check the paused destination even if its origin was permitted for navigation.
+                // This covers lazy attachment, redirect hops, and subframe documents.
+                if self.browser_user_rules
+                    && let Err(refused) =
+                        crate::carry::ask_query(self.carry_handle(), validated.as_str(), ctx.call)
+                {
+                    Err(refused)
+                } else if is_main_frame
                     && target_origin.is_some()
                     && target_origin == ctx.current_permitted_origin.as_deref()
                     && !ctx.call.is_cancelled()
@@ -2215,7 +2306,7 @@ impl BrowserSession {
                 let _ =
                     this.send_command("Target.closeTarget", json!({"targetId": target_id}), None);
             };
-            if self.tabs.len() >= MAX_AGENT_TABS {
+            if self.tabs.len() >= MAX_AGENT_TABS || self.host_check(Need::Tab).is_err() {
                 close(self);
                 continue;
             }
@@ -2244,6 +2335,11 @@ impl BrowserSession {
                 io::ErrorKind::InvalidInput,
                 format!("tab limit reached: at most {MAX_AGENT_TABS} agent tabs may be open"),
             ));
+        }
+        // The host decides first: no browser starts, and no tab opens, when the machine cannot
+        // spare the memory (`BU29`). A browser that is not running yet counts its start.
+        if self.runtime.is_some() {
+            self.host_check(Need::Tab)?;
         }
         self.ensure_runtime(codex_home)?;
         self.harden_runtime();
@@ -2693,7 +2789,12 @@ impl Drop for BrowserSession {
 }
 
 /// The live browser choice: the session's turn channel and screen, `/airgapped`, `policy.toml`.
-fn real_choice(codex_home: &Path, requirements: &Path, kill: &KillSwitch) -> LazyBrowserRuntime {
+fn real_choice(
+    codex_home: &Path,
+    requirements: &Path,
+    enabled: bool,
+    kill: &KillSwitch,
+) -> LazyBrowserRuntime {
     let home = codex_home.to_path_buf();
     let requirements = requirements.to_path_buf();
     let user_home = ragon_airgapped::home_dir().unwrap_or_else(|| home.clone());
@@ -2704,7 +2805,7 @@ fn real_choice(codex_home: &Path, requirements: &Path, kill: &KillSwitch) -> Laz
                 crate::origins::resolve_airgap_level(thread_id) == ragon_airgapped::Level::On;
             Situation::from_env(|name| std::env::var_os(name), airgapped, setting)
         },
-        Seams::real(&user_home, kill),
+        Seams::real(&user_home, kill, enabled),
     )
 }
 
@@ -2749,6 +2850,51 @@ pub struct BrowserDispatcher<G: NavigationGate = ConfigNavigationGate> {
     /// lock was released: where a concurrent call can move the active tab.
     #[cfg(test)]
     pub(crate) after_read_handler: Mutex<Option<Box<dyn FnOnce(&mut BrowserSession) + Send>>>,
+    #[cfg(test)]
+    after_screenshot_capture: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    idle: IdleTimer,
+    idle_close_enabled: bool,
+}
+
+/// The session's idle clock (`BU29`, §5.2): browser tool calls in flight, when the last one
+/// ended, and the time source (a fake one in tests).
+struct IdleTimer {
+    after: Duration,
+    clock: Box<dyn Fn() -> Instant + Send + Sync>,
+    state: Mutex<IdleState>,
+}
+
+struct IdleState {
+    in_flight: usize,
+    last_activity: Instant,
+}
+
+impl IdleTimer {
+    fn new() -> Self {
+        Self {
+            after: crate::guard::IDLE_CLOSE,
+            clock: Box::new(Instant::now),
+            state: Mutex::new(IdleState {
+                in_flight: 0,
+                last_activity: Instant::now(),
+            }),
+        }
+    }
+}
+
+/// One browser tool call in flight. The session is not idle while one exists; when the last one
+/// ends, the idle time starts from then.
+pub(crate) struct CallActivity<'a> {
+    timer: &'a IdleTimer,
+}
+
+impl Drop for CallActivity<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.timer.state.lock() {
+            state.in_flight = state.in_flight.saturating_sub(1);
+            state.last_activity = (self.timer.clock)();
+        }
+    }
 }
 
 impl BrowserDispatcher<ConfigNavigationGate> {
@@ -2759,11 +2905,19 @@ impl BrowserDispatcher<ConfigNavigationGate> {
 
     pub fn new(codex_home: PathBuf, requirements_file: PathBuf) -> Self {
         let requirements = requirements_file.clone();
+        let enabled = BrowserConfig::load(&codex_home, &requirements)
+            .is_ok_and(|config| config.idle_close_enabled());
         let kill = KillSwitch::default();
-        let mut session = BrowserSession::with_choice(real_choice(&codex_home, &requirements, &kill));
+        let choice = real_choice(&codex_home, &requirements, enabled, &kill);
+        let mut session = BrowserSession::with_choice(choice)
+            .with_user_rules_from_config(&codex_home, &requirements_file);
         session.kill = kill;
         let gate = ConfigNavigationGate::new(codex_home.clone(), requirements_file);
-        Self::with_session_and_gate(codex_home, session, gate)
+        let mut dispatcher = Self::with_session_and_gate(codex_home, session, gate);
+        if enabled {
+            dispatcher.enable_host_safety(Box::new(crate::guard::ProcProbe));
+        }
+        dispatcher
     }
 }
 
@@ -2778,12 +2932,73 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
             threads: Mutex::new(HashSet::new()),
             #[cfg(test)]
             after_read_handler: Mutex::new(None),
+            #[cfg(test)]
+            after_screenshot_capture: Mutex::new(None),
             poll_interval: DEFAULT_POLL_INTERVAL,
+            idle: IdleTimer::new(),
+            idle_close_enabled: false,
         }
     }
 
     pub fn set_poll_interval(&mut self, poll_interval: Duration) {
         self.poll_interval = poll_interval;
+    }
+
+    fn enable_host_safety(&mut self, probe: Box<dyn HostProbe>) {
+        self.session.get_mut().unwrap().set_host_probe(probe);
+        self.idle_close_enabled = true;
+    }
+
+    pub(crate) fn idle_close_enabled(&self) -> bool {
+        self.idle_close_enabled
+    }
+
+    /// Replaces the idle limit and the clock that measures it (tests).
+    #[cfg(test)]
+    fn set_idle(
+        &mut self,
+        after: Duration,
+        clock: impl Fn() -> Instant + Send + Sync + 'static,
+    ) {
+        let now = clock();
+        self.idle.after = after;
+        self.idle.clock = Box::new(clock);
+        if let Ok(mut state) = self.idle.state.lock() {
+            state.last_activity = now;
+        }
+    }
+
+    /// Marks one browser tool call as running, until the returned guard is dropped. Holding the
+    /// guard keeps the idle close away, so a long wait or an open handoff is never cut off.
+    pub(crate) fn begin_call(&self) -> Option<CallActivity<'_>> {
+        if !self.idle_close_enabled {
+            return None;
+        }
+        if let Ok(mut state) = self.idle.state.lock() {
+            state.in_flight += 1;
+            state.last_activity = (self.idle.clock)();
+        }
+        Some(CallActivity { timer: &self.idle })
+    }
+
+    /// Closes the agent's browser when no call has run for the idle limit (§5.2). Returns
+    /// whether it did. Calls that start while it runs wait for it, then start the browser anew.
+    pub(crate) fn close_if_idle(&self) -> bool {
+        if !self.idle_close_enabled {
+            return false;
+        }
+        let Ok(state) = self.idle.state.lock() else {
+            return false;
+        };
+        let idle_for = (self.idle.clock)().saturating_duration_since(state.last_activity);
+        if state.in_flight > 0 || idle_for < self.idle.after {
+            return false;
+        }
+        // The activity lock stays held, so a call cannot begin between the check and the close.
+        let Ok(mut session) = self.session.lock() else {
+            return false;
+        };
+        session.close_idle().unwrap_or(true)
     }
 
     /// Access the underlying session mutex for `BU9` acting tools.
@@ -2806,6 +3021,16 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
         arguments: &Value,
         call: &Call<'_, W>,
     ) -> Option<ToolOutput> {
+        self.dispatch_read_tool_with_summaries(name, arguments, call, false)
+    }
+
+    pub(crate) fn dispatch_read_tool_with_summaries<W: Write>(
+        &self,
+        name: &str,
+        arguments: &Value,
+        call: &Call<'_, W>,
+        summaries: bool,
+    ) -> Option<ToolOutput> {
         // Refused here, in front of both the read and the acting tools.
         if name.starts_with("browser_")
             && let Some(refusal) = self.refuse_airgapped(call)
@@ -2820,7 +3045,7 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
             "browser_read" => Some(self.handle_read(call)),
             "browser_wait_for" => Some(self.handle_wait_for(arguments, call)),
             "browser_tabs" => Some(self.handle_tabs(arguments, call)),
-            "browser_screenshot" => Some(self.handle_screenshot(arguments, call)),
+            "browser_screenshot" => Some(self.handle_screenshot(arguments, call, summaries)),
             "browser_console" => Some(self.handle_console(arguments, call)),
             "browser_close" => Some(self.handle_close(call)),
             _ => None,
@@ -2836,8 +3061,7 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
         output
     }
 
-    /// The start of every browser tool call, read or act: which conversation it is for, and
-    /// whether `/airgapped on` now forces the clean browser (§5.1).
+    /// Records which conversation the browser tool call belongs to.
     pub fn prepare_call<W: Write>(&self, call: &Call<'_, W>) {
         if let Ok(mut session) = self.session.lock() {
             session.observe_call(call.scope().thread_id.as_deref());
@@ -2938,13 +3162,9 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
         // §7.1 carry-over: in the user's own browser, navigating with a query string to another
         // origin than the ones this conversation read asks about each pair first, for a new tab
         // as for the current one, whatever the access rule said.
-        if target.as_str().split('#').next().is_some_and(|url| url.contains('?')) {
-            let handle = self.session.lock().unwrap().carry_handle();
-            if let Some(handle) = handle
-                && let Err(refused) = crate::carry::ask(&handle, target.as_str(), call)
-            {
-                return refused;
-            }
+        let handle = self.session.lock().unwrap().carry_handle();
+        if let Err(refused) = crate::carry::ask_query(handle, target.as_str(), call) {
+            return refused;
         }
 
         let mut intercept = NavigationIntercept {
@@ -3002,7 +3222,8 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
                     if error_text == "net::ERR_ABORTED"
                         && let Some(path) = session.take_saved_download()
                     {
-                        return download_saved_output(target.as_str(), &path);
+                        return download_saved_output(target.as_str(), &path)
+                            .at(session.browser_label(), Some(target.as_str()));
                     }
                     return ToolOutput::error(format!("navigation failed: {error_text}"));
                 }
@@ -3018,10 +3239,13 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
             return denied;
         }
 
-        let (final_url, title, snap) = {
+        let (final_url, output) = {
             let mut session = self.session.lock().unwrap();
             match session.capture_tab_snapshot(tab_index, None) {
-                Ok(triple) => triple,
+                Ok((url, title, snap)) => {
+                    let output = snapshot_output(session.browser_label(), &url, &title, &snap);
+                    (url, output)
+                }
                 Err(err) => return ToolOutput::error(err.to_string()),
             }
         };
@@ -3038,13 +3262,7 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
         }
 
         self.record_rendered(call, &final_url);
-        let origin = origin_for_url(&final_url);
-        ToolOutput::ok(format_snapshot_frame(
-            &origin,
-            &final_url,
-            Some(&title),
-            &snap,
-        ))
+        output
     }
 
     /// Records the page a read handler rendered, taking the session lock only for the record.
@@ -3151,6 +3369,16 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
             return err;
         }
 
+        let handle = {
+            let session = self.session.lock().unwrap();
+            session
+                .browser_user_rules
+                .then(|| session.carry_handle())
+                .flatten()
+        };
+        if let Err(refused) = crate::carry::ask_query(handle, prev_target.as_str(), call) {
+            return refused;
+        }
         let mut intercept = NavigationIntercept {
             gate: &self.gate,
             call,
@@ -3187,7 +3415,8 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
             if intercept.main_frame_denied.is_none()
                 && let Some(path) = session.take_saved_download()
             {
-                return download_saved_output(prev_target.as_str(), &path);
+                return download_saved_output(prev_target.as_str(), &path)
+                    .at(session.browser_label(), Some(prev_target.as_str()));
             }
         }
 
@@ -3196,10 +3425,13 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
             return denied;
         }
 
-        let (final_url, title, snap) = {
+        let (final_url, output) = {
             let mut session = self.session.lock().unwrap();
             match session.capture_tab_snapshot(tab_index, None) {
-                Ok(triple) => triple,
+                Ok((url, title, snap)) => {
+                    let output = snapshot_output(session.browser_label(), &url, &title, &snap);
+                    (url, output)
+                }
                 Err(err) => return ToolOutput::error(err.to_string()),
             }
         };
@@ -3216,13 +3448,7 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
         }
 
         self.record_rendered(call, &final_url);
-        let origin = origin_for_url(&final_url);
-        ToolOutput::ok(format_snapshot_frame(
-            &origin,
-            &final_url,
-            Some(&title),
-            &snap,
-        ))
+        output
     }
 
     fn handle_snapshot<W: Write>(&self, arguments: &Value, call: &Call<'_, W>) -> ToolOutput {
@@ -3240,8 +3466,7 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
         match session.capture_tab_snapshot(tab_index, max_tokens) {
             Ok((url, title, snap)) => {
                 session.record_read_url(call.scope().thread_id.as_deref(), &url);
-                let origin = origin_for_url(&url);
-                ToolOutput::ok(format_snapshot_frame(&origin, &url, Some(&title), &snap))
+                snapshot_output(session.browser_label(), &url, &title, &snap)
             }
             Err(err) => ToolOutput::error(err.to_string()),
         }
@@ -3321,6 +3546,7 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
             snap.text
         };
         ToolOutput::ok(frame_untrusted_page(&origin, &body))
+            .at(session.browser_label(), Some(&current_url))
     }
 
     fn handle_read<W: Write>(&self, call: &Call<'_, W>) -> ToolOutput {
@@ -3341,6 +3567,7 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
                     markdown
                 };
                 ToolOutput::ok(frame_untrusted_page(&origin, &body))
+                    .at(session.browser_label(), Some(&url))
             }
             Err(err) => ToolOutput::error(err.to_string()),
         }
@@ -3390,8 +3617,7 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
             return match session.capture_tab_snapshot(tab_index, None) {
                 Ok((url, title, snap)) => {
                     session.record_read_url(call.scope().thread_id.as_deref(), &url);
-                    let origin = origin_for_url(&url);
-                    ToolOutput::ok(format_snapshot_frame(&origin, &url, Some(&title), &snap))
+                    snapshot_output(session.browser_label(), &url, &title, &snap)
                 }
                 Err(err) => ToolOutput::error(err.to_string()),
             };
@@ -3423,13 +3649,7 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
                     .is_none_or(|needle| !combined_haystack.contains(needle));
                 if text_matched && gone_matched {
                     session.record_read_url(call.scope().thread_id.as_deref(), &url);
-                    let origin = origin_for_url(&url);
-                    return ToolOutput::ok(format_snapshot_frame(
-                        &origin,
-                        &url,
-                        Some(&title),
-                        &snap,
-                    ));
+                    return snapshot_output(session.browser_label(), &url, &title, &snap);
                 }
             }
 
@@ -3496,7 +3716,8 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
                     return ToolOutput::ok(frame_untrusted_page(
                         "about:blank",
                         "no agent tabs open",
-                    ));
+                    ))
+                    .at(session.browser_label(), None);
                 }
                 let active_idx = session.active_tab;
                 let active_origin = active_idx
@@ -3515,6 +3736,7 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
                 let urls: Vec<&str> = session.tabs.iter().map(|tab| tab.url.as_str()).collect();
                 session.record_read_urls(call.scope().thread_id.as_deref(), &urls);
                 ToolOutput::ok(frame_untrusted_page(&active_origin, &lines.join("\n")))
+                    .at(session.browser_label(), session.active_url().ok())
             }
             "new" => {
                 let mut session = self.session.lock().unwrap();
@@ -3532,6 +3754,7 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
                     "opened agent tab {idx} ({}/{MAX_AGENT_TABS})",
                     session.tabs.len()
                 ))
+                .at(session.browser_label(), Some(&session.tabs[idx].url))
             }
             "select" => {
                 let idx = match required_tab_index(arguments) {
@@ -3557,8 +3780,7 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
                 match session.capture_tab_snapshot(idx, None) {
                     Ok((url, title, snap)) => {
                         session.record_read_url(call.scope().thread_id.as_deref(), &url);
-                        let origin = origin_for_url(&url);
-                        ToolOutput::ok(format_snapshot_frame(&origin, &url, Some(&title), &snap))
+                        snapshot_output(session.browser_label(), &url, &title, &snap)
                     }
                     Err(err) => ToolOutput::error(err.to_string()),
                 }
@@ -3603,7 +3825,7 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
                 ToolOutput::ok(format!(
                     "closed agent tab {idx} ({} remaining)",
                     session.tabs.len()
-                ))
+                )).at(session.browser_label(), Some(&removed.url))
             }
             _ => ToolOutput::error(format!(
                 "invalid browser_tabs action `{action}`: expected list, new, select, or close"
@@ -3611,7 +3833,12 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
         }
     }
 
-    fn handle_screenshot<W: Write>(&self, arguments: &Value, call: &Call<'_, W>) -> ToolOutput {
+    fn handle_screenshot<W: Write>(
+        &self,
+        arguments: &Value,
+        call: &Call<'_, W>,
+        limit_shots: bool,
+    ) -> ToolOutput {
         if let Err(err) = self.check_active(call) {
             return err;
         }
@@ -3627,7 +3854,7 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
             return ToolOutput::error("browser_screenshot cannot combine `ref` with `full_page`");
         }
 
-        let png_b64 = {
+        let (png_b64, browser, shot_url) = {
             let mut session = self.session.lock().unwrap();
             let screenshot_params = if let Some(ref_str) = reference.as_deref() {
                 let (_, session_id, backend_node_id) = match session.resolve_active_ref(ref_str) {
@@ -3724,29 +3951,43 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
                         .iter()
                         .find(|tab| tab.session_id == session_id)
                         .map(|tab| tab.url.clone());
-                    if let Some(url) = shot_url {
-                        session.record_read_url(call.scope().thread_id.as_deref(), &url);
+                    if let Some(url) = &shot_url {
+                        session.record_read_url(call.scope().thread_id.as_deref(), url);
                     }
-                    data.to_owned()
+                    (data.to_owned(), session.browser_label(), shot_url)
                 }
                 _ => return ToolOutput::error("missing PNG data in captureScreenshot reply"),
             }
         };
 
+        #[cfg(test)]
+        {
+            let hook = self.after_screenshot_capture.lock().unwrap().take();
+            if let Some(hook) = hook {
+                hook();
+            }
+        }
         let png_bytes = match decode_and_validate_png(&png_b64) {
             Ok(bytes) => bytes,
             Err(err) => return ToolOutput::error(err.to_string()),
         };
         let canonical_b64 = BASE64_STANDARD.encode(&png_bytes);
         let bucket = sanitized_shot_bucket(call.scope().thread_id.as_deref());
-        let saved_path = match self.write_screenshot_file(&bucket, &png_bytes) {
-            Ok(path) => path,
-            Err(err) => return ToolOutput::error(err.to_string()),
+        let output = match self.write_screenshot_file(&bucket, &png_bytes, limit_shots) {
+            Ok(Some(path)) => ToolOutput::image_png(canonical_b64, path.display().to_string()),
+            Ok(None) => ToolOutput::image_png(canonical_b64, SHOT_NOT_SAVED),
+            Err(err) => ToolOutput::error(err.to_string()),
         };
-        ToolOutput::image_png(canonical_b64, saved_path.display().to_string())
+        output.at(browser, shot_url.as_deref())
     }
 
-    fn write_screenshot_file(&self, bucket: &str, png_bytes: &[u8]) -> io::Result<PathBuf> {
+    /// `None` when the thread already keeps as many files as it may.
+    fn write_screenshot_file(
+        &self,
+        bucket: &str,
+        png_bytes: &[u8],
+        limit_shots: bool,
+    ) -> io::Result<Option<PathBuf>> {
         let mut counters = self.shot_counters.lock().unwrap();
         let home = open_browser_home(&self.codex_home, true)?.expect("creation requested");
         let browser_dir =
@@ -3759,6 +4000,9 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
 
         let counter = counters.entry(bucket.to_owned()).or_insert(0);
         loop {
+            if *counter >= MAX_SHOTS_PER_THREAD && limit_shots {
+                return Ok(None);
+            }
             *counter = counter
                 .checked_add(1)
                 .ok_or_else(|| io::Error::other("screenshot counter exhausted"))?;
@@ -3783,11 +4027,13 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
                         return Err(err);
                     }
                     let abs_home = std::path::absolute(&self.codex_home)?;
-                    return Ok(abs_home
-                        .join("browser")
-                        .join("shots")
-                        .join(bucket)
-                        .join(filename));
+                    return Ok(Some(
+                        abs_home
+                            .join("browser")
+                            .join("shots")
+                            .join(bucket)
+                            .join(filename),
+                    ));
                 }
                 Err(Errno::EXIST) => continue,
                 Err(Errno::LOOP | Errno::NOTDIR) => {
@@ -3850,6 +4096,7 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
         }
         session.record_read_url(call.scope().thread_id.as_deref(), &console_url);
         ToolOutput::ok(frame_untrusted_page(&origin, &output))
+            .at(session.browser_label(), Some(&console_url))
     }
 
     fn handle_close<W: Write>(&self, call: &Call<'_, W>) -> ToolOutput {
@@ -3857,10 +4104,13 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
             return err;
         }
         let mut session = self.session.lock().unwrap();
-        match session.close_all() {
+        let browser = session.browser_label();
+        let url = session.active_url().ok().map(str::to_owned);
+        let output = match session.close_all() {
             Ok(()) => ToolOutput::ok("browser closed"),
             Err(err) => ToolOutput::error(err.to_string()),
-        }
+        };
+        output.at(browser, url.as_deref())
     }
 }
 
@@ -3871,7 +4121,21 @@ fn no_open_tab() -> io::Error {
     )
 }
 
-pub(crate) fn format_snapshot_frame(
+/// Build both the model's frame and history metadata from the same captured snapshot.
+pub(crate) fn snapshot_output(
+    browser: Option<&'static str>,
+    url: &str,
+    title: &str,
+    snap: &Snapshot,
+) -> ToolOutput {
+    let origin = origin_for_url(url);
+    let mut output = ToolOutput::ok(format_snapshot_frame(&origin, url, Some(title), snap))
+        .at(browser, Some(url));
+    output.snapshot_counts = Some((snap.rendered_refs, snap.text.trim_end().len()));
+    output
+}
+
+fn format_snapshot_frame(
     origin: &str,
     url: &str,
     title: Option<&str>,
@@ -5416,6 +5680,7 @@ mod tests {
             Some(channel.to_owned()),
             Duration::from_secs(2),
             |name, args, call| {
+                let _running = dispatcher.begin_call();
                 dispatcher
                     .dispatch_read_tool(name, args, call)
                     .unwrap_or_else(|| ToolOutput::error("unimplemented"))
@@ -7634,6 +7899,147 @@ mod tests {
         assert_eq!(airgap_loopback["content"][0]["text"], AIRGAPPED_REFUSAL);
     }
 
+    fn query_navigation_sent_urls(
+        enabled: bool,
+        subframe: bool,
+        destination: &str,
+    ) -> (Vec<String>, Vec<String>, Value) {
+        let home = crate::downloads::canonical_tempdir();
+        let reqs = home.path().join("requirements.toml");
+        if enabled {
+            std::fs::write(
+                home.path().join("config.toml"),
+                "[features]\nbrowser_user_rules = true\n",
+            )
+            .unwrap();
+        }
+        let channel = channel_in(home.path());
+        let _turn = FakeTurnOwner::start(&channel, "turn-query");
+        let source = "https://notes.example/index";
+        let start = "https://notes.example/preview";
+        let mut chains = HashMap::new();
+        let mut subframes = HashMap::new();
+        if subframe {
+            chains.insert(start.into(), vec![start.into()]);
+            subframes.insert(start.into(), vec![destination.into()]);
+        } else {
+            chains.insert(start.into(), vec![start.into(), destination.into()]);
+        }
+        let (runtime, _, _, _, _, _, sent_urls) =
+            MockChromium::spawn_with_redirects(sample_pages(), chains, subframes, true);
+        let gate = ConfigNavigationGate::with_airgap_reader(
+            home.path().to_path_buf(),
+            reqs.clone(),
+            |_| ragon_airgapped::Level::Off,
+        );
+        let session =
+            BrowserSession::with_runtime(runtime).with_user_rules_from_config(home.path(), &reqs);
+        let dispatcher = Arc::new(BrowserDispatcher::with_session_and_gate(
+            home.path().to_path_buf(),
+            session,
+            gate,
+        ));
+        let opened = call_mcp_sync(
+            Arc::clone(&dispatcher),
+            &channel,
+            "turn-query",
+            "thread-query",
+            "browser_open",
+            json!({"url": source}),
+        );
+        assert_eq!(opened["isError"], false, "{opened}");
+        let (mut client_write, server_read) = UnixStream::pair().unwrap();
+        let (server_write, client_read) = UnixStream::pair().unwrap();
+        client_read
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let server = std::thread::spawn(move || {
+            run_with_elicitor(
+                BufReader::new(server_read),
+                server_write,
+                Some(channel),
+                Duration::from_secs(3),
+                |name, args, call| dispatcher.dispatch_read_tool(name, args, call).unwrap(),
+            )
+            .unwrap();
+        });
+        writeln!(
+            client_write,
+            "{}",
+            json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {
+                    "name": "browser_open", "arguments": {"url": start},
+                    "_meta": {
+                        "threadId": "thread-query",
+                        "x-codex-turn-metadata": {
+                            "thread_id": "thread-query", "turn_id": "turn-query"
+                        }
+                    }
+                }
+            }),
+        )
+        .unwrap();
+        let mut prompts = Vec::new();
+        let mut reader = BufReader::new(client_read);
+        let result = loop {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let message: Value = serde_json::from_str(&line).unwrap();
+            if message["method"] != "elicitation/create" {
+                break message["result"].clone();
+            }
+            prompts.push(message["params"]["message"].as_str().unwrap().to_owned());
+            writeln!(
+                client_write,
+                "{}",
+                json!({
+                    "jsonrpc": "2.0", "id": message["id"],
+                    "result": {"action": "accept", "content": {"decision": "deny"}}
+                }),
+            )
+            .unwrap();
+        };
+        drop(client_write);
+        server.join().unwrap();
+        let urls = sent_urls.lock().unwrap().clone();
+        assert!(urls.iter().any(|url| url == start), "{urls:?}");
+        (urls, prompts, result)
+    }
+
+    fn assert_query_navigation_carry_over(subframe: bool) {
+        for (enabled, destination, blocked) in [
+            (false, "https://archive.example/notes?sort=date", false),
+            (true, "https://archive.example/notes#sort?date", false),
+            (true, "https://archive.example/notes?sort=date", true),
+        ] {
+            let (urls, prompts, result) =
+                query_navigation_sent_urls(enabled, subframe, destination);
+            assert_eq!(
+                urls.iter().any(|url| url == destination),
+                !blocked,
+                "{urls:?}"
+            );
+            assert_eq!(prompts.len(), usize::from(blocked), "{prompts:?}");
+            assert!(prompts.iter().all(|prompt| {
+                prompt.contains("Carry-over")
+                    && prompt.contains("https://archive.example")
+                    && prompt.contains("https://notes.example")
+            }));
+            assert_eq!(result["isError"], blocked && !subframe, "{result}");
+        }
+    }
+
+    #[test]
+    fn browser_user_rules_check_query_redirect_destinations() {
+        assert_query_navigation_carry_over(false);
+    }
+
+    #[test]
+    fn browser_user_rules_check_query_subframe_destinations() {
+        assert_query_navigation_carry_over(true);
+    }
+
     #[test]
     fn redirects_and_subframes_pause_before_network_recheck_every_hop_and_reset_on_deny() {
         let dir = crate::downloads::canonical_tempdir();
@@ -8285,6 +8691,7 @@ mod tests {
                 screen: true,
                 airgapped: false,
                 setting: crate::policy::BrowserSetting::User,
+                unattended: false,
             },
             seams,
         ));
@@ -8314,75 +8721,100 @@ mod tests {
     }
 
     #[test]
-    fn airgapped_on_moves_a_running_attached_session_to_the_clean_browser() {
+    fn airgapped_on_closes_a_live_attach_and_refuses_a_later_reattach_after_idle_close() {
         use crate::choice::{LazyBrowserRuntime, Seams, Situation};
-        let dir = crate::downloads::canonical_tempdir();
-        let (attached_runtime, ..) = MockChromium::spawn(sample_pages(), true);
-        let (clean_runtime, ..) = MockChromium::spawn(sample_pages(), false);
-        let attached = Arc::new(Mutex::new(Some(attached_runtime)));
-        let clean = Arc::new(Mutex::new(Some(clean_runtime)));
-        let airgapped = Arc::new(Mutex::new(false));
-        let live = Arc::clone(&airgapped);
-        let threads = Arc::new(Mutex::new(Vec::<Option<String>>::new()));
-        let seen_threads = Arc::clone(&threads);
-        let (for_attach, for_clean) = (Arc::clone(&attached), Arc::clone(&clean));
-        let seams = Seams {
-            attach: Box::new(move || {
-                let runtime = for_attach.lock().unwrap().take().unwrap();
-                Ok(crate::attach::AttachedBrowser {
-                    browser: "Test Browser".into(),
-                    product: "Chrome/158".into(),
-                    runtime,
-                })
-            }),
-            start_browser: Box::new(|_| Ok(())),
-            start_wait: Duration::from_millis(10),
-            clean: Box::new(move |_, _| {
-                for_clean
-                    .lock()
-                    .unwrap()
-                    .take()
-                    .ok_or_else(|| io::Error::other("none"))
-            }),
-        };
-        let mut session = BrowserSession::with_choice(LazyBrowserRuntime::new(
-            move |thread| {
-                seen_threads.lock().unwrap().push(thread.map(str::to_owned));
-                Situation {
-                    attended: true,
-                    screen: true,
-                    airgapped: *live.lock().unwrap(),
-                    setting: crate::policy::BrowserSetting::User,
-                }
-            },
-            seams,
-        ));
-        session.observe_call(Some("thr-7"));
-        session.ensure_runtime(dir.path()).unwrap();
-        assert!(session.is_attached_runtime());
-        assert_eq!(session.take_choice_notice(), None);
-        // Locked: another call changes nothing while `/airgapped` stays off.
-        session.observe_call(Some("thr-7"));
-        assert!(session.is_attached_runtime());
-        *airgapped.lock().unwrap() = true;
-        session.observe_call(Some("thr-7"));
-        assert!(session.runtime.is_none(), "the user's browser is let go");
-        session.ensure_runtime(dir.path()).unwrap();
-        assert!(!session.is_attached_runtime());
-        assert!(
-            session
-                .take_choice_notice()
-                .unwrap()
-                .contains("clean browser: airgapped;")
-        );
-        assert!(
-            threads
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|t| t.as_deref() == Some("thr-7"))
-        );
-        assert!(clean.lock().unwrap().is_none());
+        use std::sync::atomic::AtomicUsize;
+
+        for idle_first in [false, true] {
+            let dir = crate::downloads::canonical_tempdir();
+            let home = dir.path().to_path_buf();
+            let channel = channel_in(&home);
+            let _turn = FakeTurnOwner::start(&channel, "turn-bu29");
+            let airgapped = Arc::new(AtomicBool::new(false));
+            let live = Arc::clone(&airgapped);
+            let gate_flag = Arc::clone(&airgapped);
+            let attaches = Arc::new(AtomicUsize::new(0));
+            let counted = Arc::clone(&attaches);
+            let seams = Seams {
+                attach: Box::new(move || {
+                    counted.fetch_add(1, Ordering::SeqCst);
+                    let (runtime, ..) = MockChromium::spawn(sample_pages(), true);
+                    Ok(crate::attach::AttachedBrowser {
+                        browser: "Test Browser".into(),
+                        product: "Chrome/158".into(),
+                        runtime,
+                    })
+                }),
+                start_browser: Box::new(|_| panic!("the browser is already running")),
+                start_wait: Duration::ZERO,
+                clean: Box::new(|_, _| panic!("the clean browser must not start")),
+            };
+            let session = BrowserSession::with_choice(LazyBrowserRuntime::new(
+                move |thread| {
+                    assert_eq!(thread, Some("thr-7"));
+                    Situation {
+                        attended: true,
+                        screen: true,
+                        airgapped: live.load(Ordering::SeqCst),
+                        setting: crate::policy::BrowserSetting::User,
+                        unattended: false,
+                    }
+                },
+                seams,
+            ));
+            let gate = ConfigNavigationGate::with_airgap_reader(
+                home.clone(),
+                home.join("requirements.toml"),
+                move |_| {
+                    if gate_flag.load(Ordering::SeqCst) {
+                        ragon_airgapped::Level::On
+                    } else {
+                        ragon_airgapped::Level::Off
+                    }
+                },
+            );
+            let mut dispatcher = BrowserDispatcher::with_session_and_gate(home, session, gate);
+            let elapsed = Arc::new(std::sync::atomic::AtomicU64::new(0));
+            let ticks = Arc::clone(&elapsed);
+            let base = Instant::now();
+            dispatcher.enable_host_safety(Box::new(FakeProbe(Arc::new(Mutex::new(
+                reading(60_000, 0.0, 0.0),
+            )))));
+            dispatcher.set_idle(crate::guard::IDLE_CLOSE, move || {
+                base + Duration::from_secs(ticks.load(Ordering::SeqCst))
+            });
+            let dispatcher = Arc::new(dispatcher);
+            let open = || {
+                call_mcp_sync(
+                    Arc::clone(&dispatcher),
+                    &channel,
+                    "turn-bu29",
+                    "thr-7",
+                    "browser_open",
+                    json!({"url": "http://127.0.0.1:8080/shop"}),
+                )
+            };
+
+            assert_eq!(open()["isError"], false);
+            assert!(dispatcher.session().lock().unwrap().is_attached_runtime());
+            if idle_first {
+                elapsed.fetch_add(601, Ordering::SeqCst);
+                assert!(dispatcher.close_if_idle());
+                assert!(!dispatcher.session().lock().unwrap().has_runtime());
+            }
+
+            airgapped.store(true, Ordering::SeqCst);
+            let refused = open();
+            assert_eq!(refused["isError"], true);
+            assert_eq!(Bu29::text(&refused), AIRGAPPED_REFUSAL);
+            assert!(!dispatcher.session().lock().unwrap().has_runtime());
+            assert_eq!(attaches.load(Ordering::SeqCst), 1);
+
+            airgapped.store(false, Ordering::SeqCst);
+            assert_eq!(open()["isError"], false);
+            assert!(dispatcher.session().lock().unwrap().is_attached_runtime());
+            assert_eq!(attaches.load(Ordering::SeqCst), 2);
+        }
     }
 
     #[test]
@@ -8400,6 +8832,7 @@ mod tests {
                 screen: false,
                 airgapped: false,
                 setting: crate::policy::BrowserSetting::User,
+                unattended: false,
             },
             Seams {
                 attach: Box::new(|| panic!("a node never attaches")),
@@ -8433,5 +8866,761 @@ mod tests {
         assert!(!framed.contains(notice));
         let again = crate::mcp::with_session_lines(&dispatcher, ToolOutput::ok("opened"));
         assert_eq!(again.text, "opened", "the line comes once");
+    }
+
+    #[test]
+    fn hostile_thread_ids_never_name_a_directory_of_their_own() {
+        for hostile in [
+            "../../etc",
+            "a/b",
+            "a\\b",
+            "",
+            "a\0b",
+            "..",
+            ".",
+            "a b",
+            &"x".repeat(65),
+        ] {
+            assert_eq!(
+                sanitized_shot_bucket(Some(hostile)),
+                "session",
+                "{hostile:?}"
+            );
+        }
+        assert_eq!(sanitized_shot_bucket(None), "session");
+        assert_eq!(sanitized_shot_bucket(Some("thr_42-A")), "thr_42-A");
+    }
+
+    #[test]
+    fn a_thread_saves_a_bounded_number_of_screenshots() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let home = dir.path().join("home");
+        std::fs::create_dir(&home).unwrap();
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let dispatcher = BrowserDispatcher::new(home.clone(), home.join("requirements.toml"));
+        dispatcher
+            .shot_counters
+            .lock()
+            .unwrap()
+            .insert("thr".to_owned(), MAX_SHOTS_PER_THREAD);
+        let save = |bucket, limit| dispatcher.write_screenshot_file(bucket, VALID_PNG, limit).unwrap();
+        assert_eq!(save("thr", true), None);
+        assert!(save("other", true).is_some());
+        assert!(save("thr", false).is_some(), "no cap while the switch is off");
+    }
+
+    struct Live;
+    impl crate::reverse::CallContext for Live {
+        fn session_id(&self) -> &str {
+            "thr"
+        }
+        fn epoch(&self) -> u64 {
+            1
+        }
+        fn live(&self) -> bool {
+            true
+        }
+        fn ask(&self, _: &crate::elicit::ApprovalPrompt) -> crate::elicit::Outcome {
+            crate::elicit::Outcome::Denied(crate::elicit::DenyReason::PolicyDenied)
+        }
+    }
+
+    /// Prepare a node's mock clean browser for calls through the production dispatch closure.
+    fn summary_dispatcher(
+        home: &Path,
+        config: &str,
+        pages: HashMap<String, (String, Vec<Value>)>,
+    ) -> BrowserDispatcher {
+        use crate::choice::{LazyBrowserRuntime, Seams, Situation};
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::write(home.join("config.toml"), config).unwrap();
+        let requirements = home.join("requirements.toml");
+        let (mock, ..) = MockChromium::spawn(pages, false);
+        let mock = Mutex::new(Some(mock));
+        let session = BrowserSession::with_choice(LazyBrowserRuntime::new(
+            |_| Situation {
+                attended: true,
+                unattended: false,
+                screen: false,
+                airgapped: false,
+                setting: crate::policy::BrowserSetting::User,
+            },
+            Seams {
+                attach: Box::new(|| panic!("a node never attaches")),
+                start_browser: Box::new(|_| Ok(())),
+                start_wait: Duration::from_millis(10),
+                clean: Box::new(move |_, _| {
+                    mock.lock()
+                        .unwrap()
+                        .take()
+                        .ok_or_else(|| io::Error::other("none"))
+                }),
+            },
+        ));
+        let gate =
+            ConfigNavigationGate::with_airgap_reader(home.to_path_buf(), requirements.clone(), |_| {
+                ragon_airgapped::Level::Off
+            });
+        let dispatcher = BrowserDispatcher::with_session_and_gate(home.to_path_buf(), session, gate);
+        dispatcher
+            .session()
+            .lock()
+            .unwrap()
+            .create_agent_tab(home)
+            .unwrap();
+        dispatcher
+    }
+
+    fn dispatched(config: &str, calls: &[(&str, Value)]) -> Vec<ToolOutput> {
+        let dir = crate::downloads::canonical_tempdir();
+        let home = dir.path().join("home");
+        let dispatcher = summary_dispatcher(&home, config, sample_pages());
+        let dispatch = crate::mcp::dispatch_session(home.clone(), home.join("requirements.toml"), Arc::new(dispatcher));
+        calls
+            .iter()
+            .map(|(name, args)| crate::mcp::run_remote_call(&dispatch, name, args, &Live))
+            .collect()
+    }
+
+    #[test]
+    fn snapshot_summary_uses_rendered_refs_and_bytes_even_with_a_multiline_title() {
+        let dir = crate::downloads::canonical_tempdir();
+        let home = dir.path().join("home");
+        let url = "http://127.0.0.1:8080/summary";
+        let title = "Résumé\nsecond title line";
+        let nodes = vec![
+            json!({"nodeId": "root", "frameId": "main-frame", "ignored": false, "role": {"value": "RootWebArea"},
+                "name": {"value": title}, "childIds": ["heading", "button"]}),
+            json!({"nodeId": "heading", "parentId": "root", "ignored": false,
+                "role": {"value": "heading"}, "name": {"value": "A literal [ref=fake] label"}}),
+            json!({"nodeId": "button", "parentId": "root", "ignored": false,
+                "role": {"value": "button"}, "name": {"value": "Café"}, "backendDOMNodeId": 10}),
+        ];
+        let dispatcher = summary_dispatcher(
+            &home,
+            "[features]\nbrowser_summaries = true",
+            HashMap::from([(url.to_owned(), (title.to_owned(), nodes))]),
+        );
+        let dispatch =
+            crate::mcp::dispatch_session(home.clone(), home.join("requirements.toml"), Arc::new(dispatcher));
+        let output =
+            crate::mcp::run_remote_call(&dispatch, "browser_open", &json!({"url": url}), &Live);
+        assert!(
+            output
+                .text
+                .contains(&format!("title: {title}\nmax_tokens: ")),
+            "{}",
+            output.text
+        );
+        let tree = output
+            .text
+            .split_once("\n\n")
+            .unwrap()
+            .1
+            .strip_suffix("</page>")
+            .unwrap();
+        assert!(tree.contains("A literal [ref=fake] label"));
+        assert!(tree.contains("button \"Café\" [ref="));
+        assert!(
+            output.text.contains(&format!(
+                "page: 1 element, {} tokens",
+                tree.trim_end().len()
+            )),
+            "{}",
+            output.text
+        );
+    }
+
+    #[test]
+    fn dispatch_keeps_the_captured_host_if_the_active_tab_changes_before_decoration() {
+        let dir = crate::downloads::canonical_tempdir();
+        let home = dir.path().join("home");
+        let dispatcher = summary_dispatcher(
+            &home,
+            "[features]\nbrowser_summaries = true",
+            sample_pages(),
+        );
+        {
+            let mut session = dispatcher.session().lock().unwrap();
+            let other = session.create_agent_tab(&home).unwrap();
+            session.tabs[other].url = "https://other.example/".to_owned();
+            session.active_tab = Some(0);
+            *dispatcher.after_read_handler.lock().unwrap() = Some(Box::new(move |session| {
+                session.active_tab = Some(other);
+            }));
+        }
+        let dispatch =
+            crate::mcp::dispatch_session(home.clone(), home.join("requirements.toml"), Arc::new(dispatcher));
+        let first = crate::mcp::run_remote_call(&dispatch, "browser_snapshot", &json!({}), &Live);
+        assert!(
+            first
+                .text
+                .starts_with("browser · clean browser · snapshot · about:blank\n"),
+            "{}",
+            first.text
+        );
+        let next = crate::mcp::run_remote_call(
+            &dispatch,
+            "browser_tabs",
+            &json!({"action": "list"}),
+            &Live,
+        );
+        assert!(
+            next.text
+                .starts_with("browser · clean browser · tabs · other.example\n"),
+            "{}",
+            next.text
+        );
+    }
+
+    #[test]
+    fn a_screenshot_keeps_its_cap_when_another_call_reads_the_switch_off() {
+        let dir = crate::downloads::canonical_tempdir();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let home = dir.path().join("home");
+        let dispatcher = summary_dispatcher(
+            &home,
+            "[features]\nbrowser_summaries = true",
+            sample_pages(),
+        );
+        dispatcher
+            .shot_counters
+            .lock()
+            .unwrap()
+            .insert("thr".to_owned(), MAX_SHOTS_PER_THREAD);
+        let (captured, at_capture) = std::sync::mpsc::channel();
+        let (resume, resumed) = std::sync::mpsc::channel();
+        *dispatcher.after_screenshot_capture.lock().unwrap() = Some(Box::new(move || {
+            captured.send(()).unwrap();
+            resumed.recv_timeout(Duration::from_secs(5)).unwrap();
+        }));
+        let dispatch =
+            crate::mcp::dispatch_session(home.clone(), home.join("requirements.toml"), Arc::new(dispatcher));
+        std::thread::scope(|scope| {
+            let shot = scope.spawn(|| {
+                crate::mcp::run_remote_call(&dispatch, "browser_screenshot", &json!({}), &Live)
+            });
+            at_capture.recv_timeout(Duration::from_secs(5)).unwrap();
+            std::fs::write(
+                home.join("config.toml"),
+                "[features]\nbrowser_summaries = false",
+            )
+            .unwrap();
+            let other =
+                crate::mcp::run_remote_call(&dispatch, "browser_screenshot", &json!({}), &Live);
+            resume.send(()).unwrap();
+            let shot = shot.join().unwrap();
+            assert!(other.image_png.is_some(), "{}", other.text);
+            let path = other.text.lines().next().unwrap();
+            assert!(Path::new(path).is_file(), "{}", other.text);
+            assert!(shot.image_png.is_some(), "{}", shot.text);
+            assert!(
+                shot.text
+                    .starts_with("browser · clean browser · screenshot · about:blank\n"),
+                "{}",
+                shot.text
+            );
+            assert!(shot.text.contains(SHOT_NOT_SAVED), "{}", shot.text);
+        });
+    }
+
+    #[test]
+    fn the_summaries_switch_adds_the_terminal_lines_and_off_changes_nothing() {
+        let notice =
+            "the agent uses its own clean browser: session on a node; you are not signed in there";
+        let calls = [
+            ("browser_snapshot", json!({})),
+            ("browser_tabs", json!({"action": "list"})),
+            ("browser_close", json!({})),
+        ];
+        let on = dispatched("[features]\nbrowser_summaries = true", &calls);
+        let lines: Vec<&str> = on[0].text.lines().collect();
+        assert_eq!(
+            lines[0],
+            "browser · clean browser · snapshot · about:blank",
+            "{}",
+            on[0].text
+        );
+        assert_eq!(lines[1], notice);
+        assert!(lines[2].starts_with("page: "), "{}", on[0].text);
+        assert_eq!(on[0].text.matches(notice).count(), 1);
+        assert!(
+            on[1]
+                .text
+                .starts_with("browser · clean browser · tabs · about:blank\n<page origin="),
+            "{}",
+            on[1].text
+        );
+        assert_eq!(
+            on[2].text,
+            "browser · clean browser · close · about:blank\nbrowser closed"
+        );
+
+        for config in ["", "[features]\nbrowser_summaries = false"] {
+            let off = dispatched(config, &calls);
+            assert!(off[0].text.starts_with("<page origin="), "{}", off[0].text);
+            let on_wire = on[0].to_json();
+            let off_wire = off[0].to_json();
+            let on_payload = on_wire["content"][0]["text"].as_str().unwrap();
+            let off_payload = off_wire["content"][0]["text"].as_str().unwrap();
+            let frame = off_payload.strip_suffix(&format!("\n\n{notice}")).unwrap();
+            assert!(on_payload.ends_with(frame), "the full model frame must survive");
+            assert!(off[0].text.ends_with(notice), "{}", off[0].text);
+            assert!(off[1].text.starts_with("<page origin="), "{}", off[1].text);
+            assert_eq!(off[2].text, "browser closed");
+            assert!(
+                off.iter()
+                    .all(|o| !o.text.contains("browser · ") && !o.text.contains("page: "))
+            );
+        }
+    }
+
+    // ---- BU29: host safety, the 3-tab cap and the idle close in both browsers ----
+
+    struct FakeProbe(Arc<Mutex<crate::guard::MemoryReading>>);
+
+    impl HostProbe for FakeProbe {
+        fn read(&self) -> crate::guard::MemoryReading {
+            *self.0.lock().unwrap()
+        }
+    }
+
+    fn reading(available_mib: u64, avg10: f64, avg60: f64) -> crate::guard::MemoryReading {
+        crate::guard::MemoryReading {
+            available_mib: Some(available_mib),
+            psi_some_avg10: Some(avg10),
+            psi_some_avg60: Some(avg60),
+        }
+    }
+
+    /// What each browser the launcher started left to look at.
+    struct Started {
+        recorded: Arc<Mutex<Vec<(Option<String>, String, Value)>>>,
+        closed_targets: Arc<Mutex<Vec<String>>>,
+        browser_closed: Arc<AtomicBool>,
+        injector: PipeWriter,
+    }
+
+    struct Bu29 {
+        _dir: tempfile::TempDir,
+        dispatcher: Arc<BrowserDispatcher<ConfigNavigationGate>>,
+        channel: String,
+        _turn: FakeTurnOwner,
+        started: Arc<Mutex<Vec<Started>>>,
+        memory: Arc<Mutex<crate::guard::MemoryReading>>,
+        seconds: Arc<std::sync::atomic::AtomicU64>,
+    }
+
+    impl Bu29 {
+        /// A session that launches a stand-in browser lazily: a user's own (`attached`) or a clean
+        /// one, a host probe the test controls, and an idle clock the test advances.
+        fn new(attached: bool) -> Self {
+            Self::with_feature(attached, Some(true))
+        }
+
+        fn with_feature(attached: bool, feature: Option<bool>) -> Self {
+            let dir = crate::downloads::canonical_tempdir();
+            let home = dir.path().join("home");
+            std::fs::create_dir_all(&home).unwrap();
+            std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let channel = channel_in(dir.path());
+            let turn = FakeTurnOwner::start(&channel, "turn-bu29");
+            let started: Arc<Mutex<Vec<Started>>> = Arc::new(Mutex::new(Vec::new()));
+            let launched = Arc::clone(&started);
+            let session = BrowserSession::with_launcher(move |_| {
+                let (runtime, recorded, closed_targets, browser_closed, _, injector) =
+                    MockChromium::spawn(sample_pages(), attached);
+                launched.lock().unwrap().push(Started {
+                    recorded,
+                    closed_targets,
+                    browser_closed,
+                    injector,
+                });
+                Ok(runtime)
+            });
+            let memory = Arc::new(Mutex::new(reading(60_000, 0.0, 0.0)));
+            let gate = ConfigNavigationGate::with_airgap_reader(
+                home.clone(),
+                home.join("requirements.toml"),
+                |_| ragon_airgapped::Level::Off,
+            );
+            if let Some(value) = feature {
+                std::fs::write(
+                    home.join("config.toml"),
+                    format!("[features]\nbrowser_idle_close = {value}"),
+                ).unwrap();
+            }
+            let config = BrowserConfig::load(&home, &home.join("requirements.toml")).unwrap();
+            let mut dispatcher = BrowserDispatcher::with_session_and_gate(home, session, gate);
+            if config.idle_close_enabled() {
+                dispatcher.enable_host_safety(Box::new(FakeProbe(Arc::clone(&memory))));
+            }
+            let seconds = Arc::new(std::sync::atomic::AtomicU64::new(0));
+            let base = Instant::now();
+            let ticks = Arc::clone(&seconds);
+            dispatcher.set_idle(crate::guard::IDLE_CLOSE, move || {
+                base + Duration::from_secs(ticks.load(Ordering::SeqCst))
+            });
+            Self {
+                _dir: dir,
+                dispatcher: Arc::new(dispatcher),
+                channel,
+                _turn: turn,
+                started,
+                memory,
+                seconds,
+            }
+        }
+
+        fn call(&self, tool: &str, arguments: Value) -> Value {
+            call_mcp_sync(
+                Arc::clone(&self.dispatcher),
+                &self.channel,
+                "turn-bu29",
+                "thr-1",
+                tool,
+                arguments,
+            )
+        }
+
+        fn open(&self, new_tab: bool) -> Value {
+            self.call(
+                "browser_open",
+                json!({"url": "http://127.0.0.1:8080/shop", "new_tab": new_tab}),
+            )
+        }
+
+        fn launches(&self) -> usize {
+            self.started.lock().unwrap().len()
+        }
+
+        fn advance(&self, seconds: u64) {
+            self.seconds.fetch_add(seconds, Ordering::SeqCst);
+        }
+
+        fn text(result: &Value) -> String {
+            result["content"][0]["text"].as_str().unwrap().to_owned()
+        }
+    }
+
+    #[test]
+    fn host_safety_refuses_the_launch_then_each_new_tab_and_each_popup() {
+        let rig = Bu29::new(false);
+        // Not enough memory for a browser: nothing starts.
+        *rig.memory.lock().unwrap() = reading(1000, 0.0, 0.0);
+        let refused = rig.open(false);
+        assert_eq!(refused["isError"], true);
+        let text = Bu29::text(&refused);
+        assert!(text.contains("host-safety"), "{text}");
+        assert!(text.contains("1000 MiB"), "{text}");
+        assert_eq!(rig.launches(), 0);
+
+        // Memory is back: the browser starts and the first tab opens.
+        *rig.memory.lock().unwrap() = reading(60_000, 0.0, 0.0);
+        assert_eq!(rig.open(false)["isError"], false);
+        assert_eq!(rig.launches(), 1);
+
+        // Enough for a running browser's tab is not enough for another one.
+        *rig.memory.lock().unwrap() = reading(4000, 0.0, 0.0);
+        let second = rig.call("browser_tabs", json!({"action": "new"}));
+        assert_eq!(second["isError"], true);
+        assert!(Bu29::text(&second).contains("host-safety"));
+        let second = rig.open(true);
+        assert_eq!(second["isError"], true);
+        assert!(Bu29::text(&second).contains("host-safety"));
+
+        // Pressure refuses with all the memory in the world.
+        *rig.memory.lock().unwrap() = reading(60_000, 0.0, 12.0);
+        let pressed = rig.call("browser_tabs", json!({"action": "new"}));
+        assert_eq!(pressed["isError"], true);
+        assert!(Bu29::text(&pressed).contains("memory pressure"));
+        assert!(
+            Bu29::text(&rig.call("browser_tabs", json!({"action": "list"})))
+                .contains("[0]* http://127.0.0.1:8080/shop")
+        );
+        assert!(!Bu29::text(&rig.call("browser_tabs", json!({"action": "list"}))).contains("[1]"));
+
+        // A pop-up a page opens meets the same check: closed unresumed, never an agent tab.
+        write!(
+            rig.started.lock().unwrap()[0].injector,
+            "{}\0",
+            popup_attached("popup-1", "popup-s1")
+        )
+        .unwrap();
+        {
+            let mut session = rig.dispatcher.session().lock().unwrap();
+            session.drain_pending_events();
+            session
+                .send_command("Page.enable", json!({}), Some("agent-session-1"))
+                .unwrap();
+            assert_eq!(session.tabs.len(), 1);
+        }
+        let recorded = Arc::clone(&rig.started.lock().unwrap()[0].recorded);
+        assert!(
+            !sequence(&recorded)
+                .iter()
+                .any(|m| m.starts_with("popup-s1:")),
+            "{:?}",
+            sequence(&recorded)
+        );
+        assert!(
+            recorded_methods(&recorded, "Target.closeTarget")
+                .iter()
+                .any(|p| p["targetId"] == "popup-1")
+        );
+
+        // Calm again: the second tab opens.
+        *rig.memory.lock().unwrap() = reading(60_000, 0.0, 0.0);
+        assert_eq!(
+            rig.call("browser_tabs", json!({"action": "new"}))["isError"],
+            false
+        );
+    }
+
+    #[test]
+    fn the_three_tab_cap_holds_in_the_clean_browser_and_in_the_users() {
+        for attached in [false, true] {
+            let rig = Bu29::new(attached);
+            for index in 0..MAX_AGENT_TABS {
+                assert_eq!(rig.open(index > 0)["isError"], false, "tab {index}");
+            }
+            for refused in [
+                rig.open(true),
+                rig.call("browser_tabs", json!({"action": "new"})),
+            ] {
+                assert_eq!(refused["isError"], true);
+                assert!(Bu29::text(&refused).contains("tab limit reached"));
+            }
+            let started = rig.started.lock().unwrap();
+            assert_eq!(started.len(), 1);
+            let created = recorded_methods(&started[0].recorded, "Target.createTarget");
+            assert_eq!(created.len(), MAX_AGENT_TABS, "attached = {attached}");
+            // Only the agent's own window gets `newWindow`, and only in the user's browser.
+            assert_eq!(
+                created
+                    .iter()
+                    .filter(|params| params.get("newWindow").is_some())
+                    .count(),
+                usize::from(attached)
+            );
+        }
+    }
+
+    fn wait_for(flag: &AtomicBool) -> bool {
+        for _ in 0..100 {
+            if flag.load(Ordering::SeqCst) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        flag.load(Ordering::SeqCst)
+    }
+
+    #[test]
+    fn browser_idle_close_is_off_by_default_and_when_explicitly_disabled() {
+        for feature in [None, Some(false)] {
+            for attached in [false, true] {
+                let rig = Bu29::with_feature(attached, feature);
+                *rig.memory.lock().unwrap() = reading(0, 100.0, 100.0);
+                assert_eq!(rig.open(false)["isError"], false);
+                rig.advance(601);
+                assert!(!rig.dispatcher.close_if_idle());
+                assert!(rig.dispatcher.session().lock().unwrap().has_runtime());
+                assert_eq!(rig.launches(), 1);
+            }
+        }
+    }
+
+    #[test]
+    fn ten_idle_minutes_close_the_agents_browser_and_a_later_call_starts_fresh() {
+        for attached in [false, true] {
+            let rig = Bu29::new(attached);
+            assert!(!rig.dispatcher.close_if_idle(), "nothing is open yet");
+            assert_eq!(rig.open(false)["isError"], false);
+            assert_eq!(rig.open(true)["isError"], false);
+
+            // Just under ten minutes: still open.
+            rig.advance(599);
+            assert!(!rig.dispatcher.close_if_idle());
+            assert!(rig.dispatcher.session().lock().unwrap().has_runtime());
+            // A tool call restarts the clock.
+            assert!(
+                !Bu29::text(&rig.call("browser_tabs", json!({"action": "list"})))
+                    .contains("no agent tabs")
+            );
+            rig.advance(599);
+            assert!(!rig.dispatcher.close_if_idle());
+
+            // Ten minutes without a call: closed.
+            rig.advance(2);
+            assert!(rig.dispatcher.close_if_idle(), "attached = {attached}");
+            assert!(!rig.dispatcher.session().lock().unwrap().has_runtime());
+            assert!(!rig.dispatcher.close_if_idle(), "closed once");
+            {
+                let started = rig.started.lock().unwrap();
+                let closed = started[0].closed_targets.lock().unwrap().clone();
+                assert!(
+                    !closed.contains(&"foreign-user-tab".to_owned()),
+                    "{closed:?}"
+                );
+                if attached {
+                    // The user's browser stays: only the agent's two tabs went.
+                    assert_eq!(closed.len(), 2, "{closed:?}");
+                    assert!(!started[0].browser_closed.load(Ordering::SeqCst));
+                } else {
+                    assert!(wait_for(&started[0].browser_closed));
+                }
+            }
+
+            // The next call opens a new browser, with none of the old tabs.
+            assert_eq!(rig.launches(), 1);
+            assert_eq!(rig.open(false)["isError"], false);
+            assert_eq!(rig.launches(), 2);
+            let listing = Bu29::text(&rig.call("browser_tabs", json!({"action": "list"})));
+            assert!(listing.contains("[0]*"), "{listing}");
+            assert!(!listing.contains("[1]"), "{listing}");
+        }
+    }
+
+    #[test]
+    fn a_call_in_flight_keeps_the_session_open_and_its_end_restarts_the_clock() {
+        let rig = Bu29::new(false);
+        assert_eq!(rig.open(false)["isError"], false);
+        let running = rig.dispatcher.begin_call();
+        // A long wait or an open handoff: hours pass, nothing closes under it.
+        rig.advance(36_000);
+        assert!(!rig.dispatcher.close_if_idle());
+        drop(running);
+        rig.advance(599);
+        assert!(!rig.dispatcher.close_if_idle());
+        rig.advance(2);
+        assert!(rig.dispatcher.close_if_idle());
+    }
+
+    #[test]
+    fn a_session_in_the_users_browser_attaches_again_after_the_idle_close_and_never_goes_clean() {
+        use crate::choice::{LazyBrowserRuntime, Seams, Situation};
+        let dir = crate::downloads::canonical_tempdir();
+        let home = dir.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let channel = channel_in(dir.path());
+        let _turn = FakeTurnOwner::start(&channel, "turn-bu29");
+        let attaches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = Arc::clone(&attaches);
+        let seams = Seams {
+            attach: Box::new(move || {
+                if counted.fetch_add(1, Ordering::SeqCst) == 1 {
+                    return Err(crate::attach::AttachError::ConsentDenied);
+                }
+                let (runtime, ..) = MockChromium::spawn(sample_pages(), true);
+                Ok(crate::attach::AttachedBrowser {
+                    browser: "Test Browser".into(),
+                    product: "Chrome/158".into(),
+                    runtime,
+                })
+            }),
+            start_browser: Box::new(|_| Ok(())),
+            start_wait: Duration::from_millis(10),
+            clean: Box::new(|_, _| Err(io::Error::other("the clean browser must not start"))),
+        };
+        let session = BrowserSession::with_choice(LazyBrowserRuntime::new(
+            |_| Situation {
+                attended: true,
+                screen: true,
+                airgapped: false,
+                setting: crate::policy::BrowserSetting::User,
+                unattended: false,
+            },
+            seams,
+        ));
+        let gate = ConfigNavigationGate::with_airgap_reader(
+            home.clone(),
+            home.join("requirements.toml"),
+            |_| ragon_airgapped::Level::Off,
+        );
+        let mut dispatcher = BrowserDispatcher::with_session_and_gate(home, session, gate);
+        let seconds = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let base = Instant::now();
+        let ticks = Arc::clone(&seconds);
+        dispatcher.enable_host_safety(Box::new(FakeProbe(Arc::new(Mutex::new(
+            reading(60_000, 0.0, 0.0),
+        )))));
+        dispatcher.set_idle(crate::guard::IDLE_CLOSE, move || {
+            base + Duration::from_secs(ticks.load(Ordering::SeqCst))
+        });
+        let dispatcher = Arc::new(dispatcher);
+        let open = || {
+            call_mcp_sync(
+                Arc::clone(&dispatcher),
+                &channel,
+                "turn-bu29",
+                "thr-1",
+                "browser_open",
+                json!({"url": "http://127.0.0.1:8080/shop"}),
+            )
+        };
+        assert_eq!(open()["isError"], false);
+        assert_eq!(attaches.load(Ordering::SeqCst), 1);
+        assert!(dispatcher.session().lock().unwrap().is_attached_runtime());
+
+        seconds.fetch_add(601, Ordering::SeqCst);
+        assert!(dispatcher.close_if_idle());
+        assert!(!dispatcher.session().lock().unwrap().has_runtime());
+
+        let denied = open();
+        assert_eq!(denied["isError"], true);
+        assert!(Bu29::text(&denied).contains("remote-debugging prompt was declined"));
+        assert!(!dispatcher.session().lock().unwrap().has_runtime());
+
+        assert_eq!(open()["isError"], false);
+        assert_eq!(
+            attaches.load(Ordering::SeqCst),
+            3,
+            "the choice holds: attach again"
+        );
+        assert!(dispatcher.session().lock().unwrap().is_attached_runtime());
+    }
+}
+
+#[cfg(test)]
+mod unattended_tests {
+    use super::*;
+    use crate::mcp::run_unattended;
+
+    #[test]
+    fn a_download_the_policy_allows_is_still_refused_and_listed_in_an_unattended_run() {
+        let dir = crate::downloads::canonical_tempdir();
+        let home = dir.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(
+            home.join("config.toml"),
+            "[browser_use.origins.\"http://127.0.0.1:8080\"]\ndownloads = \"allow\"\n",
+        )
+        .unwrap();
+        let gate = ConfigNavigationGate::new(home, dir.path().join("requirements.toml"));
+        let info = crate::downloads::DownloadInfo {
+            url: "http://127.0.0.1:8080/files/report.zip".to_owned(),
+            filename: "report.zip".to_owned(),
+            mime: None,
+            size: Some(10),
+        };
+        let target = crate::downloads::download_target(&info.url).unwrap();
+        let input = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "browser_open", "arguments": {}}}).to_string() + "\n";
+        let refused = std::sync::atomic::AtomicBool::new(false);
+        let mut out = Vec::new();
+        run_unattended(input.as_bytes(), &mut out, |_, _, call| {
+            let verdict = gate.check_download(&target, &info, call);
+            refused.store(verdict.is_err(), std::sync::atomic::Ordering::SeqCst);
+            ToolOutput::ok("done")
+        })
+        .unwrap();
+        assert!(refused.load(std::sync::atomic::Ordering::SeqCst));
+        let reply: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        let lines = reply["result"]["_meta"]["ragon/browserDenials"].as_array().unwrap();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].as_str().unwrap().contains(&format!("download on {}", target.frame_origin())), "{lines:?}");
     }
 }

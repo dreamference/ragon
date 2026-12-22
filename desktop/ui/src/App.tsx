@@ -3580,6 +3580,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         <SidebarFoot node={nodeLine} airgapped={airgap ? { level: airgap.level, source: airgap.source } : null} advisor={advisor ? advisorLine(advisor, advising || Object.values(state.advisorRuns).includes(state.selected ?? "")) : null}>
           <StatusButton lines={statusLines({
             working: workingCount(state), monitor: monitor ?? null, airgap: airgap ? { level: airgap.level, source: airgap.source } : null, usage,
+            nextPrompt: contextCount,
             onCompress: selected ? () => client.request("thread/compact/start", { threadId: selected.thread.id }).catch(notice) : null,
           })} />
         </SidebarFoot>
@@ -3792,6 +3793,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
               requirements={configRequirements}
               phoneRepo={HOST === "web" && isChatRepoCwd(state.threads[request.threadId ?? ""]?.thread.cwd ?? selected?.thread.cwd ?? null)}
               browserCards={HOST !== "web" && view !== "ask"}
+              offerDeny={prefs.shellApprovalDeny}
               onAnswer={(result) => answer(request, result)}
             />
           </div>
@@ -4616,6 +4618,8 @@ function Approval(props: {
   requirements?: { allowedApprovalPolicies?: readonly string[] | null; allowedSandboxModes?: readonly string[] | null } | null;
   phoneRepo?: boolean;
   browserCards?: boolean;
+  /** `prefs.shellApprovalDeny`. */
+  offerDeny?: boolean;
   onAnswer: (result: unknown) => void;
 }) {
   const { request, onAnswer } = props;
@@ -4635,7 +4639,7 @@ function Approval(props: {
     case "item/commandExecution/requestApproval":
     case "item/fileChange/requestApproval": {
       const network = params.networkApprovalContext as { host?: string } | null | undefined;
-      const baseChoices = request.method === "item/commandExecution/requestApproval" ? commandChoices(params, props.airgappedOn) : FILE_CHOICES;
+      const baseChoices = request.method === "item/commandExecution/requestApproval" ? commandChoices(params, props.airgappedOn, props.offerDeny) : FILE_CHOICES;
       const shownChoices = props.phoneRepo ? phoneChoices(baseChoices) : baseChoices;
       return (
         <div className="approval">

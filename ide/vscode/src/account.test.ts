@@ -3,13 +3,19 @@
 // stand-in child that records the host's own requests and a stand-in `ragon` that records its
 // arguments. A sentinel password checks that it reaches nothing but the sign-in request's body.
 
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
+import http from "node:http";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { accountView, isGate } from "../../../desktop/ui/src/account";
 import { NAME_TAKEN, UNREACHABLE, WRONG_CREDENTIALS, type Requester } from "../../../desktop/shared/login";
-import { AUTH_FILE, AccountGate, TEXT, isAccountMessage, type AccountHost, type Watch } from "./account";
+import { ChildProcess } from "../../../desktop/shared/server";
+import { AUTH_FILE, AccountGate, isAccountMessage, type AccountHost, type Watch } from "./account";
+import { APP_SERVER_ARGS, AppServer, childEnvironment } from "./node";
 import { EditorPrompts, FAILED, PolicyFilter, isRefusal } from "./policy";
 
 const VECTORS = path.resolve(__dirname, "../../../ragon-rs/web/vectors/account.json");
@@ -78,7 +84,7 @@ describe("the panel's account messages (vectors/account.json)", () => {
         expect(requests, testCase.name).toEqual([]);
         expect(runs, testCase.name).toEqual([]);
         if (testCase.accept) {
-          expect(answer, testCase.name).toEqual({ [FAILED]: `the Ragon panel does not send ${String(message.type)}` });
+          expect(answer, testCase.name).toEqual({ [FAILED]: `Das Ragon-Panel kann ${String(message.type)} nicht senden.` });
         }
         const carried = message && typeof message === "object" && !Array.isArray(message) ? message : {};
         for (const key of ["username", "password", "confirm"]) {
@@ -162,7 +168,7 @@ describe("the state the gate is drawn from", () => {
 
   it("says Ragon is not installed when no ragon was found, and passes on what a failed run said", async () => {
     const missing = gate({ ragon: null });
-    expect(await missing.gate.handle({ type: "account/state" })).toEqual({ [FAILED]: TEXT.notInstalled });
+    expect(await missing.gate.handle({ type: "account/state" })).toEqual({ [FAILED]: "Ragon ist auf diesem Gerät nicht installiert" });
     expect(missing.runs).toEqual([]);
     expect(await gate({ runFails: "error: the node's certificate changed" }).gate.handle({ type: "account/state" })).toEqual({ [FAILED]: "error: the node's certificate changed" });
   });
@@ -529,4 +535,355 @@ describe("watching auth.json", () => {
     none.close();
     expect(window.runs).toEqual([]);
   });
+});
+
+const REAL_RAGON = (process.env.RAGON_REAL_BIN ?? process.env.RAGON_BIN ?? "").trim();
+const REAL_GATE = process.env.RAGON_RELEASE_GATE === "1";
+const realAccountDescribe = REAL_RAGON !== "" || REAL_GATE ? describe : describe.skip;
+
+function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.once("error", reject);
+    srv.listen(0, "127.0.0.1", () => {
+      const addr = srv.address();
+      const port = typeof addr === "object" && addr ? addr.port : 0;
+      srv.close((err) => (err ? reject(err) : resolve(port)));
+    });
+  });
+}
+
+function makeFakeJwt(username: string, role: string): string {
+  const header = Buffer.from(JSON.stringify({ alg: "none", typ: "JWT" })).toString("base64url");
+  const payload = Buffer.from(JSON.stringify({ sub: username, preferred_username: username, role })).toString("base64url");
+  return `${header}.${payload}.sig`;
+}
+
+async function startNodeGateFixture(stubPort: number): Promise<{ url: string; close: () => Promise<void> }> {
+  const users = new Map<string, { password: string; role: string }>();
+  const gateServer = http.createServer((req, res) => {
+    const urlPath = (req.url ?? "/").split("?")[0];
+    if (urlPath.startsWith("/v1/")) {
+      const proxy = http.request(
+        {
+          host: "127.0.0.1",
+          port: stubPort,
+          method: req.method,
+          path: req.url,
+          headers: req.headers,
+        },
+        (upstream) => {
+          res.writeHead(upstream.statusCode ?? 502, upstream.headers);
+          upstream.pipe(res);
+        },
+      );
+      proxy.on("error", () => res.writeHead(502).end());
+      req.pipe(proxy);
+      return;
+    }
+
+    const sendJson = (status: number, body: unknown) => {
+      const raw = Buffer.from(JSON.stringify(body));
+      res.writeHead(status, { "Content-Type": "application/json", "Content-Length": raw.length });
+      res.end(raw);
+    };
+
+    if (req.method === "GET" && urlPath === "/ragon/v1/info") {
+      sendJson(200, {
+        node_id: "box-node-fixture",
+        node_name: "box",
+        primary_id: "box",
+        primary_name: "box",
+        accounts: true,
+      });
+      return;
+    }
+    if (req.method === "GET" && urlPath === "/ragon/v1/setup") {
+      sendJson(200, {
+        setup: users.size === 0,
+        local: true,
+        company: false,
+        password_login: true,
+      });
+      return;
+    }
+    if (req.method === "POST" && (urlPath === "/ragon/v1/users" || urlPath === "/oauth/token")) {
+      const chunks: Buffer[] = [];
+      req.on("data", (c: Buffer) => chunks.push(c));
+      req.on("end", () => {
+        let body: Record<string, unknown> = {};
+        try {
+          body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
+        } catch {
+          sendJson(400, { error: "invalid_request" });
+          return;
+        }
+        const username = typeof body.username === "string" ? body.username.trim() : "";
+        const password = typeof body.password === "string" ? body.password : "";
+        if (urlPath === "/ragon/v1/users") {
+          if (!/^[A-Za-z0-9._-]{1,32}$/.test(username) || !password) {
+            sendJson(400, { error: "invalid_username" });
+            return;
+          }
+          if (users.has(username)) {
+            sendJson(409, { error: "username_taken" });
+            return;
+          }
+          const role = users.size === 0 ? "admin" : "user";
+          users.set(username, { password, role });
+          sendJson(200, {
+            id_token: makeFakeJwt(username, role),
+            access_token: `acc-${randomUUID()}`,
+            refresh_token: `ref-${randomUUID()}`,
+          });
+          return;
+        }
+        const existing = users.get(username);
+        if (!existing || existing.password !== password) {
+          sendJson(401, { error: "invalid_grant" });
+          return;
+        }
+        sendJson(200, {
+          id_token: makeFakeJwt(username, existing.role),
+          access_token: `acc-${randomUUID()}`,
+          refresh_token: `ref-${randomUUID()}`,
+        });
+      });
+      return;
+    }
+    sendJson(404, {});
+  });
+
+  await new Promise<void>((resolve, reject) => gateServer.once("error", reject).listen(0, "127.0.0.1", resolve));
+  const addr = gateServer.address();
+  const port = typeof addr === "object" && addr ? addr.port : 0;
+  return {
+    url: `http://127.0.0.1:${port}`,
+    close: async () => {
+      gateServer.closeAllConnections();
+      await new Promise<void>((resolve) => gateServer.close(() => resolve()));
+    },
+  };
+}
+
+realAccountDescribe("AccountGate against the built ragon app-server and login status CLI (tracker #152 / b-ide-02)", () => {
+  const repoRoot = path.resolve(__dirname, "../../..");
+  const stubScript = path.join(repoRoot, ".github", "scripts", "stub_model_server.py");
+  const pythonBin = process.env.PYTHON && fs.existsSync(process.env.PYTHON)
+    ? process.env.PYTHON
+    : process.platform === "win32"
+      ? "python"
+      : "python3";
+
+  it(
+    "creates an account, signs in, propagates sign-out across two real ragon app-server windows, and fails when app-server disconnects",
+    async () => {
+      expect(REAL_RAGON, "RAGON_REAL_BIN or RAGON_BIN must name the built ragon binary").not.toBe("");
+      expect(fs.existsSync(REAL_RAGON), `missing built ragon at ${REAL_RAGON}`).toBe(true);
+      expect(fs.existsSync(stubScript), `missing stub_model_server.py at ${stubScript}`).toBe(true);
+
+      const stubPort = await freePort();
+      const stub = spawn(pythonBin, [stubScript, String(stubPort)], {
+        cwd: repoRoot,
+        stdio: ["ignore", "ignore", "pipe"],
+      });
+      const gateFixture = await startNodeGateFixture(stubPort);
+      const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ragon-ide-real-acct-")));
+      const userHome = path.join(root, "user-home");
+      const codexHome = path.join(root, "codex-home");
+      const workspace = path.join(root, "workspace");
+      const runtimeDir = path.join(root, "runtime");
+      fs.mkdirSync(path.join(userHome, ".config"), { recursive: true });
+      fs.mkdirSync(path.join(userHome, ".local", "share"), { recursive: true });
+      fs.mkdirSync(codexHome, { recursive: true });
+      fs.mkdirSync(workspace, { recursive: true });
+      fs.mkdirSync(runtimeDir, { recursive: true, mode: 0o700 });
+
+      const env: NodeJS.ProcessEnv = {
+        ...process.env,
+        HOME: userHome,
+        USERPROFILE: userHome,
+        CODEX_HOME: codexHome,
+        XDG_CONFIG_HOME: path.join(userHome, ".config"),
+        XDG_DATA_HOME: path.join(userHome, ".local", "share"),
+        XDG_RUNTIME_DIR: runtimeDir,
+        DREAMFERENCE_VLLM_HOST: gateFixture.url,
+      };
+      delete env.RAGON_API_KEY;
+      delete env.OPENAI_API_KEY;
+      delete env.DREAMFERENCE_RAGON_AIRGAPPED;
+      delete env.DREAMFERENCE_CONFIG_PATH;
+
+      function makeRealWindow() {
+        let childProc: ChildProcess | null = null;
+        let refreshes = 0;
+        const exits: (number | null)[] = [];
+        const stderr: string[] = [];
+        const server = new AppServer(
+          {
+            message: () => undefined,
+            protocolError: () => undefined,
+            stderr: (line) => stderr.push(line),
+            exit: (code) => exits.push(code),
+          },
+          {
+            env,
+            cwd: workspace,
+            restart: null,
+            spawn: (found, events, opts) => {
+              const proc = new ChildProcess(
+                { file: found.path, args: APP_SERVER_ARGS, env: childEnvironment(opts.env), cwd: opts.cwd },
+                events,
+              );
+              childProc = proc;
+              return proc;
+            },
+          },
+        );
+        const accountGate = new AccountGate({
+          server,
+          ragon: () => REAL_RAGON,
+          locale: () => "en",
+          env,
+          refresh: () => {
+            refreshes += 1;
+          },
+        });
+        return {
+          server,
+          gate: accountGate,
+          /** Starts the child and does the panel's handshake: the server refuses every request before it. */
+          connect: async () => {
+            server.start({ path: REAL_RAGON, via: "setting" });
+            const answer = await server
+              .request("initialize", {
+                clientInfo: { name: "ragon_vscode", title: "Ragon for VS Code", version: "0.9.10" },
+                capabilities: { experimentalApi: true, requestAttestation: false },
+              })
+              .catch((error: Error) => {
+                throw new Error(`${error.message} (exits ${JSON.stringify(exits)})\n${stderr.join("\n")}`);
+              });
+            expect(answer).toHaveProperty("result");
+            await server.send({ method: "initialized" });
+          },
+          pid: () => childProc?.pid,
+          exits,
+          refreshes: () => refreshes,
+        };
+      }
+
+      const winA = makeRealWindow();
+      const winB = makeRealWindow();
+      let watchA: { close(): void } | null = null;
+      let watchB: { close(): void } | null = null;
+
+      try {
+        // Wait for stub_model_server via the gate proxy.
+        const stop = Date.now() + 15_000;
+        for (;;) {
+          const ok = await new Promise<boolean>((resolve) => {
+            http
+              .get(`${gateFixture.url}/v1/models`, (res) => {
+                res.resume();
+                resolve(res.statusCode === 200);
+              })
+              .on("error", () => resolve(false));
+          });
+          if (ok) break;
+          if (Date.now() > stop) throw new Error("gateFixture /v1/models never answered 200");
+          await new Promise((r) => setTimeout(r, 40));
+        }
+
+        const initialState = await winA.gate.handle({ type: "account/state" });
+        expect(initialState).toMatchObject({
+          reachable: true,
+          accounts: true,
+          signedIn: false,
+          passwordLogin: true,
+          primary: "box",
+        });
+        expect(isGate(accountView(initialState as never))).toBe(true);
+
+        // One window after the other: two servers creating the state databases of a fresh CODEX_HOME at
+        // the same moment can end one of them (tracker #1032).
+        await winA.connect();
+        await winB.connect();
+
+        const syntheticPassword = `pw-${randomUUID()}`;
+        const created = await winA.gate.handle({
+          type: "account/signIn",
+          mode: "create",
+          username: "ada",
+          password: syntheticPassword,
+        });
+        expect(created).toEqual({
+          ok: true,
+          username: "ada",
+          role: "admin",
+          mustChangePassword: false,
+          issuer: gateFixture.url,
+        });
+        expect(fs.existsSync(path.join(codexHome, AUTH_FILE))).toBe(true);
+
+        const duplicate = await winA.gate.handle({
+          type: "account/signIn",
+          mode: "create",
+          username: "ada",
+          password: syntheticPassword,
+        });
+        expect(duplicate).toMatchObject({ ok: false, code: NAME_TAKEN });
+
+        const wrongPw = await winA.gate.handle({
+          type: "account/signIn",
+          mode: "signIn",
+          username: "ada",
+          password: "wrong-password",
+        });
+        expect(wrongPw).toMatchObject({ ok: false, code: WRONG_CREDENTIALS });
+
+        const stateA = await winA.gate.handle({ type: "account/state" });
+        const stateB = await winB.gate.handle({ type: "account/state" });
+        expect(stateA).toMatchObject({ signedIn: true, user: "ada", role: "admin" });
+        expect(stateB).toMatchObject({ signedIn: true, user: "ada", role: "admin" });
+        expect(isGate(accountView(stateA as never))).toBe(false);
+
+        // Watch real CODEX_HOME/auth.json in both windows; sign out in A, verify B refreshes to signed out.
+        watchA = winA.gate.watchAuth(codexHome, undefined, 30);
+        watchB = winB.gate.watchAuth(codexHome, undefined, 30);
+
+        const signedOut = await winA.gate.handle({ type: "account/signOut" });
+        expect(signedOut).toEqual({ ok: true, message: null });
+
+        for (let i = 0; i < 100 && winB.refreshes() === 0; i++) {
+          await new Promise((r) => setTimeout(r, 40));
+        }
+        expect(winB.refreshes()).toBeGreaterThanOrEqual(1);
+        expect(await winB.gate.handle({ type: "account/state" })).toMatchObject({ signedIn: false });
+
+        // Disconnecting winA's real app-server causes signIn to fail instead of succeeding.
+        const pidA = winA.pid();
+        expect(typeof pidA === "number" && pidA > 0).toBe(true);
+        process.kill(pidA!, "SIGKILL");
+        for (let i = 0; i < 100 && winA.exits.length === 0; i++) {
+          await new Promise((r) => setTimeout(r, 30));
+        }
+        const afterDisconnect = await winA.gate.handle({
+          type: "account/signIn",
+          mode: "signIn",
+          username: "ada",
+          password: syntheticPassword,
+        });
+        expect(afterDisconnect).toMatchObject({ ok: false });
+      } finally {
+        watchA?.close();
+        watchB?.close();
+        winA.server.stop();
+        winB.server.stop();
+        await gateFixture.close();
+        stub.kill("SIGKILL");
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    },
+    60_000,
+  );
 });

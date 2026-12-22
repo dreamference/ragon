@@ -257,6 +257,9 @@ pub fn hub_config_in(user_config_path: &Path, dir: &Path) -> HubConfig {
     let mut config = HubConfig::new(dir.to_path_buf());
     config.pair_interval = Duration::from_secs(2);
     let text = std::fs::read_to_string(user_config_path).unwrap_or_default();
+    config.messenger_groups = text.parse::<toml::Table>().ok()
+        .and_then(|table| table.get("features")?.get("messenger_groups")?.as_bool())
+        .unwrap_or(false);
     if let Some(seconds) = chat_setting(&text, "approval_timeout_s") {
         config.approval_timeout = Duration::from_secs(seconds.max(30));
     }
@@ -685,10 +688,8 @@ pub async fn serve_with_dirs(
     };
 
     if let Some(config) = wechat_config {
-        let (out_tx, out_rx) = mpsc::unbounded_channel();
         let text = std::fs::read_to_string(environment.user_config()).unwrap_or_default();
-        let bot = wechat_ilink::start(&config, dir.clone(), inbound_tx.clone(), out_rx, accounts, chat_language(&text));
-        hub.add_adapter("wechat", out_tx);
+        let bot = wechat_ilink::start(&config, dir.clone(), &mut hub, inbound_tx.clone(), accounts, chat_language(&text));
         adapters += 1;
         eprintln!("ragon chat: WeChat: answering as bot {bot}");
     }

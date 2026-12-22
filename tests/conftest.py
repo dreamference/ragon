@@ -6,13 +6,19 @@ home folder.
 Below: no real `docker` command that changes something, no sudo and no systemd unit.
 """
 
+import contextlib
+import ipaddress
 import os
 import re
 import shutil
 import socketserver
 import sys
+import tempfile
 import threading
+from collections.abc import Iterator, Mapping
+from dataclasses import dataclass
 from pathlib import Path
+from weakref import WeakKeyDictionary
 
 import pytest
 
@@ -71,6 +77,7 @@ REAL_COMPILER_CACHE_ENVIRONMENT = CodexBrandedBuilder.compiler_cache_environment
 # possibly gigabytes. `ensure` is stubbed to "complete" so `server start` proceeds, `download` and
 # `_fetch` fail the test; a test of the downloader restores all three from these names.
 from dreamference.hardware.release_asset_downloader import ReleaseAssetDownloader  # noqa: E402
+from dreamference.remote.remote_settings import SERVER_IMAGE as REMOTE_SERVER_IMAGE  # noqa: E402
 
 REAL_RELEASE_ENSURE = ReleaseAssetDownloader.ensure
 REAL_RELEASE_DOWNLOAD = ReleaseAssetDownloader.download
@@ -432,11 +439,17 @@ def _refuse_real_docker(monkeypatch, request):
             program = (
                 argv[0] if isinstance(argv, (list, tuple)) and argv else str(argv).split(" ")[0]
             )
+            _check_overlay_docker_daemon(request, program, argv, kwargs.get("env"))
+            _check_night_systemd_docker_daemon(request, program, argv, kwargs.get("env"))
             if (
                 Path(str(program)).name == "docker"
                 and _changes_something(argv)
+                and not _throwaway_overlay(request, argv, kwargs.get("env"))
                 and not _throwaway_forge(request, argv)
                 and not _throwaway_keycloak(request, argv)
+                and not _throwaway_night_systemd(request, argv, kwargs.get("env"))
+                and not _throwaway_sshd(request, argv)
+                and not _throwaway_remote(request, argv)
             ):
                 raise AssertionError(
                     f"a test tried to run a real docker command: {argv!r}; mock it"
@@ -456,10 +469,9 @@ def _refuse_real_docker(monkeypatch, request):
                 raise AssertionError(f"a test tried to change the network: {argv!r}; mock it")
             loopback_ssh = (
                 Path(str(program)).name == "ssh"
-                and request.node.get_closest_marker("loopback_ssh")
-                and isinstance(argv, (list, tuple))
-                and ("-G" in argv or any(str(word).endswith("@127.0.0.1") for word in argv))
-            )  # `ssh -G` only prints the config; the other form reaches this machine's loopback
+                and bool(request.node.get_closest_marker("loopback_ssh"))
+                and _is_loopback_ssh(argv)
+            )  # `ssh -G <host>` prints config; live connections may target loopback only
             if (
                 Path(str(program)).name in ("ssh", "scp", "rsync", "sudo", "sg")
                 and not loopback_ssh
@@ -564,6 +576,1481 @@ def _throwaway_keycloak(request, argv) -> bool:
     return named and (words[1:2] in (["run"], ["rm"], ["logs"], ["exec"], ["stop"]) or networks)
 
 
+# The throwaway user-systemd container of tests/test_night_shift_timer.py and
+# tests/test_night_shift_migrate.py (tracker #131): a test marked `night_systemd_container`, run
+# only when RAGON_NIGHT_SYSTEMD_CONTAINER_TESTS=1, must register an active
+# NightSystemdFixtureLease binding exact run resources, owner label, owned scratch root and local
+# Unix dockerd.
+NIGHT_SYSTEMD_CONTAINER_MARK: str = "night_systemd_container"
+NIGHT_SYSTEMD_CONTAINER_ENV: str = "RAGON_NIGHT_SYSTEMD_CONTAINER_TESTS"
+REQUIRE_NIGHT_SYSTEMD_CONTAINER_ENV: str = "RAGON_REQUIRE_NIGHT_SYSTEMD_CONTAINER"
+THROWAWAY_NIGHT_SYSTEMD_PREFIX: str = "ragon-night-systemd-test-"
+THROWAWAY_NIGHT_SYSTEMD_OWNER_LABEL: str = "com.dreamference.night-systemd-test.owner"
+MIN_NIGHT_SYSTEMD_RUN_HEX_LEN: int = 8
+MIN_NIGHT_SYSTEMD_OWNER_HEX_LEN: int = 16
+
+
+@dataclass(frozen=True)
+class NightSystemdFixtureLease:
+    run_id: str
+    image: str
+    container: str
+    owned_roots: tuple[Path, ...]
+    allowed_ro_mounts: frozenset[str]
+    owner_label: str
+
+    @classmethod
+    def create(
+        cls,
+        *,
+        run_id: str,
+        owned_root: Path,
+        allowed_ro_mounts: tuple[str, ...],
+        owner_token: str,
+    ) -> "NightSystemdFixtureLease":
+        return cls(
+            run_id=run_id,
+            image=f"{run_id}:latest",
+            container=run_id,
+            owned_roots=(Path(owned_root).resolve(),),
+            allowed_ro_mounts=frozenset(allowed_ro_mounts),
+            owner_label=f"{THROWAWAY_NIGHT_SYSTEMD_OWNER_LABEL}={owner_token}",
+        )
+
+
+_ACTIVE_NIGHT_SYSTEMD_LEASES: WeakKeyDictionary[object, NightSystemdFixtureLease] = (
+    WeakKeyDictionary()
+)
+
+
+def _night_systemd_enabled(request) -> bool:
+    return (
+        os.environ.get(NIGHT_SYSTEMD_CONTAINER_ENV) == "1"
+        and request.node.get_closest_marker(NIGHT_SYSTEMD_CONTAINER_MARK) is not None
+    )
+
+
+def _active_night_systemd_lease(request) -> NightSystemdFixtureLease | None:
+    return _ACTIVE_NIGHT_SYSTEMD_LEASES.get(request.node)
+
+
+def _night_systemd_valid_hex(text: str, min_len: int) -> bool:
+    return len(text) >= min_len and all(ch in "0123456789abcdef" for ch in text)
+
+
+def _night_systemd_valid_run_id(value: str) -> bool:
+    return value.startswith(THROWAWAY_NIGHT_SYSTEMD_PREFIX) and _night_systemd_valid_hex(
+        value.removeprefix(THROWAWAY_NIGHT_SYSTEMD_PREFIX), MIN_NIGHT_SYSTEMD_RUN_HEX_LEN
+    )
+
+
+def _night_systemd_valid_owner_label(label: str) -> bool:
+    key, sep, token = label.partition("=")
+    return (
+        key == THROWAWAY_NIGHT_SYSTEMD_OWNER_LABEL
+        and bool(sep)
+        and _night_systemd_valid_hex(token, MIN_NIGHT_SYSTEMD_OWNER_HEX_LEN)
+    )
+
+
+def _pytest_basetemp(request) -> Path | None:
+    factory = getattr(request.config, "_tmp_path_factory", None)
+    return factory.getbasetemp().resolve() if factory is not None else None
+
+
+def _validate_night_systemd_owned_root(request, root: Path) -> None:
+    resolved = root.resolve()
+    if root != resolved or not resolved.is_dir():
+        raise AssertionError(f"night systemd owned_root must be an existing resolved dir: {root}")
+    real_home = Path(REAL_HOME).resolve()
+    checkout = Path(CHECKOUT).resolve()
+    basetemp = _pytest_basetemp(request)
+    if real_home.is_relative_to(resolved):
+        raise AssertionError(f"night systemd owned_root covers REAL_HOME: {resolved}")
+    if checkout.is_relative_to(resolved) or resolved.is_relative_to(checkout):
+        raise AssertionError(f"night systemd owned_root overlaps checkout: {resolved}")
+    if basetemp is not None and basetemp.is_relative_to(resolved):
+        raise AssertionError(f"night systemd owned_root must be per-invocation, not {resolved}")
+    for dot_dir in (".docker", ".local", ".config", ".cache", ".ragon"):
+        protected = (real_home / dot_dir).resolve()
+        if resolved.is_relative_to(protected) or protected.is_relative_to(resolved):
+            raise AssertionError(f"night systemd owned_root overlaps {protected}: {resolved}")
+
+
+def _validate_night_systemd_ro_mount_spec(spec: str) -> bool:
+    parts = spec.split(":")
+    if len(parts) != 3 or not parts[0].startswith("/") or not parts[1].startswith("/"):
+        return False
+    if parts[1] == "/" or parts[2] != "ro":
+        return False
+    src = Path(parts[0]).resolve()
+    return str(src) not in REAL_DOCKER_SOCKETS and src != Path("/")
+
+
+def _validate_night_systemd_lease(request, lease: NightSystemdFixtureLease) -> None:
+    if not _night_systemd_valid_run_id(lease.run_id):
+        raise AssertionError(f"invalid night systemd run_id: {lease.run_id!r}")
+    if lease.container != lease.run_id or lease.image != f"{lease.run_id}:latest":
+        raise AssertionError(
+            f"invalid night systemd container/image: {lease.container!r} / {lease.image!r}"
+        )
+    if not _night_systemd_valid_owner_label(lease.owner_label):
+        raise AssertionError(f"invalid night systemd owner_label: {lease.owner_label!r}")
+    if not lease.owned_roots:
+        raise AssertionError("night systemd lease requires at least one owned_root")
+    for root in lease.owned_roots:
+        _validate_night_systemd_owned_root(request, root)
+    if not lease.allowed_ro_mounts or not all(
+        _validate_night_systemd_ro_mount_spec(spec) for spec in lease.allowed_ro_mounts
+    ):
+        raise AssertionError(f"invalid night systemd allowed_ro_mounts: {lease.allowed_ro_mounts}")
+
+
+@contextlib.contextmanager
+def register_night_systemd_fixture(
+    request, lease: NightSystemdFixtureLease
+) -> Iterator[NightSystemdFixtureLease]:
+    if not _night_systemd_enabled(request):
+        raise AssertionError(
+            f"night systemd fixture requires @{NIGHT_SYSTEMD_CONTAINER_MARK} "
+            f"and {NIGHT_SYSTEMD_CONTAINER_ENV}=1"
+        )
+    if request.node in _ACTIVE_NIGHT_SYSTEMD_LEASES:
+        raise AssertionError("a night systemd fixture lease is already active for this test")
+    _validate_night_systemd_lease(request, lease)
+    _ACTIVE_NIGHT_SYSTEMD_LEASES[request.node] = lease
+    try:
+        yield lease
+    finally:
+        _ACTIVE_NIGHT_SYSTEMD_LEASES.pop(request.node, None)
+
+
+def _local_unix_docker_sockets() -> frozenset[Path]:
+    paths = [Path("/var/run/docker.sock"), Path("/run/docker.sock")]
+    if hasattr(os, "getuid"):
+        paths.append(Path(f"/run/user/{os.getuid()}/docker.sock"))
+    return frozenset(path.resolve() for path in paths)
+
+
+def _path_under_owned_roots(path_text: str, roots: tuple[Path, ...]) -> bool:
+    if not path_text or not path_text.startswith("/"):
+        return False
+    candidate = Path(path_text).resolve()
+    return any(candidate.is_relative_to(root) for root in roots)
+
+
+def _night_systemd_local_docker_env(
+    lease: NightSystemdFixtureLease, env: Mapping[str, str] | None = None
+) -> bool:
+    effective = os.environ if env is None else env
+    if not isinstance(effective, Mapping):
+        return False
+    host = str(effective.get("DOCKER_HOST", "")).strip()
+    if host and (
+        not host.startswith("unix:///")
+        or Path(host.removeprefix("unix://")).resolve() not in _local_unix_docker_sockets()
+    ):
+        return False
+    context = str(effective.get("DOCKER_CONTEXT", "")).strip()
+    if (
+        context not in ("", "default")
+        or str(effective.get("DOCKER_TLS_VERIFY", "")).strip()
+        or str(effective.get("DOCKER_CERT_PATH", "")).strip()
+    ):
+        return False
+    docker_cfg = str(effective.get("DOCKER_CONFIG", "")).strip()
+    if docker_cfg:
+        return _path_under_owned_roots(docker_cfg, lease.owned_roots)
+    return _path_under_owned_roots(str(effective.get("HOME", "")).strip(), lease.owned_roots)
+
+
+def _night_systemd_local_docker_invocation(
+    lease: NightSystemdFixtureLease, argv, env: Mapping[str, str] | None = None
+) -> bool:
+    if not isinstance(argv, (list, tuple)) or len(argv) < 2 or str(argv[1]).startswith("-"):
+        return False
+    return _night_systemd_local_docker_env(lease, env)
+
+
+def _check_night_systemd_docker_daemon(
+    request, program, argv, env: Mapping[str, str] | None = None
+) -> None:
+    if Path(str(program)).name != "docker":
+        return
+    lease = _active_night_systemd_lease(request)
+    if lease is not None and not _night_systemd_local_docker_invocation(lease, argv, env):
+        raise AssertionError(
+            f"night systemd fixture tried to leave the local docker daemon: {argv!r}"
+        )
+
+
+_NIGHT_SYSTEMD_RUN_BOOL_FLAGS: frozenset[str] = frozenset({"-d", "--detach"})
+_NIGHT_SYSTEMD_RUN_ARG_FLAGS: frozenset[str] = frozenset(
+    {
+        "--name",
+        "--network",
+        "--net",
+        "--pull",
+        "--cgroupns",
+        "--cap-add",
+        "--security-opt",
+        "--pids-limit",
+        "--memory",
+        "--memory-swap",
+        "-v",
+        "--volume",
+        "-e",
+        "--env",
+        "-l",
+        "--label",
+    }
+)
+_NIGHT_SYSTEMD_EXEC_BOOL_FLAGS: frozenset[str] = frozenset({"-i", "--interactive"})
+_NIGHT_SYSTEMD_EXEC_ARG_FLAGS: frozenset[str] = frozenset(
+    {"-u", "--user", "-e", "--env", "-w", "--workdir"}
+)
+
+
+def _consume_night_docker_flag(
+    words: list[str], index: int, bool_flags: frozenset[str], arg_flags: frozenset[str]
+) -> tuple[int, str, str] | None:
+    word = words[index]
+    if word in bool_flags:
+        return index + 1, word, ""
+    if word.startswith("--") and "=" in word:
+        opt, _, val = word.partition("=")
+        return (index + 1, opt, val) if opt in arg_flags else None
+    if word in arg_flags and index + 1 < len(words):
+        return index + 2, word, words[index + 1]
+    return None
+
+
+def _night_systemd_allowed_volume(lease: NightSystemdFixtureLease, spec: str) -> bool:
+    if spec in lease.allowed_ro_mounts:
+        return True
+    parts = spec.split(":")
+    if len(parts) != 3 or not parts[0].startswith("/") or not parts[1].startswith("/"):
+        return False
+    return (
+        parts[1] != "/"
+        and parts[2] in ("ro", "rw")
+        and _path_under_owned_roots(parts[0], lease.owned_roots)
+    )
+
+
+def _night_systemd_check_run_kv(
+    lease: NightSystemdFixtureLease, opt: str, val: str, state: dict[str, object]
+) -> bool:
+    scalar_expected = {
+        "--name": ("name", lease.container),
+        "--network": ("network", "none"),
+        "--net": ("network", "none"),
+        "--pull": ("pull", "never"),
+        "--cgroupns": ("cgroupns", "private"),
+    }
+    if opt in scalar_expected:
+        key, expected = scalar_expected[opt]
+        state[key] = val
+        return val == expected
+    if opt in ("-l", "--label"):
+        labels = state["labels"]
+        assert isinstance(labels, set)
+        labels.add(val)
+        return "=" in val
+    if opt in ("-v", "--volume"):
+        return _night_systemd_allowed_volume(lease, val)
+    fixed_values = {
+        "--cap-add": ("SYS_ADMIN",),
+        "--security-opt": ("apparmor=unconfined", "no-new-privileges"),
+    }
+    return val in fixed_values[opt] if opt in fixed_values else bool(val)
+
+
+def _valid_night_systemd_import(lease: NightSystemdFixtureLease, words: list[str]) -> bool:
+    return (
+        len(words) == 6
+        and words[2] == "--change"
+        and words[3] == f"LABEL {lease.owner_label}"
+        and words[4] == "-"
+        and words[5] == lease.image
+    )
+
+
+def _valid_night_systemd_run(lease: NightSystemdFixtureLease, words: list[str]) -> bool:
+    state: dict[str, object] = {
+        "name": "",
+        "network": "",
+        "pull": "",
+        "cgroupns": "",
+        "labels": set(),
+    }
+    index = 2
+    while index < len(words) and words[index].startswith("-"):
+        parsed = _consume_night_docker_flag(
+            words, index, _NIGHT_SYSTEMD_RUN_BOOL_FLAGS, _NIGHT_SYSTEMD_RUN_ARG_FLAGS
+        )
+        if parsed is None:
+            return False
+        index, opt, val = parsed
+        if opt and val and not _night_systemd_check_run_kv(lease, opt, val, state):
+            return False
+    labels = state["labels"]
+    assert isinstance(labels, set)
+    image = words[index] if index < len(words) else ""
+    return (
+        state["name"] == lease.container
+        and state["network"] == "none"
+        and state["pull"] == "never"
+        and state["cgroupns"] == "private"
+        and lease.owner_label in labels
+        and image == lease.image
+        and index + 1 < len(words)
+    )
+
+
+def _valid_night_systemd_exec(lease: NightSystemdFixtureLease, words: list[str]) -> bool:
+    index = 2
+    while index < len(words) and words[index].startswith("-"):
+        parsed = _consume_night_docker_flag(
+            words, index, _NIGHT_SYSTEMD_EXEC_BOOL_FLAGS, _NIGHT_SYSTEMD_EXEC_ARG_FLAGS
+        )
+        if parsed is None:
+            return False
+        index = parsed[0]
+    container = words[index] if index < len(words) else ""
+    return container == lease.container and index + 1 < len(words)
+
+
+def _valid_night_systemd_targets(
+    args: list[str], allowed_flags: frozenset[str], expected_target: str
+) -> bool:
+    targets: list[str] = []
+    after_dashdash = False
+    for word in args:
+        if not after_dashdash and word == "--":
+            after_dashdash = True
+        elif not after_dashdash and word.startswith("-"):
+            if word not in allowed_flags:
+                return False
+        else:
+            targets.append(word)
+    return targets == [expected_target]
+
+
+def _valid_night_systemd_rm(lease: NightSystemdFixtureLease, words: list[str]) -> bool:
+    return _valid_night_systemd_targets(
+        words[2:], frozenset({"-f", "--force", "-v", "--volumes"}), lease.container
+    )
+
+
+def _valid_night_systemd_rmi(lease: NightSystemdFixtureLease, words: list[str]) -> bool:
+    return _valid_night_systemd_targets(words[2:], frozenset({"-f", "--force"}), lease.image)
+
+
+_NIGHT_SYSTEMD_DOCKER_VERBS = {
+    "import": _valid_night_systemd_import,
+    "run": _valid_night_systemd_run,
+    "exec": _valid_night_systemd_exec,
+    "rm": _valid_night_systemd_rm,
+    "rmi": _valid_night_systemd_rmi,
+}
+
+
+def _throwaway_night_systemd(request, argv, env: Mapping[str, str] | None = None) -> bool:
+    if not _night_systemd_enabled(request) or not isinstance(argv, (list, tuple)):
+        return False
+    lease = _active_night_systemd_lease(request)
+    if lease is None or not _night_systemd_local_docker_invocation(lease, argv, env):
+        return False
+    words = [str(w) for w in argv]
+    if words[1:3] == ["image", "rm"]:
+        return _valid_night_systemd_targets(words[3:], frozenset({"-f", "--force"}), lease.image)
+    validator = _NIGHT_SYSTEMD_DOCKER_VERBS.get(words[1] if len(words) > 1 else "")
+    return validator(lease, words) if validator is not None else False
+
+
+_SSH_OPTS_WITH_ARG: frozenset[str] = frozenset("BbcDEeFIiJLlmOopPRSWw")
+_SSH_FORBIDDEN_OPTS: frozenset[str] = frozenset("DJWw")
+_SSH_BOOL_OPTS: frozenset[str] = frozenset("46AaCfGgKkMNnqsTtVvXxYy")
+_SSH_USER_RE = __import__("re").compile(r"^[A-Za-z0-9._-]+$")
+
+
+def _valid_ssh_o_option(raw: str) -> bool:
+    stripped = raw.strip()
+    if "=" in stripped:
+        key, _, value = stripped.partition("=")
+    else:
+        parts = stripped.split(None, 1)
+        key = parts[0] if parts else ""
+        value = parts[1] if len(parts) > 1 else ""
+    opt_key = key.strip().lower()
+    opt_val = value.strip()
+    if opt_key in ("proxyjump", "proxycommand"):
+        return opt_val.lower() == "none"
+    if opt_key == "hostname":
+        return opt_val in ("127.0.0.1", "::1")
+    return bool(opt_key)
+
+
+def _valid_ssh_forward_spec(raw: str) -> bool:
+    parts = [segment.strip("[]") for segment in raw.strip().split(":")]
+    if len(parts) not in (3, 4):
+        return False
+    hosts = [parts[1]] if len(parts) == 3 else [parts[0], parts[2]]
+    ports = [parts[0], parts[2]] if len(parts) == 3 else [parts[1], parts[3]]
+    return all(h == "127.0.0.1" for h in hosts) and all(p.isdigit() for p in ports)
+
+
+def _valid_ssh_arg_option(flag: str, arg: str) -> bool:
+    if flag == "o":
+        return _valid_ssh_o_option(arg)
+    if flag in ("L", "R"):
+        return _valid_ssh_forward_spec(arg)
+    return bool(arg)
+
+
+def _consume_ssh_option_word(words: list[str], index: int) -> tuple[int, bool, bool]:
+    word = words[index]
+    saw_print_config = False
+    pos = 1
+    while pos < len(word):
+        flag = word[pos]
+        if flag in _SSH_FORBIDDEN_OPTS:
+            return index, False, False
+        if flag == "G":
+            saw_print_config = True
+            pos += 1
+            continue
+        if flag in _SSH_BOOL_OPTS:
+            pos += 1
+            continue
+        if flag not in _SSH_OPTS_WITH_ARG:
+            return index, False, False
+        rest = word[pos + 1 :]
+        if rest:
+            return index + 1, saw_print_config, _valid_ssh_arg_option(flag, rest)
+        if index + 1 >= len(words):
+            return index, False, False
+        return index + 2, saw_print_config, _valid_ssh_arg_option(flag, words[index + 1])
+    return index + 1, saw_print_config, True
+
+
+def _is_loopback_destination(destination: str) -> bool:
+    if not destination or destination.startswith("-") or "://" in destination:
+        return False
+    user, sep, host = destination.rpartition("@")
+    if sep and not _SSH_USER_RE.fullmatch(user):
+        return False
+    return host in ("127.0.0.1", "::1", "[::1]")
+
+
+def _is_loopback_ssh(argv) -> bool:
+    if not isinstance(argv, (list, tuple)) or len(argv) < 2:
+        return False
+    words = [str(w) for w in argv]
+    print_config = False
+    destination: str | None = None
+    index = 1
+    while index < len(words):
+        word = words[index]
+        if word == "--":
+            destination = words[index + 1] if index + 1 < len(words) else None
+            break
+        if word.startswith("-") and word != "-":
+            index, saw_g, valid = _consume_ssh_option_word(words, index)
+            if not valid:
+                return False
+            print_config = print_config or saw_g
+            continue
+        destination = word
+        break
+    if not destination:
+        return False
+    return True if print_config else _is_loopback_destination(destination)
+
+
+# The throwaway OpenSSH sshd container of tests/test_node_pairing.py: a test marked
+# `sshd_container` may import, start (`--network none` only), exec and remove disposable
+# containers/images whose target resource matches `ragon-sshd-test-<id>`, never pulling from the
+# network or touching another container or image.
+SSHD_CONTAINER_MARK: str = "sshd_container"
+THROWAWAY_SSHD_PREFIX: str = "ragon-sshd-test-"
+_SSHD_NAME_RE = __import__("re").compile(r"^ragon-sshd-test-[a-z0-9-]+$")
+_SSHD_IMAGE_RE = __import__("re").compile(r"^ragon-sshd-test-[a-z0-9-]+:latest$")
+_SSHD_RUN_BOOL_FLAGS: frozenset[str] = frozenset(
+    {"-d", "--detach", "--rm", "--read-only", "--init"}
+)
+_SSHD_RUN_ARG_FLAGS: frozenset[str] = frozenset(
+    {
+        "--name",
+        "--hostname",
+        "--network",
+        "--net",
+        "-v",
+        "--volume",
+        "--tmpfs",
+        "--cap-drop",
+        "--cap-add",
+        "--security-opt",
+        "--pids-limit",
+        "--memory",
+        "--memory-swap",
+        "-u",
+        "--user",
+        "-e",
+        "--env",
+        "-l",
+        "--label",
+        "--pull",
+    }
+)
+_SSHD_EXEC_BOOL_FLAGS: frozenset[str] = frozenset(
+    {"-i", "--interactive", "-t", "--tty", "-d", "--detach"}
+)
+_SSHD_EXEC_ARG_FLAGS: frozenset[str] = frozenset({"-u", "--user", "-e", "--env", "-w", "--workdir"})
+
+
+def _consume_docker_flag(
+    words: list[str], index: int, bool_flags: frozenset[str], arg_flags: frozenset[str]
+) -> tuple[int, str, str] | None:
+    word = words[index]
+    if word in bool_flags:
+        return index + 1, word, ""
+    if word.startswith("--") and "=" in word:
+        opt, _, val = word.partition("=")
+        return (index + 1, opt, val) if opt in arg_flags else None
+    if word in arg_flags and index + 1 < len(words):
+        return index + 2, word, words[index + 1]
+    return None
+
+
+def _valid_sshd_ro_mount(spec: str) -> bool:
+    parts = spec.split(":")
+    if len(parts) != 3 or not parts[0] or not parts[1]:
+        return False
+    modes = set(parts[2].split(","))
+    if "ro" not in modes or "rw" in modes:
+        return False
+    return os.path.realpath(parts[0]) not in REAL_DOCKER_SOCKETS
+
+
+def _valid_sshd_docker_run(words: list[str]) -> bool:
+    name = ""
+    network = ""
+    index = 2
+    while index < len(words) and words[index].startswith("-"):
+        parsed = _consume_docker_flag(words, index, _SSHD_RUN_BOOL_FLAGS, _SSHD_RUN_ARG_FLAGS)
+        if parsed is None:
+            return False
+        index, opt, val = parsed
+        if opt == "--name":
+            name = val
+        elif opt in ("--network", "--net"):
+            network = val
+        elif opt in ("-v", "--volume") and not _valid_sshd_ro_mount(val):
+            return False
+    image = words[index] if index < len(words) else ""
+    has_command = index + 1 < len(words)
+    return (
+        bool(_SSHD_NAME_RE.fullmatch(name))
+        and network == "none"
+        and image == f"{name}:latest"
+        and has_command
+    )
+
+
+def _valid_sshd_docker_exec(words: list[str]) -> bool:
+    index = 2
+    while index < len(words) and words[index].startswith("-"):
+        parsed = _consume_docker_flag(words, index, _SSHD_EXEC_BOOL_FLAGS, _SSHD_EXEC_ARG_FLAGS)
+        if parsed is None:
+            return False
+        index = parsed[0]
+    container = words[index] if index < len(words) else ""
+    return bool(_SSHD_NAME_RE.fullmatch(container)) and index + 1 < len(words)
+
+
+def _valid_sshd_remove_targets(args: list[str], flags: frozenset[str], pattern) -> bool:
+    targets: list[str] = []
+    after_dashdash = False
+    for word in args:
+        if not after_dashdash and word == "--":
+            after_dashdash = True
+        elif not after_dashdash and word.startswith("-"):
+            if word not in flags:
+                return False
+        else:
+            targets.append(word)
+    return bool(targets) and all(pattern.fullmatch(target) for target in targets)
+
+
+def _valid_sshd_docker_import(words: list[str]) -> bool:
+    return len(words) == 4 and words[2] == "-" and bool(_SSHD_IMAGE_RE.fullmatch(words[3]))
+
+
+def _valid_sshd_docker_rm(words: list[str]) -> bool:
+    return _valid_sshd_remove_targets(
+        words[2:], frozenset({"-f", "--force", "-v", "--volumes"}), _SSHD_NAME_RE
+    )
+
+
+def _valid_sshd_docker_rmi(words: list[str]) -> bool:
+    return _valid_sshd_remove_targets(words[2:], frozenset({"-f", "--force"}), _SSHD_IMAGE_RE)
+
+
+_SSHD_DOCKER_VERBS = {
+    "import": _valid_sshd_docker_import,
+    "run": _valid_sshd_docker_run,
+    "exec": _valid_sshd_docker_exec,
+    "rm": _valid_sshd_docker_rm,
+    "rmi": _valid_sshd_docker_rmi,
+}
+
+
+def _throwaway_sshd(request, argv) -> bool:
+    if not request.node.get_closest_marker(SSHD_CONTAINER_MARK) or not isinstance(
+        argv, (list, tuple)
+    ):
+        return False
+    words = [str(w) for w in argv]
+    validator = _SSHD_DOCKER_VERBS.get(words[1] if len(words) > 1 else "")
+    return validator(words) if validator is not None else False
+
+
+from dreamference.remote.remote_settings import (  # noqa: E402
+    SERVER_IMAGE as THROWAWAY_OVERLAY_SERVER_IMAGE,
+)
+
+# The throwaway NetBird overlay of tests/test_remote_revoke_wire.py (REMOTE_ACCESS §9.3): a test
+# marked `remote_container`, run only when RAGON_REMOTE_CONTAINER_TESTS=1, may start, exec into,
+# inspect and remove containers (and create/remove internal networks) of its own prefix, never
+# pulling and never touching the node's control plane (`dreamference-remote`).
+REMOTE_CONTAINER_MARK: str = "remote_container"
+REMOTE_CONTAINER_ENV: str = "RAGON_REMOTE_CONTAINER_TESTS"
+THROWAWAY_REMOTE_PREFIX: str = "ragon-remote-test-"
+REMOTE_CLIENT_IMAGE: str = "python:3.12-slim"
+REMOTE_NETBIRD_MOUNT: str = "/usr/local/bin/netbird:/usr/local/bin/netbird:ro"
+REMOTE_CA_MOUNT_DEST: str = "/usr/local/share/ca-certificates/ragon-node-ca.crt"
+_REMOTE_NETWORK_RE: re.Pattern[str] = re.compile(r"ragon-remote-test-[a-z0-9]+-net")
+_REMOTE_CONTAINER_RE: re.Pattern[str] = re.compile(
+    r"ragon-remote-test-[a-z0-9]+-(server|node|peer)"
+)
+_REMOTE_RUN_VALUE_FLAGS: frozenset[str] = frozenset(
+    {
+        "--pull",
+        "--name",
+        "--network",
+        "--network-alias",
+        "-e",
+        "--env",
+        "-v",
+        "--volume",
+        "--cap-add",
+        "--device",
+    }
+)
+
+
+def _is_remote_fixture_network(name: str) -> bool:
+    return _REMOTE_NETWORK_RE.fullmatch(name) is not None
+
+
+def _is_remote_fixture_container(name: str) -> bool:
+    return _REMOTE_CONTAINER_RE.fullmatch(name) is not None
+
+
+def _remote_temp_roots(request) -> tuple[Path, ...]:
+    roots: list[Path] = []
+    config = getattr(request, "config", None)
+    factory = getattr(config, "_tmp_path_factory", None)
+    getbasetemp = getattr(factory, "getbasetemp", None)
+    if callable(getbasetemp):
+        roots.append(Path(getbasetemp()).resolve())
+    env_home = os.environ.get("HOME", "")
+    if env_home:
+        home = Path(env_home).resolve()
+        real_home = Path(REAL_HOME).resolve()
+        system_tmp = Path(tempfile.gettempdir()).resolve()
+        if home != real_home and home.is_relative_to(system_tmp):
+            roots.append(home)
+    return tuple(roots)
+
+
+def _remote_mount_allowed(request, spec: str, *, server: bool) -> bool:
+    if not server and spec == REMOTE_NETBIRD_MOUNT:
+        return True
+    parts = spec.split(":")
+    expected = ["/nb"] if server else [REMOTE_CA_MOUNT_DEST, "ro"]
+    if len(parts) != 1 + len(expected) or not parts[0] or parts[1:] != expected:
+        return False
+    source = Path(parts[0]).resolve()
+    real_home = Path(REAL_HOME).resolve()
+    if source == real_home or real_home.is_relative_to(source):
+        return False
+    return any(
+        source == root or source.is_relative_to(root) for root in _remote_temp_roots(request)
+    )
+
+
+def _parse_docker_flags(
+    args: list[str],
+    bool_flags: frozenset[str],
+    value_flags: frozenset[str],
+    *,
+    stop_at_positional: bool = False,
+) -> tuple[dict[str, list[str]], list[str]] | None:
+    parsed: dict[str, list[str]] = {}
+    positionals: list[str] = []
+    idx = 0
+    while idx < len(args):
+        token = args[idx]
+        if not token.startswith("-") or token == "-":
+            if stop_at_positional:
+                return parsed, args[idx:]
+            positionals.append(token)
+            idx += 1
+            continue
+        flag, eq, inline_val = token.partition("=")
+        if not eq and flag in bool_flags:
+            parsed.setdefault(flag, []).append("1")
+            idx += 1
+        elif eq and flag in value_flags:
+            parsed.setdefault(flag, []).append(inline_val)
+            idx += 1
+        elif not eq and flag in value_flags and idx + 1 < len(args):
+            parsed.setdefault(flag, []).append(args[idx + 1])
+            idx += 2
+        else:
+            return None
+    return parsed, positionals
+
+
+def _remote_run_role_allowed(
+    request,
+    *,
+    server: bool,
+    image: str,
+    opts: dict[str, list[str]],
+) -> bool:
+    caps = opts.get("--cap-add", [])
+    devices = opts.get("--device", [])
+    aliases = opts.get("--network-alias", [])
+    volumes = [*opts.get("-v", []), *opts.get("--volume", [])]
+    if server:
+        return (
+            image == REMOTE_SERVER_IMAGE
+            and not caps
+            and not devices
+            and len(volumes) == 1
+            and _remote_mount_allowed(request, volumes[0], server=True)
+        )
+    return (
+        image == REMOTE_CLIENT_IMAGE
+        and not aliases
+        and all(cap == "NET_ADMIN" for cap in caps)
+        and all(dev == "/dev/net/tun" for dev in devices)
+        and bool(volumes)
+        and all(_remote_mount_allowed(request, vol, server=False) for vol in volumes)
+    )
+
+
+def _remote_run_allowed(request, args: list[str]) -> bool:
+    parsed_pair = _parse_docker_flags(
+        args,
+        frozenset({"-d", "--detach"}),
+        _REMOTE_RUN_VALUE_FLAGS,
+        stop_at_positional=True,
+    )
+    if parsed_pair is None:
+        return False
+    opts, positionals = parsed_pair
+    detached = bool(opts.get("-d") or opts.get("--detach"))
+    names = opts.get("--name", [])
+    networks = opts.get("--network", [])
+    if (
+        not detached
+        or opts.get("--pull") != ["never"]
+        or len(names) != 1
+        or len(networks) != 1
+        or not positionals
+        or not _is_remote_fixture_container(names[0])
+        or not _is_remote_fixture_network(networks[0])
+    ):
+        return False
+    if names[0].rsplit("-", 1)[0] != networks[0].removesuffix("-net"):
+        return False
+    return _remote_run_role_allowed(
+        request,
+        server=names[0].endswith("-server"),
+        image=positionals[0],
+        opts=opts,
+    )
+
+
+def _remote_network_allowed(args: list[str]) -> bool:
+    if not args:
+        return False
+    action, rest = args[0], args[1:]
+    if action == "create":
+        parsed = _parse_docker_flags(rest, frozenset({"--internal"}), frozenset())
+        return (
+            parsed is not None
+            and "--internal" in parsed[0]
+            and len(parsed[1]) == 1
+            and _is_remote_fixture_network(parsed[1][0])
+        )
+    if action == "rm":
+        parsed = _parse_docker_flags(rest, frozenset({"-f", "--force"}), frozenset())
+        return (
+            parsed is not None
+            and bool(parsed[1])
+            and all(_is_remote_fixture_network(target) for target in parsed[1])
+        )
+    return False
+
+
+def _remote_container_op_allowed(subcmd: str, args: list[str]) -> bool:
+    if subcmd == "exec":
+        parsed = _parse_docker_flags(
+            args, frozenset({"-i", "-d"}), frozenset(), stop_at_positional=True
+        )
+        return (
+            parsed is not None
+            and len(parsed[1]) >= 2
+            and _is_remote_fixture_container(parsed[1][0])
+        )
+    if subcmd in ("rm", "stop"):
+        flags = frozenset({"-f", "--force"}) if subcmd == "rm" else frozenset()
+        parsed = _parse_docker_flags(args, flags, frozenset())
+        return (
+            parsed is not None
+            and bool(parsed[1])
+            and all(_is_remote_fixture_container(target) for target in parsed[1])
+        )
+    if subcmd == "logs":
+        parsed = _parse_docker_flags(args, frozenset(), frozenset({"--tail"}))
+        return (
+            parsed is not None
+            and len(parsed[1]) == 1
+            and _is_remote_fixture_container(parsed[1][0])
+        )
+    return False
+
+
+def _throwaway_remote(request, argv) -> bool:
+    if (
+        not request.node.get_closest_marker(REMOTE_CONTAINER_MARK)
+        or os.environ.get(REMOTE_CONTAINER_ENV) != "1"
+        or not isinstance(argv, (list, tuple))
+        or len(argv) < 2
+    ):
+        return False
+    words = [str(w) for w in argv]
+    if Path(words[0]).name != "docker" or any(
+        w == "dreamference-remote" or w.startswith("dreamference-remote:") for w in words
+    ):
+        return False
+    subcmd, rest = words[1], words[2:]
+    if subcmd == "run":
+        return _remote_run_allowed(request, rest)
+    if subcmd == "network":
+        return _remote_network_allowed(rest)
+    return _remote_container_op_allowed(subcmd, rest)
+
+
+# The throwaway overlay of tests/test_remote_overlay_live.py: a test marked `overlay_containers`, run
+# only when RAGON_OVERLAY_LIVE=1, must register an active OverlayFixtureLease binding exact run
+# resources, owned paths, checkout-built binary, local dockerd and management endpoint.
+OVERLAY_CONTAINER_MARK: str = "overlay_containers"
+OVERLAY_LIVE_ENV: str = "RAGON_OVERLAY_LIVE"
+THROWAWAY_OVERLAY_PREFIX: str = "ragon-overlay-test-"
+THROWAWAY_OVERLAY_IMAGE_PREFIX: str = "ragon-test/overlay-peer:ragon-overlay-test-"
+THROWAWAY_OVERLAY_OWNER_LABEL: str = "com.dreamference.overlay-test.owner"
+THROWAWAY_OVERLAY_SUBNET: str = "172.31.231.0/24"
+THROWAWAY_OVERLAY_SERVER_ADDRESS: str = "172.31.231.10"
+THROWAWAY_OVERLAY_SERVER_PORT: int = 443
+MIN_OVERLAY_RUN_HEX_LEN: int = 8
+MIN_OVERLAY_OWNER_HEX_LEN: int = 16
+
+
+@dataclass(frozen=True)
+class OverlayFixtureLease:
+    run_id: str
+    peer_image: str
+    subnet: str
+    management_endpoint: tuple[str, int]
+    server_container: str
+    node_container: str
+    laptop_container: str
+    clean_container: str
+    owned_roots: tuple[Path, ...]
+    ragon_binary: Path
+    owner_label: str
+
+    @classmethod
+    def create(
+        cls,
+        *,
+        run_id: str,
+        owned_root: Path,
+        ragon_binary: Path,
+        owner_token: str,
+    ) -> "OverlayFixtureLease":
+        return cls(
+            run_id=run_id,
+            peer_image=f"ragon-test/overlay-peer:{run_id}",
+            subnet=THROWAWAY_OVERLAY_SUBNET,
+            management_endpoint=(
+                THROWAWAY_OVERLAY_SERVER_ADDRESS,
+                THROWAWAY_OVERLAY_SERVER_PORT,
+            ),
+            server_container=f"{run_id}-server",
+            node_container=f"{run_id}-node",
+            laptop_container=f"{run_id}-laptop",
+            clean_container=f"{run_id}-clean",
+            owned_roots=(Path(owned_root).resolve(),),
+            ragon_binary=Path(ragon_binary).resolve(),
+            owner_label=f"{THROWAWAY_OVERLAY_OWNER_LABEL}={owner_token}",
+        )
+
+    @property
+    def owned_containers(self) -> frozenset[str]:
+        return frozenset(
+            {
+                self.server_container,
+                self.node_container,
+                self.laptop_container,
+                self.clean_container,
+            }
+        )
+
+    @property
+    def exec_containers(self) -> frozenset[str]:
+        return frozenset({self.server_container, self.node_container, self.laptop_container})
+
+
+_ACTIVE_OVERLAY_LEASES: WeakKeyDictionary[object, OverlayFixtureLease] = WeakKeyDictionary()
+
+
+def _overlay_live_enabled(request) -> bool:
+    return (
+        os.environ.get(OVERLAY_LIVE_ENV) == "1"
+        and request.node.get_closest_marker(OVERLAY_CONTAINER_MARK) is not None
+    )
+
+
+def _active_overlay_lease(request) -> OverlayFixtureLease | None:
+    return _ACTIVE_OVERLAY_LEASES.get(request.node)
+
+
+def _overlay_valid_hex(text: str, min_len: int) -> bool:
+    return len(text) >= min_len and all(ch in "0123456789abcdef" for ch in text)
+
+
+def _overlay_valid_run_id(value: str) -> bool:
+    return value.startswith(THROWAWAY_OVERLAY_PREFIX) and _overlay_valid_hex(
+        value.removeprefix(THROWAWAY_OVERLAY_PREFIX), MIN_OVERLAY_RUN_HEX_LEN
+    )
+
+
+def _overlay_valid_owner_label(label: str) -> bool:
+    key, sep, token = label.partition("=")
+    return (
+        key == THROWAWAY_OVERLAY_OWNER_LABEL
+        and bool(sep)
+        and _overlay_valid_hex(token, MIN_OVERLAY_OWNER_HEX_LEN)
+    )
+
+
+def _pytest_basetemp(request) -> Path | None:
+    factory = getattr(request.config, "_tmp_path_factory", None)
+    return factory.getbasetemp().resolve() if factory is not None else None
+
+
+def _validate_overlay_owned_root(request, root: Path) -> None:
+    resolved = root.resolve()
+    if root != resolved or not resolved.is_dir():
+        raise AssertionError(f"overlay owned_root must be an existing resolved dir: {root}")
+    real_home = Path(REAL_HOME).resolve()
+    checkout = Path(CHECKOUT).resolve()
+    basetemp = _pytest_basetemp(request)
+    if real_home.is_relative_to(resolved):
+        raise AssertionError(f"overlay owned_root covers REAL_HOME: {resolved}")
+    if checkout.is_relative_to(resolved) or resolved.is_relative_to(checkout):
+        raise AssertionError(f"overlay owned_root overlaps checkout: {resolved}")
+    if basetemp is not None and basetemp.is_relative_to(resolved):
+        raise AssertionError(f"overlay owned_root must be per-invocation, not {resolved}")
+    for dot_dir in (".docker", ".local", ".config", ".cache", ".ragon"):
+        protected = (real_home / dot_dir).resolve()
+        if resolved.is_relative_to(protected) or protected.is_relative_to(resolved):
+            raise AssertionError(f"overlay owned_root overlaps {protected}: {resolved}")
+
+
+def _validate_overlay_names(lease: OverlayFixtureLease) -> None:
+    expected_containers = (
+        f"{lease.run_id}-server",
+        f"{lease.run_id}-node",
+        f"{lease.run_id}-laptop",
+        f"{lease.run_id}-clean",
+    )
+    actual_containers = (
+        lease.server_container,
+        lease.node_container,
+        lease.laptop_container,
+        lease.clean_container,
+    )
+    if not _overlay_valid_run_id(lease.run_id):
+        raise AssertionError(f"invalid overlay run_id: {lease.run_id!r}")
+    if lease.peer_image != f"ragon-test/overlay-peer:{lease.run_id}":
+        raise AssertionError(f"invalid overlay peer_image: {lease.peer_image!r}")
+    if actual_containers != expected_containers:
+        raise AssertionError(f"invalid overlay container names: {actual_containers!r}")
+    if not _overlay_valid_owner_label(lease.owner_label):
+        raise AssertionError(f"invalid overlay owner_label: {lease.owner_label!r}")
+
+
+def _validate_overlay_endpoints_and_paths(request, lease: OverlayFixtureLease) -> None:
+    if lease.subnet != THROWAWAY_OVERLAY_SUBNET:
+        raise AssertionError(f"invalid overlay subnet: {lease.subnet!r}")
+    host, port = lease.management_endpoint
+    net = ipaddress.ip_network(lease.subnet)
+    ip = ipaddress.ip_address(host)
+    if ip not in net or ip in (net.network_address, net.broadcast_address):
+        raise AssertionError(f"invalid overlay management host: {host!r}")
+    if (
+        not isinstance(port, int)
+        or isinstance(port, bool)
+        or not (1 <= port <= 65535)
+        or port in MODEL_SERVER_PORTS
+    ):
+        raise AssertionError(f"invalid overlay management port: {port!r}")
+    if not lease.owned_roots:
+        raise AssertionError("overlay lease requires at least one owned_root")
+    for root in lease.owned_roots:
+        _validate_overlay_owned_root(request, root)
+    binary = lease.ragon_binary
+    if (
+        not binary.is_absolute()
+        or binary != binary.resolve()
+        or not binary.is_file()
+        or not os.access(binary, os.X_OK)
+        or binary.name != "ragon"
+        or bool(_installed_binary(str(binary)))
+    ):
+        raise AssertionError(f"invalid overlay ragon_binary: {binary}")
+
+
+@contextlib.contextmanager
+def register_overlay_fixture(request, lease: OverlayFixtureLease) -> Iterator[OverlayFixtureLease]:
+    if not _overlay_live_enabled(request):
+        raise AssertionError(
+            f"overlay fixture requires @{OVERLAY_CONTAINER_MARK} and {OVERLAY_LIVE_ENV}=1"
+        )
+    if request.node in _ACTIVE_OVERLAY_LEASES:
+        raise AssertionError("an overlay fixture lease is already active for this test")
+    _validate_overlay_names(lease)
+    _validate_overlay_endpoints_and_paths(request, lease)
+    _ACTIVE_OVERLAY_LEASES[request.node] = lease
+    try:
+        yield lease
+    finally:
+        _ACTIVE_OVERLAY_LEASES.pop(request.node, None)
+
+
+def _local_unix_docker_sockets() -> frozenset[Path]:
+    paths = [Path("/var/run/docker.sock"), Path("/run/docker.sock")]
+    if hasattr(os, "getuid"):
+        paths.append(Path(f"/run/user/{os.getuid()}/docker.sock"))
+    return frozenset(path.resolve() for path in paths)
+
+
+def _path_under_roots(path_text: str, roots: tuple[Path, ...]) -> bool:
+    if not path_text or not path_text.startswith("/"):
+        return False
+    candidate = Path(path_text).resolve()
+    return any(candidate.is_relative_to(root) for root in roots)
+
+
+def _overlay_local_docker_env(
+    lease: OverlayFixtureLease, env: Mapping[str, str] | None = None
+) -> bool:
+    effective = os.environ if env is None else env
+    if not isinstance(effective, Mapping):
+        return False
+    host = str(effective.get("DOCKER_HOST", "")).strip()
+    if host and (
+        not host.startswith("unix:///")
+        or Path(host.removeprefix("unix://")).resolve() not in _local_unix_docker_sockets()
+    ):
+        return False
+    context = str(effective.get("DOCKER_CONTEXT", "")).strip()
+    if (
+        context not in ("", "default")
+        or str(effective.get("DOCKER_TLS_VERIFY", "")).strip()
+        or str(effective.get("DOCKER_CERT_PATH", "")).strip()
+    ):
+        return False
+    docker_cfg = str(effective.get("DOCKER_CONFIG", "")).strip()
+    if docker_cfg:
+        return _path_under_roots(docker_cfg, lease.owned_roots)
+    return _path_under_roots(str(effective.get("HOME", "")).strip(), lease.owned_roots)
+
+
+def _overlay_local_docker_invocation(
+    lease: OverlayFixtureLease, argv, env: Mapping[str, str] | None = None
+) -> bool:
+    if not isinstance(argv, (list, tuple)) or len(argv) < 2 or str(argv[1]).startswith("-"):
+        return False
+    return _overlay_local_docker_env(lease, env)
+
+
+def _check_overlay_docker_daemon(
+    request, program, argv, env: Mapping[str, str] | None = None
+) -> None:
+    if Path(str(program)).name != "docker":
+        return
+    lease = _active_overlay_lease(request)
+    if lease is not None and not _overlay_local_docker_invocation(lease, argv, env):
+        raise AssertionError(f"overlay fixture tried to leave the local docker daemon: {argv!r}")
+
+
+def _overlay_allowed_volume(lease: OverlayFixtureLease, spec: str, *, allow_repo_ro: bool) -> bool:
+    parts = spec.split(":")
+    if len(parts) not in (2, 3):
+        return False
+    src, dst = parts[0], parts[1]
+    mode = parts[2] if len(parts) == 3 else "rw"
+    if not src.startswith("/") or not dst.startswith("/") or dst == "/":
+        return False
+    if _path_under_roots(src, lease.owned_roots) and mode in ("rw", "ro"):
+        return True
+    repo_root = Path(CHECKOUT).resolve()
+    return allow_repo_ro and mode == "ro" and Path(src).resolve() == repo_root
+
+
+def _split_docker_cp_endpoint(endpoint: str) -> tuple[str, str] | None:
+    if ":" not in endpoint or endpoint.startswith(("/", ".")):
+        return None
+    container, _, path = endpoint.partition(":")
+    return (container, path)
+
+
+def _overlay_allowed_cp(lease: OverlayFixtureLease, src: str, dst: str) -> bool:
+    src_c, dst_c = _split_docker_cp_endpoint(src), _split_docker_cp_endpoint(dst)
+    if (src_c is None) == (dst_c is None):
+        return False
+    if dst_c is not None:
+        container, container_path = dst_c
+        if container not in lease.exec_containers or not container_path.startswith("/"):
+            return False
+        return _path_under_roots(src, lease.owned_roots) or (
+            container == lease.laptop_container
+            and container_path == "/usr/local/bin/ragon"
+            and src.startswith("/")
+            and Path(src).resolve() == lease.ragon_binary
+        )
+    assert src_c is not None
+    container, container_path = src_c
+    return (
+        container in lease.exec_containers
+        and container_path.startswith("/")
+        and _path_under_roots(dst, lease.owned_roots)
+    )
+
+
+OVERLAY_RUN_BOOL_FLAGS: frozenset[str] = frozenset(
+    {"-d", "--detach", "--rm", "-i", "--interactive"}
+)
+OVERLAY_RUN_PASSTHROUGH_FLAGS: frozenset[str] = frozenset(
+    {
+        "-e",
+        "--env",
+        "--memory",
+        "--memory-swap",
+        "--log-driver",
+        "--log-opt",
+        "--ulimit",
+    }
+)
+
+
+def _overlay_in_subnet(subnet: str, addr: str) -> bool:
+    try:
+        return ipaddress.ip_address(addr) in ipaddress.ip_network(subnet)
+    except ValueError:
+        return False
+
+
+def _overlay_valid_add_host(subnet: str, val: str) -> bool:
+    host, sep, addr = val.partition(":")
+    return bool(host and sep) and _overlay_in_subnet(subnet, addr)
+
+
+def _overlay_record_run_list_kv(flag: str, val: str, state: dict[str, object]) -> bool | None:
+    list_keys = {
+        "--label": ("labels", lambda v: "=" in v),
+        "-v": ("volumes", bool),
+        "--volume": ("volumes", bool),
+        "--cap-add": ("caps", lambda v: v == "NET_ADMIN"),
+        "--device": ("devices", lambda v: v == "/dev/net/tun"),
+    }
+    entry = list_keys.get(flag)
+    if entry is None:
+        return None
+    bucket_name, check = entry
+    bucket = state[bucket_name]
+    assert isinstance(bucket, list)
+    bucket.append(val)
+    return check(val)
+
+
+def _overlay_record_run_kv(
+    lease: OverlayFixtureLease, flag: str, val: str, state: dict[str, object]
+) -> bool:
+    if flag in ("--name", "--network"):
+        key = flag.removeprefix("--")
+        if key in state:
+            return False
+        state[key] = val
+        return True
+    listed = _overlay_record_run_list_kv(flag, val, state)
+    if listed is not None:
+        return listed
+    validators = {
+        "--hostname": lambda v: bool(v) and all(ch.isalnum() or ch == "-" for ch in v),
+        "--add-host": lambda v: _overlay_valid_add_host(lease.subnet, v),
+        "--ip": lambda v: _overlay_in_subnet(lease.subnet, v),
+        "--restart": lambda v: v in ("no", "unless-stopped"),
+    }
+    if flag in validators:
+        return validators[flag](val)
+    return flag in OVERLAY_RUN_PASSTHROUGH_FLAGS and bool(val)
+
+
+def _overlay_valid_run_profile(lease: OverlayFixtureLease, state: dict[str, object]) -> bool:
+    name = state.get("name")
+    network = state.get("network")
+    image = state.get("image")
+    labels = state["labels"]
+    volumes = state["volumes"]
+    bool_flags = state["bool_flags"]
+    privileged_net = bool(state["caps"]) or bool(state["devices"])
+    assert isinstance(labels, list)
+    assert isinstance(volumes, list)
+    assert isinstance(bool_flags, set)
+    if lease.owner_label not in labels:
+        return False
+    if name == lease.server_container:
+        expected = (lease.run_id, THROWAWAY_OVERLAY_SERVER_IMAGE, False, False)
+    elif name == lease.node_container:
+        expected = (lease.run_id, lease.peer_image, True, True)
+    elif name == lease.laptop_container:
+        expected = (lease.run_id, lease.peer_image, False, True)
+    elif name == lease.clean_container and "--rm" in bool_flags:
+        expected = ("none", lease.peer_image, False, False)
+    else:
+        return False
+    exp_net, exp_image, allow_repo_ro, allow_net_admin = expected
+    if network != exp_net or image != exp_image or (privileged_net and not allow_net_admin):
+        return False
+    return all(_overlay_allowed_volume(lease, v, allow_repo_ro=allow_repo_ro) for v in volumes)
+
+
+def _overlay_allowed_run(lease: OverlayFixtureLease, args: list[str]) -> bool:
+    state: dict[str, object] = {
+        "bool_flags": set(),
+        "labels": [],
+        "volumes": [],
+        "caps": [],
+        "devices": [],
+    }
+    bool_flags = state["bool_flags"]
+    assert isinstance(bool_flags, set)
+    idx = 0
+    while idx < len(args) and args[idx].startswith("-"):
+        token = args[idx]
+        if token in OVERLAY_RUN_BOOL_FLAGS:
+            bool_flags.add(token)
+            idx += 1
+            continue
+        flag, eq, inline_val = token.partition("=")
+        if not eq and idx + 1 >= len(args):
+            return False
+        val = inline_val if eq else args[idx + 1]
+        idx += 1 if eq else 2
+        if not _overlay_record_run_kv(lease, flag, val, state):
+            return False
+    if idx >= len(args) or "name" not in state or "network" not in state:
+        return False
+    state["image"] = args[idx]
+    return _overlay_valid_run_profile(lease, state)
+
+
+def _overlay_allowed_targets(
+    args: list[str], allowed_flags: set[str], allowed_targets: frozenset[str]
+) -> bool:
+    targets = [t for t in args if t not in allowed_flags]
+    return bool(targets) and all(not t.startswith("-") and t in allowed_targets for t in targets)
+
+
+def _overlay_consume_kv_flag(
+    rest: list[str], idx: int, names: tuple[str, ...]
+) -> tuple[str | None, int]:
+    token = rest[idx]
+    if token in names and idx + 1 < len(rest):
+        return rest[idx + 1], idx + 2
+    for prefix in names:
+        if prefix.startswith("--") and token.startswith(f"{prefix}="):
+            return token.split("=", 1)[1], idx + 1
+    return None, idx
+
+
+def _overlay_allowed_build(lease: OverlayFixtureLease, rest: list[str]) -> bool:
+    tags: list[str] = []
+    labels: list[str] = []
+    contexts: list[str] = []
+    idx = 0
+    while idx < len(rest):
+        token = rest[idx]
+        tag, next_idx = _overlay_consume_kv_flag(rest, idx, ("-t", "--tag"))
+        if tag is not None:
+            tags.append(tag)
+            idx = next_idx
+            continue
+        label, next_idx = _overlay_consume_kv_flag(rest, idx, ("--label",))
+        if label is not None:
+            labels.append(label)
+            idx = next_idx
+            continue
+        if token in ("-q", "--quiet"):
+            idx += 1
+        elif token == "-":
+            contexts.append(token)
+            idx += 1
+        else:
+            return False
+    return tags == [lease.peer_image] and labels == [lease.owner_label] and contexts == ["-"]
+
+
+def _overlay_allowed_network_create(lease: OverlayFixtureLease, args: list[str]) -> bool:
+    internal = False
+    subnets: list[str] = []
+    labels: list[str] = []
+    names: list[str] = []
+    idx = 0
+    while idx < len(args):
+        token = args[idx]
+        subnet, next_idx = _overlay_consume_kv_flag(args, idx, ("--subnet",))
+        if subnet is not None:
+            subnets.append(subnet)
+            idx = next_idx
+            continue
+        label, next_idx = _overlay_consume_kv_flag(args, idx, ("--label",))
+        if label is not None:
+            labels.append(label)
+            idx = next_idx
+            continue
+        if token == "--internal":
+            internal = True
+            idx += 1
+        elif token.startswith("-"):
+            return False
+        else:
+            names.append(token)
+            idx += 1
+    return (
+        internal
+        and subnets == [lease.subnet]
+        and labels == [lease.owner_label]
+        and names == [lease.run_id]
+    )
+
+
+def _overlay_allowed_network(lease: OverlayFixtureLease, rest: list[str]) -> bool:
+    if rest[:1] == ["create"]:
+        return _overlay_allowed_network_create(lease, rest[1:])
+    if rest[:1] == ["rm"]:
+        return _overlay_allowed_targets(rest[1:], {"-f", "--force"}, frozenset({lease.run_id}))
+    return False
+
+
+def _overlay_allowed_logs(lease: OverlayFixtureLease, rest: list[str]) -> bool:
+    names: list[str] = []
+    idx = 0
+    while idx < len(rest):
+        token = rest[idx]
+        _, next_idx = _overlay_consume_kv_flag(rest, idx, ("--tail",))
+        if next_idx != idx:
+            idx = next_idx
+        elif token.startswith("-") or token not in lease.exec_containers:
+            return False
+        else:
+            names.append(token)
+            idx += 1
+    return len(names) == 1
+
+
+def _overlay_allowed_exec(lease: OverlayFixtureLease, rest: list[str]) -> bool:
+    idx = 0
+    while idx < len(rest) and rest[idx].startswith("-"):
+        token = rest[idx]
+        if token in ("-i", "--interactive", "-d", "--detach"):
+            idx += 1
+            continue
+        _, next_idx = _overlay_consume_kv_flag(
+            rest, idx, ("-e", "--env", "-w", "--workdir", "-u", "--user")
+        )
+        if next_idx == idx:
+            return False
+        idx = next_idx
+    return idx + 1 < len(rest) and rest[idx] in lease.exec_containers
+
+
+def _overlay_allowed_cp_cmd(lease: OverlayFixtureLease, rest: list[str]) -> bool:
+    allowed_flags = {"-L", "--follow-link", "-a", "--archive", "-q", "--quiet"}
+    positionals = [t for t in rest if t not in allowed_flags]
+    return (
+        len(positionals) == 2
+        and all(not t.startswith("-") for t in positionals)
+        and _overlay_allowed_cp(lease, positionals[0], positionals[1])
+    )
+
+
+def _throwaway_overlay(request, argv, env: Mapping[str, str] | None = None) -> bool:
+    lease = _active_overlay_lease(request)
+    if (
+        lease is None
+        or not _overlay_live_enabled(request)
+        or not _overlay_local_docker_invocation(lease, argv, env)
+    ):
+        return False
+    words = [str(w) for w in argv]
+    if any(w == "dreamference-remote" or w.startswith("dreamference-remote:") for w in words):
+        return False
+    verb, rest = words[1], words[2:]
+    image_set = frozenset({lease.peer_image})
+    if verb == "image" and rest[:1] == ["rm"]:
+        return _overlay_allowed_targets(rest[1:], {"-f", "--force"}, image_set)
+    if verb == "container" and rest[:1] == ["rm"]:
+        return _overlay_allowed_targets(
+            rest[1:], {"-f", "--force", "-v", "--volumes", "-fv", "-vf"}, lease.owned_containers
+        )
+    handlers = {
+        "build": lambda r: _overlay_allowed_build(lease, r),
+        "rmi": lambda r: _overlay_allowed_targets(r, {"-f", "--force"}, image_set),
+        "network": lambda r: _overlay_allowed_network(lease, r),
+        "rm": lambda r: _overlay_allowed_targets(
+            r, {"-f", "--force", "-v", "--volumes", "-fv", "-vf"}, lease.owned_containers
+        ),
+        "logs": lambda r: _overlay_allowed_logs(lease, r),
+        "exec": lambda r: _overlay_allowed_exec(lease, r),
+        "cp": lambda r: _overlay_allowed_cp_cmd(lease, r),
+        "run": lambda r: _overlay_allowed_run(lease, r),
+    }
+    handler = handlers.get(verb)
+    return handler(rest) if handler is not None else False
+
+
 # The one opt-out of the offline rule: a test of the built `ragon` itself (test_ragon_slash_commands.py)
 # may run the installed binary and, when the model server answers, reach it. Registered in pyproject.toml.
 INSTALLED_BINARY_MARK: str = "installed_binary"
@@ -632,12 +2119,18 @@ def _no_model_server(monkeypatch, request):
             )
         # No outbound traffic either: only loopback (and the unspecified address) is reachable.
         if isinstance(address, tuple) and address and isinstance(address[0], str):
-            import ipaddress
-
             try:
                 ip = ipaddress.ip_address(address[0].split("%")[0])
             except ValueError:
                 return  # a name: socket.connect gets resolved addresses, so this is not a connect
+            lease = _active_overlay_lease(request)
+            if (
+                lease is not None
+                and _overlay_live_enabled(request)
+                and ip == ipaddress.ip_address(lease.management_endpoint[0])
+                and port == lease.management_endpoint[1]
+            ):
+                return  # the active throwaway overlay's registered management endpoint
             if not (ip.is_loopback or ip.is_unspecified):
                 raise AssertionError(
                     f"a test tried to connect to {address!r}, off this machine; "

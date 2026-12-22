@@ -1,0 +1,322 @@
+import importlib.util
+import stat
+import subprocess
+import zipfile
+from pathlib import Path, PureWindowsPath
+from unittest.mock import Mock
+
+import pytest
+from test_jetbrains_packaging import ROOT, make_zip
+
+
+@pytest.fixture
+def installer(tmp_path, monkeypatch):
+    spec = importlib.util.spec_from_file_location(
+        "jetbrains_offline_install", ROOT / "scripts/jetbrains_offline_install.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    return module
+
+
+@pytest.fixture
+def bundle(installer, tmp_path, monkeypatch):
+    (tmp_path / "config.toml").write_text("[features]\njetbrains_plugin = true\n")
+    plugin = make_zip(tmp_path / "ragon-jetbrains-0.9.11.zip")
+    signer = tmp_path / "signer.jar"
+    signer.write_bytes(b"fixture signer")
+    certificate = tmp_path / "trusted.pem"
+    certificate.write_bytes(b"fixture public certificate")
+    plugins = tmp_path / "plugins"
+    plugins.mkdir()
+    lock = tmp_path / "signer.lock"
+    lock.write_text(f"SIGNER_SHA256={installer.sha256_of(signer)}\n")
+    monkeypatch.setattr(installer, "SIGNER_LOCK", lock)
+    monkeypatch.setattr(installer.shutil, "which", lambda name: "/fixture/java")
+    monkeypatch.setattr(installer.subprocess, "run", Mock())
+    return plugin, signer, certificate, plugins
+
+
+def run_install(installer, bundle, *, sha256=None):
+    plugin, signer, certificate, plugins = bundle
+    return installer.main(
+        [
+            str(plugin),
+            "--sha256",
+            sha256 or installer.sha256_of(plugin),
+            "--signer",
+            str(signer),
+            "--certificate",
+            str(certificate),
+            "--plugins-dir",
+            str(plugins),
+        ]
+    )
+
+
+@pytest.mark.parametrize("config", [None, "[features]\njetbrains_plugin = false\n"])
+def test_default_and_explicit_off_refuse_before_verification(installer, bundle, tmp_path, config):
+    path = tmp_path / "config.toml"
+    if config is None:
+        path.unlink()
+    else:
+        path.write_text(config)
+    assert run_install(installer, bundle) == 1
+    installer.subprocess.run.assert_not_called()
+    assert list(bundle[-1].iterdir()) == []
+
+
+def test_on_installs_from_private_verified_snapshot(installer, bundle, monkeypatch):
+    plugin, signer, cert, plugins = bundle
+    data = plugin.read_bytes()
+
+    def verify(argv, **kwargs):
+        java, jar_flag, staged_jar, command, input_flag, staged_zip, cert_flag, staged_cert = argv
+        assert (java, jar_flag, command, input_flag, cert_flag) == (
+            "/fixture/java",
+            "-jar",
+            "verify",
+            "-in",
+            "-cert",
+        )
+        assert Path(staged_zip).read_bytes() == data
+        assert Path(staged_zip) != plugin
+        assert Path(staged_jar).read_bytes() == signer.read_bytes()
+        assert Path(staged_cert).read_bytes() == cert.read_bytes()
+        assert "JAVA_TOOL_OPTIONS" not in kwargs["env"]
+        assert kwargs["check"] is True
+        plugin.write_bytes(b"changed after snapshot")
+
+    monkeypatch.setenv("JAVA_TOOL_OPTIONS", "-javaagent:untrusted.jar")
+    installer.subprocess.run.side_effect = verify
+    assert run_install(installer, bundle) == 0
+    assert {path.name for path in (plugins / "ragon/lib").iterdir()} == {"plugin.jar", "core.jar"}
+    installer.subprocess.run.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("defect", "message"),
+    [
+        ("hash", "does not match the expected SHA-256"),
+        ("signature", "signature did not verify"),
+        ("signer", "signer JAR does not match the repository pin"),
+    ],
+)
+def test_verification_failures_leave_plugins_untouched(installer, bundle, defect, message, capsys):
+    plugin, signer, _, plugins = bundle
+    digest = installer.sha256_of(plugin)
+    if defect == "hash":
+        make_zip(plugin, version="0.9.10")
+    elif defect == "signature":
+        installer.subprocess.run.side_effect = subprocess.CalledProcessError(1, ["java"])
+    else:
+        signer.write_bytes(b"not the pinned signer")
+    assert run_install(installer, bundle, sha256=digest) == 1
+    assert message in capsys.readouterr().err
+    assert list(plugins.iterdir()) == []
+    assert installer.subprocess.run.call_count == (1 if defect == "signature" else 0)
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["ragon/../escape", "ragon\\escape", "ragon/Lib/Other.jar", "ragon/aux .jar", "ragon/COM¹.txt"],
+)
+def test_unsafe_or_conflicting_paths_are_refused(installer, bundle, name):
+    plugin, _, _, plugins = bundle
+    with zipfile.ZipFile(plugin, "a") as archive:
+        archive.writestr(name, b"data")
+    assert run_install(installer, bundle) == 1
+    assert list(plugins.iterdir()) == []
+
+
+def test_signed_archive_cannot_install_a_symlink(installer, bundle):
+    plugin, _, _, plugins = bundle
+    with zipfile.ZipFile(plugin, "a") as archive:
+        link = zipfile.ZipInfo("ragon/link")
+        link.create_system = 3
+        link.external_attr = (stat.S_IFLNK | 0o777) << 16
+        archive.writestr(link, "elsewhere")
+    assert run_install(installer, bundle) == 1
+    assert list(plugins.iterdir()) == []
+
+
+def test_replacement_preserves_foreign_plugin(installer, bundle):
+    plugin, _, _, plugins = bundle
+    foreign = make_zip(plugin.parent / "foreign.zip", ident="ai.other.plugin")
+    with zipfile.ZipFile(foreign) as archive:
+        archive.extractall(plugins)
+    jar = plugins / "ragon/lib/plugin.jar"
+    original = jar.read_bytes()
+    assert run_install(installer, bundle) == 1
+    assert jar.read_bytes() == original
+    assert list(plugins.iterdir()) == [plugins / "ragon"]
+
+
+def test_fresh_install_accepts_gradle_archive_root(installer, bundle):
+    plugin, _, _, plugins = bundle
+    make_zip(plugin, top="plugin")
+    assert run_install(installer, bundle) == 0
+    assert list(plugins.iterdir()) == [plugins / "ragon"]
+    assert (plugins / "ragon/lib/plugin.jar").is_file()
+
+
+@pytest.mark.parametrize("existing", [False, True], ids=["fresh", "replacement"])
+@pytest.mark.parametrize("foreign_jar", ["large", "unreadable"])
+def test_install_tolerates_unrelated_jars(installer, bundle, monkeypatch, existing, foreign_jar):
+    plugin, _, _, plugins = bundle
+    if existing:
+        make_zip(plugin, version="0.9.10", top="plugin")
+        with zipfile.ZipFile(plugin) as archive:
+            archive.extractall(plugins)
+    make_zip(plugin, top="plugin")
+    with zipfile.ZipFile(plugin) as archive:
+        expected = archive.read("plugin/lib/plugin.jar")
+
+    jar = plugins / "foreign/lib/foreign.jar"
+    jar.parent.mkdir(parents=True)
+    if foreign_jar == "large":
+        limit = plugin.stat().st_size
+        monkeypatch.setattr(installer, "MAX_ARCHIVE", limit)
+        with zipfile.ZipFile(jar, "w") as archive:
+            archive.writestr(installer.DESCRIPTOR, "<idea-plugin><id>foreign</id></idea-plugin>")
+            archive.writestr("payload.bin", b" " * limit)
+        assert jar.stat().st_size > limit
+    else:
+        jar.write_bytes(b"")
+    original = jar.read_bytes()
+
+    assert run_install(installer, bundle) == 0
+    destination = plugins / ("plugin" if existing else "ragon")
+    assert set(plugins.iterdir()) == {destination, plugins / "foreign"}
+    assert (destination / "lib/plugin.jar").read_bytes() == expected
+    assert jar.read_bytes() == original
+
+
+def test_refusal_names_plugin_with_oversized_descriptor(installer, bundle, monkeypatch, capsys):
+    _, _, _, plugins = bundle
+    jar = plugins / "foreign/lib/foreign.jar"
+    jar.parent.mkdir(parents=True)
+    monkeypatch.setattr(installer, "MAX_SMALL_FILE", 1024)
+    with zipfile.ZipFile(jar, "w") as archive:
+        archive.writestr(installer.DESCRIPTOR, b" " * 1025)
+
+    assert run_install(installer, bundle) == 1
+    assert "cannot inspect installed plugin 'foreign': oversized plugin descriptor" in (
+        capsys.readouterr().err
+    )
+    assert list(plugins.iterdir()) == [plugins / "foreign"]
+
+
+def test_install_does_not_require_pathlib_is_reserved(installer, bundle, monkeypatch):
+    unavailable = Mock(side_effect=AttributeError("is_reserved"))
+    monkeypatch.setattr(PureWindowsPath, "is_reserved", unavailable, raising=False)
+    assert run_install(installer, bundle) == 0
+    unavailable.assert_not_called()
+
+
+@pytest.mark.parametrize("version", ["0.9.10", "0.9.11", "0.9.12"])
+def test_replaces_ide_installed_copy(installer, bundle, version, capsys):
+    plugin, _, _, plugins = bundle
+    make_zip(plugin, version=version, top="plugin", extra={"plugin/old.txt": "old install"})
+    with zipfile.ZipFile(plugin) as archive:
+        archive.extractall(plugins)
+    make_zip(plugin, top="plugin")
+    with zipfile.ZipFile(plugin) as archive:
+        expected = archive.read("plugin/lib/plugin.jar")
+
+    assert run_install(installer, bundle) == 0
+    assert list(plugins.iterdir()) == [plugins / "plugin"]
+    assert not (plugins / "plugin/old.txt").exists()
+    assert (plugins / "plugin/lib/plugin.jar").read_bytes() == expected
+    assert f"Installed Ragon 0.9.11 to {plugins / 'plugin'}" in capsys.readouterr().out
+
+
+def test_refuses_standalone_ragon_jar(installer, bundle, capsys):
+    plugin, _, _, plugins = bundle
+    jar = plugins / "standalone.jar"
+    with zipfile.ZipFile(plugin) as archive:
+        original = archive.read("ragon/lib/plugin.jar")
+    jar.write_bytes(original)
+
+    assert run_install(installer, bundle) == 1
+    assert jar.name in capsys.readouterr().err
+    assert list(plugins.iterdir()) == [jar]
+    assert jar.read_bytes() == original
+
+
+def test_refuses_linked_ragon_directory(installer, bundle, capsys):
+    plugin, _, _, plugins = bundle
+    with zipfile.ZipFile(plugin) as archive:
+        archive.extractall(plugin.parent)
+    original = plugin.parent / "ragon"
+    link = plugins / "linked-plugin"
+    link.symlink_to(original, target_is_directory=True)
+
+    assert run_install(installer, bundle) == 1
+    assert link.name in capsys.readouterr().err
+    assert list(plugins.iterdir()) == [link]
+    assert link.readlink() == original
+    assert (original / "lib/plugin.jar").is_file()
+
+
+@pytest.mark.parametrize(
+    "layout", ["META-INF/plugin.xml", "classes/META-INF/plugin.xml", "lib/plugin.zip"]
+)
+def test_replaces_ragon_in_other_ide_supported_layouts(installer, bundle, layout):
+    _, _, _, plugins = bundle
+    old = plugins / "unpacked"
+    descriptor = old / layout
+    descriptor.parent.mkdir(parents=True)
+    xml = "<idea-plugin><id>ai.dreamference.ragon</id></idea-plugin>"
+    if descriptor.suffix == ".zip":
+        with zipfile.ZipFile(descriptor, "w") as archive:
+            archive.writestr("META-INF/plugin.xml", xml)
+    else:
+        descriptor.write_text(xml)
+
+    assert run_install(installer, bundle) == 0
+    assert list(plugins.iterdir()) == [old]
+    assert not descriptor.exists()
+    assert (old / "lib/plugin.jar").is_file()
+
+
+def test_refuses_multiple_existing_ragon_copies(installer, bundle, capsys):
+    plugin, _, _, plugins = bundle
+    copies = ("ragon", "plugin")
+    for top in copies:
+        make_zip(plugin, top=top, extra={f"{top}/old.txt": top})
+        with zipfile.ZipFile(plugin) as archive:
+            archive.extractall(plugins)
+
+    assert run_install(installer, bundle) == 1
+    error = capsys.readouterr().err
+    assert "multiple Ragon plugins found: plugin, ragon" in error
+    assert {path.name for path in plugins.iterdir()} == set(copies)
+    for top in copies:
+        assert (plugins / top / "old.txt").read_text() == top
+
+
+@pytest.mark.parametrize("top", ["ragon", "plugin"])
+def test_replacement_restores_previous_version_on_rename_error(installer, bundle, monkeypatch, top):
+    plugin, _, _, plugins = bundle
+    make_zip(plugin, top=top)
+    with zipfile.ZipFile(plugin) as archive:
+        archive.extractall(plugins)
+    jar = plugins / top / "lib/plugin.jar"
+    original = jar.read_bytes()
+    make_zip(plugin, version="0.9.12", top=top)
+    real_rename = Path.rename
+
+    def fail_install(self, target):
+        if self.parent.name == "incoming":
+            raise OSError("fixture: cannot replace plugin")
+        return real_rename(self, target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "rename", fail_install)
+        assert run_install(installer, bundle) == 1
+    assert jar.read_bytes() == original
+    assert list(plugins.iterdir()) == [plugins / top]
+    assert run_install(installer, bundle) == 0
+    assert jar.read_bytes() != original

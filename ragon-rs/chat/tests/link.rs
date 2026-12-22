@@ -5,17 +5,20 @@
 use std::path::Component;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures::SinkExt;
 use futures::StreamExt;
 use ragon_chat::agent::AgentHandle;
 use ragon_chat::agent::WebTarget;
+use ragon_chat::attachments::{self, Uploaded};
 use ragon_chat::hub::Hub;
 use ragon_chat::hub::HubConfig;
 use ragon_chat::hub::Inbound;
 use ragon_chat::hub::Outbound;
 use ragon_web_server::app_server::Launch;
+use ragon_web_server::{ask, ask_client};
 use ragon_web_server::auth;
 use ragon_web_server::server;
 use ragon_web_server::server::Config;
@@ -124,6 +127,93 @@ async fn next_out(rx: &mut mpsc::UnboundedReceiver<Outbound>) -> Outbound {
 async fn connected_settled(connected: &mut mpsc::UnboundedReceiver<()>) {
     tokio::time::timeout(Duration::from_secs(10), connected.recv()).await.expect("the link never said it connected").unwrap();
     tokio::time::sleep(Duration::from_millis(200)).await;
+}
+
+// Both attachment tests use the production HTTP client and router on a disposable node.
+async fn attachment_node(dir: &Path, speech_addr: Option<String>) -> (Arc<Server>, u16, String) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let mut config = Config::for_test(dir, dir.join("home"), port);
+    if let Some(addr) = speech_addr {
+        config.speech_addr = addr;
+    }
+    let node = Server::new(config).unwrap();
+    let router = server::router(node.clone());
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let cookie = ask_client::sign_in(&node.config.state_dir, port).await.unwrap();
+    (node, port, cookie)
+}
+
+#[tokio::test]
+async fn node_attachment_reads_an_uploaded_png_with_tesseract() {
+    let langs = tokio::process::Command::new("tesseract").arg("--list-langs").output().await;
+    let langs = match langs {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            eprintln!("OCR test requires Tesseract with English language data");
+            return;
+        }
+        result => result.expect("could not run Tesseract"),
+    };
+    assert!(langs.status.success(), "Tesseract could not list its languages");
+    if !String::from_utf8_lossy(&langs.stdout).lines().any(|line| line.trim() == "eng") {
+        eprintln!("OCR test requires Tesseract with English language data");
+        return;
+    }
+
+    let scratch = scratch("node-ocr");
+    let (node, port, cookie) = attachment_node(&scratch.dir, None).await;
+    let root = node.ask_root();
+    let folder = ask::new_folder(&root).unwrap();
+    ask::link_thread(&root, "ocr-thread", &folder).unwrap();
+    let png = include_bytes!("fixtures/node-ocr.png");
+    let saved = ask_client::upload(port, &cookie, "ocr-thread", "screenshot.png", true, png).await.unwrap();
+
+    let saved_path = folder.join("screenshot.png");
+    assert_eq!(Path::new(&saved.path), saved_path);
+    assert_eq!(std::fs::read(saved_path).unwrap().as_slice(), png);
+    assert_eq!(saved.text.as_deref(), Some("ORANGE KITE"));
+    let input = attachments::compose("", &[Uploaded {
+        name: "screenshot.png".to_string(),
+        image: true,
+        saved: Ok(saved),
+    }]).unwrap();
+    assert_eq!(input, json!([{ "type": "text", "text": "[Screenshot text: ORANGE KITE]", "text_elements": [] }]));
+}
+
+#[tokio::test]
+async fn node_attachment_uploads_a_wav_to_the_speech_service() {
+    use axum::body::Bytes;
+    use axum::http::{HeaderMap, StatusCode, header};
+
+    const WAV: &[u8] = include_bytes!("fixtures/node-speech.wav");
+    let speech = axum::Router::new().route("/v1/audio/transcriptions", axum::routing::post(
+        |headers: HeaderMap, body: Bytes| async move {
+            let Some(boundary) = headers
+                .get(header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.strip_prefix("multipart/form-data; boundary="))
+            else {
+                return (StatusCode::BAD_REQUEST, "expected multipart audio");
+            };
+            let mut file_part = format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"speech.wav\"\r\nContent-Type: audio/wav\r\n\r\n"
+            ).into_bytes();
+            file_part.extend_from_slice(WAV);
+            file_part.extend_from_slice(format!("\r\n--{boundary}").as_bytes());
+            if !body.windows(file_part.len()).any(|part| part == file_part) {
+                return (StatusCode::BAD_REQUEST, "expected the uploaded WAV bytes");
+            }
+            (StatusCode::OK, r#"{"text":" Orange kite overhead "}"#)
+        },
+    ));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let speech_addr = listener.local_addr().unwrap().to_string();
+    tokio::spawn(async move { axum::serve(listener, speech).await.unwrap() });
+
+    let scratch = scratch("node-speech");
+    let (_node, port, cookie) = attachment_node(&scratch.dir, Some(speech_addr)).await;
+    let text = ask_client::transcribe(port, &cookie, "audio/wav", WAV).await.unwrap();
+    assert_eq!(attachments::heard_notice(&text), "Heard: Orange kite overhead");
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -1,5 +1,6 @@
 //! `ragon advise --hook <event>`: the gate, the packet, one bounded call, the answer as hook output.
-//! A failed consult lets the turn continue. With the time limit enabled it also shows a notice.
+//! A failed consult lets the turn continue. A question over the size limit always says so; with the
+//! time limit enabled every other failure shows a general notice.
 use crate::client::{self, CallError, Endpoint, Probe};
 use crate::gate::{self, Consult};
 use crate::packet::{self, Inputs};
@@ -7,8 +8,10 @@ use crate::rollout::{self, Item};
 use crate::schema::{self, Answer, Verdict};
 use crate::store::{State, Store};
 use serde_json::{Value, json};
+use std::collections::VecDeque;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -134,20 +137,26 @@ struct Ended {
     outcome: &'static str,
     reason: String,
     user_skipped: bool,
+    /// The question was too long to send: the advisor was never asked, so the person is told that.
+    too_long: bool,
 }
 
 impl Ended {
-    fn notice(&self, env: &Env) -> Option<&'static str> {
+    fn notice(&self, env: &Env) -> Option<&str> {
+        if self.too_long {
+            return Some(&self.reason);
+        }
         (env.deadline.is_some() && !self.user_skipped).then_some(NO_ANSWER)
     }
 }
 
 fn ended(outcome: &'static str, reason: impl Into<String>) -> Ended {
-    Ended { outcome, reason: reason.into(), user_skipped: false }
+    Ended { outcome, reason: reason.into(), user_skipped: false, too_long: false }
 }
 
 /// Wait for a validated answer or a skip. With the time limit enabled the worker also owns the probe.
-fn consult(env: &Env, system: &str, user: &str) -> Result<Answer, Ended> {
+fn consult(env: &Env, user: Option<String>) -> Result<Answer, Ended> {
+    let mut user_text = user.ok_or_else(|| Ended { too_long: true, ..ended("skipped", "advisor packet exceeds the size limit") })?;
     let url = env.url.as_deref().ok_or_else(|| ended("skipped", "no advisor node"))?;
     if env.airgap && !env.paired {
         return Err(ended("skipped", "air-gap is on: only the paired local node is consulted"));
@@ -174,7 +183,7 @@ fn consult(env: &Env, system: &str, user: &str) -> Result<Answer, Ended> {
     };
     let _ = std::fs::remove_file(&env.skip_file);
     let (tx, rx) = mpsc::channel();
-    let (system_owned, mut user_text, queue_wait) = (system.to_string(), user.to_string(), env.queue_wait);
+    let queue_wait = env.queue_wait;
     let work = move || {
         let model = match model {
             Some(model) => model,
@@ -184,7 +193,7 @@ fn consult(env: &Env, system: &str, user: &str) -> Result<Answer, Ended> {
         let queue_deadline = Instant::now() + queue_wait;
         let mut retry = false;
         loop {
-            let content = match client::complete_with_timeout(&endpoint, &model, &system_owned, &user_text, 700, remaining()?) {
+            let content = match client::complete_with_timeout(&endpoint, &model, packet::SYSTEM_PROMPT, &user_text, 700, remaining()?) {
                 Ok(content) => content,
                 Err(CallError::Busy) if limit.is_some() => return Err(ended("skipped", "advisor busy")),
                 Err(CallError::Busy) if Instant::now() < queue_deadline => {
@@ -242,16 +251,93 @@ fn wait_for_answer(
     }
 }
 
-fn git(cwd: &Path, args: &[&str]) -> String {
-    Command::new("git").args(args).current_dir(cwd).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default()
+fn git_head(cwd: &Path) -> String {
+    Command::new("git").args(["rev-parse", "HEAD"]).current_dir(cwd).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default()
 }
 
-fn fnv(text: &str) -> String {
+#[derive(Default)]
+struct Diff {
+    text: String,
+    hash: String,
+}
+
+/// Keep just the two ends of the diff. Hash the whole decoded stream so changes in the omitted
+/// middle still trigger a verdict and existing gate fingerprints remain valid.
+fn capture_diff(mut reader: impl Read) -> io::Result<Diff> {
+    let half = packet::DIFF_CAP_CHARS / 2;
+    let mut head = String::new();
+    let mut tail = VecDeque::new();
+    let mut chars = 0;
     let mut hash: u64 = 0xcbf29ce484222325;
-    for byte in text.bytes() {
-        hash = (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3);
+    let mut buf = [0; 8192];
+    let mut pending = 0;
+    loop {
+        let read = match reader.read(&mut buf[pending..]) {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            result => result?,
+        };
+        let bytes = &buf[..pending + read];
+        pending = 0;
+        let mut chunks = bytes.utf8_chunks().peekable();
+        while let Some(chunk) = chunks.next() {
+            let invalid = chunk.invalid();
+            let replacement = if invalid.is_empty() {
+                ""
+            } else if read != 0 && chunks.peek().is_none() && std::str::from_utf8(invalid).unwrap_err().error_len().is_none() {
+                // Only an incomplete final code point can carry over to the next read.
+                pending = invalid.len();
+                ""
+            } else {
+                "\u{fffd}"
+            };
+            for text in [chunk.valid(), replacement] {
+                for byte in text.bytes() {
+                    hash = (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3);
+                }
+                for ch in text.chars() {
+                    if chars < half {
+                        head.push(ch);
+                    } else {
+                        if tail.len() == half {
+                            tail.pop_front();
+                        }
+                        tail.push_back(ch);
+                    }
+                    chars += 1;
+                }
+            }
+        }
+        if read == 0 {
+            break;
+        }
+        let end = bytes.len();
+        buf.copy_within(end - pending..end, 0);
     }
-    format!("{hash:016x}")
+    if chars > packet::DIFF_CAP_CHARS {
+        head.push_str(&packet::cut_marker(chars - packet::DIFF_CAP_CHARS));
+    }
+    head.extend(tail);
+    Ok(Diff { text: head, hash: format!("{hash:016x}") })
+}
+
+fn git_diff(cwd: &Path, head: &str) -> Diff {
+    let mut command = Command::new("git");
+    command.arg("diff");
+    if !head.is_empty() {
+        command.arg(head);
+    }
+    let Ok(mut child) = command.current_dir(cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else {
+        return Diff::default();
+    };
+    let captured = capture_diff(child.stdout.take().expect("piped git stdout"));
+    if captured.is_err() {
+        let _ = child.kill();
+    }
+    if child.wait().is_ok_and(|status| status.success()) {
+        captured.unwrap_or_default()
+    } else {
+        Diff::default()
+    }
 }
 
 /// Advice that asks for work on a file the session never touched or mentioned is dropped.
@@ -296,10 +382,17 @@ pub fn run_hook(event: Event, input: &str, env: &Env, ledger: &dyn Fn(&str, &Pat
     let data: Value = serde_json::from_str(input).ok()?;
     let session = data["session_id"].as_str().unwrap_or("session").to_string();
     let cwd = PathBuf::from(data["cwd"].as_str().unwrap_or("."));
-    let rollout_text = std::fs::read_to_string(data["transcript_path"].as_str()?).ok()?;
-    let items = rollout::parse(&rollout_text);
     let store = Store::new(&env.home);
-    let mut state = store.load(&session).unwrap_or_else(|| State { head: git(&cwd, &["rev-parse", "HEAD"]).trim().to_string(), ..State::default() });
+    let rollout_text = match rollout::read(Path::new(data["transcript_path"].as_str()?)) {
+        Ok(text) => text,
+        Err(rollout::ReadError::TooLarge) => {
+            store.log_transcript_limit(&session);
+            return None;
+        }
+        Err(rollout::ReadError::Unavailable) => return None,
+    };
+    let items = rollout::parse(&rollout_text);
+    let mut state = store.load(&session).unwrap_or_else(|| State { head: git_head(&cwd), ..State::default() });
     let initial = state.clone();
 
     // Whether the retry after the last stuck consult passed.
@@ -312,9 +405,8 @@ pub fn run_hook(event: Event, input: &str, env: &Env, ledger: &dyn Fn(&str, &Pat
         state.commands.remove(&key);
     }
 
-    let diff = || {
-        if state.head.is_empty() { git(&cwd, &["diff"]) } else { git(&cwd, &["diff", &state.head]) }
-    };
+    let captured_diff = std::cell::OnceCell::new();
+    let diff = || captured_diff.get_or_init(|| git_diff(&cwd, &state.head));
     let (kind, consult_kind, round, question, event_name) = match event {
         Event::PostToolUse => match gate::stuck(&items, &state) {
             Some(Consult::Stuck { key, round, prior }) => {
@@ -342,7 +434,7 @@ pub fn run_hook(event: Event, input: &str, env: &Env, ledger: &dyn Fn(&str, &Pat
         },
         Event::Stop => {
             let current = diff();
-            let changed = fnv(&current) != state.diff_hash && !current.is_empty();
+            let changed = current.hash != state.diff_hash && !current.text.is_empty();
             let active = data["stop_hook_active"].as_bool().unwrap_or(false);
             match gate::verdict(&items, &state, active, changed) {
                 Ok(c) => ("verdict", c, 1, packet::QUESTION_VERDICT.to_string(), "Stop"),
@@ -360,14 +452,14 @@ pub fn run_hook(event: Event, input: &str, env: &Env, ledger: &dyn Fn(&str, &Pat
 
     let current_diff = diff();
     let ledger_text = ledger(&rollout_text, &cwd);
-    let user = packet::build(&Inputs { items: &items, ledger: &ledger_text, diff: &current_diff, question: &question, cap_chars: env.cap_chars });
+    let user = packet::build(&Inputs { items: &items, ledger: &ledger_text, diff: &current_diff.text, question: &question, cap_chars: env.cap_chars });
     let started = Instant::now();
-    let result = consult(env, packet::SYSTEM_PROMPT, &user);
+    let result = consult(env, user);
     let millis = started.elapsed().as_millis();
 
     // The consult counts as asked even when it failed: the same gate does not fire again at once.
     state.consult_at = items.len();
-    state.diff_hash = fnv(&current_diff);
+    state.diff_hash.clone_from(&current_diff.hash);
     let key = if let Consult::Stuck { key, .. } = &consult_kind { Some(key.clone()) } else { None };
     let output = match result {
         Err(failure) => {
@@ -376,7 +468,7 @@ pub fn run_hook(event: Event, input: &str, env: &Env, ledger: &dyn Fn(&str, &Pat
             failure.notice(env).map(|message| json!({"systemMessage": message}).to_string())
         }
         Ok(mut answer) => {
-            related(&mut answer, &items, &current_diff);
+            related(&mut answer, &items, &current_diff.text);
             let advice = answer.render();
             store.record_call(&session, kind, round, "answered", millis);
             match consult_kind {
@@ -417,10 +509,10 @@ pub fn run_hook(event: Event, input: &str, env: &Env, ledger: &dyn Fn(&str, &Pat
 /// text or the reason there is none.
 pub fn ask(env: &Env, question: &str, cwd: &Path) -> Result<String, String> {
     let store = Store::new(&env.home);
-    let diff = git(cwd, &["diff", "HEAD"]);
-    let user = packet::build(&Inputs { items: &[Item::User(question.to_string())], ledger: "", diff: &diff, question, cap_chars: env.cap_chars });
+    let diff = git_diff(cwd, "HEAD");
+    let user = packet::build(&Inputs { items: &[Item::User(question.to_string())], ledger: "", diff: &diff.text, question, cap_chars: env.cap_chars });
     let started = Instant::now();
-    let result = consult(env, packet::SYSTEM_PROMPT, &user);
+    let result = consult(env, user);
     let millis = started.elapsed().as_millis();
     match result {
         Ok(answer) => {
@@ -463,5 +555,42 @@ mod deadline_tests {
             assert_eq!(result.unwrap_err().outcome, "timeout");
             assert_eq!(time.get() - start, Duration::from_secs(90));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn streamed_diff_matches_packet_clip_and_hashes_omitted_bytes() {
+        let half = packet::DIFF_CAP_CHARS / 2;
+        // The first UTF-8 character crosses the read boundary. Also exercise invalid UTF-8 and
+        // an incomplete code point at EOF.
+        let mut bytes = vec![b'a'; 8191];
+        bytes.extend_from_slice("🦎".repeat(half).as_bytes());
+        bytes.extend_from_slice(&[0xe2, b'x', 0xff]);
+        let middle = bytes.len() - 2;
+        bytes.extend_from_slice("é".repeat(half).as_bytes());
+        bytes.extend_from_slice(&[0xf0, 0x9f]);
+
+        let captured = capture_diff(bytes.as_slice()).unwrap();
+        let decoded = String::from_utf8_lossy(&bytes);
+        assert_eq!(captured.text, packet::clip(&decoded, packet::DIFF_CAP_CHARS));
+        let old_hash = decoded.bytes().fold(0xcbf29ce484222325_u64, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
+        });
+        assert_eq!(captured.hash, format!("{old_hash:016x}"));
+
+        bytes[middle] = b'y';
+        let changed = capture_diff(bytes.as_slice()).unwrap();
+        assert_eq!(changed.text, captured.text);
+        assert_ne!(changed.hash, captured.hash);
+    }
+
+    #[test]
+    fn diff_at_the_collection_limit_is_kept_verbatim() {
+        let text = "é".repeat(packet::DIFF_CAP_CHARS);
+        assert_eq!(capture_diff(text.as_bytes()).unwrap().text, text);
     }
 }

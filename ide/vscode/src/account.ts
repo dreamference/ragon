@@ -27,14 +27,10 @@ import path from "node:path";
 import { accountState, runRagon, signOut, type AccountState, type Run } from "../../../desktop/electron/src/account";
 import { codexHome } from "../../../desktop/electron/src/bridge";
 import { signIn, type Requester, type SignInResult } from "../../../desktop/shared/login";
+import { stringsFor } from "./strings";
 import { POLICY, PolicyFilter, refusal, type Refusal } from "./policy";
 
 export type { AccountState, SignInResult };
-
-/** The messages this module can put in front of the user. */
-export const TEXT = {
-  notInstalled: "Ragon is not installed on this machine",
-} as const;
 
 /** What the gate needs of the extension host; every part is handed in, so the gate runs without the editor. */
 export interface AccountHost {
@@ -206,7 +202,7 @@ export class AccountGate {
       switch (accepted.type) {
         case "account/state": {
           const ragon = this.host.ragon();
-          if (!ragon) throw new Error(TEXT.notInstalled);
+          if (!ragon) throw new Error(stringsFor(this.host.locale()).notInstalled);
           const state = await accountState(ragon, this.host.locale(), run, env);
           await this.observe(state, false);
           return state;
@@ -229,7 +225,7 @@ export class AccountGate {
         }
         default:
           // A message desktopAccount names but this gate does not answer: refused, as an unknown one is.
-          throw new Error(`the Ragon panel does not send ${String(accepted.type)}`);
+          throw new Error(stringsFor(this.host.locale()).unsupportedMessage.replace("{type}", () => String(accepted.type)));
       }
     } catch (error) {
       return refusal(error);

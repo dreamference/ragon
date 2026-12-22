@@ -6,6 +6,7 @@ built, with the sandbox profile and a display, and fail when they do not run in 
 """
 
 import re
+import subprocess
 from pathlib import Path
 
 import yaml
@@ -13,6 +14,7 @@ import yaml
 ROOT = Path(__file__).resolve().parent.parent
 E2E = ROOT / "desktop" / "electron" / "e2e"
 STEP = "Packaged app against the real ragon"
+APPROVAL_STEP = "Packaged command approval gate (shellApprovalDeny)"
 
 
 def desktop_steps() -> list[dict]:
@@ -32,6 +34,7 @@ def test_the_packaged_app_runs_after_make_and_before_the_deb_check():
     assert (
         order.index("Build the app")
         < order.index(STEP)
+        < order.index(APPROVAL_STEP)
         < order.index("ragon-app answers after an install")
     )
 
@@ -41,9 +44,9 @@ def test_the_step_runs_the_real_spec_on_the_made_package_under_the_sandbox_profi
     script = step["run"]
     assert step["working-directory"] == "desktop/electron"
     assert (
-        r"RAGON_REAL_E2E=1 xvfb-run -a npx playwright test -c e2e/playwright.config.ts 'real-.*\.e2e\.ts$'"
-        in script
-    )
+        "RAGON_REAL_E2E=1 xvfb-run -a npx playwright test -c e2e/playwright.config.ts "
+        r"'real-(?!gate-approval\.).*\.e2e\.ts$'"
+    ) in script
     # The package's own sandbox profile is installed, and the app is not run with --no-sandbox.
     assert "install-sandbox-profile.sh" in script and "--no-sandbox" not in script
     # The bundled ragon is the one the build made (resources/ragon), checked before the specs start.
@@ -52,10 +55,22 @@ def test_the_step_runs_the_real_spec_on_the_made_package_under_the_sandbox_profi
     assert "RAGON_REVIEW_E2E_APP" not in script and "RAGON_REVIEW_E2E_APP" not in step.get(
         "env", {}
     )
-    expected = sum(
-        len(re.findall(r"^\s*test\(", spec.read_text(), re.M))
-        for spec in E2E.glob("real-*.e2e.ts")
-        if spec.name != "real-command-review.e2e.ts"
+    # Every spec of every real-*.e2e.ts file must pass, counted from the files; a skip is a failure.
+    # real-command-review.e2e.ts has its own opt-in and the approval specs their own step.
+    count = re.search(r"^\s*(expected=.*)$", script, re.M)
+    assert count, script
+    counted = subprocess.run(
+        ["bash", "-c", f'{count[1]}; echo "$expected"'],
+        cwd=E2E.parent,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    own_step = ("real-command-review.e2e.ts", "real-gate-approval.e2e.ts")
+    specs = [s for s in E2E.glob("real-*.e2e.ts") if s.name not in own_step]
+    assert E2E / "real-work-stop-revert.e2e.ts" in specs
+    assert int(counted) == sum(
+        len(re.findall(r"^\s*test\(", spec.read_text(), re.M)) for spec in specs
     )
     # The guard is a command, not the words of an echo: a grep that fails the step on a skip or a failure.
     assert re.search(
@@ -64,9 +79,7 @@ def test_the_step_runs_the_real_spec_on_the_made_package_under_the_sandbox_profi
         re.M,
     ), script
     assert re.search(
-        r"^\s*grep -Eq '\^ \+"
-        + str(expected)
-        + r" passed\(\[\[:space:\]\]\|\$\)' e2e-real\.log \|\| .*exit 1",
+        r'^\s*grep -Eq "\^ \+\$expected passed\(\[\[:space:\]\]\|\$\)" e2e-real\.log \|\| .*exit 1',
         script,
         re.M,
     ), script
@@ -82,6 +95,58 @@ def test_the_stand_in_run_leaves_the_packaged_app_specs_to_their_own_step():
     )
     step = next(s for s in desktop_steps() if s.get("name") == "Electron e2e specs")
     assert "RAGON_REAL_E2E" not in step.get("env", {}) and "RAGON_REAL_E2E" not in step["run"]
+
+
+def test_the_approval_gate_selects_its_packaged_spec_and_requires_every_case():
+    step = next(s for s in desktop_steps() if s.get("name") == APPROVAL_STEP)
+    script = step["run"]
+    assert step["working-directory"] == "desktop/electron"
+    assert step["shell"] == "bash -eo pipefail {0}"
+    assert re.search(
+        r"^RAGON_REAL_E2E=1 xvfb-run -a npx playwright test "
+        r"-c e2e/playwright\.config\.ts real-gate-approval 2>&1 \| tee e2e-real-approval\.log$",
+        script,
+        re.M,
+    )
+    spec = (E2E / "real-gate-approval.e2e.ts").read_text()
+    expected = len(re.findall(r"^\s*test\(", spec, re.M))
+    assert expected > 0
+    assert re.search(
+        rf"^grep -Eq '\^ \+{expected} passed' e2e-real-approval\.log \|\| .*exit 1",
+        script,
+        re.M,
+    )
+    assert re.search(
+        r"^if grep -Eq '\^ \+\[0-9\]\+ \(skipped\|failed\)' e2e-real-approval\.log; then .*exit 1",
+        script,
+        re.M,
+    )
+
+
+def test_the_approval_spec_runs_only_in_its_own_packaged_step():
+    # Keep the original packaged smoke cases and the approval cases on separate pass guards.
+    step = next(s for s in desktop_steps() if s.get("name") == STEP)
+    selector = re.search(r"playwright test -c e2e/playwright\.config\.ts '([^']+)'", step["run"])[1]
+    spec = E2E / "real-gate-approval.e2e.ts"
+    assert spec.is_file() and not re.search(selector, spec.name)
+    assert re.search(selector, "real-app.e2e.ts")
+    # Stand-in runs (RAGON_REAL_E2E unset) ignore it, so the skip guard of "Electron e2e specs" holds.
+    config = (E2E / "playwright.config.ts").read_text()
+    ignored = re.search(r'RAGON_REAL_E2E === "1" \? \[\] : \[/(.+?)/\]', config)[1]
+    assert re.search(ignored, spec.name) and re.search(ignored, "real-app.e2e.ts")
+    assert re.search(r"^test\.skip\(process\.env\.RAGON_REAL_E2E !== \"1\"", spec.read_text(), re.M)
+    # Both new tracked files added by #292 carry explicit @dreamference/desktop CODEOWNERS lines.
+    codeowners = (ROOT / ".github" / "apps" / "CODEOWNERS").read_text()
+    assert re.search(
+        r"^/desktop/electron/e2e/real-gate-approval\.e2e\.ts\s+@dreamference/desktop\s*$",
+        codeowners,
+        re.M,
+    )
+    assert re.search(
+        r"^/desktop/electron/src/real-stub\.test\.ts\s+@dreamference/desktop\s*$",
+        codeowners,
+        re.M,
+    )
 
 
 def test_the_fuse_spec_names_every_fuse_forge_flips():
