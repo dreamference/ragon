@@ -1055,16 +1055,24 @@ pub fn no_such_row() -> Reply {
     }
 }
 
-/// Check the provenance of invite expiry and benchmark safeguards before checking required inputs.
+/// Check the provenance of invitation inputs and benchmark safeguards before checking required inputs.
 fn backed_by_words(question: &Question, propose: &Value) -> Value {
     let mut propose = propose.clone();
     let action = field(&propose, "action").to_string();
     let Some(inputs) = propose.get_mut("inputs").and_then(Value::as_object_mut) else { return propose };
-    if action == "node.user.invite"
-        && inputs.get("expires").and_then(Value::as_str).and_then(crate::policy::duration_seconds)
-            .is_none_or(|proposed| invite_length(&question.words) != Some(proposed))
-    {
-        inputs.remove("expires");
+    if action == "node.user.invite" {
+        let expires = inputs.get("expires").and_then(Value::as_str).and_then(crate::policy::duration_seconds);
+        match invitation_in_words(&question.words) {
+            Some((seconds, role)) if Some(seconds) == expires => {
+                if role.is_none() || inputs.get("role").and_then(Value::as_str) != role {
+                    inputs.remove("role");
+                }
+            }
+            _ => {
+                // Ask for the duration first when it is missing or differs from the request.
+                inputs.remove("expires");
+            }
+        }
     }
     for (name, label) in benchmark_safeguards(&action) {
         if inputs.get(*name).and_then(Value::as_bool).is_none_or(|proposed| named_safeguard(&question.words, label) != Some(proposed)) {
@@ -1089,7 +1097,7 @@ fn question_for(action: &str, missing: &[String]) -> Option<String> {
         return Some("How long should the invitation stay open? State the invite and its duration together, for example: Create a user invite for one hour.".to_string());
     }
     if action == "node.user.invite" && lacks("role") {
-        return Some("Which role should the invitation give: user or admin?".to_string());
+        return Some("Which role should the invitation give: user or admin? State the invite, role, and duration together.".to_string());
     }
     if lacks("validate") {
         match action {
@@ -1136,8 +1144,8 @@ fn safeguard_setting(clause: &str, label: &str) -> Option<bool> {
     }
 }
 
-/// Accept a duration in the invite request itself. A duration in another clause or in a note is ambiguous.
-fn invite_length(words: &str) -> Option<u64> {
+/// Read the duration and role from the invite request itself, excluding other clauses and notes.
+fn invitation_in_words(words: &str) -> Option<(u64, Option<&'static str>)> {
     static INVITE_LENGTH: OnceLock<regex::Regex> = OnceLock::new();
     let length = INVITE_LENGTH.get_or_init(|| {
         let quantifier = r"(?:[0-9]{1,6}|a|an|one|two|three|four|five|six|seven|eight|nine|ten|thirty)";
@@ -1150,15 +1158,15 @@ fn invite_length(words: &str) -> Option<u64> {
                 (?:please\s+)?
                 (?:
                     (?:
-                        (?:make|create|send|generate)\s+(?:an?\s+)?{invite}(?:\s+for\s+(?:an?\s+)?{people})? |
-                        invite\s+(?:an?\s+)?{people}
+                        (?:make|create|send|generate)\s+(?:an?\s+)?(?P<label>{invite})(?:\s+for\s+(?:an?\s+)?(?P<recipient>{people}))? |
+                        invite\s+(?:an?\s+)?(?P<direct>{people})
                     )
                     \s+(?:(?:that\s+)?(?:lasts|expires\s+in|stays\s+(?:open|valid)\s+for)|(?:(?:good|valid)\s+)?for)\s+
                     (?P<after>{duration})
-                    (?:,\s*(?:an?\s+)?{people})? |
+                    (?:,\s*(?:an?\s+)?(?P<final_recipient>{people}))? |
                     (?:make|create|send|generate)\s+(?:an?\s+)?
                     (?P<before>(?:{duration}-long|{quantifier}-(?:second|minute|hour|day|week|month)|day-long|week-long|month-long))
-                    \s+{invite}(?:\s+for\s+this\s+group)?
+                    \s+(?P<dated_label>{invite})(?:\s+for\s+this\s+group)?
                 )
                 [.!]?\s*$"
         )).expect("invite length pattern")
@@ -1192,7 +1200,22 @@ fn invite_length(words: &str) -> Option<u64> {
         "month" => 2_592_000,
         _ => return None,
     };
-    Some(count * seconds)
+    let mut role = None;
+    for part in ["label", "recipient", "direct", "final_recipient", "dated_label"] {
+        let Some(part) = captures.name(part) else { continue };
+        for word in part.as_str().split_whitespace() {
+            let named = match word.to_ascii_lowercase().as_str() {
+                "admin" => "admin",
+                "user" | "regular" | "ordinary" | "standard" | "normal" => "user",
+                _ => continue,
+            };
+            if role.is_some_and(|earlier| earlier != named) {
+                return Some((count * seconds, None));
+            }
+            role = Some(named);
+        }
+    }
+    Some((count * seconds, role))
 }
 
 /// The answer to a question whose held review ended (a discard, a cancelled ticket, a confirm) while the
@@ -2268,7 +2291,7 @@ pub(crate) fn checked_object(reference: &Reference, catalogue: &AdminCatalogue, 
             (_, Err(fields)) => {
                 let action = field(propose, "action");
                 let asks = question_for(action, &fields).filter(|_| {
-                    clarify.is_empty() || action != "node.user.invite" || (ungrounded && fields.iter().any(|name| name == "expires"))
+                    clarify.is_empty() || action != "node.user.invite" || ungrounded
                 });
                 if let (false, Some(asks)) = (model_refuses, asks) {
                     answer.clear();
@@ -3720,6 +3743,37 @@ mod tests {
         assert!(bad_value.proposal.is_none());
         let missing = checked(reference, &catalogue, &invite, r#"{"answer":"x","propose":{"action":"node.user.invite","inputs":{"role":"user"}}}"#);
         assert_eq!(missing.body["needs"], json!(["expires"]));
+    }
+
+    #[test]
+    fn an_invitation_role_the_words_do_not_give_is_asked_for() {
+        let reference = reference();
+        let catalogue = catalogue();
+        for (words, role, ask, expected) in [
+            ("Create an invite for 24 hours.", "admin", "", None),
+            ("Create an invite for 24 hours.", "user", "What note should it have?", None),
+            ("Create a user invite for 24 hours.", "admin", "", None),
+            ("Create an admin invite for 24 hours, a user.", "admin", "", None),
+            ("Create a user invite for 24 hours.", "user", "", Some("user")),
+            ("Invite an admin for 24 hours.", "admin", "", Some("admin")),
+            ("Make a day-long admin invite.", "admin", "", Some("admin")),
+            ("Make a regular invite good for a day.", "user", "", Some("user")),
+        ] {
+            let raw = json!({
+                "answer": "I can create an invitation.",
+                "ask": ask,
+                "propose": { "action": "node.user.invite", "inputs": { "role": role, "expires": "24h" } },
+            });
+            let out = checked(reference, &catalogue, &question("accounts", words), &raw.to_string());
+            if let Some(role) = expected {
+                assert_eq!(out.proposal.unwrap().inputs["role"], role, "{words}");
+            } else {
+                assert!(out.proposal.is_none() && out.body["review"].is_null(), "{words}: {}", out.body);
+                assert_eq!(out.body["needs"], json!(["role"]), "{words}: {}", out.body);
+                assert!(out.body["clarify"].as_str().unwrap().starts_with("Which role"), "{words}: {}", out.body);
+                assert_eq!(out.body["summary"], out.body["clarify"], "{words}: {}", out.body);
+            }
+        }
     }
 
     /// x2-secrev-1473 round 5 (input provenance): an invitation's length comes from the administrator's words;
