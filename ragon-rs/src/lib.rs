@@ -456,7 +456,9 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         && std::env::var_os(UPSTREAM_TESTS_ENV).is_none()
     {
         let rest = &user_args[index + if user_args[index] == "chat" { 2 } else { 1 }..];
-        let host = node::resolve_host(false).await?;
+        // `--help` prints the usage and asks no node, so it works before there is one.
+        let help = matches!(rest, [flag] | [_, flag] if matches!(flag.as_str(), "-h" | "--help"));
+        let host = if help { String::new() } else { node::resolve_host(false).await? };
         let codex_home = codex_utils_home_dir::find_codex_home()
             .context("could not resolve CODEX_HOME")?
             .as_path()
