@@ -2,7 +2,8 @@
 
 Row PW4 of `specs/DREAMFERENCE_RAGON_PUBLIC_WEB.md` (§13). A crate of its own with no path
 dependency; no other crate builds against it. Tests: `cargo test --release` in `ragon-rs/names`
-(`tests/pw4.rs`), against an in-memory DNS stand-in and loopback HTTP.
+(`tests/pw4.rs`, `tests/tls.rs`), against an in-memory DNS stand-in, loopback HTTP and a stand-in
+certificate authority.
 
 - **API** (JSON over POST): `/v1/claim`, `/v1/update`, `/v1/release`; `GET /v1/health`. Every call is
   signed with the node's ed25519 key over `ragon-name-v1\n<op>\n<name>\n<address>\n<time>`; a claim
@@ -17,6 +18,10 @@ dependency; no other crate builds against it. Tests: `cargo test --release` in `
   per key (requests per hour, names held); none is written to disk. The address is the socket's peer.
 - **DNS:** the `DnsZone` trait; `MemoryZone` (tests) and `ZoneFile` (an include file with one A or AAAA
   line per name, TTL 60). A provider adapter is a later row.
+- **TLS:** `ragon-names-service --tls-cert PEM --tls-key PEM` serves HTTPS only (TLS 1.2 and 1.3). A file
+  that cannot be loaded, or one flag alone, stops the start; without both the service listens on a
+  loopback address only. A renewed certificate needs a restart. The node's client verifies `https://`
+  against the system roots, follows no redirect, and takes `http://` for loopback only.
 - **Node:** `client::run` handles `claim <name> --address <ip>`, `update --address <ip>`, `release`; it
   refuses at `/airgapped on` before connecting and says names are public first. Wiring it under
   `ragon-admin web public name ...` belongs to PW1 (`ragon-admin web public` has `schedule-renewal`, `status`, `renew`, `deny` and `allow` today; it has no `name` command).
