@@ -175,6 +175,7 @@ async fn the_signin_and_account_pages_work_in_a_real_browser_against_the_real_ac
         writeln!(stdin, "{config}").unwrap();
         let mut checks: Vec<(String, bool, String)> = Vec::new();
         let mut finished = false;
+        let mut attach_events = None;
         let grant_detail = regex::Regex::new(r"^status=[0-9]{3} token_present=(true|false)$").unwrap();
         for line in std::io::BufReader::new(child.stdout.take().unwrap()).lines() {
             let line = line.unwrap();
@@ -187,11 +188,17 @@ async fn the_signin_and_account_pages_work_in_a_real_browser_against_the_real_ac
                         json!(reply["result"]["chatgptAccountId"] == users["ann"]["user_id"]
                             && reply["result"]["accessToken"].as_str().is_some_and(|token| !token.is_empty()))
                     }
-                    "attached_successor" => {
-                        // Observe the actual login RPC delivered to a newly registered upstream.
+                    "watch_attach" => {
                         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
                         state.login.register(u64::MAX, tx);
+                        let initial_handoff = rx.try_recv().is_ok();
+                        attach_events = Some(rx);
+                        json!(initial_handoff)
+                    }
+                    "attached_successor" => {
+                        // Only a new login RPC after reopening /signin counts as reattachment.
                         state.login.forget(u64::MAX);
+                        let mut rx = attach_events.take().expect("watch for attach before reloading");
                         let login = rx.try_recv().ok().and_then(|message| {
                             serde_json::from_str::<Value>(message.to_text().ok()?).ok()
                         });
