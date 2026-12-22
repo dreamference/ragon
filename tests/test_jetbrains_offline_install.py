@@ -2,7 +2,7 @@ import importlib.util
 import stat
 import subprocess
 import zipfile
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from unittest.mock import Mock
 
 import pytest
@@ -118,7 +118,10 @@ def test_verification_failures_leave_plugins_untouched(installer, bundle, defect
     assert installer.subprocess.run.call_count == (1 if defect == "signature" else 0)
 
 
-@pytest.mark.parametrize("name", ["ragon/../escape", "ragon\\escape", "ragon/Lib/Other.jar"])
+@pytest.mark.parametrize(
+    "name",
+    ["ragon/../escape", "ragon\\escape", "ragon/Lib/Other.jar", "ragon/aux .jar", "ragon/COM¹.txt"],
+)
 def test_unsafe_or_conflicting_paths_are_refused(installer, bundle, name):
     plugin, _, _, plugins = bundle
     with zipfile.ZipFile(plugin, "a") as archive:
@@ -150,12 +153,112 @@ def test_replacement_preserves_foreign_plugin(installer, bundle):
     assert list(plugins.iterdir()) == [plugins / "ragon"]
 
 
-def test_replacement_restores_previous_version_on_rename_error(installer, bundle, monkeypatch):
+def test_fresh_install_accepts_gradle_archive_root(installer, bundle):
     plugin, _, _, plugins = bundle
+    make_zip(plugin, top="plugin")
     assert run_install(installer, bundle) == 0
-    jar = plugins / "ragon/lib/plugin.jar"
+    assert list(plugins.iterdir()) == [plugins / "ragon"]
+    assert (plugins / "ragon/lib/plugin.jar").is_file()
+
+
+def test_install_does_not_require_pathlib_is_reserved(installer, bundle, monkeypatch):
+    unavailable = Mock(side_effect=AttributeError("is_reserved"))
+    monkeypatch.setattr(PureWindowsPath, "is_reserved", unavailable, raising=False)
+    assert run_install(installer, bundle) == 0
+    unavailable.assert_not_called()
+
+
+@pytest.mark.parametrize("version", ["0.9.10", "0.9.11", "0.9.12"])
+def test_replaces_ide_installed_copy(installer, bundle, version, capsys):
+    plugin, _, _, plugins = bundle
+    make_zip(plugin, version=version, top="plugin", extra={"plugin/old.txt": "old install"})
+    with zipfile.ZipFile(plugin) as archive:
+        archive.extractall(plugins)
+    make_zip(plugin, top="plugin")
+    with zipfile.ZipFile(plugin) as archive:
+        expected = archive.read("plugin/lib/plugin.jar")
+
+    assert run_install(installer, bundle) == 0
+    assert list(plugins.iterdir()) == [plugins / "plugin"]
+    assert not (plugins / "plugin/old.txt").exists()
+    assert (plugins / "plugin/lib/plugin.jar").read_bytes() == expected
+    assert f"Installed Ragon 0.9.11 to {plugins / 'plugin'}" in capsys.readouterr().out
+
+
+def test_refuses_standalone_ragon_jar(installer, bundle, capsys):
+    plugin, _, _, plugins = bundle
+    jar = plugins / "standalone.jar"
+    with zipfile.ZipFile(plugin) as archive:
+        original = archive.read("ragon/lib/plugin.jar")
+    jar.write_bytes(original)
+
+    assert run_install(installer, bundle) == 1
+    assert jar.name in capsys.readouterr().err
+    assert list(plugins.iterdir()) == [jar]
+    assert jar.read_bytes() == original
+
+
+def test_refuses_linked_ragon_directory(installer, bundle, capsys):
+    plugin, _, _, plugins = bundle
+    with zipfile.ZipFile(plugin) as archive:
+        archive.extractall(plugin.parent)
+    original = plugin.parent / "ragon"
+    link = plugins / "linked-plugin"
+    link.symlink_to(original, target_is_directory=True)
+
+    assert run_install(installer, bundle) == 1
+    assert link.name in capsys.readouterr().err
+    assert list(plugins.iterdir()) == [link]
+    assert link.readlink() == original
+    assert (original / "lib/plugin.jar").is_file()
+
+
+@pytest.mark.parametrize(
+    "layout", ["META-INF/plugin.xml", "classes/META-INF/plugin.xml", "lib/plugin.zip"]
+)
+def test_replaces_ragon_in_other_ide_supported_layouts(installer, bundle, layout):
+    _, _, _, plugins = bundle
+    old = plugins / "unpacked"
+    descriptor = old / layout
+    descriptor.parent.mkdir(parents=True)
+    xml = "<idea-plugin><id>ai.dreamference.ragon</id></idea-plugin>"
+    if descriptor.suffix == ".zip":
+        with zipfile.ZipFile(descriptor, "w") as archive:
+            archive.writestr("META-INF/plugin.xml", xml)
+    else:
+        descriptor.write_text(xml)
+
+    assert run_install(installer, bundle) == 0
+    assert list(plugins.iterdir()) == [old]
+    assert not descriptor.exists()
+    assert (old / "lib/plugin.jar").is_file()
+
+
+def test_refuses_multiple_existing_ragon_copies(installer, bundle, capsys):
+    plugin, _, _, plugins = bundle
+    copies = ("ragon", "plugin")
+    for top in copies:
+        make_zip(plugin, top=top, extra={f"{top}/old.txt": top})
+        with zipfile.ZipFile(plugin) as archive:
+            archive.extractall(plugins)
+
+    assert run_install(installer, bundle) == 1
+    error = capsys.readouterr().err
+    assert "multiple Ragon plugins found: plugin, ragon" in error
+    assert {path.name for path in plugins.iterdir()} == set(copies)
+    for top in copies:
+        assert (plugins / top / "old.txt").read_text() == top
+
+
+@pytest.mark.parametrize("top", ["ragon", "plugin"])
+def test_replacement_restores_previous_version_on_rename_error(installer, bundle, monkeypatch, top):
+    plugin, _, _, plugins = bundle
+    make_zip(plugin, top=top)
+    with zipfile.ZipFile(plugin) as archive:
+        archive.extractall(plugins)
+    jar = plugins / top / "lib/plugin.jar"
     original = jar.read_bytes()
-    make_zip(plugin, version="0.9.12")
+    make_zip(plugin, version="0.9.12", top=top)
     real_rename = Path.rename
 
     def fail_install(self, target):
@@ -167,6 +270,6 @@ def test_replacement_restores_previous_version_on_rename_error(installer, bundle
         patch.setattr(Path, "rename", fail_install)
         assert run_install(installer, bundle) == 1
     assert jar.read_bytes() == original
-    assert list(plugins.iterdir()) == [plugins / "ragon"]
+    assert list(plugins.iterdir()) == [plugins / top]
     assert run_install(installer, bundle) == 0
     assert jar.read_bytes() != original

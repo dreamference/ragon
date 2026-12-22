@@ -16,7 +16,7 @@ import unicodedata
 import zipfile
 from collections.abc import Iterator
 from contextlib import contextmanager
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 from typing import Final
 from xml.etree import ElementTree
 
@@ -32,6 +32,7 @@ MAX_PATH_DEPTH: Final = 16
 JAR_SUFFIX: Final = ".jar"
 DESCRIPTOR: Final = "META-INF/plugin.xml"
 UNSAFE_COMPONENT: Final = re.compile(r'[\\:*?"<>|\x00-\x1f]')
+WINDOWS_DEVICE_NAME: Final = re.compile(r"CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³]")
 
 
 def enabled(config: Path) -> bool:
@@ -112,7 +113,7 @@ def validate_members(archive: zipfile.ZipFile) -> None:
                 not part
                 or part.endswith((" ", "."))
                 or UNSAFE_COMPONENT.search(part)
-                or PureWindowsPath(part).is_reserved()
+                or WINDOWS_DEVICE_NAME.fullmatch(part.partition(".")[0].rstrip(" ").upper())
                 for part in parts
             )
         ):
@@ -131,17 +132,31 @@ def validate_members(archive: zipfile.ZipFile) -> None:
                 raise PackagingError("plugin archive contains conflicting paths")
 
 
-def plugin_ids(directory: Path) -> list[str]:
-    """Read bounded descriptors from existing JARs without following symlinks."""
-    lib = directory / "lib"
-    if lib.resolve() != lib or not lib.is_dir():
-        return []
+def plugin_ids(path: Path) -> list[str]:
+    """Read plugin IDs from a plugin directory or a standalone JAR."""
+    if not path.is_dir():
+        return (
+            list(jar_plugin_ids(path.resolve()))
+            if path.suffix.lower() == JAR_SUFFIX and path.is_file()
+            else []
+        )
     ids = []
-    for index, file in enumerate(lib.iterdir()):
-        if index >= MAX_ENTRIES:
-            raise PackagingError("too many entries in the installed plugin")
-        if file.suffix == JAR_SUFFIX:
-            ids.extend(jar_plugin_ids(file))
+    for folder in (path, path / "classes"):
+        descriptor = (folder / DESCRIPTOR).resolve()
+        if not descriptor.is_file():
+            continue
+        with descriptor.open("rb") as stream:
+            xml = stream.read(MAX_SMALL_FILE + 1)
+        if len(xml) > MAX_SMALL_FILE:
+            raise PackagingError(f"oversized plugin descriptor in {path.name!r}")
+        ids.append((ElementTree.fromstring(xml).findtext("id") or "").strip())
+    lib = path / "lib"
+    if lib.is_dir():
+        for index, file in enumerate(lib.iterdir()):
+            if index >= MAX_ENTRIES:
+                raise PackagingError("too many entries in the installed plugin")
+            if file.suffix.lower() in (JAR_SUFFIX, ".zip") and file.is_file():
+                ids.extend(jar_plugin_ids(file.resolve()))
     return ids
 
 
@@ -196,9 +211,30 @@ def installation_stage(plugins: Path) -> Iterator[Path]:
         lock.rmdir()
 
 
-def replace_plugin(plugins: Path, plugin: Path, top: str) -> None:
-    """Stage extraction next to the destination and preserve the previous install on failure."""
+def install_destination(plugins: Path) -> Path:
+    """Find the existing Ragon installation before choosing a destination."""
+    root = plugins.resolve()
+    matches = []
+    for child in plugins.iterdir():
+        ids = plugin_ids(child)
+        if PLUGIN_ID not in ids:
+            continue
+        if ids != [PLUGIN_ID] or not child.is_dir() or child.resolve() != root / child.name:
+            raise PackagingError(f"cannot replace existing Ragon plugin at {child.name!r}")
+        matches.append(child)
+    if len(matches) > 1:
+        names = ", ".join(sorted(child.name for child in matches))
+        raise PackagingError(f"multiple Ragon plugins found: {names}")
+    if matches:
+        return matches[0]
     dest = plugins / "ragon"
+    if os.path.lexists(dest):
+        raise PackagingError("another plugin occupies the installation directory")
+    return dest
+
+
+def replace_plugin(plugins: Path, plugin: Path, top: str) -> str:
+    """Stage extraction next to the destination and preserve the previous install on failure."""
     with installation_stage(plugins) as stage:
         backup = stage / "previous"
         incoming = stage / "incoming"
@@ -206,11 +242,10 @@ def replace_plugin(plugins: Path, plugin: Path, top: str) -> None:
             archive.extractall(incoming)
         if plugin_ids((incoming / top).resolve()) != [PLUGIN_ID]:
             raise PackagingError("archive must contain exactly one Ragon plugin descriptor")
+        dest = install_destination(plugins)
         if os.path.lexists(dest):
-            if dest.is_symlink() or dest.resolve() != plugins.resolve() / dest.name:
-                raise PackagingError("another plugin occupies the installation directory")
-            if plugin_ids(dest.resolve()) != [PLUGIN_ID]:
-                raise PackagingError("another plugin occupies the installation directory")
+            if dest.resolve() != plugins.resolve() / dest.name or plugin_ids(dest) != [PLUGIN_ID]:
+                raise PackagingError(f"installation directory changed: {dest.name!r}")
             dest.rename(backup)
         try:
             (incoming / top).rename(dest)
@@ -220,6 +255,7 @@ def replace_plugin(plugins: Path, plugin: Path, top: str) -> None:
             raise
         if backup.exists():
             shutil.rmtree(backup)
+    return dest.name
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -252,7 +288,7 @@ def main(argv: list[str] | None = None) -> int:
                 validate_members(archive)
             info = verify_zip(plugin)
             with plugin_directory(args.plugins_dir) as plugins:
-                replace_plugin(plugins, plugin, info["top"])
+                installed_name = replace_plugin(plugins, plugin, info["top"])
     except (
         OSError,
         ValueError,
@@ -264,7 +300,7 @@ def main(argv: list[str] | None = None) -> int:
     ) as error:
         print(f"JetBrains install failed: {error}", file=sys.stderr)  # noqa: T201
         return 1
-    print(f"Installed Ragon {info['version']} to {args.plugins_dir.absolute() / 'ragon'}")  # noqa: T201
+    print(f"Installed Ragon {info['version']} to {args.plugins_dir.absolute() / installed_name}")  # noqa: T201
     return 0
 
 

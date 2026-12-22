@@ -50,8 +50,10 @@ python3 scripts/jetbrains_offline_install.py plugin-signed.zip \
 ```
 
 The installer verifies the SHA-256 and the signature locally before it writes to the selected IDE's
-existing plugins directory. It installs under `ragon/`. When an older Ragon plugin occupies that
-directory, the installer replaces it. Restart the IDE to load the plugin.
+existing plugins directory. A fresh install uses `ragon/`. The installer replaces a single existing
+Ragon plugin directory in place, regardless of its name or version. If it finds multiple copies,
+a standalone Ragon JAR, or a linked Ragon plugin directory, it stops and names the conflicting
+entries. Restart the IDE to load the plugin after a successful install.
 
 ## Dependencies and licences
 
