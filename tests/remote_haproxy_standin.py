@@ -16,6 +16,10 @@ _KNOWN_SECTIONS = {"global", "defaults", "frontend", "backend"}
 _IGNORED = (
     "log ", "maxconn", "user ", "group ", "mode tcp", "option tcplog", "no log", "timeout ",
     "tcp-request inspect-delay", "tcp-request content accept if { req.ssl_hello_type 1 }",
+    # Routing decisions are independent of counters. The real parser and the relay policy
+    # assertions check the generated table and connection rules.
+    "stick-table type ", "tcp-request connection track-sc0 src table ",
+    "tcp-request connection reject if { sc0_conn_cur ", "tcp-request connection reject if { sc0_conn_rate ",
 )  # fmt: skip
 
 
