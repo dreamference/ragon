@@ -10,8 +10,8 @@ from typing import Final
 
 CHECKPOINT_REPO: Final[str] = "nvidia/GLM-5.3-Flash-NVFP4"
 # The immutable commit of the checkpoint the digest below was computed from (2026-12-20: the
-# manifest listed at this commit, 44 entries, recorded in tests/fixtures/advisor/release_manifest.json and hashed with `ModelStore.manifest_digest`, equals the
-# digest). The source reads the listing and every file at this commit, never at the moving `main`, so
+# 44 entries in tests/fixtures/advisor/release_manifest.json match the digest when hashed with
+# `ModelStore.manifest_digest`). The source reads the listing and every file at this commit, so
 # the digest is bound to bytes that cannot change under it; a checkpoint update is a release change
 # of both constants.
 RELEASE_REVISION: Final[str] = "1d00738646cbb0c6d0a9eb403dac5f366f1473a7"

@@ -165,9 +165,7 @@ class ProcessAdvisorEngine:
         self.unload()
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
         pid = self._spawn(self.command(argv, model_dir, half), self.root / LOG_NAME)
-        (self.root / PID_NAME).write_text(
-            f"{pid} {self._identity(pid)}".strip(), encoding="utf-8"
-        )
+        (self.root / PID_NAME).write_text(f"{pid} {self._identity(pid)}".strip(), encoding="utf-8")
         if not self._alive(pid):
             raise RuntimeError(f"the engine stopped at start; see {self.root / LOG_NAME}")
 

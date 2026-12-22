@@ -425,8 +425,6 @@ class NodeServe:
             from dreamference.node.node_adapter_sync import NodeAdapterSync
 
             return NodeAdapterSync.receive(arguments)
-        if AdvisorLinkOperations.handles(operation):
-            return AdvisorLinkOperations.run(operation, arguments)
         if operation in GIT_SERVICES and len(arguments) == 1:
             return cls.git_service(operation, arguments[0])
         if operation.startswith("job-"):
@@ -435,7 +433,11 @@ class NodeServe:
             operation == MONITOR_STATUS_OPERATION and len(arguments) <= MONITOR_STATUS_MAX_ARGUMENTS
         ):
             return cls.subsystem_operation(operation, arguments)
-        return None
+        return (
+            AdvisorLinkOperations.run(operation, arguments)
+            if AdvisorLinkOperations.handles(operation)
+            else None
+        )
 
     @classmethod
     def _model_operation(cls, operation: str, arguments: list[str]) -> int | None:
