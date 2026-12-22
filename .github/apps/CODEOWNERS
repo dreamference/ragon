@@ -142,6 +142,7 @@
 /scripts/qa/                                     @dreamference/quality
 /scripts/qa/emergency_browser_drive.mjs         @dreamference/quality
 /scripts/qa/emergency_browser_fixture.py         @dreamference/quality
+/scripts/qa/web_browser_admin_rest_drive.mjs     @dreamference/quality
 /scripts/qa/hooks_rehearsal.py                   @dreamference/quality @dreamference/messengers
 /scripts/qa/desktop_speech.wav                    @dreamference/quality
 /scripts/qa/desktop_speech_qa.mjs                 @dreamference/quality
