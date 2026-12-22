@@ -1,8 +1,12 @@
 // What the packaged-app specs that hold a session share (real-app-*.e2e.ts): where the packaged app
 // is, and starting it on a scratch profile against our model server.
+import { expect, type Page } from "@playwright/test";
+import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import readline from "node:readline";
 import { launchOverCdp, type DrivenApp } from "./debug-port";
+import { homeEnv } from "./node-bin";
 
 const out = path.join(__dirname, "..", "out");
 
@@ -23,7 +27,9 @@ export function welcomed(home: string): void {
 }
 
 /** What the app is started with: `modelUrl` is the only model server it can reach. */
-export const appEnv = (modelUrl: string): Record<string, string> => ({ DREAMFERENCE_VLLM_HOST: modelUrl, RAGON_HIDDEN: "1" });
+// TMPDIR: the scratch profile is in the temporary folder, and `ragon` refuses to make its sandbox helper
+// under a CODEX_HOME there, so a terminal or an agent's command would fail for that reason alone.
+export const appEnv = (modelUrl: string): Record<string, string> => ({ DREAMFERENCE_VLLM_HOST: modelUrl, RAGON_HIDDEN: "1", TMPDIR: "/var/tmp" });
 
 export function startApp(modelUrl: string, prepare: (home: string) => void = welcomed): Promise<DrivenApp> {
   return launchOverCdp(packagedExe(), appEnv(modelUrl), 90_000, prepare);
@@ -41,4 +47,75 @@ export function filesHolding(root: string, text: string): string[] {
   };
   walk(root);
   return found;
+}
+
+export interface SeededChat {
+  /** The checkout the chat was held in, a git repository with one commit. */
+  repo: string;
+  /** What the chat's first message says: its row in the sidebar. */
+  title: string;
+  home: string;
+}
+
+/** `welcomed`, and a git checkout for a Work chat (`openWorkChat` holds it). */
+export function welcomedWithChat(home: string): SeededChat {
+  welcomed(home);
+  const repo = path.join(fs.realpathSync(home), "checkout");
+  fs.mkdirSync(repo);
+  const git = (...args: string[]) => execFileSync("git", ["-C", repo, "-c", "user.name=e2e", "-c", "user.email=e2e@example.invalid", ...args], { stdio: "ignore" });
+  git("init", "-b", "main");
+  fs.writeFileSync(path.join(repo, "greeting.txt"), "hello\n");
+  git("add", "-A");
+  git("commit", "-m", "start");
+  fs.writeFileSync(path.join(home, ".ragon", "config.toml"), `[projects."${repo}"]\ntrust_level = "trusted"\n`);
+  return { repo, title: "the seeded work chat", home };
+}
+
+/** One turn in `chat.repo` through the bundled app-server, as the app's own chats are made. */
+function holdTurn(modelUrl: string, chat: SeededChat): Promise<void> {
+  const ragon = path.join(path.dirname(packagedExe()), "resources", "ragon");
+  const env = { ...process.env, ...homeEnv(chat.home), CODEX_HOME: path.join(chat.home, ".ragon"), ...appEnv(modelUrl) };
+  const server = spawn(ragon, ["app-server"], { cwd: chat.repo, env, stdio: ["pipe", "pipe", "ignore"] });
+  const send = (message: object) => server.stdin.write(`${JSON.stringify(message)}\n`);
+  return new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("the seeding turn did not complete")), 120_000);
+    server.once("exit", (code) => reject(new Error(`the seeding app-server exited (${code})`)));
+    readline.createInterface({ input: server.stdout }).on("line", (line) => {
+      const message = JSON.parse(line);
+      if (message.error) reject(new Error(`the seeding app-server: ${JSON.stringify(message.error)}`));
+      if (message.id === 1) {
+        send({ method: "initialized" });
+        send({ id: 2, method: "thread/start", params: { cwd: chat.repo } });
+      }
+      if (message.id === 2) send({ id: 3, method: "turn/start", params: { threadId: message.result.thread.id, input: [{ type: "text", text: chat.title }] } });
+      if (message.method === "turn/completed") {
+        clearTimeout(timer);
+        resolve();
+      }
+    });
+    send({ id: 1, method: "initialize", params: { clientInfo: { name: "e2e", title: null, version: "0" } } });
+  }).finally(() => server.kill());
+}
+
+/** Holds a saved chat in `chat.repo` on the real server, then opens it in the app's Work mode. Call once the app is up. */
+export async function openWorkChat(page: Page, modelUrl: string, chat: SeededChat): Promise<void> {
+  await expect(page.getByPlaceholder("Ask anything…")).toBeVisible({ timeout: 90_000 });
+  await holdTurn(modelUrl, chat);
+  await page.reload();
+  await page.getByRole("button", { name: "Mode", exact: true }).click();
+  await page.getByRole("menuitemradio", { name: /^Work/ }).click();
+  await page.locator(".thread", { hasText: chat.title }).click({ timeout: 60_000 });
+  await expect(page.getByText("pong").first()).toBeVisible({ timeout: 60_000 });
+}
+
+/** How many processes of this machine have `args` (NUL-separated, as /proc keeps them) in their command line. */
+export function processesRunning(args: string): number {
+  return fs.readdirSync("/proc").filter((pid) => {
+    if (!/^\d+$/.test(pid)) return false;
+    try {
+      return fs.readFileSync(`/proc/${pid}/cmdline`, "utf8").startsWith(args);
+    } catch {
+      return false;
+    }
+  }).length;
 }
