@@ -3447,7 +3447,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           onHome={goHome} onScheduled={() => openSpace("scheduled")} onCustomize={() => openSpace("customize")} scheduledBadge={nightUnseen}
           avatar={POPOUT ? null : (
             <AvatarMenu label={sharedText("admin.shell.en.name")} initial={accountFace.kind === "signedIn" ? accountFace.user.slice(0, 1).toUpperCase() || "R" : "R"}
-              line={account && accountFace.kind === "signedIn" ? chipText(account, accountFace) : desktopText("notSignedIn")}
+              name={account && accountFace.kind === "signedIn" ? accountFace.user : desktopText("notSignedIn")}
+              line={account && accountFace.kind === "signedIn" && accountFace.role ? chipText(account, accountFace) : null}
               settingsKey={shortcutLabel("settings")} shortcutsKey={shortcutLabel("shortcuts")}
               onSettings={() => setSettingsOpen(true)} onShortcuts={commands.shortcuts} busy={signingOut} shownTheme={shownTheme} onToggleTheme={toggleTheme}
               onWhatsNew={() => window.open(`${DOCS_URL}releases/release-notes/`, "_blank", "noopener")} onGuide={() => window.open(DOCS_URL, "_blank", "noopener")}
@@ -3958,6 +3959,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
                 aria-label={dictation === "recording" ? "Stop dictation" : "Dictate"}>{dictation === "transcribing" ? "…" : <Icon name="mic" size={18} />}</button>
             ) : null}
             </>}
+            onVoice={canDictate && dictation === "idle" ? () => void toggleDictation() : null}
             models={pickerModels} model={chosenModel ?? servedModel} effort={effort} recentModels={prefs.recentModels}
             picker={picker} setPicker={setPicker} onPick={pickModel}
             plan={planAvailable ? planning.has(planKey) : null} onTogglePlan={togglePlan}
@@ -4363,11 +4365,11 @@ function Turn(props: { turn: TurnView; plain?: boolean; last: boolean; onRevert:
       {turn.status !== "inProgress" && (props.last || props.onFork || reply) ? (
         <span className="turn-actions">
           {reply ? <CopyButton text={reply} /> : null}
-          {props.onFork ? <button className="icon fork-here" onClick={() => props.onFork?.("through")} title="A new chat with this conversation up to here; this one stays as it is"><Icon name="gitFork" size={14} /><span className="label">Fork from here</span></button> : null}
+          {props.onFork ? <button className="icon fork-here" onClick={() => props.onFork?.("through")} title="A new chat with this conversation up to here; this one stays as it is"><Icon name="gitFork" /><span className="label">Fork from here</span></button> : null}
+          {props.last && props.onEdit ? <button className="icon edit-previous" onClick={props.onEdit} title="Edit this message in a new version; the one sent stays, a click away under it (Esc Esc)"><Icon name="pencil" /><span className="label">Edit</span></button> : null}
           {turn.at ? <time className="turn-time" dateTime={new Date(turn.at * 1000).toISOString()} title={new Date(turn.at * 1000).toLocaleString()}>{new Date(turn.at * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</time> : null}
-          {props.last ? <button className="icon revert" onClick={props.onRevert} title="Undo this turn and what it changed"><Icon name="undo" size={14} /><span className="label">Revert</span></button> : null}
-          {props.last && props.onEdit ? <button className="icon edit-previous" onClick={props.onEdit} title="Edit this message in a new version; the one sent stays, a click away under it (Esc Esc)"><Icon name="pencil" size={14} /><span className="label">Edit</span></button> : null}
-          {props.onFork ? <button className="icon edit-in-new" onClick={() => props.onFork?.("before")} title="A new chat with the conversation before this message, the message in its composer to change; this one stays as it is"><Icon name="squarePen" size={14} /><span className="label">Edit in a new chat</span></button> : null}
+          {props.last ? <button className="icon second revert" onClick={props.onRevert} title="Undo this turn and what it changed"><Icon name="undo" /><span className="label">Revert</span></button> : null}
+          {props.onFork ? <button className="icon second edit-in-new" onClick={() => props.onFork?.("before")} title="A new chat with the conversation before this message, the message in its composer to change; this one stays as it is"><Icon name="squarePen" /><span className="label">Edit in a new chat</span></button> : null}
         </span>
       ) : null}
     </section>

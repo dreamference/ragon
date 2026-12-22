@@ -220,8 +220,7 @@ describe("editing, forking and the picker", () => {
         const html = picker([plain(levels)]);
         expect(html).not.toContain("Reasoning effort");
         expect(html).not.toContain("None");
-        expect(html).toContain("One model is served at a time.");
-        expect(html).not.toContain("the efforts are the ones");
+        expect(html).not.toContain("One model is served at a time");
         expect(modelChipLabel(plain(levels), null, null)).toBe("Intel/Qwen3.5-122B-A10B-int4-AutoRound");
       }
     });
@@ -230,7 +229,7 @@ describe("editing, forking and the picker", () => {
       const html = picker([model]);
       expect(html).toContain("Reasoning effort");
       expect(html).toContain("Medium (default)");
-      expect(html).toContain("the efforts are the ones its catalog entry allows");
+      expect(html).not.toContain("picker-note");
     });
 
     it("sends no effort for a model without levels, even when a stale one was chosen", async () => {
