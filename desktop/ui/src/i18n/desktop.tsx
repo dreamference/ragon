@@ -2,7 +2,7 @@ import { createContext, useContext, useEffect, useState } from "react";
 import { desktopMessages, type DesktopMessage } from "./desktopMessages";
 import {
   adminLanguageNames, adminLocale, adminLocaleAttributes, adminLocales, createAdminI18n, isAdminLocale,
-  LANGUAGE_KEY, loadAdminLocale, resolveAdminLocale, setAdminLocale, storeAdminLanguage, storedAdminLanguage,
+  LANGUAGE_KEY, loadAdminLocale, resolveAdminLocale, storeAdminLanguage, storedAdminLanguage,
   type AdminLocale, type AdminMessage,
 } from ".";
 
@@ -46,7 +46,6 @@ export function useDesktopLanguage(enabled: boolean) {
         next = "en";
       }
       if (!active || request !== latest) return;
-      setAdminLocale(next);
       setLocale(next);
     }
     const storage = (event: StorageEvent) => {
