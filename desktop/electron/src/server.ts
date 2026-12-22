@@ -18,6 +18,7 @@ import path from "node:path";
 import { airgapped, airgappedOn, countsAsOn } from "./airgapped";
 import { MessagePrompts, askRoot, canonicalRoot, composePrompt, forgetIncognito, isFolder, linkThread, markIncognito, sweepIncognito, writeUpload, type Upload } from "./ask";
 import { deskShellPath, openerFolder } from "./desk-path";
+import { ApprovalPolicies } from "./approval-policies";
 import { BusyTracker, approvalReviewConfig, busyMarker, classify, codexHome, findRagon, servedModel, slowerMode, clearSlowerMode } from "./bridge";
 import { ChildProcess } from "../../shared/server";
 import { POLICY, airgapThread, levelMatters, namedPrompt, threadPlace, vetOutgoing } from "../../shared/policy";
@@ -48,6 +49,8 @@ export class AppServer {
   private generation = 0;
   private approvalReviewAdvertised = false;
   private approvalReviewHandshake: Promise<void> | null = null;
+  /** What each thread's approval policy was before "Approve for me"; kept with the switch off too, for a thread left in the mode. */
+  private approvalPolicies: ApprovalPolicies | null = null;
   private readonly pending = new Set<string>();
   /** Thread openers whose new thread works in an Ask folder, by request id: answered, the folder is named after the thread. */
   private readonly openers = new Map<string, string>();
@@ -91,13 +94,18 @@ export class AppServer {
       env.CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED = "1";
     }
     this.approvalReviewAdvertised = false;
+    this.approvalPolicies = home ? new ApprovalPolicies(home) : null;
     let acknowledgeReview: (() => void) | undefined;
     this.approvalReviewHandshake = env.RAGON_DESKTOP_APPROVAL_REVIEW === "1"
       ? new Promise<void>((resolve) => { acknowledgeReview = resolve; })
       : null;
     const generation = ++this.generation;
     const flags = ["-c", "features.code_mode_host=true"];
-    if (env.RAGON_DESKTOP_APPROVAL_REVIEW === "1") flags.push("-c", "features.guardian_approval=false");
+    if (env.RAGON_DESKTOP_APPROVAL_REVIEW === "1") {
+      // The reviewer takes only a command that loads no shell profile, so a command that does not ask for a
+      // login shell must not get one (the app-server's default is a login shell).
+      flags.push("-c", "features.guardian_approval=false", "-c", "allow_login_shell=false");
+    }
     const child = new ChildProcess(
       { file: ragon, args: [...flags, "app-server"], env },
       {
@@ -222,6 +230,7 @@ export class AppServer {
     }
     const place = kind.kind === "notProtocol" ? null : threadPlace(value);
     if (place) this.places.set(place.thread, place.cwd);
+    if (kind.kind === "response" || kind.kind === "notification") this.approvalPolicies?.incoming(value);
     switch (kind.kind) {
       case "notProtocol":
         // Fails loudly: something wrote on the protocol channel.
@@ -338,22 +347,23 @@ export class AppServer {
         (method === "turn/start" || method === "turn/steer" || method?.startsWith("thread/queue/"))) {
       throw new Error("Wait for this chat handoff to finish.");
     }
+    const mode = params?.permissions === ":approve-for-me";
     if (method === "turn/start" || (method && POLICY.threadOpeners.has(method))) {
       if (params?.approvalsReviewer === "auto_review" || params?.approvalsReviewer === "guardian_subagent") {
         delete params.approvalsReviewer;
       }
-      if (params?.permissions === ":approve-for-me") {
+      if (mode) {
         if (!this.approvalReviewAvailable(home)) throw new Error("Approve for me needs a local reviewer and the feature switch.");
         if ("sandbox" in params || "sandboxPolicy" in params) {
           throw new Error("Approve for me uses the workspace permission profile.");
         }
         params.permissions = ":workspace";
         params.approvalsReviewer = "auto_review";
-        params.approvalPolicy = "on-request";
       } else if (params && this.launch?.env.RAGON_DESKTOP_APPROVAL_REVIEW === "1" && (method === "turn/start" || method === "thread/fork")) {
         params.approvalsReviewer = "user";
       }
     }
+    if (params) this.approvalPolicies?.outgoing(vetted.id, method, params, mode);
     const cwd = params?.cwd;
     if (method && POLICY.threadOpeners.has(method) && "id" in vetted && typeof cwd === "string" && isFolder(root, cwd)) {
       this.openers.set(JSON.stringify(vetted.id), cwd);
