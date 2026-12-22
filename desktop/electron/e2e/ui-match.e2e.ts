@@ -98,9 +98,15 @@ test("R2, R3, R4: a project with no folder keeps the composer and offers Add fol
 test("R2: Add folder gives a project with no folder its own, and with no project asks which folder; a folder's row offers no project of it", async () => {
   const { app, page, home, close } = await open(["fetcher"]);
   try {
-    await mode(page, "Work");
     const box = page.getByRole("textbox", { name: "Message" });
     const addFolder = page.locator(".start-note").getByRole("button", { name: "Add folder" });
+    // In Ask with no project: a new project, which brings its folder.
+    await box.fill("fix the failing test in src/app.ts");
+    await addFolder.click();
+    const dialog = page.getByRole("dialog", { name: "New project" });
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await expect(dialog).toHaveCount(0);
+    await mode(page, "Work");
     // No project and no folder: the folder chooser, as Open Folder.
     const { website } = projectFolders(home);
     await app.evaluate(({ dialog }, chosen) => {
