@@ -222,14 +222,15 @@ def test_the_dry_run_cannot_tag_sign_or_publish() -> None:
         assert writes == ({"issues"} if name == "report" else set()), name
 
 
-def test_a_scheduled_run_is_skipped_when_main_has_not_moved() -> None:
-    gate = workflow("release-dry-run.yml")["jobs"]["gate"]
-    check = next(s for s in gate["steps"] if s.get("id") == "check")
-    run = str(check["run"])
-    assert '"$EVENT" == "schedule"' in run
-    assert "release-dry-run.yml/runs?branch=main&status=success&per_page=1" in run
-    assert '"$last" == "$GITHUB_SHA"' in run
-    assert "run=false" in run
+def test_dry_runs_always_build_and_run_suites() -> None:
+    jobs = workflow("release-dry-run.yml")["jobs"]
+    check = next(s for s in jobs["gate"]["steps"] if s.get("id") == "check")
+    assert '"run=true"' in check["run"]
+    assert '"run=false"' not in check["run"]
+    assert "needs.gate.outputs.run" in jobs["build"]["if"]
+    assert "needs.gate.outputs.run" in jobs["suites"]["if"]
+    assert jobs["report"]["if"] == "${{ !cancelled() }}"
+    assert jobs["report"]["steps"][0]["run"].rstrip().endswith("exit 1")
 
 
 def test_the_report_opens_updates_and_closes_one_issue() -> None:
