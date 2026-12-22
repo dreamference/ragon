@@ -3542,6 +3542,16 @@ def cached_fleet_release(tmp_path, monkeypatch, case):
             child_env = {**os.environ, "HOME": str(tmp_path)}
             if use_git_bash:
                 child_env["PATH"] = f"{git_bash.parent}{os.pathsep}{child_env.get('PATH', '')}"
+            # shutil.which is patched above, so look through PATH directly.
+            if not any(
+                os.access(Path(d) / "sha256sum", os.X_OK) for d in child_env["PATH"].split(os.pathsep)
+            ):
+                # The command is written for the Linux node; macOS ships only shasum.
+                shim = tmp_path / "sha256sum-shim"
+                shim.mkdir(exist_ok=True)
+                (shim / "sha256sum").write_text('#!/bin/sh\nexec shasum -a 256 "$@"\n')
+                (shim / "sha256sum").chmod(0o755)
+                child_env["PATH"] = f"{shim}{os.pathsep}{child_env['PATH']}"
             return run(
                 [bash_bin, "-c", command],
                 env=child_env,
