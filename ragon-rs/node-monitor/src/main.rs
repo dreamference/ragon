@@ -1,8 +1,16 @@
 use ragon_node_monitor::fleet_alerts::{BROADCAST, Event, Notice};
 use ragon_node_monitor::{
-    Config, child_probe, collect, fleet::RealFleetHost,
-    health::{Reporter, enabled_on}, health_pull, host::RealHost, metrics, repair::Ledger, repair_run, sampler::Sampler,
-    status_json, status_text, store::Store,
+    Config, child_probe, collect,
+    fleet::RealFleetHost,
+    health::{Reporter, enabled_on},
+    health_pull,
+    host::RealHost,
+    metrics,
+    repair::Ledger,
+    repair_run,
+    sampler::Sampler,
+    status_json, status_text,
+    store::Store,
 };
 use std::ffi::OsStr;
 use std::io;
@@ -360,7 +368,10 @@ fn run_sampler(args: Vec<String>) -> i32 {
         let db = db.clone();
         std::thread::spawn(move || repair_run::run(&RealHost::new(PathBuf::from("/")), &db))
     });
-    let repairs = db.parent().filter(|_| repair_worker.is_some()).map(Ledger::new);
+    let repairs = db
+        .parent()
+        .filter(|_| repair_worker.is_some())
+        .map(Ledger::new);
     let mut reporter = db
         .parent()
         .filter(|_| health_worker.is_some())

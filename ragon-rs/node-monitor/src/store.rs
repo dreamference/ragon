@@ -278,7 +278,10 @@ impl Store {
             .map_err(err)?
             != 0;
         if inserted && outbox_bytes(&tx)? > OUTBOX_CAP_BYTES {
-            return Err(io::Error::new(io::ErrorKind::StorageFull, "monitor notice outbox is full"));
+            return Err(io::Error::new(
+                io::ErrorKind::StorageFull,
+                "monitor notice outbox is full",
+            ));
         }
         tx.commit().map_err(err)
     }
@@ -309,8 +312,9 @@ impl Store {
         if told.is_some_and(|told| told.0 > generation) {
             return Ok(());
         }
-        let (_, started, failed, ended) =
-            told.filter(|told| told.0 == generation).unwrap_or((generation, false, false, false));
+        let (_, started, failed, ended) = told
+            .filter(|told| told.0 == generation)
+            .unwrap_or((generation, false, false, false));
         let failing = incident.repair_failed.is_some();
         let (event, marks) = match incident.ended {
             Some((at, End::Recovered)) if started && !ended => {

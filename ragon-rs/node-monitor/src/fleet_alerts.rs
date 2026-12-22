@@ -88,7 +88,12 @@ impl Event {
     /// A quiet line that `component` of `node` works again after `red_secs`.
     pub fn recovered(node: &str, component: &str, red_secs: u64) -> Event {
         let days = u32::try_from(red_secs / DAY_SECS).unwrap_or(u32::MAX);
-        let mut event = Event::new(Kind::Green, &(node.to_string(), component.to_string()), days, "");
+        let mut event = Event::new(
+            Kind::Green,
+            &(node.to_string(), component.to_string()),
+            days,
+            "",
+        );
         event.ring = false;
         event.red_secs = red_secs;
         event
