@@ -17,11 +17,26 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).parent / "fixtures"))
-from recorded_engine import MODEL, REPLY, WINDOW, completion
+from recorded_engine import MODEL, REPLY, WINDOW, chunks, completion
 from test_model_gate_claude import Gate
 
 KEY = "sk-ragon-test"
 ASK = [{"role": "user", "content": "ping"}]
+WEATHER = {
+    "name": "weather",
+    "description": "The weather in a city.",
+    "input_schema": {"type": "object", "properties": {"city": {"type": "string"}}},
+}
+CALL = {
+    "tool_calls": [
+        {
+            "index": 0,
+            "id": "call_1",
+            "type": "function",
+            "function": {"name": "weather", "arguments": '{"city": "Oslo"}'},
+        }
+    ]
+}
 TYPESCRIPT = Path(__file__).parent / "vendor_sdks"
 
 
@@ -87,6 +102,62 @@ def test_the_anthropic_python_sdk(gate):
     assert error.value.body["error"]["type"] == "not_found_error"
 
 
+def queue_a_stream_and_a_tool_loop(gate):
+    """One streamed answer, then a tool call and the answer after it, both streamed and not."""
+    gate.engine.queue(chunks({"role": "assistant", "content": "po"}, {"content": "ng"}))
+    gate.engine.queue(chunks({"content": "Let me look."}, CALL, finish="tool_calls"))
+    gate.engine.queue(chunks({"content": "Rain."}))
+    gate.engine.queue(completion({"content": "", **CALL}, "tool_calls"))
+    gate.engine.queue(completion({"content": "Rain."}))
+
+
+def the_tool_loops_were_whole(gate):
+    """Each result went back to the engine beside the call it answers."""
+    for asked in (gate.engine.generated[-3], gate.engine.generated[-1]):
+        turn, result = asked["messages"][-2:]
+        assert json.loads(turn["tool_calls"][0]["function"]["arguments"]) == {"city": "Oslo"}
+        assert result == {
+            "role": "tool",
+            "tool_call_id": turn["tool_calls"][0]["id"],
+            "content": "rain",
+        }
+
+
+def test_the_anthropic_python_sdk_streams_and_uses_tools(gate):
+    anthropic = sdk("anthropic")
+    client = anthropic.Anthropic(
+        base_url=f"http://127.0.0.1:{gate.port}", api_key=KEY, max_retries=0, timeout=20
+    )
+    queue_a_stream_and_a_tool_loop(gate)
+    with client.messages.stream(model=MODEL, max_tokens=64, messages=ASK) as stream:
+        assert list(stream.text_stream) == ["po", "ng"]
+        message = stream.get_final_message()
+    assert (message.content[0].text, message.stop_reason) == (REPLY, "end_turn")
+    assert (message.usage.input_tokens, message.usage.output_tokens) == (4, 3)
+
+    def answered(message):
+        call = message.content[-1]
+        assert (call.type, call.name, call.input) == ("tool_use", "weather", {"city": "Oslo"})
+        assert message.stop_reason == "tool_use"
+        result = {"type": "tool_result", "tool_use_id": call.id, "content": "rain"}
+        return [*ASK, message.to_param(), {"role": "user", "content": [result]}]
+
+    asked = {"model": MODEL, "max_tokens": 64, "tools": [WEATHER]}
+    with client.messages.stream(messages=ASK, **asked) as stream:
+        turns = answered(stream.get_final_message())
+    with client.messages.stream(messages=turns, **asked) as stream:
+        assert stream.get_final_text() == "Rain."
+    turns = answered(client.messages.create(messages=ASK, **asked))
+    assert client.messages.create(messages=turns, **asked).content[0].text == "Rain."
+    the_tool_loops_were_whole(gate)
+
+    gate.engine.queue([*chunks({"content": "a"})[:1], {"error": {"message": "failed"}}])
+    asked = client.messages.stream(model=MODEL, max_tokens=64, messages=ASK)
+    with pytest.raises(anthropic.APIStatusError) as error, asked as stream:
+        stream.until_done()
+    assert error.value.body["error"]["type"] == "api_error"
+
+
 def test_the_openai_python_sdk(gate):
     openai = sdk("openai")
     client = openai.OpenAI(
@@ -97,19 +168,24 @@ def test_the_openai_python_sdk(gate):
     assert MODEL in [model.id for model in client.models.list()]
 
 
-def test_both_typescript_sdks(gate):
+def typescript(gate, script):
+    """What a script of `tests/vendor_sdks` read from the gate."""
     node = shutil.which("node")
     if node is None or not (TYPESCRIPT / "node_modules").is_dir():
         missing("the TypeScript SDKs (npm ci in tests/vendor_sdks)")
     run = subprocess.run(
-        [node, "plain.mjs", f"http://127.0.0.1:{gate.port}", KEY, MODEL],
+        [node, script, f"http://127.0.0.1:{gate.port}", KEY, MODEL],
         cwd=TYPESCRIPT,
         capture_output=True,
         text=True,
         timeout=60,
     )
     assert run.returncode == 0, run.stderr[-2000:]
-    read = json.loads(run.stdout)
+    return json.loads(run.stdout)
+
+
+def test_both_typescript_sdks(gate):
+    read = typescript(gate, "plain.mjs")
     claude = read["anthropic"]
     assert (claude["text"], claude["stop"], claude["model"]) == (REPLY, "end_turn", MODEL)
     assert (claude["usage"]["input_tokens"], claude["usage"]["output_tokens"]) == (4, 3)
@@ -117,3 +193,12 @@ def test_both_typescript_sdks(gate):
     assert claude["models"][0] == MODEL and len(claude["models"]) > 1
     assert claude["refused"]["typed"] is True and claude["refused"]["status"] == 404
     assert read["openai"] == {"text": REPLY, "finish": "stop"}
+
+
+def test_the_anthropic_typescript_sdk_streams_and_uses_tools(gate):
+    queue_a_stream_and_a_tool_loop(gate)
+    read = typescript(gate, "stream-tools.mjs")
+    assert read["streamed"] == {"pieces": ["po", "ng"], "text": REPLY, "stop": "end_turn"}
+    called = {"name": "weather", "input": {"city": "Oslo"}, "stop": "tool_use", "answer": "Rain."}
+    assert read["loops"] == [called, called]
+    the_tool_loops_were_whole(gate)

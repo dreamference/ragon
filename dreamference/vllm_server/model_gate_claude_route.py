@@ -14,22 +14,26 @@ import importlib
 import json
 import sys
 import urllib.parse
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Final
 
 try:
     claude = importlib.import_module("dreamference.vllm_server.model_gate_claude")
+    claude_stream = importlib.import_module("dreamference.vllm_server.model_gate_claude_stream")
     gate_pdf = importlib.import_module("dreamference.vllm_server.model_gate_pdf")
     gate_compat = importlib.import_module("dreamference.vllm_server.model_gate_compat")
     gate_adapters = importlib.import_module("dreamference.vllm_server.model_gate_adapters")
 except ImportError:
     claude = importlib.import_module("model_gate_claude")
+    claude_stream = importlib.import_module("model_gate_claude_stream")
     gate_pdf = importlib.import_module("model_gate_pdf")
     gate_compat = importlib.import_module("model_gate_compat")
     gate_adapters = importlib.import_module("model_gate_adapters")
 Claude = claude.ModelGateClaude
 ClaudeError = claude.ClaudeError
+ClaudeStream = claude_stream.ModelGateClaudeStream
 
 CHAT_PATH: Final[str] = "/v1/chat/completions"
 NO_USER: Final[str] = "-"
@@ -44,6 +48,20 @@ CONNECT_TIMEOUT_S: Final[float] = 10.0
 DRAIN_TIMEOUT_S: Final[float] = 30.0
 # The most read of the engine's answer, which is held whole before it is turned round.
 ANSWER_LIMIT: Final[int] = 64 << 20
+PIECE: Final[int] = 1 << 16
+CRLF: Final[bytes] = b"\r\n"
+# How long a streamed answer's first event waits for the engine to accept or refuse the request, so
+# that a refusal still has its HTTP status. An engine that says nothing yet is not waited for.
+ACCEPT_WAIT_S: Final[float] = 1.0
+# A stream with nothing to say sends a `ping` this often (CL-7).
+PING_S: Final[float] = 10.0
+# What a broken connection, or an answer that is no HTTP, raises.
+BROKEN: Final[tuple[type[Exception], ...]] = (
+    OSError,
+    asyncio.IncompleteReadError,
+    asyncio.LimitOverrunError,
+    ValueError,
+)
 # Request headers the engine needs of the client's: the job the usage line names, the cache scope.
 KEPT_HEADERS: Final[tuple[bytes, ...]] = (b"x-ragon-job", b"x-ragon-share-scope")
 PDF_TIMEOUT_S: Final[float] = 45.0
@@ -79,6 +97,8 @@ class ClaudeCall:
     subject: str | None = None
     status: int = HTTP_OK
     body_read: bool = False
+    stream: Any = None  # the `ModelGateClaudeStream` of a streamed answer
+    streaming: bool = False  # its head and first event are sent
 
 
 class ModelGateClaudeRoute:
@@ -120,7 +140,7 @@ class ModelGateClaudeRoute:
         try:
             body = await self.serve(call)
             if body is None:
-                return  # The client left.
+                return  # The client left, or has its whole stream.
         except ClaudeError as error:
             call.status = call.status if call.status != HTTP_OK else claude.STATUS[error.kind]
             body = Claude.error_body(error, call.request_id)
@@ -128,16 +148,20 @@ class ModelGateClaudeRoute:
                 extra.append(("retry-after", claude.RETRY_AFTER_S))
             if not call.body_read:
                 await self.drain(call)
-        extra += [(claude.REQUEST_ID_HEADER, call.request_id), *call.notes.header()]
-        if call.model:
-            extra.append((claude.SERVED_MODEL_HEADER, call.model))
-        extra += self.gate.origin_headers(call.headers)
+        extra += self.answer_headers(call)
         reason = REASONS.get(call.status, "Error")
         head_only = call.method == HEAD
         await self.gate.respond(writer, call.status, reason, body, extra, head_only=head_only)
 
+    def answer_headers(self, call: ClaudeCall) -> list[tuple[str, str]]:
+        """The headers every answer has: its id, what was ignored or mapped, the model, CORS."""
+        headers = [(claude.REQUEST_ID_HEADER, call.request_id), *call.notes.header()]
+        if call.model:
+            headers.append((claude.SERVED_MODEL_HEADER, call.model))
+        return headers + list(self.gate.origin_headers(call.headers))
+
     async def serve(self, call: ClaudeCall) -> dict[str, Any] | None:
-        """The answer's body; None when the client left before it."""
+        """The answer's body; None when the client left before it, or its answer was streamed."""
         if not self.gate.allows(call.state, call.peer, call.method, call.path):
             sentence = self.gate.refusal(call.state)["error"]["message"]
             self.gate.log(f"refused {call.method} {call.path} ({call.state.get('run')})")
@@ -224,11 +248,17 @@ class ModelGateClaudeRoute:
 
     async def message(
         self, call: ClaudeCall, record: dict[str, Any], version: str, served: dict[str, str]
-    ) -> dict[str, Any]:
-        """The message for a request that was read: its documents, its mapping, the engine's answer."""
+    ) -> dict[str, Any] | None:
+        """The message for a request that was read: its documents, its mapping, the engine's answer.
+
+        None when the message was streamed.
+        """
         await self.read_pdfs(record)
         chat = Claude.to_chat(record, version, served, call.notes)
         call.model = chat["model"]
+        if chat["stream"]:
+            await self.stream(call, chat)
+            return None
         return Claude.message(await self.generate(call, chat), chat, call.model)
 
     async def body(self, call: ClaudeCall) -> bytes:
@@ -277,67 +307,209 @@ class ModelGateClaudeRoute:
 
     async def engine(self, call: ClaudeCall, chat: dict[str, Any]) -> tuple[int, bytes]:
         """One generation request to the engine: its status (0 when it does not answer) and body."""
+        refusal, wire = await self.wire(call, chat)
+        if refusal is not None:
+            return refusal
+        try:
+            async with self.sent(call, wire) as (reader, tap):
+                status, headers = await self.read_head(reader)
+                return status, await self.read_all(self.pieces(reader, headers, tap))
+        except BROKEN:
+            return 0, b""
+
+    async def wire(
+        self, call: ClaudeCall, chat: dict[str, Any]
+    ) -> tuple[tuple[int, bytes] | None, bytes]:
+        """The bytes of a generation request, or the adapters' refusal of it (status and body)."""
         gate = self.gate
         data = json.dumps(chat).encode("utf-8")
         listing = gate.adapters.listing()
         if listing is not None:
             refusal, data, _ = await gate.adapters.rewrite(data, listing)
             if refusal is not None:
-                return refusal[0], json.dumps(refusal[1]).encode("utf-8")
+                return (refusal[0], json.dumps(refusal[1]).encode("utf-8")), b""
         lines = [f"POST {CHAT_PATH} HTTP/1.1".encode(), b"Content-Type: application/json"]
         lines.append(f"Host: {gate.upstream[0]}:{gate.upstream[1]}".encode("latin-1"))
         lines += [name + b": " + value for name, value in call.headers if name in KEPT_HEADERS]
         head = gate.scope_head(b"\r\n".join([*lines, b"", b""]), call.subject)
         key = gate.adapters.key() if listing is not None else None
+        return None, gate.rewrite_head(head, key, len(data)) + data
+
+    @contextlib.asynccontextmanager
+    async def sent(
+        self, call: ClaudeCall, wire: bytes
+    ) -> AsyncIterator[tuple[asyncio.StreamReader, dict[str, Any] | None]]:
+        """The engine's side of a request that was sent to it, and the tap its usage is read with.
+
+        Leaving it closes the connection, which ends a request that still runs, and logs the usage.
+        """
+        reader, writer = await asyncio.wait_for(
+            asyncio.open_connection(*self.gate.upstream), CONNECT_TIMEOUT_S
+        )
+        tap = self.gate.usage_tap(POST, CHAT_PATH, call.headers)
         try:
-            reader, writer = await asyncio.wait_for(
-                asyncio.open_connection(*gate.upstream), CONNECT_TIMEOUT_S
-            )
-        except (TimeoutError, OSError):
-            return 0, b""
-        tap = gate.usage_tap(POST, CHAT_PATH, call.headers)
-        try:
-            writer.write(gate.rewrite_head(head, key, len(data)) + data)
+            writer.write(wire)
             await writer.drain()
-            status, body = await self.read_answer(reader)
-            if tap is not None:
-                gate.feed_usage(tap, body)
-            return status, body
-        except (OSError, asyncio.IncompleteReadError, asyncio.LimitOverrunError, ValueError):
-            return 0, b""
+            yield reader, tap
         finally:
-            writer.close()  # A request still running is ended by it.
+            writer.close()
             if tap is not None and call.user not in ("", NO_USER):
                 tap["user"] = call.user
-            gate.log_usage(tap)
+            self.gate.log_usage(tap)
 
-    async def read_answer(self, reader: asyncio.StreamReader) -> tuple[int, bytes]:
-        """The engine's status and whole body, however the body is delimited."""
+    @classmethod
+    async def read_head(cls, reader: asyncio.StreamReader) -> tuple[int, list[tuple[bytes, bytes]]]:
+        """The status and the headers of the engine's answer."""
         while True:
-            lines = (await reader.readuntil(b"\r\n\r\n")).split(b"\r\n")
+            lines = (await reader.readuntil(b"\r\n\r\n")).split(CRLF)
             status = int(lines[0].split(b" ", 2)[1])
             if status >= HTTP_OK:
-                break
-        pairs = [line.partition(b":") for line in lines[1:] if line]
-        headers = [(name.strip().lower(), value.strip()) for name, _, value in pairs]
-        framing = self.gate.framing(headers)
-        if (
-            framing[0] == gate_adapters.FRAMING_LENGTH
-            or framing[0] == gate_adapters.FRAMING_CHUNKED
-        ):
-            read = gate_adapters.ModelGateAdapters.read_body
-            body = await read(reader, framing, ANSWER_LIMIT)
-            if body is None:
-                raise ValueError("the engine's answer is too large")
-            return status, body
-        if (b"content-length", b"0") in headers:
-            return status, b""
+                pairs = [line.partition(b":") for line in lines[1:] if line]
+                return status, [(name.strip().lower(), value.strip()) for name, _, value in pairs]
+
+    async def pieces(
+        self,
+        reader: asyncio.StreamReader,
+        headers: list[tuple[bytes, bytes]],
+        tap: dict[str, Any] | None,
+    ) -> AsyncIterator[bytes]:
+        """The body of the engine's answer as it arrives, however it is delimited."""
+        kind, left = self.gate.framing(headers)
+        chunked = kind == gate_adapters.FRAMING_CHUNKED
+        endless = not chunked and dict(headers).get(b"content-length") is None
+        while chunked or endless or left:
+            if chunked:
+                size = int((await reader.readuntil(CRLF)).split(b";", 1)[0], 16)
+                piece = (await reader.readexactly(size + len(CRLF)))[:size] if size else b""
+            else:
+                piece = await reader.read(PIECE if endless else min(left, PIECE))
+                left -= 0 if endless else len(piece)
+                if not piece and not endless:
+                    raise asyncio.IncompleteReadError(b"", left)
+            if not piece:
+                return
+            if tap is not None:
+                self.gate.feed_usage(tap, piece)
+            yield piece
+
+    @classmethod
+    async def read_all(cls, pieces: AsyncIterator[bytes]) -> bytes:
+        """A whole body."""
         parts = bytearray()
-        while part := await reader.read(1 << 16):
-            parts += part
+        async for piece in pieces:
+            parts += piece
             if len(parts) > ANSWER_LIMIT:
                 raise ValueError("the engine's answer is too large")
-        return status, bytes(parts)
+        return bytes(parts)
+
+    # -- streaming -----------------------------------------------------------------------------
+
+    async def stream(self, call: ClaudeCall, chat: dict[str, Any]) -> None:
+        """Streams the engine's answer as the API's events (§3.2).
+
+        Raises:
+            ClaudeError: For an error before the first event; a later one is an event (CL-9).
+        """
+        call.stream = ClaudeStream(chat, call.model)
+        try:
+            room = await self.relay(call, chat)
+            if room is not None:
+                await self.relay(call, chat | {"max_tokens": room})
+        except BROKEN:
+            await self.fail(call, Claude.engine_error(0, b""))
+        except ClaudeError as error:
+            await self.fail(call, error)
+
+    async def fail(self, call: ClaudeCall, error: Any) -> None:  # noqa: ANN401 - a ClaudeError
+        """Ends a stream with an error; one that has not started is refused as any request is."""
+        if not call.streaming:
+            raise error
+        with contextlib.suppress(OSError):  # The client may be what broke.
+            await self.send(call, [ClaudeStream.error(error, call.request_id)])
+
+    async def relay(self, call: ClaudeCall, chat: dict[str, Any]) -> int | None:
+        """One request to the engine, its answer passed on as it comes.
+
+        Returns:
+            int | None: The room left, when the engine refused a larger `max_tokens` before anything
+            was sent to the client; None when the whole answer was sent.
+        """
+        refusal, wire = await self.wire(call, chat)
+        if refusal is not None:
+            raise Claude.engine_error(*refusal)
+        async with self.sent(call, wire) as (reader, tap):
+            status, headers = await self.patiently(call, self.read_head(reader))
+            pieces = self.pieces(reader, headers, tap)
+            if status != HTTP_OK:
+                return self.refused(call, chat, status, await self.read_all(pieces))
+            await self.send(call, [])
+            await self.pass_on(call, pieces)
+        return None
+
+    async def pass_on(self, call: ClaudeCall, pieces: AsyncIterator[bytes]) -> None:
+        """Sends the events of each chunk of the engine's stream as it comes, then the last ones."""
+        async with contextlib.aclosing(self.lines(pieces)) as lines:
+            while (line := await self.patiently(call, anext(lines, None))) is not None:
+                chunk = ClaudeStream.read_line(line)
+                events = call.stream.feed(chunk) if chunk is not None else []
+                if events:
+                    await self.send(call, events)
+        await self.send(call, call.stream.finish())
+
+    @classmethod
+    def refused(cls, call: ClaudeCall, chat: dict[str, Any], status: int, body: bytes) -> int:
+        """The room left, when a smaller `max_tokens` is all a refused request needs.
+
+        Raises:
+            ClaudeError: For any other refusal, and once the client has had an event (CL-9).
+        """
+        room = Claude.room_left(status, body)
+        if room is None or room >= chat["max_tokens"] or call.streaming:
+            raise Claude.engine_error(status, body)
+        return room
+
+    @classmethod
+    async def lines(cls, pieces: AsyncIterator[bytes]) -> AsyncGenerator[bytes, None]:
+        """The lines of the engine's stream, of any length up to the answer's limit."""
+        held = bytearray()
+        async for piece in pieces:
+            *whole, rest = piece.split(b"\n")
+            for line in whole:
+                yield bytes(held + line)
+                held.clear()
+            held += rest
+            if len(held) > ANSWER_LIMIT:
+                raise ValueError("the engine's answer is too large")
+        if held:
+            yield bytes(held)
+
+    async def patiently(self, call: ClaudeCall, work: Awaitable[Any]) -> Any:  # noqa: ANN401 - the work's result
+        """The work's result, the client told meanwhile that its request is being worked on."""
+        task = asyncio.ensure_future(work)
+        try:
+            while True:
+                wait = PING_S if call.streaming else ACCEPT_WAIT_S
+                done, _ = await asyncio.wait((task,), timeout=wait)
+                if done:
+                    return task.result()
+                await self.send(call, [ClaudeStream.ping()] if call.streaming else [])
+        finally:
+            if not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
+    async def send(self, call: ClaudeCall, events: list[dict[str, Any]]) -> None:
+        """Writes events at once, after the answer's head and `message_start` when they are first."""
+        data = b"".join(ClaudeStream.encode(event) for event in events)
+        if not call.streaming:
+            call.streaming = True
+            lines = ["HTTP/1.1 200 OK", "Content-Type: text/event-stream; charset=utf-8"]
+            lines += ["Cache-Control: no-cache", "X-Accel-Buffering: no", "Connection: close"]
+            lines += [f"{name}: {value}" for name, value in self.answer_headers(call)]
+            head = ("\r\n".join(lines) + "\r\n\r\n").encode("latin-1")
+            data = head + ClaudeStream.encode(call.stream.start()) + data
+        call.writer.write(data)
+        await call.writer.drain()
 
     # -- documents -----------------------------------------------------------------------------
 

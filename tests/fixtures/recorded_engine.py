@@ -40,6 +40,30 @@ def completion(message=None, finish="stop", usage=None, **choice):
     }
 
 
+def chunks(*deltas, finish="stop", usage=None, **choice):
+    """A streamed chat completion as ragon-serve writes one: a chunk a delta, the end, the usage.
+
+    A number among the deltas is a pause of that many seconds.
+    """
+
+    def chunk(choices, **more):
+        head = {"id": "chatcmpl-1", "object": "chat.completion.chunk", "created": 1}
+        return {**head, "model": MODEL, "choices": choices, **more}
+
+    end = {"index": 0, "delta": {}, "finish_reason": finish, **choice}
+    counts = completion(usage=usage)["usage"]
+    return [
+        *(
+            chunk([{"index": 0, "delta": delta, "finish_reason": None}])
+            if isinstance(delta, dict)
+            else delta
+            for delta in deltas
+        ),
+        chunk([end]),
+        chunk([], usage=counts),
+    ]
+
+
 class RecordedEngineHandler(BaseHTTPRequestHandler):
     """One request of the recorded engine."""
 
@@ -75,7 +99,36 @@ class RecordedEngineHandler(BaseHTTPRequestHandler):
             self.server.left.set() if self.connection.recv(1) == b"" else None
             self.close_connection = True
             return
+        if status == 200 and body and body.get("stream"):
+            self.stream(answer if isinstance(answer, list) else chunks({"content": REPLY}))
+            return
         self.reply(status, answer)
+
+    def stream(self, parts):
+        """Plays a stream: a dict is an event, bytes go out as they are, a number is a pause.
+
+        A list that ends with None breaks the connection there instead of ending the answer.
+        """
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Transfer-Encoding", "chunked")
+        self.end_headers()
+        self.close_connection = True
+        try:
+            if all(self.play(part) for part in [*parts, b"data: [DONE]\n\n"]):
+                self.wfile.write(b"0\r\n\r\n")
+        except OSError:
+            self.server.left.set()
+
+    def play(self, part):
+        """One part of a stream; False when the answer breaks off there."""
+        if part is None:
+            return False
+        if isinstance(part, (int, float)):
+            return not self.server.stopping.wait(part)
+        data = part if isinstance(part, bytes) else b"data: %b\n\n" % json.dumps(part).encode()
+        self.wfile.write(b"%x\r\n%b\r\n" % (len(data), data))
+        return True
 
 
 class RecordedEngine:
@@ -87,6 +140,7 @@ class RecordedEngine:
         self.server.seen = []
         self.server.queued = []
         self.server.left = threading.Event()
+        self.server.stopping = threading.Event()
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
 
     @property
@@ -114,5 +168,6 @@ class RecordedEngine:
         return self
 
     def stop(self):
+        self.server.stopping.set()
         self.server.shutdown()
         self.server.server_close()

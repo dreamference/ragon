@@ -82,7 +82,13 @@ CLOUD_SOURCE: Final[Path] = Path(__file__).with_name("model_gate_cloud.py")
 # Claude's Messages API (`[features] claude_api`) and the PDF reader it starts, copied too.
 CLAUDE_SOURCES: Final[tuple[Path, ...]] = tuple(
     Path(__file__).with_name(name)
-    for name in ("model_gate_claude.py", "model_gate_claude_route.py", "model_gate_pdf.py")
+    for name in (
+        "model_gate_claude.py",
+        "model_gate_claude_route.py",
+        "model_gate_claude_stream.py",
+        "model_gate_claude_tools.py",
+        "model_gate_pdf.py",
+    )
 )
 # PDFium as `ragon-admin docs setup` installs it, under each system's name for it.
 PDFIUM_NAMES: Final[tuple[str, ...]] = ("libpdfium.so", "libpdfium.dylib", "pdfium.dll")

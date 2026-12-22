@@ -10,12 +10,19 @@ function of its arguments; the gate does the reading, the sign-in and the call t
 - the model list and one model in the API's shape (`model_page`, `model_info`).
 """
 
+import importlib
 import json
 import re
 import secrets
 import time
 from collections.abc import Iterable, Iterator
 from typing import Any, Final
+
+try:
+    client_tools = importlib.import_module("dreamference.vllm_server.model_gate_claude_tools")
+except ImportError:
+    client_tools = importlib.import_module("model_gate_claude_tools")
+ClaudeTools = client_tools.ModelGateClaudeTools
 
 MESSAGES_PATH: Final[str] = "/v1/messages"
 MODELS_PATH: Final[str] = "/v1/models"
@@ -71,6 +78,16 @@ CITATIONS: Final[str] = "citations"
 CONTENT: Final[str] = "content"
 TOP_K: Final[str] = "top_k"
 SCHEMA_OBJECT: Final[str] = "object"
+# Fields of a tool with no effect here: the node has no cache breakpoints, runs no code that could
+# call a tool, offers every tool from the start and streams an input as the engine writes it.
+IDLE_TOOL_FIELDS: Final[tuple[str, ...]] = (
+    CACHE_CONTROL,
+    "allowed_callers",
+    "defer_loading",
+    "eager_input_streaming",
+    "max_characters",
+)
+INPUT_EXAMPLES: Final[str] = "input_examples"
 CUSTOM_TOOL: Final[str] = "custom"
 BASE64: Final[str] = "base64"
 JSON_SCHEMA: Final[str] = "json_schema"
@@ -104,6 +121,7 @@ TOOL_NAME: Final[re.Pattern[str]] = re.compile(r"[a-zA-Z0-9_-]{1,128}")
 CHOICE_TOOL: Final[str] = "tool"
 CHOICES: Final[dict[str, str]] = {"auto": "auto", "any": "required", "none": "none"}
 
+UNREADABLE_CALL: Final[str] = "The model made a tool call the node cannot read."
 FINISH_LENGTH: Final[str] = "length"
 FINISH_STOP: Final[str] = "stop"
 # The engines' sentences for a prompt that does not fit: the window, then the prompt's tokens.
@@ -276,15 +294,15 @@ class ModelGateClaude:
         stream = record.get("stream")
         if stream is not None and not isinstance(stream, bool):
             raise ClaudeError(INVALID, "stream: Input should be a valid boolean")
-        if stream:
-            raise ClaudeError(INVALID, "stream: this node does not stream Messages answers yet")
         chat: dict[str, Any] = {
             "model": cls.model(record, served, notes),
             "max_tokens": cls.max_tokens(record),
             "messages": cls.system(record.get("system"), notes)
             + cls.turns(record.get("messages"), version, notes),
-            "stream": False,
+            "stream": bool(stream),
         }
+        if stream:
+            chat["stream_options"] = {"include_usage": True}
         if chat["messages"][-1]["role"] == ROLE_ASSISTANT:
             # The API continues a trailing assistant turn; an engine without the switch starts a new one.
             chat["continue_final_message"] = True
@@ -394,17 +412,8 @@ class ModelGateClaude:
                     INVALID, "tool_choice: may only be specified while providing tools"
                 )
             return {}
-        functions = []
-        for index, tool in enumerate(tools):
-            if not isinstance(tool, dict):
-                raise ClaudeError(INVALID, f"tools.{index}: Input should be an object")
-            if CACHE_CONTROL in tool:
-                notes.ignore(CACHE_CONTROL)
-            kind = tool.get("type")
-            if kind in (None, CUSTOM_TOOL):
-                functions.append(cls.function(index, tool))
-            else:
-                notes.ignore(str(kind))
+        offered = [cls.offered(index, tool, notes) for index, tool in enumerate(tools)]
+        functions = [entry for entry in offered if entry is not None]
         names = [entry["function"]["name"] for entry in functions]
         if len(set(names)) != len(names):
             raise ClaudeError(INVALID, "tools: Tool names must be unique.")
@@ -412,7 +421,35 @@ class ModelGateClaude:
         return {"tools": functions, **chosen} if functions else {}
 
     @classmethod
-    def function(cls, index: int, tool: dict[str, Any]) -> dict[str, Any]:
+    def offered(cls, index: int, tool: object, notes: ClaudeNotes) -> dict[str, Any] | None:
+        """One tool as the engine's function; None for a type the node does not have."""
+        if not isinstance(tool, dict):
+            raise ClaudeError(INVALID, f"tools.{index}: Input should be an object")
+        for name in IDLE_TOOL_FIELDS:
+            if tool.get(name) is not None:
+                notes.ignore(name)
+        kind = tool.get("type")
+        if kind in (None, CUSTOM_TOOL):
+            return cls.function(index, tool, notes)
+        if ClaudeTools.name(kind) is None:
+            notes.ignore(str(kind))
+            return None
+        notes.map(str(kind))
+        return cls.function(index, cls.client_tool(index, tool), notes)
+
+    @classmethod
+    def client_tool(cls, index: int, tool: dict[str, Any]) -> dict[str, Any]:
+        """A tool type the API defines, with the description and schema it stands for (§5.2)."""
+        name = ClaudeTools.name(tool["type"])
+        if tool.get("name") != name:
+            raise ClaudeError(
+                INVALID, f"tools.{index}.{tool['type']}.name: Input should be '{name}'"
+            )
+        description, schema = ClaudeTools.definition(tool)
+        return {**tool, "description": description, "input_schema": schema}
+
+    @classmethod
+    def function(cls, index: int, tool: dict[str, Any], notes: ClaudeNotes) -> dict[str, Any]:
         """One tool definition as the engine's function, its schema unchanged."""
         name = tool.get("name")
         if not isinstance(name, str) or TOOL_NAME.fullmatch(name) is None:
@@ -425,8 +462,15 @@ class ModelGateClaude:
                 INVALID, f"tools.{index}.input_schema: expected a JSON schema of type object"
             )
         function: dict[str, Any] = {"name": name, "parameters": schema}
-        if isinstance(tool.get("description"), str):
-            function["description"] = tool["description"]
+        description = tool.get("description")
+        described = [description] if isinstance(description, str) else []
+        examples = tool.get(INPUT_EXAMPLES)
+        if isinstance(examples, list) and examples:
+            notes.map(INPUT_EXAMPLES)
+            shown = "\n".join(json.dumps(example, ensure_ascii=False) for example in examples)
+            described.append(f"Examples of its input:\n{shown}")
+        if described:
+            function["description"] = "\n\n".join(described)
         if isinstance(tool.get("strict"), bool):
             function["strict"] = tool["strict"]
         return {"type": "function", "function": function}
@@ -735,15 +779,26 @@ class ModelGateClaude:
         if isinstance(spoken.get("content"), str) and spoken["content"]:
             content.append({"type": TEXT, "text": spoken["content"], "citations": None})
         content += cls.tool_uses(spoken.get("tool_calls"), cut)
-        reason, sequence = cls.stop(choice, chat, counts["output_tokens"], content)
+        stopped = cls.stop(choice, chat, counts["output_tokens"], content)
+        return cls.envelope(model, content, stopped, counts)
+
+    @classmethod
+    def envelope(
+        cls,
+        model: str,
+        content: list[dict[str, Any]],
+        stopped: tuple[str | None, str | None],
+        counts: dict[str, Any],
+    ) -> dict[str, Any]:
+        """A message of the API: its content, why it stopped (reason and sequence), its usage."""
         return {
             "id": f"msg_{secrets.token_hex(12)}",
             "type": "message",
             "role": ROLE_ASSISTANT,
             "model": model,
             "content": content,
-            "stop_reason": reason,
-            "stop_sequence": sequence,
+            "stop_reason": stopped[0],
+            "stop_sequence": stopped[1],
             "stop_details": None,
             "container": None,
             "usage": counts,
@@ -761,11 +816,15 @@ class ModelGateClaude:
             except (KeyError, TypeError, ValueError, RecursionError):
                 given = name = None
             if isinstance(given, dict) and isinstance(name, str):
-                identifier = f"toolu_{secrets.token_hex(12)}"
-                out.append({"type": TOOL_USE, "id": identifier, "name": name, "input": given})
+                out.append({"type": TOOL_USE, "id": cls.tool_id(), "name": name, "input": given})
             elif not cut:
-                raise ClaudeError(API, "The model made a tool call the node cannot read.")
+                raise ClaudeError(API, UNREADABLE_CALL)
         return out
+
+    @classmethod
+    def tool_id(cls) -> str:
+        """The id of a new `tool_use` block."""
+        return f"toolu_{secrets.token_hex(12)}"
 
     @classmethod
     def stop(
