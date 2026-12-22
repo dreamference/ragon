@@ -10,7 +10,7 @@
 
 use std::ffi::OsString;
 use std::fs;
-use std::io::{BufRead, IsTerminal, Write};
+use std::io::{self, BufRead, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 
 use crate::bundle;
@@ -280,14 +280,14 @@ impl OfficeInstaller {
     }
 
     /// Takes `--from <file>`: checks its digest, refuses a mismatch, and returns its kind.
-    fn local(&self, file: &Path, sha256: Option<&str>) -> Result<(PathBuf, Kind), String> {
+    fn local(&self, file: &Path, sha256: Option<&str>, staging: Option<&Path>) -> Result<(PathBuf, Kind), String> {
         if !file.is_file() {
             return Err(format!("{} is not a file", file.display()));
         }
         let name = file.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
         let kind = self.kind_of(&name)?;
-        let pinned = self.pins.iter().find(|pin| pin.file_name() == name).map(|pin| pin.sha256.as_str());
-        let expected = match (sha256, pinned) {
+        let pin = self.pins.iter().find(|pin| pin.file_name() == name);
+        let expected = match (sha256, pin.map(|pin| pin.sha256.as_str())) {
             (Some(given), Some(found)) if given != found => {
                 return Err("--sha256 disagrees with the digest this release pins for that file".to_string());
             }
@@ -295,11 +295,35 @@ impl OfficeInstaller {
             (None, Some(found)) => found,
             (None, None) => return Err(format!("no checksum for {name}: pass --sha256 <hex>")),
         };
-        let actual = fetch::sha256_file(file).map_err(|error| format!("{}: {error}", file.display()))?;
+        let installer = if let Some(dir) = staging {
+            const MAX_LOCAL_INSTALLER_BYTES: u64 = 1024 * 1024 * 1024;
+            let limit = pin.map_or(MAX_LOCAL_INSTALLER_BYTES, |pin| pin.bytes);
+            bundle::create_private_dir_all(dir).map_err(|error| error.to_string())?;
+            let copy = dir.join(name);
+            let mut options = fs::OpenOptions::new();
+            options.read(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.custom_flags(libc::O_NONBLOCK);
+            }
+            let opened = options.open(file).map_err(|error| error.to_string())?;
+            if !opened.metadata().map_err(|error| error.to_string())?.is_file() {
+                return Err("the installer must be a regular file".to_string());
+            }
+            let mut output = fs::File::create_new(&copy).map_err(|error| error.to_string())?;
+            if io::copy(&mut opened.take(limit + 1), &mut output).map_err(|error| error.to_string())? > limit {
+                return Err(format!("the installer exceeds the {limit}-byte limit"));
+            }
+            copy
+        } else {
+            file.to_path_buf()
+        };
+        let actual = fetch::sha256_file(&installer).map_err(|error| format!("{}: {error}", file.display()))?;
         if actual != expected {
             return Err(format!("{} does not match its checksum; nothing was installed", file.display()));
         }
-        Ok((file.to_path_buf(), kind))
+        Ok((installer, kind))
     }
 
     /// Downloads the pinned file into `dir` (consent first) and returns it.
@@ -398,7 +422,7 @@ impl OfficeInstaller {
         fs::remove_dir_all(&unpacked).map_err(|error| error.to_string())
     }
 
-    fn install_mac(&self, root: &Path, dmg: &Path) -> Result<(), String> {
+    fn install_mac(&self, root: &Path, dmg: &Path, stage: bool) -> Result<(), String> {
         let apps = self.platform.home.join("Applications");
         let dest = apps.join("LibreOffice.app");
         let mount = root.join("office.mount");
@@ -408,6 +432,15 @@ impl OfficeInstaller {
         }
         self.commands.run("hdiutil", &mac_attach_args(dmg, &mount))?;
         let copied = (|| {
+            if stage {
+                let staging = tempfile::Builder::new().prefix(".ragon-office-").tempdir_in(&apps).map_err(|error| error.to_string())?;
+                let bundle = staging.path().join("LibreOffice.app");
+                self.commands.run("ditto", &[mount.join("LibreOffice.app").into(), (&bundle).into()])?;
+                if !bundle.join("Contents/MacOS/soffice").is_file() {
+                    return Err("the staged application holds no soffice".to_string());
+                }
+                return promote_mac_bundle(&bundle, &dest).map_err(|error| error.to_string());
+            }
             if dest.exists() {
                 fs::remove_dir_all(&dest).map_err(|error| format!("could not replace {}: {error}", dest.display()))?;
             }
@@ -428,20 +461,50 @@ impl OfficeInstaller {
     }
 }
 
+fn promote_mac_bundle(staged: &Path, dest: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(dest) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => fs::rename(staged, dest),
+        Err(error) => Err(error),
+        Ok(meta) if !meta.is_dir() => Err(io::Error::other("the Office destination is not a directory")),
+        Ok(_) => swap_mac_bundles(staged, dest),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn swap_mac_bundles(staged: &Path, dest: &Path) -> io::Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    let staged = CString::new(staged.as_os_str().as_bytes())?;
+    let dest = CString::new(dest.as_os_str().as_bytes())?;
+    // SAFETY: Both paths are live C strings for the duration of this synchronous call.
+    if unsafe { libc::renamex_np(staged.as_ptr(), dest.as_ptr(), libc::RENAME_SWAP) } == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn swap_mac_bundles(_staged: &Path, _dest: &Path) -> io::Result<()> {
+    Err(io::Error::new(io::ErrorKind::Unsupported, "replacing a macOS application requires macOS"))
+}
+
 impl OfficeSource for OfficeInstaller {
     fn acquire(&self, env: &Env, desk_root: &Path, request: &OfficeRequest) -> Result<(), String> {
         let _lock = SetupLock::take(&env.codex_home)?;
+        let stage = crate::desk_work_enabled(&self.platform.home);
         let download_dir = desk_root.join("office.download");
         let _ = fs::remove_dir_all(&download_dir);
         let outcome = (|| {
             let (file, kind) = match &request.from {
-                Some(from) => self.local(from, request.sha256.as_deref())?,
+                Some(from) => self.local(from, request.sha256.as_deref(), stage.then_some(download_dir.as_path()))?,
                 None => self.download(env, request, &download_dir)?,
             };
             fs::create_dir_all(desk_root).map_err(|error| error.to_string())?;
             match self.platform.os {
                 Os::Linux => self.install_linux(desk_root, &file, kind)?,
-                Os::Mac => self.install_mac(desk_root, &file)?,
+                Os::Mac => self.install_mac(desk_root, &file, stage)?,
                 Os::Windows => self.install_windows(&file)?,
             }
             let installed = if kind == Kind::AppImage {

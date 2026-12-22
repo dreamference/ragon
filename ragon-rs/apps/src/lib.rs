@@ -30,6 +30,18 @@ pub const ENV_SWITCH: &str = "DREAMFERENCE_RAGON_APPS";
 /// The command that starts the service when `/status` does not answer.
 pub const START_HINT: &str = "ragon-admin google start";
 
+/// Reads the desk feature switch from the primary user's configuration.
+pub fn desk_work_enabled(config: Option<&std::path::Path>) -> bool {
+    config.and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|text| text.trim_start_matches('\u{feff}').parse::<toml::Table>().ok())
+        .is_some_and(|table| desk_work_enabled_in(&table))
+}
+
+/// Whether the primary's parsed configuration opts into the desk features.
+pub fn desk_work_enabled_in(config: &toml::Table) -> bool {
+    config.get("features").and_then(|features| features.get("desk_work")).and_then(toml::Value::as_bool) == Some(true)
+}
+
 /// One of Ragon's apps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum App {

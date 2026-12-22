@@ -6,6 +6,7 @@ import subprocess
 import sys
 import sysconfig
 import tempfile
+import tomllib
 from pathlib import Path
 
 BIN = Path(__file__).resolve().parent
@@ -173,17 +174,37 @@ def docs_command() -> Path | None:
     )
 
 
+def desk_work_enabled() -> bool:
+    """Read the primary user's default-off desk feature switch."""
+    config = Path.home() / ".config" / "dreamference" / "config.toml"
+    try:
+        features = tomllib.loads(config.read_text(encoding="utf-8-sig")).get("features")
+    except (OSError, ValueError):
+        return False
+    return isinstance(features, dict) and features.get("desk_work") is True
+
+
 def office_command() -> Path | None:
     """Resolve the installed office suite for the current host."""
     candidates = [ROOT / "office" / ("soffice.exe" if WINDOWS else "soffice")]
     if sys.platform == "linux":
         candidates.append(ROOT / "office" / "LibreOffice.AppImage")
     elif sys.platform == "darwin":
+        if desk_work_enabled():
+            candidates.append(
+                ROOT / "office" / "LibreOffice.app" / "Contents" / "MacOS" / "soffice"
+            )
         candidates.extend(
             directory / "LibreOffice.app" / "Contents" / "MacOS" / "soffice"
             for directory in (Path.home() / "Applications", Path("/Applications"))
         )
     elif WINDOWS:
+        if desk_work_enabled():
+            candidates.append(ROOT / "office" / "program" / "soffice.exe")
+            if base := os.environ.get("LOCALAPPDATA"):
+                candidates.append(
+                    Path(base) / "Programs" / "LibreOffice" / "program" / "soffice.exe"
+                )
         for folder in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"):
             if base := os.environ.get(folder):
                 candidates.append(Path(base) / "LibreOffice" / "program" / "soffice.exe")

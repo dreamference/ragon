@@ -26,6 +26,8 @@ reqwest = { version = "0.12", default-features = false, features = ["blocking", 
 tar = { version = "0.4.45", default-features = false }
 zip = { version = "2.4.2", default-features = false, features = ["deflate"] }
 zstd = "0.13"
+tempfile = "3.23.0"
+toml = "0.9.5"
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["fs"] }
@@ -33,6 +35,3 @@ libc = "0.2.182"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 landlock = "0.4.4"
-
-[dev-dependencies]
-tempfile = "3.23.0"

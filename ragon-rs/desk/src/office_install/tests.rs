@@ -88,6 +88,38 @@ fn consent() -> OfficeRequest {
 }
 
 #[test]
+fn the_desk_switch_stages_and_bounds_local_office_installers() {
+    for enabled in [false, true] {
+        let home = tempfile::tempdir().unwrap();
+        let package = home.path().join(TARBALL);
+        let fixture = b"pretend archive";
+        fs::write(&package, fixture).unwrap();
+        let mut pin = pin_for(Os::Linux, Kind::DebTarball, TARBALL, fixture, "https://example.test");
+        pin.bytes = fixture.len() as u64 - 1;
+        let (installer, log) = installer(Os::Linux, home.path(), vec![pin], linux_tools(), never_asked);
+        if enabled {
+            let config = installer.platform.home.join(".config/dreamference/config.toml");
+            fs::create_dir_all(config.parent().unwrap()).unwrap();
+            fs::write(config, "[features]\\ndesk_work = true\\n").unwrap();
+        }
+        let env = env_without_network(home.path(), true);
+        let request = OfficeRequest {
+            from: Some(package.clone()),
+            ..consent()
+        };
+        let acquired = installer.acquire(&env, &home.path().join("desk"), &request);
+        if enabled {
+            assert!(acquired.unwrap_err().contains("byte limit"));
+            assert!(log.borrow().is_empty());
+        } else {
+            assert!(acquired.is_ok());
+            assert!(log.borrow()[0].contains(&package.to_string_lossy().to_string()));
+        }
+        assert!(!home.path().join("desk/office.download").exists());
+    }
+}
+
+#[test]
 fn the_pins_cover_every_platform_with_https_and_a_digest() {
     let pins = official_pins();
     for (os, arch) in [(Os::Linux, Arch::X86_64), (Os::Linux, Arch::Aarch64), (Os::Mac, Arch::Aarch64), (Os::Mac, Arch::X86_64), (Os::Windows, Arch::X86_64)] {
@@ -258,7 +290,7 @@ fn from_a_pinned_file_needs_no_sha256_and_a_disagreeing_one_is_refused() {
     // The pinned digest does not match these bytes.
     assert_eq!(run(&off, &installer, &OfficeRequest { from: Some(file.clone()), ..OfficeRequest::default() }), 1);
     let disagreeing = OfficeRequest { from: Some(file), sha256: Some(sha256_hex(b"not the real archive")), ..OfficeRequest::default() };
-    assert!(installer.local(disagreeing.from.as_ref().unwrap(), disagreeing.sha256.as_deref()).unwrap_err().contains("disagrees"));
+    assert!(installer.local(disagreeing.from.as_ref().unwrap(), disagreeing.sha256.as_deref(), None).unwrap_err().contains("disagrees"));
     assert!(log.borrow().is_empty());
 }
 
@@ -270,31 +302,43 @@ fn an_installer_for_another_system_or_a_stranger_file_is_refused() {
     for name in ["LibreOffice.dmg", "LibreOffice.msi", "notes.txt"] {
         let file = files.path().join(name);
         fs::write(&file, b"x").unwrap();
-        assert!(installer.local(&file, Some(&sha256_hex(b"x"))).is_err(), "{name}");
+        assert!(installer.local(&file, Some(&sha256_hex(b"x")), None).is_err(), "{name}");
     }
 }
 
 #[test]
 fn macos_mounts_read_only_copies_into_user_applications_and_always_unmounts() {
-    let dmg = b"pretend dmg";
-    let name = "LibreOffice_26.8.3_MacOS_aarch64.dmg";
-    let server = serving(name, dmg);
-    let home = tempfile::tempdir().unwrap();
-    let apps_soffice = home.path().join("user/Applications/LibreOffice.app/Contents/MacOS/soffice");
-    let copy_to = apps_soffice.clone();
-    let behaviour: Behaviour = Box::new(move |program, _| {
-        if program == "ditto" {
-            touch(&copy_to);
+    for enabled in [false, true] {
+        let dmg = b"pretend dmg";
+        let name = "LibreOffice_26.8.3_MacOS_aarch64.dmg";
+        let server = serving(name, dmg);
+        let home = tempfile::tempdir().unwrap();
+        let apps = home.path().join("user/Applications");
+        let installed = apps.join("LibreOffice.app");
+        let expected = installed.clone();
+        let soffice = "Contents/MacOS/soffice";
+        let behaviour: Behaviour = Box::new(move |program, args| {
+            if program == "ditto" {
+                let copy_to = PathBuf::from(&args[1]);
+                assert_eq!(copy_to != expected, enabled);
+                assert!(copy_to.starts_with(&apps));
+                touch(&copy_to.join(soffice));
+            }
+            Ok(())
+        });
+        let pins = vec![pin_for(Os::Mac, Kind::Dmg, name, dmg, &server.base)];
+        let (installer, log) = installer(Os::Mac, home.path(), pins, behaviour, yes);
+        if enabled {
+            let config = installer.platform.home.join(".config/dreamference/config.toml");
+            fs::create_dir_all(config.parent().unwrap()).unwrap();
+            fs::write(config, "[features]\\ndesk_work = true\\n").unwrap();
         }
-        Ok(())
-    });
-    let pins = vec![pin_for(Os::Mac, Kind::Dmg, name, dmg, &server.base)];
-    let (installer, log) = installer(Os::Mac, home.path(), pins, behaviour, yes);
-    assert_eq!(run(&env(home.path(), false, &server.base), &installer, &OfficeRequest::default()), 0);
-    assert!(apps_soffice.is_file());
-    let log = log.borrow();
-    assert!(log[0].starts_with("hdiutil attach -nobrowse -readonly"), "{log:?}");
-    assert!(log[1].starts_with("ditto ") && log[2].starts_with("hdiutil detach "), "{log:?}");
+        assert_eq!(run(&env(home.path(), false, &server.base), &installer, &OfficeRequest::default()), 0);
+        assert!(installed.join(soffice).is_file());
+        let log = log.borrow();
+        assert!(log[0].starts_with("hdiutil attach -nobrowse -readonly"), "{log:?}");
+        assert!(log[1].starts_with("ditto ") && log[2].starts_with("hdiutil detach "), "{log:?}");
+    }
 }
 
 #[test]
