@@ -589,6 +589,7 @@ def _admin_entrypoint_script(python_exe: str) -> str:
         "if os.environ.get('RAGON_TEST_LEGACY_NIGHT_ENABLE') == '1':\n"
         "    from dreamference.night_shift import NightShiftScheduler\n"
         "    NightShiftScheduler._uses_automations = classmethod(lambda cls: False)\n"
+        f"    NightShiftScheduler.admin_executable = classmethod(lambda cls: {ADMIN!r})\n"
         "from dreamference.cli import main\n"
         "main()\n"
     )
@@ -938,7 +939,7 @@ cfg_dir.mkdir(parents=True, exist_ok=True)
 # Place `ragon` symlink at ~/.local/bin/ragon pointing to /work/fake-ragon for AirgappedResolver.
 (home / ".local" / "bin" / "ragon").symlink_to(fake_ragon)
 
-task_id = "test-timer-task"
+task_id = "20000101-0130-tmr"
 tasks_dir = home / ".ragon" / "night" / "tasks"
 tasks_dir.mkdir(parents=True, exist_ok=True)
 task_doc = {
