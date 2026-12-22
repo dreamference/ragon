@@ -8,7 +8,9 @@ real loopback WebSocket into `ModelGateControl`, the accounts service replaced b
 import asyncio
 import base64
 import json
+import re
 import threading
+from pathlib import Path
 
 from dreamference.vllm_server import model_gate_control as control_module
 from dreamference.vllm_server import model_gate_router as router
@@ -508,6 +510,10 @@ def test_desktop_requires_its_paired_device_credential_and_revokes_the_live_stre
         )[0] == 200
         assert await recv(client) is None
         assert (await attach(port, "tok-device", paired_client=device["client_token"]))[0] == 403
+        # Leaving the device header out is no way back in: not by naming the host, not by default.
+        for bearer in ("tok-device", "tok-owner"):
+            assert (await attach(port, bearer, watch=record.server_id))[0] == 403
+            assert (await attach(port, bearer))[0] == 418
         assert (await http(port, "GET", environment_url, "tok-owner"))[1]["items"] == []
 
     run(body, desktop=True)
@@ -536,5 +542,23 @@ def test_disabling_the_desktop_disconnects_a_paired_device_and_a_stopped_host_re
                 body={"manual_pairing_code": unclaimed["manual_pairing_code"]},
             )
         )[0] == 404
+
+    run(body, desktop=True)
+
+
+def test_the_desktop_accepts_every_manual_code_the_relay_issues():
+    source = Path(__file__).resolve().parents[1] / "desktop/electron/src/remote-sessions.ts"
+    pattern = re.search(r"^export const PAIRING_CODE = /(.+)/i;$", source.read_text(), re.M)
+    assert pattern is not None
+    accepted = re.compile(pattern[1], re.IGNORECASE)
+
+    async def body(control, accounts, host, record, server, port):
+        digits = 0
+        for _ in range(200):
+            code = control.hosts.pair(record, {"manual_code": True})["manual_pairing_code"]
+            digits += any(ch.isdigit() for ch in code)
+            # The desktop drops spaces and dashes before the match, as the relay's lookup does.
+            assert accepted.fullmatch(re.sub(r"[\s-]", "", code)), code
+        assert digits
 
     run(body, desktop=True)
