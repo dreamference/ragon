@@ -27,19 +27,21 @@ from __future__ import annotations
 
 import argparse
 import base64
-from collections.abc import Callable
 import datetime
 import hashlib
 import ipaddress
 import json
 import re
 import secrets
+import select
 import shlex
 import shutil
 import subprocess
 import sys
 import time
 import urllib.parse
+from collections.abc import Callable
+from contextlib import suppress
 from pathlib import Path
 from typing import Any, Final
 
@@ -58,8 +60,8 @@ OVERLAY_SCHEDULE_ENABLED_BY_DEFAULT: Final[bool] = False
 OVERLAY_SCHEDULE_AUTHORISED_MARKER: Final[str] = "authorised-staging-overlay-qa"
 OVERLAY_SERVICE_NAME: Final[str] = "ragon-phone-overlay-qa.service"
 OVERLAY_TIMER_NAME: Final[str] = "ragon-phone-overlay-qa.timer"
+DEFAULT_OVERLAY_WEB_PORT: Final[int] = 3140
 NETBIRD_PACKAGE: Final[str] = "io.netbird.client"
-OVERLAY_RUNNER_PEER_RE: Final[re.Pattern[str]] = re.compile(r"^sdk_gphone[A-Za-z0-9._-]*$")
 STAGING_ISSUER_RE: Final[re.Pattern[str]] = re.compile(
     r"(staging|fake le|pretend pear)",
     re.IGNORECASE,
@@ -641,8 +643,6 @@ def build_scheduled_overlay_argv(
     ]
     if args.notify:
         cmd.append("--notify")
-    if args.account_host != "local":
-        cmd += ["--account-host", args.account_host]
     nodes = args.node or (["spark=spark-node"] if not args.overlay_fixture else [])
     for node in nodes:
         cmd += ["--node", node]
@@ -653,6 +653,9 @@ def build_scheduled_overlay_argv(
         ("--netbird-apk", str(args.netbird_apk) if args.netbird_apk else ""),
         ("--netbird-apk-sha256", args.netbird_apk_sha256),
         ("--ragon-admin-bin", args.ragon_admin_bin),
+        ("--ragon-bin", args.ragon_bin),
+        ("--staging-web-cert", str(args.staging_web_cert or "")),
+        ("--staging-web-key", str(args.staging_web_key or "")),
         ("--remote-dir", str(args.remote_dir) if args.remote_dir else ""),
         ("--android-sdk-root", str(args.android_sdk_root) if args.android_sdk_root else ""),
         ("--tls-connect-host", args.tls_connect_host),
@@ -661,7 +664,7 @@ def build_scheduled_overlay_argv(
     for flag, value in optional_pairs:
         if value:
             cmd += [flag, value]
-    if args.overlay_web_port != 3100:
+    if args.overlay_web_port != DEFAULT_OVERLAY_WEB_PORT:
         cmd += ["--overlay-web-port", str(args.overlay_web_port)]
     if args.cdp_port != 9222:
         cmd += ["--cdp-port", str(args.cdp_port)]
@@ -1108,14 +1111,8 @@ def win_run(host: str, script: str, timeout: int = 60) -> subprocess.CompletedPr
     )
 
 
-def ssh_run(
-    host: str,
-    remote_cmd: str,
-    stdin_text: str | None = None,
-    timeout: int = 120,
-) -> subprocess.CompletedProcess[str]:
-    """Run `remote_cmd` inside `bash -lc` on `host` (or locally with preserved env if `host == 'local'`)."""
-    argv = (
+def _ssh_argv(host: str, remote_cmd: str) -> list[str]:
+    return (
         ["bash", "-c", remote_cmd]
         if host == "local"
         else [
@@ -1128,6 +1125,16 @@ def ssh_run(
             f"bash -lc {shlex.quote(remote_cmd)}",
         ]
     )
+
+
+def ssh_run(
+    host: str,
+    remote_cmd: str,
+    stdin_text: str | None = None,
+    timeout: int = 120,
+) -> subprocess.CompletedProcess[str]:
+    """Run `remote_cmd` inside `bash -lc` on `host` (or locally with preserved env if `host == 'local'`)."""
+    argv = _ssh_argv(host, remote_cmd)
     return subprocess.run(
         argv,
         input=stdin_text,
@@ -1586,152 +1593,205 @@ import os
 import pathlib
 import re
 import shutil
+import socket
+import ssl
 import subprocess
 import sys
 import tempfile
+import threading
+import time
+from contextlib import contextmanager
 
-RUNNER_RE = re.compile(r"^sdk_gphone[A-Za-z0-9._-]*$")
-
-
-def find_exec(override, default_name):
-    if override:
-        p = pathlib.Path(override).expanduser()
-        if p.is_file() and os.access(p, os.X_OK):
-            return str(p)
-        raise RuntimeError(f"override {default_name} not executable: {override}")
-    for candidate in (
-        pathlib.Path.home() / ".local" / "bin" / default_name,
-        pathlib.Path("/usr/local/lib/ragon/bin") / default_name,
-    ):
-        if candidate.is_file() and os.access(candidate, os.X_OK):
-            return str(candidate)
-    found = shutil.which(default_name)
-    if found:
-        return found
-    raise RuntimeError(f"{default_name} not found on node")
+from dreamference.accounts.accounts_service import AccountsService
+from dreamference.accounts.accounts_store import AccountsStore
+from dreamference.remote.remote_control_plane import RemoteControlPlane
+from dreamference.remote.remote_settings import RemoteSettings
 
 
-def list_peers(admin_bin):
-    proc = subprocess.run([admin_bin, "remote", "peers"], capture_output=True, text=True, check=True)
-    peers = []
-    for raw in proc.stdout.splitlines():
-        if "claims this node's name" in raw or raw.strip().startswith("No peers"):
-            continue
-        parts = raw.strip().split()
-        if parts:
-            name = parts[0]
-            label = parts[1] if len(parts) > 1 else parts[0]
-            peers.append((name, label))
-    return peers
+def wait_for_web(web, state, port, overlay_name, staging_root):
+    # The per-process state record distinguishes our listener from an occupied port.
+    context = ssl.create_default_context(cadata=staging_root)
+    deadline = time.monotonic() + 10
+    while web.poll() is None and time.monotonic() < deadline:
+        record = state / "server.json"
+        if record.is_file() and json.loads(record.read_text()).get("pid") == web.pid:
+            try:
+                with socket.create_connection(("localhost", port), timeout=1) as conn:
+                    with context.wrap_socket(conn, server_hostname=overlay_name):
+                        return
+            except OSError:
+                pass
+        time.sleep(0.1)
+    raise RuntimeError("disposable web listener did not start with the expected staging certificate")
 
 
-def preflight(remote_dir_arg, admin_override):
-    admin_bin = find_exec(admin_override, "ragon-admin")
-    remote_dir = (
-        pathlib.Path(remote_dir_arg).expanduser()
-        if remote_dir_arg
-        else pathlib.Path.home() / ".config" / "dreamference" / "remote"
-    )
-    remote_json_path = remote_dir / "remote.json"
-    if not remote_json_path.is_file():
-        raise RuntimeError(f"remote.json not found in {remote_dir}")
-    remote_cfg = json.loads(remote_json_path.read_text(encoding="utf-8"))
-    if not remote_cfg.get("node_peer"):
-        raise RuntimeError("node is not an enrolled remote-access peer (node_peer is false)")
-    overlay_name = str(remote_cfg.get("overlay_name") or "").strip()
-    if not overlay_name:
-        raise RuntimeError("remote.json is missing overlay_name")
-
-    # Peers that exist now are not this run's: finish() never revokes one of them.
-    before_labels = sorted({label for _, label in list_peers(admin_bin)})
-
-    fd, bundle_tmp = tempfile.mkstemp(prefix="phone-overlay-bundle-", suffix=".json")
-    os.close(fd)
-    os.chmod(bundle_tmp, 0o600)
-    try:
-        os.unlink(bundle_tmp)
-        subprocess.run(
-            [admin_bin, "remote", "code", "--bundle-file", bundle_tmp, "--ttl", "30m"],
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        bundle = json.loads(pathlib.Path(bundle_tmp).read_text(encoding="utf-8"))
-    finally:
-        if os.path.exists(bundle_tmp):
-            os.unlink(bundle_tmp)
-
-    relay_url = str(bundle.get("relay") or remote_cfg.get("relay_url") or "").strip()
-    if not relay_url:
-        relay_host = str(remote_cfg.get("relay_name") or remote_cfg.get("dns_name") or "").strip()
-        if relay_host:
-            relay_port = int(remote_cfg.get("relay_port") or 33080)
-            relay_url = f"rels://{relay_host}:{relay_port}"
-
-    node_ca_pem = str(bundle.get("ca") or "")
-    node_ca_path = remote_dir / "ca" / "ca.crt"
-    if node_ca_path.is_file():
-        node_ca_pem = node_ca_path.read_text(encoding="utf-8")
-    staging_ca_pem = ""
-    staging_ca_path = remote_dir / "acme-staging" / "root.pem"
-    if staging_ca_path.is_file():
-        staging_ca_pem = staging_ca_path.read_text(encoding="utf-8")
-
-    print(
-        json.dumps(
-            {
-                "overlay_name": str(bundle.get("overlay_name") or overlay_name).strip(),
-                "management_url": str(bundle["management_url"]).strip(),
-                "setup_key": str(bundle["setup_key"]).strip(),
-                "relay_url": relay_url,
-                "node_overlay_ip": str(remote_cfg.get("node_overlay_ip") or "").strip(),
-                "peers_before": before_labels,
-                "node_ca_pem": node_ca_pem,
-                "staging_ca_pem": staging_ca_pem,
-            }
-        )
-    )
+@contextmanager
+def serve_web(root, req, overlay_name, staging_root):
+    home = root / "home"
+    codex_home = home / ".ragon"
+    state = codex_home / "web"
+    state.mkdir(parents=True)
+    config = home / ".config" / "dreamference"
+    (config / "remote").mkdir(parents=True)
+    (config / "remote" / "remote.json").write_text(json.dumps({
+        "node_peer": True, "overlay_name": overlay_name,
+    }))
+    (config / "node-advertise.json").write_text('{"advertise": true, "web": true}')
+    tls = home / ".local" / "share" / "dreamference" / "tls"
+    tls.mkdir(parents=True)
+    for source, name in ((req["web_cert"], "server.pem"), (req["web_key"], "server.key")):
+        dest = tls / name
+        shutil.copyfile(pathlib.Path(source).expanduser(), dest)
+        dest.chmod(0o600)
+    env = {
+        key: value for key, value in os.environ.items()
+        if not key.startswith(("XDG_", "CODEX_", "DREAMFERENCE_", "RAGON_"))
+    }
+    env.update(HOME=str(home), CODEX_HOME=str(codex_home))
+    if req["ragon_bin"]:
+        ragon = str(pathlib.Path(req["ragon_bin"]).expanduser().resolve(strict=True))
+    else:
+        ragon = shutil.which("ragon")
+        if not ragon:
+            raise RuntimeError("ragon is required on the staging node")
+    store = AccountsStore(root / "accounts.db", "phone-overlay-qa", audit_sink=lambda _line: None)
+    account = store.create_user(req["username"], req["password"])
+    (state / "served-account.json").write_text(json.dumps({
+        "user_id": account["user_id"], "username": req["username"],
+    }))
+    with AccountsService.server(AccountsService.build(store), 0) as accounts:
+        worker = threading.Thread(target=accounts.serve_forever)
+        worker.start()
+        try:
+            with subprocess.Popen(
+                [ragon, "web", "serve", "--lan", "--port", str(req["web_port"]),
+                 "--accounts-port", str(accounts.server_address[1])],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                env=env,
+            ) as web:
+                try:
+                    wait_for_web(web, state, req["web_port"], overlay_name, staging_root)
+                    yield
+                finally:
+                    if web.poll() is None:
+                        web.terminate()
+                        try:
+                            web.wait(timeout=5)
+                        except subprocess.TimeoutExpired:
+                            web.kill()
+        finally:
+            accounts.shutdown()
+            worker.join()
 
 
-def finish(admin_override, before_json):
-    admin_bin = find_exec(admin_override, "ragon-admin")
-    before_set = set(json.loads(before_json))
-    new = [(n, lbl) for n, lbl in list_peers(admin_bin) if lbl not in before_set]
-    owned = [lbl for n, lbl in new if RUNNER_RE.match(n)]
-    # Two new emulator peers cannot be told apart, so neither is revoked.
-    ambiguous = sorted(owned) if len(owned) > 1 else []
-    revoked = 0
-    if len(owned) == 1:
-        proc = subprocess.run(
-            [admin_bin, "remote", "revoke", owned[0]],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        revoked = int(proc.returncode == 0)
-    after = list_peers(admin_bin)
-    remaining = {lbl for _, lbl in after} & set(owned)
-    unexpected = sorted({n for n, lbl in after if lbl not in before_set and not RUNNER_RE.match(n)})
-    print(
-        json.dumps(
-            {
-                "nodePeerSeen": bool(owned),
-                "peerRevoked": bool(revoked and not remaining and not unexpected),
-                "revokedPeers": revoked,
-                "unexpectedPeers": unexpected,
-                "ambiguousPeers": ambiguous,
-            }
-        )
-    )
+def finish(request, key_id):
+    # NetBird records the setup-key ID as initiator and the enrolled peer ID as target.
+    # An event from any other key cannot authorise deletion, regardless of peer name.
+    events = request("GET", "/api/events", list)
+    owned = {
+        event["target_id"] for event in events
+        if event.get("activity_code") == "peer.setupkey.add"
+        and event.get("initiator_id") == key_id
+        and re.fullmatch(r"[A-Za-z0-9_-]+", str(event.get("target_id") or ""))
+    }
+    if len(owned) != 1:
+        return {"nodePeerSeen": False, "peerRevoked": False}
+    peer_id = owned.pop()
+    peers = request("GET", "/api/peers", list)
+    seen = any(peer.get("id") == peer_id for peer in peers)
+    if not seen:
+        return {"nodePeerSeen": False, "peerRevoked": False}
+    request("DELETE", f"/api/peers/{peer_id}")
+    peers = request("GET", "/api/peers", list)
+    return {
+        "nodePeerSeen": True,
+        "peerRevoked": all(peer.get("id") != peer_id for peer in peers),
+    }
+
+
+def run(req):
+    remote_dir = pathlib.Path(req["remote_dir"]).expanduser() if req["remote_dir"] else RemoteSettings.folder()
+    remote_cfg = json.loads((remote_dir / "remote.json").read_text())
+    overlay_name = remote_cfg.get("overlay_name")
+    if not remote_cfg.get("node_peer") or not overlay_name:
+        raise RuntimeError("staging node has no enrolled overlay name")
+    token = (remote_dir / "admin-token").read_text().strip()
+    if not token:
+        raise RuntimeError("staging management credential is missing")
+    dns_name = remote_cfg["dns_name"]
+
+    def request(method, path, shape=None, body=None):
+        status, response = RemoteControlPlane._request(dns_name, method, path, body=body, token=token)
+        if status != 200 or (shape is not None and not isinstance(response, shape)):
+            raise RuntimeError(f"staging management {method} failed (HTTP {status})")
+        return response
+
+    staging_root = req["staging_root"] or (remote_dir / "acme-staging" / "root.pem").read_text()
+    ca_path = remote_dir / "ca" / "ca.crt"
+    node_ca = ca_path.read_text() if ca_path.is_file() else ""
+    with tempfile.TemporaryDirectory(prefix="phone-overlay-") as work:
+        with serve_web(pathlib.Path(work), req, overlay_name, staging_root):
+            # Require the audit API before enrolling. Ephemeral peers also expire if a run is
+            # interrupted before management can return its ownership event.
+            request("GET", "/api/events", list)
+            key = request("POST", "/api/setup-keys", dict, {
+                "name": req["username"], "type": "one-off", "expires_in": 1800,
+                "auto_groups": [], "usage_limit": 1, "ephemeral": True,
+            })
+            key_id = key["id"]
+            if not isinstance(key_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", key_id):
+                raise RuntimeError("staging management returned an invalid setup-key ID")
+            try:
+                print(json.dumps({
+                    "overlay_name": overlay_name,
+                    "management_url": RemoteSettings.management_url(dns_name),
+                    "relay_url": RemoteSettings.relay_address(dns_name),
+                    "setup_key": key["key"],
+                    "node_overlay_ip": remote_cfg.get("node_overlay_ip", ""),
+                    "node_ca_pem": node_ca,
+                    "staging_ca_pem": staging_root,
+                }), flush=True)
+                sys.stdin.readline()  # Explicit finish or EOF both clean up.
+            finally:
+                # Close enrolment before inspecting the audit trail.
+                request("DELETE", f"/api/setup-keys/{key_id}")
+                print(json.dumps(finish(request, key_id)), flush=True)
 
 
 if __name__ == "__main__":
-    mode = sys.argv[1]
-    if mode == "preflight":
-        preflight(sys.argv[2], sys.argv[3])
-    elif mode == "finish":
-        finish(sys.argv[2], sys.argv[3])
+    try:
+        run(json.loads(sys.stdin.readline()))
+    except (OSError, RuntimeError, ValueError, KeyError) as exc:
+        # Send only controlled diagnostics from the helper over its JSON protocol.
+        print(json.dumps({"error": str(exc) if isinstance(exc, RuntimeError) else type(exc).__name__}), flush=True)
+        sys.exit(1)
 """
+
+
+def overlay_node_command(args: argparse.Namespace) -> str:
+    """Run the node helper with the Python environment that supplies ragon-admin."""
+    admin = args.ragon_admin_bin or "ragon-admin"
+    # Resolve the console script into the install's bin directory, next to its Python.
+    return (
+        f"admin=$(command -v {shlex.quote(admin)}) && "
+        'admin=$(readlink -f "$admin") && '
+        f'exec "${{admin%/*}}/python" -c {shlex.quote(OVERLAY_NODE_HELPER_PY)}'
+    )
+
+
+def overlay_node_message(node: subprocess.Popen[str]) -> dict[str, Any]:
+    """Read one JSON message, bounding startup and teardown independently."""
+    assert node.stdout is not None
+    if not select.select([node.stdout], [], [], 90)[0]:
+        raise RuntimeError("disposable staging node did not respond")
+    line = node.stdout.readline()
+    if not line:
+        assert node.stderr is not None
+        raise RuntimeError(f"disposable staging node exited: {mask(node.stderr.read())[-400:]}")
+    message = dict(json.loads(line))
+    if "error" in message:
+        raise RuntimeError(mask(str(message["error"])))
+    return message
 
 
 def check_one_node_overlay(
@@ -1740,50 +1800,65 @@ def check_one_node_overlay(
     node_host: str,
     args: argparse.Namespace,
 ) -> dict[str, Any]:
-    """Run the overlay proof with a sign-in account that exists only for this run."""
-    tag = secrets.token_hex(5)
-    username, password = f"phone-qa-{tag}", secrets.token_hex(18)
-    create_test_account(args.account_host, username, password)
-    try:
-        return _run_overlay_proof(desktop, node_label, node_host, args, username, password)
-    finally:
-        remove_test_account(args.account_host, username)
+    """Run against a staging web process and accounts store scoped to this SSH session."""
+    if not args.staging_web_cert or not args.staging_web_key:
+        raise ValueError("live overlay proof requires --staging-web-cert and --staging-web-key")
+    username = f"phone-qa-{secrets.token_hex(5)}"
+    password = secrets.token_urlsafe(27) + "aA9!"
+    started = time.monotonic()
+    with subprocess.Popen(
+        _ssh_argv(node_host, overlay_node_command(args)),
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    ) as node:
+        assert node.stdin is not None
+        try:
+            node.stdin.write(
+                json.dumps(
+                    {
+                        "remote_dir": str(args.remote_dir or ""),
+                        "ragon_bin": args.ragon_bin,
+                        "web_cert": str(args.staging_web_cert),
+                        "web_key": str(args.staging_web_key),
+                        "web_port": args.overlay_web_port,
+                        "staging_root": args.staging_root_ca.read_text(encoding="utf-8")
+                        if args.staging_root_ca
+                        else "",
+                        "username": username,
+                        "password": password,
+                    }
+                )
+                + "\n"
+            )
+            node.stdin.flush()
+            node_info = overlay_node_message(node)
+            return _run_overlay_proof(
+                desktop, node_label, args, username, password, node, node_info, started
+            )
+        finally:
+            with suppress(BrokenPipeError):
+                node.stdin.close()
+            try:
+                node.wait(timeout=90)
+            except subprocess.TimeoutExpired:
+                node.kill()
+                node.wait()
 
 
 def _run_overlay_proof(
     desktop: str,
     node_label: str,
-    node_host: str,
     args: argparse.Namespace,
     username: str,
     password: str,
+    node: subprocess.Popen[str],
+    node_info: dict[str, Any],
+    started: float,
 ) -> dict[str, Any]:
     """Run the Android emulator NetBird overlay proof against one staging node."""
-    started = time.monotonic()
-    remote_dir_str = str(args.remote_dir) if args.remote_dir else ""
-    pre_cmd = (
-        f"python3 -c {shlex.quote(OVERLAY_NODE_HELPER_PY)} preflight "
-        f"{shlex.quote(remote_dir_str)} {shlex.quote(args.ragon_admin_bin)}"
-    )
-    pre_proc = ssh_run(node_host, pre_cmd, timeout=60)
-    if pre_proc.returncode != 0:
-        err_msg = mask(pre_proc.stdout + pre_proc.stderr).strip()[-400:]
-        val = validate_overlay_evidence({})
-        return {
-            "node": node_label,
-            "engine": "android",
-            "ok": False,
-            "seconds": round(time.monotonic() - started, 2),
-            "error": f"overlay node preflight failed: {err_msg}",
-            "evidence": {},
-            "validation": val,
-        }
-    node_info = json.loads(pre_proc.stdout.strip().splitlines()[-1])
-    staging_root_pem = (
-        args.staging_root_ca.read_text(encoding="utf-8")
-        if args.staging_root_ca and args.staging_root_ca.is_file()
-        else str(node_info.get("staging_ca_pem") or "")
-    )
+    staging_root_pem = str(node_info["staging_ca_pem"])
     expected_staging_sha = x509_der_sha256(staging_root_pem) if staging_root_pem else ""
     forbidden_node_sha = (
         x509_der_sha256(str(node_info.get("node_ca_pem") or ""))
@@ -1845,12 +1920,6 @@ def _run_overlay_proof(
         text=True,
     )
     assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
-    peers_before_json = json.dumps(node_info.get("peers_before") or [])
-    finish_cmd = (
-        f"python3 -c {shlex.quote(OVERLAY_NODE_HELPER_PY)} finish "
-        f"{shlex.quote(args.ragon_admin_bin)} {shlex.quote(peers_before_json)}"
-    )
-    cleaned_up_peers = False
     try:
         req = {
             "cmd": "overlay_flow",
@@ -1894,11 +1963,12 @@ def _run_overlay_proof(
                 f"{mask(json.dumps(first_msg) + ' ' + err)[-600:]}"
             )
 
-        fin_proc = ssh_run(node_host, finish_cmd, timeout=60)
-        cleaned_up_peers = True
-        peer_info: dict[str, Any] = {}
-        if fin_proc.returncode == 0 and fin_proc.stdout.strip():
-            peer_info = json.loads(fin_proc.stdout.strip().splitlines()[-1])
+        assert node.stdin is not None
+        node.stdin.write("finish\n")
+        node.stdin.flush()
+        peer_info = overlay_node_message(node)
+        if node.wait(timeout=15) != 0:
+            raise RuntimeError("disposable staging node teardown failed")
 
         proc.stdin.write(json.dumps({"cmd": "finish_overlay"}) + "\n")
         proc.stdin.flush()
@@ -1946,8 +2016,6 @@ def _run_overlay_proof(
             "validation": validation,
         }
     finally:
-        if not cleaned_up_peers:
-            ssh_run(node_host, finish_cmd, timeout=30)
         if proc.poll() is None:
             proc.kill()
             proc.wait(timeout=5)
@@ -1966,9 +2034,9 @@ def evaluate_overlay_fixture_file(
     raw_nodes = raw.get("nodes")
     results: list[dict[str, Any]] = []
     if isinstance(raw_nodes, list):
-        for entry in raw_nodes:
+        for index, entry in enumerate(raw_nodes):
             if not isinstance(entry, dict):
-                continue
+                entry = {"node": f"invalid-fixture-node-{index}"}
             node_name = str(entry.get("node") or "fixture-node")
             expected_host = str(entry.get("expectedOverlayHost") or "")
             evidence = entry.get("evidence")
@@ -2146,7 +2214,8 @@ def run_overlay_subcommand(args: argparse.Namespace) -> int:
         )
         return 2
 
-    if args.scheduled and not is_overlay_schedule_authorised(auth_stamp):
+    live_run = not args.overlay_fixture and not args.dry_run
+    if (args.scheduled or live_run) and not is_overlay_schedule_authorised(auth_stamp):
         msg = (
             "PHONE-OVERLAY-QA DISABLED: scheduling stays disabled until the staging run "
             "is authorised."
@@ -2358,6 +2427,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="PEM file of the expected staging public root CA trusted on the Android emulator",
     )
     parser.add_argument(
+        "--staging-web-cert",
+        type=Path,
+        help="Staging TLS chain for the overlay DNS name, on the staging node",
+    )
+    parser.add_argument(
+        "--staging-web-key",
+        type=Path,
+        help="Private key for --staging-web-cert, on the staging node",
+    )
+    parser.add_argument(
         "--netbird-apk",
         type=Path,
         default=None,
@@ -2371,8 +2450,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--overlay-web-port",
         type=int,
-        default=3100,
-        help="HTTPS web port served by the node on its overlay name (default: 3100)",
+        default=DEFAULT_OVERLAY_WEB_PORT,
+        help="HTTPS port for the disposable staging web listener (default: 3140)",
     )
     parser.add_argument(
         "--ragon-admin-bin",
