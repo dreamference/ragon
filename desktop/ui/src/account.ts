@@ -82,10 +82,12 @@ export const ENGLISH: Record<string, string> = {
   EmptyPasswordAsk: "Continue without a password?",
   FieldConfirmPassword: "Confirm password",
   FieldPassword: "Password",
+  FieldNewPassword: "New password",
   FieldUsername: "Username",
   FirstAccountElsewhere: "{0} has no accounts yet. Its first account is made on {0} itself: run ragon in a terminal there, or ragon-admin node user add <name>. Running without sign-in until then.",
   NameTaken: "That username is taken.",
   NotNowAction: "Not now",
+  PasswordChangeRequired: "Choose a new password to sign in.",
   PasswordMismatch: "The passwords do not match.",
   RetryAction: "Try again",
   SignInAction: "Sign in",
@@ -140,6 +142,7 @@ export function checkForm(mode: FormMode, fields: FormFields): FormCheck {
 export const WRONG_CREDENTIALS = -32001;
 export const NAME_TAKEN = -32002;
 export const UNREACHABLE = -32003;
+export const PASSWORD_CHANGE_REQUIRED = -32005;
 
 /** What `account/signIn` resolves with (login.ts `SignInResult`). */
 /** What the main process answers to the company sign-in's start (electron/src/company-login.ts). */
@@ -154,6 +157,7 @@ export type SignInAnswer =
 /** A refusal in the user's words: a known code by the table, any other in the server's words. */
 export function refusalText(text: Record<string, string>, answer: { code: number | null; message: string }): string {
   if (answer.code === WRONG_CREDENTIALS) return say(text, "WrongCredentials");
+  if (answer.code === PASSWORD_CHANGE_REQUIRED) return say(text, "PasswordChangeRequired");
   if (answer.code === NAME_TAKEN) return say(text, "NameTaken");
   if (answer.code === UNREACHABLE) return `${say(text, "AccountsUnreachable")} ${answer.message}`.trim();
   return answer.message;

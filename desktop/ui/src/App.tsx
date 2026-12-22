@@ -3977,6 +3977,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       {accountGate ? (
         <AccountGate key={accountFace.kind} state={accountGate} view={accountFace} submit={bridge.account.signIn}
           company={HOST === "electron" ? { start: bridge.account.companyStart, cancel: bridge.account.companyCancel } : undefined} companyEnded={companyEnded}
+          replacePassword={HOST === "electron" ? bridge.account.replacePassword : undefined}
           onSignedIn={() => void readAccountRef.current()} onRetry={() => void readAccountRef.current()} onDismiss={() => setAccountPutAway(true)} />
       ) : null}
       {welcome && !accountGate ? <WelcomeDialog quickShortcut={keyLabel(prefs.quickEntryShortcut)} onChoose={chooseWelcome} /> : null}

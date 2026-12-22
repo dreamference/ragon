@@ -38,6 +38,7 @@ export type FromView =
    */
   | { type: "account/state" }
   | { type: "account/signIn"; mode: "signIn" | "create"; username: string; password: string }
+  | { type: "account/replacePassword"; username: string; password: string; newPassword: string }
   | { type: "account/signOut" }
   /** The company-account sign-in (company-login.ts): the server's device-code login, then its cancel. */
   | { type: "account/companyStart" }

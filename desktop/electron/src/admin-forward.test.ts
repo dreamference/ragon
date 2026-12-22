@@ -377,6 +377,28 @@ describe("the session and the trust root", () => {
     return { home, auth };
   }
 
+  it("uses the replacement password to open the Admin session after app-server sign-in", async () => {
+    const { home } = accountFixture();
+    try {
+      const request = vi.fn(server.request);
+      const send = vi.fn(async (_request: AdminRequest) => ({
+        status: 200, body: JSON.stringify({ access_token: jwt("ragon-web") }),
+      }));
+      const session = new AdminSession(() => home, home, send);
+      expect(await session.signIn({ request }, "signIn", username, "fixture-temporary", "fixture-new"))
+        .toMatchObject({ ok: true, username });
+      expect(request).toHaveBeenCalledExactlyOnceWith("account/ragon/signIn", {
+        mode: "signIn", username, password: "fixture-temporary", newPassword: "fixture-new",
+      });
+      expect(send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        url: "https://primary.example:3100/api/auth/login",
+        body: JSON.stringify({ username, password: "fixture-new" }),
+      }));
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   it("obtains the web grant in main after account sign-in and clears it on a primary change", async () => {
     const { home, auth } = accountFixture();
     try {

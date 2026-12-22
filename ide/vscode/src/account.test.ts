@@ -13,6 +13,7 @@ import { AUTH_FILE, AccountGate, TEXT, isAccountMessage, type AccountHost, type 
 import { EditorPrompts, FAILED, PolicyFilter, isRefusal } from "./policy";
 
 const VECTORS = path.resolve(__dirname, "../../../ragon-rs/web/vectors/account.json");
+const ELECTRON_ONLY = new Set(["account/replacePassword"]);
 const SENTINEL = "s3ntinel-PASSWORD-7f1c";
 
 type Call = { method: string; params: unknown };
@@ -81,7 +82,7 @@ describe("the panel's account messages (vectors/account.json)", () => {
           expect(answer, testCase.name).toEqual({ [FAILED]: `the Ragon panel does not send ${String(message.type)}` });
         }
         const carried = message && typeof message === "object" && !Array.isArray(message) ? message : {};
-        for (const key of ["username", "password", "confirm"]) {
+        for (const key of ["username", "password", "confirm", "newPassword"]) {
           const value = carried[key];
           if (typeof value === "string" && value.length > 0) expect(JSON.stringify(answer).includes(value), `${testCase.name}: the refusal names ${key}`).toBe(false);
         }
@@ -108,7 +109,7 @@ describe("the panel's account messages (vectors/account.json)", () => {
   });
 
   it("tells the account messages from the protocol's", () => {
-    for (const type of ["account/state", "account/signIn", "account/signOut", "account/companyStart", "account/companyCancel"]) {
+    for (const type of ["account/state", "account/signIn", "account/signOut", "account/companyStart", "account/companyCancel", ...ELECTRON_ONLY]) {
       expect(isAccountMessage({ type })).toBe(true);
     }
     expect(isAccountMessage({ type: "account/login/start" })).toBe(false);

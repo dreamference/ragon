@@ -114,11 +114,11 @@ export class AdminSession {
   }
 
   /** Keep the existing app-server sign-in result. Admin gets its own grant only after success. */
-  async signIn(server: Requester, mode: SignInMode, username: string, password: string): Promise<SignInResult> {
+  async signIn(server: Requester, mode: SignInMode, username: string, password: string, newPassword?: string): Promise<SignInResult> {
     const generation = ++this.generation;
     const home = this.home();
     const configured = configuredGate(home);
-    const signedIn = await signIn(server, mode, username, password);
+    const signedIn = await signIn(server, mode, username, password, newPassword);
     if (!signedIn.ok) return signedIn;
     const { issuer, nodeId, ...result } = signedIn;
     if (generation !== this.generation) return result;
@@ -134,7 +134,7 @@ export class AdminSession {
       // The app-server already handled account creation. This is the existing web password grant.
       // `/api/auth/login` is not an Admin route: `ragon web` accepts only the node's own http(s)
       // origin there (auth.rs `origin_ok`), so the sign-in names the node's origin, not `app://-`.
-      const body = JSON.stringify({ username, password });
+      const body = JSON.stringify({ username, password: newPassword ?? password });
       const reply = await this.transport({
         url: new URL("/api/auth/login", primary.url).href,
         method: "POST",
