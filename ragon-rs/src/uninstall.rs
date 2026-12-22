@@ -41,6 +41,33 @@ use std::path::PathBuf;
 use sha2::Digest;
 use sha2::Sha256;
 
+/// Runs uninstall before launcher startup creates a home or temporary helper links.
+pub(crate) fn exit_if_requested(command: &clap::Command, argv: &[std::ffi::OsString]) {
+    if !argv.iter().skip(1).any(|arg| arg == "uninstall") {
+        return;
+    }
+    // Helper invocations own their arguments, even if a filename is "uninstall".
+    let program = argv.first().and_then(|arg| Path::new(arg).file_name()).and_then(|arg| arg.to_str());
+    let first = argv.get(1).and_then(|arg| arg.to_str());
+    if matches!(program, Some("apply_patch" | "applypatch" | "codex-linux-sandbox" | "codex-execve-wrapper"))
+        || first.is_some_and(|arg| arg.starts_with("--codex-run-as-")
+            || matches!(arg, "--__codex-windows-mxc" | "--run-as-windows-sandbox"))
+    {
+        return;
+    }
+    let args = crate::refine::without_flags(argv.to_vec());
+    let args = crate::compat::without_flag(args);
+    let (args, _) = crate::adapter::without_flag(args);
+    let words: Vec<_> = args.iter().skip(1).map(|arg| arg.to_string_lossy().into_owned()).collect();
+    let mut command = command.clone();
+    command.build();
+    if let Some(index) = crate::first_positional(&command, &words)
+        && words[index] == "uninstall"
+    {
+        std::process::exit(run_cli(&words[index + 1..]));
+    }
+}
+
 const USAGE: &str = "Usage: ragon uninstall [--purge] [--yes]";
 const NODE_USAGE: &str = "Usage: ragon uninstall [--node] [--purge] [--yes]";
 
@@ -516,7 +543,20 @@ mod platform {
         }
     }
 
-    fn node_install_logs(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
+    /// Exact names from the admin file sink, including interrupted gzip rotation.
+    fn is_admin_log(name: &str) -> bool {
+        if matches!(name, "admin.log" | "admin.lock") {
+            return true;
+        }
+        name.strip_prefix("admin.")
+            .and_then(|name| name.split_once('.'))
+            .is_some_and(|(number, suffix)| {
+                !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
+                    && matches!(suffix, "log" | "log.gz" | "log.gz.tmp")
+            })
+    }
+
+    fn matching_logs(dir: &Path, matches: fn(&str) -> bool) -> std::io::Result<Vec<PathBuf>> {
         let entries = match std::fs::read_dir(dir) {
             Ok(entries) => entries,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -525,7 +565,7 @@ mod platform {
         let mut logs = Vec::new();
         for entry in entries {
             let entry = entry?;
-            if entry.file_name().to_str().is_some_and(is_install_log)
+            if entry.file_name().to_str().is_some_and(matches)
                 && entry.file_type()?.is_file()
             {
                 logs.push(entry.path());
@@ -533,6 +573,31 @@ mod platform {
         }
         logs.sort();
         Ok(logs)
+    }
+
+    fn remove_node_tree(path: &Path, left: &mut Vec<String>) {
+        if let Err(error) = std::fs::remove_dir_all(path)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            left.push(format!("{}: {error}", path.display()));
+        }
+    }
+
+    fn clean_node_logs(state: &Path, left: &mut Vec<String>) {
+        let log_dir = state.join("logs");
+        // Do not traverse a redirected logs directory.
+        if std::fs::symlink_metadata(&log_dir).is_ok_and(|meta| meta.is_dir()) {
+            match matching_logs(&log_dir, is_admin_log) {
+                Ok(logs) => {
+                    for path in logs {
+                        remove_node_file(&path, left);
+                    }
+                }
+                Err(error) => left.push(format!("{}: {error}", log_dir.display())),
+            }
+            let _ = std::fs::remove_dir(&log_dir);
+        }
+        remove_node_file(&state.join("log-salt"), left);
     }
 
     /// Uninstall from an explicit home without consulting host path overrides or its CA store.
@@ -566,7 +631,8 @@ mod platform {
         let log_dir = node_home.map(|home| {
             paths.state_home.unwrap_or_else(|| home.join(".local/state")).join("dreamference")
         });
-        let logs = log_dir.as_deref().map(node_install_logs).transpose();
+        let logs = log_dir.as_deref().map(|dir| matching_logs(dir, is_install_log)).transpose();
+        let mut node_trees = Vec::new();
         let mut node_files = Vec::new();
         if let Some(home) = node_home {
             let config = home.join(".config/dreamference");
@@ -574,6 +640,18 @@ mod platform {
             // `node disable` writes this file even when the node was never advertised.
             node_files.extend([config.join("node-id"), config.join("node-advertise.json")]);
             if let Some(dir) = &install_dir {
+                // Owned by ragon-admin code setup and docs setup. Keep other lib and models entries.
+                node_trees.push(dir.join("indexers"));
+                for (parent, name) in [
+                    ("lib", "ragon-docs"),
+                    ("models", "snowflake-arctic-embed-m-v2.0-int8"),
+                    ("models", "rapidocr-3.9.2"),
+                ] {
+                    let parent = dir.join(parent);
+                    if std::fs::symlink_metadata(&parent).is_ok_and(|meta| meta.is_dir()) {
+                        node_trees.push(parent.join(name));
+                    }
+                }
                 let mirror = crate::update::PLUGIN_MIRROR_ASSET;
                 node_files.extend([dir.join(mirror), dir.join(format!(".{mirror}.new"))]);
             }
@@ -588,6 +666,10 @@ mod platform {
             }
             plan.push(format!("{} (ragon-admin's venv; {})", venv.display(), if admin.is_file() { "installed" } else { "no ragon-admin in it" }));
             plan.extend(node_files.iter().filter(|path| path.exists()).map(|path| path.display().to_string()));
+            plan.extend(node_trees.iter().filter(|path| path.exists()).map(|path| path.display().to_string()));
+            if let Some(dir) = &log_dir {
+                plan.push(format!("the installer and admin logs and log salt in {}", dir.display()));
+            }
             println!("Kept: the model weights and caches (~/.cache/dreamference), Docker images and the host settings `ragon-admin node prepare` made.");
         }
         plan.push(format!("{} ({} file(s): {})", bin.display(), present.len(), present.join(", ")));
@@ -625,10 +707,13 @@ mod platform {
             {
                 left.push(format!("{}: {error}", link.display()));
             }
-            if venv.exists()
-                && let Err(error) = std::fs::remove_dir_all(venv)
-            {
-                left.push(format!("{}: {error}", venv.display()));
+            remove_node_tree(venv, &mut left);
+            for path in &node_trees {
+                remove_node_tree(path, &mut left);
+            }
+            if let Some(dir) = &log_dir {
+                // Admin commands can create or rotate logs during teardown.
+                clean_node_logs(dir, &mut left);
             }
             for path in &node_files {
                 remove_node_file(path, &mut left);
@@ -650,6 +735,10 @@ mod platform {
         // Each folder only once it is empty: anything else in it is not the release's.
         let _ = std::fs::remove_dir(bin);
         if let Some(dir) = &install_dir {
+            if options.node {
+                let _ = std::fs::remove_dir(dir.join("lib"));
+                let _ = std::fs::remove_dir(dir.join("models"));
+            }
             let _ = std::fs::remove_dir(dir);
         }
         if let Some(home) = node_home {
@@ -1231,6 +1320,18 @@ mod tests {
         let log_dir = home.join(".local/state/dreamference");
         std::fs::create_dir_all(&log_dir).unwrap();
         std::fs::write(log_dir.join("install-20261222-000000.log"), "").unwrap();
+        std::fs::create_dir_all(log_dir.join("logs")).unwrap();
+        std::fs::write(log_dir.join("log-salt"), "").unwrap();
+        std::fs::write(log_dir.join("logs/admin.log"), "").unwrap();
+        let install = bin.parent().unwrap();
+        for relative in [
+            "lib/ragon-docs", "models/snowflake-arctic-embed-m-v2.0-int8",
+            "models/rapidocr-3.9.2", "indexers",
+        ] {
+            let path = install.join(relative);
+            std::fs::create_dir_all(&path).unwrap();
+            std::fs::write(path.join("runtime"), "").unwrap();
+        }
         std::fs::write(bin.parent().unwrap().join("VERSION"), "0.9.10\n").unwrap();
         symlink(bin.join("ragon"), home.join(".local/bin/ragon")).unwrap();
         let script = format!(
@@ -1311,6 +1412,8 @@ mod tests {
         assert!(!left.iter().any(|f| f.ends_with("ragon/bin/ragon")), "{left:?}");
         assert!(bin.join(crate::update::DESTINATION_LOCK_FILE).is_file());
         assert!(home.join(".local/state/dreamference/install-20261222-000000.log").is_file());
+        assert!(bin.parent().unwrap().join("lib/ragon-docs/runtime").is_file());
+        assert!(home.join(".local/state/dreamference/logs/admin.log").is_file());
         assert!(!home.join("admin.log").exists(), "no service was touched");
         let _ = std::fs::remove_dir_all(&home);
     }

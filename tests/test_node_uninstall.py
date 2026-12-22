@@ -38,13 +38,25 @@ ADMIN_SCRIPT = f"""#!/bin/sh
 set -eu
 printf '%s\n' "$*" >> "$FAKE_ADMIN_LOG"
 state="$HOME/.config/dreamference"
+log_state="${{XDG_STATE_HOME:-$HOME/.local/state}}/dreamference"
+mkdir -p "$log_state/logs"
+touch "$log_state/log-salt" "$log_state/logs/admin.log"
 case "$*" in
     "node id")
         mkdir -p "$state"
         printf '%s\n' '{NODE_ID}' > "$state/node-id"
         cat "$state/node-id"
         ;;
+    "docs setup")
+        install="$HOME/{INSTALL.as_posix()}"
+        for asset in lib/ragon-docs models/snowflake-arctic-embed-m-v2.0-int8 models/rapidocr-3.9.2; do
+            mkdir -p "$install/$asset"
+            touch "$install/$asset/runtime"
+        done
+        ;;
     "node disable")
+        # Exercise rotation after uninstall initially looks at the installed files.
+        touch "$log_state/logs/admin.1.log" "$log_state/logs/admin.2.log.gz" "$log_state/logs/admin.lock"
         printf '%s\n' '{{"advertise": false, "web": true}}' > "$state/node-advertise.json"
         ;;
 esac
@@ -99,6 +111,11 @@ def node_home(tmp_path, release_server, node_assets):
     assert (home / ".config/dreamference/node-id").read_text().strip() == NODE_ID
     assert not (home / ".config/dreamference/node-advertise.json").exists()
     assert list((home / STATE / "dreamference").glob("install-*.log"))
+    assert (home / STATE / "dreamference/logs/admin.log").is_file()
+    # Optional code setup installs indexers under the same prefix.
+    indexers = home / INSTALL / "indexers"
+    indexers.mkdir()
+    (indexers / "runtime").touch()
     # Updates and sibling repair leave a lock. Interrupted updates can also leave a staged mirror.
     (home / INSTALL / "bin/.install.lock").touch()
     (home / INSTALL / f".{MIRROR}.new").write_bytes(b"staged mirror")
@@ -110,6 +127,9 @@ def node_home(tmp_path, release_server, node_assets):
 
 def uninstall(home):
     """Invoke the installed CLI in an isolated filesystem and network namespace."""
+    # Keep the scratch home outside TMPDIR so arg0 would use ~/.ragon if it ran.
+    temp_dir = home.parent / "tmp"
+    temp_dir.mkdir()
     sandbox = [
         "bwrap",
         "--unshare-net",
@@ -134,6 +154,7 @@ def uninstall(home):
         cwd=home,
         env={
             "HOME": str(home),
+            "TMPDIR": str(temp_dir),
             "PATH": f"{home.parent / 'fakebin'}:/usr/bin:/bin",
             "LANG": "C.UTF-8",
             "XDG_STATE_HOME": str(home / STATE),
@@ -160,6 +181,9 @@ def test_node_uninstall_rejects_disabled_switch(node_home, setting):
         )
     # A checkout's config must not authorize node removal.
     (node_home / "dreamference.toml").write_text("[features]\nnode_uninstall = true\n")
+    legacy_home = node_home / ".codex"
+    legacy_home.mkdir()
+    (legacy_home / "history.jsonl").write_text("fixture history\n")
     installed = home_tree(node_home)
 
     result = uninstall(node_home)
@@ -178,6 +202,7 @@ def test_node_uninstall_removes_node_and_keeps_user_data(node_home):
         Path(".cache/dreamference/models/weights.bin"): "fixture weights",
         Path(".local/bin/unrelated"): "user tool",
         STATE / "dreamference/notes.log": "unrelated state",
+        STATE / "dreamference/logs/admin.notes.log": "unrelated log",
     }
     for relative, content in preserved.items():
         path = node_home / relative
