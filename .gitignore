@@ -96,3 +96,6 @@ GEMINI.md
 # coverage.py data file (pytest --cov writes it into the checkout)
 .coverage
 .coverage.*
+
+# test coverage scratch (scripts/coverage.py): raw reports and the current run
+/coverage/
