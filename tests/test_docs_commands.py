@@ -134,3 +134,18 @@ def test_wechat_addon_posts_to_the_authenticated_model_gate() -> None:
     assert "/" + url[1].split("/", 3)[-1] in SANITIZED_PATHS
     assert "model gate" in page and "Authorization: Bearer" in page
     assert "ragon web" not in page
+
+
+def test_accounts_guide_distinguishes_first_sign_in_paths() -> None:
+    """The first sign-in section covers local setup, remote setup, and ordinary sign-in."""
+    page = (ROOT / "docs" / "nodes" / "accounts.md").read_text(encoding="utf-8")
+    _, _, section = page.partition("## First sign-in\n")
+    first_sign_in = " ".join(section.partition("\n### ")[0].split())
+    assert (
+        'Run `ragon` in a terminal on that node. It opens the "Create an account" form'
+        in first_sign_in
+    )
+    assert "connect from another computer before the first account exists" in first_sign_in
+    assert "On a fresh installation, Ragon opens the sign-in screen directly" in first_sign_in
+    assert "before accounts were added, you may first see an upgrade note" in first_sign_in
+    assert "Press Enter to open the sign-in screen" in first_sign_in

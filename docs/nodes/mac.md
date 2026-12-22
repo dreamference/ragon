@@ -28,7 +28,7 @@ curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/instal
 
 The install checks the Mac first: the chip (M3 or later is needed; M5: full speed; M3 and M4 with enough memory: supported, slower (expected, not proven)), the macOS version, the memory, FileVault and Remote Login. Below 36 GB it prints the same warning as `ragon server` (expect one short conversation at a time) and goes on; only a Mac that does not report its memory size is refused. Then it asks for your password once, for everything outside your home folder:
 
-- the engine, checked against the release's signed checksums and unpacked root-owned under `/usr/local/lib/ragon`. The engine package is ad hoc signed in 0.9.10, not notarised by Apple;
+- the engine, checked against the release's signed checksums and unpacked root-owned under `/usr/local/lib/ragon`. Builds without an Apple Developer ID use ad hoc signing and skip notarisation;
 - a hidden role account, `_ragon`, with no password and no shell, and its folder `/Library/Application Support/Ragon/node`;
 - the model, about 22 GB, downloaded into that folder; a stopped download resumes when you run the install again (`--no-model` leaves it out);
 - the node service: the LaunchDaemon `ai.dreamference.ragon-node`, run as `_ragon` and started at every boot, so the node comes back by itself after a restart. With FileVault on, it waits until someone unlocks the disk.
@@ -52,7 +52,7 @@ Once the node runs, the model listens on port 8000 on your local network, not on
 - **Serving pressure gates and default session sizing**: the 64 GB entry-tier and 128 GB full-tier serving pressure gates passed on build `dfa377f5` (`503 host_memory_low` with `Retry-After: 5` below the host memory floor, zero swap growth above the ballast-only control, and clean recovery once pressure clears). At the bare default start, an M5 Pro with 64 GB runs two 131K-token sessions (keeping 16 GiB free and leaving the Neural Engine split off so both sessions fit), while an M5 Max with 128 GB runs four sessions with the Neural Engine split on.
 - **Structured JSON output**: structured output is off by default on the Mac; speed is the same with it on (measured equal within noise), and the speed tables below were measured with it on.
 
-## What a Mac node does not do in 0.9.10
+## Mac node limitations
 
 - **No image input.** A request with an image attachment is refused (`HTTP 400`); send text and code only, or use a DGX Spark node for images.
 - **No egress audit.** `ragon audit egress` cannot check a Mac node: the audit exists for Linux (strace) and Windows only, and the installer skips it and says so. A Mac node therefore has no machine-checked proof that it opens no outside connection. A macOS audit does not exist yet.

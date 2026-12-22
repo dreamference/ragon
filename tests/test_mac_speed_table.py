@@ -127,8 +127,10 @@ def test_owner_rulings_preserved_on_mac_page() -> None:
     assert "Macs below 36 GB" in mac_page
     assert "fit.sh | sh" in mac_page
     assert "install.sh | bash -s -- --role node" in mac_page
-    assert "ad hoc signed in 0.9.10, not notarised by Apple" in mac_page
-    assert "## What a Mac node does not do in 0.9.10" in mac_page
+    assert (
+        "Builds without an Apple Developer ID use ad hoc signing and skip notarisation" in mac_page
+    )
+    assert "## Mac node limitations\n" in mac_page
 
 
 def test_no_preview_label_on_mac_pages() -> None:
