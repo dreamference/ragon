@@ -124,12 +124,16 @@ test("R2: Add folder gives a project with no folder its own, and with no project
     await header.click();
     await expect(header).toContainText("no folder");
     await box.fill("fix the failing test in src/app.ts");
-    await addFolder.click();
+    // Clicked twice before the first answer: still one folder and one change, of the folder alone.
+    await addFolder.evaluate((button: HTMLElement) => {
+      button.click();
+      button.click();
+    });
     await expect(header).not.toContainText("no folder");
     await expect(addFolder).toHaveCount(0);
     const made = path.join(home, "ragon-projects", "local", "fetcher");
-    await expect.poll(() => received(home).find((m) => m.method === "project/update")?.params).toMatchObject({ projectId: "proj-1", roots: [{ path: fs.realpathSync(made) }] });
-    expect(fs.statSync(made).isDirectory()).toBe(true);
+    await expect.poll(() => received(home).filter((m) => m.method === "project/update").map((m) => m.params)).toEqual([{ projectId: "proj-1", roots: [{ path: fs.realpathSync(made) }] }]);
+    expect(fs.readdirSync(path.dirname(made))).toEqual(["fetcher"]);
     await box.press("Enter");
     await expect.poll(() => received(home).find((m) => m.method === "thread/start" && m.params?.projectId)?.params).toMatchObject({ projectId: "proj-1", cwd: fs.realpathSync(made) });
   } finally {

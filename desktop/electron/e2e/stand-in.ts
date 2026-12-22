@@ -228,6 +228,10 @@ require("readline").createInterface({ input: process.stdin }).on("line", (line) 
       say({ method: "project/changed", params: { projectId: made.id, changeType: "created" } });
       return answer({ project: made });
     }
+    case "project/read": {
+      const found = projects.find((entry) => entry.id === p.projectId);
+      return found ? answer({ project: found }) : say({ id: m.id, error: { code: -32602, message: "project not found: " + p.projectId } });
+    }
     case "project/update": {
       const found = projects.find((entry) => entry.id === p.projectId);
       if (!found) return say({ id: m.id, error: { code: -32602, message: "project not found: " + p.projectId } });
