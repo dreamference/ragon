@@ -225,7 +225,7 @@ export async function main(options: MainOptions): Promise<void> {
         keepAwake(busy && prefs.read().preventSleep !== false);
       },
     },
-    { bundledOnly: options.audit !== null && app.isPackaged },
+    { bundledOnly: options.audit !== null && app.isPackaged, appVersion: app.getVersion() },
   );
   // The app as a sync host (sync-host.ts, specs/DREAMFERENCE_RAGON_SYNC.md §18): while this device is
   // paired and its agent has found the hub, another device follows the turns of this app-server and

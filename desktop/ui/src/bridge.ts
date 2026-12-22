@@ -51,6 +51,8 @@ export interface Started {
   approve_for_me?: boolean;
   /** The node's Slower mode label (older Mac), when the launcher left one. */
   slower_mode?: string | null;
+  /** A newer release reported by the selected node, when the desktop notice is enabled. */
+  update_version?: string | null;
   started: boolean;
   /** The folder Ask threads' scratch folders live in (`$CODEX_HOME/ask`), when the host knows it. */
   ask_root?: string | null;
@@ -1097,6 +1099,7 @@ export function canRecord(): boolean {
 export interface BridgeEvents {
   message: (message: unknown) => void;
   stderr: (line: string) => void;
+  desktopUpdate?: (version: string) => void;
   protocolError: (line: string) => void;
   exit: (code: number | null) => void;
   /** The app asked for Ask or Work (its menu, a second instance, a link). */
@@ -1127,6 +1130,9 @@ export async function listenBridge(events: BridgeEvents): Promise<() => void> {
         return events.message(data.payload);
       case "work://stderr":
         return events.stderr(String(data.payload));
+      case "desktop/update":
+        if (typeof data.payload === "string") events.desktopUpdate?.(data.payload);
+        return;
       case "work://protocol-error":
         return events.protocolError(String(data.payload));
       case "work://exit":
