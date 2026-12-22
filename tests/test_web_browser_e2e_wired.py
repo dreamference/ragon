@@ -20,3 +20,20 @@ def test_the_release_build_runs_the_ignored_browser_test_after_installing_chromi
 def test_the_test_names_the_step_that_runs_it():
     assert "release-build.yml" in TEST
     assert "release-build.yml" in PUBLIC
+
+
+def test_browser_ask_chat_e2e_drives_real_composer_streaming_stop_and_reopen():
+    ask_driver = (ROOT / "scripts" / "qa" / "web_browser_ask_drive.mjs").read_text(encoding="utf-8")
+    assert (
+        "async fn browser_ask_chat_streams_stops_and_survives_reopen_on_an_installed_build()"
+        in TEST
+    )
+    assert "scripts/qa/web_browser_ask_drive.mjs" in TEST
+    assert (
+        '".composer textarea[aria-label=\\"Message\\"]"' in ask_driver
+        or "'.composer textarea[aria-label=\"Message\"]'" in ask_driver
+    )
+    assert "item/agentMessage/delta" in ask_driver
+    assert "turn/interrupt" in ask_driver
+    assert "verify_thread:" in ask_driver
+    assert "restart_web" in ask_driver
