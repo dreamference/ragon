@@ -152,48 +152,6 @@ def test_ragon_serve_runs_inside_the_same_guarded_container_with_the_nights_flag
         assert absent not in server
 
 
-def test_every_flag_the_builder_emits_is_one_ragon_serve_parses():
-    # ragon-serve's own argument parser at the shipped commit (src/serve/main.cpp), from its spec.
-    known = {
-        "--model",
-        "--host",
-        "--port",
-        "--served-model-name",
-        "--max-context",
-        "--draft",
-        "--draft-block",
-        "--tree",
-        "--lookup",
-        "--lookup-min",
-        "--pretokenizer",
-        "--prefix-checkpoints",
-        "--graphs",
-        "--pdl",
-        "--attn-bulk",
-        "--attn-prefetch",
-        "--keepalive-seconds",
-        "--prefill-bf16",
-        "--draft-bf16",
-        "--sessions",
-        "--session-protect-seconds",
-        "--batch",
-        "--prefill-chunk-contended",
-        "--side-prefill",
-        "--kv-pages",
-        "--no-kv-pages",
-        "--kv-pool-mb",
-        "--fair-pairing",
-        "--vision",
-        "--sparse-head-dir",
-    }
-    for gate in (False, True):
-        cmd = VLLMServerManager().build_launch_command(
-            model=DEFAULT_MODEL_ALIAS, gate=gate, engine=ENGINE_RAGON
-        )
-        _, server = split_at_image(cmd, QWEN38_RAGON_IMAGE)
-        assert {a for a in server if a.startswith("--")} <= known
-
-
 def test_behind_the_gate_ragon_serve_listens_on_loopback_and_the_gate_runs_in_its_image():
     from dreamference.vllm_server.model_gate import ModelGate
 

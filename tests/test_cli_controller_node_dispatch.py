@@ -1,6 +1,8 @@
 """`ragon-admin node`, `host`, `code` and `night` dispatch through run_cli: every branch, mocked."""
 
 import importlib
+import json
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
@@ -105,6 +107,101 @@ def node(monkeypatch):
 def test_node_commands_dispatch(node, tmp_path, argv, code, monkeypatch):
     monkeypatch.setenv("SSH_ORIGINAL_COMMAND", "x")
     assert _go(tmp_path, *argv) == code
+
+
+@pytest.fixture
+def pairing_switch_config(monkeypatch, tmp_path):
+    from dreamference.config import config_path_resolver
+
+    config = tmp_path / "user.toml"
+    monkeypatch.setattr(config_path_resolver, "GLOBAL_DREAMFERENCE_CONFIG_PATH", config)
+    monkeypatch.chdir(tmp_path)
+    return config
+
+
+@pytest.mark.parametrize("command", ["push", "request"])
+def test_node_pairing_v2_discovery(pairing_switch_config, command, capsys):
+    for setting, visible in [(None, False), ("true", True), ("false", False)]:
+        if setting is not None:
+            pairing_switch_config.write_text(f"[features]\nnode_pairing_v2 = {setting}\n")
+        assert _go(pairing_switch_config.parent, "node", "--help") == 0
+        assert (command in capsys.readouterr().out.split()) is visible
+        assert _go(pairing_switch_config.parent, "node", command, "--help") == (0 if visible else 2)
+        captured = capsys.readouterr()
+        if visible:
+            assert f"node {command}" in captured.out
+        else:
+            assert "invalid choice" in captured.err
+
+
+@pytest.mark.parametrize("setting", [None, "false"])
+def test_node_push_off_does_not_dispatch(pairing_switch_config, setting, monkeypatch, capsys):
+    from dreamference.node.node_pairing import NodePairing
+
+    dispatch = MagicMock()
+    monkeypatch.setattr(NodePairing, "push", dispatch)
+    if setting is not None:
+        pairing_switch_config.write_text(f"[features]\nnode_pairing_v2 = {setting}\n")
+    root = pairing_switch_config.parent
+    assert _go(root, "node", "push", "fixture.invalid", "--user", "fixture-user") == 2
+    assert "invalid choice" in capsys.readouterr().err
+    dispatch.assert_not_called()
+
+
+def test_node_push_on_dispatches_explicit_ssh_arguments(pairing_switch_config, monkeypatch):
+    from dreamference.node.node_pairing import NodePairing
+
+    dispatch = MagicMock(side_effect=[True, False])
+    monkeypatch.setattr(NodePairing, "push", dispatch)
+    pairing_switch_config.write_text("[features]\nnode_pairing_v2 = true\n")
+    root = pairing_switch_config.parent
+    assert _go(root, "node", "push", "fixture.invalid") == 2
+    dispatch.assert_not_called()
+    target = ("node", "push", "fixture.invalid", "--user", "fixture-user")
+    assert _go(root, *target) == 0
+    dispatch.assert_called_once_with("fixture.invalid", "fixture-user", 22, None)
+    assert _go(root, *target, "--ssh-port", "2222", "--identity", "fixture.key") == 1
+    dispatch.assert_called_with("fixture.invalid", "fixture-user", 2222, Path("fixture.key"))
+
+
+def test_node_push_help_describes_bootstrap_options(pairing_switch_config, capsys):
+    pairing_switch_config.write_text("[features]\nnode_pairing_v2 = true\n")
+    assert _go(pairing_switch_config.parent, "node", "push", "--help") == 0
+    help_text = capsys.readouterr().out
+    assert all(flag in help_text for flag in ("--user", "--ssh-port", "--identity"))
+
+
+@pytest.mark.parametrize(
+    ("setting", "enabled"), [(None, False), ("true", True), ("false", False), ('"true"', False)]
+)
+def test_node_pairing_v2_owner_inventory(pairing_switch_config, setting, enabled, capsys):
+    # A project may suggest the switch, but only the owner's config can turn it on.
+    (pairing_switch_config.parent / "dreamference.toml").write_text(
+        "[features]\nnode_pairing_v2 = true\n"
+    )
+    if setting is not None:
+        pairing_switch_config.write_text(f"[features]\nnode_pairing_v2 = {setting}\n")
+    DreamferenceCLIController.run_cli(["node", "features"])
+    assert json.loads(capsys.readouterr().out).get("node_pairing_v2") is enabled
+
+
+def test_node_pairing_v2_switch_off_preserves_pairing(pairing_switch_config, capsys, monkeypatch):
+    from dreamference.node.node_pairing import NodePairing
+
+    nodes_dir = pairing_switch_config.parent / "nodes"
+    monkeypatch.setattr(NodePairing, "nodes_dir", classmethod(lambda cls: nodes_dir))
+    record = {"node": "node-a1b2c3d4", "name": "fixture-secondary"}
+    record_path = NodePairing.record_path(record["node"])
+    record_path.parent.mkdir(parents=True, exist_ok=True)
+    record_path.write_text(json.dumps(record))
+    original = record_path.read_bytes()
+    for setting in ("true", "false"):
+        pairing_switch_config.write_text(f"[features]\nnode_pairing_v2 = {setting}\n")
+        assert _go(pairing_switch_config.parent, "node", "--help") == 0
+        capsys.readouterr()
+        DreamferenceCLIController.run_cli(["node", "features"])
+        assert NodePairing.find(record["name"], browse=False) == record
+        assert record_path.read_bytes() == original
 
 
 def test_node_authorize_reads_standard_input(node, tmp_path, monkeypatch):

@@ -3,7 +3,7 @@
 use ragon_advise::stub::{Mode, Stub};
 use ragon_advise::{Env, Level, ask};
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const ADVICE: &str = r#"{"verdict":"revise","findings":[{"file":"src/a.rs","line":3,"text":"the index is off by one"}],"next_step":"use len() - 1"}"#;
 
@@ -100,6 +100,38 @@ fn a_manual_consult_returns_the_advice_and_records_the_call_without_content() {
     // The question is in the request the advisor saw.
     assert!(stub.requests().iter().any(|r| r.body.contains("is the index right?")));
     assert!(!dir.join("advisor/manual.log").exists(), "an answered consult writes no log line");
+}
+
+#[test]
+fn a_manual_packet_over_budget_records_the_skip_without_contacting_the_node() {
+    manual_over_budget("ask-over-budget", "");
+}
+
+#[test]
+fn advisor_time_limit_manual_packet_over_budget_returns_the_size_reason() {
+    manual_over_budget("ask-over-budget-limit", "[features]\nadvisor_time_limit = true");
+}
+
+fn manual_over_budget(tag: &str, setting: &str) {
+    let stub = Stub::start(Mode::Normal, vec![]);
+    let dir = scratch(tag);
+    let mut env = Env::new(&dir.join("advisor"));
+    env.set_time_limit(&setting.parse().unwrap(), Instant::now());
+    env.url = Some(stub.url());
+    env.cap_chars = 512;
+    assert_eq!(ask(&env, &"é".repeat(1_000), &dir), Err("advisor packet exceeds the size limit".to_string()));
+
+    let log = std::fs::read_to_string(env.home.join("manual.log")).unwrap();
+    assert_eq!(log.lines().count(), 1);
+    assert!(log.trim_end().ends_with("manual skipped advisor packet exceeds the size limit"));
+    let calls = std::fs::read_to_string(env.home.join("calls.jsonl")).unwrap();
+    assert_eq!(calls.lines().count(), 1);
+    let record: serde_json::Value = serde_json::from_str(calls.trim_end()).unwrap();
+    assert_eq!(record["session"], "manual");
+    assert_eq!(record["kind"], "manual");
+    assert_eq!(record["outcome"], "skipped");
+    assert_eq!(record["round"], 1);
+    assert!(stub.requests().is_empty());
 }
 
 #[test]

@@ -50,7 +50,7 @@ The coding session finds the advisor node on its own, first match wins: `advisor
 
 - `advisor.level` is `auto` (default: consult when the same command still fails after two fix attempts, and before the session stops), `verdict` (before it stops only) or `off`. Any other value means `auto`.
 - `ragon advise --status` shows the node found and the level; `ragon advise "<question>"` asks once about the current directory.
-- The `ragon advise --hook PostToolUse` and `Stop` session hooks exit 0 when a consult fails. By default they continue silently and wait up to 3 minutes for an interactive completion or 20 minutes for a background completion. Set `advisor_time_limit = true` under `[features]` in the Dreamference config to give either kind of consult 90 seconds in total, including the probe and any retry. If the pair is unavailable, refuses, or misses the deadline, the session shows “The advisor did not answer. Continuing without advice.”
+- The `ragon advise --hook PostToolUse` and `Stop` session hooks exit 0 when a consult fails. A question too long to send is not sent, and the session shows “advisor packet exceeds the size limit” with any setting. By default they otherwise continue silently and wait up to 3 minutes for an interactive completion or 20 minutes for a background completion. Set `advisor_time_limit = true` under `[features]` in the Dreamference config to give either kind of consult 90 seconds in total, including the probe and any retry. If the pair is unavailable, refuses, or misses the deadline, the session shows “The advisor did not answer. Continuing without advice.”
 - `ragon node use <node>` warns before a coding session starts on the advisor node: it slows every consult, but the session still runs.
 
 ## Limits
