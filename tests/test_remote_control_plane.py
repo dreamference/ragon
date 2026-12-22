@@ -4,14 +4,22 @@ Nothing here reaches Docker, systemd or a socket: `subprocess.run`, the HTTPS co
 `socket.create_connection` are replaced, and the node's folder is the test's own HOME.
 """
 
+import contextlib
 import http.client
 import json
+import secrets
+import shutil
+import socket
 import ssl
 import stat
 import subprocess
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 
+import dreamference.remote.remote_control_plane as control_plane_module
 from dreamference.remote import RemoteControlPlane, RemoteSettings
 from dreamference.remote.remote_certificate_authority import RemoteCertificateAuthority
 
@@ -432,3 +440,230 @@ def test_a_rewrite_without_the_secret_or_the_store_key_writes_nothing():
     RemoteSettings.write_private("relay-secret", "s")
     assert RemoteControlPlane.rewrite_config(BOX) is False
     assert not RemoteSettings.path("server", "config.yaml").exists()
+
+
+class _StandInPeer:
+    """Disposable loopback TCP listener representing a joined peer's live session."""
+
+    def __init__(self, name: str, domain: str = "netbird.selfhosted"):
+        self.name = name
+        self.dns_label = f"{name}.{domain}"
+        self._sock: socket.socket | None = socket.socket()
+        self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._sock.bind(("127.0.0.1", 0))
+        self._sock.listen(16)
+        self.port = int(self._sock.getsockname()[1])
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+        self._thread.start()
+
+    def _serve(self) -> None:
+        assert self._sock is not None
+        self._sock.settimeout(0.1)
+        while not self._stop.is_set():
+            try:
+                conn, _ = self._sock.accept()
+            except TimeoutError:
+                continue
+            except OSError:
+                break
+            conn.close()
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._sock is not None:
+            with contextlib.suppress(OSError):
+                self._sock.close()
+            self._sock = None
+        self._thread.join(timeout=5)
+
+
+class _RunningControlPlane:
+    """Disposable loopback TLS management server backed by live peer probes."""
+
+    def __init__(self, dns_name: str, *, probe_peers: bool = True, stored_connected: bool = True):
+        assert RemoteCertificateAuthority.ensure(dns_name)
+        issued = RemoteCertificateAuthority.issue("control-plane", [dns_name])
+        assert issued is not None
+        cert_path, key_path = issued
+        self.dns_name = dns_name
+        self.token = "tok-" + secrets.token_hex(8)
+        self.probe_peers = probe_peers
+        self.stored_connected = stored_connected
+        self._lock = threading.Lock()
+        self._setup_keys: dict[str, str] = {}
+        self._peers: dict[str, dict] = {}
+        tls_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls_ctx.load_cert_chain(certfile=str(cert_path), keyfile=str(key_path))
+        self._server = HTTPServer(("127.0.0.1", 0), self._make_handler())
+        self.port = int(self._server.server_address[1])
+        self._server.socket = tls_ctx.wrap_socket(self._server.socket, server_side=True)
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        self._thread.start()
+
+    @staticmethod
+    def _probe_port(port: int) -> bool:
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=1.0):
+                return True
+        except OSError:
+            return False
+
+    def join_peer(self, setup_key: str, peer: _StandInPeer, os_name: str = "Linux") -> dict:
+        context = ssl.create_default_context(
+            cafile=str(RemoteCertificateAuthority.ca_certificate())
+        )
+        conn = RemoteControlPlane._Connection(self.port, self.dns_name, context, timeout=5.0)
+        try:
+            conn.request(
+                "POST",
+                "/api/peers/join",
+                body=json.dumps(
+                    {
+                        "setup_key": setup_key,
+                        "name": peer.name,
+                        "dns_label": peer.dns_label,
+                        "port": peer.port,
+                        "os": os_name,
+                    }
+                ),
+                headers={"Content-Type": "application/json"},
+            )
+            reply = conn.getresponse()
+            raw = reply.read()
+        finally:
+            conn.close()
+        assert reply.status == 200, raw
+        return json.loads(raw)
+
+    def handle_get_peers(self, authorized: bool) -> tuple[int, object]:
+        if not authorized:
+            return 401, {"error": "unauthorized"}
+        with self._lock:
+            entries = [dict(entry) for entry in self._peers.values()]
+        reported = []
+        for entry in entries:
+            port = entry.pop("port")
+            live = self._probe_port(port) if self.probe_peers else bool(entry.get("connected"))
+            entry["connected"] = live
+            if live:
+                entry["last_seen"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+            reported.append(entry)
+        return 200, reported
+
+    def handle_post(self, path: str, body: dict, authorized: bool) -> tuple[int, object]:
+        if path == "/api/setup-keys":
+            if not authorized:
+                return 401, {"error": "unauthorized"}
+            key = "nbk-" + secrets.token_hex(8)
+            with self._lock:
+                self._setup_keys[key] = str(body.get("name") or "")
+            return 200, {"key": key}
+        if path == "/api/peers/join":
+            key = str(body.get("setup_key") or "")
+            with self._lock:
+                if key not in self._setup_keys:
+                    return 403, {"error": "invalid setup key"}
+                del self._setup_keys[key]
+                peer_id = f"peer-{len(self._peers) + 1}"
+                record = {
+                    "id": peer_id,
+                    "name": body["name"],
+                    "dns_label": body["dns_label"],
+                    "port": int(body["port"]),
+                    "connected": self.stored_connected,
+                    "os": body.get("os", "Linux"),
+                    "last_seen": "2026-01-01T00:00:00Z",
+                }
+                self._peers[peer_id] = record
+            return 200, {"id": peer_id, "dns_label": record["dns_label"]}
+        return 404, {"error": "not found"}
+
+    def _make_handler(self) -> type[BaseHTTPRequestHandler]:
+        plane = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args: object) -> None:
+                return
+
+            def _reply(self, status: int, payload: object) -> None:
+                raw = json.dumps(payload).encode("utf-8")
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def _authorized(self) -> bool:
+                return self.headers.get("Authorization") == f"Token {plane.token}"
+
+            def do_GET(self) -> None:
+                if self.path != "/api/peers":
+                    self._reply(404, {"error": "not found"})
+                    return
+                status, payload = plane.handle_get_peers(self._authorized())
+                self._reply(status, payload)
+
+            def do_POST(self) -> None:
+                size = int(self.headers.get("Content-Length") or "0")
+                body = json.loads(self.rfile.read(size)) if size else {}
+                status, payload = plane.handle_post(self.path, body, self._authorized())
+                self._reply(status, payload)
+
+        return Handler
+
+    def close(self) -> None:
+        self._server.shutdown()
+        self._server.server_close()
+        self._thread.join(timeout=5)
+
+
+@pytest.mark.skipif(shutil.which("openssl") is None, reason="openssl is not installed")
+def test_running_control_plane_probes_a_joined_stand_in_peer_before_and_after_it_stops(
+    monkeypatch,
+):
+    plane = _RunningControlPlane(BOX)
+    peer = _StandInPeer("laptop")
+    try:
+        monkeypatch.setattr(control_plane_module, "CONTROL_PLANE_PORT", plane.port)
+        key = RemoteControlPlane.setup_key(BOX, plane.token, "laptop")
+        assert key is not None
+        plane.join_peer(key, peer)
+        while_up = RemoteControlPlane.peers(BOX, plane.token)
+        assert while_up is not None and len(while_up) == 1
+        assert while_up[0]["name"] == "laptop" and while_up[0]["connected"] is True
+
+        peer.stop()
+        after_stop = RemoteControlPlane.peers(BOX, plane.token)
+        assert after_stop is not None and len(after_stop) == 1
+        assert after_stop[0]["name"] == "laptop" and after_stop[0]["connected"] is False
+    finally:
+        peer.stop()
+        plane.close()
+
+
+@pytest.mark.skipif(shutil.which("openssl") is None, reason="openssl is not installed")
+def test_control_plane_reachability_check_fails_when_peers_reads_stored_record_instead_of_probing(
+    monkeypatch,
+):
+    def assert_reachable_then_unreachable(plane: _RunningControlPlane, peer: _StandInPeer) -> None:
+        while_up = RemoteControlPlane.peers(BOX, plane.token)
+        assert while_up is not None and while_up[0]["connected"] is True
+        peer.stop()
+        after_stop = RemoteControlPlane.peers(BOX, plane.token)
+        assert after_stop is not None and after_stop[0]["connected"] is False, (
+            f"expected stopped peer connected=False, got {after_stop!r}"
+        )
+
+    plane = _RunningControlPlane(BOX, probe_peers=False, stored_connected=True)
+    peer = _StandInPeer("laptop")
+    try:
+        monkeypatch.setattr(control_plane_module, "CONTROL_PLANE_PORT", plane.port)
+        key = RemoteControlPlane.setup_key(BOX, plane.token, "laptop")
+        assert key is not None
+        plane.join_peer(key, peer)
+        with pytest.raises(AssertionError):
+            assert_reachable_then_unreachable(plane, peer)
+    finally:
+        peer.stop()
+        plane.close()
