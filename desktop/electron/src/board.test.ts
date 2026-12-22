@@ -11,19 +11,7 @@ import { requireReal } from "./real-ragon";
 /** The extension's own DDL (fixtures/agent-message-board-schema.sql: `SCHEMA` of local.rs, checked below). */
 const SCHEMA = fs.readFileSync(path.join(__dirname, "fixtures", "agent-message-board-schema.sql"), "utf8");
 
-/** A board file as `ext/agent-message-board` (local.rs) lays it out: its schema, then rows. */
-function boardDb(file: string): void {
-  const db = new DatabaseSync(file);
-  db.exec(SCHEMA);
-  db.exec(`INSERT INTO channels VALUES ('b1', 'retry', 'retry', '2015-10-18T09:00:00Z', 1000, '/root');
-    INSERT INTO channels VALUES ('gone', 'old', 'old', '2015-10-01T09:00:00Z', 10, '/root');
-    INSERT INTO deleted_boards VALUES ('gone');`);
-  const post = db.prepare("INSERT INTO posts(board,id,channel,root,author,timestamp,body_search,payload,request_id,request) VALUES(?,?,?,?,?,?,?,?,?,?)");
-  post.run("b1", "p1", "retry", "p1", "/root/explorer", 1_760_000_000_000_000, "", JSON.stringify({ metadata: {}, text: "The flaky test sleeps for real." }), "r1", "{}");
-  post.run("b1", "p2", "retry", "p1", "/root/reviewer", 1_760_000_060_000_000, "", JSON.stringify({ metadata: {}, text: "Patch backoff() to zero in the test." }), "r2", "{}");
-  post.run("gone", "p3", "old", "p3", "/root", 20, "", JSON.stringify({ text: "x" }), "r3", "{}");
-  db.close();
-}
+const fixture = path.resolve(__dirname, "../../../ragon-rs/vectors/desktop/agent_message_board_1.sqlite");
 
 describe("the agent message board", () => {
   it("finds the file where the server keeps it", () => {
@@ -34,20 +22,39 @@ describe("the agent message board", () => {
     expect(boardFile(home, configured, { CODEX_SQLITE_HOME: "/env/sqlite" })).toBe(path.join(path.resolve("/env/sqlite"), "agent_message_board_1.sqlite"));
   });
 
-  it("reads boards, channels and posts newest first, leaves deleted boards out, changes nothing", () => {
+  it("reads a Ragon board newest first, preserves its data and hides it after deletion", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "board-"));
-    const file = path.join(dir, "agent_message_board_1.sqlite");
-    boardDb(file);
-    const before = fs.readFileSync(file);
-    const boards = readBoards(file);
-    expect(boards).toHaveLength(1);
-    expect(boards[0].channels).toEqual([{ name: "retry", author: "/root", posts: 2 }]);
-    expect(boards[0].posts.map((p) => [p.author, p.text])).toEqual([["/root/reviewer", "Patch backoff() to zero in the test."], ["/root/explorer", "The flaky test sleeps for real."]]);
-    expect(boards[0].posts[0].root).toBe("p1");
-    expect(boards[0].posts[0].at).toBe(1_760_000_060_000);
-    expect(fs.readFileSync(file).equals(before)).toBe(true);
-    expect(readBoards(path.join(dir, "none.sqlite"))).toEqual([]);
-    fs.rmSync(dir, { recursive: true, force: true });
+    const file = boardFile(dir, null, {});
+    try {
+      fs.copyFileSync(fixture, file);
+      const before = fs.readFileSync(file);
+      const boards = readBoards(file);
+      expect(boards).toHaveLength(1);
+      const [board] = boards;
+      expect(board.channels).toEqual([{ name: "fixture", author: "/root", posts: 2 }]);
+      expect(board.posts.map(({ author, channel, text }) => [author, channel, text])).toEqual([
+        ["/root", "fixture", "Fixture reply."],
+        ["/root", "fixture", "Fixture thread."],
+      ]);
+      const [reply, thread] = board.posts;
+      expect(thread.root).toBe(thread.id);
+      expect(reply.root).toBe(thread.id);
+      expect(reply.id).not.toBe(thread.id);
+      expect(fs.readFileSync(file)).toEqual(before);
+
+      const db = new DatabaseSync(file);
+      try {
+        const stored = db.prepare("SELECT timestamp FROM posts WHERE id = ?").get(reply.id) as { timestamp: number };
+        expect(reply.at).toBe(Math.floor(stored.timestamp / 1000));
+        db.prepare("INSERT INTO deleted_boards (board) VALUES (?)").run(board.board);
+      } finally {
+        db.close();
+      }
+      expect(readBoards(file)).toEqual([]);
+      expect(readBoards(path.join(dir, "none.sqlite"))).toEqual([]);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("reads a post's text from its payload", () => {
@@ -56,7 +63,7 @@ describe("the agent message board", () => {
   });
 });
 
-// The schema above is a copy of the extension's `SCHEMA` constant. Where the patched Codex source is
+// The SQL fixture is a copy of the extension's `SCHEMA` constant. Where the patched Codex source is
 // at hand (RAGON_CODEX_SRC, else the repository's sibling `codex/` checkout) it is compared with the
 // copy, so a column the extension adds or renames fails here; with
 // RAGON_REQUIRE_REAL=1 a missing source fails instead of skipping (no workflow sets it yet, and
