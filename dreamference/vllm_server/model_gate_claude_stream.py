@@ -17,6 +17,8 @@ Claude = claude.ModelGateClaude
 ClaudeError = claude.ClaudeError
 
 DATA: Final[bytes] = b"data:"
+# The field that tells a call of a tool from other blocks.
+INPUT: Final[str] = "input"
 DONE: Final[bytes] = b"[DONE]"
 # What an engine's error object says when the request, not the engine, is at fault.
 REQUEST_FAULTS: Final[tuple[str, ...]] = ("invalid_request_error", "BadRequestError")
@@ -42,6 +44,10 @@ class ModelGateClaudeStream:
         self.given = ""  # that call's input so far
         self.choice: dict[str, Any] | None = None  # the chunk that ended the answer
         self.counts: dict[str, Any] = {}
+        self.web: Any = None  # the turn's `ModelGateClaudeWeb`, when it has server tools
+        self.first = 0  # the first block of the engine's present answer
+        self.inputs: dict[int, dict[str, Any]] = {}  # the whole input of each call, by block
+        self.said: dict[int, str] = {}  # and the whole text of each text block
 
     # -- the wire ------------------------------------------------------------------------------
 
@@ -121,12 +127,43 @@ class ModelGateClaudeStream:
         Raises:
             ClaudeError: When the engine stopped without ending its answer.
         """
+        events, stopped = self.end()
+        return [*events, *self.last(stopped, Claude.usage(self.counts))]
+
+    def end(self) -> tuple[list[dict[str, Any]], tuple[str, str | None]]:
+        """The events that end the engine's answer, and why it stopped (reason and sequence).
+
+        Raises:
+            ClaudeError: When the engine stopped without ending its answer.
+        """
         if self.choice is None:
             raise ClaudeError(claude.API, CUT_OFF)
         cut = self.choice.get("finish_reason") == claude.FINISH_LENGTH
         events = self.close(cut)
-        counts = Claude.usage(self.counts)
-        reason, sequence = Claude.stop(self.choice, self.chat, counts["output_tokens"], self.blocks)
+        output = Claude.usage(self.counts)["output_tokens"]
+        return events, Claude.stop(self.choice, self.chat, output, self.blocks[self.first :])
+
+    def answered(self) -> list[dict[str, Any]]:
+        """The blocks of the engine's present answer, each with its whole text or input."""
+        return [
+            {**block, "input": self.inputs.get(index, {})}
+            if INPUT in block
+            else {**block, "text": self.said[index]}
+            for index, block in enumerate(self.blocks[self.first :], self.first)
+        ]
+
+    def more(self, chat: dict[str, Any]) -> None:
+        """Goes on with another answer of the engine, in the same message."""
+        self.chat, self.choice, self.counts, self.first = chat, None, {}, len(self.blocks)
+
+    def whole(self, block: dict[str, Any]) -> list[dict[str, Any]]:
+        """The events of a block that is complete from the start, as a server tool's result is."""
+        return [*self.begin(block), *self.close(cut=False)]
+
+    @classmethod
+    def last(cls, stopped: tuple[str, str | None], counts: dict[str, Any]) -> list[dict[str, Any]]:
+        """The events that end the message: why it stopped, and its usage."""
+        reason, sequence = stopped
         delta = {
             "stop_reason": reason,
             "stop_sequence": sequence,
@@ -143,7 +180,6 @@ class ModelGateClaudeStream:
         )
         usage = {name: counts[name] for name in kept}
         return [
-            *events,
             {"type": "message_delta", "delta": delta, "usage": usage},
             {"type": "message_stop"},
         ]
@@ -155,6 +191,8 @@ class ModelGateClaudeStream:
         events = []
         if not self.open or self.blocks[-1]["type"] != claude.TEXT:
             events = self.begin({"type": claude.TEXT, "text": "", "citations": None})
+        index = len(self.blocks) - 1
+        self.said[index] = self.said.get(index, "") + text
         return [*events, self.delta({"type": "text_delta", "text": text})]
 
     def tool_call(self, call: object) -> list[dict[str, Any]]:
@@ -164,12 +202,14 @@ class ModelGateClaudeStream:
             raise ClaudeError(claude.API, UNREADABLE)
         events = []
         index = call.get("index", 0)
-        writing = self.open and self.blocks[-1]["type"] == claude.TOOL_USE
+        writing = self.open and INPUT in self.blocks[-1]
         if not writing or index != self.call:
             name = function.get("name")
             if not isinstance(name, str) or not name:
                 raise ClaudeError(claude.API, UNREADABLE)
             block = {"type": claude.TOOL_USE, "id": Claude.tool_id(), "name": name, "input": {}}
+            if self.web is not None:
+                (block,) = self.web.mark([block])
             events = self.begin(block)
             self.call, self.given = index, ""
             # As the API does, so a call without an input has a piece too.
@@ -197,12 +237,14 @@ class ModelGateClaudeStream:
         if not self.open:
             return []
         self.open = False
-        if self.blocks[-1]["type"] == claude.TOOL_USE and not cut:
+        if INPUT in self.blocks[-1]:
             try:
-                whole = isinstance(json.loads(self.given or "{}"), dict)
+                given = json.loads(self.given or "{}")
             except (ValueError, RecursionError):
-                whole = False
-            if not whole:
+                given = None
+            if isinstance(given, dict):
+                self.inputs[len(self.blocks) - 1] = given
+            elif not cut:
                 raise ClaudeError(claude.API, claude.UNREADABLE_CALL)
         return [{"type": "content_block_stop", "index": len(self.blocks) - 1}]
 
