@@ -114,6 +114,7 @@
     "git-upload-pack"
    ],
    "night.status": "local",
+   "node.features": "local",
    "node.add": [
     "info"
    ],
