@@ -30,8 +30,10 @@ def test_the_release_installs_bubblewrap_before_the_crate_and_desk_tests() -> No
     text = WORKFLOW.read_text()
     start = text.index("- name: Enable bubblewrap for sandbox tests")
     step = text[start : text.index("\n      #", start)]
-    assert start < text.index("- name: Test every ragon-rs crate") < text.index(
-        "- name: Desk sandbox PATH against the built ragon"
+    assert (
+        start
+        < text.index("- name: Test every ragon-rs crate")
+        < text.index("- name: Desk sandbox PATH against the built ragon")
     )
     assert "apt-get install -y --no-install-recommends bubblewrap" in step
     assert "apparmor_restrict_unprivileged_userns=0" in step
