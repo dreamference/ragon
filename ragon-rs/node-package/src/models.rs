@@ -223,18 +223,6 @@ mod tests {
     }
 
     #[test]
-    fn a_journal_that_is_not_json_fails_the_rollback_and_stays_pending() {
-        let s = store();
-        std::fs::create_dir_all(s.join(".rollback")).unwrap();
-        std::fs::write(s.join(".rollback/journal.json"), "{not json").unwrap();
-        assert!(rollback(&s).unwrap_err().contains("not JSON"));
-        // The journal is kept, so the next start sees the update as still pending.
-        assert!(pending(&s));
-        assert_eq!(std::fs::read(s.join("whisper/small.bin")).unwrap(), b"old");
-        std::fs::remove_dir_all(s).unwrap();
-    }
-
-    #[test]
     fn a_journal_naming_paths_outside_the_store_is_not_followed() {
         let s = store();
         let outside = s.parent().unwrap().join(format!("outside-{}", crate::unique_suffix()));
@@ -279,6 +267,8 @@ mod tests {
         std::fs::write(store.join(ROLLBACK).join("whisper/small.bin"), b"older").unwrap();
         let err = rollback(&store).unwrap_err();
         assert!(err.contains("not JSON"), "{err}");
+        // The journal is kept, so the next start sees the update as still pending.
+        assert!(pending(&store));
         assert_eq!(std::fs::read(store.join(ROLLBACK).join("whisper/small.bin")).unwrap(), b"older");
     }
 
