@@ -86,7 +86,12 @@ def test_the_workflow_runs_the_script_on_a_node_and_never_for_a_pull_request() -
     assert "vars.RELEASE_CHECK_NODE_RUNNER" in job["runs-on"]
     assert any("release_check_suites.py" in s.get("run", "") for s in job["steps"])
     assert not any(s.get("continue-on-error") for s in job["steps"])
-    assert data["jobs"]["not-armed"]["steps"][0]["run"].rstrip().endswith("exit 1")
+    not_armed = data["jobs"]["not-armed"]
+    assert not_armed["steps"][0]["run"].rstrip().endswith("exit 1")
+    # It must run exactly when the suites job is skipped for lack of a runner; a gate that never
+    # starts leaves the called workflow skipped, which release.yml lets publish.
+    assert not_armed["if"] == "${{ vars.RELEASE_CHECK_NODE_RUNNER == '' }}"
+    assert "vars.RELEASE_CHECK_NODE_RUNNER != ''" in job["if"]
 
 
 def test_the_release_and_the_dry_run_call_the_suites_and_need_them_to_pass() -> None:
