@@ -7,6 +7,8 @@ import json
 import subprocess
 from datetime import UTC, datetime
 
+import pytest
+
 from dreamference.night_shift import NightShiftAutomations, NightShiftScheduler
 from dreamference.night_shift.night_shift_queue import NightShiftQueue
 
@@ -98,11 +100,24 @@ def test_status_without_a_timer_says_how_to_enable_it_and_that_the_queue_is_empt
     assert commands == []
 
 
+def test_status_json_cli_rejects_json_by_default(monkeypatch, capsys):
+    from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
+
+    monkeypatch.delenv("RAGON_NIGHT_STATUS_JSON", raising=False)
+    with pytest.raises(SystemExit) as exc:
+        DreamferenceCLIController.run_cli(["night", "status", "--json"])
+    assert exc.value.code == 2
+    output = capsys.readouterr()
+    assert output.out == ""
+    assert "unrecognized arguments: --json" in output.err
+
+
 def test_status_json_reports_timer_on_and_off_and_cli_emits_it(monkeypatch, capsys):
     import sys
 
     from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
 
+    monkeypatch.setenv("RAGON_NIGHT_STATUS_JSON", "1")
     _systemctl(monkeypatch)
     monkeypatch.setattr(NightShiftScheduler, "lingering", classmethod(lambda cls: True))
     monkeypatch.setattr(NightShiftQueue, "runner_active", classmethod(lambda cls: False))
