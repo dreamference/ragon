@@ -14,8 +14,9 @@
 # `ragon update` on the desktop's own release install; install.sh from the latest release into a
 # throwaway HOME; `ragon --version`; one `ragon exec` against the node over the LAN and over the
 # overlay; `ragon web` answering on both; and from a fresh clone of main, the Python package's wheel
-# and its test suite in a virtualenv. The throwaway HOME, the clone and the virtualenv are deleted
-# at the end; only pip's cache stays (~/.cache/ragon-qa/pip).
+# and its test suite in a virtualenv, plus WAV dictation against the CPU speech sidecar. The
+# throwaway HOME, the clone and the virtualenv are deleted at the end; the pip cache stays
+# (~/.cache/ragon-qa/pip).
 set -uo pipefail
 
 REPO_URL="https://github.com/dreamference/ragon"
@@ -250,6 +251,7 @@ src="$WORK/src"
 if ! git clone -q --depth 1 "$REPO_URL" "$src" 2>&1; then
     result "Python package: wheel" fail "git clone of main failed" "$(since "$t")"
     result "Python package: test suite" skip "no clone" 0
+    result "Desktop dictation: speech sidecar" skip "no clone" 0
 else
     log "main at $(git -C "$src" log --oneline -1)"
     python3 -m venv "$WORK/venv"
@@ -272,8 +274,16 @@ else
         else
             result "Python package: test suite" fail "$(echo "$out" | grep -E '^(FAILED|ERROR) ' | head -8 | tr '\n' ' ') $summary" "$(since "$t")"
         fi
+        t=$(started)
+        if out="$(bash "$src/scripts/qa/desktop_speech_qa.sh" "$py" 2>&1)"; then
+            result "Desktop dictation: speech sidecar" pass "$(tail -1 <<< "$out")" "$(since "$t")"
+        else
+            echo "$out" | tail -20
+            result "Desktop dictation: speech sidecar" fail "$(echo "$out" | tail -8)" "$(since "$t")"
+        fi
     else
         result "Python package: wheel" fail "pip install of the package failed" "$(since "$t")"
         result "Python package: test suite" skip "the package did not install" 0
+        result "Desktop dictation: speech sidecar" skip "the package did not install" 0
     fi
 fi

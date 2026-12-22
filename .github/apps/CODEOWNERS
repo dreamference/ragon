@@ -112,6 +112,9 @@
 /tests/test_signal_stage_runtime.py           @dreamference/messengers
 /scripts/qa/                                     @dreamference/quality
 /scripts/qa/hooks_rehearsal.py                   @dreamference/quality @dreamference/messengers
+/scripts/qa/desktop_speech.wav                    @dreamference/quality
+/scripts/qa/desktop_speech_qa.mjs                 @dreamference/quality
+/scripts/qa/desktop_speech_qa.sh                  @dreamference/quality
 
 # Agent
 /ragon-rs/                                       @dreamference/agent
