@@ -6,7 +6,7 @@ import path from "node:path";
 import { parse } from "smol-toml";
 import * as vscode from "vscode";
 import { codexHome } from "../../../desktop/electron/src/bridge";
-import { applyForwardChange, applyReverseChange, fullTextRange, moveTargetOf, PATCH_LINE_ENDINGS, type FileUpdateChange } from "./diff-patch";
+import { applyForwardChange, applyReverseChange, fullTextRange, moveTargetOf, type FileUpdateChange } from "./diff-patch";
 import { NATIVE_STRINGS } from "./strings";
 
 export const BEFORE_SCHEME = "ragon-before";
@@ -93,8 +93,7 @@ function snapshot(root: string, file: string): FileState | undefined {
         }
         const bytes = buffer.subarray(0, size);
         const text = bytes.toString("utf8");
-        const mixedEol = text.includes("\r\n") && /(?:^|[^\r])\n/.test(text);
-        if (mixedEol || /\r(?!\n)/.test(text) || text.startsWith("\uFEFF") ||
+        if (/\r(?!\n)/.test(text) || text.startsWith("\uFEFF") ||
             text.includes("\0") || !Buffer.from(text).equals(bytes)) return undefined;
         return { text, identity: statIdentity(stat) };
       } finally {
@@ -105,6 +104,11 @@ function snapshot(root: string, file: string): FileState | undefined {
     return undefined;
   }
   return undefined;
+}
+
+/** An editor holds one line ending for a whole file, so it cannot hold such a text as it is. */
+function mixesLineEndings(text: string): boolean {
+  return text.includes("\r\n") && /(?:^|[^\r])\n/.test(text);
 }
 
 function relativeInside(root: string, file: string): string | null {
@@ -164,12 +168,12 @@ interface ReverseFile {
   path: string;
   after: FileState;
   before: string | null;
+  /** Where the turn moved this file: undo moves it back. */
+  moved?: { path: string; after: Snapshot };
 }
 
 interface ReverseGroup {
   files: ReverseFile[];
-  snapshots: ReadonlyMap<string, FileState>;
-  hasMove: boolean;
 }
 
 interface UndoSkip {
@@ -203,8 +207,7 @@ function reverseGroup(root: string, changes: ResolvedChange[]): ReverseGroup | "
     const current = before.get(target) ?? null;
     if (source !== target && before.get(source) !== null) return null;
     const reversed = applyReverseChange(current?.text ?? null, change);
-    if (!reversed.ok) return reversed.reason === PATCH_LINE_ENDINGS ? "lineEndings" : null;
-    if (reversed.content.length > MAX_TEXT) return null;
+    if (!reversed.ok || reversed.content.length > MAX_TEXT) return null;
     if (source !== target) before.set(target, null);
     before.set(source, change.kind.type === "add" ? null : {
       text: reversed.content,
@@ -214,15 +217,20 @@ function reverseGroup(root: string, changes: ResolvedChange[]): ReverseGroup | "
   const files: ReverseFile[] = [];
   for (const [file, initial] of before) {
     const current = after.get(file) ?? null;
+    const origin = initial?.origin ?? file;
+    const source = origin === file ? null : after.get(origin);
+    const moved = source ? { path: origin, after: source } : undefined;
     if ((current?.text ?? null) !== (initial?.text ?? null)) {
-      files.push({ path: file, after: current, before: initial?.text ?? null });
+      const edited = initial && (source ?? current);
+      if (edited && edited.text !== initial.text && mixesLineEndings(initial.text)) return "lineEndings";
+      files.push({ path: file, after: current, before: initial?.text ?? null, moved });
     }
-    if (initial?.origin && initial.origin !== file) {
+    if (moved) {
       // Decline ambiguous rename chains whose original or final name would be overwritten.
-      if (current || before.get(initial.origin)) return null;
+      if (current || before.get(origin)) return null;
     }
   }
-  return { files, snapshots: after, hasMove: changes.some(({ source, target }) => source !== target) };
+  return { files };
 }
 
 function captureCompleted(root: string, turn: Turn): Completed {
@@ -399,20 +407,19 @@ export class DiffSession {
     let failed = false;
     try {
       for (const group of turn.groups) {
-        if (group.hasMove) {
-          for (const file of group.snapshots.keys()) {
-            skipped.push({ path: path.relative(this.root, file), reason: NATIVE_STRINGS.nativeUndoResource });
-          }
-          continue;
-        }
+        // A move and the edits around it are one change: check all of its files before the first step.
+        const blocked = group.files.map((file) => this.fileBlock(turn, file)).find((reason) => reason !== null);
+        const moved = new Set(group.files.map((file) => file.moved?.path));
         for (const file of group.files) {
-          const outcome = await this.undoFile(turn, file);
+          if (!blocked && moved.has(file.path)) continue;
+          const outcome = blocked ?? await this.undoFile(turn, file);
           if (typeof outcome === "string") {
             skipped.push({ path: path.relative(this.root, file.path), reason: outcome });
           } else {
             attempted = true;
             failed ||= !outcome;
           }
+          if (!blocked && outcome !== true) break;
         }
       }
     } finally {
@@ -426,7 +433,7 @@ export class DiffSession {
     }
   }
 
-  private undoBlock(turn: Completed, file: string, after: Snapshot, doc?: vscode.TextDocument): string | null {
+  private undoBlock(turn: Completed, file: string, after: FileState, doc?: vscode.TextDocument): string | null {
     if (this.completed !== turn || this.turns.size || !this.activeRoot()) return NATIVE_STRINGS.nativeUndoInterrupted;
     if (!this.matches(file, after)) return NATIVE_STRINGS.nativeUndoChanged;
     if (!doc) return null;
@@ -434,21 +441,78 @@ export class DiffSession {
       return NATIVE_STRINGS.nativeUndoEditor;
     }
     if (doc.isDirty) return NATIVE_STRINGS.nativeUndoDirty;
-    if (doc.getText() !== after.text) return NATIVE_STRINGS.nativeUndoChanged;
-    if (vscode.workspace.getConfiguration("files", doc).get("autoSave") !== "off") return NATIVE_STRINGS.nativeUndoAutoSave;
+    // The editor shows a file of mixed line endings with one of them; the bytes on disk were compared above.
+    const plain = (text: string) => after && mixesLineEndings(after.text) ? text.replace(/\r\n/g, "\n") : text;
+    if (after && plain(doc.getText()) !== plain(after.text)) return NATIVE_STRINGS.nativeUndoChanged;
     return null;
   }
 
-  private async undoFile(turn: Completed, { path: file, before, after }: ReverseFile): Promise<boolean | string> {
-    if (before === null || after === null) return NATIVE_STRINGS.nativeUndoResource;
+  private autoSaveBlock(file: string): string | null {
+    const autoSave = vscode.workspace.getConfiguration("files", vscode.Uri.file(file)).get("autoSave");
+    return autoSave === "off" ? null : NATIVE_STRINGS.nativeUndoAutoSave;
+  }
+
+  /** Why a file of the turn cannot be undone now. */
+  private fileBlock(turn: Completed, { path: file, before, after, moved }: ReverseFile): string | null {
+    const open = vscode.workspace.textDocuments.find((doc) =>
+      doc.uri.scheme === "file" && !doc.isClosed && diffPathKey(doc.uri.fsPath) === diffPathKey(file));
+    const edited = moved ? moved.after : after;
+    return this.undoBlock(turn, file, after, open) ??
+      (edited && before !== null && edited.text !== before ? this.autoSaveBlock(file) : null);
+  }
+
+  /** Creates, deletes or moves one file through the editor, whose own undo can take it back. */
+  private async applyFile(build: (edit: vscode.WorkspaceEdit) => void, done: () => boolean): Promise<boolean> {
+    const edit = new vscode.WorkspaceEdit();
+    build(edit);
+    try {
+      return await vscode.workspace.applyEdit(edit) && done();
+    } catch {
+      return false;
+    }
+  }
+
+  private async undoFile(turn: Completed, item: ReverseFile): Promise<boolean | string> {
+    const { path: file, before, after, moved } = item;
+    const uri = vscode.Uri.file(file);
+    const blocked = this.fileBlock(turn, item) ??
+      (moved ? this.fileBlock(turn, { path: moved.path, after: moved.after, before: null }) : null);
+    if (blocked) return blocked;
+    if (moved) {
+      const back = await this.applyFile((edit) => edit.renameFile(vscode.Uri.file(moved.path), uri, { overwrite: false }),
+        () => this.textOf(file) === moved.after.text && this.textOf(moved.path) === null);
+      const now = snapshot(this.root, file);
+      if (!back || !now || now.text === before || before === null) return back;
+      // The file has its name back. An edit that is skipped now leaves the undo half done: a failure.
+      return await this.editFile(turn, file, before, now) === true;
+    }
+    if (before === null) {
+      return this.applyFile((edit) => edit.deleteFile(uri, { ignoreIfNotExists: false }), () => this.textOf(file) === null);
+    }
+    if (after === null) {
+      return this.applyFile((edit) => edit.createFile(uri, { overwrite: false, contents: Buffer.from(before) }),
+        () => this.textOf(file) === before);
+    }
+    return this.editFile(turn, file, before, after);
+  }
+
+  /** The text on disk, null for no file, undefined for a path that is not safe to read. */
+  private textOf(file: string): string | null | undefined {
+    const state = snapshot(this.root, file);
+    return state && state.text;
+  }
+
+  private async editFile(turn: Completed, file: string, before: string, after: Snapshot): Promise<boolean | string> {
+    const block = (doc?: vscode.TextDocument) =>
+      this.undoBlock(turn, file, after, doc) ?? this.autoSaveBlock(file);
     let editor = vscode.window.visibleTextEditors.find(({ document }) =>
       document.uri.scheme === "file" && diffPathKey(document.uri.fsPath) === diffPathKey(file));
-    let blocked = this.undoBlock(turn, file, after, editor?.document);
+    let blocked = block(editor?.document);
     if (blocked) return blocked;
     if (!editor) {
       try {
         const document = await vscode.workspace.openTextDocument(vscode.Uri.file(file));
-        blocked = this.undoBlock(turn, file, after, document);
+        blocked = block(document);
         if (blocked) return blocked;
         editor = await vscode.window.showTextDocument(document, { preserveFocus: true, preview: false });
         if (editor.document !== document) return NATIVE_STRINGS.nativeUndoEditor;
@@ -458,7 +522,7 @@ export class DiffSession {
     }
     // Opening the model or showing the editor can yield to workspace and child events.
     // Revalidate immediately before submitting the versioned model edit.
-    blocked = this.undoBlock(turn, file, after, editor.document);
+    blocked = block(editor.document);
     if (blocked) return blocked;
     try {
       const eol = before.includes("\r\n") ? vscode.EndOfLine.CRLF : vscode.EndOfLine.LF;
