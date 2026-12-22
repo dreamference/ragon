@@ -22,7 +22,7 @@ FIT_TABLE='
 "families": [
 {"id": "nvidia-gb10", "match": {"os": "linux", "gpu_pci": "10de:2e12", "gpu_name": "GB10"}, "engine": true},
 {"id": "apple-m5", "match": {"os": "macos", "cpu_brand_re": "^Apple M([5-9]|[1-9][0-9])"}, "engine": true, "min_os": "27.2", "speed": "full"},
-{"id": "apple-silicon", "match": {"os": "macos", "cpu_brand_re": "^Apple M[0-9]"}, "engine": true, "min_os": "27.2", "speed": "slower", "min_memory_gb": 48},
+{"id": "apple-silicon", "match": {"os": "macos", "cpu_brand_re": "^Apple M[0-9]"}, "engine": false, "reason": "chip_generation", "min_os": "27.2", "speed": "slower", "min_memory_gb": 48},
 {"id": "amd-gfx1151", "match": {"cpu_brand_re": "Ryzen AI Max\\+? 395"}, "engine": true}
 ],
 "rows": [
