@@ -36,7 +36,8 @@ def test_a_successful_sign_in_reloads_the_servers_auth_before_it_answers():
     body = _handler()
     saved = _at(body, "signin_rpc::sign_in(")
     guard = _at(body, "if result.is_ok()")
-    reload = _at(body, "self.auth_manager.reload()")
+    # Awaited: `reload` is async in the pinned Codex, and a future nobody awaits reloads nothing (#67).
+    reload = _at(body, "self.auth_manager.reload().await;")
     answer = _at(body, "send_result(request_id")
     assert saved < guard < reload < answer
 
@@ -44,7 +45,7 @@ def test_a_successful_sign_in_reloads_the_servers_auth_before_it_answers():
 def test_the_reload_runs_only_on_success():
     body = _handler()
     guard = _at(body, "if result.is_ok()")
-    reload = _at(body, "self.auth_manager.reload()")
+    reload = _at(body, "self.auth_manager.reload().await;")
     # the guard's block holds exactly the reload: one line, closed right after it.
     assert reload == guard + 1 and body[reload + 1] == "}"
 
