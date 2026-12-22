@@ -8,6 +8,7 @@ smoke (scripts/auth_e2e.sh E7, needs a Codex build); this checks the added handl
 patch itself, so dropping the reload fails here without a build.
 """
 
+import re
 from pathlib import Path
 
 PATCH = (
@@ -56,3 +57,42 @@ def test_every_window_is_told_of_the_new_account_after_a_success():
     signed = _at(body, "if signed_in")
     note = _at(body, "ServerNotification::AccountUpdated")
     assert answer < signed < note
+
+
+HUNK = re.compile(r"@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@")
+
+
+def _miscounted(text: str) -> list[str]:
+    """The hunk headers whose line counts are not the lines that follow them."""
+    lines, wrong, at = text.splitlines(), [], 0
+    while at < len(lines):
+        header = lines[at]
+        at += 1
+        if not (match := HUNK.match(header)):
+            continue
+        body = []
+        while at < len(lines) and lines[at][:1] in (" ", "+", "-", "\\"):
+            if re.match(r"--- (a/|/dev/null)", lines[at]):
+                break
+            body.append(lines[at][0])
+            at += 1
+        old, new = (int(count or 1) for count in match.groups())
+        if (old, new) != (
+            len(body) - body.count("+") - body.count("\\"),
+            len(body) - body.count("-") - body.count("\\"),
+        ):
+            wrong.append(header)
+    return wrong
+
+
+def test_every_hunk_header_counts_its_own_lines():
+    # `git apply` stops at the header's count and drops the lines after it without a word: 0042 once
+    # lost the last two braces of its account types that way, and only the Codex build noticed.
+    patches = sorted(PATCH.parent.glob("*.patch"))
+    assert PATCH in patches
+    wrong = {
+        p.name: found for p in patches if (found := _miscounted(p.read_text(encoding="utf-8")))
+    }
+    assert wrong == {}
+    short = PATCH.read_text(encoding="utf-8").replace("+829,37 @@", "+829,35 @@")
+    assert _miscounted(short) == ["@@ -829 +829,35 @@"]
