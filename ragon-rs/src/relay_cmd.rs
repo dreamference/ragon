@@ -3,11 +3,14 @@
 //! `ragon relay-forward`, or a Ragon one) shows a pairing code; `claim` pairs it with the signed-in
 //! account, `list` shows the account's hosts and whether each is linked, `revoke` forgets one.
 //!
-//! The three calls are `POST /ragon/v1/relay/claim`, `GET /ragon/v1/relay/hosts` and
-//! `POST /ragon/v1/relay/revoke` on the node's front door (`vllm_server/model_gate_control.py`),
-//! with the account's own bearer. Fail closed: the bearer goes only over HTTPS or loopback, a
-//! redirect is never followed, an answer that is not the documented shape is an error, and what the
-//! node says is printed with control characters removed.
+//! The three calls are `POST /ragon/v1/relay/claim`, `GET /ragon/v1/relay/hosts` and `POST
+//! /ragon/v1/relay/revoke` on the node's front door (`vllm_server/model_gate_control.py`), with
+//! the account's own bearer. Only the primary answers them, so the calls go to the primary the
+//! account signed in to ([`primary_base`]) and never to another node, whichever node this machine
+//! uses for its model; `--address` names the primary's address when it cannot be found. Fail
+//! closed: the bearer goes only over HTTPS or loopback, a redirect is never followed, an answer
+//! that is not the documented shape is an error, and what the node says is printed with control
+//! characters removed.
 
 use std::path::Path;
 use std::time::Duration;
@@ -19,13 +22,21 @@ const CLAIM_PATH: &str = "/ragon/v1/relay/claim";
 const HOSTS_PATH: &str = "/ragon/v1/relay/hosts";
 const REVOKE_PATH: &str = "/ragon/v1/relay/revoke";
 const CALL_LIMIT: Duration = Duration::from_secs(20);
+const GATE_INFO_LIMIT: Duration = Duration::from_secs(5);
 const ANSWER_MAX: usize = 1 << 20;
 const CODE_MAX: usize = 64;
 const ID_MAX: usize = 128;
 
 pub const USAGE: &str = "Usage: ragon relay claim <pairing code>   pair the host that shows this code with your account\n\
        ragon relay list                  your hosts, and whether each is linked now\n\
-       ragon relay revoke <host id>      forget a host and end its sessions";
+       ragon relay revoke <host id>      forget a host and end its sessions\n\
+\n\
+The calls go to the primary you signed in to. --address wss://<primary>:<port>/ says where it is\n\
+when this machine cannot find it.";
+
+/// A 404 for the route itself, not for a code or a host: a primary with remote control off (the
+/// default), a secondary, and a gate without these routes all answer so.
+const NOT_SERVED: &str = "Remote control through the node is not available at that address: it is switched off there (the default), or the address is not the primary's. To switch it on, set remote_control = true under [features] in the config.toml of the primary's gate.";
 
 /// What the command line asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,6 +58,27 @@ impl Request {
             _ => Request::Usage,
         }
     }
+}
+
+/// Takes `--address <address>` out of the arguments. `None` for a usage error: no value, or given
+/// twice.
+fn split_address(args: &[String]) -> Option<(Vec<String>, Option<String>)> {
+    let mut words = Vec::new();
+    let mut address = None;
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        if arg != "--address" {
+            words.push(arg.clone());
+            continue;
+        }
+        let value = rest
+            .next()
+            .filter(|value| !value.is_empty() && !value.starts_with('-'))?;
+        if address.replace(value.clone()).is_some() {
+            return None;
+        }
+    }
+    Some((words, address))
 }
 
 /// A pairing code as a host shows it: the base64url alphabet (letters, digits, dash, underscore).
@@ -150,6 +182,7 @@ pub fn error_line(status: u16, document: &Value) -> String {
         .and_then(Value::as_str)
         .map(clean)
         .filter(|s| !s.is_empty());
+    let said = said.filter(|s| status != 404 || !s.eq_ignore_ascii_case("not found"));
     match (status, said) {
         (401, _) => {
             "Not signed in, or the sign-in is no longer valid. Run ragon login.".to_string()
@@ -157,9 +190,7 @@ pub fn error_line(status: u16, document: &Value) -> String {
         (404, Some(message)) => message,
         (429, Some(message)) => message,
         (503, Some(message)) => format!("The node's relay is not available: {message}"),
-        (404, None) => {
-            "Not found. Is remote control through the node switched on there?".to_string()
-        }
+        (404, None) => NOT_SERVED.to_string(),
         (code, Some(message)) => format!("The node answered {code}: {message}"),
         (code, None) => format!("The node answered {code}."),
     }
@@ -212,7 +243,7 @@ async fn call(
     let mut response = request
         .send()
         .await
-        .map_err(|error| format!("Could not reach the node: {}", clean(&error.to_string())))?;
+        .map_err(|error| format!("Could not reach the primary: {}", clean(&error.to_string())))?;
     let status = response.status().as_u16();
     let mut raw = Vec::new();
     while let Some(piece) = response
@@ -271,9 +302,79 @@ async fn execute(
     }
 }
 
+/// The origin of the primary `primary` (its node id). `gate`, the node this machine uses, counts
+/// only when it names itself as that primary: it may as well be a secondary or the least loaded
+/// node. Else the primary is `find`'s (the remembered node or one on the network with the
+/// primary's id), at the name its certificate covers. Never another node: when it is not found
+/// the refusal names it.
+async fn primary_base(
+    primary: &str,
+    gate: Option<String>,
+    find: impl FnOnce(&str) -> Option<ragon_node_locator::Node> + Send + 'static,
+) -> Result<String, String> {
+    // A plain address on another machine is never sent the sign-in, so it is not asked either.
+    let gate = gate
+        .map(|gate| crate::reachable_gate(gate.trim().trim_end_matches('/')))
+        .filter(|gate| gate_url(gate).is_ok());
+    if let Some(gate) = gate {
+        let client = crate::proxy::direct_client(GATE_INFO_LIMIT)
+            .map_err(|error| clean(&error.to_string()))?;
+        let info = crate::auth::fetch_info(&client, &gate).await;
+        if info.is_some_and(|info| info.node_id == primary) {
+            return Ok(gate);
+        }
+    }
+    let id = primary.to_string();
+    // The search (the remembered node, then a browse of the network) blocks.
+    let found = tokio::task::spawn_blocking(move || find(&id).filter(|node| node.node == id))
+        .await
+        .ok()
+        .flatten();
+    match found.and_then(|node| crate::remote_default::node_address(&node)) {
+        Some(address) => address_base(&address),
+        None => Err(format!(
+            "Remote control is the primary's, and this machine cannot find your primary {}. Give its address: --address wss://<primary>:<port>/",
+            clean(primary)
+        )),
+    }
+}
+
+/// The origin behind a session address (`wss://host:port/`, or `ws://` on this machine).
+fn address_base(address: &str) -> Result<String, String> {
+    crate::remote_attach::parse_target(address)
+        .map(|target| target.http_url())
+        .map_err(|refusal| refusal.to_string())
+}
+
+/// Who asks: the Ragon home, the account's bearer and the id of the primary it signed in to.
+struct Account<'a> {
+    home: &'a Path,
+    bearer: &'a str,
+    primary: &'a str,
+}
+
+/// Finds the primary (`address` when the user gave one) and runs the request there. `gate` says
+/// which node this machine uses; it is asked only when there is no `address`.
+async fn run<G: Future<Output = Option<String>>>(
+    request: &Request,
+    address: Option<&str>,
+    account: &Account<'_>,
+    gate: impl FnOnce() -> G,
+    find: impl FnOnce(&str) -> Option<ragon_node_locator::Node> + Send + 'static,
+) -> Result<Vec<String>, String> {
+    let base = match address {
+        Some(address) => address_base(address)?,
+        None => primary_base(account.primary, gate().await, find).await?,
+    };
+    execute(request, &base, account.bearer, account.home).await
+}
+
 /// `ragon relay …`. Returns the exit code.
 pub async fn run_cli(args: &[String]) -> i32 {
-    let request = Request::from_args(args);
+    let (request, address) = match split_address(args) {
+        Some((words, address)) => (Request::from_args(&words), address),
+        None => (Request::Usage, None),
+    };
     if request == Request::Usage {
         eprintln!("{USAGE}");
         return 2;
@@ -288,14 +389,23 @@ pub async fn run_cli(args: &[String]) -> i32 {
         eprintln!("{}", crate::auth::NOT_SIGNED_IN);
         return 1;
     };
-    let base = match crate::node::resolve_host(false).await {
-        Ok(base) => base,
-        Err(error) => {
-            eprintln!("{error}");
-            return 1;
-        }
+    let Some(primary) = crate::auth::switcher::read_state(&home)
+        .ok()
+        .and_then(|state| state.active)
+        .filter(|id| !id.trim().is_empty())
+    else {
+        eprintln!("{}", crate::auth::NOT_SIGNED_IN);
+        return 1;
     };
-    match execute(&request, &base, &bearer, &home).await {
+    let account = Account {
+        home: &home,
+        bearer: &bearer,
+        primary: &primary,
+    };
+    // No node in use is no reason to stop: the primary is then looked for by its id.
+    let gate = || async { crate::node::resolve_host(false).await.ok() };
+    let find = crate::remote_default::find_primary;
+    match run(&request, address.as_deref(), &account, gate, find).await {
         Ok(lines) => {
             for line in lines {
                 println!("{line}");
@@ -322,42 +432,50 @@ mod tests {
         words.iter().map(|w| w.to_string()).collect()
     }
 
-    /// A stand-in node on loopback: it reads one request whole, hands it over, answers once.
     fn stand_in(
         status: &'static str,
         body: &'static str,
+    ) -> (String, std::sync::mpsc::Receiver<String>) {
+        stand_in_for(vec![(status, body)])
+    }
+
+    /// A stand-in node on loopback: for each answer it reads one request whole and hands it over.
+    fn stand_in_for(
+        answers: Vec<(&'static str, &'static str)>,
     ) -> (String, std::sync::mpsc::Receiver<String>) {
         use std::io::{BufRead, BufReader, Read, Write};
         let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let (send, receive) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let Ok((stream, _)) = listener.accept() else {
-                return;
-            };
-            let mut reader = BufReader::new(stream.try_clone().unwrap());
-            let mut request = String::new();
-            let mut length = 0;
-            loop {
-                let mut line = String::new();
-                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
-                    break;
+            for (status, body) in answers {
+                let Ok((stream, _)) = listener.accept() else {
+                    return;
+                };
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut request = String::new();
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                    if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap_or(0);
+                    }
+                    request.push_str(&line);
                 }
-                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
-                    length = value.trim().parse().unwrap_or(0);
-                }
-                request.push_str(&line);
+                let mut payload = vec![0; length];
+                let _ = reader.read_exact(&mut payload);
+                request.push_str(&String::from_utf8_lossy(&payload));
+                let _ = send.send(request);
+                let mut stream = stream;
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
             }
-            let mut payload = vec![0; length];
-            let _ = reader.read_exact(&mut payload);
-            request.push_str(&String::from_utf8_lossy(&payload));
-            let _ = send.send(request);
-            let mut stream = stream;
-            let _ = write!(
-                stream,
-                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
         });
         (base, receive)
     }
@@ -431,7 +549,16 @@ mod tests {
             )
             .starts_with("The node's relay is not available")
         );
-        assert!(error_line(404, &Value::Null).contains("switched on"));
+        // The gate's own answer while the switch is off, and a secondary's (model_gate_control.py).
+        for document in [json!({"detail": "Not Found"}), Value::Null] {
+            let line = error_line(404, &document);
+            assert!(line.contains("switched off"), "{line}");
+            assert!(line.contains("not the primary's"), "{line}");
+        }
+        assert_eq!(
+            error_line(404, &json!({"detail": "Remote app server not found"})),
+            "Remote app server not found"
+        );
         assert_eq!(error_line(500, &Value::Null), "The node answered 500.");
     }
 
@@ -451,7 +578,7 @@ mod tests {
         assert!(host_lines(&Value::Null).is_none());
     }
 
-    #[tokio::test]
+    #[test]
     async fn claim_posts_the_code_with_the_bearer_and_reports_the_host() {
         let (base, seen) = stand_in("200 OK", r#"{"server_id":"s1","name":"devbox"}"#);
         let lines = execute(&Request::Claim("1234-5678".into()), &base, "sk-test")
@@ -471,7 +598,7 @@ mod tests {
         assert!(request.ends_with(r#"{"code":"1234-5678"}"#), "{request}");
     }
 
-    #[tokio::test]
+    #[test]
     async fn list_and_revoke_use_their_routes() {
         let (base, seen) = stand_in(
             "200 OK",
@@ -500,7 +627,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[test]
     async fn a_revoke_answer_naming_another_host_is_not_a_success() {
         let (base, _) = stand_in("200 OK", r#"{"revoked":"other"}"#);
         assert!(
@@ -510,7 +637,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[test]
     async fn claim_sends_a_code_with_an_underscore() {
         let (base, seen) = stand_in("200 OK", r#"{"name":"devbox"}"#);
         execute(&Request::Claim("ab_CD-9".into()), &base, "k")
@@ -519,7 +646,7 @@ mod tests {
         assert!(seen.recv().unwrap().ends_with(r#"{"code":"ab_CD-9"}"#));
     }
 
-    #[tokio::test]
+    #[test]
     async fn a_refusal_or_an_odd_answer_is_an_error_and_never_a_success() {
         let (base, _) = stand_in("404 Not Found", r#"{"detail":"Pairing code not found."}"#);
         assert_eq!(
@@ -543,11 +670,124 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[test]
     async fn the_bearer_is_never_sent_over_plain_http_to_another_machine() {
         let error = execute(&Request::List, "http://node.example:8000", "sk-secret")
             .await
             .unwrap_err();
         assert!(error.contains("Refusing") && !error.contains("sk-secret"));
+    }
+
+    const PRIMARY_INFO: &str = r#"{"node_id":"P","primary_id":"P"}"#;
+    const SECONDARY_INFO: &str = r#"{"node_id":"S","primary_id":"P"}"#;
+    const NO_HOSTS: &str = r#"{"hosts":[]}"#;
+
+    fn node(id: &str, name: &str, address: &str) -> ragon_node_locator::Node {
+        ragon_node_locator::Node {
+            node: id.into(),
+            name: name.into(),
+            address: address.into(),
+            model_port: 8000,
+            ..Default::default()
+        }
+    }
+
+    /// `ragon relay list` as `run_cli` runs it, for an account signed in to the primary `P`.
+    async fn list_from(
+        gate: Option<String>,
+        address: Option<&str>,
+        find: impl FnOnce(&str) -> Option<ragon_node_locator::Node> + Send + 'static,
+    ) -> Result<Vec<String>, String> {
+        let home = tempfile::tempdir().unwrap();
+        let account = Account {
+            home: home.path(),
+            bearer: "sk-secret",
+            primary: "P",
+        };
+        run(&Request::List, address, &account, || async { gate }, find).await
+    }
+
+    #[test]
+    fn the_address_is_taken_out_once_and_needs_a_value() {
+        let split = |words: &[&str]| split_address(&args(words));
+        assert_eq!(split(&["list"]), Some((args(&["list"]), None)));
+        for words in [
+            &["claim", "ab", "--address", "wss://p:8000/"][..],
+            &["--address", "wss://p:8000/", "claim", "ab"],
+        ] {
+            assert_eq!(
+                split(words),
+                Some((args(&["claim", "ab"]), Some("wss://p:8000/".into())))
+            );
+        }
+        for bad in [
+            &["list", "--address"][..],
+            &["list", "--address", ""],
+            &["list", "--address", "--x"],
+            &["list", "--address", "a", "--address", "b"],
+        ] {
+            assert_eq!(split(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    async fn on_the_primary_its_own_gate_answers() {
+        let (base, seen) = stand_in_for(vec![("200 OK", PRIMARY_INFO), ("200 OK", NO_HOSTS)]);
+        let lines = list_from(Some(base), None, |_| panic!("the gate is the primary"))
+            .await
+            .unwrap();
+        assert!(lines[0].starts_with("No hosts."), "{lines:?}");
+        assert!(seen.recv().unwrap().starts_with("GET /ragon/v1/info "));
+        let call = seen.recv().unwrap();
+        assert!(call.starts_with("GET /ragon/v1/relay/hosts "), "{call}");
+    }
+
+    #[test]
+    async fn a_secondarys_own_gate_never_gets_the_call_and_the_refusal_names_the_primary() {
+        // A second answer is ready: a call sent to the secondary would be seen, and would succeed.
+        let (base, seen) = stand_in_for(vec![("200 OK", SECONDARY_INFO), ("200 OK", NO_HOSTS)]);
+        let error = list_from(Some(base), None, |_| None).await.unwrap_err();
+        assert!(error.contains("your primary P"), "{error}");
+        assert!(error.contains("--address"), "{error}");
+        let asked = seen.recv().unwrap();
+        assert!(asked.starts_with("GET /ragon/v1/info "), "{asked}");
+        assert!(!asked.contains("sk-secret"), "{asked}");
+        assert!(seen.try_recv().is_err(), "the secondary got a second call");
+    }
+
+    #[test]
+    async fn from_a_secondary_or_a_client_the_primary_is_found_by_its_id() {
+        let primary = |id: &str| {
+            assert_eq!(id, "P");
+            Some(node("P", "spark-1", "10.1.2.3"))
+        };
+        let found = Ok("https://spark-1.local:8000/".to_string());
+        let (base, _) = stand_in("200 OK", SECONDARY_INFO);
+        assert_eq!(primary_base("P", Some(base), primary).await, found);
+        // A client whose model comes from another node (remembered, or the least loaded one).
+        let other = Some("http://10.1.2.4:8000".to_string());
+        assert_eq!(primary_base("P", other, primary).await, found);
+        // No node in use at all.
+        assert_eq!(primary_base("P", None, primary).await, found);
+        // Whatever the search returns, only the primary counts.
+        let wrong = |_: &str| Some(node("S", "spark-2", "10.1.2.4"));
+        assert!(primary_base("P", None, wrong).await.is_err());
+    }
+
+    #[test]
+    async fn an_address_given_by_the_user_is_the_only_one_asked() {
+        let (base, seen) = stand_in("404 Not Found", r#"{"detail":"Not Found"}"#);
+        let address = format!("{}/", base.replace("http://", "ws://"));
+        let unused = Some("http://127.0.0.1:1".to_string());
+        let error = list_from(unused, Some(&address), |_| panic!("not searched"))
+            .await
+            .unwrap_err();
+        assert_eq!(error, NOT_SERVED);
+        let call = seen.recv().unwrap();
+        assert!(call.starts_with("GET /ragon/v1/relay/hosts "), "{call}");
+        for bad in ["ws://node.example:8000/", "https://p:8000/", "p:8000"] {
+            let error = list_from(None, Some(bad), |_| None).await.unwrap_err();
+            assert!(!error.contains("sk-secret"), "{error}");
+        }
     }
 }
