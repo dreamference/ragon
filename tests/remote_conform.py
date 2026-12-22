@@ -290,13 +290,21 @@ class Rpc:
 
     @classmethod
     async def attach(cls, port: int, token: str | None):
-        from test_model_gate_session_ws import accept_key  # noqa: F401 - same helpers as the gate tests
-
         reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        return await cls._upgrade(reader, writer, f"127.0.0.1:{port}", token)
+
+    @classmethod
+    async def attach_unix(cls, path: Path):
+        """Attach through a local daemon's native Unix control socket."""
+        reader, writer = await asyncio.open_unix_connection(path)
+        return await cls._upgrade(reader, writer, "localhost", None)
+
+    @classmethod
+    async def _upgrade(cls, reader, writer, host, token):
         auth = f"Authorization: Bearer {token}\r\n" if token else ""
         writer.write(
             (
-                f"GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n"
+                f"GET / HTTP/1.1\r\nHost: {host}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n"
                 f"Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n{auth}\r\n"
             ).encode()
         )
