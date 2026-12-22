@@ -2,6 +2,8 @@
 
 import json
 import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -56,6 +58,74 @@ def test_rows_streams_jsonl(tmp_path):
     path = tmp_path / "t.jsonl"
     path.write_text('{"a": 1}\n{"a": 2}\n')
     assert [r["a"] for r in ask_pilot.rows(path)] == [1, 2]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="The pilot proof uses the POSIX C locale")
+def test_capture_rejects_raw_utf8_jsonl_with_utf8_mode_disabled(tmp_path):
+    payload = "café 日本語 العربية".encode()
+    source = tmp_path / "train.jsonl"
+    source.write_bytes(b'{"text": "' + payload + b'"}\n')
+    repo = Path(__file__).resolve().parents[1]
+    child = """
+import codecs
+import io
+import json
+import locale
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+repo, source, output, mode = sys.argv[1:]
+assert sys.flags.utf8_mode == int(mode)
+assert codecs.lookup(locale.getpreferredencoding(False)).name == (
+    "ascii" if mode == "0" else "utf-8"
+)
+sys.path.insert(0, repo)
+sys.modules["transformers"] = SimpleNamespace(AutoTokenizer=None)
+sys.modules["scripts.adapters.ask_checkpoint"] = SimpleNamespace(REVISION="synthetic")
+from scripts.adapters import ask_pilot
+
+# Echo the corpus text through a synthetic completion without a tokenizer or server.
+ask_pilot.probes = lambda tokenizer, path: (
+    list(row["text"].encode("utf-8")) for row in ask_pilot.rows(path)
+)
+def completion(request, timeout):
+    ids = json.loads(request.data)["prompt"]
+    token = bytes(ids).decode("utf-8")
+    logs = {"top_logprobs": [{token: -0.5}], "tokens": [token]}
+    response = {"model": ask_pilot.BASE, "choices": [{"logprobs": logs}]}
+    return io.BytesIO(json.dumps(response).encode("ascii"))
+
+ask_pilot.urllib.request.urlopen = completion
+ask_pilot.capture(None, Path(source), 1, Path(output))
+"""
+
+    def capture(mode, output):
+        return subprocess.run(
+            [sys.executable, "-BPS", "-X", f"utf8={mode}", "-c", child, repo, source, output, mode],
+            cwd=tmp_path,
+            env={"HOME": str(tmp_path), "LC_ALL": "C", "PYTHONCOERCECLOCALE": "0"},
+            capture_output=True,
+            check=False,
+            timeout=10,
+        )
+
+    reference = tmp_path / "reference.json"
+    working = capture("1", reference)
+    assert working.returncode == 0, working.stderr
+    output_bytes = reference.read_bytes()
+    assert output_bytes.isascii()
+    assert b"caf\\u00e9" in output_bytes
+    (record,) = json.loads(output_bytes)["records"]
+    assert bytes(record["ids"]) == payload
+    assert record["chosen"].encode("utf-8") == payload
+
+    rejected = tmp_path / "rejected.json"
+    failing = capture("0", rejected)
+    assert failing.returncode == 1, failing.stderr
+    assert b"in rows" in failing.stderr
+    assert b"UnicodeDecodeError: 'ascii' codec can't decode byte 0xc3" in failing.stderr
+    assert not rejected.exists()
 
 
 def test_probes_yield_three_prefixes_per_locale_and_kind(tmp_path):
