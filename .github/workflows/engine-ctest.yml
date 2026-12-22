@@ -50,7 +50,9 @@ jobs:
     steps:
       - name: Require a successful selection
         if: ${{ needs.select.result != 'success' || needs.select.outputs.run != 'true' }}
-        run: exit 1
+        run: |
+          echo "::error::Engine test selection failed or returned an invalid result."
+          exit 1
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false

@@ -105,6 +105,39 @@ def test_pin_then_docs_push_reports_only_the_cumulative_pr_check(tmp_path: Path)
     assert checks == {"pull_request": "run=true"}
 
 
+def test_unavailable_diff_runs_engine_tests(tmp_path: Path) -> None:
+    git(tmp_path, "init", "-q")
+    head = commit(tmp_path, "docs/example.md")
+    assert select(tmp_path, "pull_request", "missing-base", head) == "run=true"
+
+
+def test_selector_failure_fails_the_required_check(tmp_path: Path) -> None:
+    jobs = workflow()["jobs"]
+    selector = jobs["select"]["steps"][-1]
+    selection = step(
+        selector["run"],
+        tmp_path,
+        GITHUB_EVENT_NAME="workflow_dispatch",
+        BASE="",
+        HEAD_SHA="",
+        GITHUB_OUTPUT=str(tmp_path),  # A directory cannot receive the step output.
+    )
+    assert selection.returncode != 0
+
+    gate = jobs["engine-ctest"]
+    assert gate["if"] == (
+        "${{ !cancelled() && (needs.select.result != 'success' || "
+        "needs.select.outputs.run != 'false') }}"
+    )
+    guard = gate["steps"][0]
+    assert guard["if"] == (
+        "${{ needs.select.result != 'success' || needs.select.outputs.run != 'true' }}"
+    )
+    rejection = step(guard["run"], tmp_path)
+    assert rejection.returncode != 0
+    assert "::error::" in rejection.stdout and "selection" in rejection.stdout
+
+
 def test_each_distinct_pin_runs_once_and_unknown_platform_revisions_fail(tmp_path: Path) -> None:
     remote = tmp_path / "origin"
     remote.mkdir()
