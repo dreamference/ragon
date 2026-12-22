@@ -92,6 +92,10 @@ CUSTOM_TOOL: Final[str] = "custom"
 BASE64: Final[str] = "base64"
 JSON_SCHEMA: Final[str] = "json_schema"
 PDF_TYPE: Final[str] = "application/pdf"
+IMAGE_TYPES: Final[tuple[str, ...]] = ("image/jpeg", "image/png", "image/gif", "image/webp")
+IMAGE_URL: Final[str] = "image_url"
+# A piece of a turn on its way to the engine: text, or an image as the engine's own content part.
+Part = str | dict[str, Any]
 UNREAD_DOCUMENT: Final[str] = "[This document could not be read on this node.]"
 
 # The request's fields the adapter reads. Any other is ignored and named (C0.7).
@@ -504,8 +508,8 @@ class ModelGateClaude:
             not isinstance(block, dict) or block.get("type") != TEXT for block in system
         ):
             raise ClaudeError(INVALID, "system: expected a string or text blocks")
-        text = "\n\n".join(cls.texts(cls.blocks(system, "system"), "system", notes))
-        return [{"role": ROLE_SYSTEM, "content": text}] if text else []
+        content = cls.content(cls.parts(cls.blocks(system, "system"), "system", notes))
+        return [{"role": ROLE_SYSTEM, "content": content}] if content else []
 
     @classmethod
     def blocks(cls, content: object, where: str) -> list[dict[str, Any]]:
@@ -618,8 +622,8 @@ class ModelGateClaude:
                 out.append(cls.tool_message(block, where, notes))
         cls.check_answered(calls, [message["tool_call_id"] for message in out], where)
         rest = [block for block in blocks if block["type"] != TOOL_RESULT]
-        text = "\n\n".join(cls.texts(rest, where, notes))
-        return [*out, {"role": ROLE_USER, "content": text}] if text else out
+        content = cls.content(cls.parts(rest, where, notes))
+        return [*out, {"role": ROLE_USER, "content": content}] if content else out
 
     @classmethod
     def tool_message(cls, block: dict[str, Any], where: str, notes: ClaudeNotes) -> dict[str, Any]:
@@ -631,10 +635,10 @@ class ModelGateClaude:
             notes.ignore(CACHE_CONTROL)
         content = block.get("content")
         inner = [] if content is None else cls.blocks(content, f"{where}.content.tool_result")
-        text = "\n\n".join(cls.texts(inner, where, notes))
+        parts = cls.joined(cls.parts(inner, where, notes))
         if block.get("is_error") is True:
-            text = f"Error: {text}" if text else "Error"
-        return {"role": "tool", "tool_call_id": call, "content": text}
+            parts = cls.wrapped("Error: ", parts, "") if parts else ["Error"]
+        return {"role": "tool", "tool_call_id": call, "content": cls.content(parts)}
 
     @classmethod
     def assistant_turn(
@@ -650,11 +654,15 @@ class ModelGateClaude:
                 raise ClaudeError(
                     INVALID, f"{where}.content: a document block is not supported in this turn"
                 )
+            elif block["type"] == IMAGE:
+                raise ClaudeError(
+                    INVALID, f"{where}.content: an image block is not supported in this turn"
+                )
             else:
                 rest.append(block)
         turn: dict[str, Any] = {
             "role": ROLE_ASSISTANT,
-            "content": "".join(cls.texts(rest, where, notes)),
+            "content": cls.content(cls.parts(rest, where, notes), ""),
         }
         if calls:
             turn["tool_calls"] = calls
@@ -678,10 +686,10 @@ class ModelGateClaude:
         }
 
     @classmethod
-    def texts(
+    def parts(
         cls, blocks: Iterable[dict[str, Any]], where: str, notes: ClaudeNotes
-    ) -> Iterator[str]:
-        """The text of each block that has one; a block the node cannot use is named instead."""
+    ) -> Iterator[Part]:
+        """The text or image of each block; a block the node cannot use is named instead."""
         for block in blocks:
             for name in (CACHE_CONTROL, CITATIONS):
                 if block.get(name):
@@ -690,17 +698,76 @@ class ModelGateClaude:
             if kind == TEXT:
                 yield cls.text(block, where)
             elif kind == DOCUMENT:
-                yield cls.document(block, where, notes)
+                yield from cls.document(block, where, notes)
             elif kind == SEARCH_RESULT:
                 notes.map(SEARCH_RESULT)
-                yield cls.search_result(block, where, notes)
+                yield from cls.search_result(block, where, notes)
             elif kind == IMAGE:
-                # Never dropped (CL-20): an answer that did not see the picture would mislead.
-                raise ClaudeError(
-                    INVALID, f"{where}.content: this node does not take images on this route yet"
-                )
+                yield cls.image(block, where, notes)
             else:
                 notes.ignore(kind)
+
+    @classmethod
+    def joined(cls, parts: Iterable[Part], gap: str = "\n\n") -> list[Part]:
+        """The parts, the texts that follow one another made one, `gap` between them."""
+        out: list[Part] = []
+        for part in parts:
+            if isinstance(part, str) and out and isinstance(out[-1], str):
+                out[-1] += gap + part
+            else:
+                out.append(part)
+        return out
+
+    @classmethod
+    def wrapped(cls, head: str, parts: list[Part], tail: str) -> list[Part]:
+        """The parts between a head and a tail."""
+        return cls.joined([head, *parts, tail], "")
+
+    @classmethod
+    def content(cls, parts: Iterable[Part], gap: str = "\n\n") -> str | list[dict[str, Any]]:
+        """The parts as a chat message's content: a string, or a list once there is an image."""
+        whole = cls.joined(parts, gap)
+        if all(isinstance(part, str) for part in whole):
+            return "".join(part for part in whole if isinstance(part, str))
+        return [
+            {"type": TEXT, "text": part} if isinstance(part, str) else part
+            for part in whole
+            if part
+        ]
+
+    @classmethod
+    def shows_images(cls, chat: dict[str, Any]) -> bool:
+        """Whether a chat request has an image for the model."""
+        return any(isinstance(message["content"], list) for message in chat["messages"])
+
+    @classmethod
+    def image(cls, block: dict[str, Any], where: str, notes: ClaudeNotes) -> dict[str, Any]:
+        """An image as the engine takes it (CL-20); one the node cannot pass on is refused.
+
+        It is never dropped: an answer that did not see the picture would mislead.
+        """
+        at = f"{where}.content.image.source"
+        source = block.get("source")
+        if not isinstance(source, dict):
+            raise ClaudeError(INVALID, f"{at}: Field required")
+        kind = source.get("type")
+        if kind in ("url", "file"):
+            raise ClaudeError(
+                INVALID, f"{at}: this node takes images as base64 data only, not by {kind}"
+            )
+        if kind != BASE64:
+            raise ClaudeError(INVALID, f"{at}.type: Input should be 'base64', 'url' or 'file'")
+        media, data = source.get("media_type"), source.get("data")
+        if media not in IMAGE_TYPES:
+            named = ", ".join(f"'{name}'" for name in IMAGE_TYPES[:-1])
+            raise ClaudeError(
+                INVALID, f"{at}.base64.media_type: Input should be {named} or '{IMAGE_TYPES[-1]}'"
+            )
+        if not isinstance(data, str) or not data:
+            raise ClaudeError(INVALID, f"{at}.base64.data: Field required")
+        if block.get("transformations"):
+            notes.ignore("transformations")  # The engine scales an image itself.
+        return {"type": IMAGE_URL, IMAGE_URL: {"url": f"data:{media};base64,{data}"}}
 
     @classmethod
     def text(cls, block: dict[str, Any], where: str) -> str:
@@ -713,7 +780,7 @@ class ModelGateClaude:
         return text
 
     @classmethod
-    def document(cls, block: dict[str, Any], where: str, notes: ClaudeNotes) -> str:
+    def document(cls, block: dict[str, Any], where: str, notes: ClaudeNotes) -> list[Part]:
         """A document's text for the model (CL-49); an unread one is named and said to the model."""
         source = block.get("source")
         if not isinstance(source, dict):
@@ -722,33 +789,30 @@ class ModelGateClaude:
             notes.ignore("context")
         kind = source.get("type")
         if kind == TEXT and isinstance(source.get("data"), str):
-            text = source["data"]
+            parts: list[Part] = [source["data"]]
         elif kind == CONTENT:
             inner = cls.blocks(source.get("content"), f"{where}.content.document.source")
-            text = "\n\n".join(cls.texts(inner, where, notes))
+            parts = cls.joined(cls.parts(inner, where, notes))
         elif kind in (BASE64, "url", "file"):
             notes.ignore(DOCUMENT)
-            text = UNREAD_DOCUMENT
+            parts = [UNREAD_DOCUMENT]
         else:
             raise ClaudeError(INVALID, f"{where}.content.document.source: not a known source")
-        if text != UNREAD_DOCUMENT:
+        if parts != [UNREAD_DOCUMENT]:
             notes.map(DOCUMENT)
         title = block.get("title")
         heading = f"<title>{title}</title>\n" if isinstance(title, str) and title else ""
-        return f"<document>\n{heading}{text}\n</document>"
+        return cls.wrapped(f"<document>\n{heading}", parts, "\n</document>")
 
     @classmethod
-    def search_result(cls, block: dict[str, Any], where: str, notes: ClaudeNotes) -> str:
+    def search_result(cls, block: dict[str, Any], where: str, notes: ClaudeNotes) -> list[Part]:
         """A client's own search result as text: its source, title and content."""
         source, title = block.get("source"), block.get("title")
         if not isinstance(source, str) or not isinstance(title, str):
             raise ClaudeError(INVALID, f"{where}.content.search_result: source and title required")
         inner = cls.blocks(block.get("content"), f"{where}.content.search_result.content")
-        text = "\n\n".join(cls.texts(inner, where, notes))
-        return (
-            f"<search_result>\n<source>{source}</source>\n<title>{title}</title>\n"
-            f"{text}\n</search_result>"
-        )
+        head = f"<search_result>\n<source>{source}</source>\n<title>{title}</title>\n"
+        return cls.wrapped(head, cls.joined(cls.parts(inner, where, notes)), "\n</search_result>")
 
     # -- the answer ----------------------------------------------------------------------------
 
@@ -918,13 +982,16 @@ class ModelGateClaude:
     # -- the model list ------------------------------------------------------------------------
 
     @classmethod
-    def model_info(cls, name: str, entry: dict[str, Any], pdf: bool) -> dict[str, Any]:
+    def model_info(
+        cls, name: str, entry: dict[str, Any], pdf: bool, images: bool
+    ) -> dict[str, Any]:
         """One model in the API's shape, with the node's own limits and features (CL-17).
 
         Args:
             name: The id to answer under.
             entry: The engine's entry of the model that serves it.
             pdf: Whether the node can read a PDF.
+            images: Whether the engine sees images.
 
         Returns:
             dict[str, Any]: The model.
@@ -956,7 +1023,7 @@ class ModelGateClaude:
                 "code_execution": no,
                 "context_management": no,
                 "effort": no | dict.fromkeys(efforts, no),
-                "image_input": no,
+                "image_input": {"supported": images},
                 "pdf_input": {"supported": pdf},
                 "server_tools": no | {"code_execution": no, "web_search": no},
                 "structured_outputs": {"supported": True},
