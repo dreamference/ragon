@@ -17,7 +17,18 @@ from typing import Any
 import pytest
 
 SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "ci" / "windows_engine_zip_check.py"
+QUESTION = "What is 17 * 3? Reply with only the number."
 DLL_NOT_FOUND = 0xC0000135
+# `os._exit` takes a signed 32-bit number, on Windows too: the loader's code as such a number.
+DLL_NOT_FOUND_SIGNED = DLL_NOT_FOUND - (1 << 32)
+WRONG_REPLIES = {
+    "wrong": "The answer is 151.",
+    "negative": "-51",
+    "fraction": "51.5",
+    "changed-its-mind": "I considered 51. My final answer is 50.",
+    "two-numbers": "51 50",
+    "empty": None,
+}
 
 SERVER = """
 import http.server, json, os, sys, time
@@ -26,8 +37,7 @@ if FAULT == "exit":
     print("refused to start: too little memory", flush=True)
     os._exit(3)
 if FAULT == "loader":
-    # Windows takes the code as a signed C int; POSIX keeps its low 8 bits.
-    os._exit({loader} - (1 << 32) if os.name == "nt" else {loader} & 0xFF)
+    os._exit({loader})
 if FAULT == "never-ready":
     time.sleep(600)
 args = dict(zip(sys.argv[1::2], sys.argv[2::2]))
@@ -54,7 +64,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             os._exit(9)
         if FAULT == "http":
             return self.reply(503, b"host_memory_low")
-        text = {{"wrong": "The answer is 151.", "empty": None}}.get(FAULT, "17 * 3 = 51")
+        text = {replies!r}.get(FAULT, "51\\n")
         self.reply(200, json.dumps({{"choices": [{{"message": {{"content": text}}}}]}}).encode())
 
 http.server.ThreadingHTTPServer((args["--host"], int(args["--port"])), Handler).serve_forever()
@@ -79,6 +89,7 @@ class Harness:
         self.model = tmp_path / "model"
         self.model.mkdir()
         (self.model / "config.json").write_text("{}", encoding="utf-8")
+        (self.model / "model-00001-of-00001.safetensors").write_bytes(b"weights")
         real = subprocess.Popen
 
         def popen(command: list[str], **options: Any) -> subprocess.Popen[bytes]:
@@ -100,9 +111,13 @@ class Harness:
         monkeypatch.setenv("ROCM_PATH", "C:\\TheRock")
         monkeypatch.setenv("PATH", "sdk-bin")
 
+    @staticmethod
+    def server(fault: str) -> str:
+        return SERVER.format(fault=fault, loader=DLL_NOT_FOUND_SIGNED, replies=WRONG_REPLIES)
+
     def zip(self, fault: str = "", *, leave_out: str = "", change: str = "") -> Path:
         files = {
-            "ragon-serve.exe": SERVER.format(fault=fault, loader=DLL_NOT_FOUND).encode(),
+            "ragon-serve.exe": self.server(fault).encode(),
             "runtime.dll": b"dll",
         }
         lines = [f"{hashlib.sha256(data).hexdigest()}  {name}" for name, data in files.items()]
@@ -134,7 +149,7 @@ def harness(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
 
 def test_a_zip_that_serves_passes_and_its_server_is_stopped(harness, capsys):
     assert harness.run(harness.zip()) == 0
-    assert "answered '17 * 3 = 51'" in capsys.readouterr().out
+    assert "answered '51'" in capsys.readouterr().out
     harness.assert_stopped()
 
 
@@ -143,8 +158,10 @@ def test_a_zip_that_serves_passes_and_its_server_is_stopped(harness, capsys):
     [
         ("loader", "did not load: a DLL was not found before it was ready"),
         ("exit", "ended with exit code 3 before it was ready"),
-        ("wrong", "wrong answer to"),
-        ("empty", "wrong answer to"),
+        *(
+            (fault, f"wrong answer to {QUESTION!r}: {reply or ''!r}")
+            for fault, reply in WRONG_REPLIES.items()
+        ),
         ("http", "HTTP 503 host_memory_low"),
         ("crash", "the completion failed"),
     ],
@@ -157,6 +174,28 @@ def test_a_server_that_fails_fails_the_check_and_is_stopped(harness, capsys, fau
     if fault == "exit":
         assert "refused to start: too little memory" in out
     harness.assert_stopped()
+
+
+def test_a_time_limit_that_cannot_be_set_fails_and_leaves_no_server(harness, monkeypatch, capsys):
+    def no_thread(timer: Any) -> None:
+        assert harness.started[0].returncode is None, "the server must be running at this point"
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(harness.module.threading.Timer, "start", no_thread)
+    assert harness.run(harness.zip()) == 1
+    assert "the time limit could not be set: can't start new thread" in capsys.readouterr().out
+    harness.assert_stopped()
+
+
+def test_the_missing_dll_stand_in_ends_with_the_loaders_code_as_on_windows():
+    # Windows keeps all 32 bits of the code and POSIX the low 8; an unsigned code raises instead.
+    run = "import http.server, os, sys; os.name = 'nt'; exec(sys.argv[1])"
+    ended = subprocess.run(
+        [sys.executable, "-c", run, Harness.server("loader")], capture_output=True, check=False
+    )
+    assert ended.stderr == b""
+    kept = 0xFFFFFFFF if sys.platform == "win32" else 0xFF
+    assert ended.returncode == DLL_NOT_FOUND & kept
 
 
 @pytest.mark.parametrize(("fault", "stage"), [("never-ready", "starting"), ("hang", "answering")])
@@ -197,12 +236,32 @@ def test_an_executable_windows_refuses_fails(harness, monkeypatch, capsys):
     assert "did not start: not a valid Win32 application" in capsys.readouterr().out
 
 
-def test_a_model_that_is_not_on_the_machine_fails_and_is_never_skipped(harness, capsys):
-    (harness.model / "config.json").unlink()
-    assert harness.run(harness.zip()) == 1
-    assert "the check's model is not on this machine" in capsys.readouterr().out
+@pytest.mark.parametrize("missing", ["folder", "config.json", "weights", "access"])
+def test_a_model_that_is_not_staged_fails_with_one_line_that_says_what_to_stage_and_where(
+    harness, monkeypatch, capsys, missing
+):
+    zip_path = harness.zip()
+    if missing == "folder":
+        harness.model = harness.tmp_path / "Qwen3.8-27B-NVFP4"
+    elif missing == "config.json":
+        (harness.model / "config.json").unlink()
+    elif missing == "weights":
+        (harness.model / "model-00001-of-00001.safetensors").unlink()
+    else:
+
+        def denied(path: Path) -> bool:
+            raise PermissionError(13, "Access is denied", str(path))
+
+        monkeypatch.setattr(Path, "is_file", denied)
+    assert harness.run(zip_path) == 1
+    lines = capsys.readouterr().out.splitlines()
+    assert len(lines) == 1
+    assert lines[0].startswith(f"::error::{zip_path.name}: the check's model is not staged: ")
+    assert f"copy the {harness.model.name} checkpoint" in lines[0]
+    assert f" to {harness.model} on this machine" in lines[0]
+    assert harness.started == []
 
 
-@pytest.mark.parametrize("code", [DLL_NOT_FOUND, DLL_NOT_FOUND - (1 << 32)])
+@pytest.mark.parametrize("code", [DLL_NOT_FOUND, DLL_NOT_FOUND_SIGNED])
 def test_the_loader_codes_are_named_signed_and_unsigned(code):
     assert "a DLL was not found" in load().exit_reason(code)
