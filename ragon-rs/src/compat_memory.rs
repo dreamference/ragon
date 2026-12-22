@@ -675,7 +675,7 @@ mod tests {
         assert_eq!(hook_command_for(Path::new("/home/a b/ragon"), false), "'/home/a b/ragon' compat memory");
         let line = hook_command_for(Path::new(r"C:\Ragon's tools\ragon.exe"), true);
         let script = crate::compaction::decode_windows_hook_script(&line).unwrap();
-        assert!(script.contains(r"& 'C:\Ragon''s tools\ragon.exe' compat memory;"));
+        assert_eq!(script, r"$ErrorActionPreference='Stop'; & 'C:\Ragon''s tools\ragon.exe' compat memory; exit $LASTEXITCODE");
     }
 
     #[test]
