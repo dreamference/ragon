@@ -1221,6 +1221,14 @@ mod tests {
     }
 
     #[test]
+    fn review_443_a_reply_about_another_change_is_no_answer() {
+        for words in ["Promote the user zeta.", "Tell me about the user omega.", "Show the user zeta.", "Remove the group zeta."] {
+            let reply = stated_input_conversation("accounts", "node.user.remove", json!({ "name": "zeta" }), REMOVE_USER, words);
+            assert_eq!(needs(&reply), ["name"], "{words}: {}", reply.body);
+        }
+    }
+
+    #[test]
     fn review_443_an_answer_counts_only_right_after_the_question() {
         let offered = object("I can propose that change.", &[], Value::Null);
         let retry = json!({ "action": "node.user.remove", "node": "node-a", "inputs": { "name": "zeta" } });
