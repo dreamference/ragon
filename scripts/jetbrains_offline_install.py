@@ -1,0 +1,272 @@
+#!/usr/bin/env python3
+"""Install a local signed Ragon plugin using the Marketplace verifier pinned by packaging."""
+
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import tomllib
+import unicodedata
+import zipfile
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path, PureWindowsPath
+from typing import Final
+from xml.etree import ElementTree
+
+from jetbrains_package import PLUGIN_ID, PackagingError, sha256_of, verify_zip
+
+SIGNER_LOCK: Final = Path(__file__).resolve().parents[1] / "ide/jetbrains/signer.lock"
+MAX_ARCHIVE: Final = 128 << 20
+MAX_EXPANDED: Final = 256 << 20
+MAX_ENTRIES: Final = 8192
+MAX_SMALL_FILE: Final = 1 << 20
+MAX_PATH_LENGTH: Final = 512
+MAX_PATH_DEPTH: Final = 16
+JAR_SUFFIX: Final = ".jar"
+DESCRIPTOR: Final = "META-INF/plugin.xml"
+UNSAFE_COMPONENT: Final = re.compile(r'[\\:*?"<>|\x00-\x1f]')
+
+
+def enabled(config: Path) -> bool:
+    """Read the flag from the user's Ragon config."""
+    try:
+        with config.open("rb") as stream:
+            features = tomllib.load(stream).get("features")
+    except FileNotFoundError:
+        return False
+    return isinstance(features, dict) and features.get("jetbrains_plugin") is True
+
+
+def snapshot(source: Path, target: Path, limit: int) -> None:
+    """Copy a bounded regular file into the private staging directory."""
+    before = source.lstat()
+    if not stat.S_ISREG(before.st_mode) or before.st_size > limit:
+        raise PackagingError(f"{source.name} must be a regular file of at most {limit} bytes")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    fd = os.open(source, flags | getattr(os, "O_BINARY", 0))
+    with os.fdopen(fd, "rb") as incoming, target.open("xb") as staged:
+        if not os.path.samestat(before, os.fstat(incoming.fileno())):
+            raise PackagingError(f"{source.name} changed while opening")
+        remaining = limit
+        while chunk := incoming.read(min(remaining + 1, 1 << 20)):
+            remaining -= len(chunk)
+            if remaining < 0:
+                raise PackagingError(f"{source.name} exceeded the size limit")
+            staged.write(chunk)
+
+
+def verify_signature(plugin: Path, signer: Path, certificate: Path) -> None:
+    """Run the pinned JetBrains verifier against the operator's trusted certificate."""
+    pin = next(
+        (
+            line.partition("=")[2].strip()
+            for line in SIGNER_LOCK.read_text(encoding="utf-8").splitlines()
+            if line.startswith("SIGNER_SHA256=")
+        ),
+        "",
+    )
+    if sha256_of(signer) != pin:
+        raise PackagingError("signer JAR does not match the repository pin")
+    java = shutil.which("java")
+    if java is None:
+        raise PackagingError("Java is required to verify the JetBrains plugin")
+    env = os.environ.copy()
+    for name in ("JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS"):
+        env.pop(name, None)
+    try:
+        subprocess.run(
+            [java, "-jar", str(signer), "verify", "-in", str(plugin), "-cert", str(certificate)],
+            cwd=plugin.parent,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=60,
+            check=True,
+        )
+    except subprocess.CalledProcessError:
+        raise PackagingError("JetBrains plugin signature did not verify") from None
+
+
+def validate_members(archive: zipfile.ZipFile) -> None:
+    """Reject ambiguous paths, special files, and oversized expansions before extraction."""
+    entries = archive.infolist()
+    if len(entries) > MAX_ENTRIES or sum(entry.file_size for entry in entries) > MAX_EXPANDED:
+        raise PackagingError("plugin archive exceeds the install limit")
+    paths: dict[str, tuple[str, bool]] = {}
+    seen: set[str] = set()
+    for entry in entries:
+        name = entry.orig_filename.removesuffix("/")
+        parts = name.split("/")
+        if (
+            len(name) > MAX_PATH_LENGTH
+            or len(parts) > MAX_PATH_DEPTH
+            or any(
+                not part
+                or part.endswith((" ", "."))
+                or UNSAFE_COMPONENT.search(part)
+                or PureWindowsPath(part).is_reserved()
+                for part in parts
+            )
+        ):
+            raise PackagingError("unsafe plugin archive path")
+        kind = stat.S_IFMT(entry.external_attr >> 16)
+        if kind not in (0, stat.S_IFDIR if entry.is_dir() else stat.S_IFREG):
+            raise PackagingError("plugin archive contains a special file")
+        if unicodedata.normalize("NFC", name).casefold() in seen:
+            raise PackagingError("plugin archive contains a duplicate path")
+        seen.add(unicodedata.normalize("NFC", name).casefold())
+        for depth in range(1, len(parts) + 1):
+            prefix = "/".join(parts[:depth])
+            node = (prefix, depth < len(parts) or entry.is_dir())
+            normalized = unicodedata.normalize("NFC", prefix).casefold()
+            if paths.setdefault(normalized, node) != node:
+                raise PackagingError("plugin archive contains conflicting paths")
+
+
+def plugin_ids(directory: Path) -> list[str]:
+    """Read bounded descriptors from existing JARs without following symlinks."""
+    lib = directory / "lib"
+    if lib.resolve() != lib or not lib.is_dir():
+        return []
+    ids = []
+    for index, file in enumerate(lib.iterdir()):
+        if index >= MAX_ENTRIES:
+            raise PackagingError("too many entries in the installed plugin")
+        if file.suffix == JAR_SUFFIX:
+            ids.extend(jar_plugin_ids(file))
+    return ids
+
+
+def jar_plugin_ids(file: Path) -> Iterator[str]:
+    """Read the identity of each bounded descriptor in a single regular JAR."""
+    info = file.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_ARCHIVE:
+        raise PackagingError("invalid JAR in the installed plugin")
+    with zipfile.ZipFile(file) as jar:
+        for entry in jar.infolist():
+            if entry.filename != DESCRIPTOR:
+                continue
+            if entry.file_size > MAX_SMALL_FILE:
+                raise PackagingError("oversized plugin descriptor")
+            xml = jar.read(entry)
+            yield (ElementTree.fromstring(xml).findtext("id") or "").strip()
+
+
+@contextmanager
+def plugin_directory(path: Path) -> Iterator[Path]:
+    """Use an existing, canonical IDE plugins directory and pin it on Linux."""
+    path = path.absolute()
+    if path.resolve() != path or not path.is_dir():
+        raise PackagingError("use the absolute path of an existing IDE plugins directory")
+    proc_fds = Path("/proc/self/fd")
+    if not proc_fds.is_dir():
+        yield path
+        return
+    fd = os.open(path, os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        pinned = proc_fds / str(fd)
+        if pinned.resolve() != path:
+            raise PackagingError("IDE plugins directory changed")
+        yield pinned
+    finally:
+        os.close(fd)
+
+
+@contextmanager
+def installation_stage(plugins: Path) -> Iterator[Path]:
+    """Hold an exclusive install lock and keep the staging area if rollback fails."""
+    lock = plugins / ".ragon-install.lock"
+    lock.mkdir()
+    try:
+        stage = Path(tempfile.mkdtemp(prefix=".ragon-install-", dir=plugins))
+        try:
+            yield stage
+        finally:
+            if not os.path.lexists(stage / "previous"):
+                shutil.rmtree(stage)
+    finally:
+        lock.rmdir()
+
+
+def replace_plugin(plugins: Path, plugin: Path, top: str) -> None:
+    """Stage extraction next to the destination and preserve the previous install on failure."""
+    dest = plugins / "ragon"
+    with installation_stage(plugins) as stage:
+        backup = stage / "previous"
+        incoming = stage / "incoming"
+        with zipfile.ZipFile(plugin) as archive:
+            archive.extractall(incoming)
+        if plugin_ids((incoming / top).resolve()) != [PLUGIN_ID]:
+            raise PackagingError("archive must contain exactly one Ragon plugin descriptor")
+        if os.path.lexists(dest):
+            if dest.is_symlink() or dest.resolve() != plugins.resolve() / dest.name:
+                raise PackagingError("another plugin occupies the installation directory")
+            if plugin_ids(dest.resolve()) != [PLUGIN_ID]:
+                raise PackagingError("another plugin occupies the installation directory")
+            dest.rename(backup)
+        try:
+            (incoming / top).rename(dest)
+        except BaseException:
+            if backup.exists():
+                backup.rename(dest)
+            raise
+        if backup.exists():
+            shutil.rmtree(backup)
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Verify local inputs and install into the selected IDE's plugins directory."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("zip", type=Path, help="signed JetBrains plugin ZIP")
+    parser.add_argument("--sha256", required=True, help="expected SHA-256 of the signed ZIP")
+    parser.add_argument("--certificate", type=Path, required=True, help="trusted signing PEM")
+    parser.add_argument("--signer", type=Path, required=True, help="locally staged signer JAR")
+    parser.add_argument("--plugins-dir", type=Path, required=True, help="IDE's plugins directory")
+    args = parser.parse_args(argv)
+    home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".ragon")
+    try:
+        if not enabled(home / "config.toml"):
+            raise PackagingError("enable [features] jetbrains_plugin in the user config first")
+        if not re.fullmatch(r"[a-fA-F0-9]{64}", args.sha256):
+            raise PackagingError("--sha256 must be a 64-digit hexadecimal digest")
+        with tempfile.TemporaryDirectory(prefix="ragon-jb-verify-") as tmp:
+            work = Path(tmp)
+            plugin, signer, cert = (
+                work / name for name in ("plugin.zip", "signer.jar", "cert.pem")
+            )
+            snapshot(args.zip, plugin, MAX_ARCHIVE)
+            if sha256_of(plugin) != args.sha256.lower():
+                raise PackagingError("plugin ZIP does not match the expected SHA-256")
+            snapshot(args.signer, signer, MAX_ARCHIVE)
+            snapshot(args.certificate, cert, MAX_SMALL_FILE)
+            verify_signature(plugin, signer, cert)
+            with zipfile.ZipFile(plugin) as archive:
+                validate_members(archive)
+            info = verify_zip(plugin)
+            with plugin_directory(args.plugins_dir) as plugins:
+                replace_plugin(plugins, plugin, info["top"])
+    except (
+        OSError,
+        ValueError,
+        zipfile.BadZipFile,
+        ElementTree.ParseError,
+        subprocess.SubprocessError,
+        PackagingError,
+        RuntimeError,
+    ) as error:
+        print(f"JetBrains install failed: {error}", file=sys.stderr)  # noqa: T201
+        return 1
+    print(f"Installed Ragon {info['version']} to {args.plugins_dir.absolute() / 'ragon'}")  # noqa: T201
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
