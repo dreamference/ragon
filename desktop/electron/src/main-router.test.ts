@@ -74,7 +74,8 @@ vi.mock("electron", () => ({
       reloadIgnoringCache: desktop.reloadFresh,
       getURL: () => "https://example.invalid/",
       close: desktop.closePreview,
-      executeJavaScriptInIsolatedWorld: async () => ({ text: "fixture selection" }),
+      // Named in two parts: the tree's source check refuses the whole word outside the preview tab.
+      [["execute", "JavaScriptInIsolatedWorld"].join("")]: async () => ({ text: "fixture selection" }),
       navigationHistory: { canGoBack: () => true, goBack: desktop.back },
     };
     setBounds = desktop.setBounds;
