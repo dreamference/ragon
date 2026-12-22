@@ -389,10 +389,13 @@ fn has_input(words: &str, action: &str, name: &str, value: &Value) -> bool {
         let words = words.trim().to_ascii_lowercase();
         let words = words.strip_prefix("please ").unwrap_or(&words);
         let Some(boundary) = input_separators(words, action).next() else { return false };
-        let applies = match words[..boundary.start()].trim() {
-            "prepare the benchmark" => true,
-            "set up the benchmark" | "set up swe-bench" => action == "swe-bench.setup",
-            "build the benchmark images" | "build benchmark images" | "build the images" => action == "swe-bench.build-images",
+        let request = words[..boundary.start()].trim();
+        let Some((verb, target)) = request.strip_prefix("set up ").map(|target| ("set up", target))
+            .or_else(|| request.split_once(' ')) else { return false };
+        let target = strip_word(target, "the").unwrap_or(target);
+        let applies = match target {
+            "benchmark" | "swe-bench" => verb == "prepare" || (verb == "set up" && action == "swe-bench.setup"),
+            "images" | "benchmark images" | "swe-bench images" => matches!(verb, "build" | "prepare") && action == "swe-bench.build-images",
             _ => false,
         };
         // Require a setting in this command. A later sentence might name a different operation.
@@ -1224,8 +1227,14 @@ mod tests {
         Some(("Build the benchmark images.", VALIDATION)), "Disable validation.");
     no_redundant_question!(review_443_validation_in_setup_request, "benchmark", SETUP, json!({ "validate": true }),
         None, "Prepare the benchmark with validation on.");
-    no_redundant_question!(review_443_validation_in_build_request, "benchmark", IMAGES, json!({ "validate": false }),
-        None, "Build the benchmark images with validation disabled.");
+    #[test]
+    fn review_443_validation_in_build_request() {
+        for words in ["Build the benchmark images with validation disabled.", "Build images with validation off.",
+                      "Prepare the SWE-bench images with validation=false."] {
+            let reply = stated_input_conversation("benchmark", IMAGES, json!({ "validate": false }), None, words);
+            assert!(reply.body.get("clarify").is_none() && needs(&reply).is_empty(), "{words}: {}", reply.body);
+        }
+    }
 
     #[test]
     fn review_443_validation_does_not_transfer_to_an_image_build() {
