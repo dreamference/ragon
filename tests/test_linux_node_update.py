@@ -1,0 +1,295 @@
+"""Exercise the Linux node installer, launcher migration and Admin binary rollback together."""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import os
+import shutil
+import ssl
+import subprocess
+import sys
+import threading
+import zipfile
+from collections.abc import Iterator
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any, Final
+from urllib.parse import urlsplit
+
+import pytest
+
+from dreamference.admin.runner import AdminRunner
+from dreamference.admin.update_power_actions import GITHUB_RELEASES_API
+from dreamference.night_shift import NightShiftAutomations, NightShiftRecurring
+from dreamference.night_shift.night_shift_migrate import UPDATE_MIGRATION_DONE
+from dreamference.node.node_identity import NodeIdentity
+from dreamference.remote.remote_certificate_authority import RemoteCertificateAuthority
+from dreamference.runner import codex_branded_builder
+from tests import test_release_install as release
+from tests.test_night_shift_migrate import _install_legacy_timer, _live_scheduler_standin
+from tests.test_release_install import release_keys  # noqa: F401 - installer fixture
+
+LAUNCHER_ENV: Final = "RAGON_LINUX_UPDATE_BIN"
+LATEST_PATH: Final = "/repos/dreamference/ragon/releases/latest"
+INSTALL_OPTIONS: Final = (
+    "--role",
+    "node",
+    "--no-advertise",
+    "--no-host-setup",
+    "--no-model",
+    "--no-app",
+)
+
+
+def _node_bundle(folder: Path, version: str) -> Path:
+    """Supply synthetic release artifacts with the production Admin console entry point."""
+    assets = release.binaries(signed=False, node_fit=True)
+    metadata_dir = f"dreamference-{version}.dist-info"
+    wheel = io.BytesIO()
+    with zipfile.ZipFile(wheel, "w") as archive:
+        archive.writestr(
+            f"{metadata_dir}/METADATA",
+            f"Metadata-Version: 2.1\nName: dreamference\nVersion: {version}\n",
+        )
+        archive.writestr(
+            f"{metadata_dir}/WHEEL",
+            "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
+        )
+        archive.writestr(
+            f"{metadata_dir}/entry_points.txt",
+            "[console_scripts]\nragon-admin = dreamference.cli:main\n",
+        )
+        archive.writestr(f"{metadata_dir}/RECORD", "\n".join(f"{p},," for p in archive.namelist()))
+    assets[f"dreamference-{version}-py3-none-any.whl"] = wheel.getvalue()
+    (folder / "wheelhouse").mkdir(parents=True)
+    (folder / "VERSION").write_text(f"v{version}\n", encoding="utf-8")
+    for name, body in release.sign(assets).items():
+        (folder / name).write_bytes(body)
+    return folder
+
+
+@contextmanager
+def _release_proxy(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
+    """Answer only the launcher's latest-release HTTPS request from a loopback fixture."""
+    host = urlsplit(GITHUB_RELEASES_API).hostname
+    assert host
+    assert RemoteCertificateAuthority.ensure(host)
+    leaf = RemoteCertificateAuthority.issue("release-fixture", [host])
+    assert leaf is not None
+    cert, key = leaf
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.load_cert_chain(cert, key)
+    paths: list[str] = []
+    # Every fixture runs a versioned launcher newer than this release, so a release lookup
+    # succeeds without asset downloads. Tests of signed asset replacement live separately.
+    body = json.dumps({"tag_name": "v0.0.1", "draft": False, "prerelease": False}).encode()
+
+    class ReleaseHandler(BaseHTTPRequestHandler):
+        timeout = 10
+
+        def do_CONNECT(self) -> None:
+            if self.path != f"{host}:443":
+                self.send_error(403)
+                return
+            self.send_response(200)
+            self.end_headers()
+            with tls.wrap_socket(self.connection, server_side=True) as tunnel:
+                ReleaseHandler(tunnel, self.client_address, self.server)
+
+        def do_GET(self) -> None:
+            paths.append(self.path)
+            if self.path != LATEST_PATH or "Authorization" in self.headers:
+                self.send_error(403)
+                return
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, _format: str, *args: object) -> None:
+            pass
+
+    with ThreadingHTTPServer(("localhost", 0), ReleaseHandler) as server:
+        worker = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02})
+        worker.start()
+        try:
+            proxy = f"http://localhost:{server.server_port}"
+            for variable in (
+                "http_proxy",
+                "https_proxy",
+                "all_proxy",
+                "HTTP_PROXY",
+                "HTTPS_PROXY",
+                "ALL_PROXY",
+            ):
+                monkeypatch.setenv(variable, proxy)
+            for variable in (
+                "GH_TOKEN",
+                "GITHUB_TOKEN",
+                "NO_PROXY",
+                "no_proxy",
+                "RAGON_RELEASE_REPO",
+            ):
+                monkeypatch.delenv(variable, raising=False)
+            monkeypatch.setenv("SSL_CERT_FILE", str(RemoteCertificateAuthority.ca_certificate()))
+            yield paths
+        finally:
+            server.shutdown()
+            worker.join(timeout=5)
+
+
+def _run_admin(action: str) -> dict[str, Any]:
+    return AdminRunner.run({"action": action, "inputs": {}}, platform="linux", airgapped=False)
+
+
+class _OfflineRelease:
+    url = "http://localhost:1"
+
+
+def _installer_environment(
+    tmp_path: Path, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> dict[str, str]:
+    real_bin = tmp_path / "real-bin"
+    real_bin.mkdir()
+    (real_bin / "python3").symlink_to(sys.executable)
+
+    env = {
+        "PATH": f"{real_bin}:{home / 'fakebin'}:/usr/bin:/bin",
+        "PYTHONNOUSERSITE": "1",
+    }
+    fake_bin = home / "fakebin"
+    fake_bin.mkdir()
+    systemctl = fake_bin / "systemctl"
+    systemctl.write_text(
+        '#!/bin/sh\n[ "$1" = --user ] || exit 99\ncase "$2" in\n'
+        "  is-enabled) echo enabled;;\n"
+        "  disable|enable|daemon-reload) :;;\n"
+        "  *) exit 99;;\nesac\n",
+        encoding="utf-8",
+    )
+    systemctl.chmod(0o755)
+    monkeypatch.delenv("PYTHONPATH", raising=False)
+    monkeypatch.setenv("PYTHONNOUSERSITE", "1")
+    monkeypatch.setenv("PATH", env["PATH"])
+    return env
+
+
+def _install_node(home: Path, bundle: Path, env: dict[str, str]) -> None:
+    result = release.run_install(
+        home, _OfflineRelease(), "--from", str(bundle), *INSTALL_OPTIONS, env_extra=env
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def _venv_version(venv: Path) -> str:
+    probe = "from importlib.metadata import version; import sys; print(sys.prefix, version('dreamference'))"
+    return subprocess.check_output([venv / "bin/python", "-I", "-c", probe], text=True).strip()
+
+
+def _add_ci_imports(venv: Path) -> None:
+    # The wheel carries the actual entry point. Add checkout code and dependencies after the
+    # installed wheel on sys.path, so importlib.metadata observes the node venv's own version.
+    site = subprocess.check_output(
+        [venv / "bin/python", "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"],
+        text=True,
+    ).strip()
+    (Path(site) / "fixture-imports.pth").write_text(
+        "\n".join(str(Path(p).resolve()) for p in sys.path if p) + "\n", encoding="utf-8"
+    )
+
+
+def _digest(path: Path) -> str:
+    with path.open("rb") as binary:
+        return hashlib.file_digest(binary, "sha256").hexdigest()
+
+
+def _check_migration_and_undo(
+    admin: Path, codex_home: Path, timer: Path, recurring: Path, template_id: str
+) -> None:
+    completed = codex_home / "night" / UPDATE_MIGRATION_DONE
+    original = recurring.read_bytes()
+    failed_migration = _run_admin("update.run")
+    assert failed_migration["ok"], failed_migration
+    assert "Night Shift migration did not complete" in failed_migration["summary"]
+    assert timer.is_file()
+    assert recurring.read_bytes() == original
+
+    with _live_scheduler_standin(codex_home):
+        updated = _run_admin("update.run")
+        assert updated["ok"], updated
+        assert not timer.exists()
+        assert completed.is_file()
+        assert not recurring.exists()
+        assert NightShiftAutomations.read_automation(codex_home, template_id) is not None
+
+        undone = subprocess.run(
+            [admin, "night", "migrate", "--undo"],
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=False,
+        )
+        assert undone.returncode == 0, undone.stdout + undone.stderr
+        assert _run_admin("update.run")["ok"]
+        assert timer.is_file()
+        assert recurring.read_bytes() == original
+        assert completed.read_text() == "undo\n"
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux node installer and Night Shift timer")
+def test_linux_node_update_migrates_from_the_installed_venv_and_can_roll_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Migrate via real ragon update, restore the previous launcher, and respect Night Shift undo."""
+    launcher = os.environ.get(LAUNCHER_ENV)
+    if launcher is None:
+        pytest.skip(f"pass {LAUNCHER_ENV} from the Linux launcher build")
+    assert Path(launcher).is_file()
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    codex_home = home / ".ragon"
+    monkeypatch.setenv("CODEX_HOME", str(codex_home))
+    install_dir = home / ".local/share/dreamference/ragon"
+    monkeypatch.setattr(codex_branded_builder, "INSTALL_DIR", str(install_dir))
+    node_id = NodeIdentity.ensure()
+    env = _installer_environment(tmp_path, home, monkeypatch)
+    _install_node(home, _node_bundle(tmp_path / "old", "9.9.8"), env)
+    venv = home / ".local/share/dreamference/venv"
+    admin = home / ".local/bin/ragon-admin"
+    assert admin.resolve() == venv / "bin/ragon-admin"
+    _add_ci_imports(venv)
+    assert _venv_version(venv) == f"{venv} 9.9.8"
+    binary = install_dir / "bin/ragon"
+    shutil.copy2(launcher, binary)
+    old_binary_version = subprocess.check_output([binary, "--version"], text=True).strip()
+    old_launcher = _digest(binary)
+    sibling = binary.with_name("codex-code-mode-host")
+    sibling.write_text("#!/bin/sh\necho previous code mode host\n", encoding="utf-8")
+    old_sibling = _digest(sibling)
+    night = codex_home / "night"
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    template = NightShiftRecurring.add(night, repo, "Fixture Night Shift", "every", 3)
+    recurring = night / "recurring" / f"{template['id']}.json"
+    timer = _install_legacy_timer(home / ".config/systemd/user")
+
+    with monkeypatch.context() as proxy_env, _release_proxy(proxy_env) as requests:
+        _check_migration_and_undo(admin, codex_home, timer, recurring, template["id"])
+        assert requests == [LATEST_PATH] * 3
+
+    _install_node(home, _node_bundle(tmp_path / "new", "9.9.9"), env)
+    assert _venv_version(venv) == f"{venv} 9.9.9"
+    assert subprocess.check_output([binary, "--version"], text=True).strip() != old_binary_version
+    assert _digest(sibling) != old_sibling
+    rolled = _run_admin("update.rollback")
+    assert rolled["ok"], rolled
+    assert rolled["fields"]["items"][0]["id"] == node_id
+    assert subprocess.check_output([binary, "--version"], text=True).strip() == old_binary_version
+    assert _digest(binary) == old_launcher
+    assert _digest(sibling) == old_sibling
+    assert _venv_version(venv) == f"{venv} 9.9.9"
+    assert timer.is_file()
