@@ -132,6 +132,8 @@ export async function launchOverCdp(exe: string, extraEnv: Record<string, string
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-debug-port-"));
   try {
     prepare?.(home);
+    // CODEX_HOME names this folder: `ragon` refuses one that is not there, and then the app has no account state to show.
+    fs.mkdirSync(path.join(home, ".ragon"), { recursive: true });
     return await launchInHome(exe, extraEnv, home, ms);
   } catch (error) {
     fs.rmSync(home, { recursive: true, force: true });
