@@ -15,6 +15,10 @@
 # Docs & Specs
 /docs/                                          @dreamference/docs
 /docs/terminal/github-actions-review.md        @dreamference/docs
+/docs/apps/ask.md                               @dreamference/docs
+/docs/apps/desktop/review.md                    @dreamference/docs
+/docs/apps/desktop/desk.md                      @dreamference/docs
+/docs/apps/desktop/browser.md                   @dreamference/docs
 /docs/get-started/system-requirements.md        @dreamference/docs
 /docs/get-started/will-it-run.md                @dreamference/docs
 /docs/nodes/amd-linux.md                       @dreamference/docs
@@ -994,3 +998,5 @@
 /tests/test_codex_daemon_lifecycle.py        @dreamference/quality
 /tests/test_ragon_removed_commands.py             @dreamference/quality
 /tests/test_install_ps1_binary_checksum.py        @dreamference/quality
+/desktop/electron/e2e/real-gate-approval.e2e.ts @dreamference/desktop
+/desktop/electron/src/real-stub.test.ts         @dreamference/desktop
