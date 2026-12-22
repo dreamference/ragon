@@ -414,8 +414,9 @@ jobs:
           import os, shlex, subprocess, sys, tempfile
           from pathlib import Path
           from dreamference.remote.remote_windows_service import SSH_DEFAULT, RemoteWindowsService as S
-          from dreamference.runner.codex_branded_builder import BUILD_CACHE_DIR
-          ragon = str(Path(BUILD_CACHE_DIR, "target", "release", "ragon.exe"))
+          from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B
+          # The build's installed copy: cargo's own output is codex.exe.
+          ragon = B.executable_path()
           # Not TEMP: its short form (RUNNER~1) has a `~`, which the generator refuses.
           state = tempfile.mkdtemp(dir=os.environ["RUNNER_TEMP"])
           config = Path(state, "service.json")
