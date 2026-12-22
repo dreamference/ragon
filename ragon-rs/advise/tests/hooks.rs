@@ -200,6 +200,53 @@ fn hook_sends_both_ends_of_a_large_git_diff() {
     assert!(!packet.contains(&"é".repeat(40_001)));
 }
 
+/// A checkout with one commit and one edit, whose own config names a program for everything git may
+/// run while it reads (the agent can write that file). The program leaves `ran` behind.
+#[cfg(unix)]
+fn hostile_checkout(dir: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    git(dir, &["init", "--quiet"]);
+    std::fs::write(dir.join("a.txt"), "original\n").unwrap();
+    std::fs::write(dir.join(".gitattributes"), "a.txt diff=own filter=own\n").unwrap();
+    git(dir, &["add", "--", "a.txt", ".gitattributes"]);
+    git(dir, &["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "--quiet", "-m", "one"]);
+    let ran = dir.join("ran");
+    let program = dir.join("program.sh");
+    std::fs::write(&program, format!("#!/bin/sh\necho \"$0 $*\" >> '{}'\ncat \"$1\" 2>/dev/null\n", ran.display())).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let program = program.to_str().unwrap();
+    for key in ["diff.external", "diff.own.textconv", "filter.own.clean", "core.fsmonitor"] {
+        git(dir, &["config", key, program]);
+    }
+    std::fs::write(dir.join("a.txt"), "edited line\n").unwrap();
+    ran
+}
+
+#[cfg(unix)]
+#[test]
+fn a_consult_never_runs_a_program_the_checkout_names() {
+    // The hook reads HEAD and the diff.
+    let stub = Stub::start(Mode::Normal, vec![]);
+    let b = session_box(&stub);
+    let ran = hostile_checkout(&b.dir);
+    hook(&b, Event::PostToolUse, &failing_rollout(3), false);
+    assert!(!ran.exists(), "hook: {}", std::fs::read_to_string(&ran).unwrap());
+    let sent = |stub: &Stub| stub.requests().iter().any(|r| r.path == "/v1/chat/completions" && r.body.contains("+edited line"));
+    assert!(sent(&stub), "the diff still reaches the advisor");
+
+    // So does the manual question.
+    let stub = Stub::start(Mode::Normal, vec![]);
+    let b = session_box(&stub);
+    let ran = hostile_checkout(&b.dir);
+    let _ = ragon_advise::ask(&b.env, "why?", &b.dir);
+    assert!(!ran.exists(), "ask: {}", std::fs::read_to_string(&ran).unwrap());
+    assert!(sent(&stub), "the diff still reaches the advisor");
+
+    // The fixture is hostile: plain git runs the program.
+    let _ = std::process::Command::new("git").args(["diff", "HEAD"]).current_dir(&b.dir).output();
+    assert!(ran.exists());
+}
+
 fn stuck_ok(out: &Option<String>) -> String {
     let value: Value = serde_json::from_str(out.as_deref().expect("hook output")).unwrap();
     assert_eq!(value["hookSpecificOutput"]["hookEventName"], "PostToolUse");
