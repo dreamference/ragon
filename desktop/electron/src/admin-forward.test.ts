@@ -324,6 +324,23 @@ describe("what the forwarder sends on v1", () => {
     expect(seen[0].headers).toMatchObject({ Authorization: `Bearer ${TARGET.token}`, "Idempotency-Key": NONCE });
   });
 
+  it("forwards a scoped Admin key mint over v1 with confirmation and proof", async () => {
+    const once = { key: "sample" };
+    const { seen, forwarder } = recorder(200, JSON.stringify({ summary: "created", once }));
+    const inputs = { name: "audit", scope: "read", actions: ["cert.list"], expires: "7d" };
+    expect(await forwarder.forward({ ...run, action: "admin.key.mint", inputs, stepUp: "step-tok" }))
+      .toEqual({ status: 200, body: { ok: true, result: { summary: "created", once } } });
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toMatchObject({
+      method: "POST",
+      url: `https://primary.example:3100/api/admin/v1/nodes/${NODE}/admin-keys:mint`,
+      headers: { "Admin-Step-Up": "step-tok", "Idempotency-Key": NONCE },
+    });
+    expect(JSON.parse(seen[0].body!)).toEqual({
+      ...inputs, confirm: { action: "admin.key.mint", nodeId: NODE, target: inputs.name },
+    });
+  });
+
   it("gives the page a greyed answer's reason", async () => {
     const { forwarder } = recorder(503, JSON.stringify({ error: { code: "command_refused", message: "Not on this platform yet." } }));
     expect(await forwarder.forward(run)).toEqual({
