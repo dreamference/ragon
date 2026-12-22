@@ -9,6 +9,7 @@
       "inputs": "inputs",
       "nonce": "uuid",
       "stepUp": "secret?",
+      "nodeName": "text:256?",
       "ask": "uuid?",
       "confirm": "text:256?",
       "confirmTarget": "text:256?"
