@@ -121,6 +121,19 @@ def _probe(tmp_path, codes):
     return module, probe
 
 
+def test_row4_probe_space_supplies_both_canonical_seatbelt_paths(tmp_path):
+    module, probe = _probe(tmp_path, ())
+    try:
+        argv = module.plat.seatbelt_argv(
+            probe.space, ["/usr/bin/true"], port=None, tools="/usr", exists=lambda _path: True
+        )
+        assert f"WORK={probe.space.work.resolve()}" in argv
+        assert f"HOME={probe.space.home.resolve()}" in argv
+    finally:
+        probe.close()
+    assert not probe.root.exists()
+
+
 @pytest.mark.parametrize(
     "codes, allowed, refusal, verdict",
     [
