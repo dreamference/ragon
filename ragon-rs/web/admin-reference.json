@@ -16625,6 +16625,12 @@
    "action": null
   },
   {
+   "path": "node features",
+   "help": "List this node's feature switches as JSON",
+   "options": [],
+   "action": null
+  },
+  {
    "path": "node user",
    "help": "Manage the accounts of this primary node",
    "options": [],
