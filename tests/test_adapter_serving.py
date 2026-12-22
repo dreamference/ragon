@@ -585,6 +585,7 @@ def gate(tmp_path, monkeypatch):
     async def accept(self, bearer):
         return {
             "name": "someone",
+            "sub": "u1",
             "claims": None,
         }  # AUTH §10: a credential the account check refuses gets 401
 
