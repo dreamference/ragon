@@ -7,7 +7,7 @@ description: Compare Ragon and Claude Code on where the model runs, cost, data a
 
 This page shows where Ragon and Claude Code differ, so you can pick the one that fits your work.
 
-Ragon is an OpenAI Codex fork that runs entirely on a desk-side NVIDIA DGX Spark (or a compatible machine), with no cloud. It is open source under the AGPL. Claude Code is Anthropic's coding agent. [Claude Code overview](https://code.claude.com/docs/en/overview)
+An open-source Codex fork that runs entirely on your DGX Spark, Apple silicon Mac or AMD Ryzen AI Max PC. It is open source under the AGPL. Claude Code is Anthropic's coding agent. [Claude Code overview](https://code.claude.com/docs/en/overview)
 
 This page is written by the Ragon project, which builds Ragon.
 

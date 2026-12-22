@@ -7,7 +7,7 @@ description: Short, sourced comparisons of Ragon with Claude Code, Codex and Oll
 
 These pages help you decide whether Ragon or another tool fits you, with a source beside each claim.
 
-Ragon is an OpenAI Codex fork that runs entirely on a desk-side NVIDIA DGX Spark (or a compatible machine), with no cloud. It is open source under the AGPL.
+An open-source Codex fork that runs entirely on your DGX Spark, Apple silicon Mac or AMD Ryzen AI Max PC. It is open source under the AGPL.
 
 The short answer:
 
