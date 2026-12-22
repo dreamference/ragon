@@ -84,7 +84,7 @@ const scenarios = {
       await signInUi(page, cfg.ann.name, cfg.ann.password);
       await page.goto("/forge/user/oauth2/ragon");
       await page.getByRole("link", { name: "Allow", exact: true }).click();
-      await page.waitForURL(new URL("/forge/", cfg.url).href);
+      await page.waitForURL(url => url.origin === cfg.url && url.pathname === "/forge/");
       await page.getByText("Fixture member dashboard", { exact: true }).waitFor();
       await page.reload();
       await page.getByText("Fixture member dashboard", { exact: true }).waitFor();
