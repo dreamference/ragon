@@ -20,7 +20,7 @@ const flush = async () => {
   for (let quiet = 0; quiet < 2; quiet = pending ? 0 : quiet + 1) await new Promise((r) => setTimeout(r, 2));
 };
 
-async function page({ reject, holdDecision, holdTurn, taskResponse }) {
+async function page({ reject, holdDecision, holdTurn, taskResponse, browser, hash }) {
   const els = {};
   const document = {
     getElementById: (id) => (els[id] ||= new El()),
@@ -54,9 +54,22 @@ async function page({ reject, holdDecision, holdTurn, taskResponse }) {
   }
   const fetch = async (url) => url.endsWith("cloud-task") && taskResponse ? taskResponse : new Response(JSON.stringify({ route: "lan" }));
   const ctx = { document, WebSocket, fetch, TextDecoder, location: { protocol: "http:", host: "h" }, JSON, Map, Promise, Error, setTimeout };
+  // A browser with notifications: what was shown, the stored preference and the worker's messages.
+  if (browser) {
+    Object.assign(document, { hidden: false });
+    ctx.Notification = { permission: browser.permission, requestPermission: async () => (ctx.Notification.permission = browser.answer) };
+    ctx.localStorage = { getItem: (k) => browser.stored.get(k) ?? null, setItem: (k, v) => browser.stored.set(k, v), removeItem: (k) => browser.stored.delete(k) };
+    const registration = { showNotification: async (title, options) => { browser.shown.push({ title, ...options }); } };
+    ctx.navigator = { serviceWorker: {
+      register: async (url, options) => { browser.registered = [url, options.scope]; return registration; },
+      ready: Promise.resolve(registration),
+      addEventListener: (_, handler) => { browser.message = handler; },
+    } };
+  }
+  ctx.location.hash = hash || "";
   vm.runInNewContext(source, ctx);
   await flush(); await flush(); await flush();
-  return { els, get socket() { return socket; } };
+  return { els, document, context: ctx, get socket() { return socket; } };
 }
 const approval = (id, thread) => ({ id, method: "item/commandExecution/requestApproval", params: { threadId: thread, command: "cmd-" + id } });
 const click = async (el) => { el.onclick(); await flush(); await flush(); };
@@ -218,5 +231,99 @@ for (const method of ["item/permissions/requestApproval", "item/tool/requestUser
   })) });
   await p.els.task.onclick();
   assert.match(p.els.taskout.textContent, /too large/i);
+}
+// Notifications from a background page, and the tap back to the exact thread.
+const phone = (over) => ({ permission: "default", answer: "granted", stored: new Map(), shown: [], ...over });
+const completed = (thread, status = "completed") => ({ method: "turn/completed", params: { threadId: thread, turn: { status } } });
+const resumed = (p) => p.socket.sent.filter((f) => f.message.message?.method === "thread/resume").map((f) => f.message.message.params.threadId);
+{
+  const browser = phone();
+  const p = await page({ browser });
+  await click(p.els.sessions.children[0]);
+  await click(p.els.sessions.children[1]);
+  p.document.hidden = true;
+  // Off until switched on: nothing is shown and nothing is asked.
+  p.socket.emit(completed("t1"));
+  assert.equal(browser.shown.length, 0);
+  assert.equal(p.context.Notification.permission, "default");
+  await click(p.els.notify);
+  assert.deepEqual(browser.registered, ["/phone-sw.js", "/phone"]);
+  // In front: no notification.
+  p.document.hidden = false;
+  p.socket.emit(completed("t1"));
+  assert.equal(browser.shown.length, 0);
+  p.document.hidden = true;
+  p.socket.emit(completed("t1"));
+  p.socket.emit(approval("n1", "t2"));
+  p.socket.emit(approval("n1", "t2"));
+  p.socket.emit(completed("t1", "interrupted"));
+  p.socket.emit(completed("bad id"));
+  assert.deepEqual(browser.shown.map((n) => [n.body, n.data.thread]), [["A turn finished.", "t1"], ["An approval is waiting.", "t2"]]);
+  assert.ok(!JSON.stringify(browser.shown).includes("cmd-n1"), "no session content on the lock screen");
+  // The tap opens the thread it names, not the one on screen.
+  browser.message({ data: { type: "ragon-open", thread: "t1" } });
+  await flush(); await flush();
+  assert.equal(p.els.title.textContent, "one");
+  assert.equal(resumed(p).at(-1), "t1");
+  // Switched off again: silent.
+  await click(p.els.notify);
+  p.socket.emit(completed("t2"));
+  assert.equal(browser.shown.length, 2);
+  assert.equal(browser.stored.size, 0);
+}
+// The preference is kept across loads, and a permission the browser took back silences it.
+{
+  const browser = phone({ permission: "granted", stored: new Map([["ragon-phone-notify", "on"]]) });
+  const p = await page({ browser });
+  await click(p.els.sessions.children[0]);
+  p.document.hidden = true;
+  p.socket.emit(completed("t1"));
+  assert.equal(browser.shown.length, 1);
+  p.context.Notification.permission = "denied";
+  p.socket.emit(completed("t1"));
+  assert.equal(browser.shown.length, 1);
+}
+// A refused permission says so and stores nothing.
+{
+  const browser = phone({ answer: "denied" });
+  const p = await page({ browser });
+  await click(p.els.notify);
+  assert.match(p.els.notifyout.textContent, /blocked/);
+  assert.equal(browser.stored.size, 0);
+}
+// A revoked device: the socket is closed, so a later tap attaches nothing.
+{
+  const browser = phone({ permission: "granted" });
+  const p = await page({ browser });
+  p.socket.close();
+  const before = resumed(p).length;
+  browser.message({ data: { type: "ragon-open", thread: "t1" } });
+  await flush();
+  assert.equal(resumed(p).length, before);
+  assert.match(p.els.route.textContent, /Disconnected/);
+}
+// The page a tap opened anew attaches to the thread in its address.
+{
+  const p = await page({ hash: "#thread=t2" });
+  await flush(); await flush();
+  assert.deepEqual(resumed(p), ["t2"]);
+}
+// The worker: a tap goes to the open phone page, else opens one; a bad id does neither.
+{
+  const worker = fs.readFileSync(process.argv[2].replace(/phone\.js$/, "phone-sw.js"), "utf8");
+  const tap = async (windows, thread) => {
+    const done = [];
+    let handler, waited;
+    vm.runInNewContext(worker, { URL, self: { addEventListener: (_, h) => { handler = h; }, clients: {
+      matchAll: async () => windows.map((url) => ({ url, postMessage: (m) => done.push(["post", url, m.thread]), focus: async () => done.push(["focus", url]) })),
+      openWindow: async (url) => done.push(["open", url]),
+    } } });
+    handler({ notification: { data: { thread }, close() {} }, waitUntil: (p) => { waited = p; } });
+    await waited;
+    return done;
+  };
+  assert.deepEqual(await tap(["https://h/", "https://h/phone"], "t2"), [["post", "https://h/phone", "t2"], ["focus", "https://h/phone"]]);
+  assert.deepEqual(await tap(["https://h/"], "t2"), [["open", "/phone#thread=t2"]]);
+  assert.deepEqual(await tap(["https://h/phone"], "../x y"), []);
 }
 console.log("ok");

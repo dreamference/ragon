@@ -1006,6 +1006,7 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/forge/{*path}", any(forge_proxy).layer(DefaultBodyLimit::disable()))
         .route("/phone", get(phone_page))
         .route("/phone.js", get(phone_js))
+        .route("/phone-sw.js", get(phone_sw_js))
         .route("/api/phone/route", get(phone_route))
         .route("/api/phone/cloud-task", post(phone_cloud_task))
         .route("/login", get(login))
@@ -1477,6 +1478,13 @@ async fn phone_page(State(server): State<Arc<Server>>, headers: HeaderMap, from_
 async fn phone_js(State(server): State<Arc<Server>>, headers: HeaderMap, from_public: Option<axum::Extension<crate::public::FromPublic>>) -> Response {
     match phone_check(&server, "/phone.js", &headers, from_public.is_some(), false) {
         Ok(_) => (StatusCode::OK, [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], crate::phone::PHONE_JS).into_response(),
+        Err(refused) => refused,
+    }
+}
+
+async fn phone_sw_js(State(server): State<Arc<Server>>, headers: HeaderMap, from_public: Option<axum::Extension<crate::public::FromPublic>>) -> Response {
+    match phone_check(&server, "/phone-sw.js", &headers, from_public.is_some(), false) {
+        Ok(_) => (StatusCode::OK, [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], crate::phone::PHONE_SW_JS).into_response(),
         Err(refused) => refused,
     }
 }
