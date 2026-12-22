@@ -163,6 +163,7 @@ jobs:
         if: ${{ inputs.run_tests }}
         env:
           RAGON_REQUIRE_HAPROXY: "1"
+          RAGON_REQUIRE_PWSH: "1"
           RAGON_TEST_MAKENSIS: makensis
         run: python -m pytest tests/ -q -n auto --dist worksteal
 
