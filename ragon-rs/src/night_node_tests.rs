@@ -584,7 +584,8 @@ fn the_submit_note_says_whether_the_node_works_it_now_or_in_the_next_night() {
 
 #[test]
 fn submit_reports_decoding_errors_without_queuing_a_task() {
-    let places = Places::for_jobs(&scratch("submit-decode-errors").join("jobs"));
+    let root = scratch("submit-decode-errors");
+    let places = Places::for_jobs(&root.path().join("jobs"));
     let invalid_json = base64::engine::general_purpose::URL_SAFE.encode("not json");
     for (argument, error) in [("%%%", "the request is not base64"), (invalid_json.as_str(), "the request is not JSON")]
     {
@@ -595,7 +596,7 @@ fn submit_reports_decoding_errors_without_queuing_a_task() {
 
 #[test]
 fn cancel_import_changes_interrupted_tasks_and_preserves_terminal_records() {
-    let (places, base) = node("cancel-import");
+    let (_root, places, base) = node("cancel-import");
     assert_eq!(ask(&places, "night-submit", &encoded(&request(ID, &base, "t"))).0, 0);
     import(&places);
     for (before, after) in [
@@ -623,7 +624,7 @@ fn cancel_import_changes_interrupted_tasks_and_preserves_terminal_records() {
 
 #[test]
 fn pending_resends_require_the_same_task_and_use_the_queued_status_default() {
-    let (places, base) = node("pending-resend");
+    let (_root, places, base) = node("pending-resend");
     let original = request(ID, &base, "original task");
     let submit = |request| ask(&places, "night-submit", &encoded(request));
     assert_eq!(submit(&original).0, 0);
@@ -654,7 +655,7 @@ fn pending_resends_require_the_same_task_and_use_the_queued_status_default() {
 
 #[test]
 fn fresh_submissions_return_the_note_for_their_arrival_time() {
-    let (places, base) = node("submit-window-notes");
+    let (_root, places, base) = node("submit-window-notes");
     std::fs::write(&places.config, "[night]\nwindow = \"12:00-18:00\"\n").expect("write fixture window");
     for (id, hour, note) in [
         (ID, 12, "this node's night run starts it within a minute (its window is 12:00-18:00)"),
@@ -672,7 +673,7 @@ fn fresh_submissions_return_the_note_for_their_arrival_time() {
 
 #[test]
 fn submit_record_defaults_and_clips_sender_fields_by_character() {
-    let (places, base) = node("request-field-defaults");
+    let (_root, places, base) = node("request-field-defaults");
     let mut input = request(ID, &base, "task text");
     input.as_object_mut().expect("fixture object").remove("author");
     input["sender_name"] = json!("");
