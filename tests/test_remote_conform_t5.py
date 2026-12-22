@@ -123,11 +123,11 @@ def test_t5_a_wrong_token_and_a_refused_subcommand_read_the_same(tmp_path):
                 "--remote",
                 f"ws://127.0.0.1:{port}",
             ],
-            str(port),
+            "failed to connect to remote app server",
         ),
         (
             ["exec", "--remote", f"ws://127.0.0.1:{port}", "hi"],
-            "only supported for interactive TUI commands",
+            "unexpected argument '--remote'",
         ),
     ]
     try:
