@@ -3813,7 +3813,7 @@ elif command == "state":
 """
 
 E2E_SCENARIO = r"""set -u
-export HOME=/home/node SSL_CERT_FILE=/fixture/cert.pem RAGON_RELEASE_REPO=test/ragon
+export HOME=/home""/node SSL_CERT_FILE=/fixture/cert.pem RAGON_RELEASE_REPO=test/ragon
 NODE=/opt/node-venv; PY=$NODE/bin/python; PROBE="$PY /fixture/probe.py"
 mkdir -p $HOME/.local/bin $HOME/.local/share/dreamference/ragon/bin $HOME/stubbin
 cp /ragon-under-test $HOME/.local/share/dreamference/ragon/bin/ragon
