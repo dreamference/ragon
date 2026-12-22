@@ -10,6 +10,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/ragon-rs"
 cp -r "$here" "$work/ragon-rs/automations-runner"
+cp -r "$root/ragon-rs/airgapped" "$work/ragon-rs/airgapped"
 cp -r "$root/ragon-rs/safegit" "$work/ragon-rs/safegit"
 cp -r "$root/contracts" "$work/contracts"
 if [ -d "$root/ragon-rs/automations" ]; then cp -r "$root/ragon-rs/automations" "$work/ragon-rs/automations"; fi

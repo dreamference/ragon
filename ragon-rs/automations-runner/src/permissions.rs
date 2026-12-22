@@ -3,12 +3,14 @@
 //! The runner does not compute a policy. It never sends `sandbox` or `sandboxPolicy`: the
 //! app-server resolves the user's default for the run's folder, as for an interactive thread. It
 //! sends `approvalPolicy: "never"` unless `requirements.toml` forbids it, and then sends none. The
-//! only thing Ragon adds is the product-wide refusal of full access at `/airgapped on` (Q12).
+//! runner requests network off at `/airgapped on` and verifies the resolved sandbox (AU-6).
 
 use serde_json::Value;
 
 /// Why a run is skipped at `/airgapped on` with full access (Q12).
 pub const SKIP_FULL_ACCESS_AIRGAPPED: &str = "full access is off at /airgapped on";
+/// Why a run is skipped when the resolved sandbox cannot guarantee network isolation (AU-6).
+pub const SKIP_UNCONTAINED_AIRGAPPED: &str = "the sandbox does not guarantee network isolation at /airgapped on";
 /// Why a run is skipped when requirements switch automations off (row 2 of §1).
 pub const SKIP_FEATURE_OFF: &str = "automations are off by requirements";
 
@@ -104,11 +106,15 @@ pub fn policy_is_full_access(policy: &Value) -> bool {
 }
 
 /// Whether a resolved sandbox is one Ragon can hold without a network at `/airgapped on`:
-/// read-only or workspace-write. Anything else (full access, an external sandbox, a profile the
-/// legacy field cannot express, a missing field) is refused: the rule fails closed.
+/// read-only or workspace-write with the network off. Full access, external sandboxes and
+/// unknown policies are refused.
 pub fn policy_is_contained(policy: &Value) -> bool {
-    matches!(
-        policy.get("type").and_then(Value::as_str),
-        Some("readOnly" | "workspaceWrite")
-    )
+    let network = policy.get("networkAccess");
+    match policy.get("type").and_then(Value::as_str) {
+        // A read-only sandbox has no network unless it says otherwise.
+        Some("readOnly") => network.is_none() || network == Some(&Value::Bool(false)),
+        // Workspace-write must say that its network is off: absent or `true` is refused.
+        Some("workspaceWrite") => network == Some(&Value::Bool(false)),
+        _ => false,
+    }
 }

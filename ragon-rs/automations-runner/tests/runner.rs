@@ -62,6 +62,7 @@ struct Stub {
     default_mode: &'static str,
     /// The `sandbox` of the `thread/start` answer.
     thread_sandbox: Value,
+    honor_network_override: bool,
     turn: Turn,
 }
 
@@ -71,6 +72,7 @@ impl Stub {
             requirements: Value::Null,
             default_mode: "workspace-write",
             thread_sandbox: json!({"type": "workspaceWrite", "networkAccess": false, "writableRoots": []}),
+            honor_network_override: false,
             turn,
         }
     }
@@ -101,7 +103,14 @@ fn spawn_stub(stub: Stub) -> (ChannelTransport, Log) {
                 "thread/start" => {
                     cwd = PathBuf::from(params["cwd"].as_str().unwrap());
                     let policy = params.get("approvalPolicy").cloned().unwrap_or(json!("on-request"));
-                    reply(json!({"thread": {"id": "thr1"}, "sandbox": stub.thread_sandbox, "approvalPolicy": policy}));
+                    let mut sandbox = stub.thread_sandbox.clone();
+                    if stub.honor_network_override
+                        && sandbox["type"] == "workspaceWrite"
+                        && let Some(network) = params["config"]["sandbox_workspace_write.network_access"].as_bool()
+                    {
+                        sandbox["networkAccess"] = json!(network);
+                    }
+                    reply(json!({"thread": {"id": "thr1"}, "sandbox": sandbox, "approvalPolicy": policy}));
                 }
                 "turn/start" => {
                     reply(json!({"turn": {"id": "turn1", "status": "inProgress"}}));
@@ -550,11 +559,21 @@ fn at_airgapped_on_an_unknown_sandbox_is_refused_like_full_access() {
 fn at_airgapped_on_the_level_is_fixed_and_plugins_are_off() {
     let fx = fixture();
     let auto = automation(&fx, AutomationKind::Cron, "p", RunMode::Local);
-    let (rec, log, _) = go(&fx, &auto, Stub::new(Turn::Complete { text: "ok", touch: false }), true, None);
+    let mut stub = Stub::new(Turn::Complete { text: "ok", touch: false });
+    // The launcher defaults workspace-write to network on; the app-server applies config overrides.
+    stub.thread_sandbox["networkAccess"] = json!(true);
+    stub.honor_network_override = true;
+
+    let (rec, log, _) = go(&fx, &auto, stub.clone(), true, None);
     assert_eq!(rec.state, RunState::Done);
+    assert_eq!(rec.sandbox.as_deref(), Some("workspace-write (network off)"));
     assert_eq!(LAST_AIRGAPPED.with(|a| a.get()), Some(true));
-    assert_eq!(sent(&log, "thread/start").unwrap()["config"], json!({"features.plugins": false}));
-    let (_, log, _) = go(&fx, &auto, Stub::new(Turn::Complete { text: "ok", touch: false }), false, None);
+    assert_eq!(sent(&log, "thread/start").unwrap()["config"]["features.plugins"], false);
+    assert!(sent(&log, "turn/start").is_some());
+
+    let (rec, log, _) = go(&fx, &auto, stub, false, None);
+    assert_eq!(rec.state, RunState::Done);
+    assert_eq!(rec.sandbox.as_deref(), Some("workspace-write (network on)"));
     assert_eq!(LAST_AIRGAPPED.with(|a| a.get()), Some(false));
     assert!(sent(&log, "thread/start").unwrap().get("config").is_none());
 }
@@ -764,4 +783,16 @@ fn resolve_run_keeps_scheduler_machine_and_refuses_corrupt_or_mismatched_records
         task_memory: None,
     };
     assert!(resolve_run(&fx.store, &corrupt_args, 1_800_000_000_000).is_err());
+}
+
+#[test]
+fn at_airgapped_on_a_sandbox_with_network_is_refused() {
+    let fx = fixture();
+    let auto = automation(&fx, AutomationKind::Cron, "p", RunMode::Local);
+    let mut stub = Stub::new(Turn::Complete { text: "ok", touch: false });
+    stub.thread_sandbox = json!({"type": "workspaceWrite", "networkAccess": true, "writableRoots": []});
+    let (rec, log, _) = go(&fx, &auto, stub, true, None);
+    assert_eq!(rec.state, RunState::Skipped);
+    assert_eq!(rec.skip_reason.as_deref(), Some("the sandbox does not guarantee network isolation at /airgapped on"));
+    assert!(sent(&log, "turn/start").is_none());
 }
