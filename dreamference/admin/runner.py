@@ -2555,7 +2555,7 @@ class AdminRunner:
             active problems.
         """
         del inputs
-        from dreamference import __version__
+        from dreamference.admin.update_power_actions import AdminUpdatePowerActions
         from dreamference.node.node_identity import NodeIdentity
 
         node_id = NodeIdentity.read()
@@ -2611,7 +2611,7 @@ class AdminRunner:
         fields = {
             "nodeId": node_id,
             "up": up,
-            "version": __version__,
+            "version": AdminUpdatePowerActions._installed_version(),
             "platform": cls.platform_name(),
             "hasSource": sources["hasSource"],
             "sources": {"codex": sources["codex"], "desktop": sources["desktop"]},
