@@ -74,9 +74,14 @@ async function readFile(file: string, limit = MAX_FILE): Promise<Buffer> {
     const info = await handle.stat();
     if (!info.isFile() || info.size > limit) throw new Error("The handoff file is too large or is not a regular file.");
     const buffer = Buffer.alloc(info.size + 1);
-    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
-    if (bytesRead !== info.size) throw new Error("The handoff file changed while it was read.");
-    return buffer.subarray(0, bytesRead);
+    let offset = 0;
+    while (offset < buffer.length) {
+      const { bytesRead } = await handle.read(buffer, offset, buffer.length - offset, offset);
+      if (!bytesRead) break;
+      offset += bytesRead;
+    }
+    if (offset !== info.size) throw new Error("The handoff file changed while it was read.");
+    return buffer.subarray(0, offset);
   } finally {
     await handle.close();
   }
@@ -109,9 +114,11 @@ type Thread = {
   turns: { id: string; status: string }[];
 };
 
-async function stopAndRead(request: Request, threadId: string): Promise<Thread> {
+async function stopAndRead(request: Request, threadId: string, source: Project): Promise<Thread> {
   const read = async () => (await result<{ thread: Thread }>(request, "thread/read", { threadId, includeTurns: true })).thread;
   let thread = await read();
+  const original = await project(thread.cwd);
+  if (source.repository !== original.repository || source.folder !== original.folder) throw new Error("This folder is outside the chat's project.");
   const active = thread.turns.find((turn) => turn.status === "inProgress");
   if (active) {
     await result(request, "turn/interrupt", { threadId, turnId: active.id });
@@ -161,9 +168,7 @@ export async function send(home: string, request: Request, threadId: string, cwd
   if (!saveRelative || (!path.isAbsolute(saveRelative) && saveRelative !== ".." && !saveRelative.startsWith(".." + path.sep))) {
     throw new Error("Save the handoff file outside the project checkout.");
   }
-  const thread = await stopAndRead(request, threadId);
-  const original = await project(thread.cwd);
-  if (source.repository !== original.repository || source.folder !== original.folder) throw new Error("This folder is outside the chat's project.");
+  const thread = await stopAndRead(request, threadId, source);
   const history = await rollout(home, thread);
   const { root } = source;
   const head = await commit(root, "HEAD");
@@ -184,7 +189,10 @@ export async function send(home: string, request: Request, threadId: string, cwd
       await git(root, ["stash", "push", "--include-untracked", "--message", "Ragon handoff " + randomUUID()]);
       stash = await commit(root, "refs/stash");
       if (!stash || stash === before) throw new Error("Git could not save the pending changes.");
-      if (await status(root)) throw new Error("The working tree changed while preparing the handoff.");
+    }
+    if (await status(root) || await commit(root, "HEAD") !== head || await branch(root) !== name ||
+        (stash && await commit(root, stash + "^1") !== head)) {
+      throw new Error("The working tree changed while preparing the handoff.");
     }
     const bundle = await makeBundle(root, head, name, stash, path.join(temp, "project.bundle"));
     await atomicSave(file, { version: 1, repository: source.repository, folder: source.folder,
