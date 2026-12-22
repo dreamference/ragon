@@ -46,6 +46,15 @@ def test_the_macos_client_build_runs_sandbox_shell_against_the_built_ragon_with_
     assert text.index('launcher-test-env"') < start
 
 
+def test_the_windows_job_runs_sandbox_shell_against_the_built_ragon_with_the_gate() -> None:
+    text = (WORKFLOW.parent / "windows.yml").read_text()
+    start = text.index("- name: Desk sandbox against the built ragon")
+    step = text[start : text.index("# install.ps1, the air gap", start)]
+    assert "continue-on-error" not in step and "throw" in step
+    assert "$env:RAGON_SANDBOX_TEST = $ragon" in step and '$env:RAGON_RELEASE_GATE = "1"' in step
+    assert "--test sandbox_shell" in step and "exit $LASTEXITCODE" in step
+
+
 def test_sandbox_shell_is_compiled_on_macos_and_windows_and_asserts_the_desk_python_first() -> None:
     source = (ROOT / "ragon-rs" / "desk" / "tests" / "sandbox_shell.rs").read_text()
     assert source.count("#![cfg(") == 1 and "macos" in source[:900] and "windows" in source[:900]
