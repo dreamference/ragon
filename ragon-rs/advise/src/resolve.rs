@@ -50,9 +50,9 @@ pub struct Inputs<'a> {
     pub browse: &'a dyn Fn() -> Vec<Peer>,
 }
 
-fn named<'a>(peers: &'a [Peer], name: &str) -> Option<&'a Peer> {
+fn named(peers: &[Peer], name: &str) -> Option<usize> {
     let name = name.trim();
-    (!name.is_empty()).then(|| peers.iter().find(|p| p.name.eq_ignore_ascii_case(name))).flatten()
+    (!name.is_empty()).then(|| peers.iter().position(|p| p.name.eq_ignore_ascii_case(name))).flatten()
 }
 
 /// First match wins, among the PAIRED nodes only (the node channel's pinned identities). A
@@ -60,13 +60,20 @@ fn named<'a>(peers: &'a [Peer], name: &str) -> Option<&'a Peer> {
 /// paired falls through; the browse never selects a node: an advertisement is unauthenticated, so
 /// any host on the LAN could claim `advisor=1` and receive every packet (AD1 F1). See [`suggest`].
 pub fn resolve(inputs: &Inputs) -> Option<Resolved> {
-    let by_name = [(inputs.config_node, Source::Config), (inputs.remembered, Source::Remembered)];
+    let (index, source) = select_paired(inputs.paired, inputs.config_node, inputs.remembered)?;
+    Some(Resolved { peer: inputs.paired[index].clone(), source })
+}
+
+/// Return the position of the selected peer, so a caller projecting its own paired records into
+/// this list can keep the selected record even when display names coincide.
+pub fn select_paired(paired: &[Peer], config_node: Option<&str>, remembered: Option<&str>) -> Option<(usize, Source)> {
+    let by_name = [(config_node, Source::Config), (remembered, Source::Remembered)];
     for (name, source) in by_name {
-        if let Some(peer) = name.and_then(|name| named(inputs.paired, name)) {
-            return Some(Resolved { peer: peer.clone(), source });
+        if let Some(index) = name.and_then(|name| named(paired, name)) {
+            return Some((index, source));
         }
     }
-    inputs.paired.iter().find(|p| p.advisor).map(|peer| Resolved { peer: peer.clone(), source: Source::Paired })
+    paired.iter().position(|p| p.advisor).map(|index| (index, Source::Paired))
 }
 
 /// The one browse, bounded by the caller: an unpaired node that advertises `advisor=1`. It is only a
