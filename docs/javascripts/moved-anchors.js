@@ -42,7 +42,7 @@
     "troubleshooting": "night-shift/manage/#troubleshooting"
   },
   "terminal/overview/": {
-    "a-second-gb10": "nodes/connect/#a-second-gb10",
+    "a-second-gb10": "nodes/connect/#a-second-dgx-spark",
     "commands-and-flags": "terminal/commands/#commands-and-flags",
     "debugging": "terminal/troubleshooting/#read-session-logs",
     "restarting-a-hung-node": "nodes/connect/#restarting-a-hung-node",
