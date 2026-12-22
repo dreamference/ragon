@@ -8,6 +8,7 @@ network beyond loopback, no account, no model, no container.
 
 import asyncio
 import base64
+import contextlib
 import json
 import os
 import stat
@@ -124,66 +125,113 @@ def write_diff_cli_auth(home):
     (home / "auth.json").write_text(json.dumps(document), encoding="utf-8")
 
 
-@pytest.mark.installed_binary
-@pytest.mark.skipif(sys.platform == "win32", reason=SPOOL_POSIX)
-@pytest.mark.parametrize("switched_on", [True, False], ids=["on", "off"])
-def test_installed_cloud_diff_selects_attempt_without_touching_checkout(tmp_path, switched_on):
+@contextlib.asynccontextmanager
+async def installed_cli_task(tmp_path, diffs, switched_on):
+    """Report one task with both attempts; yield a runner for the installed `cloud` commands."""
     binary = os.environ.get("RAGON_TEST_BINARY")
     if not binary:
         pytest.skip("set RAGON_TEST_BINARY to the isolated release install")
-    checkout = tmp_path / "checkout"
-    git, diffs = prepare_diff_checkout(checkout)
     cli_home = tmp_path / "cli"
     cli_home.mkdir()
     codex_home = cli_home / "codex"
     write_diff_cli_auth(codex_home)
+    async with cluster(tmp_path) as c:
+        turn_on(c, "P", "S")
+        config = c.nodes["P"]["state"] / mgc.FEATURES_FILE
+        config.write_text("[features]\nremote_sessions = true\n", encoding="utf-8")
+        created = await create_task(c)
+        assert status(created) == 200
+        identifier = json.loads(body(created))["id"]
+        (job,) = spooled(c)
+        report = {**GOOD, "diff": diffs[0], "sibling_diffs": diffs[1:]}
+        done = await node_call(
+            c, "P", "POST", mgc.REPORT_PATH, report_doc(job, report), caller="S", key=KEY
+        )
+        assert status(done) == 200
+        if not switched_on:
+            config.unlink()
+        gate = f"http://127.0.0.1:{c.nodes['P']['port']}"
+        env = {
+            "PATH": os.environ["PATH"],
+            "HOME": str(cli_home),
+            "CODEX_HOME": str(codex_home),
+            "DREAMFERENCE_VLLM_HOST": gate,
+            "CODEX_CLOUD_TASKS_BASE_URL": gate + "/backend-api",
+        }
+
+        async def cloud(command, *args):
+            proc = await asyncio.create_subprocess_exec(
+                binary,
+                "cloud",
+                command,
+                identifier,
+                *args,
+                cwd=tmp_path / "checkout",
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            stdout, stderr = await proc.communicate()
+            return proc.returncode, stdout.decode(), stderr.decode()
+
+        yield cloud
+
+
+@pytest.mark.installed_binary
+@pytest.mark.skipif(sys.platform == "win32", reason=SPOOL_POSIX)
+@pytest.mark.parametrize("switched_on", [True, False], ids=["on", "off"])
+def test_installed_cloud_diff_selects_attempt_without_touching_checkout(tmp_path, switched_on):
+    checkout = tmp_path / "checkout"
+    git, diffs = prepare_diff_checkout(checkout)
 
     async def go():
-        async with cluster(tmp_path) as c:
-            turn_on(c, "P", "S")
-            config = c.nodes["P"]["state"] / mgc.FEATURES_FILE
-            config.write_text("[features]\nremote_sessions = true\n", encoding="utf-8")
-            created = await create_task(c)
-            assert status(created) == 200
-            identifier = json.loads(body(created))["id"]
-            (job,) = spooled(c)
-            report = {**GOOD, "diff": diffs[0], "sibling_diffs": diffs[1:]}
-            done = await node_call(
-                c, "P", "POST", mgc.REPORT_PATH, report_doc(job, report), caller="S", key=KEY
-            )
-            assert status(done) == 200
-            if not switched_on:
-                config.unlink()
-            gate = f"http://127.0.0.1:{c.nodes['P']['port']}"
-            env = {
-                "PATH": os.environ["PATH"],
-                "HOME": str(cli_home),
-                "CODEX_HOME": str(codex_home),
-                "DREAMFERENCE_VLLM_HOST": gate,
-                "CODEX_CLOUD_TASKS_BASE_URL": gate + "/backend-api",
-            }
+        async with installed_cli_task(tmp_path, diffs, switched_on) as cloud:
             for attempt, expected in enumerate(diffs, start=1):
-                proc = await asyncio.create_subprocess_exec(
-                    binary,
-                    "cloud",
-                    "diff",
-                    identifier,
-                    "--attempt",
-                    str(attempt),
-                    cwd=checkout,
-                    env=env,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                )
-                stdout, stderr = await proc.communicate()
+                code, stdout, stderr = await cloud("diff", "--attempt", str(attempt))
                 assert git("status", "--porcelain") == ""
                 if switched_on or attempt == 1:
-                    assert proc.returncode == 0, stderr.decode()
-                    assert stdout.decode() == expected
+                    assert code == 0, stderr
+                    assert stdout == expected
                 else:
-                    assert proc.returncode != 0
-                    assert b"Attempt 2 not available; only 1 attempt(s) found" in stderr
+                    assert code != 0
+                    assert "Attempt 2 not available; only 1 attempt(s) found" in stderr
                     assert not stdout
+
+    run(go())
+
+
+@pytest.mark.installed_binary
+@pytest.mark.skipif(sys.platform == "win32", reason=SPOOL_POSIX)
+@pytest.mark.parametrize("switched_on", [True, False], ids=["on", "off"])
+def test_installed_cloud_apply_lands_only_the_selected_attempt(tmp_path, switched_on):
+    checkout = tmp_path / "checkout"
+    git, diffs = prepare_diff_checkout(checkout)
+    head = git("rev-parse", "HEAD")
+    # With the switch off the second attempt is not served, so it is one more invalid choice.
+    found = 2 if switched_on else 1
+    refused = {
+        "0": "attempts must be between 1 and 4",
+        "two": "attempts must be an integer between 1 and 4",
+        str(found + 1): f"Attempt {found + 1} not available; only {found} attempt(s) found",
+    }
+    selected, applied = ("2", "second.txt") if switched_on else ("1", "first.txt")
+
+    async def go():
+        async with installed_cli_task(tmp_path, diffs, switched_on) as cloud:
+            for attempt, message in refused.items():
+                code, _stdout, stderr = await cloud("apply", "--attempt", attempt)
+                assert code != 0
+                assert message in stderr
+                assert git("status", "--porcelain") == ""
+
+            code, stdout, stderr = await cloud("apply", "--attempt", selected)
+            assert code == 0, stdout + stderr
+            assert git("rev-parse", "HEAD") == head
+            assert git("diff", "HEAD", "--name-only").splitlines() == [applied]
+            assert [line[3:] for line in git("status", "--porcelain").splitlines()] == [applied]
+            untouched = "first.txt" if applied == "second.txt" else "second.txt"
+            assert (checkout / applied).read_text(encoding="utf-8") == "changed\n"
+            assert (checkout / untouched).read_text(encoding="utf-8") == "original\n"
 
     run(go())
 
