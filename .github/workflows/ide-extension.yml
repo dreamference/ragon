@@ -9,9 +9,9 @@
 #   release.yml, signed into SHA256SUMS with every other file and attached to the release.
 #   `ragon ide install` downloads it from there.
 # - Called by release.yml with publish: true once the release is published (or dispatched by hand
-#   with publish: true, version and artifact_run_id after a draft release is published): the Open
-#   VSX upload of that release's .vsix, never a rebuild. Runs in the `release` environment and
-#   reads OVSX_PAT (owner step 1); without it the step says so and uploads nothing.
+#   with publish: true, version and artifact_run_id after a draft release is published): upload
+#   that release's .vsix to Open VSX and Visual Studio Marketplace. The `release` environment
+#   holds OVSX_PAT and VSCE_PAT. Each upload step logs a skip when its token is missing.
 #
 # GitHub-hosted runners only: nothing here reaches a self-hosted runner.
 name: IDE extension
@@ -43,7 +43,7 @@ on:
         type: string
         default: ""
       publish:
-        description: "Upload a published release's ragon-vscode artifact to Open VSX instead of building one"
+        description: "Upload a published release's ragon-vscode artifact to the editor marketplaces instead of building one"
         type: boolean
         default: false
       artifact_run_id:
@@ -57,7 +57,7 @@ on:
         type: string
         default: ""
       publish:
-        description: "Upload this run's .vsix to Open VSX instead of building one (release.yml, after the release is published)"
+        description: "Upload this run's .vsix to the editor marketplaces instead of building one (release.yml, after the release is published)"
         type: boolean
         default: false
       artifact_run_id:
@@ -66,6 +66,8 @@ on:
         default: "this"
     secrets:
       OVSX_PAT:
+        required: false
+      VSCE_PAT:
         required: false
 
 # Reading a draft release run's artifact on workflow_dispatch needs actions: read.
@@ -115,14 +117,15 @@ jobs:
           if-no-files-found: error
 
   open-vsx:
+    name: Publish to editor marketplaces
     if: ${{ inputs.publish }}
-    # OVSX_PAT lives in the release environment, which only main and release/* may use: a workflow
-    # pushed to any other branch cannot read it and publish an irreversible version to Open VSX.
+    # The marketplace tokens live in the release environment, which only main and release/*
+    # may use. A workflow pushed to any other branch cannot read them.
     environment: release
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      # The manifest and lockfile for the pinned ovsx, and the release signing keys when verifying
+      # The manifest and lockfile for the pinned publishing tools, and the release signing keys when verifying
       # a post-draft workflow_dispatch artifact against the published release's SHA256SUMS.sig.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -195,7 +198,7 @@ jobs:
           VERSION: ${{ inputs.version }}
         run: |
           if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
-            echo "::error::refusing to upload non-release version '$VERSION' to Open VSX"
+            echo "::error::refusing to upload non-release version '$VERSION' to an editor marketplace"
             exit 1
           fi
           cd ragon-vscode
@@ -204,7 +207,9 @@ jobs:
             echo "::error::this run carries no ragon-vscode-$VERSION.vsix"
             exit 1
           fi
-      - run: npm ci --ignore-scripts
+      - name: Install publisher tools
+        id: publisher-tools
+        run: npm ci --ignore-scripts
         working-directory: ide/vscode
       - name: Upload to Open VSX
         env:
@@ -219,3 +224,15 @@ jobs:
           # can be re-run.
           cd ide/vscode
           npx --no-install ovsx publish --packagePath "$GITHUB_WORKSPACE/ragon-vscode/ragon-vscode-$VERSION.vsix" --skip-duplicate
+      - name: Upload to Visual Studio Marketplace
+        if: ${{ !cancelled() && steps.publisher-tools.outcome == 'success' }}
+        working-directory: ide/vscode
+        env:
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          if [[ -z "$VSCE_PAT" ]]; then
+            echo "::notice::VSCE_PAT is not set. Skipping Visual Studio Marketplace upload of ragon-vscode-$VERSION.vsix. The VSIX is available on the release."
+            exit 0
+          fi
+          ./node_modules/.bin/vsce publish --packagePath "$GITHUB_WORKSPACE/ragon-vscode/ragon-vscode-$VERSION.vsix" --skip-duplicate
