@@ -536,6 +536,8 @@
 /dreamference/advisor/windows_pair_*.py          @dreamference/nodes
 /dreamference/advisor/packed_advisor_source.py    @dreamference/nodes
 /dreamference/cli/advisor_windows_weights.py      @dreamference/nodes
+/dreamference/advisor/link_authorization.py       @dreamference/nodes
+/dreamference/advisor/ssh_reply.py                @dreamference/nodes
 /dreamference/node/                             @dreamference/nodes
 /dreamference/node/node_push_session.py         @dreamference/nodes
 /dreamference/node/node_model_probe.py           @dreamference/nodes
