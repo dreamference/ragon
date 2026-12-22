@@ -144,7 +144,7 @@ import { latestFindings } from "./findings";
 import { threadContext, withThreadContext } from "./tonight";
 import { NightCards } from "./NightCards";
 import { tasksOf, tieTask } from "./nightthread";
-import { ProjectDialog } from "./ProjectDialog";
+import { ProjectDialog, giveFolder } from "./ProjectDialog";
 import { ProjectPage } from "./ProjectPage";
 import { contextItem, contextStamp, isContextText, isRemoved, knowledgeCollection, movedBefore, ordered, needsFolder, canComposeHere, startsWithoutFolder, looksLikeFilesTask, primaryFolder, projectContext, secondaryFolders, shownProjects, withMetadata, REMOVED_KEY, type KnowledgeFile } from "./projects";
 import { ElicitationCard } from "./ElicitationCard";
@@ -382,7 +382,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   // Projects (projects.ts): the server's, the dialog that makes or edits one, the project a new thread
   // or question starts in, and the open project menu.
   const [serverProjects, setServerProjects] = useState<Project[]>([]);
-  const [projectDialog, setProjectDialog] = useState<{ project: Project | null; folder: string | null } | null>(null);
+  const [projectDialog, setProjectDialog] = useState<{ project: Project | null } | null>(null);
   const [newProject, setNewProject] = useState<string | null>(null);
   const [projectMenu, setProjectMenu] = useState<string | null>(null);
   /** The thread being exported (exportthread.ts) and the home folder its paths are redacted against. */
@@ -1700,6 +1700,19 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       notice(error);
     }
     if (done.length) archiveUndo(`Archive ${project.name}'s chats`, done);
+  };
+
+  /** A project made with no folder gets one of its own (Add folder), and the next thread starts there. */
+  const addProjectFolder = async (project: Project) => {
+    try {
+      const folder = await giveFolder(client, project);
+      await loadProjects();
+      setNewProject(project.id);
+      setNewCwd(folder);
+      dispatch({ type: "select", threadId: null });
+    } catch (error) {
+      notice(error instanceof bridge.ProjectFolderError ? error.message : error);
+    }
   };
 
   /** A project's metadata changed (Remove from the sidebar, Restore), the change undoable. */
@@ -3196,14 +3209,15 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         dispatch({ type: "select", threadId: null });
       }}>
         <Icon name="folderTree" size={14} />{project.name}
-        {needsFolder(project, where) ? <span className="planned-note" title="This project has no folder: add one in Edit project before starting work in it."> no folder</span> : null}
+        {needsFolder(project, where) ? <span className="planned-note" title="This project has no folder: Add folder, in its menu, gives it one."> no folder</span> : null}
         <span className="menu-anchor">
           <button className="icon project-action" title="Project" aria-label={`Project ${project.name}`} aria-haspopup="menu"
             onClick={(event) => { event.stopPropagation(); setProjectMenu(projectMenu === project.id ? null : project.id); }}><Icon name="more" size={12} /></button>
           {projectMenu === project.id ? (
             <span className="menu" role="menu" aria-label={`Project ${project.name}`} onClick={(event) => { event.stopPropagation(); setProjectMenu(null); }}>
               <button role="menuitem" onClick={() => { setNewProject(project.id); const primary = primaryFolder(project); if (where === "work" && primary) setNewCwd(primary); dispatch({ type: "select", threadId: null }); }}>{where === "ask" ? "New question in this project" : "New chat in this project"}</button>
-              <button role="menuitem" onClick={() => setProjectDialog({ project, folder: null })}>Edit project…</button>
+              <button role="menuitem" onClick={() => setProjectDialog({ project })}>Edit project…</button>
+              {needsFolder(project, where) ? <button role="menuitem" onClick={() => void addProjectFolder(project)}>Add folder</button> : null}
               <button role="menuitem" onClick={() => void archiveProjectChats(project)}>Archive chats</button>
               <button role="menuitem" onClick={() => { if (newProject === project.id) setNewProject(null); void setProjectMetadata(project, { [REMOVED_KEY]: "1" }, `Remove ${project.name}`); }}>Remove from the sidebar</button>
             </span>
@@ -3394,7 +3408,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             {asks.length === 0 ? <p className="empty small">{found ? "Nothing matches." : "No questions yet."}</p> : null}
             {asks.filter((thread) => found || !prefs.pinnedThreads.includes(thread.id)).map((thread) => threadRow(thread, askTitle(thread)))}
             {found ? null : listedProjects.map((project) => projectSection(project, askOfProject(project.id).filter((thread) => !prefs.pinnedThreads.includes(thread.id)), "ask"))}
-            {found ? null : <button className="nav-row new-project-button" onClick={() => setProjectDialog({ project: null, folder: null })}><Icon name="folderTree" />New project</button>}
+            {found ? null : <button className="nav-row new-project-button" onClick={() => setProjectDialog({ project: null })}><Icon name="folderTree" />New project</button>}
           </>
         ) : (
           <>
@@ -3455,7 +3469,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
                 <button className={`icon order-toggle${prefs.threadOrder === "chronological" ? " on" : ""}`} aria-pressed={prefs.threadOrder === "chronological"} aria-label="Chronological"
                   title={prefs.threadOrder === "chronological" ? "List chats by project" : "List every chat by date, across projects"}
                   onClick={() => updatePrefs({ threadOrder: prefs.threadOrder === "chronological" ? "projects" : "chronological" })}><Icon name="clock" size={14} /></button>
-                <button className="icon" aria-label="Add new project" title="Add new project" onClick={() => setProjectDialog({ project: null, folder: newCwd.trim() || null })}><Icon name="plus" size={14} /></button>
+                <button className="icon" aria-label="Add new project" title="Add new project" onClick={() => setProjectDialog({ project: null })}><Icon name="plus" size={14} /></button>
               </div>
             )}
             {found || prefs.threadOrder === "chronological" ? null : listedProjects.map((project) => projectSection(project, workThreads.filter((thread) => thread.projectId === project.id && !prefs.pinnedThreads.includes(thread.id) && !sectioned.has(thread.id)), "work"))}
@@ -3468,8 +3482,6 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
                     onClick={(event) => { event.stopPropagation(); pinProject(project.cwd); }}><Icon name="pin" size={12} /></button>
                   {HOST === "electron" && bridge.git.available() ? <button className="icon project-action" title="New permanent worktree: a project of its own, never cleaned up" aria-label="New permanent worktree"
                     onClick={(event) => { event.stopPropagation(); void permanentWorktree(project.cwd); }}><Icon name="gitFork" size={12} /></button> : null}
-                  <button className="icon project-action" title="Make a project of this folder: more folders, instructions, knowledge files" aria-label="Make a project of this folder"
-                    onClick={(event) => { event.stopPropagation(); setProjectDialog({ project: null, folder: project.cwd }); }}><Icon name="plus" size={12} /></button>
                 </h2>
                 {project.threads.filter((thread) => !prefs.pinnedThreads.includes(thread.id) && !sectioned.has(thread.id)).map((thread) => threadRow(thread, workLabel(thread)))}
               </section>
@@ -3681,7 +3693,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             startingProject ? (
               <ProjectPage key={startingProject.id} project={startingProject} title={askTitle} notice={notice}
                 questions={askThreads(Object.values(state.threads).map((entry) => entry.thread), askRoot).filter((thread) => thread.projectId === startingProject.id)}
-                onOpen={(id) => void openThread(id)} onEdit={() => setProjectDialog({ project: startingProject, folder: null })} onLeave={() => setNewProject(null)} />
+                onOpen={(id) => void openThread(id)} onEdit={() => setProjectDialog({ project: startingProject })} onLeave={() => setNewProject(null)} />
             ) : <div className="empty ask-empty">
               <RagonMark size={56} />
               <h1>Ask Ragon</h1>
@@ -3775,10 +3787,10 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
               const primary = primaryFolder(chosen);
               if (view === "work" && primary) setNewCwd(primary);
             }}
-            onNewProject={() => setProjectDialog({ project: null, folder: null })}
+            onNewProject={() => setProjectDialog({ project: null })}
             onNewTaskInFolder={view === "work" && bridge.git.available() ? () => setTaskFolderOpen(true) : undefined}
             needsFiles={looksLikeFilesTask(draft)}
-            onAddFolder={() => setProjectDialog({ project: startingProject, folder: null })} />
+            onAddFolder={() => void (startingProject ? addProjectFolder(startingProject) : openFolderDialog())} />
         ) : null}
         {canCompose && fallbackLine ? <p className="turn-note model-fallback" role="status">{fallbackLine}</p> : null}
         {canCompose && !composerHere && selected ? (
@@ -3826,7 +3838,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             </>}
             incognito={view === "ask" && !selected && bridge.incognito.available() ? { on: incognitoNext, toggle: () => setIncognitoNext((on) => !on) } : null}
             onAttach={() => fileInput.current?.click()}
-            onWorkInProject={() => setProjectDialog({ project: null, folder: null })}
+            onWorkInProject={() => setProjectDialog({ project: null })}
             trailing={<>
             {canDictate ? (
               <button className={`icon mic${dictation === "recording" ? " recording" : ""}`} onClick={() => void toggleDictation()}
@@ -3990,11 +4002,6 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           onSaved={(saved) => {
             setProjectDialog(null);
             void loadProjects();
-            if (projectDialog.project && projectDialog.project.id === newProject && view === "work") {
-              // A folder added to the project the next thread starts in: the message box appears at once.
-              const added = primaryFolder(saved);
-              if (added) setNewCwd(added);
-            }
             if (!projectDialog.project) {
               // A new project is where the next thread (or question) starts.
               setNewProject(saved.id);

@@ -20,6 +20,28 @@ import type { RpcClient } from "./rpc";
 
 const LIMIT_BYTES = FILE_LIMIT_MB * 1024 * 1024;
 
+/**
+ * Gives a project that has no folder one Ragon makes for it, as a new project gets, and answers its path.
+ * The name's folder may be there already (an older project of the same name): then the next number is tried.
+ */
+export async function giveFolder(client: RpcClient, project: Project): Promise<string> {
+  let folder = "";
+  for (let count = 1; !folder; count++) {
+    try {
+      folder = await bridge.projectFolders.create(count === 1 ? project.name : `${project.name} ${count}`);
+    } catch (refused) {
+      if (!(refused instanceof bridge.ProjectFolderError) || refused.code !== "taken" || count >= 20) throw refused;
+    }
+  }
+  try {
+    await client.request("project/update", { projectId: project.id, roots: [{ path: folder }], metadata: withMetadata(project.metadata, {}) });
+  } catch (failure) {
+    await bridge.projectFolders.remove(folder).catch(() => undefined);
+    throw failure;
+  }
+  return folder;
+}
+
 export function ProjectDialog(props: {
   client: RpcClient;
   /** The project edited, or null for a new one. */
