@@ -144,6 +144,8 @@ HTTP_OK_FLOOR: Final[int] = 200
 HTTP_BAD_REQUEST: Final[int] = 400
 # The longest a node's or a client's cloud body may take to arrive.
 CLOUD_READ_TIMEOUT_S: Final[float] = 60.0
+# The longest a refused node call is drained, so that the caller can still read its 401.
+NODE_DRAIN_S: Final[float] = 2.0
 REFUSED_DRAIN_IDLE_S: Final[float] = 0.25
 REFUSED_BODY_DRAIN_BYTES: Final[int] = 32 * 1024
 HTTP_NOT_FOUND: Final[int] = 404
@@ -2525,6 +2527,17 @@ class ModelGateService:
         self, reader: asyncio.StreamReader, headers: list[tuple[bytes, bytes]], limit: int
     ) -> bytes | None:
         """A body by Content-Length alone, at most `limit`; None for chunked, bad, or too large."""
+        size = self.capped_length(headers, limit)
+        if size is None:
+            return None
+        try:
+            return await asyncio.wait_for(reader.readexactly(size), CLOUD_READ_TIMEOUT_S)
+        except (TimeoutError, asyncio.IncompleteReadError, ConnectionError):
+            return None
+
+    @classmethod
+    def capped_length(cls, headers: list[tuple[bytes, bytes]], limit: int) -> int | None:
+        """The one plain Content-Length, at most `limit`; None for chunked, bad, or too large."""
         lengths = [value for key, value in headers if key == CONTENT_LENGTH_HEADER]
         if len(lengths) != 1 or any(key == gate_placement.CHUNKED_HEADER for key, _ in headers):
             return None
@@ -2533,12 +2546,36 @@ class ModelGateService:
         if not raw.isdigit() or len(digits) > len(str(limit)):
             return None
         size = int(digits)
-        if size > limit:
+        return size if size <= limit else None
+
+    async def read_signed_body(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        request: tuple[str, str, list[tuple[bytes, bytes]]],
+        config: "Config",
+    ) -> tuple[str, bytes] | None:
+        """The calling node and its body; None refuses the call.
+
+        TLS, the length and the caller's signature are checked on the head, so nothing of the
+        body is read for a caller that is not one of this node's own.
+        """
+        method, route, headers = request
+        reporting = route == gate_cloud.REPORT_PATH
+        limit = gate_cloud.REPORT_BODY_LIMIT if reporting else gate_cloud.JOB_BODY_LIMIT
+        if (
+            writer.get_extra_info("ssl_object") is None
+            or self.capped_length(headers, limit) is None
+        ):
             return None
-        try:
-            return await asyncio.wait_for(reader.readexactly(size), CLOUD_READ_TIMEOUT_S)
-        except (TimeoutError, asyncio.IncompleteReadError, ConnectionError):
+        signed = self.placement.verify_head(config, (method, route), dict(headers))
+        if signed is None:
             return None
+        caller, digest = signed
+        body = await self.read_capped_body(reader, headers, limit)
+        if body is None or hashlib.sha256(body).hexdigest() != digest:
+            return None
+        return caller, body
 
     async def answer_cloud_route(
         self,
@@ -2551,8 +2588,9 @@ class ModelGateService:
 
         Node calls only: cloud on, the right role (a primary takes reports and never jobs, a
         secondary takes jobs and never reports), TLS, and the caller's signature must hold (a
-        secondary accepts only its primary, the primary only its registered secondaries). Any
-        other state answers 404 as if the route did not exist.
+        secondary accepts only its primary, the primary only its registered secondaries). The
+        signature is checked before the body is read. Any other state answers 404 as if the route
+        did not exist.
         """
         method, path, headers = request
         route = path.split("?", 1)[0]
@@ -2574,14 +2612,8 @@ class ModelGateService:
                 writer, (METHOD_NOT_ALLOWED, "Method Not Allowed"), [("Allow", POST)]
             )
             return True
-        limit = gate_cloud.REPORT_BODY_LIMIT if reporting else gate_cloud.JOB_BODY_LIMIT
-        body = await self.read_capped_body(reader, headers, limit)
-        caller = (
-            self.placement.verify_call(config, (method, route, body), dict(headers))
-            if body is not None and writer.get_extra_info("ssl_object") is not None
-            else None
-        )
-        if body is None or caller is None:
+        call = await self.read_signed_body(reader, writer, (method, route, headers), config)
+        if call is None:
             self.log(f"cloud node call refused from {peer_address}")
             await self.respond(
                 writer,
@@ -2590,7 +2622,12 @@ class ModelGateService:
                 gate_auth.INVALID_BODY,
                 [("WWW-Authenticate", gate_auth.BEARER_REALM)],
             )
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(
+                    self.drain_refused_body(reader, gate_cloud.JOB_BODY_LIMIT), NODE_DRAIN_S
+                )
             return True
+        caller, body = call
         if reporting:
             status, document = self.cloud.report_call(caller, body)
             await self.respond(

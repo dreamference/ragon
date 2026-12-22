@@ -7,6 +7,7 @@ network beyond loopback, no account, no model, no container.
 """
 
 import asyncio
+import hashlib
 import json
 import os
 import stat
@@ -18,6 +19,7 @@ from test_model_gate_placement import ALICE, BOB, KEY, OTHER_KEY, cluster, node_
 from test_model_gate_session_ws import body, status
 
 from dreamference.vllm_server import model_gate_cloud as mgc
+from dreamference.vllm_server import model_gate_placement as mgp
 from dreamference.vllm_server.model_gate_cloud import CloudTasks
 
 SPOOL_POSIX = (
@@ -650,3 +652,125 @@ def test_a_secondary_refuses_a_job_whose_prompt_is_over_the_byte_bound(tmp_path,
     assert not CloudTasks(str(tmp_path)).spool({**job, "task_id": "task_y"})
     kept = {f.stem for f in (tmp_path / mgc.SPOOL_DIR).iterdir()}
     assert kept == {"task_x"}  # the control job only: nothing was written for the hostile one
+
+
+# -- the caller is checked before its body is read -----------------------------------------------
+
+
+async def head_then_wait(c, to, path, how):
+    """Sends a node call's head that announces the largest body, and `how["sent"]` of that body.
+
+    Returns the whole answer: a gate that waits for the rest of the body does not answer in time.
+    """
+    limit = mgc.REPORT_BODY_LIMIT if path == mgc.REPORT_PATH else mgc.JOB_BODY_LIMIT
+    lines = [f"POST {path} HTTP/1.1", "Host: localhost", f"Content-Length: {limit}"]
+    signed = mgp.NodeCall.headers(
+        how.get("key", KEY), how["caller"], "POST", how.get("signed_path", path), b"{}", how["now"]
+    )
+    lines += [f"{n}: {v}" for n, v in signed if n not in how.get("without", ())]
+    lines += how.get("extra", [])
+    port = c.nodes[to]["port"]
+    if how.get("plain"):
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+    else:
+        target = mgp.Target(to, "127.0.0.1", port, c.cas[to], "localhost")
+        reader, writer = await asyncio.open_connection(
+            "127.0.0.1", port, ssl=target.context(), server_hostname="localhost"
+        )
+    try:
+        writer.write(("\r\n".join(lines) + "\r\n\r\n").encode() + how.get("sent", b""))
+        await writer.drain()
+        return await asyncio.wait_for(reader.read(), 5)
+    finally:
+        writer.close()
+
+
+DIGEST = mgp.DIGEST_HEADER.decode()
+UNREAD = {
+    "unsigned": {
+        "without": tuple(
+            h.decode()
+            for h in (mgp.NODE_HEADER, mgp.TIME_HEADER, mgp.MAC_HEADER, mgp.DIGEST_HEADER)
+        )
+    },
+    "no_digest": {"without": (DIGEST,)},
+    "another_digest": {"without": (DIGEST,), "extra": [f"{DIGEST}: {'0' * 64}"]},
+    "digest_not_hex": {"without": (DIGEST,), "extra": [f"{DIGEST}: {'z' * 64}"]},
+    "wrong_key": {"key": OTHER_KEY},
+    "stranger": {"caller": "Z"},
+    "stale": {"age": 120},
+    "another_route": {"signed_path": mgp.PLACE_PATH},
+    "plain_http": {"plain": True},
+    "sends_some": {"key": OTHER_KEY, "sent": b"x" * 200_000},
+}
+
+
+@pytest.mark.parametrize("case", sorted(UNREAD))
+@pytest.mark.parametrize("to", ["P", "S"])
+def test_a_node_call_is_refused_before_its_body_is_read(tmp_path, monkeypatch, to, case):
+    path, caller = (mgc.REPORT_PATH, "S") if to == "P" else (mgc.JOB_PATH, "P")
+    reads = []
+
+    async def go():
+        async with cluster(tmp_path) as c:
+            turn_on(c, "P", "S")
+            gate = c.nodes[to]["gate"]
+            real = gate.read_capped_body
+
+            def watched(*args):
+                reads.append(args)
+                return real(*args)
+
+            monkeypatch.setattr(gate, "read_capped_body", watched)
+            how = {"caller": caller, **UNREAD[case]}
+            how["now"] = time.time() - how.get("age", 0)
+            return await head_then_wait(c, to, path, how)
+
+    assert status(run(go())) == 401
+    assert reads == []
+
+
+def test_a_signed_node_call_with_another_body_is_refused_and_a_replayed_head_is_not_read(tmp_path):
+    async def go():
+        async with cluster(tmp_path) as c:
+            turn_on(c, "S")
+            gate, config = c.nodes["S"]["gate"], c.nodes["S"]["gate"].placement.config()
+            data = json.dumps(valid_job()).encode()
+            signed = mgp.NodeCall.headers(KEY, "P", "POST", mgc.JOB_PATH, data, time.time())
+            headers = [(n.encode(), v.encode()) for n, v in signed]
+            headers.append((b"content-length", str(len(data)).encode()))
+            assert dict(headers)[mgp.DIGEST_HEADER].decode() == hashlib.sha256(data).hexdigest()
+
+            class Tls:
+                def get_extra_info(self, name):
+                    return object() if name == "ssl_object" else None
+
+            async def read(sent):
+                reader = asyncio.StreamReader()
+                reader.feed_data(sent)
+                reader.feed_eof()
+                request = ("POST", mgc.JOB_PATH, headers)
+                return await gate.read_signed_body(reader, Tls(), request, config), reader
+
+            other, _ = await read(b"y" * len(data))
+            replayed, reader = await read(data)
+            left = await reader.read()
+            gate.placement.seen.clear()
+            good, _ = await read(data)
+            return other, replayed, left == data, good == ("P", data)
+
+    assert run(go()) == (None, None, True, True)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason=SPOOL_POSIX)
+def test_a_report_at_the_size_limit_from_the_placed_node_is_still_read_whole(tmp_path):
+    async def go():
+        async with cluster(tmp_path) as c:
+            turn_on(c, "P", "S")
+            await create_task(c)
+            (job,) = spooled(c)
+            raw = json.dumps(report_doc(job)).encode()
+            raw += b" " * (mgc.REPORT_BODY_LIMIT - len(raw))
+            return await node_call(c, "P", "POST", mgc.REPORT_PATH, caller="S", raw=raw)
+
+    assert status(run(go())) == 200
