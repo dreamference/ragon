@@ -4,7 +4,6 @@ import LOCKED_HTML from "../../../../ragon-rs/web/static/locked.html?raw";
 import LOGIN_FAILED_HTML from "../../../../ragon-rs/web/static/login-failed.html?raw";
 import LOGIN_HTML from "../../../../ragon-rs/web/static/login.html?raw";
 import LOGIN_JS from "../../../../ragon-rs/web/static/login.js?raw";
-import PAIR_HTML from "../../../../ragon-rs/web/static/pair.html?raw";
 
 interface FakeNode {
   tagName: string;
@@ -141,7 +140,7 @@ function bootLoginPage(opts: {
   return { byId, headingNode, document, calls, storage, location };
 }
 
-describe("access sign-in, device approval, consent, pair & expired-link pages (S02, F13b, F23)", () => {
+describe("access sign-in, device approval, consent & expired-link pages (S02, F13b, F23)", () => {
   it("uses a native submit form for sign-in (Enter submits primary Sign in) with Create account secondary (F13b)", async () => {
     const signinSection = /<section id="signin"[\s\S]*?<\/section>/i.exec(LOGIN_HTML)?.[0] ?? "";
     expect(signinSection).toMatch(/<form\b[^>]*id="signin-form"/i);
@@ -255,13 +254,10 @@ describe("access sign-in, device approval, consent, pair & expired-link pages (S
   it("renders task-specific headings, server-verified requester identity without extra UI calls, named approval actions, and safe ways back (F23)", async () => {
     expect(LOGIN_HTML).toMatch(/<form\b[^>]*id="signin-form"[^>]*method="post"/i);
     expect(LOGIN_HTML).toMatch(/<form\b[^>]*id="device-form"[^>]*method="post"/i);
-    expect(PAIR_HTML).toMatch(/<h1\b[^>]*>Pair this device<\/h1>/);
-    expect(PAIR_HTML).toContain("ten minutes");
-    expect(PAIR_HTML).toContain('href="/"');
-
     expect(LOGIN_FAILED_HTML).toMatch(/<h1\b[^>]*>Link expired<\/h1>/);
     expect(LOGIN_FAILED_HTML).toContain("two minutes");
-    expect(LOGIN_FAILED_HTML).toContain('href="/pair"');
+    expect(LOGIN_FAILED_HTML).toContain('href="/"');
+    expect(LOGIN_FAILED_HTML).not.toContain('href="/pair"');
 
     expect(LOCKED_HTML).toMatch(/<title\b[^>]*>Sign in to Ragon<\/title>/);
 

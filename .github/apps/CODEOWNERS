@@ -347,11 +347,9 @@
 /desktop/ui/src/admin/pages/labs/labsSource.ts    @dreamference/desktop
 /desktop/ui/src/admin/pages/storage/nodeSwitch.test.tsx @dreamference/desktop
 /desktop/ui/src/admin/accessAccount.test.ts       @dreamference/desktop
-/desktop/ui/src/admin/accessPair.test.ts          @dreamference/desktop
 /desktop/ui/src/admin/accessLive.test.ts          @dreamference/desktop
 /desktop/electron/src/nodes.real.test.ts          @dreamference/desktop
 /desktop/electron/src/nodes.discovery.real.test.ts @dreamference/desktop
-/desktop/ui/src/admin/accessDevices.test.ts       @dreamference/desktop
 /dreamference/config/labs_registry.py             @dreamference/agent
 /dreamference/config/labs_switch.py               @dreamference/agent
 /desktop/electron/src/admin-connection.ts         @dreamference/desktop

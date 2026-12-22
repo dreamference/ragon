@@ -45,6 +45,7 @@ function page(script: string, path: string, answer: (url: string, body: string |
   const storage = new Map(Object.entries(stored));
   const requests: string[] = [];
   const context = {
+    window: {},
     document: { getElementById: byId, createElement: () => element(), documentElement: { lang: "fr" } },
     localStorage: {
       getItem: (key: string) => storage.get(key) ?? null,
