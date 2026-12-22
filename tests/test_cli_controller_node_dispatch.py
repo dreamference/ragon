@@ -118,7 +118,7 @@ def pairing_switch_config(monkeypatch, tmp_path):
     return config
 
 
-@pytest.mark.parametrize("command", ["push", "request"])
+@pytest.mark.parametrize("command", ["push", "request", "approve"])
 def test_node_pairing_v2_discovery(pairing_switch_config, command, capsys):
     for setting, visible in [(None, False), ("true", True), ("false", False)]:
         if setting is not None:
