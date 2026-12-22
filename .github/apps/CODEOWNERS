@@ -113,6 +113,8 @@
 
 # Agent
 /ragon-rs/                                       @dreamference/agent
+/ragon-rs/advise/src/stream.rs                       @dreamference/agent
+/ragon-rs/src/advise/stream_tests.rs                @dreamference/agent
 /ragon-rs/automations/                           @dreamference/agent
 /ragon-rs/desk/                                  @dreamference/agent
 /ragon-rs/desk/src/undo/workspace/mutation.rs     @dreamference/agent
@@ -132,6 +134,10 @@
 /ragon-rs/desk-env/pins/                         @dreamference/agent
 /codex                                          @dreamference/agent
 /codex-patches/                                 @dreamference/agent
+/codex-patches/0050-advisor-stream.patch         @dreamference/agent
+/codex-patches/0051-advisor-ui-progress.patch     @dreamference/agent
+/desktop/ui/src/AdvisorAnswers.tsx               @dreamference/desktop
+/desktop/ui/src/AdvisorAnswers.test.tsx          @dreamference/desktop
 /codex-tests/                                   @dreamference/agent
 /claude-plugin/                                 @dreamference/agent
 /.claude-plugin/                                @dreamference/agent
@@ -870,6 +876,24 @@
 /.github/workflows/tracker-reference.yml        @dreamference/release
 /tests/test_tracker_reference_workflow.py       @dreamference/release
 /tests/test_cloud_sandbox_linux_ready.py         @dreamference/quality
+/tests/test_advisor_real.py                     @dreamference/nodes
+/tests/fixtures/advisor/release_manifest.json        @dreamference/nodes
+/dreamference/advisor/advisor_http_handler.py    @dreamference/nodes
+/dreamference/advisor/advisor_http_server.py     @dreamference/nodes
+/dreamference/advisor/generation_error.py        @dreamference/nodes
+/dreamference/advisor/hf_model_source.py         @dreamference/nodes
+/dreamference/advisor/http_constants.py          @dreamference/nodes
+/dreamference/advisor/http_server.py             @dreamference/nodes
+/dreamference/advisor/link_binding.py            @dreamference/nodes
+/dreamference/advisor/link_keys.py               @dreamference/nodes
+/dreamference/advisor/link_operations.py          @dreamference/nodes
+/dreamference/advisor/process_engine.py          @dreamference/nodes
+/dreamference/advisor/release_manifest.py        @dreamference/nodes
+/dreamference/advisor/ssh_link_keys.py           @dreamference/nodes
+/dreamference/advisor/ssh_link_probe.py          @dreamference/nodes
+/dreamference/advisor/stage_generator.py         @dreamference/nodes
+/ragon-rs/advise/src/setup.rs                    @dreamference/agent
+/ragon-rs/advise/tests/setup.rs                  @dreamference/agent
 /tests/test_accounts_page_browser.py  @dreamference/nodes @dreamference/security
 /tests/accounts_page_driver.js  @dreamference/nodes @dreamference/security
 /tests/test_accounts_signin_browser.py  @dreamference/nodes @dreamference/security
