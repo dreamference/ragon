@@ -27,7 +27,11 @@ export interface MonitorChip {
   state: MonitorState;
   /** The items that are not ok, as `name: detail`, for the chip's tooltip. */
   lines: string[];
+  requests?: { running?: number; queue?: number };
 }
+
+export const maxMonitorBytes = 1 << 20;
+const maxMonitorItems = 128;
 
 const STATES: ReadonlyArray<string> = ["ok", "degraded", "down", "off", "unknown"];
 
@@ -41,17 +45,54 @@ export function chipFrom(document: unknown): MonitorChip {
   const record = document as Record<string, unknown>;
   const node = record.node as Record<string, unknown> | undefined;
   const lines: string[] = [];
+  let requests: MonitorChip["requests"];
   if (Array.isArray(record.items)) {
+    if (record.items.length > maxMonitorItems) return { state: "unknown", lines: [] };
     for (const item of record.items) {
       if (typeof item !== "object" || item === null) continue;
       const entry = item as Record<string, unknown>;
-      if (typeof entry.name !== "string" || stateOf(entry.state) === "ok") continue;
+      if (entry.name === "engine_counters" && (entry.state === "ok" || entry.state === "degraded")
+        && entry.values !== null && typeof entry.values === "object") {
+        const { num_running_reqs, num_queue_reqs } = entry.values as Record<string, unknown>;
+        const running = counter(num_running_reqs), queue = counter(num_queue_reqs);
+        if (running !== undefined || queue !== undefined) requests = { running, queue };
+      }
+      if (lines.length >= 8 || typeof entry.name !== "string" || stateOf(entry.state) === "ok") continue;
       const detail = typeof entry.detail === "string" && entry.detail ? `: ${entry.detail}` : "";
       lines.push(`${entry.name.slice(0, 80)} ${stateOf(entry.state)}${detail.slice(0, 160)}`);
-      if (lines.length >= 8) break;
     }
   }
-  return { state: stateOf(node?.state), lines };
+  return { state: stateOf(node?.state), lines, ...(requests && { requests }) };
+}
+
+function counter(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+
+async function boundedMonitorDocument(response: Response): Promise<unknown> {
+  const body = response.body;
+  if (!response.ok || !body || Number(response.headers.get("content-length")) > maxMonitorBytes) {
+    await body?.cancel();
+    return null;
+  }
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let bytes = 0;
+  let text = "";
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return JSON.parse(text + decoder.decode());
+      bytes += value.byteLength;
+      if (bytes > maxMonitorBytes) {
+        await reader.cancel();
+        return null;
+      }
+      text += decoder.decode(value, { stream: true });
+    }
+  } finally {
+    reader.releaseLock();
+  }
 }
 
 /**
@@ -74,10 +115,13 @@ export async function monitorChip(fetcher: typeof fetch, session: SessionSource)
       const response = await fetcher(monitorUrl(signedIn.port), {
         headers: { Cookie: signedIn.cookie },
         signal: AbortSignal.timeout(20_000),
+        redirect: "error",
       });
-      if (response.status === 401 && !fresh) continue;
-      if (!response.ok) return unknown;
-      return chipFrom(await response.json());
+      if (response.status === 401 && !fresh) {
+        await response.body?.cancel();
+        continue;
+      }
+      return chipFrom(await boundedMonitorDocument(response));
     }
     return unknown;
   } catch {

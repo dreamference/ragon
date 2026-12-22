@@ -353,6 +353,23 @@ class NodeServe:
         return True
 
     @classmethod
+    def revoke_push(cls, tag: str) -> bool:
+        """Removes the provisional push key and its wipe token, including on retry."""
+        if not re.fullmatch(r"[0-9a-f]{16}", tag):
+            return False
+        cls.unauthorize(tag)
+        path = cls.wipe_tokens()
+        if path.is_file():
+            lines = path.read_text().splitlines(keepends=True)
+            kept = [line for line in lines if not line.startswith(f"{tag} ")]
+            if kept != lines:
+                staging = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+                staging.write_text("".join(kept))
+                staging.chmod(0o600)
+                staging.replace(path)
+        return True
+
+    @classmethod
     def serve(cls, request: str | None, key_tag: str | None = None) -> int:
         """Carries out one request from a paired node.
 

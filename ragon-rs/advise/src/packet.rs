@@ -16,20 +16,25 @@ pub const DIFF_CAP_CHARS: usize = 40_000;
 pub struct Inputs<'a> {
     pub items: &'a [Item],
     pub ledger: &'a str,
+    /// Diff already clipped to the collection budget.
     pub diff: &'a str,
     pub question: &'a str,
     pub cap_chars: usize,
 }
 
+pub(crate) fn cut_marker(chars: usize) -> String {
+    format!("\n[... {chars} characters cut ...]\n")
+}
+
 pub fn clip(text: &str, max: usize) -> String {
-    let chars: Vec<char> = text.chars().collect();
-    if chars.len() <= max {
+    let count = text.chars().count();
+    if count <= max {
         return text.to_string();
     }
     let half = max / 2;
-    let head: String = chars[..half].iter().collect();
-    let tail: String = chars[chars.len() - half..].iter().collect();
-    format!("{head}\n[... {} characters cut ...]\n{tail}", chars.len() - 2 * half)
+    let head = text.char_indices().nth(half).map_or(text.len(), |(i, _)| i);
+    let tail = if half == 0 { text.len() } else { text.char_indices().nth_back(half - 1).unwrap().0 };
+    format!("{}{}{}", &text[..head], cut_marker(count - 2 * half), &text[tail..])
 }
 
 fn render(item: &Item, clip_to: usize) -> String {
@@ -52,27 +57,49 @@ fn assemble(users: &str, items: &[String], ledger: &str, diff: &str, question: &
 }
 
 /// The packet: over the cap, the oldest tool outputs are cut from the middle first, then the oldest
-/// items dropped; the user messages and the diff stay.
-pub fn build(input: &Inputs) -> String {
-    let users: Vec<&str> = input.items.iter().filter_map(|i| if let Item::User(t) = i { Some(t.as_str()) } else { None }).collect();
-    let users = users.iter().enumerate().map(|(n, t)| format!("[{}] {t}", n + 1)).collect::<Vec<_>>().join("\n");
-    let diff = clip(input.diff, DIFF_CAP_CHARS);
-    let rest: Vec<&Item> = input.items.iter().filter(|i| !matches!(i, Item::User(_))).collect();
+/// items dropped. Skip the consult if the mandatory sections alone exceed the packet budget.
+pub fn build(input: &Inputs) -> Option<String> {
+    use std::fmt::Write as _;
+
+    let mut users = String::new();
+    let mut number = 0;
+    for item in input.items {
+        if let Item::User(text) = item {
+            if number != 0 {
+                users.push('\n');
+            }
+            number += 1;
+            write!(users, "[{number}] {text}").unwrap();
+            if users.len() > input.cap_chars.saturating_mul(4) {
+                return None;
+            }
+        }
+    }
+    let fixed = assemble(&users, &[], input.ledger, input.diff, input.question);
+    let budget = input.cap_chars.checked_sub(fixed.chars().count())?;
+    let rest = || input.items.iter().filter(|i| !matches!(i, Item::User(_)));
     for clip_to in [2_000usize, 800, 300, 100, 0] {
-        let rendered: Vec<String> = rest.iter().map(|i| render(i, clip_to)).collect();
-        let text = assemble(&users, &rendered, input.ledger, &diff, input.question);
-        if text.chars().count() <= input.cap_chars {
-            return text;
+        if let Some(rendered) = render_within(rest().map(|item| render(item, clip_to)), budget, false) {
+            return Some(assemble(&users, &rendered, input.ledger, input.diff, input.question));
         }
     }
-    let mut rendered: Vec<String> = rest.iter().map(|i| render(i, 0)).collect();
-    loop {
-        let text = assemble(&users, &rendered, input.ledger, &diff, input.question);
-        if text.chars().count() <= input.cap_chars || rendered.is_empty() {
-            return text;
+    // Drop the oldest items in one pass by taking the longest suffix that fits.
+    let mut rendered = render_within(rest().rev().map(|item| render(item, 0)), budget, true).unwrap();
+    rendered.reverse();
+    Some(assemble(&users, &rendered, input.ledger, input.diff, input.question))
+}
+
+fn render_within(items: impl Iterator<Item = String>, mut budget: usize, allow_partial: bool) -> Option<Vec<String>> {
+    let mut rendered = Vec::new();
+    for text in items {
+        let size = text.chars().count() + if rendered.is_empty() { 0 } else { 2 };
+        if size > budget {
+            return allow_partial.then_some(rendered);
         }
-        rendered.remove(0);
+        budget -= size;
+        rendered.push(text);
     }
+    Some(rendered)
 }
 
 #[cfg(test)]
@@ -87,7 +114,7 @@ mod tests {
             Item::Command { id: "1".into(), command: "pytest".into(), output: Some(big.clone()) },
             Item::Command { id: "2".into(), command: "pytest".into(), output: Some("short tail".into()) },
         ];
-        let packet = build(&Inputs { items: &items, ledger: "L", diff: "DIFF", question: "Q", cap_chars: 3_000 });
+        let packet = build(&Inputs { items: &items, ledger: "L", diff: "DIFF", question: "Q", cap_chars: 3_000 }).unwrap();
         assert!(packet.chars().count() <= 3_000);
         assert!(packet.contains("[1] fix the parser") && packet.contains("DIFF") && packet.contains("short tail"));
         assert!(packet.find("User messages") < packet.find("Session"));

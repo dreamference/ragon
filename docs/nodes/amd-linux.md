@@ -1,12 +1,15 @@
 # Linux on AMD Ryzen AI Max
 
-Ragon can run the model on a machine with an AMD Ryzen AI Max+ 395 processor and its Radeon 8060S graphics
-(`gfx1151`) under Ubuntu 24.04. This page covers what the machine needs, the graphics memory setting that
-decides how much of the model the GPU can hold, the checks, and the problems you may meet.
+Run the model on your own Linux machine with an **AMD Ryzen AI Max+ 395** (64 GB or more). You do not install ROCm.
 
-The node uses the same services as a DGX Spark node: the model server, the sidecars, Forgejo for your
-repositories, and the monitor. The difference is the GPU. The model server runs in a container
-(`ragon-serve-hip`) that carries its own AMD runtime, so you do not install ROCm on the host.
+On Ubuntu 24.04, first set the [graphics memory](#graphics-memory-setting) in the firmware and add yourself to two groups (then log out and in):
+
+```bash
+sudo usermod -aG video,render "$USER"
+curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role node
+```
+
+The node works like a DGX Spark node: model server, search, image and speech services, a private Git server for your repositories, and health checks.
 
 ## Supported hardware and system
 
@@ -65,9 +68,8 @@ The installer refuses the factory `Auto` setting. It reads the carve-out and the
 - Below 34 GB the installer refuses the node. It also refuses a carve-out so large that Linux keeps
   less than 16 GB.
 
-Why the installer refuses a small carve-out: without enough reserved memory the model runs from system RAM
-that the GPU borrows. That path works, but it is significantly slower for prefill and for loading the
-model, and it leaves less RAM for the rest of the node. Ragon does not offer it as an install mode.
+A smaller carve-out is refused because the model would run from memory the GPU borrows from the
+system, which is much slower.
 
 Ragon never changes firmware settings, the boot loader, or kernel parameters, and it never reboots the
 machine. You make the firmware change yourself: enter the setup screen, set the value above, save, and
@@ -90,12 +92,12 @@ sh scripts/fit/fit.sh                     # the same facts in words, from a chec
 If `fit.sh` and the installer disagree with your firmware setting, the installer's numbers are the ones
 that count for the install.
 
-## Capabilities, host-memory check and measured figures
+## What works, and measured figures
 
 - **Structured output**: JSON schema and constrained output are built into `ragon-serve-hip`.
 - **Image input**: refused with an HTTP 400 error (`"images are not supported on the HIP backend"`); text and structured requests are unaffected.
-- **32 GiB hosts**: starting the model server on a 32 GiB machine is refused in plain words naming the installed memory, the host reserve and what the model needs.
-- **Host-memory check on carve-out machines**: because the GPU carve-out already sits outside Linux `MemTotal`, `ragon-admin host setup` sizes `vm.min_free_kbytes` to 1 % of Linux RAM (at least 64 MiB, capped at 2 GiB on unified-memory hosts) and `ragon-admin host check` verifies available Linux RAM against host-side buffers rather than counting carve-out model weights twice.
+- **32 GiB machines**: refused with a plain message; use them as clients.
+- **Memory check**: `ragon-admin host check` counts the graphics carve-out correctly, so it does not count the model twice.
 
 > Measured 6 December 2026.
 
@@ -104,7 +106,6 @@ that count for the install.
 | Warm model load time | **1.95 s** |
 | Idle memory at 32K context | **24.1 GiB** |
 | Single-stream coding decode | **45.8 tok/s** |
-| Serving pressure & watchdog recovery | **3/3** pressure cycles and **3/3** watchdog cycles passed |
 
 ## Troubleshooting
 

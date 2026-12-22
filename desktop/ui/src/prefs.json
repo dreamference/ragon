@@ -140,6 +140,10 @@
         "chat"
       ]
     },
+    "keepRemoteAwake": {
+      "default": false,
+      "type": "boolean"
+    },
     "preventSleep": {
       "default": true,
       "type": "boolean"
@@ -165,6 +169,10 @@
       "type": "boolean"
     },
     "recallQuestions": {
+      "default": false,
+      "type": "boolean"
+    },
+    "shellApprovalDeny": {
       "default": false,
       "type": "boolean"
     },
@@ -264,6 +272,14 @@
         "inline",
         "detached"
       ]
+    },
+    "commandReviewer": {
+      "default": "default",
+      "enum": ["default", "user"]
+    },
+    "commandApprovalPolicy": {
+      "default": "default",
+      "enum": ["default", "on-request", "untrusted", "never"]
     },
     "terminalShell": {
       "default": null,

@@ -116,6 +116,15 @@ def _chown_role(fd: int) -> None:
         os.fchown(fd, pwd.getpwnam(speech_native.ROLE_ACCOUNT).pw_uid, -1)
 
 
+def _chown_folder(folder: Path, chown: Callable[[int], None]) -> None:
+    """Hand one folder to the role account through a descriptor that never follows a link."""
+    fd = os.open(folder, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
+    try:
+        chown(fd)
+    finally:
+        os.close(fd)
+
+
 def _prepare_images(store: Path, client_secret: str | None, chown: Callable[[int], None]) -> None:
     """Keep the provisioning directory installer-owned and only hand its children to the daemon."""
     store.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -335,10 +344,16 @@ class MacSidecars:
         data_root: Path = DATA_ROOT,
         log_dir: Path = LOG_DIR,
         names: tuple[str, ...] = SIDECAR_NAMES,
+        owner: str | None = None,
         client_secret: str | None = None,
         chown: Callable[[int], None] = _chown_role,
     ) -> dict[str, bool]:
         """Writes and bootstraps the named daemons (needs root).
+
+        With `owner` (the role account the daemons run as) the log folder and the speech and image
+        data folders are handed to it (never the search folder: it holds installer-owned
+        settings): launchd opens the log file as that account, and a root-owned
+        folder ends in exit 78 before the daemon starts.
 
         All plists are rendered first, so a bad layout or cap installs nothing.
 
@@ -352,6 +367,17 @@ class MacSidecars:
             _prepare_images(images_store(str(data_root / "images")), client_secret, chown)
         log_dir.mkdir(parents=True, exist_ok=True)
         launch_daemons.mkdir(parents=True, exist_ok=True)
+        if owner is not None:
+            # Only what the daemon writes: the search settings folder stays installer-owned.
+            folders = [log_dir]
+            for name in names:
+                if name == SEARXNG:
+                    continue
+                folder = data_root / name
+                folder.mkdir(parents=True, exist_ok=True)
+                folders.append(folder)
+            for folder in folders:
+                _chown_folder(folder, chown)
         results: dict[str, bool] = {}
         for name in names:
             path = launch_daemons / f"{_label(name)}.plist"
@@ -458,9 +484,10 @@ def _install(options: dict[str, str], caps: PlatformCaps, run: Runner) -> int:
             LAUNCH_DAEMONS,
             DATA_ROOT,
             LOG_DIR,
+            owner=speech_native.ROLE_ACCOUNT,
             client_secret=_client_secret(),
         )
-    except (searxng_macos.LayoutError, ValueError, OSError) as exc:
+    except (searxng_macos.LayoutError, ValueError, OSError, LookupError) as exc:
         _err(f"refused: {exc}")
         return 2
     for name, ok in results.items():

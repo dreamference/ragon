@@ -8,6 +8,7 @@ import io
 import json
 import os
 import secrets
+import sqlite3
 import time
 import urllib.parse
 
@@ -20,6 +21,7 @@ from dreamference.accounts.accounts_enterprise_identity import EnterpriseIdentit
 from dreamference.accounts.accounts_enterprise_limiter import EnterpriseLimiter
 from dreamference.accounts.accounts_enterprise_provider import EnterpriseProvider
 from dreamference.accounts.accounts_enterprise_refusal import EnterpriseRefusal
+from dreamference.accounts.accounts_enterprise_store import AccountsEnterpriseStore
 from dreamference.accounts.accounts_jwt import AccountsJwt
 from dreamference.accounts.accounts_oauth import AccountsOauth
 from dreamference.accounts.accounts_store import AccountsStore
@@ -107,6 +109,15 @@ def node(tmp_path):
     return Node(tmp_path / "accounts.db")
 
 
+@pytest.fixture
+def operator(node):
+    store = AccountsStore(node.path, "primary")
+    try:
+        yield AccountsEnterpriseStore(store)
+    finally:
+        store.db.close()
+
+
 def test_the_redirect_carries_the_code_flow_with_s256_state_and_nonce(node):
     url = urllib.parse.urlsplit(node.start()["authorization_url"])
     query = dict(urllib.parse.parse_qsl(url.query))
@@ -134,6 +145,7 @@ def test_a_passing_test_activates_the_revision_and_makes_nothing_else(node):
     assert node.identity.refresh == {}
     assert [url.rsplit("/", 1)[-1] for _m, url in node.provider.calls].count("token") == 2
     assert node.state.mode() == "off"
+    assert node.finish(node.start())["ok"]
 
 
 @pytest.mark.parametrize(
@@ -175,6 +187,54 @@ def test_an_edit_during_a_test_voids_it(node):
 
     assert node.finish(started)["reason"] == "changed"
     assert node.state.config("active") is None
+
+
+def test_concurrent_provider_edits_use_distinct_revisions(node, operator, monkeypatch):
+    operator.db.execute("PRAGMA busy_timeout = 0")
+    original = node.state.state
+    competing_edit = None
+
+    def read_state(name, default=""):
+        nonlocal competing_edit
+        value = original(name, default)
+        if name == "revision":
+            # Try the other connection before the first edit writes its revision.
+            try:
+                competing_edit = operator.edit(label="operator label")
+            except sqlite3.OperationalError as error:
+                if error.sqlite_errorcode != sqlite3.SQLITE_BUSY:
+                    raise
+        return value
+
+    monkeypatch.setattr(node.state, "state", read_state)
+    first = node.state.edit(client_id="new-client")
+    second = competing_edit or operator.edit(label="operator label")
+
+    assert second["revision"] == first["revision"] + 1
+    assert second["client_id"] == "new-client"
+    assert node.state.config("staged") == second
+
+
+def test_a_late_test_cannot_pass_after_another_revision_becomes_active(node, operator, monkeypatch):
+    started = node.start()
+    original = node.provider.token
+    replacement = None
+
+    def token(headers, body):
+        nonlocal replacement
+        result = original(headers, body)
+        if b"grant_type=refresh_token" in body:
+            replacement = operator.edit(label="new settings")
+            assert operator.activate(replacement)
+        return result
+
+    monkeypatch.setattr(node.provider, "token", token)
+    answer = node.finish(started)
+
+    assert replacement is not None
+    assert answer["reason"] == "changed"
+    assert node.state.config("active") == replacement
+    assert node.state.config("staged") is None
 
 
 def test_a_changed_issuer_or_ca_drops_the_approval(node):

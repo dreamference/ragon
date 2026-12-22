@@ -82,6 +82,8 @@ import { formatViewResponse, isAutomationThreadSource, isAutomationTool, isPhone
 import { predict } from "./suggestions";
 import { MessageBoardView } from "./MessageBoardView";
 import { boardOn, sqliteHome } from "./board";
+import { DesktopLanguage, desktopLabel, desktopLanguagesEnabled, useDesktopLanguage } from "./i18n/desktop";
+import { adminLocale, adminLocaleAttributes, createAdminI18n } from "./i18n";
 import { SettingsDialog, settingsNavigation, settingsPageOf, type SettingsPage } from "./SettingsDialog";
 import { SideChat } from "./SideChat";
 import { firstMessage, keptMessage, keptName, sideChatParams, sideMessages } from "./sidechatstate";
@@ -145,6 +147,8 @@ import { threadContext, withThreadContext } from "./tonight";
 import { NightCards } from "./NightCards";
 import { tasksOf, tieTask } from "./nightthread";
 import { ProjectDialog, giveFolder } from "./ProjectDialog";
+import { SshProjectDialog } from "./SshProjectDialog";
+import { sshProject } from "./bridge";
 import { ProjectPage } from "./ProjectPage";
 import { contextItem, contextStamp, isContextText, isRemoved, knowledgeCollection, movedBefore, ordered, needsFolder, canComposeHere, startsWithoutFolder, looksLikeFilesTask, primaryFolder, projectContext, secondaryFolders, shownProjects, withMetadata, REMOVED_KEY, type KnowledgeFile } from "./projects";
 import { ElicitationCard } from "./ElicitationCard";
@@ -383,6 +387,11 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   // or question starts in, and the open project menu.
   const [serverProjects, setServerProjects] = useState<Project[]>([]);
   const [projectDialog, setProjectDialog] = useState<{ project: Project | null } | null>(null);
+  const [sshProjectOpen, setSshProjectOpen] = useState(false);
+  const [sshProjectsEnabled, setSshProjectsEnabled] = useState(false);
+  useEffect(() => {
+    if (HOST === "electron") void sshProject.enabled().then(setSshProjectsEnabled).catch(() => {});
+  }, []);
   /** Knowledge files removed in the project dialog, counted: the project's page reads its files again. */
   const [knowledgeChanges, setKnowledgeChanges] = useState(0);
   const [newProject, setNewProject] = useState<string | null>(null);
@@ -417,6 +426,13 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const [extensions, setExtensions] = useState<ExtensionsTab | null>(null);
   const [scheduledOpen, setScheduledOpen] = useState(false);
   const [userConfig, setUserConfig] = useState<Record<string, unknown> | null>(null);
+  const language = useDesktopLanguage(HOST === "electron" && desktopLanguagesEnabled(userConfig));
+  // Admin takes some strings when its modules load. Refresh that route like Admin's own language setting does.
+  useEffect(() => {
+    if (adminOpen && allowed && language.locale && language.locale !== adminLocale()) window.location.reload();
+  }, [adminOpen, allowed, language.locale]);
+  const desktopText = (key: Parameters<typeof desktopLabel>[0]) => desktopLabel(key, language.locale);
+  const sharedText = createAdminI18n(language.locale ?? "en").t;
   const [configRequirements, setConfigRequirements] = useState<{ allowedApprovalPolicies?: readonly string[] | null; allowedSandboxModes?: readonly string[] | null } | null>(null);
   /** The bell's activity view in the sidebar (R13), and the search palette (R14). */
   const [activitySide, setActivitySide] = useState(false);
@@ -435,6 +451,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const [syncedOpen, setSyncedOpen] = useState(false);
   /** The agent message board (Phase 3 item 10): whether config.toml has it on, and its view. */
   const [board, setBoard] = useState<{ on: boolean; sqliteHome: string | null }>({ on: false, sqliteHome: null });
+  const [reviewSettings, setReviewSettings] = useState(false);
   const [boardOpen, setBoardOpen] = useState(false);
   /** Suggested follow-ups (Phase 3 item 7), by thread, until a new turn starts there. */
   const [suggestions, setSuggestions] = useState<Record<string, string[]>>({});
@@ -672,6 +689,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         // Local or Worktree for new threads: the user's choice, shared with `/worktree on|off`.
         setNewChoice((choice) => ({ ...choice, mode: defaultCheckout(desktop) }));
         setBoard({ on: boardOn(config), sqliteHome: sqliteHome(config) });
+        const features = config?.features as Record<string, unknown> | undefined;
+        setReviewSettings(HOST === "electron" && features?.desktop_review_settings === true);
       }).catch(() => {});
       client.request("configRequirements/read", undefined).then((answer) => {
         setConfigRequirements((answer as { requirements?: { allowedApprovalPolicies?: string[] | null; allowedSandboxModes?: string[] | null } | null }).requirements ?? null);
@@ -1194,6 +1213,15 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   };
   const askToolFields = (): Record<string, unknown> => (HOST === "ide" ? {} : { windowTools: [AUTOMATION_TOOL] });
 
+  const commandReviewFields = (): Pick<ParamsOf<"thread/start">, "approvalPolicy" | "approvalsReviewer"> => {
+    if (!reviewSettings) return {};
+    const { commandApprovalPolicy, commandReviewer } = prefsRef.current;
+    return {
+      ...(commandApprovalPolicy === "default" ? {} : { approvalPolicy: commandApprovalPolicy }),
+      ...(commandReviewer === "default" ? {} : { approvalsReviewer: commandReviewer }),
+    };
+  };
+
   // A second send while the first one's thread is still starting starts no second thread.
   const startingThread = useRef(false);
   const startThread = async (): Promise<Thread | null> => {
@@ -1212,7 +1240,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     try {
       if (newChoice.mode === "worktree" && HOST === "electron" && bridge.git.available()) return await startInWorktree(cwd);
       const chatRepoFields = HOST === "web" && isChatRepoCwd(cwd) ? { prompt: CHAT_WORK_PROMPT } : {};
-      const started = await client.request("thread/start", { cwd, model: servedModel, permissions: profile, ...chatRepoFields, ...projectFields(true), ...windowToolFields(), ...deskViewField(cwd, prefsRef.current.folderViews) } as ParamsOf<"thread/start">);
+      const started = await client.request("thread/start", { cwd, model: servedModel, permissions: profile, ...chatRepoFields, ...projectFields(true), ...windowToolFields(), ...deskViewField(cwd, prefsRef.current.folderViews), ...commandReviewFields() } as ParamsOf<"thread/start">);
       dispatch({ type: "opened", thread: started.thread });
       setDrawer(false);
       return started.thread;
@@ -1238,7 +1266,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   /** A new thread in a new managed worktree (§2.6): created, bound to the thread, its setup run, the oldest cleaned up. */
   const startInWorktree = async (cwd: string): Promise<Thread> => {
     const created = await bridge.worktrees.create(cwd, newChoice.base, newChoice.withChanges && !newChoice.base, wtSettings.root);
-    const started = await client.request("thread/start", { cwd: created.cwd, model: servedModel, permissions: profile, ...projectFields(true), ...windowToolFields() } as ParamsOf<"thread/start">);
+    const started = await client.request("thread/start", { cwd: created.cwd, model: servedModel, permissions: profile, ...projectFields(true), ...windowToolFields(), ...commandReviewFields() } as ParamsOf<"thread/start">);
     await bridge.worktrees.bind(created.root, started.thread.id).catch(notice);
     setLink(started.thread.id, { checkout: created.root, cwd: created.cwd, source: created.sourceRoot, sourceCwd: cwd, location: "worktree", snapshot: null });
     dispatch({ type: "opened", thread: started.thread });
@@ -2059,7 +2087,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       entries.push({ id: project.cwd, kind: "project", label: project.cwd.split(/[\\/]/).filter(Boolean).pop() ?? project.cwd, detail: project.cwd, shortcut: null });
     }
     // Every Settings page is in the palette (R17).
-    for (const { pages } of settingsNavigation("", bridge.git.available())) {
+    for (const { pages } of settingsNavigation("", bridge.git.available(), language.locale, reviewSettings)) {
       for (const page of pages) entries.push({ id: page.id, kind: "settings", label: page.label, detail: "Settings", shortcut: page.id === "general" ? shortcutLabel("settings") : page.id === "shortcuts" ? shortcutLabel("shortcuts") : null });
     }
     return entries;
@@ -2180,7 +2208,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     try {
       const params = isAskThread(open.parent, askRoot)
         ? { model: servedModel, prompt: ASK_PROMPT, ...askToolFields() }
-        : { cwd: open.parent.cwd, model: servedModel, permissions: profile, ...(open.parent.projectId ? { projectId: open.parent.projectId } : {}), ...windowToolFields() };
+        : { cwd: open.parent.cwd, model: servedModel, permissions: profile, ...(open.parent.projectId ? { projectId: open.parent.projectId } : {}), ...windowToolFields(), ...commandReviewFields() };
       const started = await client.request("thread/start", params as unknown as ParamsOf<"thread/start">);
       await client.request("thread/name/set", { threadId: started.thread.id, name: keptName(open.title) });
       await client.request("turn/start", { threadId: started.thread.id, input: turnInput(keptMessage(open.title, messages), []) });
@@ -2226,7 +2254,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       return;
     }
     if (target.page === "settings") {
-      const page = settingsPageOf(target.settingsPage) ?? "general";
+      const page = settingsPageOf(target.settingsPage, reviewSettings) ?? "general";
       setSettingsPage(page);
       return setSettingsOpen(true);
     }
@@ -2339,6 +2367,37 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const envProject = view !== "work" ? null : selected ? (selectedLink?.sourceCwd ?? selected.thread.cwd) : (newCwd.trim() || null);
   setActiveChatRepoCwd(HOST === "web" && view === "work" ? workFolder : null);
   const selectedChatRepoThread = HOST === "web" && view === "work" ? checkoutThreadForCwd(workFolder) : null;
+  const [remoteHandoff, setRemoteHandoff] = useState(false);
+  const [handoffBusy, setHandoffBusy] = useState(false);
+  useEffect(() => {
+    if (state.server === "ready" && HOST === "electron") void bridge.chatHandoff.enabled().then(setRemoteHandoff);
+  }, [state.server]);
+  const transferChat = async (direction: "send" | "receive") => {
+    setHandoffBusy(true);
+    try {
+      if (direction === "send") {
+        if (!selected || !workFolder) return;
+        const threadId = selected.thread.id;
+        const sent = await bridge.chatHandoff.send(threadId, workFolder);
+        if (!sent) return;
+        if (sent.archived) dispatch({ type: "archived", threadId });
+        setGitTick((tick) => tick + 1);
+        notice(sent.archived
+          ? "Handoff saved. Open the file from Run location on the other computer."
+          : "Handoff saved. This computer could not archive the original chat.");
+      } else {
+        const threadId = await bridge.chatHandoff.receive();
+        if (threadId) {
+          await openThread(threadId);
+          setGitTick((tick) => tick + 1);
+        }
+      }
+    } catch (error) {
+      notice(error);
+    } finally {
+      setHandoffBusy(false);
+    }
+  };
   const [chatRepoState, setChatRepoState] = useState<ChatRepoState | null>(null);
   const chatRepoStateFor = useRef<string | null>(null);
   useEffect(() => {
@@ -2851,6 +2910,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     pathMenu !== null ||
     exporting !== null ||
     projectDialog !== null ||
+    sshProjectOpen ||
     editingEnv;
   const closeEscapeLayers = () => {
     setFileSearch(null);
@@ -2876,6 +2936,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     setPathMenu(null);
     setExporting(null);
     setProjectDialog(null);
+    setSshProjectOpen(false);
     setEditingEnv(false);
   };
   const activeBackTarget = backTarget({
@@ -3315,9 +3376,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       .catch(notice).finally(() => { setSigningOut(false); void readAccountRef.current(); });
   };
   const spaces: Space[] = [
-    ...(!POPOUT ? [{ id: "activity", label: "Activity", icon: "activity" as const, open: () => openSpace("activity"), badge: attentionCount }] : []),
-    ...(!POPOUT ? [{ id: "askfiles", label: "Files from answers", icon: "file" as const, open: () => setAskFilesOpen(true) }] : []),
-    ...(!POPOUT && board.on && HOST === "electron" ? [{ id: "board", label: "Message board", icon: "messageSquare" as const, open: () => setBoardOpen(true) }] : []),
+    ...(!POPOUT ? [{ id: "activity", label: desktopText("activity"), icon: "activity" as const, open: () => openSpace("activity"), badge: attentionCount }] : []),
+    ...(!POPOUT ? [{ id: "askfiles", label: desktopText("filesFromAnswers"), icon: "file" as const, open: () => setAskFilesOpen(true) }] : []),
+    ...(!POPOUT && board.on && HOST === "electron" ? [{ id: "board", label: desktopText("messageBoard"), icon: "messageSquare" as const, open: () => setBoardOpen(true) }] : []),
     ...(!POPOUT && synced.status ? [{ id: "synced", label: "Other devices", icon: "monitor" as const, open: () => setSyncedOpen(true), badge: synced.count }] : []),
     ...(HOST === "web" ? [{ id: "repos", label: "Repositories", icon: "gitFork" as const, open: () => openRepos(selectedRepo) }] : []),
     ...(forge ? [{ id: "forge", label: "Code", icon: "code" as const, open: () => { window.location.href = "/forge/"; } }] : []),
@@ -3332,14 +3393,15 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
 
   /** A dialog over the whole window: a preview's view (drawn above the page) hides under it. */
   const overlayOpen = settingsOpen || menuOpen !== false || fileSearch !== null || scheduledOpen || extensions !== null || editingEnv || activityOpen || boardOpen || linkAsked !== null || continuing !== null || outputTarget !== null;
-  const title = incognitoShown ? "Incognito question" : selected ? selected.thread.name || selected.thread.preview || (view === "ask" ? "New question" : "New chat") : view === "ask" ? (incognitoNext ? "New incognito question" : "New question") : "Ragon";
+  const title = incognitoShown ? "Incognito question" : selected ? selected.thread.name || selected.thread.preview || (view === "ask" ? desktopText("newQuestion") : desktopText("newChat")) : view === "ask" ? (incognitoNext ? "New incognito question" : desktopText("newQuestion")) : "Ragon";
   const canCompose = canComposeHere({ view, hasThread: selected !== null, newCwd, project: startingProject });
   const placeholder = selected?.activeTurnId
     ? prefs.followUp === "queue" ? "Queue a follow-up for the next turn…" : "Steer the running turn…"
-    : view === "ask" ? "Ask anything… ($ for a skill, / for commands)" : "Ask Ragon… (@ for a file, $ for a skill, / for commands)";
+    : view === "ask" ? desktopText("askPlaceholder") : desktopText("workPlaceholder");
 
   return (
-    <div className={`work view-${view}${POPOUT ? " popout sidebar-hidden" : ""}${drawer ? " drawer-open" : ""}${showWorkspaceTabs ? (prefs.layout === "tabs" ? " review-open tabs-full" : " review-open") : ""}${prefs.sidebarHidden ? " sidebar-hidden" : ""}${showDeskWorkspace ? " plain-work" : ""}`} data-selected-repo={selectedRepo ?? undefined} data-approval-requested={approvalRequested ? "1" : undefined} onContextMenu={(event) => {
+    <DesktopLanguage.Provider value={language.locale}>
+    <div {...(language.locale ? adminLocaleAttributes(language.locale) : {})} className={`work view-${view}${POPOUT ? " popout sidebar-hidden" : ""}${drawer ? " drawer-open" : ""}${showWorkspaceTabs ? (prefs.layout === "tabs" ? " review-open tabs-full" : " review-open") : ""}${prefs.sidebarHidden ? " sidebar-hidden" : ""}${showDeskWorkspace ? " plain-work" : ""}`} data-selected-repo={selectedRepo ?? undefined} data-approval-requested={approvalRequested ? "1" : undefined} onContextMenu={(event) => {
       // In the desktop app the context menu is native, drawn by the main process
       // (desktop/electron/src/shell.ts); a browser keeps its own, which a phone needs to copy.
       // A file's path (DESKTOP §16 B14): one menu wherever it appears, in the app and in a browser.
@@ -3355,13 +3417,13 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       const editable = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target.isContentEditable;
       bridge.contextMenu(event.clientX, event.clientY, editable, window.getSelection()?.toString() ?? "").catch(() => {});
     }}>
-      <aside className="sidebar" aria-label="Chats">
+      <aside className="sidebar" aria-label={desktopText("chats")}>
         <SpaceRail spaces={spaces} pinned={prefs.pinnedSpaces} homeActive={!scheduledOpen && extensions === null && !activityOpen}
           onPin={(id) => updatePrefs({ pinnedSpaces: prefs.pinnedSpaces.includes(id) ? prefs.pinnedSpaces.filter((entry) => entry !== id) : [...prefs.pinnedSpaces, id] })}
           onHome={goHome} onScheduled={() => openSpace("scheduled")} onCustomize={() => openSpace("customize")} scheduledBadge={nightUnseen}
           avatar={POPOUT ? null : (
-            <AvatarMenu label="Account" initial={accountFace.kind === "signedIn" ? accountFace.user.slice(0, 1).toUpperCase() || "R" : "R"}
-              line={account && accountFace.kind === "signedIn" ? chipText(account, accountFace) : "Not signed in"}
+            <AvatarMenu label={sharedText("admin.shell.en.name")} initial={accountFace.kind === "signedIn" ? accountFace.user.slice(0, 1).toUpperCase() || "R" : "R"}
+              line={account && accountFace.kind === "signedIn" ? chipText(account, accountFace) : desktopText("notSignedIn")}
               settingsKey={shortcutLabel("settings")} shortcutsKey={shortcutLabel("shortcuts")}
               onSettings={() => setSettingsOpen(true)} onShortcuts={commands.shortcuts} busy={signingOut} shownTheme={shownTheme} onToggleTheme={toggleTheme}
               onWhatsNew={() => window.open(`${DOCS_URL}releases/release-notes/`, "_blank", "noopener")} onGuide={() => window.open(DOCS_URL, "_blank", "noopener")}
@@ -3370,10 +3432,10 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         <div className="sidebar-body">
         <div className="sidebar-header">
           <AskWorkSwitch view={view} onPick={showView} keys={{ ask: shortcutLabel("viewAsk"), work: shortcutLabel("viewWork") }} />
-          {allowed ? <button className="admin-enter" onClick={() => selectMode("admin")}>Admin</button> : null}
+          {allowed ? <button className="admin-enter" onClick={() => selectMode("admin")}>{sharedText("mode.admin")}</button> : null}
           <span className="spacer" />
-          <TipButton label={activitySide ? "Turn off activity view" : "View activity"} keys={shortcutLabel("activityView")} pressed={activitySide} icon="bell" className="bell-button" onClick={commands.activityView} />
-          <TipButton label="Search" keys={shortcutLabel("searchChats")} icon="search" onClick={() => setSearchOpen(true)} />
+          <TipButton label={desktopText(activitySide ? "hideActivity" : "viewActivity")} keys={shortcutLabel("activityView")} pressed={activitySide} icon="bell" className="bell-button" onClick={commands.activityView} />
+          <TipButton label={sharedText("admin.audit.auditText.search")} keys={shortcutLabel("searchChats")} icon="search" onClick={() => setSearchOpen(true)} />
         </div>        {chosen.size ? (
           <SelectionBar count={chosen.size} projects={listedProjects} busy={choiceBusy}
             inProject={[...chosen].some((id) => Boolean(state.threads[id]?.thread.projectId && knownProjects.has(state.threads[id].thread.projectId!)))}
@@ -3385,7 +3447,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         ) : null}
         {activitySide ? (
           <>
-            <button className="nav-row new-thread-button" onClick={view === "ask" ? newQuestion : newThread}><Icon name="squarePen" />{view === "ask" ? "New question" : "New chat"}</button>
+            <button className="nav-row new-thread-button" onClick={view === "ask" ? newQuestion : newThread}><Icon name="squarePen" />{view === "ask" ? desktopText("newQuestion") : desktopText("newChat")}</button>
             <ActivitySidebar entries={attentionEntries} pinned={workThreads.filter((thread) => prefs.pinnedThreads.includes(thread.id))} scheduled={nightUnseen} hidden={prefs.activityHidden}
               label={(thread) => (isAskThread(thread, askRoot) ? askTitle(thread) : workLabel(thread))}
               onToggleSection={(id) => updatePrefs({ activityHidden: prefs.activityHidden.includes(id) ? prefs.activityHidden.filter((entry) => entry !== id) : [...prefs.activityHidden, id] })}
@@ -3399,22 +3461,22 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           </>
         ) : view === "ask" ? (
           <>
-            <button className="nav-row new-question" onClick={newQuestion}><Icon name="squarePen" />New question</button>
+            <button className="nav-row new-question" onClick={newQuestion}><Icon name="squarePen" />{desktopText("newQuestion")}</button>
             {!found && pinnedHere.length ? (
               <>
-                <h2 className="section-label">Pinned</h2>
+                <h2 className="section-label">{desktopText("pinned")}</h2>
                 {pinnedHere.map((thread) => threadRow(thread, askTitle(thread)))}
               </>
             ) : null}
-            <h2 className="section-label">Questions</h2>
-            {asks.length === 0 ? <p className="empty small">{found ? "Nothing matches." : "No questions yet."}</p> : null}
+            <h2 className="section-label">{desktopText("questions")}</h2>
+            {asks.length === 0 ? <p className="empty small">{desktopText(found ? "noMatches" : "noQuestions")}</p> : null}
             {asks.filter((thread) => found || !prefs.pinnedThreads.includes(thread.id)).map((thread) => threadRow(thread, askTitle(thread)))}
             {found ? null : listedProjects.map((project) => projectSection(project, askOfProject(project.id).filter((thread) => !prefs.pinnedThreads.includes(thread.id)), "ask"))}
-            {found ? null : <button className="nav-row new-project-button" onClick={() => setProjectDialog({ project: null })}><Icon name="folderTree" />New project</button>}
+            {found ? null : <button className="nav-row new-project-button" onClick={() => setProjectDialog({ project: null })}><Icon name="folderTree" />{sharedText("app.projectText.newTitle")}</button>}
           </>
         ) : (
           <>
-            <button className="nav-row new-thread-button" onClick={newThread}><Icon name="squarePen" />New chat</button>
+            <button className="nav-row new-thread-button" onClick={newThread}><Icon name="squarePen" />{desktopText("newChat")}</button>
             <DrawerFiles
               host={HOST}
               open={drawer && narrow}
@@ -3435,7 +3497,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
               <>
                 {pinnedHere.length ? (
                   <section className="project pinned">
-                    <h2>Pinned</h2>
+                    <h2>{desktopText("pinned")}</h2>
                     {pinnedHere.map((thread) => threadRow(thread, workLabel(thread)))}
                   </section>
                 ) : null}
@@ -3467,13 +3529,16 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             ) : null}
             {found ? null : (
               <div className="section-head">
-                <h2 className="section-label">Projects</h2>
+                <h2 className="section-label">{desktopText("projects")}</h2>
                 <button className={`icon order-toggle${prefs.threadOrder === "chronological" ? " on" : ""}`} aria-pressed={prefs.threadOrder === "chronological"} aria-label="Chronological"
                   title={prefs.threadOrder === "chronological" ? "List chats by project" : "List every chat by date, across projects"}
                   onClick={() => updatePrefs({ threadOrder: prefs.threadOrder === "chronological" ? "projects" : "chronological" })}><Icon name="clock" size={14} /></button>
                 <button className="icon" aria-label="Add new project" title="Add new project" onClick={() => setProjectDialog({ project: null })}><Icon name="plus" size={14} /></button>
               </div>
             )}
+            {sshProjectsEnabled && !found ? (
+              <button className="nav-row new-project-button" onClick={() => setSshProjectOpen(true)}><Icon name="folderTree" />Open SSH project</button>
+            ) : null}
             {found || prefs.threadOrder === "chronological" ? null : listedProjects.map((project) => projectSection(project, workThreads.filter((thread) => thread.projectId === project.id && !prefs.pinnedThreads.includes(thread.id) && !sectioned.has(thread.id)), "work"))}
             {found || prefs.threadOrder === "chronological" ? null : pinnedFirst(folderGroups.map((group) => ({ ...group, threads: group.threads.filter((thread) => !inProject(thread)) })), prefs.pinnedProjects, (project) => project.cwd)
               .filter((project) => project.threads.some((thread) => !prefs.pinnedThreads.includes(thread.id) && !sectioned.has(thread.id)) || prefs.pinnedProjects.includes(project.cwd)).map((project) => (
@@ -3492,7 +3557,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             <section className="project recents">
               <h2 title="The most recent chats of every project">
                   <button className="section-toggle" aria-expanded={prefs.recentsOpen} onClick={() => updatePrefs({ recentsOpen: !prefs.recentsOpen })}>
-                    <Icon name={prefs.recentsOpen ? "chevronDown" : "chevronRight"} size={12} />Recents
+                    <Icon name={prefs.recentsOpen ? "chevronDown" : "chevronRight"} size={12} />{desktopText("recents")}
                   </button>
                 </h2>
               {prefs.recentsOpen ? recentThreads(workThreads, 5).map((thread) => threadRow(thread, workLabel(thread))) : null}
@@ -3515,6 +3580,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         <SidebarFoot node={nodeLine} airgapped={airgap ? { level: airgap.level, source: airgap.source } : null} advisor={advisor ? advisorLine(advisor, advising || Object.values(state.advisorRuns).includes(state.selected ?? "")) : null}>
           <StatusButton lines={statusLines({
             working: workingCount(state), monitor: monitor ?? null, airgap: airgap ? { level: airgap.level, source: airgap.source } : null, usage,
+            nextPrompt: contextCount,
             onCompress: selected ? () => client.request("thread/compact/start", { threadId: selected.thread.id }).catch(notice) : null,
           })} />
         </SidebarFoot>
@@ -3524,7 +3590,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
 
       <main className={`thread-pane${!selected && canCompose ? " home" : ""}${incognitoShown || (view === "ask" && !selected && incognitoNext) ? " incognito" : ""}`}>
         <header className="bar" onDoubleClick={() => HOST === "electron" && bridge.windowControl("maximize").catch(() => {})}>
-          <button className="icon menu-toggle" aria-label="Chats" onClick={() => setDrawer(!drawer)}><Icon name="panelLeft" size={20} strokeWidth={1.75} /></button>
+          <button className="icon menu-toggle" aria-label={desktopText("chats")} onClick={() => setDrawer(!drawer)}><Icon name="panelLeft" size={20} strokeWidth={1.75} /></button>
           {settingsOpen ? null : <button className="icon sidebar-toggle" aria-label={prefs.sidebarHidden ? "Show sidebar" : "Hide sidebar"} title={`${prefs.sidebarHidden ? "Show" : "Hide"} sidebar (${shortcutLabel("toggleSidebar")})`} onClick={commands.toggleSidebar}><Icon name="panelLeft" size={18} strokeWidth={1.75} /></button>}
           <button className="icon nav-button" aria-label="Back" title={`Back (${shortcutLabel("back")})`} disabled={!places.canGoBack} onClick={commands.back}><Icon name="chevronLeft" size={16} /></button>
           <button className="icon nav-button" aria-label="Forward" title={`Forward (${shortcutLabel("forward")})`} disabled={!places.canGoForward} onClick={commands.forward}><Icon name="chevronRight" size={16} /></button>
@@ -3698,13 +3764,13 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
                 onOpen={(id) => void openThread(id)} onEdit={() => setProjectDialog({ project: startingProject })} onLeave={() => setNewProject(null)} />
             ) : <div className="empty ask-empty">
               <RagonMark size={56} />
-              <h1>Ask Ragon</h1>
-              <p>A question with no project: Ragon answers in a folder of its own, searching the web when it needs to{airgap?.level === "on" ? ", except that airgapped is on, so web search is off" : ""}.</p>
+              <h1>{sharedText("admin.ask.title")}</h1>
+              <p>{desktopText(airgap?.level === "on" ? "askWithoutProjectOffline" : "askWithoutProject")}</p>
             </div>
           ) : (
             <div className="empty ask-empty work-empty">
               <RagonMark size={56} />
-              <h1>What should we build?</h1>
+              <h1>{desktopText("workWelcome")}</h1>
               {startingProject ? <p>{startingProject.name}{primaryFolder(startingProject) ? ` (${primaryFolder(startingProject)})` : ""}</p> : newCwd.trim() ? <p>{newCwd.trim()}</p> : null}
             </div>
           )}
@@ -3727,6 +3793,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
               requirements={configRequirements}
               phoneRepo={HOST === "web" && isChatRepoCwd(state.threads[request.threadId ?? ""]?.thread.cwd ?? selected?.thread.cwd ?? null)}
               browserCards={HOST !== "web" && view !== "ask"}
+              offerDeny={prefs.shellApprovalDeny}
               onAnswer={(result) => answer(request, result)}
             />
           </div>
@@ -3832,6 +3899,16 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             onFiles={onFiles} onPaste={onPaste}
             searchFiles={searchFiles} skills={rootSkills}
             leading={<>
+            {remoteHandoff && view === "work" ? (
+              <details className="composer-run-location">
+                <summary>Run location</summary>
+                <div className="menu" aria-label="Run location">
+                  <button type="button" disabled={handoffBusy || !selected || selected.thread.ephemeral || !headerGit?.root}
+                    onClick={() => void transferChat("send")}>Hand off</button>
+                  <button type="button" disabled={handoffBusy} onClick={() => void transferChat("receive")}>Open handoff</button>
+                </div>
+              </details>
+            ) : null}
             <input ref={fileInput} type="file" multiple hidden onChange={(event) => {
               const picked = Array.from(event.target.files ?? []);
               if (view === "ask") addFiles(picked);
@@ -3967,7 +4044,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             bridge.openWebLink(url, thread).catch((error: unknown) => notice(`The link was not opened: ${error instanceof Error ? error.message : String(error)}`));
           }} />
       ) : null}
-      {settingsOpen ? <SettingsDialog customize={{ client, listen, cwd: composeRoot, airgapped: airgap?.level === "on" }} page={settingsPage} setPage={setSettingsPage} prefs={prefs} onChange={updatePrefs} onClose={() => setSettingsOpen(false)} worktrees={wtSettings} onWorktree={(key, value) => void writeWorktreeSetting(key, value)}
+      {settingsOpen ? <SettingsDialog reviewSettings={reviewSettings} language={language.locale ? language : undefined} customize={{ client, listen, cwd: composeRoot, airgapped: airgap?.level === "on" }} page={settingsPage} setPage={setSettingsPage} prefs={prefs} onChange={updatePrefs} onClose={() => setSettingsOpen(false)} worktrees={wtSettings} onWorktree={(key, value) => void writeWorktreeSetting(key, value)}
         listArchived={listArchived} unarchive={unarchiveThread} notice={notice}
         removedProjects={serverProjects.filter(isRemoved)} restoreProject={(project) => void setProjectMetadata(project, { [REMOVED_KEY]: null }, `Restore ${project.name}`)}
         readConfig={readConfig} writeConfig={async (keyPath, value) => {
@@ -4004,6 +4081,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           onAction={(action) => void pathAction(action, pathMenu.path)} />
       ) : null}
       {exporting ? <ExportDialog client={client} thread={exporting.thread} title={exporting.title} home={exporting.home} notice={notice} onClose={() => setExporting(null)} /> : null}
+      {sshProjectOpen ? <SshProjectDialog onClose={() => setSshProjectOpen(false)} /> : null}
       {projectDialog ? (
         <ProjectDialog client={client} project={projectDialog.project} names={serverProjects.map((each) => each.name)} notice={notice} onClose={() => setProjectDialog(null)}
           onKnowledgeChange={() => setKnowledgeChanges((count) => count + 1)}
@@ -4034,7 +4112,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           }}
           onSettings={() => setSettingsOpen(true)} onClose={() => setSearchOpen(false)} />
       ) : null}
-      {extensions ? <ExtensionsView airgapped={airgap?.level === "on"} client={client} listen={listen} cwd={composeRoot} tab={extensions} setTab={setExtensions} onClose={() => { setExtensions(null); setPluginFocus(null); }} notice={notice} focusPlugin={pluginFocus} /> : null}
+      {extensions ? <ExtensionsView thread={selected?.thread.id ?? null} airgapped={airgap?.level === "on"} client={client} listen={listen} cwd={composeRoot} tab={extensions} setTab={setExtensions} onClose={() => { setExtensions(null); setPluginFocus(null); }} notice={notice} focusPlugin={pluginFocus} /> : null}
       {fileSearch !== null && composeRoot ? (
         <FileSearch root={composeRoot} search={searchFiles} initial={fileSearch}
           front={paneActive?.kind === "file" && tabsShown ? paneActive.path : null}
@@ -4080,6 +4158,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         />
       ) : null}
     </div>
+    </DesktopLanguage.Provider>
   );
 }
 
@@ -4526,6 +4605,8 @@ function Approval(props: {
   requirements?: { allowedApprovalPolicies?: readonly string[] | null; allowedSandboxModes?: readonly string[] | null } | null;
   phoneRepo?: boolean;
   browserCards?: boolean;
+  /** `prefs.shellApprovalDeny`. */
+  offerDeny?: boolean;
   onAnswer: (result: unknown) => void;
 }) {
   const { request, onAnswer } = props;
@@ -4545,7 +4626,7 @@ function Approval(props: {
     case "item/commandExecution/requestApproval":
     case "item/fileChange/requestApproval": {
       const network = params.networkApprovalContext as { host?: string } | null | undefined;
-      const baseChoices = request.method === "item/commandExecution/requestApproval" ? commandChoices(params, props.airgappedOn) : FILE_CHOICES;
+      const baseChoices = request.method === "item/commandExecution/requestApproval" ? commandChoices(params, props.airgappedOn, props.offerDeny) : FILE_CHOICES;
       const shownChoices = props.phoneRepo ? phoneChoices(baseChoices) : baseChoices;
       return (
         <div className="approval">

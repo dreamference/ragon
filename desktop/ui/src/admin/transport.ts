@@ -33,10 +33,13 @@ import {
   type SidecarId,
 } from "./pages/sidecars/sidecars";
 import {
+  ADMIN_KEY_MINT,
+  adminKeyMintAction,
   keysActions,
   mockKeysStopAction,
   registerKeysHelp,
   type AdminKeyEntry,
+  type AdminKeyScope,
   type KeysRegularEntry,
   type MockKeysState,
 } from "./pages/keys/keys";
@@ -246,6 +249,7 @@ export interface AdminTransport {
   nodes: NodeInfo[];
   primary: string;
   catalogue(node: string): Action[];
+  adminKeyGrants?(scope: AdminKeyScope): readonly string[];
   picks(node: string, list: string): string[];
   fetchPicks?(node: string, list: string): Promise<string[]>;
   preview?: boolean;
@@ -352,6 +356,7 @@ const actions: Action[] = [
   ...sidecarsActions,
   mockKeysStopAction,
   ...keysActions,
+  adminKeyMintAction,
 ];
 
 /** The actions the preview presents (the Ask reference's page side reads these with production's). */
@@ -863,8 +868,9 @@ export function mockPrimary(options: {
       const scoped = actions.filter(action => allowsDeveloperAction(action.id, cap));
       return node === nodes[0].id
         ? scoped
-        : scoped.filter(action => action.area !== "accounts").map(action => ({ ...action, cuts: false }));
+        : scoped.filter(action => action.area !== "accounts" && action.id !== ADMIN_KEY_MINT).map(action => ({ ...action, cuts: false }));
     },
+    adminKeyGrants: () => ["cert.list"],
     picks: (node, list) => {
       if (list === "node.list") return nodes.map(item => item.id);
       if (list === "node.user.list") {

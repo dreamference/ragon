@@ -1,8 +1,21 @@
 # Calling the Admin REST API as a signed-in person
 
-This page is for an Admin interface of your own that acts for a signed-in administrator, the way the shipped web page does. For scoped Admin keys and scripts, see [admin-rest.md](admin-rest.md) and its example client, [admin-client.py](admin-client.py). The API is unstable until after 1.0.
+Use the Admin REST API to build a browser interface that acts for a signed-in node administrator.
 
-Every path below starts with `/api/admin/v1`. The exact method, path, inputs and success schema of each operation are in [admin-rest-v1.openapi.json](admin-rest-v1.openapi.json).
+Serve the page from your node's Admin HTTPS origin. Once you have a signed-in administrator's accounts session token, make a read-only request using the node ID from Admin inventory:
+
+```javascript
+async function readNodeHealth(nodeId, sessionToken) {
+  const response = await fetch(
+    `/api/admin/v1/nodes/${encodeURIComponent(nodeId)}/server`,
+    { headers: { Authorization: `Bearer ${sessionToken}` } }
+  );
+  if (!response.ok) throw new Error(`Admin returned HTTP ${response.status}`);
+  return response.json();
+}
+```
+
+All paths below are relative to `/api/admin/v1`. Read the node's `/api/admin/v1/openapi.json` for current inputs and responses. For scripts with scoped Admin keys, see [Admin REST API](admin-rest.md).
 
 ## Session
 
@@ -18,21 +31,28 @@ A caller the node does not admit gets a 404, the same as for a path that does no
 
 ## Sending a command
 
-- Use the method the description gives. Some reads are `POST`, such as `main-model:inspect`, `mail:search` and `updates:check`.
+- Use the method in the OpenAPI description. Some reads are `POST`, such as `main-model:inspect`, `mail:search` and `updates:check`.
 - A `GET` takes its inputs in the query. A list input repeats its name.
-- A `POST` command carries a JSON object of inputs with `Content-Type: application/json` (`fetch` sends `text/plain` unless you set it; the node answers 415) and an `Idempotency-Key` header holding a new UUID, whether it reads or changes. Send the same key again only to repeat the same request.
+- A `POST` command carries a JSON object of inputs with `Content-Type: application/json` (`fetch` sends `text/plain` unless you set it; the node answers 415) and an `Idempotency-Key` header with a new UUID. Send the same key again only to repeat the same request.
 - Account and group operations are accepted only with the primary's id as `{nodeId}`.
 - `diag.bundle`, `energy.show`, `backup.destinations`, `services.restart`, `storage.clean`, `storage.usage` and `quiet-hours.set` take a `node` input that must equal `{nodeId}`.
 
 ## Confirming a destructive command
 
-Without a confirmation the node answers 428 `confirmation_required`. Add to the body:
+A destructive command without confirmation can return 428 `confirmation_required`. Include a `confirm` field in the JSON body. For example, the confirmation for removing a node named `example-member` through a primary with ID `example-primary` would look like this:
 
 ```json
-"confirm": {"action": "node.remove", "nodeId": "<nodeId>", "target": "<name of what is destroyed>"}
+{
+  "name": "example-member",
+  "confirm": {
+    "action": "node.remove",
+    "nodeId": "example-primary",
+    "target": "example-member"
+  }
+}
 ```
 
-`target` depends on the operation. The description does not mark it, so this is the list: for the operations below it is the value of the named input, or the node id when you leave that input out. For every other operation it is the node id, whatever inputs it takes. A wrong value answers 400 `invalid_confirmation`.
+`target` depends on the operation. For the operations below, use the value of the named input, or the node ID when that input is absent. For every other operation it is the node id, whatever inputs it takes. A wrong value answers 400 `invalid_confirmation`.
 
 | Operation | `target` is the input |
 | --- | --- |
@@ -67,7 +87,7 @@ Without a confirmation the node answers 428 `confirmation_required`. Add to the 
 | `storage.clean` | `node` |
 | `cert.revoke` | `cert` |
 
-`node.migrate` names a list of nodes and `fleet.run` a changing selection; this API cannot confirm either.
+Use the shipped Admin UI for confirming a migration with multiple nodes or a fleet action that needs a saved selection.
 
 `DELETE` operations carry no body:
 
@@ -92,6 +112,6 @@ A destructive command from a signed-in session needs both the confirmation and t
 
 - **202**: a job started. The body holds its `id` and `state`.
 - **200**: the body has the operation's success schema. `Outcome` holds `summary`, `changed`, sometimes `restartRequired`, and `once` for a secret shown a single time. Other schemas hold their own typed fields. Read only what the schema declares.
-- **4xx and 5xx**: `{"error": {"code": "...", "message": "...", "requestId": "..."}}`. Show `message`; decide by status and `code`. A command this platform cannot carry out answers 503 and `message` says why.
+- **4xx and 5xx** errors from admitted callers usually include an `error` object with a `code`, `message` and `requestId`. Use the HTTP status and code to decide how to respond.
 
-Quote `requestId` when you report a problem: the node's audit log records it.
+Include the `requestId` when you report an error that provides one. The node records it in the audit log.

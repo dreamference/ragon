@@ -11,7 +11,7 @@ calls these routes with the watcher's own bearer; the lines go to the Admin audi
   them a refusal writes no line. The watcher is the account the bearer names, never a body
   field. The start line is written before the answer; a watch whose line could not be written
   gets no id (it never starts). The answer holds the watch's secret (what the gate sends back)
-  and the public id the lines carry.
+  and the public id the lines carry, once the open watch is durable.
 - `POST .../check` is the re-check and the heartbeat (the gate calls it every 60 s). The secret
   authorises it; it answers 200 while the store still has the watcher as an administrator with
   the session that started the watch. When the store says otherwise (demoted, removed, signed
@@ -30,6 +30,7 @@ import hashlib
 import json
 import os
 import secrets
+import tempfile
 import threading
 import time
 from collections.abc import Callable
@@ -50,7 +51,6 @@ POST: Final[str] = "POST"
 ACTION_START: Final[str] = "session.watch.start"
 ACTION_END: Final[str] = "session.watch.end"
 FILE_NAME: Final[str] = "control-watches.json"
-FILE_MODE: Final[int] = 0o600
 LOST_AFTER_S: Final[float] = 180.0
 SWEEP_S: Final[float] = 30.0
 MAX_ID_TEXT: Final[int] = 256
@@ -202,14 +202,28 @@ class AccountsControlWatch:
         )
 
     def save(self) -> None:
-        """Writes the open watches (call with the lock held); a write failure is not fatal."""
+        """Saves the open watches durably (call with the lock held)."""
         rows = {key: asdict(watch) for key, watch in self.open.items()}
-        temp = self.path.with_name(self.path.name + ".tmp")
-        with contextlib.suppress(OSError):
-            fd = os.open(temp, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, FILE_MODE)
+        fd, name = tempfile.mkstemp(dir=self.path.parent, prefix=f".{self.path.name}.")
+        temp = Path(name)
+        try:
             with os.fdopen(fd, "w", encoding="utf-8") as out:
                 json.dump(rows, out)
+                out.flush()
+                os.fsync(out.fileno())
             temp.replace(self.path)
+            self._sync_parent()
+        finally:
+            temp.unlink(missing_ok=True)
+
+    def _sync_parent(self) -> None:
+        """Flushes the rename on platforms that support directory descriptors."""
+        if hasattr(os, "O_DIRECTORY"):
+            directory = os.open(self.path.parent, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
 
     def finish(self, key: str, reason: str) -> bool:
         """Writes the end line of an open watch and forgets it (call with the lock held).
@@ -227,7 +241,8 @@ class AccountsControlWatch:
         except (AdminAuditError, OSError):
             return False
         del self.open[key]
-        self.save()
+        with contextlib.suppress(OSError):
+            self.save()
         return True
 
     def load(self) -> None:
@@ -297,12 +312,13 @@ class AccountsControlWatch:
         with self.lock:
             try:
                 self.audit.record(self.event(watch, ACTION_START, {}))
+                self.open[str(self.key(secret))] = watch
+                self.save()
             except (AdminAuditError, OSError):
+                # If only the save failed, the sweeper can still close the audited watch.
                 return self.oauth.api_error(
-                    503, "audit_unavailable", "The audit line could not be written."
+                    503, "audit_unavailable", "The watch audit could not be saved."
                 )
-            self.open[str(self.key(secret))] = watch
-            self.save()
         return 200, {}, {"watch": secret, "id": watch.public}
 
     def check(self, headers: dict[str, str], body: bytes) -> "Answer":
@@ -326,7 +342,8 @@ class AccountsControlWatch:
                 self.finish(key, REASON_REVOKED)
                 return self.oauth.api_error(403, "revoked", "The watch was revoked.")
             watch.last = self.now()
-            self.save()
+            with contextlib.suppress(OSError):
+                self.save()
         return 200, {}, {"ok": True}
 
     def end(self, headers: dict[str, str], body: bytes) -> "Answer":
