@@ -100,7 +100,14 @@ async function result<T>(request: Request, method: string, params: unknown): Pro
   return reply.result;
 }
 
-type Thread = { id: string; path: string | null; cwd: string; ephemeral: boolean; status: { type: string }; turns: { id: string; status: string }[] };
+type Thread = {
+  id: string;
+  path: string | null;
+  cwd: string;
+  ephemeral: boolean;
+  status: { type: string };
+  turns: { id: string; status: string }[];
+};
 
 async function stopAndRead(request: Request, threadId: string): Promise<Thread> {
   const read = async () => (await result<{ thread: Thread }>(request, "thread/read", { threadId, includeTurns: true })).thread;
@@ -146,7 +153,7 @@ async function makeBundle(root: string, head: string, name: string | null, stash
 }
 
 /** Save a portable chat and Git bundle. Git keeps the source's changes in a named backup stash. */
-export async function send(home: string, request: Request, threadId: string, cwd: string, file: string): Promise<void> {
+export async function send(home: string, request: Request, threadId: string, cwd: string, file: string): Promise<{ archived: boolean }> {
   await requireEnabled(home);
   const source = await project(cwd);
   const saveFolder = await fs.realpath(path.dirname(file));
@@ -161,6 +168,9 @@ export async function send(home: string, request: Request, threadId: string, cwd
   const { root } = source;
   const head = await commit(root, "HEAD");
   if (!head) throw new Error("Commit the initial project files before handing off.");
+  if (source.folder && (await git(root, ["cat-file", "-t", head + ":" + source.folder]).catch(() => "")).trim() !== "tree") {
+    throw new Error("Commit the project subfolder before handing off.");
+  }
   const name = await branch(root);
   const dirty = await status(root);
   if (dirty !== await git(root, ["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=dirty"])) {
@@ -191,7 +201,13 @@ export async function send(home: string, request: Request, threadId: string, cwd
   } finally {
     await fs.rm(temp, { recursive: true, force: true });
   }
-  await result(request, "thread/archive", { threadId });
+  // The file is already complete. An archive error must not invite the user to overwrite it.
+  try {
+    await result(request, "thread/archive", { threadId });
+    return { archived: true };
+  } catch {
+    return { archived: false };
+  }
 }
 
 function parseTransfer(data: Buffer): Transfer {
