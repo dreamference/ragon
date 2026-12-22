@@ -71,12 +71,8 @@ jobs:
       # b-file-05, the copy-paste commands in the docs parse on the built launcher.
       - name: b-file-05 docs commands run on the built ragon
         continue-on-error: true
-        # The test reads RAGON_DOCS_BIN as "the launcher", but the launcher itself reads that variable as the
-        # path of ragon-docs, so the launcher handed to the test is a wrapper that points it at ragon-docs (finding on tracker 23).
         run: |
-          printf '#!/bin/sh\nRAGON_DOCS_BIN="%s"\nexport RAGON_DOCS_BIN\nexec "%s" "$@"\n' "$RAGON_DIR/ragon-docs" "$RAGON_BIN" > "$RUNNER_TEMP/ragon-docs-wrapper"
-          chmod +x "$RUNNER_TEMP/ragon-docs-wrapper"
-          RAGON_DOCS_BIN="$RUNNER_TEMP/ragon-docs-wrapper" python -m pytest tests/test_docs_commands_run.py -q -rs
+          RAGON_LAUNCHER_UNDER_TEST="$RAGON_BIN" RAGON_DOCS_BIN="$RAGON_DIR/ragon-docs" python -m pytest tests/test_docs_commands_run.py -q -rs
       # b-auto-02, tracker #43: an automation run through the real app-server.
       - name: b-auto-02 automation run through the real app-server (tracker 43)
         continue-on-error: true
@@ -186,8 +182,8 @@ jobs:
   # a-engine-01, tracker #8: the engine's ctest needs CUDA, HIP or Metal, so it runs only where the
   # repository variable ENGINE_CI_RUNNER names such a runner (a JSON runs-on value); unset, the job
   # is skipped and the row stays "cannot run on hosted runners".
-  engine-ctest:
-    name: Engine ctest (non-blocking, needs ENGINE_CI_RUNNER)
+  engine-device-ctest:
+    name: Engine device ctest (non-blocking, needs ENGINE_CI_RUNNER)
     if: ${{ vars.ENGINE_CI_RUNNER != '' }}
     runs-on: ${{ fromJSON(vars.ENGINE_CI_RUNNER) }}
     continue-on-error: true

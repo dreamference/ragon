@@ -198,9 +198,10 @@ _ARG_SSO: Final[str] = "sso"
 _ARG_ACCOUNTS: Final[str] = "accounts"
 _ARG_FEATURES: Final[str] = "features"
 _ARG_PUSH: Final[str] = "push"
+_PAIRING_REQUEST: Final[str] = "request"
 _PAIRING_V2_COMMANDS: Final[dict[str, str]] = {
     _ARG_PUSH: "Deploy and pair a secondary node from this primary",
-    "request": "Request pairing with a primary node",
+    _PAIRING_REQUEST: "Request pairing with a primary node",
 }
 _ARG_NVFP4: Final[str] = "nvfp4"
 _ARG_OK: Final[str] = "ok"
@@ -2667,6 +2668,10 @@ class DreamferenceCLIController:
                         "Linux secondary with SSH already enabled and its host key enrolled in "
                         "~/.ssh/known_hosts. The installer may ask separately for sudo."
                     )
+                elif command == _PAIRING_REQUEST:
+                    pairing_parser.add_argument(
+                        "--installer", action="store_true", help=argparse.SUPPRESS
+                    )
         AccountsAdmin.add_parser(node_subparsers)
         AccountsKeyAdmin.add_parser(node_subparsers)
         AccountsEnterpriseAdmin.add_parser(node_subparsers)
@@ -5086,6 +5091,10 @@ class DreamferenceCLIController:
                 0 if NodePairing.push(args.address, args.user, args.ssh_port, args.identity) else 1
             )
         if args.command == _ARG_NODE and args.node_command in _PAIRING_V2_COMMANDS:
+            if args.node_command == _PAIRING_REQUEST:
+                from dreamference.node.secondary_pairing import SecondaryPairing
+
+                sys.exit(SecondaryPairing.run(installer=args.installer))
             parser.error(f"node {args.node_command} is not available in this build")
         if args.command == _ARG_ADMIN_EXEC:
             from dreamference.admin.runner import AdminRunner

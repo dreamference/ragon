@@ -1944,5 +1944,7 @@
   "app.projectText.files": "{count, plural, one {# फाइल} other {# फाइल्स}}",
   "app.projectText.tooLarge": "{name} {limit} MB पेक्षा मोठी आहे, म्हणून जोडली नाही.",
   "app.projectText.tooMany": "एका वेळी जास्तीत जास्त {max} फाइल्स जोडता येतात.",
-  "app.projectText.notAdded": "प्रोजेक्ट तयार झाला, पण {count, plural, one {# फाइल जोडली गेली नाही} other {# फाइल्स जोडल्या गेल्या नाहीत}}."
+  "app.projectText.notAdded": "प्रोजेक्ट तयार झाला, पण {count, plural, one {# फाइल जोडली गेली नाही} other {# फाइल्स जोडल्या गेल्या नाहीत}}.",
+  "admin.shell.en.serverResidentSessions": "मेमरीमधील सेशन्स",
+  "admin.shell.en.serverActiveRequests": "सक्रिय विनंत्या"
 }

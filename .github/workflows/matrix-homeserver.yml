@@ -3,7 +3,7 @@ name: Matrix homeserver lifecycle
 on:
   pull_request:
   push:
-    branches: [main, 'next/*']
+    branches: [main, 'next/*', r12/830-early]
 
 permissions:
   contents: read
@@ -33,6 +33,34 @@ jobs:
           export XDG_RUNTIME_DIR="/run/user/$(id -u)"
           export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
           bash scripts/messenger_live/matrix_homeserver.sh
+      - name: Require the lifecycle test to reject first-start and restart regressions
+        if: github.ref == 'refs/heads/r12/830-early'
+        env:
+          RAGON_MATRIX_DISPOSABLE: "1"
+        run: |
+          set -euo pipefail
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+          source_file=dreamference/chat/matrix_homeserver.py
+          proof_dir=$(mktemp -d)
+          cp -- "$source_file" "$proof_dir/original"
+          trap 'cp -- "$proof_dir/original" "$source_file"; rm -rf -- "$proof_dir"' EXIT
+
+          expect_failure() {
+            local expected=$1
+            if bash scripts/messenger_live/matrix_homeserver.sh > "$proof_dir/output" 2>&1; then
+              echo "The lifecycle test accepted a regression"
+              exit 1
+            fi
+            tail -n 16 "$proof_dir/output"
+            grep -Fq -- "$expected" "$proof_dir/output"
+            cp -- "$proof_dir/original" "$source_file"
+          }
+
+          sed -i 's/"inspect", "--type", "container", MATRIX_CONTAINER/"inspect", MATRIX_CONTAINER/' "$source_file"
+          expect_failure "The homeserver is not answering"
+          sed -i 's/"--restart",/"--label",/' "$source_file"
+          expect_failure "expected Docker restart policy unless-stopped (got no)"
 
   bridge-room:
     # A second runner: the proof uses the same fixed container and network names.

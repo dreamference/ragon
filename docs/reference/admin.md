@@ -566,6 +566,10 @@ Clear an account's sign-in lock.
 
 Advertise this machine on the local network so clients find it with no address typed.
 
+#### `ragon-admin node features`
+
+List this node's feature switches as JSON.
+
 #### `ragon-admin node user`
 
 Manage the accounts of this primary node.

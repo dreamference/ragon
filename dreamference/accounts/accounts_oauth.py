@@ -86,6 +86,8 @@ from dreamference.accounts.accounts_usage import AccountsUsage
 from dreamference.accounts.refresh_rotation import RefreshRotation
 from dreamference.node.join_transport import (
     PAIRING_APPROVE_PATH,
+    PAIRING_COMPLETE_PATH,
+    PAIRING_PREPARE_PATH,
     PAIRING_REQUESTS_PATH,
     PAIRING_STATUS_PATH,
 )
@@ -242,9 +244,11 @@ class AccountsOauth:
             FEEDBACK_PATH: ((GET, POST), self.remote_policy.feedback_route),
             UPDATE_PATH: ((GET, POST), self.remote_policy.update_route),
             NODES_PATH: ((POST,), self.register_node),
-            PAIRING_REQUESTS_PATH: ((GET, POST), self.pairing_queue),
+            PAIRING_REQUESTS_PATH: ((GET, POST, DELETE), self.pairing_queue),
             PAIRING_STATUS_PATH: ((POST,), self.pairing_status),
             PAIRING_APPROVE_PATH: ((POST,), self.pairing_approve),
+            PAIRING_PREPARE_PATH: ((POST,), self.pairing_completion),
+            PAIRING_COMPLETE_PATH: ((POST,), self.pairing_completion),
             FORGEJO_CLIENTS_PATH: ((POST,), self.register_forgejo),
             BINDINGS_PATH: ((GET, POST), self.bindings_root),
             BINDINGS_PATH + "/redeem": ((POST,), self.redeem_binding),
@@ -409,7 +413,12 @@ class AccountsOauth:
         if self.query_has_secret(path):
             return self.unauthorized()
         # Pseudo-headers (as HTTP/2 has them, so no real header collides) carry what a route needs.
-        headers = {**headers, ":method": method, ":query": urllib.parse.urlsplit(path).query}
+        headers = {
+            **headers,
+            ":method": method,
+            ":query": urllib.parse.urlsplit(path).query,
+            ":path": route,
+        }
         headers[":source"] = AccountsSource.of(headers, self.limits.member_key)
         fixed = self.routes.get(route)
         if fixed is not None:
@@ -432,7 +441,13 @@ class AccountsOauth:
         headers: dict[str, str],
         body: bytes,
     ) -> Answer:
-        pairing_route = route in (PAIRING_REQUESTS_PATH, PAIRING_STATUS_PATH, PAIRING_APPROVE_PATH)
+        pairing_route = route in (
+            PAIRING_REQUESTS_PATH,
+            PAIRING_STATUS_PATH,
+            PAIRING_APPROVE_PATH,
+            PAIRING_PREPARE_PATH,
+            PAIRING_COMPLETE_PATH,
+        )
         if pairing_route and not self.pairing.enabled():
             return self.api_error(404, "unknown_url", "Node pairing requests are unavailable.")
         allowed, answer = fixed
@@ -1344,6 +1359,10 @@ class AccountsOauth:
                 return self.api_error(403, "forbidden", "An admin session is required.")
             return HTTPStatus.OK, {}, self.pairing.pending()
         fields = self.parse_body(headers, body) or {}
+        if headers[":method"] == DELETE:
+            if self.pairing.cancel(fields.get("receipt")):
+                return HTTPStatus.OK, {}, {"status": "cancelled"}
+            return self.api_error(404, "request_missing", "The pairing request is unavailable.")
         status, answer = self.pairing.submit(fields)
         if answer:
             return status, {}, answer
@@ -1369,6 +1388,17 @@ class AccountsOauth:
                 status, "approval_refused", "The pairing request was not approved."
             )
         return status, {}, {"status": "approved", "id": fields["id"]}
+
+    def pairing_completion(self, headers: dict[str, str], body: bytes) -> Answer:
+        """Prepares or completes an exact, receipt-bound approved pairing."""
+        fields = self.parse_body(headers, body) or {}
+        if headers[":path"] == PAIRING_PREPARE_PATH:
+            status, answer = self.pairing.prepare_completion(fields)
+        else:
+            status, answer = self.pairing.complete(fields)
+        if answer:
+            return status, {}, answer
+        return self.api_error(status, "completion_refused", "The pairing could not be completed.")
 
     def register_node(self, headers: dict[str, str], body: bytes) -> Answer:
         """`POST /ragon/v1/nodes`: creates a node's service account; a key only the first time.

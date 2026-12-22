@@ -52,7 +52,7 @@ def _stand_in_export(tmp_path: Path) -> Path:
 def test_constants_point_at_the_pinned_sources() -> None:
     """The export and the committed types are the paths the module documents."""
     assert EXPERIMENTAL_EXPORTS.name == "app-server-exports-experimental.json.zst"
-    assert "codex-rs" in EXPERIMENTAL_EXPORTS.parts
+    assert EXPERIMENTAL_EXPORTS.parent.name == "codex-patches"
     assert PROTOCOL_DIR.name == "protocol"
     assert PROTOCOL_DIR.parent.name == "src"
 

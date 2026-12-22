@@ -1,0 +1,24 @@
+/* Repeat's chosen days and its numbers (DESKTOP §16 B42). */
+.night-add .night-days { display: inline-flex; flex-wrap: wrap; gap: 2px 8px; align-items: center; font-size: 13px; }
+.night-add .night-days label { display: inline-flex; align-items: center; gap: 3px; }
+.night-add .night-days input, .night-add input.night-number { flex: none; min-width: 0; }
+.night-add input.night-number { width: 72px; }
+.night-status { font-size: 12px; padding: 1px 8px; border-radius: var(--radius-pill); background: var(--hover); color: var(--muted); }
+.night-status.done { background: var(--add); color: var(--add-text); }
+.night-status.failed, .night-status.stalled { background: var(--del); color: var(--del-text); }
+tr.unseen td:first-child { font-weight: 600; }
+.night-report { border: 1px solid var(--line); border-radius: var(--radius-md); padding: 8px 14px; background: var(--panel); font-size: 13px; }
+/* Scheduled's unread count and Mark all as read, and its archive search (DESKTOP §16 B41). */
+.night-inbox-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.night-inbox-head .count { margin-left: 6px; min-width: 18px; padding: 0 5px; border-radius: var(--radius-pill); background: var(--accent); color: var(--on-accent); font-size: 11px; font-weight: 500; }
+tr.unseen td:first-child .link-button::before { content: ""; display: inline-block; width: 6px; height: 6px; margin-right: 6px; border-radius: 50%; background: var(--accent); vertical-align: middle; }
+.night-archive input[type="search"] { width: 100%; margin: 4px 0 8px; }
+.settings-button { margin-top: 8px; }
+.dialog-backdrop { position: fixed; inset: 0; z-index: 30; background: var(--scrim); display: flex; align-items: flex-start; justify-content: center; padding-top: 10vh; }
+.dialog > header { display: flex; align-items: center; justify-content: space-between; }
+.dialog h2 { margin: 0; font-size: 17px; font-weight: 600; }
+.dialog h3 { margin: 16px 0 6px; font-size: 13px; font-weight: 500; color: var(--muted); }
+.dialog fieldset { border: 1px solid var(--line); border-radius: var(--radius-md); margin: 0 0 10px; padding: 8px 12px 10px; display: flex; flex-direction: column; gap: 6px; }
+.dialog legend { padding: 0 4px; font-weight: 500; }
+.dialog label { display: flex; gap: 8px; align-items: center; }
+

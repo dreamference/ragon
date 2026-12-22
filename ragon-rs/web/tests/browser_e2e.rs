@@ -1,4 +1,4 @@
-//! The shipped sign-in and Account pages in a real browser (fake-tests audit rows 54-59): a real
+//! The shipped sign-in and Account pages in a real browser (fake-tests audit rows 54–61): a real
 //! Chromium submits the real forms of a real `ragon web` server, which talks to the real accounts
 //! service (the Python service, its real store and its real signing key), and
 //! `scripts/qa/web_browser_e2e_drive.mjs` judges what the accounts service and the server hold
@@ -21,6 +21,8 @@ use std::process::Child;
 use std::process::Command;
 use std::process::Stdio;
 
+use axum::http::{HeaderMap, header};
+use ragon_web_server::admin::ask;
 use ragon_web_server::auth;
 use ragon_web_server::server;
 use ragon_web_server::server::Config;
@@ -91,6 +93,24 @@ fn start_accounts(dir: &Path, store: &Path, port: u16) -> Accounts {
     panic!("the accounts service never listened on {port}");
 }
 
+/// A synthetic completion for a real Ask Admin turn. Inference is outside the sign-out check.
+async fn start_ask_fixture(server: &Server) -> tokio::task::JoinHandle<()> {
+    use axum::{Router, routing::{get, post}};
+
+    // A string body with its type: the crate takes axum without the `json` feature.
+    let reply = |body: Value| ([(header::CONTENT_TYPE, "application/json")], body.to_string());
+
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    server.admin.set_parts(move |parts| parts.ask_model = addr);
+    let router = Router::new()
+        .route("/v1/models", get(move || async move { reply(json!({ "data": [{ "id": "test-model" }] })) }))
+        .route("/v1/chat/completions", post(move || async move {
+            reply(json!({ "choices": [{ "message": { "content": r#"{"answer":"Use the Accounts page."}"# } }] }))
+        }));
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() })
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "needs Chromium and playwright: run by the release check with --ignored"]
 async fn the_signin_and_account_pages_work_in_a_real_browser_against_the_real_accounts_service() {
@@ -119,13 +139,14 @@ async fn the_signin_and_account_pages_work_in_a_real_browser_against_the_real_ac
         ..Config::for_test(&dir, dir.join("home").join(".ragon"), web_port)
     };
     let served = Server::new(config).unwrap();
+    let ask_fixture = start_ask_fixture(&served).await;
     // The account this `ragon web` serves, as a node's supervisor writes it.
     std::fs::write(
         served.config.state_dir.join("served-account.json"),
         json!({ "user_id": users["ann"]["user_id"], "username": "ann" }).to_string(),
     )
     .unwrap();
-    let codes: Vec<String> = (0..6).map(|_| auth::issue_login_code(&served.config.state_dir).unwrap()).collect();
+    let codes: Vec<String> = (0..7).map(|_| auth::issue_login_code(&served.config.state_dir).unwrap()).collect();
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", web_port)).await.unwrap();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let serving = tokio::spawn(server::serve(served.clone(), vec![listener], async move {
@@ -134,6 +155,8 @@ async fn the_signin_and_account_pages_work_in_a_real_browser_against_the_real_ac
 
     let mut cat = users["cat"].clone();
     cat["new_password"] = json!("cat-replacement-password");
+    let mut dee = users["dee"].clone();
+    dee["new_password"] = json!("dee-replacement-password");
     let config = json!({
         "url": format!("http://127.0.0.1:{web_port}"),
         "accounts": format!("http://127.0.0.1:{accounts_port}"),
@@ -141,9 +164,11 @@ async fn the_signin_and_account_pages_work_in_a_real_browser_against_the_real_ac
         "codes": codes,
         "ann": users["ann"],
         "cat": cat,
+        "dee": dee,
     });
     let state = served.clone();
     let users = users.clone();
+    let runtime = tokio::runtime::Handle::current();
     let verdict = tokio::task::spawn_blocking(move || {
         let mut child = Command::new(env("RAGON_BROWSER_E2E_NODE").unwrap_or_else(|| "node".to_string()))
             .arg(repo_root().join("scripts/qa/web_browser_e2e_drive.mjs"))
@@ -156,6 +181,7 @@ async fn the_signin_and_account_pages_work_in_a_real_browser_against_the_real_ac
         writeln!(stdin, "{config}").unwrap();
         let mut checks: Vec<(String, bool, String)> = Vec::new();
         let mut finished = false;
+        let mut attach_events = None;
         let grant_detail = regex::Regex::new(r"^status=[0-9]{3} token_present=(true|false)$").unwrap();
         for line in std::io::BufReader::new(child.stdout.take().unwrap()).lines() {
             let line = line.unwrap();
@@ -163,6 +189,39 @@ async fn the_signin_and_account_pages_work_in_a_real_browser_against_the_real_ac
             if let Some(name) = seen.get("probe").and_then(Value::as_str) {
                 let value = match name {
                     "has_session" => json!(state.login.has_session()),
+                    "app_refreshed" => {
+                        let reply = runtime.block_on(state.login.refresh_answer(json!(1)));
+                        json!(reply["result"]["chatgptAccountId"] == users["ann"]["user_id"]
+                            && reply["result"]["accessToken"].as_str().is_some_and(|token| !token.is_empty()))
+                    }
+                    "watch_attach" => {
+                        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+                        state.login.register(u64::MAX, tx);
+                        let initial_handoff = rx.try_recv().is_ok();
+                        attach_events = Some(rx);
+                        json!(initial_handoff)
+                    }
+                    "attached_successor" => {
+                        // Only a new login RPC after reopening /signin counts as reattachment.
+                        state.login.forget(u64::MAX);
+                        let mut rx = attach_events.take().expect("watch for attach before reloading");
+                        let login = rx.try_recv().ok().and_then(|message| {
+                            serde_json::from_str::<Value>(message.to_text().ok()?).ok()
+                        });
+                        json!(login.is_some_and(|rpc| {
+                            rpc["method"] == "account/login/start"
+                                && rpc["params"]["chatgptAccountId"] == users["ann"]["user_id"]
+                                && seen["token"].is_string()
+                                && rpc["params"]["accessToken"] == seen["token"]
+                        }))
+                    }
+                    "ask_history_size" => {
+                        let mut headers = HeaderMap::new();
+                        let token = seen["token"].as_str().filter(|token| !token.is_empty())
+                            .expect("an Ask history probe needs the signed-in browser's credential");
+                        headers.insert(header::AUTHORIZATION, format!("Bearer {token}").parse().unwrap());
+                        json!(state.admin.conversations.history(&ask::session_of(&headers)).len())
+                    }
                     who if who.starts_with("serve:") => {
                         let user = &users[&who["serve:".len()..]];
                         let file = state.config.state_dir.join(server::SERVED_ACCOUNT);
@@ -195,12 +254,13 @@ async fn the_signin_and_account_pages_work_in_a_real_browser_against_the_real_ac
     .unwrap();
     let _ = stop.send(());
     let _ = serving.await;
+    ask_fixture.abort();
 
     let (checks, finished) = verdict;
     assert!(finished, "the driver did not reach its end");
     let failed: Vec<_> = checks.iter().filter(|(_, ok, _)| !ok).collect();
     assert!(failed.is_empty(), "failed: {failed:#?}");
-    for row in ["54 ", "55 ", "56 ", "57 ", "58 ", "59 "] {
+    for row in ["54 ", "55 ", "56 ", "57 ", "58 ", "59 ", "60 ", "61 "] {
         assert!(checks.iter().any(|(name, ok, _)| *ok && name.starts_with(row)), "no passing check for audit row {row}");
     }
 }
