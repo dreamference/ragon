@@ -445,6 +445,7 @@ fn has_extra_words(args: &[String]) -> bool {
             Some("allow") => return false,
             Some("disallow" | "remove") => 4,
             Some("members") => 6,
+            Some("history" | "log") => 5,
             _ => 3,
         },
         (Some("kakao"), Some("relay")) => 3,
@@ -2472,6 +2473,8 @@ approval_timeout_s = 81
         assert!(!has_extra_words(&words("wecom add fixture_member")));
         assert!(has_extra_words(&words("wecom add fixture_member other_fixture")));
         assert!(!has_extra_words(&words("wecom group allow g1")));
+        assert!(!has_extra_words(&words("wecom group history g1 20")));
+        assert!(has_extra_words(&words("wecom group log g1 20 more")));
         assert!(!has_extra_words(&words("wecom group allow g1 Team Name")));
         assert!(!has_extra_words(&words("wecom group list")));
         assert!(has_extra_words(&words("wecom group list now")));

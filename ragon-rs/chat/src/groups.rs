@@ -79,7 +79,7 @@ fn invalid_store() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "invalid group store or audit record")
 }
 
-fn private_file(path: &Path, options: &mut OpenOptions) -> io::Result<File> {
+pub(crate) fn private_file(path: &Path, options: &mut OpenOptions) -> io::Result<File> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -363,7 +363,7 @@ impl Groups {
 pub const MESSENGERS: [&str; 5] = ["telegram", "discord", "matrix", "signal", "wecom"];
 
 /// The usage of the group commands.
-pub const GROUP_USAGE: &str = "Usage: ragon chat <messenger> group allow <group> [name] | disallow <group> | list | members add <group> <user> | members remove <group> <user> | members list <group>";
+pub const GROUP_USAGE: &str = "Usage: ragon chat <messenger> group allow <group> [name] | disallow <group> | list | members add <group> <user> | members remove <group> <user> | members list <group> | history <group> [count] | log <group> [count]";
 
 /// Runs one `ragon chat <messenger> group ...` command (`words` are what follows `group`) against
 /// the audited store: the one entry the CLI and the Admin UI's group controls share, so every
@@ -416,6 +416,24 @@ pub fn run_command(dir: &Path, messenger: &str, words: &[String]) -> (i32, Strin
             (None, _) => usage(),
             (_, Err(err)) => failed(err),
         },
+        ["history" | "log", group, count @ ..] => {
+            let count = match count {
+                [] => Some(crate::grouplog::SHOWN),
+                [count] => ragon_web_server::ascii_uint::<usize>(count).filter(|n| (1..=crate::grouplog::SHOWN_MAX).contains(n)),
+                _ => None,
+            };
+            let (Some(chat), Some(count)) = (key(group), count) else { return usage() };
+            let rows = if args[0] == "history" {
+                crate::grouplog::history(dir, &chat, count, crate::store::now_secs())
+            } else {
+                crate::grouplog::admin_log(dir, &chat, count)
+            };
+            match rows {
+                Ok(rows) if rows.is_empty() => (0, format!("Nothing is recorded for {chat}.")),
+                Ok(rows) => (0, rows.iter().map(crate::grouplog::line).collect::<Vec<_>>().join("\n")),
+                Err(err) => (1, format!("The records could not be read: {err}")),
+            }
+        }
         _ => usage(),
     }
 }
@@ -673,6 +691,30 @@ mod tests {
         std::fs::write(dir.join("groups.json"), "garbage").unwrap();
         assert_eq!(run_command(&dir, "telegram", &words(&["allow", "-5"])).0, 1);
         assert_eq!(run_command(&dir, "telegram", &words(&["list"])).0, 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_history_and_the_log_are_read_with_a_command() {
+        let dir = std::env::temp_dir().join(format!("ragon-groups-records-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let run = |text: &str| run_command(&dir, "telegram", &text.split_whitespace().map(str::to_string).collect::<Vec<_>>());
+        assert_eq!(run("history -100"), (0, "Nothing is recorded for telegram:-100.".to_string()));
+        assert_eq!(run("allow -100 Room").0, 0);
+        let now = crate::store::now_secs();
+        crate::grouplog::record(&dir, now, "telegram:-100", "42", "member", crate::grouplog::Way::In, "what is new?");
+        crate::grouplog::record(&dir, now, "telegram:-100", "42", "member", crate::grouplog::Way::Out, "nothing");
+        crate::grouplog::refusal(&dir, now, "telegram:-100", "9", "not-a-member");
+        let (code, shown) = run("history telegram:-100");
+        assert_eq!(code, 0);
+        let lines: Vec<&str> = shown.lines().collect();
+        assert!(lines.len() == 2 && lines[0].ends_with("member 42: what is new?") && lines[1].ends_with("answer to 42: nothing"), "{shown}");
+        assert_eq!(run("history -100 1").1.lines().count(), 1);
+        let (code, log) = run("log -100");
+        assert!(code == 0 && log.lines().count() == 2 && log.contains("allow") && log.ends_with("refusal not-a-member 9"), "{log}");
+        for bad in ["history", "log", "history -100 0", "history -100 1001", "log -100 x", "log -100 5 6"] {
+            assert_eq!(run(bad).0, 2, "{bad}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

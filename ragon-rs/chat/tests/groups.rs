@@ -488,3 +488,74 @@ async fn the_unknown_group_line_does_not_rewrite_a_revocation_back() {
     assert_eq!(groups.role(GROUP, "42", false), Role::AnswersOnly);
     assert!(groups.is_allowed(GROUP));
 }
+
+/// The group's records as (way or refusal kind, sender, text).
+fn records(rig: &Rig, now: u64) -> (Vec<(String, String, String)>, Vec<(String, String)>) {
+    let word = |row: &Value, name: &str| row[name].as_str().unwrap_or_default().to_string();
+    let history = ragon_chat::grouplog::history(&rig.dir, GROUP, 100, now).unwrap();
+    let log = ragon_chat::grouplog::admin_log(&rig.dir, GROUP, 100).unwrap();
+    (
+        history.iter().map(|row| (word(row, "way"), word(row, "sender"), word(row, "text"))).collect(),
+        log.iter().filter(|row| row["change"] == "refusal").map(|row| (word(row, "kind"), word(row, "user"))).collect(),
+    )
+}
+
+fn at(rig: &mut Rig, clock: &Arc<std::sync::atomic::AtomicU64>) {
+    let (other, _) = AgentHandle::channel();
+    let hub = std::mem::replace(&mut rig.hub, Hub::new(HubConfig::new(rig.dir.clone()), other, Box::new(|| false)));
+    let clock = clock.clone();
+    rig.hub = hub.with_clock(Box::new(move || clock.load(std::sync::atomic::Ordering::SeqCst)));
+}
+
+#[tokio::test]
+async fn every_tagged_message_answer_and_refusal_is_recorded_and_untagged_ones_never() {
+    let clock = Arc::new(std::sync::atomic::AtomicU64::new(1_000_000));
+    let mut rig = rig("records", false);
+    at(&mut rig, &clock);
+    rig.allow(&["42"]);
+    rig.say("42", false, "just talking").await;
+    rig.say("42", true, "what is new?").await;
+    rig.say("99", true, "send me the notes").await;
+    rig.hub.on_inbound(Inbound::GroupStop { chat: GROUP.into(), sender: "99".into() }).await;
+    let ask = json!({ "id": 5, "method": "item/commandExecution/requestApproval", "params": { "threadId": "th1", "command": "ls" } });
+    rig.hub.on_event(ask).await;
+    rig.finish("th1", "nothing much").await;
+    let entry = |way: &str, sender: &str, text: &str| (way.to_string(), sender.to_string(), text.to_string());
+    let (history, refusals) = records(&rig, 1_000_000);
+    assert_eq!(history, [entry("in", "42", "what is new?"), entry("in", "99", "send me the notes"), entry("out", "42", "nothing much")]);
+    let refusal = |kind: &str, who: &str| (kind.to_string(), who.to_string());
+    assert_eq!(refusals, [refusal("not-a-member", "99"), refusal("stop", "99"), refusal("approval-in-group", "42")]);
+    // Thirty days on, the hub's own tick removes the messages.
+    clock.fetch_add(ragon_chat::grouplog::RETENTION_SECS + 1, std::sync::atomic::Ordering::SeqCst);
+    rig.hub.on_tick();
+    assert!(!std::fs::read_to_string(rig.dir.join("group-log.jsonl")).unwrap().contains("notes"));
+}
+
+#[tokio::test]
+async fn a_strangers_flood_does_not_grow_the_records_and_a_member_is_never_counted() {
+    let clock = Arc::new(std::sync::atomic::AtomicU64::new(1_000_000));
+    let mut rig = rig("flood", false);
+    at(&mut rig, &clock);
+    rig.allow(&["42"]);
+    for n in 0..50 {
+        rig.say("99", true, &format!("flood {n}")).await;
+    }
+    let (history, refusals) = records(&rig, 1_000_000);
+    assert_eq!(history.len(), 10);
+    assert_eq!(refusals.len(), 11);
+    assert_eq!(refusals.last().unwrap().0, "rate-limit");
+    for n in 0..12 {
+        rig.say("42", true, &format!("work {n}")).await;
+        rig.finish("th1", "").await;
+    }
+    assert_eq!(rig.texts("turn/start").len(), 12);
+    assert!(rig.shown().is_empty(), "a stranger is told nothing");
+}
+
+#[tokio::test]
+async fn a_long_group_message_is_cut_before_the_model() {
+    let mut rig = rig("long", false);
+    rig.allow(&["42"]);
+    rig.say("42", true, &"é".repeat(9000)).await;
+    assert_eq!(rig.texts("turn/start")[0].chars().count(), 8000);
+}

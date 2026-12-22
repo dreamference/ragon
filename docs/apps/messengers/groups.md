@@ -35,3 +35,19 @@ Group messages use their own conversation. Each change to the allow-list or name
 recorded in the group administration log, which contains IDs and actions. To remove one
 member, use `ragon chat wecom group members remove <chatid> <userid>`. To remove the group, use
 `ragon chat wecom group remove <chatid>`.
+
+## Read what happened in a group
+
+Ragon records each message that tags the bot, and its answer, with the sender's ID and role. It
+never records other messages. Messages over 30 days old are not shown, and the running bridge
+deletes them.
+
+```text
+ragon chat <messenger> group history <group> [count]
+ragon chat <messenger> group log <group> [count]
+```
+
+`history` shows the messages and answers. `log` shows your changes to the group and what Ragon
+refused: a message or a stop from someone you have not named, and an approval request from a group
+task. Both show the newest 50 lines, or up to 1,000 with a count. A flood of messages from people you
+have not named is counted once an hour instead of recorded line by line.
