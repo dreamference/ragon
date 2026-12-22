@@ -33,6 +33,7 @@ const OWNER: &str = "@owner:node.tail.ts.net";
 struct Strict {
     refused: Arc<Mutex<Vec<String>>>,
     ok: Arc<Mutex<Vec<String>>>,
+    syncs: Arc<Mutex<std::collections::VecDeque<Value>>>,
 }
 
 fn user_id(value: &Value) -> bool {
@@ -63,7 +64,11 @@ fn check(method: &Method, uri: &Uri, headers: &HeaderMap, body: &Bytes) -> Resul
     }
     if path == "/_matrix/client/v3/createRoom" && method == Method::POST {
         let body = json_body()?;
-        if !["private_chat", "public_chat", "trusted_private_chat"].contains(&body["preset"].as_str().unwrap_or("private_chat")) {
+        let preset = match body.get("preset") {
+            None => "private_chat",
+            Some(value) => value.as_str().ok_or_else(|| bad("preset is a string"))?,
+        };
+        if !["private_chat", "public_chat", "trusted_private_chat"].contains(&preset) {
             return Err(bad("unknown preset"));
         }
         if body.get("is_direct").is_some_and(|v| !v.is_boolean()) || body.get("name").is_some_and(|v| !v.is_string()) {
@@ -75,6 +80,8 @@ fn check(method: &Method, uri: &Uri, headers: &HeaderMap, body: &Bytes) -> Resul
         return Ok(json!({ "room_id": "!dm:node.tail.ts.net" }));
     }
     if let Some(room) = path.strip_prefix("/_matrix/client/v3/join/") {
+        let room = percent(room);
+        let room = room.as_str();
         if method != Method::POST || !(room.starts_with('!') || room.starts_with('#')) {
             return Err(not_found());
         }
@@ -83,6 +90,9 @@ fn check(method: &Method, uri: &Uri, headers: &HeaderMap, body: &Bytes) -> Resul
     }
     if let Some(rest) = path.strip_prefix("/_matrix/client/v3/rooms/") {
         let (room, action) = rest.split_once('/').ok_or_else(not_found)?;
+        let room = percent(room);
+        let action = percent(action);
+        let action = action.as_str();
         if !room.starts_with('!') {
             return Err(not_found());
         }
@@ -136,7 +146,7 @@ fn check(method: &Method, uri: &Uri, headers: &HeaderMap, body: &Bytes) -> Resul
         if !filter.is_object() || !room["timeline"]["limit"].is_u64() || !room["timeline"]["types"].is_array() {
             return Err(bad("filter shape"));
         }
-        return Ok(json!({ "next_batch": "s1" }));
+        return Ok(Value::Null);
     }
     Err(not_found())
 }
@@ -162,6 +172,18 @@ async fn handle(State(strict): State<Strict>, method: Method, uri: Uri, headers:
     match check(&method, &uri, &headers, &body) {
         Ok(value) => {
             strict.ok.lock().unwrap().push(line);
+            let value = if value.is_null() {
+                let next = strict.syncs.lock().unwrap().pop_front();
+                match next {
+                    Some(body) => body,
+                    None => {
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                        json!({ "next_batch": "idle" })
+                    }
+                }
+            } else {
+                value
+            };
             (StatusCode::OK, value.to_string())
         }
         Err((status, text)) => {
@@ -184,7 +206,7 @@ async fn strict_server() -> (Strict, String) {
         .route("/_matrix/client/v1/media/download/{server}/{media}", axum::routing::get(media))
         .fallback(handle)
         .with_state(strict.clone());
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let root = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     (strict, root)
@@ -204,9 +226,14 @@ async fn the_strict_server_really_refuses_a_malformed_create_room_body() {
     let api = MatrixApi::new(&root, "bot-token");
     let bad = api.request(reqwest::Method::POST, "/_matrix/client/v3/createRoom", Some(json!({ "preset": "invalid_preset", "invite": [OWNER] })), Duration::from_secs(5)).await;
     assert_eq!(bad.unwrap_err().errcode, "M_BAD_JSON");
+    for preset in [json!(5), json!(null), json!(["private_chat"])] {
+        let body = json!({ "preset": preset, "invite": [OWNER] });
+        let refused = api.request(reqwest::Method::POST, "/_matrix/client/v3/createRoom", Some(body), Duration::from_secs(5)).await;
+        assert_eq!(refused.unwrap_err().errcode, "M_BAD_JSON", "a preset of the wrong type is refused");
+    }
     let unauth = MatrixApi::new(&root, "other").request(reqwest::Method::GET, "/_matrix/client/v3/account/whoami", None, Duration::from_secs(5)).await;
     assert_eq!(unauth.unwrap_err().errcode, "M_MISSING_TOKEN");
-    assert_eq!(strict.refused.lock().unwrap().len(), 2);
+    assert_eq!(strict.refused.lock().unwrap().len(), 5);
 }
 
 #[tokio::test]
@@ -238,15 +265,38 @@ async fn every_request_the_adapter_builds_is_accepted_by_the_strict_homeserver()
     }
 }
 
+/// The loop runs real sync answers (an invite, a text turn, a refused encrypted room, a stranger's
+/// invite, an unpaired sender) against the strict homeserver and the adapter's outcomes are read.
 #[tokio::test]
-async fn the_bridge_loop_opens_its_room_and_syncs_without_a_refusal() {
+async fn the_bridge_loop_handles_sync_events_without_a_refusal() {
+    const EVE: &str = "@eve:elsewhere";
+    const NEW: &str = "!new:node.tail.ts.net";
     let (strict, root) = strict_server().await;
     let dir = setup("loop", &root);
-    let (hub, _inbound) = mpsc::unbounded_channel();
+    let member = |sender: &str| json!({ "type": "m.room.member", "state_key": BOT, "sender": sender, "content": { "membership": "invite" } });
+    let invites = json!({ "next_batch": "s2", "rooms": { "invite": {
+        NEW: { "invite_state": { "events": [member(OWNER)] } },
+        "!eve:elsewhere": { "invite_state": { "events": [member(EVE)] } },
+    } } });
+    let text = |room: &str, sender: &str, body: &str, state: Value| json!({ "next_batch": "s3", "rooms": { "join": { room: {
+        "summary": { "m.joined_member_count": 2 },
+        "state": { "events": state },
+        "timeline": { "events": [{ "type": "m.room.message", "sender": sender, "event_id": "$m", "content": { "msgtype": "m.text", "body": body } }] },
+    } } } });
+    {
+        let mut queue = strict.syncs.lock().unwrap();
+        queue.push_back(json!({ "next_batch": "s1" }));
+        queue.push_back(invites);
+        queue.push_back(text("!dm:node.tail.ts.net", OWNER, "a question", json!([])));
+        queue.push_back(text("!enc:node.tail.ts.net", OWNER, "secret", json!([{ "type": "m.room.encryption", "state_key": "", "content": {} }])));
+        queue.push_back(text("!dm:node.tail.ts.net", "@bob:node.tail.ts.net", "hello", json!([])));
+    }
+    let (hub, mut inbound) = mpsc::unbounded_channel();
     let (syncer, _) = ragon_chat::matrix::pair_for_tests(MatrixApi::new(&root, "bot-token"), dir.clone(), BOT, hub);
     let task = tokio::spawn(syncer.run());
-    for _ in 0..200 {
-        if MatrixState::load(&dir).rooms.contains_key(OWNER) && MatrixState::load(&dir).next_batch.is_some() {
+    let seen = |needle: &str| strict.ok.lock().unwrap().iter().any(|line| line.contains(needle));
+    for _ in 0..300 {
+        if seen("!enc:node.tail.ts.net/leave") && seen("/leave") && MatrixState::load(&dir).rooms.contains_key(OWNER) {
             break;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -257,4 +307,35 @@ async fn the_bridge_loop_opens_its_room_and_syncs_without_a_refusal() {
     let state = MatrixState::load(&dir);
     assert_eq!(state.rooms.get(OWNER).map(String::as_str), Some("!dm:node.tail.ts.net"), "the room was not created");
     assert!(state.next_batch.is_some());
+    // The allowed user's invite is joined, a stranger's refused, the encrypted room left with a notice.
+    assert!(seen(&format!("POST /_matrix/client/v3/join/{NEW}")), "invite not joined");
+    assert!(seen("POST /_matrix/client/v3/rooms/!eve:elsewhere/leave"), "stranger's invite not refused");
+    assert!(seen("POST /_matrix/client/v3/rooms/!enc:node.tail.ts.net/leave"), "encrypted room not left");
+    assert!(seen("PUT /_matrix/client/v3/rooms/!enc:node.tail.ts.net/send/m.room.message/"), "no notice in the encrypted room");
+    // The text turn reaches the hub; the unpaired sender (not allowed) does not, and the encrypted one neither.
+    assert_eq!(inbound.try_recv().unwrap(), Inbound::Text { chat: "matrix:!dm:node.tail.ts.net".into(), text: "a question".into() });
+    assert!(inbound.try_recv().is_err());
+}
+
+/// In-room `/pair` with a code-shaped text from an allowed but unbound sender reaches the accounts
+/// redemption (unreachable here: no primary), answered by a well-formed notice the server accepts.
+#[tokio::test]
+async fn an_unbound_sender_gets_an_accepted_notice_for_a_pairing_code() {
+    const BOB: &str = "@bob:node.tail.ts.net";
+    let (strict, root) = strict_server().await;
+    let dir = setup("pair", &root);
+    let config = json!({ "homeserver": root, "server_name": "node.tail.ts.net", "user_id": BOT, "access_token": "bot-token", "allowed": [OWNER, BOB] });
+    write_private(&MatrixConfig::path(&dir), &config.to_string()).unwrap();
+    let config = MatrixConfig::load(&dir).unwrap();
+    let (hub, mut inbound) = mpsc::unbounded_channel();
+    let (syncer, _) = ragon_chat::matrix::pair_for_tests(MatrixApi::new(&root, "bot-token"), dir, BOT, hub);
+    let body = json!({ "next_batch": "s3", "rooms": { "join": { "!bob:node.tail.ts.net": {
+        "summary": { "m.joined_member_count": 2 },
+        "timeline": { "events": [{ "type": "m.room.message", "sender": BOB, "event_id": "$m", "content": { "msgtype": "m.text", "body": "/pair K7Q2XM" } }] },
+    } } } });
+    syncer.handle(&config, &body, false).await;
+    assert!(inbound.try_recv().is_err(), "an unpaired sender's text never reaches the hub");
+    assert!(strict.refused.lock().unwrap().is_empty(), "refused: {:?}", strict.refused.lock().unwrap());
+    let ok = strict.ok.lock().unwrap().join("\n");
+    assert!(ok.contains("PUT /_matrix/client/v3/rooms/!bob:node.tail.ts.net/send/m.room.message/"), "no notice answered the code: {ok}");
 }

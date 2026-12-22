@@ -919,3 +919,4 @@
 /scripts/admin_style_shots.mjs                    @dreamference/quality
 /desktop/electron/e2e/admin-style-shots.e2e.ts    @dreamference/desktop
 /scripts/admin_style_app_shots.sh                 @dreamference/quality
+/ragon-rs/chat/tests/matrix_contract.rs            @dreamference/messengers
