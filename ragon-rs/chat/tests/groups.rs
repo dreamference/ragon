@@ -10,6 +10,7 @@ use ragon_chat::agent::AgentHandle;
 use ragon_chat::bindings::Binding;
 use ragon_chat::bindings::Bindings;
 use ragon_chat::groups::Change;
+use ragon_chat::groups::Folder;
 use ragon_chat::groups::Groups;
 use ragon_chat::groups::Role;
 use ragon_chat::hub::Hub;
@@ -55,6 +56,14 @@ impl Rig {
             assert!(Groups::apply(&self.dir, &Change::AddMember { chat: GROUP, user }).unwrap());
         }
     }
+    /// Gives the group a folder of that name, as `group folder set` does after `ragon web` made it.
+    fn set_folder(&self, name: &str) -> String {
+        let path = self.dir.join(name);
+        std::fs::create_dir_all(&path).unwrap();
+        let folder = Folder { repo: format!("fixture/{name}"), path: path.display().to_string() };
+        assert!(Groups::apply(&self.dir, &Change::SetFolder { chat: GROUP, folder: &folder }).unwrap());
+        folder.path
+    }
     async fn say(&mut self, sender: &str, tagged: bool, text: &str) {
         let message = Inbound::Group { chat: GROUP.into(), sender: sender.into(), tagged, text: text.into() };
         self.hub.on_inbound(message).await;
@@ -96,6 +105,9 @@ fn rig_tweaked(tag: &str, accounts: bool, airgapped: bool, tweak: impl FnOnce(&m
                 AgentCommand::Request { method, params, reply } => {
                     log.lock().unwrap().push((method.clone(), params.clone()));
                     let result = match method.as_str() {
+                        "thread/start" | "thread/resume" if params["cwd"].as_str().is_some_and(|cwd| cwd.ends_with("gone")) => {
+                            Err("a chat-work thread starts only in a checkout ragon web made for it".to_string())
+                        }
                         "thread/start" => {
                             threads += 1;
                             Ok(json!({ "thread": { "id": format!("th{threads}") } }))
@@ -602,4 +614,106 @@ async fn a_long_group_message_is_cut_before_the_model() {
     rig.allow(&["42"]);
     rig.say("42", true, &"é".repeat(9000)).await;
     assert_eq!(rig.texts("turn/start")[0].chars().count(), 8000);
+}
+
+#[tokio::test]
+async fn a_members_task_runs_in_the_groups_folder_and_never_carries_over_to_another() {
+    let mut rig = rig("folder", false);
+    rig.allow(&["42"]);
+    rig.say("42", true, "hello").await;
+    assert_eq!(rig.params("thread/start"), vec![json!({ "prompt": "chat" })], "no folder: a chat without files");
+    rig.finish("th1", "hi").await;
+    let first = rig.set_folder("one");
+    rig.say("42", true, "build it").await;
+    rig.finish("th2", "done").await;
+    rig.say("42", true, "again").await;
+    assert_eq!(rig.params("thread/start")[1..], [json!({ "prompt": "chat-work", "cwd": first })], "same folder, same thread");
+    // A message that waited for a task in the old folder is not run there or in the new one.
+    rig.say("42", true, "waiting").await;
+    let second = rig.set_folder("two");
+    rig.finish("th2", "done").await;
+    assert_eq!(rig.texts("turn/start"), ["hello", "build it", "again"]);
+    assert!(rig.shown().iter().any(|out| matches!(out, Outbound::Notice { text, .. } if text.contains("Send it again"))));
+    rig.say("42", true, "and now").await;
+    assert_eq!(rig.params("thread/start").last().unwrap()["cwd"], second);
+    assert_eq!(rig.params("turn/start").last().unwrap()["threadId"], "th3");
+    rig.finish("th3", "done").await;
+    assert!(Groups::apply(&rig.dir, &Change::ClearFolder { chat: GROUP }).unwrap());
+    rig.say("42", true, "chat again").await;
+    assert_eq!(rig.params("thread/start").last().unwrap(), &json!({ "prompt": "chat" }), "a cleared folder leaves no work thread behind");
+    rig.finish("th4", "ok").await;
+    // Not allowed and allowed again: the folder does not come back by itself.
+    rig.set_folder("two");
+    assert!(Groups::apply(&rig.dir, &Change::Disallow { chat: GROUP }).unwrap());
+    rig.allow(&["42"]);
+    assert_eq!(Groups::load(&rig.dir).folder(GROUP), None);
+}
+
+#[tokio::test]
+async fn a_restart_continues_the_task_thread_only_in_its_own_folder() {
+    let mut rig = rig("restart", false);
+    rig.allow(&["42"]);
+    let folder = rig.set_folder("one");
+    rig.say("42", true, "build it").await;
+    rig.finish("th1", "done").await;
+    let saved = ragon_chat::store::Threads::load(&rig.dir);
+    let thread = saved.chats[GROUP].recent.iter().find(|t| t.id == "th1").unwrap();
+    assert_eq!(thread.folder.as_deref(), Some(folder.as_str()));
+    // A new connection: the thread is resumed, in the same folder.
+    rig.hub.on_event(json!({ "method": ragon_chat::agent::CONNECTED })).await;
+    rig.say("42", true, "again").await;
+    assert_eq!(rig.params("thread/resume"), vec![json!({ "threadId": "th1" })]);
+    rig.finish("th1", "done").await;
+    rig.set_folder("two");
+    rig.hub.on_event(json!({ "method": ragon_chat::agent::CONNECTED })).await;
+    rig.say("42", true, "elsewhere").await;
+    assert_eq!(rig.params("thread/resume").len(), 1, "the other folder's thread is not resumed");
+    assert_eq!(rig.params("thread/start").len(), 2);
+}
+
+#[tokio::test]
+async fn a_folder_that_is_gone_starts_nothing_and_says_what_the_owner_does() {
+    let mut rig = rig("gone", false);
+    rig.allow(&["42"]);
+    rig.set_folder("gone");
+    rig.say("42", true, "build it").await;
+    assert!(rig.params("turn/start").is_empty());
+    let shown = rig.shown();
+    assert!(matches!(shown.as_slice(), [Outbound::Notice { text, .. }] if text.contains("group folder set")), "{shown:?}");
+}
+
+#[tokio::test]
+async fn the_folder_command_takes_a_repository_of_an_allowed_group_and_is_audited() {
+    use ragon_chat::groups::{run_command, set_folder};
+    let rig = rig("command", false);
+    let words = |line: &str| line.split_whitespace().map(str::to_string).collect::<Vec<_>>();
+    let asked = Mutex::new(Vec::new());
+    let path = rig.dir.join("checkout").display().to_string();
+    let open = |body: Value| {
+        asked.lock().unwrap().push(body);
+        std::future::ready(Ok(json!({ "cwd": path, "read_only": false })))
+    };
+    let (code, line) = set_folder(&rig.dir, "matrix", "!room:node", "team/site", open).await;
+    assert!(code == 1 && line.contains("not allowed") && asked.lock().unwrap().is_empty(), "no checkout for a group that is not allowed: {line}");
+    assert!(Groups::apply(&rig.dir, &Change::Allow { chat: "matrix:!room:node", name: "Project room" }).unwrap());
+    let (code, line) = set_folder(&rig.dir, "matrix", "!room:node", "team/site", open).await;
+    assert!(code == 0 && line.contains(&path), "{line}");
+    assert_eq!(*asked.lock().unwrap(), vec![json!({ "repo": "team/site", "bridge": "matrix", "chat": "!room:node" })]);
+    assert_eq!(set_folder(&rig.dir, "matrix", "!room:node", "team/site", open).await.0, 0, "again changes nothing");
+    let refused = |_: Value| std::future::ready(Err("Repository `team/none` is not in the forge listing.".to_string()));
+    let (code, line) = set_folder(&rig.dir, "matrix", "!room:node", "team/none", refused).await;
+    assert!(code == 1 && line.contains("not in the forge listing"), "{line}");
+    let odd = |_: Value| std::future::ready(Ok(json!({ "cwd": "../elsewhere" })));
+    assert_eq!(set_folder(&rig.dir, "matrix", "!room:node", "team/site", odd).await.0, 1);
+    for messenger in ["telegram", "discord", "wecom"] {
+        let (code, line) = set_folder(&rig.dir, messenger, "g1", "team/site", odd).await;
+        assert!(code == 2 && line.contains("no code"), "{messenger}: {line}");
+    }
+    assert_eq!(run_command(&rig.dir, "matrix", &words("folder show !room:node")), (0, format!("team/site {path}")));
+    assert_eq!(run_command(&rig.dir, "matrix", &words("list")), (0, "matrix:!room:node Project room".to_string()), "the list Admin reads is unchanged");
+    assert_eq!(run_command(&rig.dir, "matrix", &words("folder clear !room:node")).0, 0);
+    assert_eq!(run_command(&rig.dir, "matrix", &words("folder clear !room:node")).0, 1);
+    let (_, log) = run_command(&rig.dir, "matrix", &words("log !room:node"));
+    assert_eq!(log.matches("folder-set team/site").count(), 1, "{log}");
+    assert_eq!(log.matches("folder-clear").count(), 1, "{log}");
 }

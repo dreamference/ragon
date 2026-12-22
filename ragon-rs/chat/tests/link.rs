@@ -348,6 +348,113 @@ async fn a_chat_message_reaches_the_agent_through_ragon_web_an_approval_comes_ba
     serving.await.unwrap().unwrap();
 }
 
+/// A group's task through the real `ragon web`: its policy starts the work in the checkout it made
+/// for the group, and starts nothing in any other folder.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_groups_task_starts_only_in_the_checkout_ragon_web_made_for_it() {
+    use ragon_chat::groups::{Change, Folder, Groups};
+    use ragon_web_server::chat_repos::{CheckoutRecord, root_dir, save_index};
+    let scratch = scratch("group");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let codex_home = scratch.dir.join("home");
+    let state_dir = auth::state_dir(&codex_home);
+    let config = Config {
+        launch: Launch { ragon: fake_ragon(&scratch.dir), env: Vec::new(), log: state_dir.join("app-server.log") },
+        ..Config::for_test(&scratch.dir, codex_home.clone(), port)
+    };
+    let mut app_server = fake_app_server(&config.socket).await;
+    let server = Server::new(config).unwrap();
+    std::fs::write(state_dir.join("server.json"), json!({ "port": port }).to_string()).unwrap();
+    let serving = tokio::spawn(server::serve(server, vec![listener], std::future::pending()));
+
+    let group = "matrix:!room:node";
+    let checkout = root_dir(&codex_home).join("team/site/matrix-c1");
+    let other = scratch.dir.join("other");
+    std::fs::create_dir_all(&checkout).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    let record = CheckoutRecord {
+        thread: "c1".into(),
+        repo: "team/site".into(),
+        bridge: "matrix".into(),
+        chat: "!room:node".into(),
+        device: "owner".into(),
+        dir: checkout.display().to_string(),
+        branch: Some("phone/c1".into()),
+        base: "main".into(),
+        app_threads: Vec::new(),
+        read_only: false,
+        created: 1,
+        last_used: 1,
+    };
+    save_index(&codex_home, &[record]).unwrap();
+    let chat_dir = scratch.dir.join("chat");
+    let set = |path: &Path| {
+        let folder = Folder { repo: "team/site".into(), path: path.display().to_string() };
+        assert!(Groups::apply(&chat_dir, &Change::SetFolder { chat: group, folder: &folder }).unwrap());
+    };
+    assert!(Groups::apply(&chat_dir, &Change::Allow { chat: group, name: "Team" }).unwrap());
+    assert!(Groups::apply(&chat_dir, &Change::AddMember { chat: group, user: "43" }).unwrap());
+    set(&checkout);
+
+    let (agent, commands) = AgentHandle::channel();
+    let (link_tx, mut from_link) = mpsc::unbounded_channel::<Value>();
+    let (events_tx, events) = mpsc::unbounded_channel();
+    let (connected_tx, mut connected) = mpsc::unbounded_channel::<()>();
+    tokio::spawn(async move {
+        while let Some(event) = from_link.recv().await {
+            let is_connected = event["method"] == ragon_chat::agent::CONNECTED;
+            if events_tx.send(event).is_err() {
+                break;
+            }
+            if is_connected {
+                let _ = connected_tx.send(());
+            }
+        }
+    });
+    tokio::spawn(ragon_chat::agent::run_link(WebTarget { state: state_dir, ragon: None, key: None }, commands, link_tx));
+    let mut config = HubConfig::new(chat_dir.clone());
+    config.messenger_groups = true;
+    let mut hub = Hub::new(config, agent, Box::new(|| false));
+    let (out_tx, mut out) = mpsc::unbounded_channel();
+    hub.add_adapter("matrix", out_tx);
+    let (inbound, inbound_rx) = mpsc::unbounded_channel();
+    tokio::spawn(hub.run(inbound_rx, events));
+    let (frame, reply) = next_frame(&mut app_server).await;
+    assert_eq!(frame["method"], "initialize");
+    reply.send(json!({ "id": frame["id"], "result": {} })).unwrap();
+    assert_eq!(next_frame(&mut app_server).await.0["method"], "initialized");
+    connected_settled(&mut connected).await;
+
+    let say = |text: &str| inbound.send(Inbound::Group { chat: group.into(), sender: "43".into(), tagged: true, text: text.into() }).unwrap();
+    say("Fix the typo");
+    let (frame, reply) = next_frame(&mut app_server).await;
+    assert_eq!(frame["method"], "thread/start");
+    assert_eq!(frame["params"]["baseInstructions"], "COMPOSED:chat-work");
+    assert_eq!(frame["params"]["cwd"], json!(checkout));
+    assert_eq!(frame["params"]["approvalPolicy"], "on-request");
+    assert_eq!(frame["params"]["sandbox"], "workspace-write");
+    reply.send(json!({ "id": frame["id"], "result": { "thread": { "id": "thr-1" } } })).unwrap();
+    let (frame, reply) = next_frame(&mut app_server).await;
+    assert_eq!(frame["method"], "thread/name/set");
+    reply.send(json!({ "id": frame["id"], "result": {} })).unwrap();
+    let (frame, reply) = next_frame(&mut app_server).await;
+    assert_eq!(frame["method"], "turn/start");
+    reply.send(json!({ "id": frame["id"], "result": { "turn": { "id": "turn-1" } } })).unwrap();
+    reply.send(json!({ "method": "turn/completed", "params": { "threadId": "thr-1", "turn": { "id": "turn-1", "status": "completed" } } })).unwrap();
+    assert!(matches!(next_out(&mut out).await, Outbound::TurnEnded { .. }));
+
+    // A folder `ragon web` did not make: its policy refuses, and nothing reaches the agent.
+    set(&other);
+    say("And here");
+    match next_out(&mut out).await {
+        Outbound::Notice { text, .. } => assert!(text.contains("group folder set"), "{text}"),
+        other => panic!("expected the refusal, got {other:?}"),
+    }
+    assert!(app_server.try_recv().is_err());
+    serving.abort();
+}
+
 /// `ragon web` refusing a binding key's upgrade with 403 (the key's account is not the one this
 /// home belongs to): the link tells the hub once, fails the requests made meanwhile with a plain
 /// error, and does not loop on the refusal.

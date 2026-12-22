@@ -1072,8 +1072,14 @@ impl Hub {
         if !self.current_open_here(chat).await {
             return;
         }
-        let thread = match self.ensure_group_thread(chat, &group.name).await {
+        let folder = group.folder.as_ref().map(|folder| folder.path.as_str());
+        let thread = match self.ensure_group_thread(chat, &group.name, folder).await {
             Ok(thread) => thread,
+            // `ragon web` starts work only in a checkout it made and still has.
+            Err(err) if folder.is_some() && err.contains("chat-work") => {
+                self.notice(chat, "This group's folder is not there any more, so nothing was started. The owner sets it again on the primary with `ragon chat <messenger> group folder set <group> <organization>/<repository>`.");
+                return;
+            }
             Err(err) => {
                 self.notice(chat, format!("Ragon is not reachable right now: {err}"));
                 return;
@@ -1127,25 +1133,43 @@ impl Hub {
     }
 
     /// The group's one thread, on the node's own link (a group has no binding), named for the group.
-    async fn ensure_group_thread(&mut self, chat: &str, name: &str) -> Result<String, String> {
-        if let Some(thread) = self.current(chat) {
-            if !self.subscribed.contains(&thread) {
-                self.agent.request("thread/resume", json!({ "threadId": thread })).await?;
-                self.subscribed.insert(thread.clone());
+    /// With a folder it works there (GR-6); a thread started for another folder, or for none, is
+    /// never continued.
+    async fn ensure_group_thread(&mut self, chat: &str, name: &str, folder: Option<&str>) -> Result<String, String> {
+        if let Some(thread) = self.current(chat).filter(|thread| self.thread_folder(chat, thread) == folder) {
+            if self.subscribed.contains(&thread) {
+                return Ok(thread);
             }
-            return Ok(thread);
+            match self.agent.request("thread/resume", json!({ "threadId": thread })).await {
+                Ok(_) => {
+                    self.subscribed.insert(thread.clone());
+                    return Ok(thread);
+                }
+                // Its checkout was removed: a new thread starts in the one the folder names now.
+                Err(err) if folder.is_some() && err.contains("chat-work") => {}
+                Err(err) => return Err(err),
+            }
         }
-        let started = match self.agent.request("thread/start", json!({ "prompt": "chat" })).await {
-            Err(err) if err.contains("no prompt named") => self.agent.request("thread/start", json!({ "prompt": "ask" })).await?,
+        let start = match folder {
+            Some(folder) => json!({ "prompt": "chat-work", "cwd": folder }),
+            None => json!({ "prompt": "chat" }),
+        };
+        let started = match self.agent.request("thread/start", start).await {
+            Err(err) if folder.is_none() && err.contains("no prompt named") => self.agent.request("thread/start", json!({ "prompt": "ask" })).await?,
             other => other?,
         };
         let thread = started.pointer("/thread/id").and_then(Value::as_str).ok_or("thread/start named no thread")?.to_string();
         self.subscribed.insert(thread.clone());
         let name = thread_name(name);
         let _ = self.agent.request("thread/name/set", json!({ "threadId": thread, "name": name })).await;
-        self.threads.started(chat, ThreadRef { id: thread.clone(), name }, self.config.max_threads);
+        self.threads.started(chat, ThreadRef { id: thread.clone(), name, folder: folder.map(str::to_string) }, self.config.max_threads);
         self.save_threads(Some(chat));
         Ok(thread)
+    }
+
+    /// The folder `thread` of `chat` was started in for a group's tasks, if it was.
+    fn thread_folder(&self, chat: &str, thread: &str) -> Option<&str> {
+        self.threads.chats.get(chat)?.recent.iter().find(|t| t.id == thread)?.folder.as_deref()
     }
 
     /// The role the thread's running turn has (None in a one-to-one chat or when none runs).
@@ -1378,7 +1402,7 @@ impl Hub {
         if topic_of(chat).is_some() {
             self.send(Outbound::ThreadNamed { chat: chat.to_string(), name: name.clone() });
         }
-        self.threads.started(chat, ThreadRef { id: thread.clone(), name }, self.config.max_threads);
+        self.threads.started(chat, ThreadRef { id: thread.clone(), name, folder: None }, self.config.max_threads);
         self.save_threads(Some(chat));
         Ok(thread)
     }
@@ -1705,7 +1729,8 @@ impl Hub {
             }
             _ => {}
         }
-        if status == "completed" && wrote {
+        // Everyone in a group reads it: a file is never offered there.
+        if status == "completed" && wrote && turn.role.is_none() {
             self.offer_files(&chat, thread, turn.started_ms, &answer).await;
         }
         self.after_turn(&chat, thread).await;
@@ -2090,8 +2115,9 @@ impl Hub {
             if off_node(adapter_of(&notice.chat_key)) && self.airgapped {
                 continue;
             }
-            // The owner's link sees every chat's notices: only the owner's chats get theirs.
-            if !self.owner_bound(&notice.chat_key) {
+            // The owner's link sees every chat's notices: only the owner's chats get theirs, and a
+            // group is told of its checkout by its own task's answer.
+            if !self.owner_bound(&notice.chat_key) || Groups::load(&self.config.dir).is_allowed(&notice.chat_key) {
                 continue;
             }
             let chat = notice.chat_key.clone();
@@ -2417,6 +2443,11 @@ impl Hub {
             }
             let role = self.group_role(&group, &sender);
             if role != Role::Member {
+                continue;
+            }
+            // It waited for a task in a folder the group has no longer: it is not run there.
+            if Groups::load(&self.config.dir).folder(&group) != self.thread_folder(&group, thread) {
+                self.notice(&group, "This group's folder changed, so a waiting message was not sent. Send it again.");
                 continue;
             }
             // The air gap and the thread's own level are read again now, not when the message
