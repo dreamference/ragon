@@ -247,16 +247,6 @@ pub fn chat_flag(text: &str, key: &str) -> Option<bool> {
     None
 }
 
-/// Whether the node owner has opted into the early messenger group integrations.
-pub fn messenger_groups_enabled(config: &Path) -> bool {
-    crate::hooks::read_regular(config, 1024 * 1024, false)
-        .ok()
-        .and_then(|bytes| String::from_utf8(bytes).ok())
-        .and_then(|text| text.parse::<toml::Table>().ok())
-        .and_then(|table| table.get("features")?.get("messenger_groups")?.as_bool())
-        .unwrap_or(false)
-}
-
 /// The hub's settings: the defaults, with the user's `[chat]` values over them.
 pub fn hub_config(environment: &Environment) -> HubConfig {
     hub_config_in(&environment.user_config(), &environment.dir())
@@ -266,8 +256,10 @@ pub fn hub_config(environment: &Environment) -> HubConfig {
 pub fn hub_config_in(user_config_path: &Path, dir: &Path) -> HubConfig {
     let mut config = HubConfig::new(dir.to_path_buf());
     config.pair_interval = Duration::from_secs(2);
-    config.messenger_groups = messenger_groups_enabled(user_config_path);
     let text = std::fs::read_to_string(user_config_path).unwrap_or_default();
+    config.messenger_groups = text.parse::<toml::Table>().ok()
+        .and_then(|table| table.get("features")?.get("messenger_groups")?.as_bool())
+        .unwrap_or(false);
     if let Some(seconds) = chat_setting(&text, "approval_timeout_s") {
         config.approval_timeout = Duration::from_secs(seconds.max(30));
     }
