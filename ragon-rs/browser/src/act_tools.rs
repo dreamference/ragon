@@ -7719,4 +7719,194 @@ mod tests {
         stream.read_exact(&mut reply).unwrap();
         assert_eq!(reply, [turn::CHECK]);
     }
+
+    const EVERY_TOOL: [&str; 16] = [
+        "browser_open",
+        "browser_back",
+        "browser_snapshot",
+        "browser_find",
+        "browser_read",
+        "browser_wait_for",
+        "browser_tabs",
+        "browser_screenshot",
+        "browser_console",
+        "browser_close",
+        "browser_click",
+        "browser_type",
+        "browser_fill_form",
+        "browser_select",
+        "browser_press",
+        "browser_handoff",
+    ];
+
+    /// A session that counts browser launches, behind a gate that sees the air gap as `level`.
+    fn airgap_session(
+        level: impl Fn(Option<&str>) -> ragon_airgapped::Level + Send + Sync + 'static,
+    ) -> (
+        Arc<BrowserDispatcher<ConfigNavigationGate>>,
+        Arc<ActDispatcher>,
+        Arc<std::sync::atomic::AtomicUsize>,
+        tempfile::TempDir,
+    ) {
+        let dir = crate::downloads::canonical_tempdir();
+        let launches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = Arc::clone(&launches);
+        let session = BrowserSession::with_launcher(move |_| {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Err(io::Error::other("no browser in this test"))
+        });
+        let gate = ConfigNavigationGate::with_airgap_reader(
+            dir.path().to_path_buf(),
+            dir.path().join("req.toml"),
+            level,
+        );
+        let read_disp = Arc::new(BrowserDispatcher::with_session_and_gate(
+            dir.path().to_path_buf(),
+            session,
+            gate,
+        ));
+        (read_disp, Arc::new(ActDispatcher::new()), launches, dir)
+    }
+
+    #[test]
+    fn with_the_air_gap_on_from_the_start_every_tool_is_refused_and_nothing_starts() {
+        let (rd, ad, launches, dir) = airgap_session(|_| ragon_airgapped::Level::On);
+        let channel = channel_in(dir.path());
+        let _turn = FakeTurnOwner::start(&channel, "turn-1");
+        for tool in EVERY_TOOL {
+            let result = run_single_tool(
+                Arc::clone(&rd),
+                Arc::clone(&ad),
+                &channel,
+                "turn-1",
+                tool,
+                json!({"url": "file:///tmp/page.html", "ref": "e1", "element": "x", "text": "x", "key": "Enter"}),
+            );
+            let text = result["result"]["content"][0]["text"].as_str().unwrap();
+            assert!(text.contains("the browser is off while airgapped mode is on"), "{tool}: {text}");
+            assert_eq!(result["result"]["isError"], true, "{tool}");
+        }
+        assert_eq!(launches.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn the_air_gap_of_any_conversation_that_used_the_browser_refuses_all_of_them() {
+        // One server, one browser: a page another conversation opened must not stay usable.
+        let gap = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let live = Arc::clone(&gap);
+        let (rd, ad, _launches, dir) = airgap_session(move |thread| {
+            if thread == Some("thr-act") && live.load(std::sync::atomic::Ordering::SeqCst) {
+                ragon_airgapped::Level::On
+            } else {
+                ragon_airgapped::Level::Off
+            }
+        });
+        let channel = channel_in(dir.path());
+        let _turn = FakeTurnOwner::start(&channel, "turn-1");
+        let call = |thread: &str| {
+            let req = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+                "name": "browser_read", "arguments": {},
+                "_meta": {"threadId": thread,
+                    "x-codex-turn-metadata": {"thread_id": thread, "turn_id": "turn-1"}}}});
+            let mut out = Vec::new();
+            let (rd, ad) = (Arc::clone(&rd), Arc::clone(&ad));
+            run_with_elicitor(
+                format!("{req}\n").as_bytes(),
+                &mut out,
+                Some(channel.clone()),
+                Duration::from_secs(2),
+                |name, args, call| {
+                    rd.dispatch_read_tool(name, args, call)
+                        .or_else(|| ad.dispatch_act_tool(&rd, name, args, call))
+                        .unwrap()
+                },
+            )
+            .unwrap();
+            String::from_utf8(out).unwrap()
+        };
+        let refused = "the browser is off while airgapped mode is on";
+        assert!(!call("thr-act").contains(refused));
+        gap.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(call("thr-act").contains(refused));
+        assert!(call("thr-second").contains(refused));
+    }
+
+    #[test]
+    fn switching_the_air_gap_on_kills_a_clean_browser_while_a_page_is_loading() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        let dir = crate::downloads::canonical_tempdir();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        // A browser that starts and then never answers, as one loading a page does not.
+        let executable = dir.path().join("chromium");
+        std::fs::write(
+            &executable,
+            "#!/bin/bash\nIFS= read -r -d '' request <&3\nprintf '%s\\0' '{\"id\":1,\"result\":{\"protocolVersion\":\"1.3\"}}' >&4\nexec sleep 60\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let gap = Arc::new(AtomicBool::new(false));
+        let launches = Arc::new(AtomicUsize::new(0));
+        let kill = crate::clean::KillSwitch::default();
+        let launch_kill = kill.clone();
+        let (live, counted, home) = (Arc::clone(&gap), Arc::clone(&launches), dir.path().to_path_buf());
+        let mut session = BrowserSession::with_launcher(move |_| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            crate::clean::CleanBrowser::launch_with(&executable, &home, crate::clean::Mode::Headless, &launch_kill)
+                .map(BrowserRuntime::Clean)
+        });
+        session.kill = kill;
+        let gate = ConfigNavigationGate::with_airgap_reader(
+            dir.path().to_path_buf(),
+            dir.path().join("req.toml"),
+            move |_| {
+                if live.load(Ordering::SeqCst) {
+                    ragon_airgapped::Level::On
+                } else {
+                    ragon_airgapped::Level::Off
+                }
+            },
+        );
+        let rd = Arc::new(BrowserDispatcher::with_session_and_gate(
+            dir.path().to_path_buf(),
+            session,
+            gate,
+        ));
+        crate::read_tools::watch_airgap(Arc::downgrade(&rd));
+        let ad = Arc::new(ActDispatcher::new());
+        let channel = channel_in(dir.path());
+        let _turn = FakeTurnOwner::start(&channel, "turn-1");
+
+        let (loading_rd, loading_ad, loading_channel) = (Arc::clone(&rd), Arc::clone(&ad), channel.clone());
+        let loading = std::thread::spawn(move || {
+            run_single_tool(
+                loading_rd,
+                loading_ad,
+                &loading_channel,
+                "turn-1",
+                "browser_open",
+                json!({"url": "http://127.0.0.1:9/app"}),
+            )
+        });
+        let started = std::time::Instant::now();
+        while launches.load(Ordering::SeqCst) == 0 {
+            assert!(started.elapsed() < Duration::from_secs(10), "no launch");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        if loading.is_finished() {
+            panic!("the page is still loading: {}", loading.join().unwrap());
+        }
+
+        let switched = std::time::Instant::now();
+        gap.store(true, Ordering::SeqCst);
+        let result = loading.join().unwrap();
+        assert!(switched.elapsed() < Duration::from_secs(5), "{:?}", switched.elapsed());
+        assert_eq!(result["result"]["isError"], true, "{result}");
+        // The profile lock is free again only once the browser is gone.
+        while rd.session().lock().unwrap().runtime_mode().is_some() {
+            assert!(switched.elapsed() < Duration::from_secs(10), "still running");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
 }

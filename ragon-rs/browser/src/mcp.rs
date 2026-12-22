@@ -289,12 +289,19 @@ pub(crate) fn dispatch_session<W: Write>(
     let act_dispatcher = crate::act_tools::ActDispatcher::with_action_gate(
         crate::mutations::MutationGate::with_origin_gate(home, requirements, dispatcher.shared_origin_gate()),
     );
+    // The closure owns the dispatcher; the watcher ends with it.
+    let dispatcher = std::sync::Arc::new(dispatcher);
+    crate::read_tools::watch_airgap(std::sync::Arc::downgrade(&dispatcher));
     move |name: &str, arguments: &Value, call: &Call<'_, W>| {
         dispatcher.prepare_call(call);
         let output = dispatcher
             .dispatch_read_tool(name, arguments, call)
             .or_else(|| act_dispatcher.dispatch_act_tool(&dispatcher, name, arguments, call))
             .unwrap_or_else(|| ToolOutput::error(format!("{name} is not implemented yet.")));
+        // Switched on during the call: its browser is gone, so its own error would mislead.
+        if let Some(refusal) = dispatcher.airgap_refusal() {
+            return refusal;
+        }
         with_session_lines(&dispatcher, output)
     }
 }

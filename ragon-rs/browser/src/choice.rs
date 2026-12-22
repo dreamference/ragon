@@ -7,7 +7,7 @@
 //! `/airgapped on` forces the clean browser.
 
 use crate::attach::{AttachCheck, AttachError, AttachReason, AttachedBrowser};
-use crate::clean::{CleanBrowser, Mode};
+use crate::clean::{CleanBrowser, KillSwitch, Mode};
 use crate::policy::BrowserSetting;
 use crate::read_tools::BrowserRuntime;
 use std::ffi::OsString;
@@ -126,17 +126,20 @@ pub struct Seams {
 
 impl Seams {
     /// The real browser: attach through `Local State`, start by name, launch Chromium.
-    pub fn real(home: &Path) -> Self {
+    /// `kill` ends the clean browser when the air gap is switched on.
+    pub fn real(home: &Path, kill: &KillSwitch) -> Self {
         let options_home = home.to_path_buf();
+        let kill = kill.clone();
         Self {
             attach: Box::new(move || {
                 crate::attach::attach(&crate::attach::AttachOptions::for_home(&options_home))
             }),
             start_browser: Box::new(start_user_browser),
             start_wait: DEFAULT_START_WAIT,
-            clean: Box::new(|codex_home, mode| {
+            clean: Box::new(move |codex_home, mode| {
                 let executable = crate::read_tools::resolve_clean_browser_executable(codex_home)?;
-                CleanBrowser::launch(&executable, codex_home, mode).map(BrowserRuntime::Clean)
+                CleanBrowser::launch_with(&executable, codex_home, mode, &kill)
+                    .map(BrowserRuntime::Clean)
             }),
         }
     }

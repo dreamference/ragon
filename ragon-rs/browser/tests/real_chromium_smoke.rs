@@ -30,6 +30,9 @@ const SECRETS: [&str; 3] = ["s3cret", "123456", "2029-08"];
 const TURN_ID: &str = "turn-1";
 const THREAD_ID: &str = "thr-1";
 
+/// Both tests set the process's environment.
+static ENVIRONMENT: Mutex<()> = Mutex::new(());
+
 // ---------------------------------------------------------------------------------------------
 // Fixture servers
 // ---------------------------------------------------------------------------------------------
@@ -110,8 +113,10 @@ fn serve_one(mut stream: TcpStream, pages: &PageFn, log: &Mutex<Vec<Logged>>) ->
     let (content_type, headers, payload) = pages(&method, &path).unwrap_or_else(|| {
         ("text/plain".to_owned(), Vec::new(), b"not found".to_vec())
     });
+    let redirect = headers.iter().any(|(name, _)| name == "Location");
+    let status = if redirect { "302 Found" } else { "200 OK" };
     let mut head = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n",
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n",
         payload.len()
     );
     for (name, value) in headers {
@@ -383,7 +388,8 @@ fn real_chromium_gates_hold_over_the_devtools_pipe() {
         std::fs::create_dir_all(dir).unwrap();
         std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
     }
-    // SAFETY: this file holds one test, so nothing else reads or writes the environment.
+    let _environment = ENVIRONMENT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    // SAFETY: the tests of this file take turns, so nothing else reads or writes the environment.
     unsafe {
         std::env::set_var("HOME", &home);
         // A desktop session's bus can stall a headless Chrome's network requests for good
@@ -591,4 +597,207 @@ fn real_chromium_gates_hold_over_the_devtools_pipe() {
 
 fn channel_pair() -> (Sender<String>, Receiver<String>) {
     channel()
+}
+
+// ---------------------------------------------------------------------------------------------
+// The air gap
+// ---------------------------------------------------------------------------------------------
+
+/// A page that keeps the network busy by itself: a request timer, a redirect, workers, a socket
+/// and a peer connection.
+fn busy_pages(socket: u16, stun: u16) -> impl Fn(&str, &str) -> Option<(String, Vec<(String, String)>, Vec<u8>)> + Send + Sync + 'static {
+    let script = |body: &str| {
+        Some(("text/javascript".to_owned(), Vec::new(), body.as_bytes().to_vec()))
+    };
+    move |_, path| match path {
+        "/busy" => html(format!(
+            r#"<h1>Busy page</h1><script>
+setInterval(() => fetch('/tick').catch(() => 0), 100);
+setInterval(() => fetch('/hop').catch(() => 0), 100);
+setInterval(() => {{ new Image().src = '/image?' + Math.random(); }}, 100);
+new Worker('/worker.js');
+new SharedWorker('/shared.js');
+navigator.serviceWorker.register('/service.js');
+window.socket = new WebSocket('ws://127.0.0.1:{socket}/');
+window.peer = new RTCPeerConnection({{iceServers: [{{urls: 'stun:127.0.0.1:{stun}'}}]}});
+peer.createDataChannel('x');
+peer.createOffer().then(offer => peer.setLocalDescription(offer));
+</script>"#
+        )),
+        "/worker.js" => script("setInterval(() => fetch('/worker-tick').catch(() => 0), 100);"),
+        "/shared.js" => script("setInterval(() => fetch('/shared-tick').catch(() => 0), 100);"),
+        "/service.js" => script("setInterval(() => fetch('/service-tick').catch(() => 0), 100);"),
+        "/hop" => Some((
+            "text/html".to_owned(),
+            vec![("Location".to_owned(), "/redirected".to_owned())],
+            Vec::new(),
+        )),
+        _ => Some(("text/plain".to_owned(), Vec::new(), b"ok".to_vec())),
+    }
+}
+
+fn wait_until(what: &str, limit: Duration, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + limit;
+    while !done() {
+        assert!(Instant::now() < deadline, "not within {limit:?}: {what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn the_air_gap_ends_a_real_chromium_that_no_call_is_using() {
+    let Some(real) = find_browser() else {
+        assert_ne!(std::env::var("RAGON_REQUIRE_CHROME").as_deref(), Ok("1"), "no browser found");
+        eprintln!("SKIP real_chromium_smoke: no Chrome/Chromium binary installed");
+        return;
+    };
+    let _environment = ENVIRONMENT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let root = tempfile::Builder::new()
+        .tempdir_in(std::env::temp_dir().canonicalize().unwrap())
+        .unwrap();
+    let home = root.path().join("home");
+    let codex_home = root.path().join("codex-home");
+    let levels = codex_home.join(ragon_airgapped::SESSION_DIR);
+    for dir in [root.path(), &home, &codex_home, &levels] {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    // Every start of the browser leaves its process ID, which is also its process group.
+    let starts = root.path().join("starts");
+    let script = root.path().join("chrome-counted.sh");
+    std::fs::write(
+        &script,
+        format!("#!/bin/sh\necho $$ >> '{}'\nexec '{}' \"$@\"\n", starts.display(), real.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let groups = || -> Vec<i32> {
+        std::fs::read_to_string(&starts)
+            .unwrap_or_default()
+            .lines()
+            .map(|line| line.parse().unwrap())
+            .collect()
+    };
+    // SAFETY: the tests of this file take turns, so nothing else reads or writes the environment.
+    unsafe {
+        for name in [
+            ragon_airgapped::ENV_VAR,
+            "CODEX_THREAD_ID",
+            "CODEX_SESSION_ID",
+            "DREAMFERENCE_CONFIG_PATH",
+            "DBUS_SESSION_BUS_ADDRESS",
+        ] {
+            std::env::remove_var(name);
+        }
+        std::env::set_var("HOME", &home);
+        std::env::set_var("CODEX_HOME", &codex_home);
+        std::env::set_var("RAGON_BROWSER_EXECUTABLE", &script);
+    }
+
+    // The socket server only holds its connection, and says when the browser let go of it.
+    let sockets = TcpListener::bind("127.0.0.1:0").unwrap();
+    let socket_port = sockets.local_addr().unwrap().port();
+    let (socket_tx, socket_rx) = channel();
+    std::thread::spawn(move || {
+        for stream in sockets.incoming().flatten() {
+            let socket_tx = socket_tx.clone();
+            std::thread::spawn(move || {
+                let _ = socket_tx.send("open");
+                let _ = { stream }.read_to_end(&mut Vec::new());
+                let _ = socket_tx.send("closed");
+            });
+        }
+    });
+    let stun = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    stun.set_nonblocking(true).unwrap();
+    let datagrams = || std::iter::from_fn(|| stun.recv_from(&mut [0; 1500]).ok()).count();
+    let busy = Fixture::start(busy_pages(socket_port, stun.local_addr().unwrap().port()));
+    let url = json!({"url": format!("http://127.0.0.1:{}/busy", busy.port)});
+
+    let channel_path = root.path().join("0123456789abcdef01234567");
+    let channel_path = channel_path.to_string_lossy().into_owned();
+    // SAFETY: as above. The session's turn channel also says that a person is there.
+    unsafe { std::env::set_var(turn::CHANNEL_ENV, &channel_path) };
+    let _owner = TurnOwner::start(&channel_path, TURN_ID);
+    let (input_server, input_client) = UnixStream::pair().unwrap();
+    let (lines_tx, lines_rx) = channel_pair();
+    let server = {
+        let dispatch = ragon_browser::mcp::production_dispatch(
+            codex_home.clone(),
+            codex_home.join("requirements.toml"),
+        );
+        std::thread::spawn(move || {
+            run_with_elicitor(
+                BufReader::new(input_server),
+                LineSink { buffer: Vec::new(), lines: lines_tx },
+                Some(channel_path),
+                Duration::from_secs(60),
+                dispatch,
+            )
+        })
+    };
+    let mut client = Client {
+        input: input_client,
+        lines: lines_rx,
+        next_id: 0,
+        answer: "deny".into(),
+        prompts: Vec::new(),
+    };
+    let refused = |result: &Value| {
+        assert_eq!(result["isError"], true, "{result}");
+        assert!(Client::text(result).contains("airgapped mode is on"), "{result}");
+    };
+
+    // 1. On from the start: nothing starts, not even for a page on this computer.
+    let level = levels.join(THREAD_ID);
+    std::fs::write(&level, "on").unwrap();
+    refused(&client.call("browser_open", url.clone()));
+    assert_eq!(groups(), Vec::<i32>::new());
+
+    // 2. Off: the page keeps sending by itself after the call has returned.
+    std::fs::remove_file(&level).unwrap();
+    let opened = client.call("browser_open", url.clone());
+    assert_eq!(opened["isError"], false, "open failed: {opened}");
+    for path in ["/tick", "/image", "/redirected"] {
+        wait_until(path, Duration::from_secs(15), || busy.count("GET", path) > 2);
+    }
+    assert_eq!(socket_rx.recv_timeout(Duration::from_secs(10)), Ok("open"));
+    settle();
+    // What this browser build and the page's hardening let through is told, not asserted.
+    for path in ["/worker-tick", "/shared-tick", "/service-tick"] {
+        eprintln!("before the switch {path}: {}", busy.count("GET", path));
+    }
+    eprintln!("before the switch, peer connection datagrams: {}", datagrams());
+
+    // 3. On, as `/airgapped on` writes it, and no further browser call: the browser ends.
+    let group = *groups().last().unwrap();
+    std::fs::write(&level, "on").unwrap();
+    // SAFETY: signal 0 only asks whether the group exists.
+    wait_until("the browser's processes end", Duration::from_secs(10), || unsafe {
+        libc::kill(-group, 0) == -1
+    });
+    assert_eq!(socket_rx.recv_timeout(Duration::from_secs(5)), Ok("closed"));
+    let _ = datagrams();
+    let sent = busy.requests().len();
+    settle();
+    assert_eq!(busy.requests().len(), sent, "requests after the switch");
+    assert_eq!(datagrams(), 0, "datagrams after the switch");
+    refused(&client.call("browser_snapshot", json!({})));
+    refused(&client.call("browser_open", url.clone()));
+    assert_eq!(groups().len(), 1);
+
+    // 4. Off again: the next call starts a new browser. A level that cannot be read ends it.
+    std::fs::remove_file(&level).unwrap();
+    let opened = client.call("browser_open", url.clone());
+    assert_eq!(opened["isError"], false, "open failed: {opened}");
+    let group = *groups().last().unwrap();
+    std::fs::create_dir(&level).unwrap();
+    wait_until("an unreadable level ends the browser", Duration::from_secs(10), || unsafe {
+        libc::kill(-group, 0) == -1
+    });
+    refused(&client.call("browser_open", url));
+    assert_eq!(groups().len(), 2);
+
+    drop(client);
+    let _ = server.join();
 }
