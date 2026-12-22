@@ -2,6 +2,9 @@
 
 import asyncio
 import json
+import os
+import re
+import subprocess
 import threading
 import urllib.error
 import urllib.request
@@ -9,6 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
+from test_remote_control_t15 import Controller
 
 from dreamference.vllm_server.model_gate import ModelGate
 from dreamference.vllm_server.model_gate_auth import (
@@ -17,6 +21,7 @@ from dreamference.vllm_server.model_gate_auth import (
     ModelGateAuth,
 )
 from dreamference.vllm_server.model_gate_compat import ModelGateCompat
+from dreamference.vllm_server.model_gate_router import WsLink
 from dreamference.vllm_server.model_gate_service import MANAGED_BUNDLE_PATH, ModelGateService
 
 PASSWORD = "pw-alice-1"
@@ -445,3 +450,142 @@ def test_model_gate_auth_url_has_credential_flags_only_credential_names_in_the_q
     assert not has_credential(b"GET /v1/chat/completions?q=api_key HTTP/1.1\r\nHost: gate\r\n\r\n")
     assert not has_credential(b"GET /v1/chat/completions HTTP/1.1\r\nHost: gate\r\n\r\n")
     assert not has_credential(b"GARBAGE\r\nHost: gate\r\n\r\n")
+
+
+def _managed_client_env(home, port):
+    """Keep the candidate's launcher and storage inside the disposable fixture."""
+    env = {
+        key: os.environ[key]
+        for key in ("PATH", "SYSTEMROOT", "WINDIR", "TMP", "TEMP")
+        if key in os.environ
+    }
+    return {
+        **env,
+        "HOME": str(home),
+        "USERPROFILE": str(home),
+        "XDG_CONFIG_HOME": str(home / ".config"),
+        "XDG_DATA_HOME": str(home / ".local" / "share"),
+        "CODEX_HOME": str(home / ".ragon"),
+        "DREAMFERENCE_VLLM_HOST": f"http://127.0.0.1:{port}",
+        "NO_COLOR": "1",
+    }
+
+
+async def _candidate_listener_port(stderr):
+    """Read the actual port from the candidate's WebSocket startup banner."""
+    while line := await stderr.readline():
+        if address := re.search(rb"listening on: ws://127\.0\.0\.1:(\d+)", line):
+            return int(address[1])
+    pytest.fail("Candidate exited without starting a remote listener")
+
+
+async def _read_remote_config(binary, env, cwd):
+    """Start the packaged launcher and inspect the effective config over its WebSocket."""
+    process = await asyncio.create_subprocess_exec(
+        binary,
+        "app-server",
+        "--strict-config",
+        "--listen",
+        "ws://127.0.0.1:0",
+        cwd=cwd,
+        env=env,
+        stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    writer = None
+    try:
+        assert process.stderr is not None
+        port = await asyncio.wait_for(_candidate_listener_port(process.stderr), 45)
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        writer.write(
+            (
+                f"GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
+                "Upgrade: websocket\r\nConnection: Upgrade\r\n"
+                "Sec-WebSocket-Version: 13\r\n"
+                "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+            ).encode()
+        )
+        await writer.drain()
+        head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 5)
+        assert head.startswith(b"HTTP/1.1 101 "), head
+        link = WsLink(reader, writer, server_side=False)
+        controller = Controller(link, writer)
+        response = await controller.call(
+            "initialize",
+            {
+                "clientInfo": {"name": "managed-config-test", "version": "0"},
+                "capabilities": {"experimentalApi": True},
+            },
+        )
+        assert "result" in response, response
+        await link.send({"method": "initialized"})
+        return await controller.call("config/read", {"includeLayers": True})
+    finally:
+        if writer is not None:
+            writer.close()
+        if process.returncode is None:
+            process.kill()
+        await process.wait()
+
+
+@pytest.mark.skipif(
+    "RAGON_MANAGED_CONFIG_TEST_BIN" not in os.environ, reason="requires the freshly built candidate"
+)
+def test_managed_config_changes_on_remote_session_restart(live, tmp_path, monkeypatch):
+    """Exercise the actual startup loader with signed-in accounts and the same gate."""
+    binary = Path(os.environ["RAGON_MANAGED_CONFIG_TEST_BIN"]).resolve(strict=True)
+    managed_id = live["store"].create_user("t-managed", PASSWORD)["user_id"]
+    live["store"].create_user("t-unmanaged", PASSWORD)
+    assignments = live["state"] / "managed-config"
+    assignments.mkdir()
+    assignment = assignments / f"{managed_id}.toml"
+    assignment.write_text('model_verbosity = "low"\n', encoding="utf-8")
+
+    def models(engine):
+        body = b'{"object":"list","data":[{"id":"fixture","max_model_len":32768}]}'
+        engine.send_response(200)
+        engine.send_header("Content-Type", "application/json")
+        engine.send_header("Content-Length", str(len(body)))
+        engine.end_headers()
+        engine.wfile.write(body)
+
+    monkeypatch.setattr(Engine, "do_GET", models)
+    sessions = {}
+    for username in ("t-managed", "t-unmanaged"):
+        home = tmp_path / username
+        home.mkdir()
+        env = _managed_client_env(home, live["port"])
+        result = subprocess.run(
+            [binary, "login", "--username", username, "--password-stdin"],
+            input=f"{PASSWORD}\n",
+            text=True,
+            capture_output=True,
+            check=False,
+            cwd=tmp_path,
+            env=env,
+            timeout=30,
+        )
+        assert result.returncode == 0, f"Disposable account login failed: {result.returncode}"
+        sessions[username] = env
+
+    def read(username):
+        return asyncio.run(_read_remote_config(binary, sessions[username], tmp_path))
+
+    set_remote_sessions(live, monkeypatch, True)
+    managed = read("t-managed")
+    assert managed["result"]["config"]["model_verbosity"] == "low"
+    assert managed["result"]["origins"]["model_verbosity"]["name"]["type"] == "enterpriseManaged"
+
+    unmanaged = read("t-unmanaged")
+    assert unmanaged["result"]["config"].get("model_verbosity") is None
+    assert "model_verbosity" not in unmanaged["result"]["origins"]
+
+    assignment.write_text('model_verbosity = "high"\n', encoding="utf-8")
+    restarted = read("t-managed")
+    assert restarted["result"]["config"]["model_verbosity"] == "high"
+
+    set_remote_sessions(live, monkeypatch, False)
+    disabled = read("t-managed")
+    assert disabled["result"]["config"].get("model_verbosity") is None
+    assert "model_verbosity" not in disabled["result"]["origins"]

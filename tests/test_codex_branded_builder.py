@@ -563,6 +563,8 @@ def test_the_patches_stay_small():
     # 0052 (the Noise rendezvous dialers trust CODEX_CA_CERTIFICATE, 3,020 bytes) has its own
     # allowance, so it gives the rest of the series no extra room.
     assert sizes.pop("0052-rendezvous-ca-certificate.patch") <= 3_020
+    # 0053 sends the signed-in account's config bundle request to the node's gate (tracker #892).
+    assert sizes.pop("0053-ragon-managed-config.patch", 0) <= 3_750
     assert sum(sizes.values()) - sign_in_growth < 132_500
 
 

@@ -1,0 +1,112 @@
+--- a/codex-rs/cloud-config/src/backend.rs
++++ b/codex-rs/cloud-config/src/backend.rs
+@@ -38,6 +38,10 @@
+ /// Implementations should return the backend-selected bundle exactly as delivered and leave
+ /// validation, caching, and config/requirements parsing decisions to the service layer.
+ pub(crate) trait BundleClient: Send + Sync {
++    fn is_ragon_backend(&self) -> bool {
++        false
++    }
++
+     fn get_bundle(
+         &self,
+         auth: &CodexAuth,
+@@ -47,18 +51,29 @@
+ pub(crate) struct BackendBundleClient {
+     base_url: String,
+     http_client_factory: HttpClientFactory,
++    is_ragon_backend: bool,
+ }
+ 
+ impl BackendBundleClient {
+     pub(crate) fn new(base_url: String, http_client_factory: HttpClientFactory) -> Self {
++        // Only the launcher's gate, port too.
++        let is_ragon_backend = std::env::var("CODEX_APP_SERVER_LOGIN_ISSUER").is_ok_and(|gate| {
++            base_url.trim_end_matches('/').strip_suffix("/backend-api")
++                == Some(gate.trim_end_matches('/'))
++        });
+         Self {
+             base_url,
+             http_client_factory,
++            is_ragon_backend,
+         }
+     }
+ }
+ 
+ impl BundleClient for BackendBundleClient {
++    fn is_ragon_backend(&self) -> bool {
++        self.is_ragon_backend
++    }
++
+     async fn get_bundle(&self, auth: &CodexAuth) -> Result<CloudConfigBundle, BundleRequestError> {
+         let client = BackendClient::from_auth(
+             self.base_url.clone(),
+@@ -66,9 +81,16 @@
+             self.http_client_factory.clone(),
+         );
+ 
+-        let response = client
+-            .get_config_bundle()
+-            .await
++        let response = client.get_config_bundle().await;
++        // A disabled or older Ragon gate leaves this endpoint unimplemented.
++        if self.is_ragon_backend
++            && response
++                .as_ref()
++                .is_err_and(|err| err.status().is_some_and(|s| s.as_u16() == 404))
++        {
++            return Ok(CloudConfigBundle::default());
++        }
++        let response = response
+             .inspect_err(|err| {
+                 tracing::warn!(error = %err, "Failed to fetch cloud config bundle");
+             })
+--- a/codex-rs/cloud-config/src/service.rs
++++ b/codex-rs/cloud-config/src/service.rs
+@@ -96,17 +96,27 @@
+         timeout: Duration,
+     ) -> Self {
+         let codex_home = AbsolutePathBuf::resolve_path_against_base(codex_home, "/");
++        // Recheck the gate after restart so an old policy cannot override switch-off.
++        let cache_enabled = !client.is_ragon_backend();
+         Self {
+             auth_manager,
+             client,
+             cache: CloudConfigBundleCache::new(codex_home.clone()),
+-            cache_enabled: true,
++            cache_enabled,
+             codex_home,
+             timeout,
+             latest_bundle: OnceCell::new(),
+         }
+     }
+ 
++    fn eligible_auth(&self, auth: &CodexAuth) -> bool {
++        if self.client.is_ragon_backend() {
++            auth.is_chatgpt_auth() && auth.get_account_id().is_some()
++        } else {
++            cloud_config_eligible_auth(auth)
++        }
++    }
++
+     pub(crate) fn without_cache(mut self) -> Self {
+         self.cache_enabled = false;
+         self
+@@ -186,7 +196,7 @@
+         let Some(auth) = self.auth_manager.auth().await else {
+             return Ok(None);
+         };
+-        if !cloud_config_eligible_auth(&auth) {
++        if !self.eligible_auth(&auth) {
+             return Ok(None);
+         }
+ 
+@@ -520,7 +530,7 @@
+         let Some(auth) = self.auth_manager.auth().await else {
+             return false;
+         };
+-        if !cloud_config_eligible_auth(&auth) {
++        if !self.eligible_auth(&auth) {
+             return false;
+         }
+ 

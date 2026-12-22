@@ -152,6 +152,11 @@ each step with a recorded note (the patch that needs it, its size as written, th
 the digest shows; the comment above the cap lists each raise. No raise without that note, and no
 step larger than the patch that asks for it (owner ruling of 2026-12-01).
 
+- 2026-12-22, `0053-ragon-managed-config` (tracker #892): allowed past the cap for this patch by the
+  owner, up to 3,767 bytes; raised by its size as written, 3,750 bytes, as its own line in the test.
+  It makes the client fetch the signed-in account's config bundle from the node's gate, only when the
+  backend is the gate the launcher selected, and reads it again after a restart instead of from disk.
+
 ### V8 is not denoland's
 
 Codex needs V8 built with pointer compression and the sandbox on, which denoland does not publish for aarch64 Linux, so the `v8` crate's own download 404s. `fetch_rusty_v8()` does what the submodule's `.github/actions/setup-rusty-v8` does: it fetches the upstream vendor's `rusty-v8-v<version>` release assets, checks them against `third_party/v8/rusty_v8_*_release_manifests.sha256` from the submodule, and passes them to Cargo as `RUSTY_V8_ARCHIVE` / `RUSTY_V8_SRC_BINDING_PATH`.
