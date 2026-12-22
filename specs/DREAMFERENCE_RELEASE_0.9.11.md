@@ -17,7 +17,6 @@ messengers, sessions that run on any of your nodes, and Ask in Admin to explain 
 - **One web page for all your nodes.** The web page is served by the primary node, and a secondary node sends your browser there. Every browser signs in with a Ragon username and password.
 - **More ways to reach Ragon from your phone:** KakaoTalk and WeChat, and Signal groups that you allow one by one. These services are not all private; setup tells you what each provider can read.
 - **Sessions on any node.** With more than one node, `ragon --remote` picks where a session runs, and you can see the sessions of all your nodes from one place.
-- **More Macs can be a node.** M3 and M4 Macs with at least 48 GB are now accepted; they are expected to answer more slowly than an M5, which is not yet proven or measured.
 
 ### Before and after you update
 
@@ -33,7 +32,7 @@ messengers, sessions that run on any of your nodes, and Ask in Admin to explain 
 - **The desktop app's preview tab can cause network traffic with `/airgapped on`.** A web page open in the tab can still cause DNS and multicast traffic through WebRTC. 0.9.10.1 does the same. Keep the preview tab closed while `/airgapped` is on. A fix is planned for 0.9.12.
 - **Signing out may not hold while a sign-in refresh is still on its way.** The refresh can bring the session back, so on a shared computer, reload the page after you sign out and check that you are signed out. The node also does not check that the two parts of a sign-in belong to the same account. Both were already so in 0.9.10.1. New in 0.9.11: a copy of a browser's older refresh token can keep working for as long as that browser's session lives. A fix is planned for 0.9.12.
 - **Signal needs a node with accounts.** On a node without accounts, Signal cannot be set up; turn accounts on first. A fix is planned for 0.9.12.
-- **A Mac node needs an Apple M3 chip or later.** It does not start on M1 or M2. Support for M2 is planned for 0.9.12.
+- **A Mac node needs an Apple M5 chip or later.** It does not start on M1, M2 or M4, and M3 has not been measured. M4 and older Macs work as clients. Support for M2 is planned for 0.9.12.
 - **Windows and Mac nodes still do less than a DGX Spark node.** They have no web search, voice, image search or forge, and do not accept images. A Mac node also takes no pairing, model copy or Night Shift tasks.
 - **On Windows, uninstalling after an update leaves the install folder behind.** If Ragon was updated with `ragon update`, `ragon uninstall` leaves an empty `.install.lock` file in that folder; delete the folder by hand. 0.9.10.1 does the same.
 - **Ask only advises in 0.9.11.** It explains and links to the page where you make a change, and it can be wrong. In the safety and quality check in the browser it passed 44 of 45 required questions; the other one failed because of the test setup, and no unsafe action was seen.
