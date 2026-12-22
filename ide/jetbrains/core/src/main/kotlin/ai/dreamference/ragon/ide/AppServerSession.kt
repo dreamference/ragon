@@ -9,7 +9,7 @@ import java.util.concurrent.atomic.AtomicLong
 /** What the session tells the tool window; called from reader threads. */
 interface SessionListener {
     /** A notification or a server request from the app-server, after the filter. */
-    fun message(message: Map<String, Any?>)
+    fun message(message: Map<String, Any?>, generation: Int)
     /** A line from the child that is not the protocol, or one of the launcher's own stderr lines. */
     fun diagnostic(text: String)
     /** The bridge exited (it may be restarted). */
@@ -46,32 +46,31 @@ class AppServerSession(
     private val waiting = ConcurrentHashMap<String, CompletableFuture<Map<String, Any?>>>()
     private val ids = AtomicLong(0)
     @Volatile private var closed = false
+    @Volatile private var featureGeneration: Int? = null
+    @Volatile private var initializedGeneration: Int? = null
 
-    private val child = ChildProcess(
+    private val child: ChildProcess = ChildProcess(
         command,
         object : ChildEvents {
-            override fun line(line: String) {
+            override fun line(line: String, generation: Int) {
                 val message = try { Json.asObject(Json.parse(line)) } catch (_: JsonException) { null }
                 if (message == null) { listener.diagnostic(line); return }
+                if ("__ragonIdeFeatures" in message) {
+                    if (Json.asObject(message["__ragonIdeFeatures"])?.get("jetbrains_plugin") == true) {
+                        featureGeneration = generation
+                    }
+                    return
+                }
                 (message[DIAGNOSTIC] as? String)?.let { listener.diagnostic(it); return }
-                deliver(message)
+                deliver(message, generation)
             }
 
             override fun stderr(line: String) = listener.diagnostic(line)
 
-            override fun started() {
-                // Every spawn is a new child that knows nothing of this client until `initialize` is sent to it:
-                // the first one, a restart, and the first one that succeeds after a launch that failed.
-                Thread({
-                    try {
-                        listener.initialized(handshake())
-                    } catch (e: Exception) {
-                        listener.initializeFailed("no answer to initialize: ${e.message}")
-                    }
-                }, "ragon-initialize").apply { isDaemon = true }.start()
-            }
+            override fun started(generation: Int) = startHandshake(generation)
 
             override fun exit(code: Int?) {
+                initializedGeneration = null
                 val failure = IllegalStateException("ragon ide-bridge exited" + (code?.let { " with code $it" } ?: ""))
                 waiting.values.forEach { it.completeExceptionally(failure) }
                 waiting.clear()
@@ -83,7 +82,23 @@ class AppServerSession(
         restart = restart,
     )
 
-    private fun deliver(message: Map<String, Any?>) {
+    private fun startHandshake(generation: Int) {
+        Thread({
+            try {
+                val answer = handshake(generation)
+                if (closed || child.currentGeneration != generation || !running) return@Thread
+                if (!isRefusal(answer) && answer["error"] == null) initializedGeneration = generation
+                listener.initialized(answer)
+            } catch (e: Exception) {
+                if (!closed && child.currentGeneration == generation) {
+                    listener.initializeFailed("no answer to initialize: ${e.message}")
+                }
+            }
+        }, "ragon-initialize").apply { isDaemon = true }.start()
+    }
+
+    private fun deliver(message: Map<String, Any?>, generation: Int) {
+        if (closed || child.currentGeneration != generation) return
         val id = message["id"]
         if (id != null && message["method"] == null) {
             // The answer (or the refusal) to one of this session's own requests completes it; any other answer is
@@ -91,10 +106,14 @@ class AppServerSession(
             val own = waiting.remove(Json.stringify(id))
             if (own != null) { own.complete(message); return }
         }
-        listener.message(message)
+        listener.message(message, generation)
     }
 
     val running: Boolean get() = child.running
+
+    /** The initialized child that advertised IX4c. A replacement must advertise it again. */
+    val approvalGeneration: Int?
+        get() = initializedGeneration?.takeIf { it == featureGeneration && it == child.currentGeneration && running }
 
     /** Starts the child; nothing after `stop`: a stopped session never spawns again (a superseded start must not leave a child). */
     fun start() { if (!closed) child.start() }
@@ -106,40 +125,43 @@ class AppServerSession(
      * nothing could take the message; the policy's own refusals come back as lines (`isRefusal`), with the
      * request's id, through the listener.
      */
-    fun send(message: Any?): Map<String, Any?>? {
+    fun send(message: Any?, expectedGeneration: Int? = null): Map<String, Any?>? {
         // The ids of this session's own requests are its own: a panel message cannot take one, or its answer would be eaten.
         val id = Json.asObject(message)?.get("id")
         if (id is String && id.startsWith(INTERNAL_ID_PREFIX)) return refusal("the id $id is reserved")
-        return write(message)
+        return write(message, expectedGeneration)
     }
 
     /** One account message, held by the bridge to the policy's `desktopAccount`; its answer comes through the listener. */
     fun account(message: Any?): Map<String, Any?>? = write(linkedMapOf(ACCOUNT to message))
 
-    private fun write(message: Any?): Map<String, Any?>? =
-        if (!child.write(message)) refusal("ragon ide-bridge is not running") else null
+    private fun write(message: Any?, expectedGeneration: Int? = null): Map<String, Any?>? =
+        if (!child.write(message, expectedGeneration)) refusal("ragon ide-bridge is not running") else null
 
     /** A request whose answer arrives as the future's value; a refusal completes it with the refusal. */
-    fun request(method: String, params: Map<String, Any?>): CompletableFuture<Map<String, Any?>> {
+    fun request(method: String, params: Map<String, Any?>, expectedGeneration: Int? = null): CompletableFuture<Map<String, Any?>> {
         val id = INTERNAL_ID_PREFIX + ids.incrementAndGet()
         val future = CompletableFuture<Map<String, Any?>>()
-        waiting[Json.stringify(id)] = future
-        val refused = write(linkedMapOf("id" to id, "method" to method, "params" to params))
-        if (refused != null) {
-            waiting.remove(Json.stringify(id))
-            future.complete(refused)
+        val key = Json.stringify(id)
+        synchronized(waiting) {
+            if (waiting.size >= 256) return CompletableFuture.completedFuture(refusal("too many pending requests"))
+            waiting[key] = future
         }
+        future.orTimeout(30, TimeUnit.SECONDS).whenComplete { _, _ -> waiting.remove(key, future) }
+        val refused = write(linkedMapOf("id" to id, "method" to method, "params" to params), expectedGeneration)
+        if (refused != null) future.complete(refused)
         return future
     }
 
     /** The start-up every client does: `initialize` with `clientInfo`, then the `initialized` notification. */
-    private fun handshake(timeoutSeconds: Long = 30): Map<String, Any?> {
+    private fun handshake(generation: Int, timeoutSeconds: Long = 30): Map<String, Any?> {
         val answer = request(
             "initialize",
             linkedMapOf("clientInfo" to linkedMapOf("name" to client.name, "title" to client.title, "version" to client.version)),
+            generation,
         ).get(timeoutSeconds, TimeUnit.SECONDS)
         if (!isRefusal(answer) && answer["error"] == null) {
-            write(linkedMapOf("method" to "initialized"))
+            write(linkedMapOf("method" to "initialized"), generation)
         }
         return answer
     }

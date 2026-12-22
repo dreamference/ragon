@@ -102,7 +102,10 @@ class ProjectController(
 
     /** The listener of one start: what a session of an older start says is ignored. */
     private inner class Bound(private val token: Long, private val found: Found) : SessionListener {
-        override fun message(message: Map<String, Any?>) { if (current(token)) onMessage(message) }
+        override fun message(message: Map<String, Any?>, childGeneration: Int) {
+            val source = synchronized(lock) { session?.takeIf { !disposed && generation == token } } ?: return
+            onMessage(source, childGeneration, message)
+        }
         override fun diagnostic(text: String) { if (current(token)) onLog(text) }
         override fun exited(code: Int?) {
             if (!current(token)) return
@@ -123,5 +126,5 @@ class ProjectController(
     }
 
     /** Messages from the child for the panel. */
-    @Volatile var onMessage: (Map<String, Any?>) -> Unit = {}
+    @Volatile var onMessage: (AppServerSession, Int, Map<String, Any?>) -> Unit = { _, _, _ -> }
 }

@@ -20,6 +20,15 @@ object StandInServer {
             println("not json at all")
             println(Json.stringify(obj(DIAGNOSTIC to "bridge says hello")))
         }
+        if (mode == "ide-features") {
+            val value = when (args.getOrNull(1)) {
+                "true" -> true
+                "false" -> false
+                else -> "true"
+            }
+            println(Json.stringify(obj("__ragonIdeFeatures" to obj("jetbrains_plugin" to value))))
+            System.out.flush()
+        }
         val reader = System.`in`.bufferedReader()
         while (true) {
             val line = reader.readLine() ?: break
