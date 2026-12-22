@@ -1161,6 +1161,7 @@ impl Renderer {
                     let _ = self.api.call("editForumTopic", json!({ "chat_id": chat_id, "message_thread_id": topic, "name": name })).await;
                 }
             }
+            Outbound::WecomCallback { .. } => {},
             Outbound::TurnEnded { .. } => {
                 let mut state = self.state.lock().await;
                 state.drafts.remove(&key);

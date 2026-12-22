@@ -539,6 +539,7 @@ impl Kakao {
                     chat.outbox.retain(|item| !matches!(item, Item::Approval { id: queued, .. } if *queued == id));
                     return;
                 }
+                Outbound::WecomCallback { .. } => {},
                 Outbound::TurnEnded { .. } => {
                     chat.working = false;
                     return;

@@ -1039,6 +1039,7 @@ impl Renderer {
                 }
             }
             Outbound::ThreadNamed { .. } => {}
+            Outbound::WecomCallback { .. } => {},
             Outbound::TurnEnded { .. } => self.end_turn(&chat, &channel).await,
         }
     }

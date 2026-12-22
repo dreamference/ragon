@@ -400,7 +400,7 @@ async fn rig(tag: &str, airgapped: bool, accounts: bool) -> Rig {
     let api = IlinkApi::new(&root, TOKEN).with_cdn(&format!("{root}/c2c"));
     let shared: wechat_ilink::SharedRef = Arc::default();
     let shared_out = shared.clone();
-    tokio::spawn(Renderer::new(api.clone(), dir.clone(), shared.clone()).with_typing_every(Duration::from_millis(30)).run(out_rx));
+    tokio::spawn(Renderer::new(api.clone(), dir.clone(), shared.clone()).with_accounts(accounts).with_typing_every(Duration::from_millis(30)).run(out_rx));
     let poller = Poller::new(api, &cfg, dir.clone(), hub_in.clone(), shared).with_accounts(accounts);
     Rig { stand, dir, poller, events, hub_in, agent_log, responses, root, shared: shared_out, uploads }
 }
@@ -914,6 +914,22 @@ fn chat() -> String {
 fn out_renderer(rig: &Rig) -> Renderer {
     let api = IlinkApi::new(&rig.root, TOKEN).with_cdn(&format!("{}/c2c", rig.root));
     Renderer::new(api, rig.dir.clone(), rig.shared.clone())
+}
+
+#[tokio::test]
+async fn renderer_rechecks_revoked_wechat_recipients_before_sending() {
+    let mut rig = rig("late-wechat-reply", false, false).await;
+    rig.poll(batch("c1", vec![msg(1, USER, "/help", "reply-context")])).await;
+    until("the help reply", || !rig.stand.sent_texts().is_empty()).await;
+    let mut renderer = out_renderer(&rig);
+    let send = |text: &str| Outbound::Message { chat: chat(), markdown: text.to_string() };
+    renderer.render(send("initial reply")).await;
+    assert!(rig.stand.sent_texts().iter().any(|text| text == "initial reply"));
+    let mut current = config(&rig.root);
+    current.users.clear();
+    current.save(&rig.dir).unwrap();
+    renderer.render(send("late reply")).await;
+    assert!(!rig.stand.sent_texts().iter().any(|text| text == "late reply"));
 }
 
 #[tokio::test]
