@@ -3,6 +3,7 @@
 // (specs/DREAMFERENCE_RAGON_DESKTOP_ELECTRON.md §3). `desktop/ui/src/bridge.ts` holds the page's
 // copy of these shapes.
 
+import type { RemoteSessionsAction } from "./remote-sessions";
 import type { TerminalSession } from "./terminal-mirror";
 import type { WindowsState } from "./windows";
 
@@ -31,6 +32,7 @@ export type FromView =
   | { type: "work/start" }
   | { type: "work/send"; message: unknown }
   | { type: "work/stop" }
+  | ({ type: "remote-sessions" } & RemoteSessionsAction)
   /**
    * The window's own account (account.ts, login.ts), every field named by policy.json's
    * `desktopAccount`: the state from `ragon login status --json`, the sign-in or first account

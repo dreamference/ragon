@@ -621,6 +621,8 @@ export async function main(options: MainOptions): Promise<void> {
         syncHost?.start();
         return started;
       }
+      case "remote-sessions":
+        return server.remoteSessions(message);
       case "work/send": {
         // Routed per window, refused when the thread's composer is in another window (windows.ts),
         // then vetted against the policy like every message (server.ts).
