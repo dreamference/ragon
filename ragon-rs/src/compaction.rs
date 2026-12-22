@@ -463,7 +463,7 @@ pub(crate) fn windows_hook_script_command(script: &str) -> String {
             && bytes.get(1..3) == Some(b":\\")
             && bytes[3..].iter().all(|byte| byte.is_ascii_alphanumeric() || b"\\_.-".contains(byte))
     });
-    let root = system_root.as_deref().unwrap_or(r"C:\Windows").trim_end_matches('\');
+    let root = system_root.as_deref().unwrap_or(r"C:\Windows").trim_end_matches('\\');
     let bytes: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
     format!(r"{root}\{WINDOWS_POWERSHELL}{WINDOWS_HOOK_PREFIX}{}{WINDOWS_HOOK_SUFFIX}", STANDARD.encode(bytes))
 }
@@ -1037,6 +1037,12 @@ mod tests {
         );
         let before = with_ledger_hook("", path, old, true).unwrap();
         let upgraded = with_ledger_hook(&before, path, &command, true).unwrap();
+        assert_eq!(with_ledger_hook(&upgraded, path, &command, true).unwrap(), upgraded);
+        // A later launch can resolve PowerShell under a different SystemRoot.
+        let (original_root, suffix) = command.split_once(WINDOWS_POWERSHELL).unwrap();
+        let other_root = if original_root.eq_ignore_ascii_case(r"D:\WinNT\") { r"E:\WinNT\" } else { r"D:\WinNT\" };
+        let command = format!("{other_root}{WINDOWS_POWERSHELL}{suffix}");
+        let upgraded = with_ledger_hook(&upgraded, path, &command, true).unwrap();
         assert_eq!(with_ledger_hook(&upgraded, path, &command, true).unwrap(), upgraded);
         let parsed: toml::Table = upgraded.parse().unwrap();
         let hooks = &parsed["hooks"];
