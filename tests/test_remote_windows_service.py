@@ -34,7 +34,6 @@ def _golden(name: str, text: str) -> None:
 
 
 def test_goldens() -> None:
-    _golden("install.ps1", Service.install_script(BOX, "tunnel"))
     _golden("uninstall.ps1", Service.uninstall_script())
     _golden("uninstall-purge.ps1", Service.uninstall_script(purge_key=True))
     _golden(
@@ -56,22 +55,6 @@ def test_the_configuration_binds_loopback_and_forwards_only_the_public_ports() -
     assert argv[-1] == f"tunnel@{BOX}"
 
 
-def test_the_install_script_orders_lock_before_key_and_fails_closed() -> None:
-    script = Service.install_script(BOX, "tunnel")
-    assert "$ErrorActionPreference = 'Stop'" in script
-    assert script.index("icacls.exe $dir /inheritance:r") < script.index("ssh-keygen.exe")
-    assert script.index("ssh-keygen.exe") < script.index("icacls.exe $key")
-    assert (
-        script.index("icacls.exe $key")
-        < script.index("New-Service")
-        < script.index("/grant:r 'NT SERVICE")
-    )
-    assert script.index("Get-Acl") < script.index("Start-Service")
-    assert "-StartupType Automatic" in script and "NT SERVICE\\ragon-public-web" in script
-    assert "sc.exe delete $name" in script  # a bad ACL read-back removes the service
-    assert "Everyone" not in script and "Users" not in script
-
-
 @pytest.mark.parametrize(
     "kwargs",
     [
@@ -86,10 +69,11 @@ def test_the_install_script_orders_lock_before_key_and_fails_closed() -> None:
         {"dns_name": BOX, "ragon": "C:\\a$(x)\\ragon.exe"},
     ],
 )
-def test_bad_inputs_generate_nothing(kwargs) -> None:
-    kwargs = {"tunnel_user": "tunnel", **kwargs}
+def test_bad_inputs_are_refused(kwargs) -> None:
+    defaults = {"tunnel_user": "tunnel", "state_dir": DIR, "ssh": "C:\\ssh.exe"}
+    kwargs = {**defaults, "ragon": "C:\\ragon.exe", **kwargs}
     with pytest.raises(WindowsServiceError):
-        Service.install_script(**kwargs)
+        Service.validate(**kwargs)
 
 
 def test_uninstall_keeps_the_key_unless_purged() -> None:
@@ -154,14 +138,12 @@ def test_key_acl_accepts_read_forms(rights: str) -> None:
     )
 
 
-def test_script_line_endings_are_all_crlf_and_owner_is_checked() -> None:
+def test_script_line_endings_are_all_crlf() -> None:
     for text in (
-        Service.install_script(BOX, "tunnel"),
         Service.uninstall_script(),
         Service.uninstall_script(purge_key=True),
     ):
         assert "\n" not in text.replace("\r\n", "")
-    assert ").Owner -ne 'BUILTIN" in Service.install_script(BOX, "tunnel")
 
 
 def test_key_acl_refuses_write_for_the_service_and_unreadable_output() -> None:
@@ -248,3 +230,10 @@ def test_a_port_or_pid_of_thousands_of_ascii_digits_is_unreadable_not_a_crash() 
     ):
         with pytest.raises(WindowsServiceError, match="unreadable netstat line"):
             Service.listening_sockets(line)
+
+
+def test_the_install_script_is_refused_in_this_release() -> None:
+    # `icacls /grant:r` replaces only the named principal's entries, so a state directory used again
+    # would keep other users' access while it holds the private key.
+    with pytest.raises(WindowsServiceError, match="not available in this release"):
+        Service.install_script(BOX, "tunnel")
