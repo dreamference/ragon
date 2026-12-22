@@ -197,6 +197,7 @@ _ARG_NODE: Final[str] = "node"
 _ARG_SSO: Final[str] = "sso"
 _ARG_ACCOUNTS: Final[str] = "accounts"
 _ARG_FEATURES: Final[str] = "features"
+_ARG_PAIRING_APPROVE: Final[str] = "approve"
 _PAIRING_V2_COMMANDS: Final[dict[str, str]] = {
     "push": "Deploy and pair a secondary node from this primary",
     "request": "Request pairing with a primary node",
@@ -2653,6 +2654,15 @@ class DreamferenceCLIController:
         if NodeSettings.features()[NODE_PAIRING_V2]:
             for command, help_text in _PAIRING_V2_COMMANDS.items():
                 node_subparsers.add_parser(command, help=help_text)
+            approve_parser = node_subparsers.add_parser(
+                _ARG_PAIRING_APPROVE, help="List or approve pending node pairing requests"
+            )
+            approve_parser.add_argument(
+                "request_id",
+                nargs="?",
+                metavar="REQUEST_ID",
+                help="Approve this request after comparing its code on both nodes",
+            )
         AccountsAdmin.add_parser(node_subparsers)
         AccountsKeyAdmin.add_parser(node_subparsers)
         AccountsEnterpriseAdmin.add_parser(node_subparsers)
@@ -5063,6 +5073,10 @@ class DreamferenceCLIController:
             return
         if args.command == _ARG_NODE and args.node_command in _PAIRING_V2_COMMANDS:
             parser.error(f"node {args.node_command} is not available in this build")
+        if args.command == _ARG_NODE and args.node_command == _ARG_PAIRING_APPROVE:
+            from dreamference.node.node_pairing_admin import NodePairingAdmin
+
+            sys.exit(NodePairingAdmin.run(args.request_id))
         if args.command == _ARG_ADMIN_EXEC:
             from dreamference.admin.runner import AdminRunner
 
