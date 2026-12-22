@@ -20,6 +20,7 @@ def main(argv: list[str]) -> int:
 
     store = AccountsStore(store_path, primary_name="box")
     ann = store.create_user("ann", "ann-first-password")
+    dan = store.create_user("dan", "dan-first-password")
     store.create_user("cat", "cat-original-password")
     one_time = store.reset_password("cat")
     cat = store.user_by_name("cat")
@@ -30,6 +31,7 @@ def main(argv: list[str]) -> int:
         json.dumps(
             {
                 "ann": {"name": "ann", "password": "ann-first-password", "user_id": str(ann["user_id"])},
+                "dan": {"name": "dan", "password": "dan-first-password", "user_id": str(dan["user_id"])},
                 "cat": {"name": "cat", "one_time": one_time, "user_id": str(cat.get("user_id", ""))},
                 "dee": {"name": "dee", "one_time": dee_one_time, "user_id": str(dee.get("user_id", ""))},
             }

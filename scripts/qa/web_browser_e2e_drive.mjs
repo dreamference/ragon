@@ -5,7 +5,7 @@
 // Nothing here answers for the product: every judgment reads the accounts service itself (a
 // token grant, a refresh, a device grant) or asks the Rust test for the server's own state.
 //
-//   stdin  first line: {url, accounts, modules, codes: [one-time login codes], ann, cat}
+//   stdin  first line: {url, accounts, modules, codes: [one-time login codes], ann, cat, dan}
 //          then one line per answer to a probe.
 //   stdout one JSON line per observation: {check, ok, detail?} or {probe: name} (the Rust test
 //          answers {"value": ...} on stdin).
@@ -45,7 +45,7 @@ async function accounts(path, fields) {
   });
   return { status: r.status, body: await r.json().catch(() => ({})) };
 }
-const grant = (user, password) => accounts("/oauth/token", { grant_type: "password", username: user, password, client_id: "ragon-web" });
+const grant = (user, password, machine = "") => accounts("/oauth/token", { grant_type: "password", username: user, password, client_id: "ragon-web", ...(machine ? { machine } : {}) });
 const refreshGrant = token => accounts("/oauth/token", { grant_type: "refresh_token", refresh_token: token, client_id: "ragon-web" });
 const stored = (page, key) => page.evaluate(k => localStorage.getItem(k), key);
 const hidden = (page, id) => page.evaluate(i => document.getElementById(i).hidden, id);
@@ -358,6 +358,83 @@ const scenarios = {
     await page.click("#do-logout");
     await page.waitForSelector("#signin:not([hidden])");
     await clear("58 Sign out leaves no password in the form");
+    await probe("serve:ann");
+    await context.close();
+  },
+
+  // Row 67: Account sessions: revoke one, revoke all, then delete the account. The accounts service judges each
+  // step: a revoked refresh token, a password that no longer signs in. No detail prints an answer's tokens.
+  async sessions() {
+    const dan = cfg.dan;
+    const outcome = r => `status=${r.status} error=${r.body.error || "none"}`;
+    const refused = r => r.status === 400 && r.body.error === "invalid_grant";
+    const listed = access => fetch(cfg.accounts + "/ragon/v1/users/me/sessions", { headers: { Authorization: "Bearer " + access } })
+      .then(async r => (await r.json().catch(() => ({}))).sessions || []);
+    const own = async access => ((await listed(access)).find(s => s.current) || {}).id;
+    const open = async machine => {
+      const { body } = await grant(dan.name, dan.password, machine);
+      return { refresh: body.refresh_token, id: body.access_token && await own(body.access_token) };
+    };
+    // The node serves dan for this row: only the served account's browser opens the pages of the UI.
+    await probe("serve:dan");
+    const context = await browser.newContext({ baseURL: cfg.url });
+    const page = await context.newPage();
+    page.setDefaultTimeout(T);
+    const a = await open("box-a");
+    const b = await open("box-b");
+    check("67 two other sessions of the account exist at the service", a.refresh && b.refresh && a.id && b.id && a.id !== b.id, `${a.id} ${b.id}`);
+    await signInUi(page, dan.name, dan.password);
+    await page.waitForFunction(() => localStorage.getItem("ragon.account.token"));
+    await page.goto("/account");
+    await page.waitForSelector("#signed-in:not([hidden])");
+    const mine = await own(await stored(page, "ragon.account.token"));
+    check("67 the browser holds a session of its own", mine && ![a.id, b.id].includes(mine), mine);
+
+    // Revoke one: box-b's row, neither the first of the others nor this browser's.
+    const rows = page.locator("#sessions tr");
+    await rows.filter({ hasText: "box-a" }).waitFor();
+    const revoked = page.waitForResponse(r => r.request().method() === "DELETE" && /\/account\/sessions\/\d+$/.test(new URL(r.url()).pathname));
+    await rows.filter({ hasText: "box-b" }).locator("button").click();
+    const one = await revoked;
+    check("67 Revoke on box-b's row names box-b's session and succeeds", one.ok() && new URL(one.url()).pathname.endsWith(`/${b.id}`), `${one.status()} ${new URL(one.url()).pathname}`);
+    await rows.filter({ hasText: "box-b" }).waitFor({ state: "detached" });
+    const bGone = await refreshGrant(b.refresh);
+    check("67 the revoked session has ended at the service", refused(bGone), outcome(bGone));
+    const aStill = await refreshGrant(a.refresh);
+    check("67 the other session goes on", aStill.status === 200 && aStill.body.refresh_token, outcome(aStill));
+    const left = await listed(await stored(page, "ragon.account.token"));
+    check("67 the service lists this browser and box-a, not box-b", [mine, a.id].every(id => left.some(s => s.id === id)) && !left.some(s => s.id === b.id), left.map(s => s.id).join(" "));
+
+    // Revoke all, through the page's confirmation.
+    const browserRefresh = await stored(page, "ragon.account.refresh");
+    await page.click("#revoke-all");
+    await page.click("#revoke-all-confirm");
+    await page.waitForSelector("#signin:not([hidden])");
+    const aGone = await refreshGrant(aStill.body.refresh_token);
+    check("67 Revoke all ended the other session", refused(aGone), outcome(aGone));
+    const browserGone = await refreshGrant(browserRefresh);
+    check("67 Revoke all ended this browser's session", Boolean(browserRefresh) && refused(browserGone), outcome(browserGone));
+
+    // Delete the disposable account while another session of it is open.
+    await page.fill("#username", dan.name);
+    await page.fill("#password", dan.password);
+    await page.click("#signin button[type=submit], #signin input[type=submit]");
+    await page.waitForSelector("#signed-in:not([hidden])");
+    const lastRefresh = await stored(page, "ragon.account.refresh");
+    const c = await open("box-c");
+    check("67 the account has two open sessions before it is deleted", lastRefresh && c.refresh && c.id);
+    const reloaded = page.waitForResponse(r => r.request().method() === "GET" && new URL(r.url()).pathname === "/account");
+    await page.fill("#delete-confirm", dan.name);
+    await page.click("#delete-form button[type=submit], #delete-form input[type=submit]");
+    // The deletion ends the browser's own cookie too: the page loads again and is refused.
+    const again = (await reloaded).status();
+    check("67 the deleted account's browser no longer opens Account", again === 401, again);
+    const dead = await grant(dan.name, dan.password);
+    check("67 the deleted account cannot sign in", refused(dead), outcome(dead));
+    for (const [whose, refresh] of [["this browser's", lastRefresh], ["the other", c.refresh]]) {
+      const gone = await refreshGrant(refresh);
+      check(`67 ${whose} session ended with the account`, Boolean(refresh) && refused(gone), outcome(gone));
+    }
     await probe("serve:ann");
     await context.close();
   },
