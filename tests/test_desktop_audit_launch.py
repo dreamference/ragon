@@ -198,3 +198,21 @@ def test_the_mac_qa_first_window_uses_the_node_that_answers(tmp_path):
 def test_the_new_files_have_their_own_owner_line(path):
     owners = (ROOT / ".github" / "apps" / "CODEOWNERS").read_text().splitlines()
     assert [line for line in owners if line.split()[:1] == [f"/{path}"]]
+
+
+def test_the_stand_in_server_never_waits_for_a_name_lookup(monkeypatch):
+    """`HTTPServer` looks up its host name when it binds, which can outlast the launch step's wait."""
+    spec = importlib.util.spec_from_file_location(
+        "audit_model_server", ROOT / "scripts" / "audit_model_server.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    def lookup(*args):
+        raise AssertionError("a name lookup")
+
+    monkeypatch.setattr("socket.getfqdn", lookup)
+    monkeypatch.setattr("socket.gethostbyaddr", lookup)
+    server = module.Server(("127.0.0.1", 0), module.Handler)
+    server.server_close()
+    assert server.server_port > 0
