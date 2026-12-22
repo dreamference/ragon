@@ -213,9 +213,7 @@ class RemoteWindowsService:
         Raises:
             WindowsServiceError: Always; nothing is generated.
         """
-        raise WindowsServiceError(
-            "the Windows public web service is not available in this release"
-        )
+        raise WindowsServiceError("the Windows public web service is not available in this release")
 
     @classmethod
     def uninstall_script(cls, state_dir: str = STATE_DIR_DEFAULT, purge_key: bool = False) -> str:
@@ -223,11 +221,16 @@ class RemoteWindowsService:
 
         Args:
             state_dir: The service's state directory.
-            purge_key: Whether the key and the directory are deleted too (the default keeps them).
+            purge_key: Refused in this release: the key and the directory stay.
 
         Returns:
-            str: PowerShell that stops and deletes the service; the key stays unless purged.
+            str: PowerShell that stops and deletes the service; the key stays.
+
+        Raises:
+            WindowsServiceError: When a purge is asked for, or the directory is not plain.
         """
+        if purge_key:
+            raise WindowsServiceError("deleting the key is not available in this release")
         _path(state_dir, "the state directory")
         lines = [
             "$ErrorActionPreference = 'Stop'",
@@ -239,10 +242,6 @@ class RemoteWindowsService:
             "  if ($LASTEXITCODE -ne 0) { throw 'sc.exe delete failed' }",
             "}",
         ]
-        if purge_key:
-            lines.append(
-                "Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue"
-            )
         lines += ["Write-Output 'ragon-public-web-removed'", ""]
         return "\r\n".join(lines)
 
