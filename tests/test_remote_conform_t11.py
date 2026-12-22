@@ -25,7 +25,7 @@ import threading
 import time
 
 import pytest
-from remote_conform import binary, environment
+from remote_conform import binary, environment, optional_binary
 
 pytestmark = pytest.mark.installed_binary
 
@@ -222,8 +222,6 @@ class Row:
     gap: str | None = None
 
 
-# A row that Ragon does not re-point yet carries `gap`: the lane that owns it (the brief's sibling lanes).
-PLUGINS = "plugin catalogue re-pointed at the primary's mirror: lane rel11-r-pluginmirror (Q4)"
 ROWS = [
     Row("V10", "codex apply TASK_ID", drive_cli, "/wham/tasks/abc123", args=("apply", "abc123")),
     Row(
@@ -234,28 +232,24 @@ ROWS = [
         "plugin catalogue: installed",
         drive_rpc("plugin/list", {}),
         "/ps/plugins/installed",
-        gap=PLUGINS,
     ),
     Row(
         "V18b",
         "plugin catalogue: featured",
         drive_rpc("plugin/list", {}),
         "/plugins/featured",
-        gap=PLUGINS,
     ),
     Row(
         "V18c",
         "plugin catalogue: list",
         drive_rpc("plugin/list", {}),
         "/ps/plugins/list",
-        gap=PLUGINS,
     ),
     Row(
         "V18d",
         "plugin catalogue: suggested",
         drive_rpc("plugin/list", {}),
         "/ps/plugins/suggested/codex",
-        gap=PLUGINS,
     ),
 ]
 
@@ -302,15 +296,16 @@ def mark(row, parity=False):
 
 @pytest.mark.parametrize("row", [mark(r, parity=True) for r in ROWS])
 def test_t11_the_primary_gets_the_request_codex_would_send_the_vendor(tmp_path, row):
-    expected, _ = run_row(row, "codex", tmp_path)
     got, _ = run_row(row, "ragon", tmp_path)
-    # The row's own request; a client's other background requests (version dependent) are not compared.
-    want = [
-        r for r in expected if r[0] == row.method and r[1].split("?")[0].endswith(row.path_ends)
-    ]
     have = [r for r in got if r[0] == row.method and r[1].split("?")[0].endswith(row.path_ends)]
-    assert want, (row.what, "codex sent no such request", [r[:2] for r in expected])
-    assert have == want, (row.what, [r[:2] for r in got])
+    assert have, (row.what, [r[:2] for r in got])
+    if optional_binary("codex") is not None:
+        expected, _ = run_row(row, "codex", tmp_path)
+        want = [
+            r for r in expected if r[0] == row.method and r[1].split("?")[0].endswith(row.path_ends)
+        ]
+        assert want, (row.what, "codex sent no such request", [r[:2] for r in expected])
+        assert have == want, (row.what, [r[:2] for r in got])
 
 
 @pytest.mark.parametrize("row", [mark(r) for r in ROWS])

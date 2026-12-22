@@ -25,12 +25,26 @@ import pytest
 NOISE = re.compile(r"^(WARNING: proceeding|Using Ragon node|Note: node )")
 
 
-def binary(name: str) -> str:
-    """The binary for `codex` or `ragon`, or a skip when its variable is unset or not a file."""
+def optional_binary(name: str) -> str | None:
+    """The binary for `codex` or `ragon` when its variable names a file, else None."""
     path = os.environ.get(f"RAGON_CONFORM_{name.upper()}", "")
-    if not path or not Path(path).is_file():
-        pytest.skip(f"RAGON_CONFORM_{name.upper()} names no binary")
-    return path
+    return path if path and Path(path).is_file() else None
+
+
+def binary(name: str) -> str:
+    """The binary for `codex` or `ragon`, or a skip (failure under RAGON_REQUIRE_CONFORM=1)."""
+    found = optional_binary(name)
+    if found is None:
+        message = f"RAGON_CONFORM_{name.upper()} names no binary"
+        if name.lower() == "ragon" and os.environ.get("RAGON_REQUIRE_CONFORM") == "1":
+            pytest.fail(message)
+        pytest.skip(message)
+    return found
+
+
+def server_binary() -> str:
+    """`RAGON_CONFORM_CODEX` when set, else `RAGON_CONFORM_RAGON`."""
+    return optional_binary("codex") or binary("ragon")
 
 
 KEPT = ("PATH", "LANG", "TZ", "SYSTEMROOT")
@@ -52,14 +66,20 @@ def environment(home: Path, model_port: int | None = None) -> dict:
     return env
 
 
-def run(path: str, args: list[str], home: Path, timeout: int = 20) -> tuple[int, str]:
+def run(
+    path: str,
+    args: list[str],
+    home: Path,
+    timeout: int = 20,
+    model_port: int | None = None,
+) -> tuple[int, str]:
     """Runs `path args` and returns (exit code, normalized stderr+stdout).
 
     The launcher's node notices are dropped: they name this machine and are not part of the answer.
     """
     done = subprocess.run(
         [path, *args],
-        env=environment(home),
+        env=environment(home, model_port),
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
