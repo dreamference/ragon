@@ -1,7 +1,7 @@
 // The PACKAGED app against the REAL `ragon` (audit row 47). The other specs in this folder run the
 // unpackaged main process against stand-in.ts, which answers any unknown JSON-RPC method with an empty
 // list and ignores unknown flags, so a renamed app-server method, a flag `ragon` no longer takes, a
-// fuse that is off or a Chromium that cannot start its sandbox would leave them green. These five start
+// fuse that is off or a Chromium that cannot start its sandbox would leave them green. These specs start
 // what `npm run package` leaves in out/Ragon-linux-<arch>/ (fuses flipped, asar integrity on, the
 // `ragon` of the release build inside resources/) and drive it over the debug port (debug-port.ts):
 // the real `ragon app-server` talks to a model server of ours (real-stub.ts) through
@@ -18,7 +18,7 @@ import { FuseState, FuseV1Options, getCurrentFuseWire } from "@electron/fuses";
 import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { closeDriven, launchOverCdp, type DrivenApp } from "./debug-port";
+import { appVersionLine, closeDriven, launchOverCdp, type DrivenApp } from "./debug-port";
 import { startStub, type Stub } from "./real-stub";
 
 const out = path.join(__dirname, "..", "out");
@@ -330,5 +330,65 @@ test.describe("packaged desktop languages", () => {
     await expect(page.locator(".settings-page select")).toHaveCount(0);
     const work = await openWork(running);
     await expect(work.locator(".new-thread-button")).toHaveText("New chat");
+  });
+});
+
+test.describe("desktop update notice", () => {
+  const available = "999.0.0";
+  const versionPath = "/ragon/v1/version";
+  let node: Stub | undefined;
+  let app: DrivenApp | null = null;
+
+  test.afterEach(async () => {
+    await closeDriven(app);
+    app = null;
+    await node?.close();
+    node = undefined;
+  });
+
+  async function launch(version: string, enabled?: boolean, executable = exe!) {
+    node = await startStub("pong", version);
+    app = await launchOverCdp(executable, { DREAMFERENCE_VLLM_HOST: node.url, RAGON_HIDDEN: "1" }, 60_000, (home) => {
+      const prefs = path.join(home, ".local", "share", "dev.dreamference.ragon");
+      const config = path.join(home, ".ragon");
+      fs.mkdirSync(prefs, { recursive: true });
+      fs.mkdirSync(config, { recursive: true });
+      fs.writeFileSync(path.join(prefs, "prefs.json"), JSON.stringify({ welcomed: true }));
+      if (enabled !== undefined) {
+        fs.writeFileSync(path.join(config, "config.toml"), `[features]\ndesktop_update_notice = ${enabled}\n`);
+      }
+    });
+    await expect(app.page.getByPlaceholder("Ask anything…")).toBeVisible({ timeout: 60_000 });
+    return app.page;
+  }
+
+  test("asks the selected node and offers the update command when enabled", async () => {
+    const page = await launch(available, true);
+    await expect(page.getByText(`Ragon ${available} is available.`, { exact: false })).toBeVisible({ timeout: 10_000 });
+    expect(node?.versionRequests).toEqual([versionPath]);
+    const action = page.getByRole("button", { name: "Copy update command" });
+    await expect(action).toHaveCount(1);
+    await action.click();
+    await expect(page.getByText("Update command copied.")).toBeVisible();
+  });
+
+  async function expectQuiet(enabled?: boolean): Promise<void> {
+    const page = await launch(available, enabled);
+    expect(node?.versionRequests).toEqual([]);
+    await expect(page.getByRole("button", { name: "Copy update command" })).toHaveCount(0);
+  }
+
+  test("stays quiet with the switch unset", () => expectQuiet());
+  test("stays quiet with the switch off", () => expectQuiet(false));
+
+  test("clears the notice when the installed app reaches the node version", async () => {
+    // When supplied, this is a second package with the same code and a newer version stamp.
+    const updated = process.env.RAGON_UPDATED_GATE_APP;
+    const executable = updated ?? exe!;
+    const version = appVersionLine(executable).replace(/^Ragon /, "");
+    if (updated) expect(appVersionLine(exe!)).not.toBe(appVersionLine(updated));
+    const page = await launch(version, true, executable);
+    expect(node?.versionRequests).toEqual([versionPath]);
+    await expect(page.getByRole("button", { name: "Copy update command" })).toHaveCount(0);
   });
 });

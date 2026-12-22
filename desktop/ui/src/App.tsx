@@ -233,6 +233,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   }, [client]);
   const [askRoot, setAskRoot] = useState<string | null>(null);
   const [slowerMode, setSlowerMode] = useState<string | null>(null);
+  const [updateVersion, setUpdateVersion] = useState<string | null>(null);
   const [profiles, setProfiles] = useState<PermissionProfileSummary[]>([]);
   const [profile, setProfile] = useState(":workspace");
   const [airgap, setAirgap] = useState<bridge.Airgapped | null>(null);
@@ -653,6 +654,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       setServedModel(started.served_model);
       setAskRoot(started.ask_root ?? null);
       setSlowerMode(started.slower_mode ?? null);
+      if (started.update_version) setUpdateVersion(started.update_version);
       await client.request("initialize", { clientInfo: CLIENT_INFO, capabilities: { experimentalApi: true, requestAttestation: false } });
       await client.initialized();
       // The launcher has written (or removed) the node's label by now; the answer to `start` came before.
@@ -798,8 +800,10 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       }),
       message: (message) => client.receive(message),
       stderr: (line) => dispatch({ type: "stderr", line }),
+      desktopUpdate: setUpdateVersion,
       protocolError: (line) => dispatch({ type: "protocolError", line }),
       exit: (code) => {
+        setUpdateVersion(null);
         client.fail(`${SERVER_EXITED}${code === null ? "" : ` with code ${code}`}`);
         loader.reset();
         dispatch({ type: "server", status: "exited" });
@@ -3668,6 +3672,14 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           />
         ) : null}
 
+        {HOST === "electron" && updateVersion && !POPOUT ? (
+          <div className="notice restore-notice" role="status">
+            Ragon {updateVersion} is available. Quit Ragon, then run <code>ragon update</code> in a terminal.
+            <button type="button" className="link-button" onClick={() => void copyText("ragon update").then((copied) => {
+              if (copied) notice("Update command copied.");
+            })}>Copy update command</button>
+          </div>
+        ) : null}
         <Toasts messages={state.notices} onDismiss={(index) => dispatch({ type: "dismissNotice", index })} />
         {state.protocolErrors.length > 0 ? <div className="notice">The agent's server wrote something that is not a protocol message: {state.protocolErrors[state.protocolErrors.length - 1]}</div> : null}
 

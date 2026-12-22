@@ -209,7 +209,7 @@ export async function main(options: MainOptions): Promise<void> {
       // Settings › General and Notifications (prefs.json): prevent sleep, and when a finished turn notifies.
       keepAwake(busy && prefs.read().preventSleep !== false);
     },
-  });
+  }, app.getVersion());
   // The app as a sync host (sync-host.ts, specs/DREAMFERENCE_RAGON_SYNC.md §18): while this device is
   // paired and its agent has found the hub, another device follows the turns of this app-server and
   // sends, approves, stops and starts through it, under the same policy. What it did is said on the

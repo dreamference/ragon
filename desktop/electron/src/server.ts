@@ -13,6 +13,8 @@
 // `rg`); never the Codex app's analytics flag.
 
 import { command } from "./platform";
+import fs from "node:fs";
+import { parse } from "smol-toml";
 import path from "node:path";
 
 import { airgapped, airgappedOn, countsAsOn } from "./airgapped";
@@ -36,7 +38,19 @@ export interface ServerEvents {
  */
 export type ServerObserver = (message: unknown, kind: "serverRequest" | "notification" | "response") => boolean;
 
+/** The desktop owns this opt-in under [features] in the user's config.toml. */
+function updateNoticeEnabled(home: string | null): boolean {
+  if (!home) return false;
+  try {
+    const config = parse(fs.readFileSync(path.join(home, "config.toml"), "utf8"));
+    return (config.features as Record<string, unknown> | undefined)?.desktop_update_notice === true;
+  } catch {
+    return false;
+  }
+}
+
 export class AppServer {
+  private updateVersion: string | null = null;
   private child: ChildProcess | null = null;
   private generation = 0;
   private readonly pending = new Set<string>();
@@ -54,16 +68,24 @@ export class AppServer {
   /** How the last server process ended (its status, -1 for a signal); null while none has. The audit's session reads it. */
   lastExit: number | null = null;
 
-  constructor(private readonly resourcesPath: string | null, private readonly events: ServerEvents) {}
+  constructor(
+    private readonly resourcesPath: string | null,
+    private readonly events: ServerEvents,
+    private readonly appVersion?: string,
+  ) {}
 
   /** Starts `ragon app-server` if it is not running. */
   start(): Started {
     const home = codexHome();
-    if (this.child) return { served_model: home ? servedModel(home) : null, slower_mode: home ? slowerMode(home) : null, started: false, ask_root: this.askRootFor(home) };
+    if (this.child) return { served_model: home ? servedModel(home) : null, slower_mode: home ? slowerMode(home) : null, started: false, ask_root: this.askRootFor(home), update_version: this.updateVersion };
     const ragon = findRagon(this.resourcesPath);
     if (!ragon) throw new Error("ragon is not installed: build it with `ragon-admin codex build`, or install Ragon");
     const env: NodeJS.ProcessEnv = { ...process.env, LOG_FORMAT: "json", RUST_LOG: process.env.RUST_LOG ?? "warn" };
     if (this.resourcesPath) env.PATH = `${this.resourcesPath}${path.delimiter}${env.PATH ?? ""}`;
+    const updateNoticeVersion = updateNoticeEnabled(home) ? this.appVersion : undefined;
+    delete env.RAGON_DESKTOP_UPDATE_NOTICE_VERSION;
+    if (updateNoticeVersion) env.RAGON_DESKTOP_UPDATE_NOTICE_VERSION = updateNoticeVersion;
+    this.updateVersion = null;
     const generation = ++this.generation;
     const child = new ChildProcess(
       { file: ragon, args: ["-c", "features.code_mode_host=true", "app-server"], env },
@@ -73,7 +95,13 @@ export class AppServer {
         },
         stderr: (line) => {
           if (this.generation === generation) {
-            this.events.deliver({ channel: "work://stderr", payload: line });
+            const update = updateNoticeVersion && /^ragon-desktop-update: ([\w.+-]+)$/.exec(line);
+            if (update) {
+              this.updateVersion = update[1];
+              this.events.deliver({ channel: "desktop/update", payload: update[1] });
+            } else {
+              this.events.deliver({ channel: "work://stderr", payload: line });
+            }
           }
         },
         exit: (code) => this.exited(code),

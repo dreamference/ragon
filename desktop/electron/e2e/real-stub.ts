@@ -9,19 +9,25 @@ export interface Stub {
   url: string;
   /** The JSON body of each `/v1/responses` request, in order. */
   requests: Record<string, unknown>[];
+  versionRequests: string[];
   close(): Promise<void>;
 }
 
 const sse = (events: { type: string }[]): string => events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join("");
 
-export async function startStub(answer: string): Promise<Stub> {
+export async function startStub(answer: string, version?: string): Promise<Stub> {
   const requests: Record<string, unknown>[] = [];
+  const versionRequests: string[] = [];
   const server = http.createServer((req, res) => {
     const chunks: Buffer[] = [];
     req.on("data", (chunk) => chunks.push(chunk));
     req.on("end", () => {
       const path = (req.url ?? "").split("?")[0].replace(/\/$/, "");
-      if (req.method === "GET" && path === "/v1/models") {
+      if (req.method === "GET" && path === "/ragon/v1/version") {
+        versionRequests.push(path);
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ version: version ?? null }));
+      } else if (req.method === "GET" && path === "/v1/models") {
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ object: "list", data: [{ id: "stub-model", object: "model", owned_by: "ci", max_model_len: 32768 }] }));
       } else if (req.method === "POST" && path === "/v1/responses") {
@@ -47,5 +53,5 @@ export async function startStub(answer: string): Promise<Stub> {
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const port = (server.address() as AddressInfo).port;
-  return { url: `http://127.0.0.1:${port}`, requests, close: () => new Promise((resolve) => server.close(() => resolve())) };
+  return { url: `http://127.0.0.1:${port}`, requests, versionRequests, close: () => new Promise((resolve) => server.close(() => resolve())) };
 }
