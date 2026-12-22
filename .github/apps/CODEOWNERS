@@ -67,6 +67,7 @@
 
 # Quality
 /tests/                                         @dreamference/quality
+/tests/psi_watchdog_box.py                      @dreamference/quality
 /tests/desk/                                    @dreamference/quality
 /tests/fixtures/fit/amd-gfx1151-linux-64/       @dreamference/quality
 /tests/fixtures/fit/amd-gfx1151-linux-auto2/    @dreamference/quality

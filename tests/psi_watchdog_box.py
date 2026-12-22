@@ -1,0 +1,228 @@
+"""Run explicitly on a disposable Linux Docker host.
+
+Run `python3 tests/psi_watchdog_box.py direct`, then repeat with `socket`.
+
+Requires cgroup v2 with PSI, local Docker access as an unprivileged user, and the
+python:3.12-slim image already present. Run this proof outside the normal pytest suite.
+"""
+
+import argparse
+import contextlib
+import json
+import os
+import select
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import uuid
+from importlib.util import module_from_spec, spec_from_file_location
+from pathlib import Path
+from unittest.mock import patch
+
+MEMORY_LIMIT = 64 * 1024**2
+STARTUP_TIMEOUT = 15
+KILL_BUDGET = 12
+WORKLOAD = """
+import os
+import sys
+import time
+
+# Keep a second process in the cgroup so the proof checks more than the entrypoint.
+if os.fork() == 0:
+    time.sleep(45)
+    os._exit(0)
+
+mib = 1024**2
+resident = bytearray(b"x") * (24 * mib)
+chunk = bytearray(mib)
+# Begin reclaim after the host-side watchdog has resolved the live cgroup.
+print("ready", flush=True)
+if sys.stdin.buffer.read(1) != b"+":
+    raise SystemExit(2)
+with open("/pressure.bin", "rb", buffering=0) as backing:
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        backing.seek(0)
+        while backing.readinto(chunk):
+            pass
+"""
+
+
+def _load_watchdog():
+    source = Path(__file__).resolve().parents[1] / "dreamference/vllm_server/psi_watchdog.py"
+    spec = spec_from_file_location("psi_watchdog", source)
+    assert spec is not None and spec.loader is not None
+    watchdog = module_from_spec(spec)
+    spec.loader.exec_module(watchdog)
+    return watchdog
+
+
+def _docker(*args: str) -> str:
+    return subprocess.check_output(["docker", *args], text=True, timeout=STARTUP_TIMEOUT).strip()
+
+
+def _verify_kill(module, name: str, container: subprocess.Popen, direct: bool) -> None:
+    assert container.stdin is not None and container.stdout is not None
+    ready, _, _ = select.select([container.stdout], [], [], STARTUP_TIMEOUT)
+    assert ready and container.stdout.readline() == "ready\n", "memory hog did not start"
+    host_pressure = module.read_memory_pressure_full()
+    assert host_pressure is not None and host_pressure[1] < 10, host_pressure
+
+    trips = []
+    watchdog = module.MemoryPressureWatchdog(
+        name,
+        limit_pct=0.1,
+        trip_duration_s=0.5,
+        sample_interval_s=0.1,
+        on_trip=lambda *trip: trips.append(trip),
+    )
+    watchdog._ensure_cgroup_resolved()
+    assert watchdog._cgroup_procs is not None, "watchdog could not resolve the container cgroup"
+    assert watchdog._direct_kill_ok is direct, "unexpected signal permissions"
+    cgroup = Path(watchdog._cgroup_procs).parent
+    pids = {int(pid) for pid in (cgroup / "cgroup.procs").read_text().split()}
+    assert len(pids) == 2, pids
+    assert (cgroup / "memory.max").read_text().strip() == str(MEMORY_LIMIT)
+
+    # Audit without replacing kill or Docker calls. The fast kill path needs no process spawn.
+    spawns = []
+    signals = set()
+
+    def audit(event, args):
+        if threading.current_thread().name == "psi-watchdog":
+            if event == "subprocess.Popen":
+                spawns.append((args[1], frozenset(signals)))
+            if event == "os.kill" and args[1] == signal.SIGKILL:
+                signals.add(args[0])
+
+    sys.addaudithook(audit)
+    elapsed = _wait_for_kill(module, cgroup, watchdog, container)
+    state = json.loads(_docker("inspect", "--format", "{{json .State}}", name))
+    assert state["ExitCode"] == 128 + signal.SIGKILL and not state["OOMKilled"], state
+    assert watchdog.killed and trips, (
+        f"container exited without a successful watchdog trip "
+        f"(tripped={watchdog.tripped}, killed={watchdog.killed}, spawns={spawns})"
+    )
+    assert signals == (pids if direct else set()), signals
+    # After direct SIGKILLs, the watchdog may use the CLI to clear the restart policy.
+    allowed_updates = [(["docker", "update", "--restart=no", name], frozenset(pids))]
+    assert not spawns or (direct and spawns == allowed_updates), spawns
+    # Docker may already have removed the empty scope.
+    with contextlib.suppress(FileNotFoundError):
+        assert not (cgroup / "cgroup.procs").read_text().strip(), "cgroup still populated"
+
+    after = module.read_memory_pressure_full()
+    assert after is not None and after[1] < 10, after
+    print(
+        f"{'direct' if direct else 'socket'} kill: "
+        f"{elapsed:.2f}s, trip={trips[0]}, cgroup emptied, exit={state['ExitCode']}, "
+        f"OOMKilled={state['OOMKilled']}, restart-policy CLI updates={len(spawns)}, "
+        f"host PSI full avg10/avg60={host_pressure} -> {after}"
+    )
+
+
+def _wait_for_kill(module, cgroup: Path, watchdog, container: subprocess.Popen) -> float:
+    assert container.stdin is not None
+    with patch.object(module, "PSI_MEMORY_PATH", str(cgroup / "memory.pressure")):
+        assert watchdog.start(), "cgroup does not expose memory PSI"
+        started = time.monotonic()
+        try:
+            container.stdin.write("+")
+            container.stdin.flush()
+            container.wait(timeout=KILL_BUDGET)
+            elapsed = time.monotonic() - started
+            assert elapsed <= KILL_BUDGET, elapsed
+            # Docker can report exit before its kill request has returned to the watchdog.
+            assert watchdog._thread is not None
+            watchdog._thread.join(timeout=KILL_BUDGET - elapsed)
+            return elapsed
+        except subprocess.TimeoutExpired as exc:
+            pressure = module.read_memory_pressure_full()
+            raise AssertionError(
+                f"cgroup still live after {KILL_BUDGET}s "
+                f"(tripped={watchdog.tripped}, killed={watchdog.killed}, PSI={pressure})"
+            ) from exc
+        finally:
+            watchdog.stop()
+
+
+def _prepare_backing_file() -> Path:
+    # Read clean pages inside the cgroup. A burst of dirty pages can OOM before PSI trips.
+    backing = Path(os.environ["HOME"]) / "pressure.bin"
+    chunk = bytes(1024**2)
+    with backing.open("wb") as stream:
+        for _ in range(96):
+            stream.write(chunk)
+        stream.flush()
+        os.fsync(stream.fileno())
+        os.posix_fadvise(stream.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+    backing.chmod(0o444)
+    return backing
+
+
+def _run(module, direct: bool) -> None:
+    name = f"psi-watchdog-box-{uuid.uuid4().hex}"
+    user = f"{os.getuid()}:{os.getgid()}" if direct else "0:0"
+    backing = _prepare_backing_file()
+    container_id = _docker(
+        "create",
+        "--interactive",
+        "--pull=never",
+        "--name",
+        name,
+        "--network=none",
+        "--read-only",
+        f"--mount=type=bind,src={backing},dst=/pressure.bin,readonly",
+        "--cap-drop=ALL",
+        "--security-opt=no-new-privileges",
+        "--restart=no",
+        "--pids-limit=16",
+        "--cpus=0.5",
+        f"--memory={MEMORY_LIMIT}",
+        f"--memory-swap={MEMORY_LIMIT}",
+        "--user",
+        user,
+        "python:3.12-slim",
+        "python",
+        "-u",
+        "-c",
+        WORKLOAD,
+    )
+    with subprocess.Popen(
+        ["docker", "start", "--attach", "--interactive", container_id],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    ) as container:
+        try:
+            _verify_kill(module, name, container, direct)
+        finally:
+            # Remove our container before Popen waits, even when the proof fails.
+            _docker("rm", "-f", container_id)
+
+
+if __name__ == "__main__":
+    if sys.flags.optimize:
+        raise SystemExit("Run with Python assertions enabled.")
+    if sys.platform != "linux" or os.getuid() == 0:
+        raise SystemExit("Use unprivileged Linux with cgroup v2.")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("kill_path", choices=("direct", "socket"))
+    args = parser.parse_args()
+    with (
+        tempfile.TemporaryDirectory() as home,
+        patch.dict(
+            os.environ,
+            {
+                "HOME": home,
+                "DOCKER_CONFIG": home,
+                "DOCKER_HOST": "unix:///var/run/docker.sock",
+                "DOCKER_CONTEXT": "",
+            },
+        ),
+    ):
+        module = _load_watchdog()
+        _run(module, direct=args.kill_path == "direct")
