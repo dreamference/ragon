@@ -35,8 +35,8 @@ pub enum Do {
     StartTurn { group: String, sender: String, thread: String, text: String },
     /// One message into the group, each part already carrying the prefix.
     Send { group: String, sender: String, parts: Vec<Styled> },
-    /// Decline a server request (an approval) with this id.
-    Decline { id: serde_json::Value },
+    /// Answer a server request with its method's refusal payload.
+    Respond { id: serde_json::Value, result: serde_json::Value },
 }
 
 #[derive(Debug, Default)]
@@ -180,7 +180,14 @@ impl GroupTurns {
                 Vec::new()
             }
             // No approval is ever given in a group (GR2 brings them): the request is declined.
-            AgentEvent::Approval { id, .. } => vec![Do::Decline { id: id.clone() }],
+            AgentEvent::Approval { id, .. } => vec![Do::Respond {
+                id: id.clone(),
+                result: serde_json::json!({ "decision": "decline" }),
+            }],
+            AgentEvent::AutomationToolCall { id, .. } => vec![Do::Respond {
+                id: id.clone(),
+                result: crate::automation_tool::tool_reply(false, "Automation changes are not available in a group chat."),
+            }],
             AgentEvent::TurnCompleted { error, .. } => {
                 let state = self.groups.get_mut(&group).expect("group owning this thread");
                 let Some(sender) = state.running.take() else { return Vec::new() };
@@ -272,9 +279,21 @@ mod tests {
     fn every_approval_in_a_group_is_declined() {
         let mut turns = GroupTurns::default();
         let thread = open(&mut turns, "g1");
-        let event = AgentEvent::Approval { id: json!(7), thread, kind: crate::bridge::ApprovalKind::Command, command: Some("rm -rf x".to_string()), cwd: None, reason: None };
+        let event = AgentEvent::Approval { id: json!(7), thread, turn: "u".into(), kind: crate::bridge::ApprovalKind::Command, command: Some("rm -rf x".to_string()), cwd: None, reason: None };
         assert!(turns.owns_event(&event));
-        assert_eq!(turns.event(&event), vec![Do::Decline { id: json!(7) }]);
+        assert_eq!(turns.event(&event), vec![Do::Respond { id: json!(7), result: json!({ "decision": "decline" }) }]);
+    }
+
+    #[test]
+    fn group_automation_calls_are_answered_by_the_group_router() {
+        let mut turns = GroupTurns::default();
+        let thread = open(&mut turns, "g1");
+        let event = AgentEvent::AutomationToolCall { id: json!(8), thread, arguments: json!({}) };
+        assert!(turns.owns_event(&event));
+        assert!(matches!(
+            turns.event(&event).as_slice(),
+            [Do::Respond { id, result }] if *id == json!(8) && result["success"] == false
+        ));
     }
 
     #[test]

@@ -117,6 +117,7 @@ fn rig_tweaked(tag: &str, accounts: bool, airgapped: bool, tweak: impl FnOnce(&m
         }
     });
     let mut config = HubConfig::new(dir.clone());
+    config.messenger_groups = true;
     config.draft_interval = std::time::Duration::from_millis(10);
     tweak(&mut config);
     let air_for_hub = air.clone();
@@ -128,6 +129,34 @@ fn rig_tweaked(tag: &str, accounts: bool, airgapped: bool, tweak: impl FnOnce(&m
     let (tx, out) = mpsc::unbounded_channel();
     hub.add_adapter("telegram", tx);
     Rig { air, level, hub, out, requests, responses, dir }
+}
+
+#[tokio::test]
+async fn messenger_groups_require_an_explicit_opt_in_before_starting_a_turn() {
+    use ragon_chat::cli::hub_config_in;
+    let config_dir = tempfile::tempdir().unwrap();
+    let config_path = config_dir.path().join("config.toml");
+    for (tag, text, enabled) in [
+        ("missing", None, false),
+        ("off", Some("[features]\nmessenger_groups = false"), false),
+        ("bad", Some("[features]\nmessenger_groups = \"true\""), false),
+        ("on", Some("[features]\nmessenger_groups = true"), true),
+    ] {
+        if let Some(text) = text {
+            std::fs::write(&config_path, text).unwrap();
+        }
+        let mut rig = rig_tweaked(tag, false, false, |config| {
+            config.messenger_groups = hub_config_in(&config_path, &config.dir).messenger_groups;
+        });
+        rig.allow(&["42"]);
+        rig.say("42", true, "question").await;
+        let expected = if enabled { vec!["question"] } else { Vec::new() };
+        assert_eq!(rig.texts("turn/start"), expected, "config case {tag}");
+        if !enabled {
+            assert!(rig.shown().is_empty(), "disabled group emitted a reply");
+            assert!(!rig.dir.join("threads.json").exists(), "disabled group saved a thread");
+        }
+    }
 }
 
 #[tokio::test]

@@ -791,9 +791,9 @@ impl Daemon {
                         }
                     }
                 }
-                Do::Decline { id } => {
+                Do::Respond { id, result } => {
                     if let Some(agent) = self.agent.as_mut()
-                        && agent.connection.send(json!({ "id": id, "result": { "decision": "decline" } })).await.is_err()
+                        && agent.connection.send(json!({ "id": id, "result": result })).await.is_err()
                     {
                         self.disconnect().await;
                     }
