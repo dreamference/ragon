@@ -16,6 +16,7 @@ import { useShownTheme, type ThemeChoice } from "./theme";
 import type { Project } from "./protocol/v2/Project";
 import type { Thread } from "./protocol/v2/Thread";
 import { ExtensionsView } from "./ExtensionsView";
+import { RemoteSessions } from "./RemoteSessions";
 import { SettingCard, SettingRow, SwitchRow } from "./SettingRow";
 import type { RpcClient } from "./rpc";
 import type { Listen } from "./turns";
@@ -139,7 +140,7 @@ export function SettingsDialog(props: SettingsProps) {
         {props.page === "suggestions" ? <Suggestions {...props} /> : null}
         {props.page === "agents" ? <Agents {...props} /> : null}
         {props.page === "notifications" ? <NotificationsPage {...props} /> : null}
-        {props.page === "connections" && bridge.git.available() ? <ConnectionsPage notice={props.notice} /> : null}
+        {props.page === "connections" && bridge.git.available() ? <ConnectionsPage notice={props.notice} onClose={props.onClose} /> : null}
         {props.page === "hooks" || props.page === "import" ? <CustomizePane {...props} /> : null}
       </main>
     </section>
@@ -687,11 +688,12 @@ function NotificationsPage(props: SettingsProps) {
 }
 
 /** Settings › Connections (owner answer 12): the nodes, the paired devices and remote access. */
-function ConnectionsPage({ notice }: { notice: (error: unknown) => void }) {
+function ConnectionsPage({ notice, onClose }: { notice: (error: unknown) => void; onClose: () => void }) {
   return (
     <>
       <h3>Connections</h3>
       <NodePage notice={notice} />
+      <RemoteSessions notice={notice} onClose={onClose} />
       <StatusBlock kind="devices" title="Pairing and remote access" notice={notice}
         note="A phone or another computer signs in to this machine's web page by a pairing code, and each pairing can be revoked. A node somewhere else on the internet joins with a remote code."
         commands={["ragon web pair", "ragon web devices", "ragon web revoke <device>", "ragon node remote join --code <code>"]} />

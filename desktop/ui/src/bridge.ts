@@ -3,6 +3,7 @@
 // for what the main process sends — the Codex app's shape, so this page could also run in a
 // browser against another transport. Nothing else in the UI touches Electron.
 
+import type { RemoteSessionEvent, RemoteSessionMessage } from "../../shared/remote-sessions";
 import type { AccountState, CompanyStartAnswer, FormMode, SignInAnswer } from "./account";
 import { chatRepos, checkoutThreadForCwd, getActiveChatRepoCwd, isChatRepoCwd } from "./repos";
 import type { Transport } from "./rpc";
@@ -198,6 +199,16 @@ function send<T>(message: object): Promise<T> {
   const bridge = window.electronBridge;
   if (!bridge) return Promise.reject(new Error("this page is not inside Ragon's desktop app"));
   return bridge.sendMessageFromView(message) as Promise<T>;
+}
+
+export const remoteSession = <T>(message: RemoteSessionMessage) => send<T>(message);
+
+export function listenRemoteSession(listener: (event: RemoteSessionEvent) => void): () => void {
+  const receive = (event: MessageEvent) => {
+    if (event.origin === "ragon-desktop" && event.data?.channel === "remote-session://event") listener(event.data.payload);
+  };
+  window.addEventListener("message", receive);
+  return () => window.removeEventListener("message", receive);
 }
 
 export const adminMessage = (message: { type: string }) =>

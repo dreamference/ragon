@@ -3,6 +3,7 @@
 // (specs/DREAMFERENCE_RAGON_DESKTOP_ELECTRON.md §3). `desktop/ui/src/bridge.ts` holds the page's
 // copy of these shapes.
 
+import type { RemoteSessionEvent, RemoteSessionMessage } from "../../shared/remote-sessions";
 import type { TerminalSession } from "./terminal-mirror";
 import type { WindowsState } from "./windows";
 
@@ -28,6 +29,7 @@ export const CHUNK_BYTES = 1 << 20;
 
 /** What the page sends. `work/send` carries one protocol message for `ragon app-server`. */
 export type FromView =
+  | RemoteSessionMessage
   | { type: "work/start" }
   | { type: "work/send"; message: unknown }
   | { type: "work/stop" }
@@ -235,6 +237,7 @@ export type FromView =
 
 /** What the page hears, re-dispatched by the preload as `MessageEvent`s whose `data` is one of these. */
 export type ForView =
+  | { channel: "remote-session://event"; payload: RemoteSessionEvent }
   | { channel: "work://message"; payload: unknown }
   | { channel: "work://stderr"; payload: string }
   | { channel: "work://protocol-error"; payload: string }

@@ -39,6 +39,7 @@ import { runRagon } from "./account";
 import { automationsRequest, closeLocalWebSession, localWebSession } from "./automations";
 import { boardFile, readBoards } from "./board";
 import { Prefs } from "./prefs";
+import { RemoteSessions } from "./remote-sessions";
 import { AppServer } from "./server";
 import { insights, readPersonal, writePersonal } from "./insights";
 import { monitorChip } from "./monitor";
@@ -179,6 +180,7 @@ export async function main(options: MainOptions): Promise<void> {
     }
     if (message.channel === "work://exit") {
       syncHost?.stop();
+      remoteSessions.closeAll();
       hub.reset();
       terminals.clear();
       sendTerminals();
@@ -253,6 +255,7 @@ export async function main(options: MainOptions): Promise<void> {
       if (options.audit === null) session.closing(key, quitting || !others);
     });
     win.on("closed", () => {
+      remoteSessions.close(id);
       appWindows.delete(id);
       hub.close(key);
       sendWindows();
@@ -573,6 +576,16 @@ export async function main(options: MainOptions): Promise<void> {
     const level = ragon ? await airgappedLevel(ragon, thread, cwd) : { level: "off" as const, source: "" };
     if (countsAsOn(level)) throw new Error(`airgapped is on (${level.source}): ${what} would reach the network`);
   };
+  const remoteSessions = new RemoteSessions(
+    codexHome,
+    () => offline(null, "remote sessions"),
+    (method, params) => server.request(method, params),
+    (id, payload) => {
+      const window = windowFor(id);
+      if (window) send(window, { channel: "remote-session://event", payload });
+    },
+    options.audit === null,
+  );
   /** Preview tabs (preview.ts): their rules read Settings › Browser and the thread's air-gap level. */
   const previews = new Previews(
     (target, event) => send(target, { channel: "preview://event", payload: event }),
@@ -614,8 +627,20 @@ export async function main(options: MainOptions): Promise<void> {
     // Admin mode: checked against `adminActions` here, then forwarded over HTTPS under the pin (admin-forward.ts).
     if (typeof message.type === "string" && message.type.startsWith("admin/")) return adminForwarder.forward(message);
     // Every account/ message goes to the router in ipc-account.ts, which names the ones it answers.
-    if (typeof message.type === "string" && message.type.startsWith("account/")) return accountMessage(message as AccountMessage, accountIpc);
+    if (typeof message.type === "string" && message.type.startsWith("account/")) {
+      if (message.type === "account/signOut" || message.type === "account/signIn") remoteSessions.closeAll();
+      return accountMessage(message as AccountMessage, accountIpc);
+    }
     switch (message.type) {
+      case "remote-session/status":
+      case "remote-session/host":
+      case "remote-session/pair":
+      case "remote-session/devices":
+      case "remote-session/open":
+      case "remote-session/resume":
+      case "remote-session/send":
+      case "remote-session/close":
+        return remoteSessions.handle(own.webContents.id, message);
       case "work/start": {
         const started = server.start();
         syncHost?.start();
@@ -1233,6 +1258,7 @@ export async function main(options: MainOptions): Promise<void> {
   });
   app.on("before-quit", () => {
     syncHost?.stop();
+    remoteSessions.closeAll();
     closeLocalWebSession();
     server.stop();
   });
