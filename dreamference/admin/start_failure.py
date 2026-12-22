@@ -62,6 +62,12 @@ _PATTERNS: Final[tuple[tuple[str, re.Pattern[str]], ...]] = (
     ),
 )
 
+# What `server start` prints about the context it used: the engine's plan, and a cap above the recipe's.
+_CONTEXT_LINES: Final[tuple[re.Pattern[str], ...]] = (
+    re.compile(r"ragon-serve's plan: [0-9]{1,6} sessions x ([0-9,]{1,10}) tokens, batch "),
+    re.compile(r"The recipe's context limit is ([0-9,]{1,10}) tokens"),
+)
+
 # What a log echoes back says what was asked for, not what went wrong: the launch line, the argument
 # list of a failed subprocess, and any long option quoted elsewhere.
 _ECHOES: Final[re.Pattern[str]] = re.compile(
@@ -166,15 +172,14 @@ def retry_settings(inputs: Mapping[str, object]) -> dict[str, object] | None:
 
 
 def attempted_context(text: str, requested: object) -> int | None:
-    """Use the failed engine plan and/or the recorded request, taking the smaller cap."""
+    """The smallest of the recorded request, the recipe's limit and the failed engine plan."""
     limits = []
     if type(requested) is int and MIN_CONTEXT <= requested <= MAX_CONTEXT:
         limits.append(requested)
-    plan = re.search(
-        r"ragon-serve's plan: [0-9]{1,6} sessions x ([0-9,]{1,10}) tokens, batch ", text
-    )
-    if plan and re.fullmatch(r"[1-9][0-9]{0,2}(?:,[0-9]{3})*|[1-9][0-9]{0,6}", plan[1]):
-        effective = int(plan[1].replace(",", ""))
-        if effective <= MAX_CONTEXT:
-            limits.append(effective)
+    for line in _CONTEXT_LINES:
+        said = line.search(text)
+        if said and re.fullmatch(r"[1-9][0-9]{0,2}(?:,[0-9]{3})*|[1-9][0-9]{0,6}", said[1]):
+            effective = int(said[1].replace(",", ""))
+            if effective <= MAX_CONTEXT:
+                limits.append(effective)
     return min(limits, default=None)

@@ -2440,7 +2440,7 @@
     },
     "noDraft": {
      "kind": "bool",
-     "optional": false,
+     "optional": true,
      "pageOnly": false,
      "help": "Start without the speculative drafter (the retry after a memory-short start)",
      "helpKey": "server.start.noDraft"

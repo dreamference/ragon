@@ -343,6 +343,7 @@
 /desktop/ui/src/admin/v1SendStepUp.test.ts       @dreamference/desktop
 /desktop/ui/src/admin/pages/first-run/firstRunStore.test.ts @dreamference/desktop
 /desktop/ui/src/admin/stepUpHash.test.ts          @dreamference/desktop
+/desktop/ui/src/admin/serverStartCompat.test.ts   @dreamference/desktop
 /desktop/ui/src/admin/refreshJobs.test.ts          @dreamference/desktop
 /desktop/ui/src/SyncedView.test.tsx           @dreamference/desktop
 /desktop/ui/src/SyncedView.useSynced.test.tsx   @dreamference/desktop

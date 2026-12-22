@@ -760,7 +760,7 @@ class VLLMServerManager:
             port (int): Port number for server.
             quantization (Optional[str]): Quantization method. Suppressed for checkpoints that declare
                 their own format (NVFP4, AWQ, …), which vLLM auto-detects.
-            max_model_len (Optional[int]): Context length limit.
+            max_model_len (Optional[int]): Context length limit, never above the recipe's own.
             gpu_memory_utilization (Optional[float]): Memory allocation fraction.
             draft_model (Optional[str]): Speculative decoding draft model.
             num_speculative_tokens (int): Proposed draft tokens per iteration.
@@ -827,10 +827,10 @@ class VLLMServerManager:
         engine_port = ModelGate.engine_port(port) if gate else port
 
         recipe = get_model_launch_overrides(model, engine)
-        if max_model_len and RagonServeLaunchBuilder.is_ragon(recipe):
-            # An explicit cap is cut by the platform like the recipe's own, as start_server's
-            # memory check does; applied afterwards it would undo the cut that check sized.
-            recipe = {**recipe, "max_model_len": max_model_len}
+        if max_model_len:
+            # Part of the recipe before the platform cuts it, as in start_server's memory check;
+            # applied afterwards it would undo the cut that check sized.
+            recipe = self.with_context_cap(recipe, max_model_len)
             max_model_len = None
         # The platform cuts the registry's recipe, as start_server's check did; cutting the already
         # reduced one again keeps the recipe's pool per session and drops 3 sessions to 1.
@@ -1915,6 +1915,16 @@ class VLLMServerManager:
         return cleared
 
     @staticmethod
+    def with_context_cap(recipe: dict[str, Any], cap: int) -> dict[str, Any]:
+        """Copies a recipe with at most `cap` tokens of context; a cap above the recipe's limit changes nothing."""
+        limit = recipe.get("max_model_len") or (
+            QWEN38_RAGON_FLAT_CONTEXT
+            if RagonServeLaunchBuilder.is_ragon(recipe)
+            else DEFAULT_MAX_MODEL_LEN
+        )
+        return {**recipe, "max_model_len": min(cap, int(limit))}
+
+    @staticmethod
     def platform_plan_of(recipe: dict[str, Any]) -> tuple[int, int, int] | None:
         """The (sessions, KV pool MiB, context) the platform's GPU memory allows the recipe, if it cuts."""
         return platform_ragon_plan(
@@ -2138,7 +2148,8 @@ class VLLMServerManager:
                 engine serves `port` itself, as before the gate.
             engine (str | None): The engine to serve the model with; None is the model's
                 default recipe's (ragon-serve for the default model since 0.9.0; SGLang with `sglang`).
-            max_context (int | None): Cap the model's context length at this many tokens.
+            max_context (int | None): Cap the model's context length at this many tokens; never
+                above the recipe's own limit.
             no_draft (bool): Leave the recipe's drafter out (a retry after a failed start).
 
         Returns:
@@ -2202,7 +2213,12 @@ class VLLMServerManager:
             # The retry after a failed start: the memory check below plans the smaller start.
             overrides = dict(overrides)
             if max_context:
-                overrides["max_model_len"] = max_context
+                overrides = self.with_context_cap(overrides, max_context)
+                if overrides["max_model_len"] < max_context:
+                    sys.stdout.write(
+                        f"⚠️  The recipe's context limit is {overrides['max_model_len']:,} tokens, "
+                        f"below the {max_context:,} asked for. Starting with the recipe's.\n"
+                    )
             if no_draft:
                 overrides = ModelMatrixRegistry.without_drafter(overrides)
         # Same fallback the launch builder uses, and it has to stay that way. This read used to
