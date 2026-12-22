@@ -508,6 +508,13 @@ jobs:
           test -x "$RAGON_E2E_RAGON"
           python -m pytest -q tests/test_sync_cli_lifecycle.py
           ragon-admin audit egress --sync
+      - name: Test the Admin UI contract against the built ragon
+        env:
+          RAGON_RELEASE_GATE: "1"
+        run: |
+          export RAGON_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
+          test -x "$RAGON_BIN"
+          python -m pytest -q tests/test_admin_ui_contract.py
       # Their own tests run the two binaries against a local stand-in for SearXNG and for web
       # pages; the build above has installed the toolchain they need.
       - name: Test the web commands
