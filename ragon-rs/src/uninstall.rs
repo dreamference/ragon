@@ -24,8 +24,8 @@
 //! `ragon-admin` and best effort (`node door --remove`, `night disable`, `node disable`, `server stop`,
 //! `server remove`),
 //! then `ragon-admin`'s venv (`RAGON_VENV` or `~/.local/share/dreamference/venv`), its link in
-//! `~/.local/bin`, node identity and advertisement state, and installer logs. The release's
-//! plugin mirror is removed along with the binaries.
+//! `~/.local/bin`, node identity and advertisement state, docs and code runtimes, and the installer
+//! and admin logs and log salt. The release's plugin mirror is removed along with the binaries.
 //! The model weights and caches (`~/.cache/dreamference`), the Docker images and the host settings
 //! `sudo ragon-admin node prepare` made stay: they are not Ragon's alone. On Windows the node is
 //! `install.ps1 -Role node -Uninstall`'s (a service, accounts and ACLs: an elevated shell); the
@@ -56,11 +56,20 @@ pub(crate) fn exit_if_requested(command: &clap::Command, argv: &[std::ffi::OsStr
         return;
     }
     let args = crate::refine::without_flags(argv.to_vec());
+    let compat = crate::compat::flag_value(&args);
     let args = crate::compat::without_flag(args);
     let (args, _) = crate::adapter::without_flag(args);
     let words: Vec<_> = args.iter().skip(1).map(|arg| arg.to_string_lossy().into_owned()).collect();
     let mut command = command.clone();
     command.build();
+    if crate::compat_print::is_print(&words, |word| {
+        command.find_subcommand(word).is_some() || crate::LAUNCHER_SUBCOMMANDS.contains(&word)
+    }) && compat.as_deref().map_or_else(crate::compat::mode_now, |value| {
+        crate::compat::Mode::parse(value).unwrap_or(crate::compat::Mode::Off)
+    }) == crate::compat::Mode::Claude
+    {
+        return;
+    }
     if let Some(index) = crate::first_positional(&command, &words)
         && words[index] == "uninstall"
     {
