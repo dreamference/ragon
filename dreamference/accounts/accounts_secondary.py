@@ -19,6 +19,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable
+from http import HTTPStatus
 from pathlib import Path
 from typing import Any, Final
 
@@ -34,6 +35,9 @@ from dreamference.node.service_key import ServiceKey
 CACHE_TTL_S: Final[float] = 60.0
 CACHE_LIMIT: Final[int] = 4096
 FETCH_TIMEOUT_S: Final[float] = 5.0
+RELAY_REPLY_LIMIT: Final[int] = 8 * 1024 * 1024
+# Successful binary replies include plugin bundles and Git packs.
+RELAY_BINARY_LIMIT: Final[int] = 64 * 1024 * 1024
 # The held key set is re-read this often, and on an unknown key id no more often than this.
 JWKS_REFRESH_S: Final[float] = 3600.0
 JWKS_UNKNOWN_KID_S: Final[float] = 60.0
@@ -233,16 +237,26 @@ class AccountsSecondary:
         request = urllib.request.Request(url, data=body or None, headers=headers, method=method)
         wait = None
         try:
-            with urllib.request.urlopen(request, timeout=FETCH_TIMEOUT_S, context=context) as reply:
-                status, raw = reply.status, reply.read()
+            try:
+                reply = urllib.request.urlopen(request, timeout=FETCH_TIMEOUT_S, context=context)
+            except urllib.error.HTTPError as error:
+                reply = error
+                wait = error.headers.get("Retry-After") if error.headers else None
+            with reply:
+                status = reply.status
                 raw_ct = (reply.headers.get("Content-Type") if reply.headers else None) or ""
-        except urllib.error.HTTPError as error:
-            status, raw = error.code, error.read()
-            wait = error.headers.get("Retry-After") if error.headers else None
-            raw_ct = (error.headers.get("Content-Type") if error.headers else None) or ""
+                binary = bool(raw_ct) and not raw_ct.lower().startswith(JSON_MIME)
+                limit = (
+                    RELAY_BINARY_LIMIT
+                    if status < HTTPStatus.MULTIPLE_CHOICES and binary
+                    else RELAY_REPLY_LIMIT
+                )
+                raw = reply.read(limit + 1)
         except (urllib.error.URLError, ssl.SSLError, TimeoutError) as error:
             raise OSError(UNREACHABLE) from error
-        if raw_ct and not raw_ct.lower().startswith(JSON_MIME) and raw:
+        if len(raw) > limit:
+            raise OSError(UNREACHABLE)
+        if binary and raw:
             return status, {BINARY_MARKER: raw, "content_type": raw_ct}
         try:
             document = json.loads(raw)
