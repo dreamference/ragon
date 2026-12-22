@@ -266,23 +266,46 @@ fn the_first_start_is_this_processes_child_and_never_outlives_the_stage() {
     let _supervisor = FakeSupervisor::start(root.path(), &[SERVER_SIDECAR, TUNNEL_SIDECAR]);
     let log = root.path().join("first.log");
     let mut processes = Supervised { state, log: log.clone(), first: None };
+    // One process that says its variable and then stays, in each system's own shell.
+    #[cfg(unix)]
+    let (program, script) = ("/bin/sh", ["-c", "echo started:$RAGON_TEST_FIRST; exec sleep 60"]);
+    #[cfg(windows)]
+    let (program, script) = ("powershell.exe", ["-NoProfile", "-Command", "Write-Output ('started:' + $env:RAGON_TEST_FIRST); Start-Sleep -Seconds 60"]);
+    let said = || {
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while !std::fs::read_to_string(&log).unwrap().contains("started:yes") {
+            assert!(std::time::Instant::now() < deadline, "the first start said nothing");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
     let command = control_plane::Command {
-        program: PathBuf::from("/bin/sh"),
-        args: vec!["-c".into(), "echo started:$RAGON_TEST_FIRST; exec sleep 60".into()],
+        program: PathBuf::from(program),
+        args: script.map(Into::into).to_vec(),
         env: vec![("RAGON_TEST_FIRST".into(), "yes".into())],
     };
     processes.start_first(&command).unwrap();
     let pid = processes.first.as_ref().unwrap().id();
-    std::thread::sleep(Duration::from_millis(300));
+    said();
     processes.stop_server().unwrap();
     assert!(processes.first.is_none());
-    assert!(std::fs::read_to_string(&log).unwrap().contains("started:yes"));
-    assert!(!Path::new(&format!("/proc/{pid}")).exists(), "stopped and reaped");
+    assert!(!process_exists(pid), "stopped and reaped");
     processes.start_first(&command).unwrap();
     let pid = processes.first.as_ref().unwrap().id();
     drop(processes);
     std::thread::sleep(Duration::from_millis(100));
-    assert!(!Path::new(&format!("/proc/{pid}")).exists(), "dropped, the first start is gone");
+    assert!(!process_exists(pid), "dropped, the first start is gone");
+}
+
+#[cfg(unix)]
+fn process_exists(pid: u32) -> bool {
+    Path::new(&format!("/proc/{pid}")).exists()
+}
+
+#[cfg(windows)]
+fn process_exists(pid: u32) -> bool {
+    let out = std::process::Command::new("tasklist.exe").args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"]).output().unwrap();
+    assert!(out.status.success(), "tasklist failed");
+    String::from_utf8_lossy(&out.stdout).contains(&format!("\"{pid}\""))
 }
 
 #[test]
