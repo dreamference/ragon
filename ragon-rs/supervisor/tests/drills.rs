@@ -224,12 +224,12 @@ fn a_killed_supervisor_takes_the_engine_with_it() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Real launchd drill, opt-in on a Mac with a user bootstrap domain.
+/// Real launchd drill, opt-in on a Mac with a login session for the test user.
 #[cfg(target_os = "macos")]
 #[test]
 #[ignore = "registers a temporary job in the current user's launchd domain"]
 fn user_launchagent_starts_and_removes_the_stand_in() {
-    use ragon_supervisor::macos_launchd::{Daemon, parse_print_pid, plist};
+    use ragon_supervisor::macos_launchd::{Daemon, Kind, domain, parse_print_pid, plist, service_target};
 
     fn launchctl(args: &[&str]) -> Output {
         Command::new("/bin/launchctl").args(args).output().unwrap()
@@ -257,8 +257,10 @@ fn user_launchagent_starts_and_removes_the_stand_in() {
     assert!(uid.status.success());
     let uid: u32 = String::from_utf8_lossy(&uid.stdout).trim().parse().unwrap();
     assert_ne!(uid, 0, "run the LaunchAgent drill as a regular user");
-    let domain = format!("user/{uid}");
-    assert!(launchctl(&["print", &domain]).status.success(), "missing user bootstrap domain");
+    let kind = Kind::Agent(uid);
+    let domain = domain(kind);
+    let session = launchctl(&["print", &domain]);
+    assert!(session.status.success(), "the test user needs its own Aqua session: {session:?}");
 
     let temp = Command::new("/usr/bin/mktemp")
         .args(["-d", "/private/tmp/ragon-launchagent-XXXXXXXX"])
@@ -271,7 +273,7 @@ fn user_launchagent_starts_and_removes_the_stand_in() {
     assert!(Path::new(&launcher).is_absolute());
     let mut job = Job {
         home,
-        target: format!("{domain}/{}", ragon_supervisor::macos_launchd::label_for(&name)),
+        target: service_target(kind, &name),
         registered: false,
     };
     assert_eq!(launchctl(&["print", &job.target]).status.code(), Some(113), "test label must be absent");
@@ -288,14 +290,6 @@ fn user_launchagent_starts_and_removes_the_stand_in() {
     agent.home = Some(home.to_string());
     let path = job.home.join(format!("{}.plist", agent.label));
     std::fs::write(&path, plist(&agent)).unwrap();
-    // Use the same LaunchAgent definition in the current user's background domain, including on
-    // headless Macs. The product's Aqua restriction is for its interactive login deployment.
-    let edited = Command::new("/usr/bin/plutil")
-        .args(["-remove", "LimitLoadToSessionType"])
-        .arg(&path)
-        .output()
-        .unwrap();
-    assert!(edited.status.success(), "{edited:?}");
     job.registered = true;
     eprintln!("LaunchAgent test target: {}", job.target);
     let loaded = launchctl(&["bootstrap", &domain, path.to_str().unwrap()]);
