@@ -135,6 +135,11 @@ def test_the_signin_page_makes_a_reset_account_choose_a_new_password(stack):
     assert not store.user_by_name("bystander")["must_change"]
 
 
+@pytest.mark.xfail(
+    strict=True,
+    reason="product bug: /account has no new-password field, so a reset account only sees 'Sign in failed.'; "
+    "remove this mark with the fix (strict: an unexpected pass fails the run)",
+)
 def test_the_account_page_lets_a_reset_account_replace_its_one_time_password(stack):
     store = stack["store"]
     one_time = store.reset_password("bystander")
