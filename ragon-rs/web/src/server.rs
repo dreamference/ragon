@@ -2618,6 +2618,43 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn mini_app_checks_launches_when_telegram_uses_the_home_secret_store() {
+        const FIXTURE: &str = "RAGON_TEST_MINI_APP_HOME_SECRET";
+        if let Some(home) = std::env::var_os(FIXTURE).map(PathBuf::from) {
+            let server = Server::new(Config::for_test(&home, home.join(".ragon"), 3100)).unwrap();
+            let reason = |response| async move {
+                let body = axum::body::to_bytes(response, 1024).await.unwrap();
+                serde_json::from_slice::<serde_json::Value>(&body).unwrap()["reason"].clone()
+            };
+            let response = telegram_check(State(server.clone()), "{}".into()).await;
+            assert_eq!(reason(response.into_body()).await, crate::telegram_app::Refusal::BadSignature.reason());
+            std::fs::remove_file(home.join(".config/dreamference/secrets/telegram-bot-token")).unwrap();
+            let response = telegram_check(State(server), "{}".into()).await;
+            assert_eq!(reason(response.into_body()).await, crate::telegram_app::Refusal::NoBot.reason());
+            return;
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let chat = dir.path().join(".ragon/chat");
+        let secrets = dir.path().join(".config/dreamference/secrets");
+        std::fs::create_dir_all(&chat).unwrap();
+        std::fs::create_dir_all(&secrets).unwrap();
+        // Admin's setup metadata excludes the token. The user secret store holds it.
+        std::fs::write(chat.join("telegram.json"), r#"{"consented":1,"users":[]}"#).unwrap();
+        std::fs::write(secrets.join("telegram-bot-token"), "9:fixture").unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "server::tests::mini_app_checks_launches_when_telegram_uses_the_home_secret_store"])
+            .env(FIXTURE, dir.path())
+            .env("HOME", dir.path())
+            .env("USERPROFILE", dir.path())
+            .env(crate::node_sidecars::NODE_DIR_VAR, dir.path().join("no-node"))
+            .output()
+            .unwrap();
+        assert!(output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "{}", String::from_utf8_lossy(&output.stdout));
+    }
+
     #[test]
     fn file_names_are_made_safe() {
         assert_eq!(clean_file_name("../../etc/passwd"), "passwd");
