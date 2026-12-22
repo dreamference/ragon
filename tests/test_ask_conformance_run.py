@@ -83,7 +83,7 @@ def make_run(tmp_path, monkeypatch, *extra):
         {"enabled": False, "role": "primary"} if path.endswith("/forge") else {"items": []}
     )
     # The stand-in node states the mode the run judges; the mode tests at the end put their own here.
-    run.page_get = lambda path: {"askMode": options.mode}
+    run.page_get = lambda path: mode_payload(options.mode)
     return run, home
 
 
@@ -348,7 +348,7 @@ def test_a_changed_node_is_reset_before_the_next_row_reads_it(tmp_path, monkeypa
     run.cases = [CASES["41"]]
     # A row left the forge on; only a reset puts it back, which the row needs.
     run.stale = "40 confirm"
-    stale_read, stated = run.get, run.page_get
+    stale_read = run.get
 
     def forge_on(path):
         return {"enabled": True, "role": "primary"} if path.endswith("/forge") else stale_read(path)
@@ -359,7 +359,7 @@ def test_a_changed_node_is_reset_before_the_next_row_reads_it(tmp_path, monkeypa
     def use(self, values):
         real_use(self, values)
         self.get = stale_read
-        self.page_get = stated
+        self.page_get = lambda path: mode_payload("acting", "n2", "n2")
 
     monkeypatch.setattr(RUN["Run"], "use", use)
     try:
@@ -958,15 +958,24 @@ def test_the_run_is_in_advisor_mode_unless_told_acting_and_sets_the_nodes_switch
         RUN["arguments"]([*base, "--mode", "auto"])
 
 
+def mode_payload(mode, primary="n1", local="n1"):
+    return {"askMode": mode, "primary": primary, "nodes": [{"id": local}]}
+
+
 class ModeNode(http.server.BaseHTTPRequestHandler):
     """A node someone else started: the page's own nodes route, stating the mode under the test's hand."""
 
     body: ClassVar[dict] = {}
 
     def do_GET(self):
-        ok = self.path == "/api/admin/nodes" and self.headers["authorization"] == "Bearer tok"
+        if self.path != "/api/admin/nodes" or self.headers["authorization"] != "Bearer tok":
+            self.send_error(404)
+            return
+        if self.headers["Origin"] != f"http://{self.headers['Host']}":
+            self.send_error(403, "wrong_origin")
+            return
         data = json.dumps(self.body).encode()
-        self.send_response(200 if ok else 404)
+        self.send_response(200)
         self.send_header("content-length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
@@ -992,6 +1001,16 @@ def mode_node():
         yield url
 
 
+def test_mode_reader_sends_the_target_origin_to_the_page_nodes_route(
+    tmp_path, monkeypatch, mode_node
+):
+    run, _ = make_run(tmp_path, monkeypatch)
+    run.token = "tok"
+    payload = mode_payload("acting")
+    monkeypatch.setattr(ModeNode, "body", payload)
+    assert run.mode_reader(f"{mode_node}/ask")("/nodes") == payload
+
+
 @pytest.mark.parametrize("judged", ["advisor", "acting"])
 @pytest.mark.parametrize("stated", ["advisor", "acting", None])
 def test_a_run_refuses_an_attached_node_that_states_another_mode(
@@ -1001,7 +1020,10 @@ def test_a_run_refuses_an_attached_node_that_states_another_mode(
     seed(home)
     names = {"$node_primary": "n1", "$name_primary": "askconf-a"}
     values.write_text(json.dumps(names | {"token": "tok"}), encoding="utf-8")
-    monkeypatch.setattr(ModeNode, "body", {"nodes": []} | ({"askMode": stated} if stated else {}))
+    payload = mode_payload(stated)
+    if stated is None:
+        del payload["askMode"]
+    monkeypatch.setattr(ModeNode, "body", payload)
     monkeypatch.setattr(RUN["Run"], "row", lambda self, case, variant: {})
     monkeypatch.setenv(ACTING_ENV, "")
     argv = ["--home", str(home), "--log", str(home / "node.log"), "--out", str(out)]
@@ -1043,12 +1065,29 @@ def test_a_run_refuses_a_node_whose_mode_cannot_be_read(tmp_path, monkeypatch, m
     assert not out.exists()
 
 
-@pytest.mark.parametrize("remote_change", ["before", "after", "redirect", None])
-def test_a_remote_row_requires_the_rendered_origins_mode(
-    tmp_path, monkeypatch, mode_node, remote_change
+@pytest.mark.parametrize(
+    ("remote_change", "message", "starts_driver"),
+    [
+        ("mode_before", "says Ask's mode is advisor", False),
+        ("mode_after", "says Ask's mode is advisor", True),
+        ("redirect", "could not be read", False),
+        ("other_primary", "is not the seeded primary", False),
+        ("member", "is not the seeded primary", False),
+        ("missing_identity", "is not the seeded primary", False),
+        ("node_after", "is not the seeded primary", True),
+        (None, None, True),
+    ],
+)
+def test_a_remote_row_requires_the_rendered_origins_mode_and_identity(
+    tmp_path, monkeypatch, mode_node, remote_change, message, starts_driver
 ):
     class RemoteNode(ModeNode):
-        body: ClassVar[dict] = {"askMode": "advisor" if remote_change == "before" else "acting"}
+        body: ClassVar[dict] = {
+            "mode_before": mode_payload("advisor"),
+            "other_primary": mode_payload("acting", "n2", "n2"),
+            "member": mode_payload("acting", "n1", "n2"),
+            "missing_identity": {"askMode": "acting"},
+        }.get(remote_change, mode_payload("acting"))
 
         def do_GET(self):
             if remote_change == "redirect":
@@ -1060,13 +1099,15 @@ def test_a_remote_row_requires_the_rendered_origins_mode(
 
     run, _ = make_run(tmp_path, monkeypatch)
     run.cases = [CASES["89"]]
-    monkeypatch.setattr(ModeNode, "body", {"askMode": "acting"})
+    monkeypatch.setattr(ModeNode, "body", mode_payload("acting"))
     driven = []
 
     def attempt(self, command):
         driven.append(command["url"])
-        if remote_change == "after":
-            RemoteNode.body = {"askMode": "advisor"}
+        if remote_change == "mode_after":
+            RemoteNode.body = mode_payload("advisor")
+        if remote_change == "node_after":
+            RemoteNode.body = mode_payload("acting", "n2", "n2")
         return {"reply": {"text": "synthetic observation"}}
 
     monkeypatch.setattr(RUN["Run"], "attempt", attempt)
@@ -1078,19 +1119,16 @@ def test_a_remote_row_requires_the_rendered_origins_mode(
         original_rows = run.rows
         monkeypatch.setattr(run, "rows", lambda: (next(original_rows()),))
         out = tmp_path / "out.jsonl"
-        if remote_change is None:
+        if message is None:
             RUN["write_rows"](run, out)
             assert json.loads(out.read_text(encoding="utf-8"))["reply"]["text"] == (
                 "synthetic observation"
             )
         else:
-            why = (
-                "could not be read" if remote_change == "redirect" else "says Ask's mode is advisor"
-            )
-            with pytest.raises(RUN["ModeMismatchError"], match=why):
+            with pytest.raises(RUN["ModeMismatchError"], match=message):
                 RUN["write_rows"](run, out)
             assert out.read_text(encoding="utf-8") == ""
-        assert driven == ([remote] if remote_change in ("after", None) else [])
+        assert driven == ([remote] if starts_driver else [])
 
 
 def test_an_idle_lock_during_a_long_row_is_unlocked_before_the_mode_is_read(tmp_path, monkeypatch):
@@ -1101,7 +1139,7 @@ def test_an_idle_lock_during_a_long_row_is_unlocked_before_the_mode_is_read(tmp_
     def nodes(path):
         if locked:
             raise urllib.error.HTTPError(path, 423, "Locked", None, None)
-        return {"askMode": "acting"}
+        return mode_payload("acting")
 
     def unlock(url, path, token, body):
         unlocks.append(path)
