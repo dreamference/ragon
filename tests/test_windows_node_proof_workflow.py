@@ -91,6 +91,7 @@ def test_a_live_step_that_hangs_ends_and_leaves_its_output() -> None:
     live = HARNESS[HARNESS.index('if ($Mode -in @("run", "hosted"))') :]
     assert "Invoke-ProofCommand" not in live
     assert "did not end within" in HARNESS
+    assert "$InstallMinutes = if ($Hosted) { 7 } else { 60 }" in live
     steps = workflow()["jobs"]["proof"]["steps"]
     step = next(s for s in steps if "Install, record" in s.get("name", ""))
     assert step["timeout-minutes"] < workflow()["jobs"]["proof"]["timeout-minutes"]
