@@ -6,15 +6,18 @@ import threading
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 import pytest
 
+from dreamference.vllm_server.model_gate import ModelGate
 from dreamference.vllm_server.model_gate_auth import (
     CACHE_TTL_S,
     INVALID_BODY,
     ModelGateAuth,
 )
-from dreamference.vllm_server.model_gate_service import ModelGateService
+from dreamference.vllm_server.model_gate_compat import ModelGateCompat
+from dreamference.vllm_server.model_gate_service import MANAGED_BUNDLE_PATH, ModelGateService
 
 PASSWORD = "pw-alice-1"
 INVALID_BYTES = (
@@ -63,7 +66,8 @@ def live(tmp_path, monkeypatch):
     engine = ThreadingHTTPServer(("127.0.0.1", 0), Engine)
     threading.Thread(target=engine.serve_forever, daemon=True).start()
     store = AccountsStore(tmp_path / "a" / "accounts.db", primary_name="box", audit_sink=[].append)
-    accounts = AccountsService.server(AccountsService.build(store), port=0)
+    oauth = AccountsService.build(store)
+    accounts = AccountsService.server(oauth, port=0)
     threading.Thread(target=accounts.serve_forever, daemon=True).start()
     state = tmp_path / "gate"
     state.mkdir()
@@ -77,7 +81,14 @@ def live(tmp_path, monkeypatch):
     port = loop.run_until_complete(service.start())
     thread = threading.Thread(target=loop.run_forever, daemon=True)
     thread.start()
-    yield {"port": port, "state": state, "store": store, "service": service, "lines": lines}
+    yield {
+        "port": port,
+        "state": state,
+        "store": store,
+        "oauth": oauth,
+        "service": service,
+        "lines": lines,
+    }
     Engine.release.set()
     loop.call_soon_threadsafe(service.server.close)
     loop.call_soon_threadsafe(loop.stop)
@@ -136,6 +147,68 @@ def assert_invalid(result):
     assert status == 401
     assert body == INVALID_BYTES
     assert headers["WWW-Authenticate"] == 'Bearer realm="ragon"'
+
+
+def managed_config(live):
+    tokens = sign_in(live)
+    user_id = live["store"].user_by_name("t-alice")["user_id"]
+    directory = live["state"] / "managed-config"
+    directory.mkdir()
+    contents = "check_for_update_on_startup = false\n"
+    (directory / f"{user_id}.toml").write_text(contents, encoding="utf-8")
+    return {"Authorization": f"Bearer {tokens['access_token']}"}, user_id, contents
+
+
+def set_remote_sessions(live, monkeypatch, enabled):
+    settings = Path.home() / ".config" / "dreamference" / "config.toml"
+    settings.parent.mkdir(parents=True, exist_ok=True)
+    if enabled is not None:
+        settings.write_text(
+            f"[features]\nremote_sessions = {json.dumps(enabled)}\n", encoding="utf-8"
+        )
+    monkeypatch.setattr("dreamference.vllm_server.model_gate.GATE_DIR", live["state"])
+    ModelGate.write_auth_settings()
+
+
+def test_managed_config_bundle_is_scoped_to_the_signed_in_account(live, monkeypatch):
+    bearer, user_id, contents = managed_config(live)
+    set_remote_sessions(live, monkeypatch, True)
+
+    status, payload, headers = call(live, bearer, path=MANAGED_BUNDLE_PATH, method="GET")
+    assert status == 200
+    expected = {"id": user_id, "name": "Managed configuration", "contents": contents}
+    assert json.loads(payload) == {"config_toml": {"enterprise_managed": [expected]}}
+    assert headers["Cache-Control"] == "private, no-store"
+
+    live["store"].create_user("t-unmanaged", PASSWORD)
+    login_status, _, tokens = live["oauth"].password_grant(
+        {"username": "t-unmanaged", "password": PASSWORD, "client_id": "c"},
+    )
+    assert login_status == 200
+    unmanaged = {"Authorization": f"Bearer {tokens['access_token']}"}
+    status, payload, _ = call(live, unmanaged, path=MANAGED_BUNDLE_PATH, method="GET")
+    assert (status, json.loads(payload)) == (200, {})
+    assert_invalid(
+        call(
+            live,
+            {**unmanaged, "ChatGPT-Account-ID": user_id},
+            path=MANAGED_BUNDLE_PATH,
+            method="GET",
+        )
+    )
+    key = live["store"].mint_key("t-alice")
+    assert_invalid(call(live, {"api-key": key}, path=MANAGED_BUNDLE_PATH, method="GET"))
+    assert_invalid(call(live, path=MANAGED_BUNDLE_PATH, method="GET"))
+    assert Engine.seen == []
+
+
+def test_managed_config_bundle_is_off_by_default_and_when_disabled(live, monkeypatch):
+    bearer, _, _ = managed_config(live)
+    expected = ModelGateCompat.backend(MANAGED_BUNDLE_PATH)
+    for enabled in (None, False):
+        set_remote_sessions(live, monkeypatch, enabled)
+        status, payload, _ = call(live, bearer, path=MANAGED_BUNDLE_PATH, method="GET")
+        assert (status, json.loads(payload)) == expected
 
 
 @pytest.mark.parametrize("mode", [False, True])
