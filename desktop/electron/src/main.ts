@@ -806,7 +806,7 @@ export async function main(options: MainOptions): Promise<void> {
         return home ? pruneRecall(home, message.keep) : 0;
       }
       case "monitor/status":
-        return monitorChip(fetch, async (fresh) => {
+        return monitorChip(async (fresh) => {
           const home = codexHome();
           return home ? localWebSession(home, fresh, renewSignIn) : null;
         });

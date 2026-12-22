@@ -7,9 +7,12 @@
 import { spawn, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
-import http from "node:http";
+import type http from "node:http";
+import https from "node:https";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import type { TLSSocket } from "node:tls";
 import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
 
 export type AutomationHttpMethod = "GET" | "POST" | "PATCH" | "DELETE";
@@ -1024,15 +1027,76 @@ export function localAutomationsRequest(
   throw new HttpStatusError(404, "no such automations route");
 }
 
-function runningWebPort(codexHome: string): number {
+interface WebEndpoint {
+  port: number;
+  certificate: string | null;
+}
+
+const DESKTOP_TLS_NAME = "ragon-desktop.localhost";
+const WEB_IDENTITY_ERROR = "The app could not verify ragon web. Update or restart ragon web and try again.";
+
+function runningWebEndpoint(codexHome: string): WebEndpoint {
+  const fallback = { port: DEFAULT_WEB_PORT, certificate: null };
+  const state = path.join(codexHome, "web");
+  const uid = process.getuid?.();
+  let fd: number | undefined;
   try {
-    const raw = JSON.parse(fs.readFileSync(path.join(codexHome, "web", "server.json"), "utf8")) as JsonObject;
-    const port = Number(raw.port);
-    if (Number.isInteger(port) && port >= 1 && port <= 65535) return port;
+    if (uid !== undefined) {
+      const dir = fs.lstatSync(state);
+      if (!dir.isDirectory() || dir.uid !== uid || (dir.mode & 0o022) !== 0) return fallback;
+    }
+    fd = fs.openSync(path.join(state, "server.json"), fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
+    const marker = fs.fstatSync(fd);
+    if (!marker.isFile() || (uid !== undefined && (marker.uid !== uid || (marker.mode & 0o022) !== 0))) return fallback;
+    const raw = JSON.parse(fs.readFileSync(fd, "utf8")) as JsonObject;
+    if (typeof raw.port !== "number" || !Number.isInteger(raw.port) || raw.port < 1 || raw.port > 65535) return fallback;
+    return {
+      port: raw.port,
+      certificate: typeof raw.desktop_certificate === "string" && raw.desktop_certificate ? raw.desktop_certificate : null,
+    };
   } catch {
-    // Default port when server.json is absent.
+    return fallback;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
   }
-  return DEFAULT_WEB_PORT;
+}
+
+/** Preserves the local-store fallback when web is stopped. This probe sends no application data. */
+function listenerAbsent(port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = net.createConnection({ host: "127.0.0.1", port, timeout: 5_000 });
+    const finish = (absent: boolean) => {
+      socket.destroy();
+      resolve(absent);
+    };
+    socket.on("connect", () => finish(false));
+    socket.on("timeout", () => finish(false));
+    socket.on("error", (err: NodeJS.ErrnoException) => finish(err.code === "ECONNREFUSED"));
+  });
+}
+
+function webRequestOptions(port: number, certificate: string): https.RequestOptions {
+  return {
+    hostname: "127.0.0.1",
+    port,
+    servername: DESKTOP_TLS_NAME,
+    ca: certificate,
+    rejectUnauthorized: true,
+    agent: false,
+  };
+}
+
+/** Writes HTTP bytes only after this request's own TLS connection has authenticated the server. */
+function sendVerified(request: http.ClientRequest, body?: string): void {
+  request.once("socket", (socket: TLSSocket) => {
+    socket.once("secureConnect", () => {
+      if (!socket.authorized) {
+        request.destroy(new LocalWebRefused(WEB_IDENTITY_ERROR));
+        return;
+      }
+      request.end(body, "utf8");
+    });
+  });
 }
 
 function issueWebLoginCode(codexHome: string): { code: string; target: string } {
@@ -1048,16 +1112,17 @@ function issueWebLoginCode(codexHome: string): { code: string; target: string } 
 
 function loopbackRequest(
   port: number,
+  certificate: string,
   method: string,
   routePath: string,
   headers: Record<string, string>,
   body?: string,
-): Promise<{ status: number; headers: http.IncomingHttpHeaders; body: string }> {
+  timeout = 5_000,
+): Promise<{ status: number; body: string }> {
   return new Promise((resolve, reject) => {
-    const req = http.request(
+    const req = https.request(
       {
-        hostname: "127.0.0.1",
-        port,
+        ...webRequestOptions(port, certificate),
         path: routePath,
         method,
         headers: {
@@ -1066,15 +1131,15 @@ function loopbackRequest(
           ...headers,
           ...(body !== undefined ? { "Content-Length": String(Buffer.byteLength(body, "utf8")) } : {}),
         },
-        timeout: 5_000,
+        timeout,
       },
       (res) => {
         const chunks: Buffer[] = [];
+        res.on("error", reject);
         res.on("data", (chunk: Buffer) => chunks.push(chunk));
         res.on("end", () => {
           resolve({
             status: res.statusCode ?? 0,
-            headers: res.headers,
             body: Buffer.concat(chunks).toString("utf8"),
           });
         });
@@ -1082,8 +1147,7 @@ function loopbackRequest(
     );
     req.on("timeout", () => req.destroy(new Error("timeout")));
     req.on("error", reject);
-    if (body !== undefined) req.write(body, "utf8");
-    req.end();
+    sendVerified(req, body);
   });
 }
 
@@ -1093,13 +1157,14 @@ const APP_COOKIE = "ragon_app_session";
 interface AppSession {
   codexHome: string;
   port: number;
+  certificate: string;
   cookie: string;
   /** The sign-in's request, left open: `ragon web` ends the session when it closes. */
   request: http.ClientRequest;
 }
 
 let cachedSession: AppSession | null = null;
-let signingIn: { codexHome: string; port: number; result: Promise<AppSession | null> } | null = null;
+let signingIn: (WebEndpoint & { codexHome: string; result: Promise<AppSession | null> }) | null = null;
 
 /** Ends the app's session with `ragon web`: on quitting, and before another one is asked for. */
 export function closeLocalWebSession(): void {
@@ -1138,14 +1203,12 @@ function appCookie(headers: http.IncomingHttpHeaders): string | null {
 }
 
 /** Redeems `code`. A session is answered at once, with its connection left open; anything else is read to its end. */
-function redeemCode(port: number, code: string): Promise<{ request: http.ClientRequest; cookie: string } | { status: number; body: string }> {
+function redeemCode(port: number, certificate: string, code: string): Promise<{ request: http.ClientRequest; cookie: string } | { status: number; body: string }> {
   return new Promise((resolve, reject) => {
-    const request = http.request(
+    const request = https.request(
       {
-        hostname: "127.0.0.1",
-        port,
+        ...webRequestOptions(port, certificate),
         path: `/login?code=${code}`,
-        agent: false,
         headers: { Host: `127.0.0.1:${port}`, Connection: "close", [APP_HEADER]: "1" },
         timeout: 5_000,
       },
@@ -1176,7 +1239,7 @@ function redeemCode(port: number, code: string): Promise<{ request: http.ClientR
     );
     request.on("timeout", () => request.destroy(new Error("timeout")));
     request.on("error", reject);
-    request.end();
+    sendVerified(request);
   });
 }
 
@@ -1186,8 +1249,12 @@ function redeemCode(port: number, code: string): Promise<{ request: http.ClientR
  * redirects (307) to the primary, or it runs no scheduler (503). Throws `LocalWebRefused` when it
  * is there and gives none.
  */
-async function signInLocalWeb(codexHome: string, port: number): Promise<AppSession | null> {
+async function signInLocalWeb(codexHome: string, { port, certificate }: WebEndpoint): Promise<AppSession | null> {
   if (!fs.existsSync(path.join(codexHome, "web", "token"))) return null;
+  if (!certificate) {
+    if (await listenerAbsent(port)) return null;
+    throw new LocalWebRefused(WEB_IDENTITY_ERROR);
+  }
   let issued: { code: string; target: string };
   try {
     issued = issueWebLoginCode(codexHome);
@@ -1195,16 +1262,15 @@ async function signInLocalWeb(codexHome: string, port: number): Promise<AppSessi
     throw new LocalWebRefused(`the app could not write its sign-in code for ragon web: ${err instanceof Error ? err.message : String(err)}`);
   }
   try {
-    const answer = await redeemCode(port, issued.code);
-    if ("cookie" in answer) return { codexHome, port, ...answer };
+    const answer = await redeemCode(port, certificate, issued.code);
+    if ("cookie" in answer) return { codexHome, port, certificate, ...answer };
     if (answer.status === 307 || answer.status === 503) return null;
     const reason = refusalReason(answer.status, answer.body);
     throw answer.status === 403 ? new LocalWebNeedsSignIn(reason) : new LocalWebRefused(reason);
   } catch (err) {
     if (err instanceof LocalWebRefused) throw err;
-    const message = err instanceof Error ? err.message : String(err);
-    if (message.includes("ECONNREFUSED")) return null;
-    throw new LocalWebRefused(`ragon web did not answer the app's sign-in: ${message}`);
+    if ((err as NodeJS.ErrnoException).code === "ECONNREFUSED") return null;
+    throw new LocalWebRefused(WEB_IDENTITY_ERROR);
   } finally {
     // Spent by a `ragon web` that knows it; never left behind by one that does not.
     fs.rmSync(issued.target, { force: true });
@@ -1212,38 +1278,57 @@ async function signInLocalWeb(codexHome: string, port: number): Promise<AppSessi
 }
 
 /** [`signInLocalWeb`], once more after `renew` when the app's own sign-in may only have run out. */
-async function signInRenewed(codexHome: string, port: number, renew?: RenewSignIn): Promise<AppSession | null> {
+async function signInRenewed(codexHome: string, endpoint: WebEndpoint, renew?: RenewSignIn): Promise<AppSession | null> {
   try {
-    return await signInLocalWeb(codexHome, port);
+    return await signInLocalWeb(codexHome, endpoint);
   } catch (err) {
     if (!(err instanceof LocalWebNeedsSignIn) || !renew || performance.now() - renewedAt < RENEW_AT_MOST_EVERY_MS) throw err;
     renewedAt = performance.now();
     // Whether it renewed anything, the second answer says.
     await renew().catch(() => {});
-    return signInLocalWeb(codexHome, port);
+    return signInLocalWeb(codexHome, endpoint);
   }
 }
 
+export interface WebSession {
+  request(method: string, routePath: string, body?: string, timeout?: number): Promise<{ status: number; body: string }>;
+}
+
+function authenticatedSession({ port, certificate, cookie }: AppSession): WebSession {
+  return {
+    request: (method, routePath, body, timeout) => loopbackRequest(port, certificate, method, routePath, {
+      Cookie: cookie,
+      Origin: `https://127.0.0.1:${port}`,
+      ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
+    }, body, timeout),
+  };
+}
+
 /**
- * A signed-in session with this machine's `ragon web`: the port it serves on (`server.json`) and
- * the cookie of the app's session. Null without a `ragon web`, `LocalWebRefused` when it gives none.
+ * A signed-in session with this machine's ragon web, whose requests use the same local identity.
+ * Null without a server, LocalWebRefused when it refuses a session or cannot be verified.
  * `fresh` drops the session at hand first (after a 401).
  */
-export async function localWebSession(codexHome: string, fresh = false, renew?: RenewSignIn): Promise<{ port: number; cookie: string } | null> {
-  const port = runningWebPort(codexHome);
-  if (cachedSession && !fresh && cachedSession.codexHome === codexHome && cachedSession.port === port) {
-    return { port, cookie: cachedSession.cookie };
+export async function localWebSession(codexHome: string, fresh = false, renew?: RenewSignIn): Promise<WebSession | null> {
+  const endpoint = runningWebEndpoint(codexHome);
+  const { port, certificate } = endpoint;
+  if (cachedSession && !fresh && cachedSession.codexHome === codexHome && cachedSession.port === port && cachedSession.certificate === certificate) {
+    return authenticatedSession(cachedSession);
   }
   // One sign-in for callers that ask together: a second one's connection would be held by nobody.
-  if (!signingIn || signingIn.codexHome !== codexHome || signingIn.port !== port) {
+  if (!signingIn || signingIn.codexHome !== codexHome || signingIn.port !== port || signingIn.certificate !== certificate) {
     closeLocalWebSession();
-    const asked = { codexHome, port, result: signInRenewed(codexHome, port, renew) };
+    const asked = { codexHome, ...endpoint, result: signInRenewed(codexHome, endpoint, renew) };
     signingIn = asked;
     const done = () => {
       if (signingIn === asked) signingIn = null;
     };
     asked.result = asked.result.then(
       (session) => {
+        if (signingIn !== asked) {
+          session?.request.destroy();
+          return null;
+        }
         done();
         closeLocalWebSession();
         // Closed while it was being handed over: the next call signs in again.
@@ -1257,7 +1342,7 @@ export async function localWebSession(codexHome: string, fresh = false, renew?: 
     );
   }
   const session = await signingIn.result;
-  return session && { port, cookie: session.cookie };
+  return session && authenticatedSession(session);
 }
 
 function allowedRoute(method: unknown, routePath: unknown): { method: AutomationHttpMethod; routePath: string } {
@@ -1296,23 +1381,11 @@ export async function automationsRequest(
 
   if (session) {
     const serialized = body !== undefined ? JSON.stringify(body) : undefined;
-    const callOnce = ({ port, cookie }: { port: number; cookie: string }) =>
-      loopbackRequest(
-        port,
-        method,
-        routePath,
-        {
-          Cookie: cookie,
-          Origin: `http://127.0.0.1:${port}`,
-          ...(serialized !== undefined ? { "Content-Type": "application/json" } : {}),
-        },
-        serialized,
-      );
     try {
-      let res = await callOnce(session);
+      let res = await session.request(method, routePath, serialized);
       if (res.status === 401) {
         const fresh = await localWebSession(codexHome, true, renew);
-        if (fresh) res = await callOnce(fresh);
+        if (fresh) res = await fresh.request(method, routePath, serialized);
       }
       if (res.status !== 503 && res.status !== 0) {
         const ok = res.status >= 200 && res.status < 300;
