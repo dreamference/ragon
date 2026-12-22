@@ -25,7 +25,13 @@ import time
 import urllib.request
 from pathlib import Path
 
-PORTS = {"searxng": (8888, "/healthz"), "images": (9100, "/health"), "speech": (8100, "/health")}
+# Every port a daemon serves, with its health route (image search serves its embedder and its
+# search service, and both must answer).
+PORTS = {
+    "searxng": ((8888, "/healthz"),),
+    "images": ((9100, "/health"), (8768, "/health")),
+    "speech": ((8100, "/health"),),
+}
 WAIT_SECONDS = 90
 
 
@@ -39,7 +45,12 @@ def port_in_use(port: int) -> bool:
 def serve(root: Path, run: Path, siglip: Path | None) -> int:
     """Runs inside the packed interpreter: starts the daemons and returns the failure count."""
     from dreamference.chat.mac_platform_caps import DEFAULT_CAPS, PlatformCaps
-    from dreamference.chat.mac_sidecars import MacSidecars, _prepare_search
+    from dreamference.chat.mac_sidecars import (
+        MacSidecars,
+        _prepare_images,
+        _prepare_search,
+        images_store,
+    )
     from dreamference.chat.searxng_macos import Layout
 
     caps = DEFAULT_CAPS if isinstance(DEFAULT_CAPS, PlatformCaps) else PlatformCaps(DEFAULT_CAPS)
@@ -50,42 +61,70 @@ def serve(root: Path, run: Path, siglip: Path | None) -> int:
     _prepare_search(run / "data" / "searxng")
     if siglip is not None:
         shutil.copytree(siglip, run / "data" / "images", dirs_exist_ok=True)
+        # the daemon's data folder and secret, as the installer provisions them (nothing handed over)
+        _prepare_images(images_store(str(run / "data" / "images")), "health-check", lambda fd: None)
+    return probe(docs, run, siglip is not None)
+
+
+def probe(docs: dict[str, bytes], run: Path, with_images: bool, ports: dict | None = None) -> int:
+    """Starts each daemon whose ports are free, asks every port for its health, stops them all."""
+    ports = PORTS if ports is None else ports
     procs: dict[str, subprocess.Popen] = {}
+    logs = []
     busy = 0
-    for name, raw in docs.items():
-        if name == "images" and siglip is None:
-            print("images: skipped (no --siglip-dir)")
-            continue
-        if port_in_use(PORTS[name][0]):
-            # a 200 from an already-running daemon would not prove the tarball's own
-            print(f"{name}: FAILED port {PORTS[name][0]} is already in use; stop that daemon first")
-            busy += 1
-            continue
-        plist = plistlib.loads(raw)
-        env = dict(os.environ, **plist.get("EnvironmentVariables", {}))
-        log = (run / "log" / f"{name}.log").open("w")
-        procs[name] = subprocess.Popen(
-            plist["ProgramArguments"], env=env, stdout=log, stderr=log, cwd=plist.get("WorkingDirectory")
-        )
-    failures = busy
-    for name, process in procs.items():
-        port, path = PORTS[name]
-        answer, deadline = "no answer", time.time() + WAIT_SECONDS
-        while time.time() < deadline and process.poll() is None:
+    try:
+        for name, raw in docs.items():
+            if name == "images" and not with_images:
+                print("images: skipped (no --siglip-dir)")
+                continue
+            taken = [port for port, _ in ports[name] if port_in_use(port)]
+            if taken:
+                # a 200 from an already-running daemon would not prove the tarball's own
+                print(f"{name}: FAILED port {taken[0]} is already in use; stop that daemon first")
+                busy += 1
+                continue
+            plist = plistlib.loads(raw)
+            env = dict(os.environ, **plist.get("EnvironmentVariables", {}))
+            log = (run / "log" / f"{name}.log").open("w")
+            logs.append(log)
+            procs[name] = subprocess.Popen(
+                plist["ProgramArguments"],
+                env=env,
+                stdout=log,
+                stderr=log,
+                cwd=plist.get("WorkingDirectory"),
+            )
+        failures = busy
+        for name, process in procs.items():
+            deadline = time.time() + WAIT_SECONDS
+            for port, path in ports[name]:
+                answer = "no answer"
+                while time.time() < deadline and process.poll() is None:
+                    try:
+                        with urllib.request.urlopen(
+                            f"http://127.0.0.1:{port}{path}", timeout=3
+                        ) as reply:
+                            answer = f"{reply.status} {reply.read(120).decode(errors='replace')}"
+                        break
+                    except OSError as exc:
+                        answer = str(exc)[:80]
+                        time.sleep(2)
+                # the answer counts only while the child we started is still the one running
+                ok = answer.startswith("200") and process.poll() is None
+                failures += not ok
+                print(f"{name}: {'ok' if ok else 'FAILED'} port {port}{path} -> {answer}")
+        return failures
+    finally:
+        for process in procs.values():
+            process.terminate()
+        for process in procs.values():
             try:
-                with urllib.request.urlopen(f"http://127.0.0.1:{port}{path}", timeout=3) as reply:
-                    answer = f"{reply.status} {reply.read(120).decode(errors='replace')}"
-                break
-            except OSError as exc:
-                answer = str(exc)[:80]
-                time.sleep(2)
-        # the answer counts only while the child we started is still the one running
-        ok = answer.startswith("200") and process.poll() is None
-        failures += not ok
-        print(f"{name}: {'ok' if ok else 'FAILED'} port {port}{path} -> {answer}")
-    for process in procs.values():
-        process.terminate()
-    return failures
+                process.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+        for log in logs:
+            log.close()
 
 
 def main(argv: list[str] | None = None) -> int:

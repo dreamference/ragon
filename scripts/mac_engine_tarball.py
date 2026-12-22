@@ -455,7 +455,7 @@ def pack_serve(
         stage_serve(serve, stage, identity, keychain)
         if sidecars is None or not sidecars.is_dir():
             raise SystemExit(f"no sidecar runtime at {sidecars}: the Mac node needs --sidecars DIR")
-        shutil.copytree(sidecars, stage / SIDECARS_DIR, symlinks=True)
+        stage_sidecars(sidecars, stage)
         sign_sidecars(stage, identity, keychain)
         check_members(pack(stage, tarball))
     line = sums_line(tarball)

@@ -97,3 +97,14 @@ def test_a_bundle_without_searxng_is_refused(tmp_path):
     (tmp_path / "python/bin/python3").chmod(0o755)
     with pytest.raises(SystemExit, match="SearXNG"):
         msb.check_layout(tmp_path)
+
+
+def test_a_link_leaving_the_bundle_is_refused(tmp_path):
+    outside = tmp_path / "outside"
+    outside.write_text("host file")
+    root = tmp_path / "root"
+    root.mkdir()
+    (root / "escape").symlink_to(outside)
+    with pytest.raises(SystemExit, match="leaves"):
+        msb.dereference_links(root)
+    assert not (root / "escape").is_file() or (root / "escape").is_symlink()

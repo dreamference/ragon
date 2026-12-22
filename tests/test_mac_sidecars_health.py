@@ -26,8 +26,11 @@ def test_it_refuses_off_a_mac(tmp_path, capsys):
 def test_the_ports_are_the_daemons():
     from dreamference.chat import mac_sidecars, searxng_macos
 
-    assert health.PORTS["searxng"][0] == searxng_macos.PORT
-    assert health.PORTS["images"][0] == mac_sidecars.IMAGES_PORT
+    from dreamference.chat import image_search_service
+
+    assert health.PORTS["searxng"][0][0] == searxng_macos.PORT
+    served = [port for port, _ in health.PORTS["images"]]
+    assert served == [mac_sidecars.IMAGES_PORT, image_search_service.SERVICE_PORT]
 
 
 @pytest.mark.skipif(
@@ -52,3 +55,38 @@ def test_a_port_already_served_is_reported_not_accepted():
         port = srv.getsockname()[1]
         assert health.port_in_use(port)
     assert not health.port_in_use(port)
+
+
+def test_probe_refuses_a_busy_port_and_starts_nothing(tmp_path, capsys):
+    import http.server
+    import plistlib
+    import socket
+    import threading
+
+    class Ok(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"ok")
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Ok)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    with socket.socket() as spare:
+        spare.bind(("127.0.0.1", 0))
+        free = spare.getsockname()[1]
+    marker = tmp_path / "started"
+    plist = plistlib.dumps(
+        {"ProgramArguments": [sys.executable, "-c", f"open({str(marker)!r}, 'w')"]}
+    )
+    (tmp_path / "log").mkdir()
+    ports = {"speech": ((free, "/health"), (server.server_port, "/health"))}
+    try:
+        failures = health.probe({"speech": plist}, tmp_path, True, ports)
+    finally:
+        server.shutdown()
+    assert failures == 1
+    assert not marker.exists()
+    assert "already in use" in capsys.readouterr().out
