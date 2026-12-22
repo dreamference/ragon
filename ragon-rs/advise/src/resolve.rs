@@ -140,6 +140,16 @@ pub fn status_with(resolved: Option<&Resolved>, level: Level, suggestion: Option
     lines.join("\n")
 }
 
+/// The status without a look at the network, which air-gap `on` asks for: the node remembered from the
+/// last session, which was paired when it was remembered, and a line that says it was not looked for.
+pub fn status_unsearched(remembered: Option<&str>, level: Level) -> String {
+    let resolved = remembered.map(|name| Resolved {
+        peer: Peer { name: name.to_string(), url: String::new(), advisor: true },
+        source: Source::Remembered,
+    });
+    format!("{}\nairgapped is on: the local network was not searched for nodes", status(resolved.as_ref(), level))
+}
+
 /// The one-line status message of a consult (section 3.1).
 pub fn status_message(node: &str, limit_minutes: u64) -> String {
     format!("Advisor on {node} is reviewing (up to {limit_minutes} min)")
