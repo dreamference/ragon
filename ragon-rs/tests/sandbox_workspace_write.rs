@@ -24,6 +24,8 @@ use std::path::PathBuf;
 use std::process::Child;
 use std::process::Command;
 use std::process::Output;
+use std::time::Duration;
+use std::time::Instant;
 
 const PROTECTED_DAEMON_MARKER: &str = "synthetic-daemon-protected-marker";
 const PROTECTED_CONFIG_MARKER: &str = "synthetic-config-protected-marker";
@@ -140,7 +142,16 @@ impl MarkedProcess {
             .env(PROC_ENV_NAME, PROTECTED_PROC_MARKER)
             .spawn()
             .expect("spawn the marked probe process");
-        Self(child)
+        let marked = Self(child);
+        // `spawn` returns once exec has closed the status pipe, a moment before the kernel shows the
+        // new environment; until then the file reads as empty.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while fs::read(marked.environ_path()).is_ok_and(|environ| environ.is_empty())
+            && Instant::now() < deadline
+        {
+            std::thread::yield_now();
+        }
+        marked
     }
 
     fn environ_path(&self) -> String {
