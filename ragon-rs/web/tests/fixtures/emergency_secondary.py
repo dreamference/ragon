@@ -55,7 +55,18 @@ def init(port: str) -> None:
     # Relocate the helper's system paths as in tests/test_admin_root.py.
     for prefix in ("/etc/", "/var/lib/", "/run/", "/usr/local/lib/"):
         rendered = rendered.replace(prefix, f"{ROOT}{prefix}")
-    HELPER.write_text(rendered)
+    # The helper refuses a non-root caller and gives its state folder to root: answer its
+    # `id -u` as tests/test_admin_root.py does, and drop the ownership from `install`.
+    fakes = ROOT / "bin"
+    fakes.mkdir()
+    (fakes / "id").write_text('#!/bin/sh\n[ "$*" = -u ] && exec echo 0\nexec /usr/bin/id "$@"\n')
+    (fakes / "id").chmod(0o700)
+    (fakes / "install").write_text('#!/bin/sh\nexec /usr/bin/install -d -m 0700 "$7"\n')
+    (fakes / "install").chmod(0o700)
+    path = "PATH=/usr/sbin:/usr/bin:/sbin:/bin"
+    if path not in rendered:
+        sys.exit("the root helper no longer sets the expected PATH")
+    HELPER.write_text(rendered.replace(path, f"PATH={fakes}:/usr/bin:/bin"))
 
     ADMIN.parent.mkdir(parents=True)
     command = shlex.join([sys.executable, str(Path(__file__).resolve())])
