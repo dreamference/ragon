@@ -248,6 +248,49 @@ fn from_a_file_works_at_airgapped_on_with_the_right_digest_only() {
 }
 
 #[test]
+fn offline_install_consumes_the_verified_private_copy_and_removes_it() {
+    let files = tempfile::tempdir().unwrap();
+    let from = files.path().join("offline.msi");
+    let bytes = b"synthetic installer";
+    fs::write(&from, bytes).unwrap();
+    let request = OfficeRequest { from: Some(from.clone()), sha256: Some(sha256_hex(bytes)), ..OfficeRequest::default() };
+
+    for success in [true, false] {
+        let home = tempfile::tempdir().unwrap();
+        let expected_home = home.path().to_path_buf();
+        let original = from.clone();
+        let used = Rc::new(RefCell::new(None));
+        let captured = used.clone();
+        let behaviour: Behaviour = Box::new(move |program, args| {
+            assert_eq!(program, "msiexec");
+            let staged = PathBuf::from(&args[1]);
+            assert_ne!(staged, original, "the installer must consume a private copy");
+            assert_eq!(staged.parent().unwrap().parent().unwrap(), expected_home);
+            assert_eq!(staged.extension().and_then(|ext| ext.to_str()), Some("msi"));
+            assert_eq!(fs::read(&staged).unwrap(), bytes);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = fs::metadata(staged.parent().unwrap()).unwrap().permissions().mode();
+                assert_eq!(mode & 0o077, 0, "the staging directory must be private");
+            }
+            *captured.borrow_mut() = Some(staged);
+            if success {
+                touch(&expected_home.join("user/AppData/Local/LibreOffice/program/soffice.exe"));
+                Ok(())
+            } else {
+                Err("synthetic install failure".into())
+            }
+        });
+        let (installer, _) = installer(Os::Windows, home.path(), vec![], behaviour, never_asked);
+        let result = installer.acquire(&env_without_network(home.path(), true), &home.path().join("desk"), &request);
+        assert_eq!(result.is_ok(), success, "{result:?}");
+        assert!(!used.borrow().as_ref().unwrap().parent().unwrap().exists());
+        assert_eq!(fs::read(&from).unwrap(), bytes);
+    }
+}
+
+#[test]
 fn from_a_pinned_file_needs_no_sha256_and_a_disagreeing_one_is_refused() {
     let files = tempfile::tempdir().unwrap();
     let file = files.path().join(TARBALL);
@@ -258,7 +301,7 @@ fn from_a_pinned_file_needs_no_sha256_and_a_disagreeing_one_is_refused() {
     // The pinned digest does not match these bytes.
     assert_eq!(run(&off, &installer, &OfficeRequest { from: Some(file.clone()), ..OfficeRequest::default() }), 1);
     let disagreeing = OfficeRequest { from: Some(file), sha256: Some(sha256_hex(b"not the real archive")), ..OfficeRequest::default() };
-    assert!(installer.local(disagreeing.from.as_ref().unwrap(), disagreeing.sha256.as_deref()).unwrap_err().contains("disagrees"));
+    assert!(installer.local(home.path(), disagreeing.from.as_ref().unwrap(), disagreeing.sha256.as_deref()).unwrap_err().contains("disagrees"));
     assert!(log.borrow().is_empty());
 }
 
@@ -270,7 +313,7 @@ fn an_installer_for_another_system_or_a_stranger_file_is_refused() {
     for name in ["LibreOffice.dmg", "LibreOffice.msi", "notes.txt"] {
         let file = files.path().join(name);
         fs::write(&file, b"x").unwrap();
-        assert!(installer.local(&file, Some(&sha256_hex(b"x"))).is_err(), "{name}");
+        assert!(installer.local(home.path(), &file, Some(&sha256_hex(b"x"))).is_err(), "{name}");
     }
 }
 
