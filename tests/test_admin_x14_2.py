@@ -114,7 +114,14 @@ def test_chat_telegram_setup_users_remove_and_off(
     with monkeypatch.context() as linux:
         linux.setattr(sys, "platform", "linux")
         assert AdminRunner._read_bridges()["telegram"] is True
-    assert any("Telegram bridge enabled" in line for line in EgressAudit.declared_exceptions())
+        summary = _run("dashboard.summary", {})
+        assert summary["fields"]["bridges"]["telegram"] is True and secret_token not in json.dumps(
+            summary
+        )
+    declared = EgressAudit.declared_exceptions()
+    assert any("Telegram bridge enabled" in line for line in declared) and all(
+        secret_token not in line for line in declared
+    )
     assert AdminLocalReads.choices("chat.telegram.users") == ["101", "202"]
     users_res = _run("chat.telegram.users", {})
     assert users_res["ok"] is True
@@ -131,6 +138,7 @@ def test_chat_telegram_setup_users_remove_and_off(
     assert not (cdir / "pairing").exists()
     assert EgressAudit.telegram_configured() is False
     assert AdminRunner._read_bridges()["telegram"] is False
+    assert _run("dashboard.summary", {})["fields"]["bridges"]["telegram"] is False
     assert not any("Telegram bridge enabled" in line for line in EgressAudit.declared_exceptions())
 
 
@@ -485,3 +493,171 @@ def test_chat_off_that_cannot_delete_the_token_does_not_say_it_is_off(
         assert "off:" not in answer["summary"], action
     assert (cdir / "secrets" / "telegram-bot-token").is_file()
     assert (cdir / "discord.json").is_file()
+
+
+def test_fresh_supervised_setup_writes_bridge_telegram_and_dashboard_agrees_with_audit(
+    chat_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TG52-PROOF (#354): fresh supervised setup creates bridge-telegram metadata and readers agree."""
+    import shutil
+
+    from dreamference.audit.egress_audit import CHAT_UNIT, EgressAudit
+
+    node = tmp_path / "fresh-node"
+    (node / "node").mkdir(parents=True)
+    monkeypatch.setenv("RAGON_NODE_DIR", str(node))
+    synthetic = "123456:SYNTHETIC-tg52-fresh"
+    monkeypatch.setattr(
+        AdminChatActions,
+        "TELEGRAM_GET_ME",
+        lambda _root, tok: {"id": 9, "username": "tg52_bot", "matched": tok == synthetic},
+    )
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(shutil, "which", lambda name, *a, **k: f"/usr/bin/{name}")
+    monkeypatch.setattr(EgressAudit, "_unit_enabled", lambda unit, user=False: unit == CHAT_UNIT)
+    monkeypatch.setattr(EgressAudit, "_signal_instances", list)
+
+    setup = _run("chat.telegram.setup", {"botToken": synthetic})
+    assert setup["ok"] is True
+    assert synthetic not in json.dumps(setup)
+    assert (node / "secrets" / "telegram-bot-token").is_file()
+    assert (node / "bridge-telegram" / "telegram.json").is_file()
+    assert "token" not in json.loads((node / "bridge-telegram" / "telegram.json").read_text())
+    assert not (chat_home / ".ragon" / "chat" / "telegram.json").exists()
+
+    # With bridge-telegram stopped and ragon-chat.service enabled without a user token, both stay off.
+    (node / "node" / "sidecars-state.json").write_text(
+        json.dumps([{"id": "bridge-telegram", "running": False, "state": "stopped"}])
+    )
+    stopped_dash = _run("dashboard.summary", {})
+    assert stopped_dash["fields"]["bridges"]["telegram"] is False
+    assert EgressAudit.declared_exceptions() == []
+
+    # Once the supervisor marks bridge-telegram running, dashboard.summary and audit both turn on.
+    (node / "node" / "sidecars-state.json").write_text(
+        json.dumps([{"id": "bridge-telegram", "running": True, "state": "running"}])
+    )
+    running_dash = _run("dashboard.summary", {})
+    assert running_dash["fields"]["bridges"]["telegram"] is True
+    assert synthetic not in json.dumps(running_dash)
+    lines = EgressAudit.declared_exceptions()
+    assert len(lines) == 1 and "bridge-telegram" in lines[0]
+    assert CHAT_UNIT not in lines[0] and synthetic not in lines[0]
+
+    assert _run("chat.telegram.off", {})["ok"] is True
+    assert not (node / "secrets" / "telegram-bot-token").exists()
+    assert not (node / "bridge-telegram" / "telegram.json").exists()
+    assert _run("dashboard.summary", {})["fields"]["bridges"]["telegram"] is False
+    assert EgressAudit.declared_exceptions() == []
+
+
+def test_telegram_readers_agree_on_secret_store_candidates_stale_inline_and_missing_systemctl(
+    chat_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TG52-PROOF (#354): user/bridge secret candidates, stale supervised inline token, and empty PATH."""
+    import shutil
+
+    from dreamference.audit.egress_audit import CHAT_UNIT, EgressAudit
+    from dreamference.chat.telegram_bridge_sidecar import TelegramBridgeSidecar
+
+    synthetic = "123456:SYNTHETIC-tg52-candidates"
+    user_secret = chat_home / ".config" / "dreamference" / "secrets" / "telegram-bot-token"
+    user_secret.parent.mkdir(parents=True)
+    user_secret.write_text(f"{synthetic}\n", encoding="utf-8")
+    user_chat = chat_home / ".ragon" / "chat"
+    user_chat.mkdir(parents=True)
+    (user_chat / "telegram.json").write_text(json.dumps({"consented": 1, "users": [7]}))
+
+    with monkeypatch.context() as systemd_ctx:
+        systemd_ctx.setattr(sys, "platform", "linux")
+        systemd_ctx.setattr(shutil, "which", lambda name, *a, **k: f"/usr/bin/{name}")
+        systemd_ctx.setattr(
+            EgressAudit, "_unit_enabled", lambda unit, user=False: unit == CHAT_UNIT
+        )
+        systemd_ctx.setattr(EgressAudit, "_signal_instances", list)
+        status_items = {r["id"]: r for r in _run("chat.status", {})["fields"]["items"]}
+        assert status_items["telegram"]["configured"] is True
+        assert EgressAudit.telegram_configured() is True
+        assert _run("dashboard.summary", {})["fields"]["bridges"]["telegram"] is True
+        assert any(CHAT_UNIT in line for line in EgressAudit.declared_exceptions())
+
+    user_secret.unlink()
+    (user_chat / "telegram.json").unlink()
+
+    # Supervised bridge-local secret + stale inline token + genuinely empty PATH (no systemctl).
+    node = tmp_path / "supervised-node"
+    local_secret = node / "bridge-telegram" / "secrets" / "telegram-bot-token"
+    local_secret.parent.mkdir(parents=True)
+    local_secret.write_text(f"{synthetic}\n", encoding="utf-8")
+    (node / "bridge-telegram" / "telegram.json").write_text(
+        json.dumps({"token": "1:stale-inline", "consented": 1, "users": [5]})
+    )
+    (node / "node").mkdir(parents=True)
+    (node / "node" / "sidecars-state.json").write_text(
+        json.dumps([{"id": "bridge-telegram", "running": True, "state": "running"}])
+    )
+    empty_bin = tmp_path / "empty-bin"
+    empty_bin.mkdir()
+    monkeypatch.setenv("RAGON_NODE_DIR", str(node))
+    monkeypatch.setenv("PATH", str(empty_bin))
+    monkeypatch.setattr(EgressAudit, "SYSTEMD_SYSTEM_DIR", str(tmp_path / "no-etc-systemd"))
+    monkeypatch.setattr(EgressAudit, "SYSTEMD_RUNTIME_DIR", str(tmp_path / "no-run-systemd"))
+
+    assert TelegramBridgeSidecar.has_configured_token(node / "bridge-telegram", (node,)) is True
+    assert EgressAudit.telegram_configured() is True
+    status_items = {r["id"]: r for r in _run("chat.status", {})["fields"]["items"]}
+    assert status_items["telegram"]["configured"] is True
+    assert _run("dashboard.summary", {})["fields"]["bridges"]["telegram"] is True
+    assert any("bridge-telegram" in line for line in EgressAudit.declared_exceptions())
+    assert any("bridge-telegram" in line for line in EgressAudit._bridge_exceptions())
+
+    # Removing the secret disables Telegram everywhere despite the stale inline token in telegram.json.
+    local_secret.unlink()
+    assert TelegramBridgeSidecar.has_configured_token(node / "bridge-telegram", (node,)) is False
+    assert EgressAudit.telegram_configured() is False
+    status_items = {r["id"]: r for r in _run("chat.status", {})["fields"]["items"]}
+    assert status_items["telegram"]["configured"] is False
+    assert _run("dashboard.summary", {})["fields"]["bridges"]["telegram"] is False
+    assert EgressAudit.declared_exceptions() == []
+
+
+def test_windows_programdata_node_resolves_without_ragon_node_dir_when_codex_home_unset(
+    chat_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TG52-PROOF (#354): Windows node without RAGON_NODE_DIR or CODEX_HOME uses ProgramData/Ragon."""
+    import shutil
+
+    from dreamference.audit.egress_audit import EgressAudit
+
+    del chat_home
+    program_data = tmp_path / "ProgramData"
+    node_root = program_data / "Ragon"
+    (node_root / "node").mkdir(parents=True)
+    (node_root / "node-id").write_text("node-win-fixture\n", encoding="utf-8")
+    monkeypatch.delenv("RAGON_NODE_DIR", raising=False)
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    monkeypatch.setenv("PROGRAMDATA", str(program_data))
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(shutil, "which", lambda *_a, **_k: None)
+    synthetic = "123456:SYNTHETIC-tg52-win"
+    monkeypatch.setattr(
+        AdminChatActions, "TELEGRAM_GET_ME", lambda _root, _tok: {"id": 9, "username": "win_bot"}
+    )
+
+    setup = AdminRunner.run(
+        {"action": "chat.telegram.setup", "inputs": {"botToken": synthetic}},
+        platform="win32",
+        airgapped=False,
+    )
+    assert setup["ok"] is True
+    assert (node_root / "secrets" / "telegram-bot-token").is_file()
+    assert (node_root / "bridge-telegram" / "telegram.json").is_file()
+    assert EgressAudit.telegram_configured() is True
+    (node_root / "node" / "sidecars-state.json").write_text(
+        json.dumps([{"id": "bridge-telegram", "running": True, "state": "running"}])
+    )
+    summary = AdminRunner.run(
+        {"action": "dashboard.summary", "inputs": {}}, platform="win32", airgapped=False
+    )
+    assert summary["fields"]["bridges"]["telegram"] is True
+    assert any("bridge-telegram" in line for line in EgressAudit.declared_exceptions())
