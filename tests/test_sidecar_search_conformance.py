@@ -571,7 +571,9 @@ def built_service():
         pytest.skip("RAGON_SEARCH_SERVICE_FIXTURE_BIN not set")
     with tempfile.TemporaryDirectory() as home:
         env = {**os.environ, "HOME": home, "XDG_CONFIG_HOME": home, "XDG_DATA_HOME": home}
-        proc = subprocess.Popen([binary], stdout=subprocess.PIPE, text=True, env=env)
+        proc = subprocess.Popen(
+            [binary, "--listen", f"{sc.LOOPBACK}:0"], stdout=subprocess.PIPE, text=True, env=env
+        )
         try:
             line = proc.stdout.readline().strip()
             assert line.startswith("listening http://"), line

@@ -1,130 +1,47 @@
-"""Run SC11 against disposable Linux web, search and Forgejo processes."""
+"""Run SC11 against a disposable supervised node with offline upstreams."""
 
 import argparse
-import getpass
 import json
+import os
+import shutil
 import socket
 import subprocess
+import sys
 import time
-from dataclasses import dataclass
-from ipaddress import IPv4Address
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager, redirect_stdout
+from io import StringIO
+from ipaddress import IPv6Address
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Final
 
 import psutil
 import sidecar_conformance as sc
+from test_vllm_server_review import _gb10_manager
 
-from dreamference.forge.forge_app_ini import WORK_DIR, ForgeAppIni
+from dreamference.forge.forge_app_ini import ForgeAppIni
+from dreamference.forge.forge_container import ForgeContainer
 from dreamference.forge.forge_settings import CONTAINER_HTTP_PORT, CONTAINER_SSH_PORT, ROLE_RECORD
+from dreamference.hardware import model_disk_check
+from dreamference.vllm_server.vllm_server_manager import HostMountSources
 
-ROOT = Path(__file__).resolve().parents[1]
-DATA = sc.load()
-ROLES = ("web", "search", "forge")
-MIB = 1024**2
-
-
-@dataclass
-class Service:
-    name: str
-    home: Path
-    memory: int
-    command: list[str]
-    env: tuple[str, ...] = ()
-    pid: int = 0
-    generation: int = 0
-
-    @property
-    def unit(self) -> str:
-        return f"sc11-{self.home.parent.name}-{self.name}-{self.generation}.service"
-
-    @property
-    def web_token_file(self) -> Path:
-        return self.home / "ragon/web/token"
-
-    def start(self) -> None:
-        self.home.mkdir(exist_ok=True)
-        self.generation += 1
-        subprocess.run(
-            [
-                "systemd-run",
-                "--user",
-                "--quiet",
-                "--collect",
-                f"--unit={self.unit}",
-                "--property=Type=exec",
-                f"--property=MemoryMax={self.memory}",
-                "--property=MemorySwapMax=0",
-                f"--property=WorkingDirectory={self.home}",
-                "--property=Nice=10",
-                "--property=RuntimeMaxSec=180",
-                "/usr/bin/env",
-                "-i",
-                "PATH=/usr/bin:/bin",
-                f"HOME={self.home}",
-                f"XDG_CONFIG_HOME={self.home / 'config'}",
-                f"XDG_DATA_HOME={self.home / 'data'}",
-                f"XDG_CACHE_HOME={self.home / 'cache'}",
-                f"HF_HOME={self.home / 'model-cache'}",
-                *self.env,
-                *self.command,
-            ],
-            check=True,
-        )
-        self.pid = int(
-            subprocess.check_output(
-                ["systemctl", "--user", "show", "-p", "MainPID", "--value", self.unit],
-                text=True,
-            ).strip()
-        )
-        assert self.pid > 0, f"{self.name} did not start"
-
-    def stop(self) -> None:
-        if self.generation == 0:
-            return
-        subprocess.run(["systemctl", "--user", "stop", self.unit], check=False, capture_output=True)
-
-    def listeners(self) -> list[tuple[str, int]]:
-        return [
-            (conn.laddr.ip, conn.laddr.port)
-            for conn in psutil.Process(self.pid).net_connections(kind="tcp")
-            if conn.status == psutil.CONN_LISTEN
-        ]
-
-    def ready_port(self, expected: int | None = None) -> int:
-        for _ in range(120):
-            try:
-                ports = {port for _, port in self.listeners()}
-            except psutil.NoSuchProcess:
-                break
-            if expected in ports:
-                return expected
-            auth_ready = self.name != "web" or self.web_token_file.is_file()
-            if expected is None and len(ports) == 1 and auth_ready:
-                return ports.pop()
-            time.sleep(0.25)
-        raise AssertionError(f"{self.name} did not open its HTTP listener")
+ROOT: Final = Path(__file__).resolve().parents[1]
+DESCRIPTORS: Final = ROOT / "ragon-rs/supervisor/sidecars"
+DATA: Final = sc.load()
+ROLES: Final = ("web", "search", "forge")
+FORGE_CAP_BYTES: Final = 1024**3
+GIT_CASE: Final = {
+    "name": "git through web",
+    "method": "GET",
+    "path": "/forge/nobody/nothing.git/info/refs?service=git-upload-pack",
+    "json": False,
+    "status": 401,
+}
 
 
 def base(port: int) -> str:
     return f"http://{sc.LOOPBACK}:{port}"
-
-
-def forge_settings(home: Path, web_port: int, ssh_port: int) -> Path:
-    config = ForgeAppIni.render(sc.LOOPBACK, ROLE_RECORD, ForgeAppIni.new_secrets())
-    # Use the shipped settings with disposable paths and loopback ports for the native binary.
-    config = (
-        config.replace(WORK_DIR, str(home))
-        .replace("RUN_USER = git", f"RUN_USER = {getpass.getuser()}")
-        .replace(f"{sc.LOOPBACK}.local", sc.LOOPBACK)
-        .replace(str(IPv4Address(0)), sc.LOOPBACK)
-        .replace(f"HTTP_PORT = {CONTAINER_HTTP_PORT}", f"HTTP_PORT = {web_port}")
-        .replace(f"SSH_LISTEN_PORT = {CONTAINER_SSH_PORT}", f"SSH_LISTEN_PORT = {ssh_port}")
-        .replace(f"SSH_PORT = {CONTAINER_SSH_PORT}", f"SSH_PORT = {ssh_port}")
-    )
-    path = ForgeAppIni.path(home)
-    path.parent.mkdir(parents=True)
-    path.write_text(config)
-    return path
 
 
 def replay(port: int, cases: list[dict]) -> None:
@@ -133,118 +50,353 @@ def replay(port: int, cases: list[dict]) -> None:
         assert not errors, f"{case['name']}: {errors}"
 
 
-def health(service: Service, port: int) -> None:
-    if service.name != "web":
-        cases = DATA["sidecars"][service.name]["cases"]
-        replay(port, [next(case for case in cases if case["name"] == "health")])
-        return
-    token = service.web_token_file.read_text().strip()
-    case = {"method": "GET", "path": "/healthz", "status": 200, "equals_at": {"ok": True}}
-    response = sc.request_full(base(port), case, {"Authorization": f"Bearer {token}"})
-    assert not sc.case_errors(case, *response), "web health check failed"
+def free_ports() -> dict[str, int]:
+    with ExitStack() as stack:
+        ports = {}
+        for name in (*ROLES, "accounts", "ssh", "engine"):
+            listener = stack.enter_context(socket.socket())
+            listener.bind((sc.LOOPBACK, 0))
+            ports[name] = listener.getsockname()[1]
+        return ports
 
 
-def assert_closed(name: str, port: int) -> None:
-    try:
-        with socket.create_connection((sc.LOOPBACK, port), timeout=1):
-            raise AssertionError(f"{name} still accepts connections after stop")
-    except ConnectionRefusedError:
-        pass
+def docker(*args: str, check: bool = True) -> str:
+    result = subprocess.run(
+        ["docker", *args], check=check, capture_output=True, text=True, timeout=30
+    )
+    return result.stdout.strip()
 
 
-def check_live(
-    services: dict[str, Service], ports: dict[str, int], forge_ssh: int, policy: dict
-) -> None:
-    # C2 and C3. Inspect the running processes and their effective kernel limits.
-    for name, service in services.items():
-        expected = {ports[name], forge_ssh} if name == "forge" else {ports[name]}
-        assert set(service.listeners()) == {(sc.LOOPBACK, port) for port in expected}, (
-            f"{name}: unexpected TCP listeners"
+class Node:
+    """A supervisor and its services under a temporary home and private Docker network."""
+
+    def __init__(self, home: Path, binaries: argparse.Namespace) -> None:
+        self.home = home
+        self.binaries = binaries
+        self.ports = free_ports()
+        self.state = home / "node"
+        self.descriptors = home / "sidecars"
+        self.forge_name = f"sc11-{home.name}"
+        self.env = {
+            "PATH": os.defpath,
+            "HOME": str(home),
+            "XDG_CONFIG_HOME": str(home / ".config"),
+            "XDG_DATA_HOME": str(home / "data"),
+            "XDG_CACHE_HOME": str(home / "cache"),
+            "HF_HOME": str(home / "model-cache"),
+            "DREAMFERENCE_VLLM_HOST": base(self.ports["engine"]),
+            "DREAMFERENCE_SEARXNG_URL": base(self.ports["search"]),
+        }
+        self.state.mkdir()
+        self.descriptors.mkdir()
+
+    def prepare(self, low_shares: bool) -> None:
+        forge_data = self.home / "forge"
+        ForgeAppIni.write(forge_data, "sc11", ROLE_RECORD)
+
+        class FixtureForge(ForgeContainer):
+            name = self.forge_name
+            network = self.forge_name
+            http_port = self.ports["forge"]
+            ssh_port = self.ports["ssh"]
+
+        forge_program, *forge_args = FixtureForge.run_arguments(forge_data, [])
+        # Keep the real container addresses, ports, memory options and image. A missing or
+        # misdirected publication must fail before any HTTP contract can pass.
+        commands = {
+            "web": (
+                self.binaries.web,
+                ["serve", "--port", "{port:http}", "--accounts-port", "{port:accounts}"],
+                {"http": self.ports["web"], "accounts": self.ports["accounts"]},
+            ),
+            "search": (self.binaries.search, None, {"http": self.ports["search"]}),
+            "forge": (
+                shutil.which(forge_program, path=self.env["PATH"]),
+                forge_args,
+                {"http": self.ports["forge"], "ssh": self.ports["ssh"]},
+            ),
+        }
+        settings: dict[str, dict] = {}
+        for role, (program, args, ports) in commands.items():
+            assert program, f"{role}: program missing"
+            descriptor = json.loads((DESCRIPTORS / f"{role}.json").read_text())
+            descriptor["program"] = str(program)
+            if args is not None:
+                descriptor["args"] = args
+            if role == "forge":
+                descriptor["env"] = {}
+                # The Windows advertisement requires a fixed SSH port. This Linux fixture
+                # does not advertise and exercises ForgeContainer's dynamic host publication.
+                for port in descriptor["ports"]:
+                    port.pop("advertise", None)
+            for port in descriptor["ports"]:
+                port["bind"] = "loopback"
+            (self.descriptors / f"{role}.json").write_text(json.dumps(descriptor))
+            settings[role] = {"ports": ports}
+            if low_shares:
+                if role == "forge":
+                    settings[role]["enabled"] = False
+                else:
+                    settings[role]["share_mb"] = 1
+        (self.home / "sidecars.json").write_text(json.dumps(settings))
+        shutil.copyfile(DESCRIPTORS / "policy.json", self.descriptors / "policy.json")
+
+    def command(self, *args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [
+                str(self.binaries.supervisor),
+                "server",
+                *args,
+                "--state-dir",
+                str(self.state),
+                *([] if args[0] == "sidecar" else ["--port", str(self.ports["engine"])]),
+            ],
+            env=self.env,
+            cwd=self.home,
+            capture_output=True,
+            text=True,
+            timeout=12,
         )
-        _, _, cgroup = Path(f"/proc/{service.pid}/cgroup").read_text().strip().partition("::")
-        cap = (Path("/sys/fs/cgroup") / cgroup.lstrip("/") / "memory.max").read_text().strip()
-        assert cap == str(policy[name]["share_mb"] * MIB), f"{name}: memory.max={cap}"
-    print("C2-C3: loopback listeners and kernel memory caps passed")
 
-    # C1. Replay the same recorded HTTP contracts and verify the actual Forgejo SSH listener.
-    for name in services:
-        cases = DATA["web"]["cases"] if name == "web" else DATA["sidecars"][name]["cases"]
-        replay(ports[name], cases)
-    with socket.create_connection((sc.LOOPBACK, forge_ssh), timeout=5) as conn:
+    @contextmanager
+    def run(self, low_shares: bool = False) -> Iterator[None]:
+        self.prepare(low_shares)
+        docker("network", "create", self.forge_name)
+        try:
+            with (self.home / "launcher.log").open("w") as log:
+                process = subprocess.Popen(
+                    [
+                        str(self.binaries.supervisor),
+                        "server",
+                        "run",
+                        "--state-dir",
+                        str(self.state),
+                        "--sidecars-dir",
+                        str(self.descriptors),
+                        "--port",
+                        str(self.ports["engine"]),
+                        "--",
+                        str(self.binaries.engine),
+                        "--port",
+                        str(self.ports["engine"]),
+                    ],
+                    env=self.env,
+                    cwd=self.home,
+                    stdout=log,
+                    stderr=log,
+                )
+            try:
+                yield
+            finally:
+                (self.state / "stop").touch()
+                try:
+                    process.wait(timeout=25)
+                except subprocess.TimeoutExpired:
+                    process.terminate()
+                    process.wait(timeout=10)
+        finally:
+            docker("rm", "-f", self.forge_name, check=False)
+            docker("network", "rm", self.forge_name)
+
+    def cards(self) -> dict[str, dict]:
+        try:
+            cards = json.loads((self.state / "sidecars-state.json").read_text())
+        except FileNotFoundError:
+            return {}
+        return {card["id"]: card for card in cards}
+
+    def wait_for(self, role: str, state: str, reason: str | None = None) -> dict:
+        deadline = time.monotonic() + 40
+        card: dict = {}
+        while time.monotonic() < deadline:
+            card = self.cards().get(role, {})
+            if card.get("state") == state and (reason is None or card.get("reason") == reason):
+                return card
+            time.sleep(0.25)
+        raise AssertionError(f"{role}: expected {state} ({reason}), got {card.get('line')}")
+
+    def status(self, stopped: str | None = None) -> None:
+        result = self.command("status")
+        assert result.returncode == 0 and "state: healthy" in result.stdout, (
+            f"C4: node not ready: {result.stdout}"
+        )
+        lines = result.stdout.splitlines()
+        for role in ROLES:
+            expected = "stopped (stop request)" if stopped == role else "running"
+            assert any(
+                line.startswith("sidecar: ") and f"({role}): {expected}" in line for line in lines
+            ), f"C4: wrong {role} status: {result.stdout}"
+
+    def caller(self, role: str, query: str = "sc11") -> subprocess.CompletedProcess[str]:
+        if role == "web":
+            argv = [str(self.binaries.web), "ask", "--port", str(self.ports["web"]), "sc11"]
+        else:
+            argv = [str(self.binaries.search_client), "--json", query]
+        return subprocess.run(
+            argv, env=self.env, cwd=self.home, capture_output=True, text=True, timeout=12
+        )
+
+
+def check_forge_ports(node: Node) -> None:
+    bindings = json.loads(
+        docker("inspect", "-f", "{{json .NetworkSettings.Ports}}", node.forge_name)
+    )
+    expected = {
+        f"{CONTAINER_HTTP_PORT}/tcp": [
+            {"HostIp": sc.LOOPBACK, "HostPort": str(node.ports["forge"])}
+        ],
+        f"{CONTAINER_SSH_PORT}/tcp": [{"HostIp": sc.LOOPBACK, "HostPort": str(node.ports["ssh"])}],
+    }
+    assert {key: value for key, value in bindings.items() if value} == expected, (
+        f"C2: unexpected Forge host port publications: {bindings}"
+    )
+
+
+def check_live(node: Node) -> None:
+    for role in ROLES:
+        node.wait_for(role, "running")
+    check_forge_ports(node)
+    for role in ("web", "search"):
+        pid = node.cards()[role]["pid"]
+        listeners = {
+            conn.laddr
+            for conn in psutil.Process(pid).net_connections(kind="tcp")
+            if conn.status == psutil.CONN_LISTEN
+        }
+        expected = {(sc.LOOPBACK, node.ports[role])}
+        if role == "web" and socket.has_ipv6:
+            expected.add((str(IPv6Address(1)), node.ports[role]))
+        assert (sc.LOOPBACK, node.ports[role]) in listeners and listeners <= expected, (
+            f"C2: unexpected {role} listeners: {listeners}"
+        )
+    print("C2: production web/search listeners and Forge host publications passed", flush=True)
+
+    for role in ROLES:
+        cases = DATA["web"]["cases"] if role == "web" else DATA["sidecars"][role]["cases"]
+        replay(node.ports[role], cases)
+    with socket.create_connection((sc.LOOPBACK, node.ports["ssh"]), timeout=5) as conn:
         assert conn.recv(64).decode("ascii").startswith(DATA["ssh"]["forge"]["banner_prefix"])
-    print("C1: web, search and forge HTTP contracts and forge SSH passed")
+    print("C1: recorded web, search and Forge HTTP contracts and Forge SSH passed", flush=True)
 
-    # C5 applies to model-bearing sidecars. These three answer from a fresh home without models.
-    for service in services.values():
-        assert not (service.home / "model-cache").exists(), service.name
-    print("C5: all three served requests without a model cache")
+    memory, swap = docker(
+        "inspect", "-f", "{{.HostConfig.Memory}} {{.HostConfig.MemorySwap}}", node.forge_name
+    ).split()
+    assert int(memory) == int(swap) == FORGE_CAP_BYTES, f"C3: Forge memory={memory} swap={swap}"
+    forge_pid = docker("inspect", "-f", "{{.State.Pid}}", node.forge_name)
+    _, _, cgroup = Path(f"/proc/{forge_pid}/cgroup").read_text().strip().partition("::")
+    assert cgroup, "C3: the Forge container needs cgroup v2"
+    effective_cap = Path("/sys/fs/cgroup") / cgroup.lstrip("/") / "memory.max"
+    assert effective_cap.read_text().strip() == memory, "C3: unexpected Forge kernel memory cap"
+    check_engine_allowance(node, forge_running=True)
+
+    assert not (node.home / "model-cache").exists(), "C5: unexpected model cache"
+    print("C5: all three served requests without a model cache", flush=True)
 
 
-def check_outages(
-    services: dict[str, Service], ports: dict[str, int], forge_http: int, forge_ssh: int
-) -> None:
-    # C4. Stop each process in turn. Its siblings stay healthy and the live proxy reports
-    # the forge outage to a git client instead of dropping the web server.
-    git_case = {
-        "method": "GET",
-        "path": "/forge/nobody/nothing.git/info/refs?service=git-upload-pack",
-        "json": False,
-        "status": 401,
-    }
-    replay(ports["web"], [git_case])
-    for name in ("forge", "search", "web"):
-        service = services[name]
-        service.stop()
-        assert_closed(name, ports[name])
-        for other in services.values():
-            if other is not service:
-                health(other, ports[other.name])
-        if name == "forge":
-            assert_closed(name, forge_ssh)
-            replay(
-                ports["web"],
-                [{**git_case, "status": 502, "text_has": ["The forge is not answering"]}],
+def check_engine_allowance(node: Node, *, forge_running: bool) -> None:
+    # Feed the production pre-load gate a memory boundary where the arena and load peak
+    # fit alone. Still use the real Docker inspect and the real Forge role reader.
+    from pytest import MonkeyPatch
+
+    class PastMemoryGateError(Exception):
+        """The probe reached the download boundary without downloading a model."""
+
+    def stop_before_download(*args: object, **kwargs: object) -> None:
+        raise PastMemoryGateError
+
+    with MonkeyPatch.context() as mp, redirect_stdout(StringIO()) as output:
+        mp.setenv("HOME", str(node.home))
+        mp.setenv("XDG_CONFIG_HOME", str(node.home / ".config"))
+        mp.setattr(ForgeContainer, "name", node.forge_name)
+        # Match the disposable node without substituting the cap or container state.
+        from dreamference.forge.forge_settings import ForgeSettings
+
+        ForgeSettings.update_state(role=ROLE_RECORD)
+        manager = _gb10_manager(mp, available=69.5, side=None)
+        mp.setattr(HostMountSources, "prepare", lambda: None)
+        mp.setattr(model_disk_check, "check_model_disk", lambda _model: None)
+        mp.setattr("dreamference.hardware.download_model", stop_before_download)
+        try:
+            manager.start_server(model="qwen2.5-coder-32b", background=False, gate=False)
+        except SystemExit as error:
+            assert (
+                forge_running and error.code == 1 and "the forge, ragon-forge" in output.getvalue()
+            ), "C3: pre-load refusal did not account for the live Forge cap"
+        except PastMemoryGateError:
+            assert not forge_running, "C3: the pre-load gate ignored the live Forge cap"
+        else:
+            raise AssertionError("C3: the pre-load probe escaped the download boundary")
+
+
+def check_outages(node: Node) -> None:
+    node.status()
+    replay(node.ports["web"], [GIT_CASE])
+    search = node.caller("search")
+    assert search.returncode == 0, f"search caller baseline failed: {search.stdout}"
+    for role in ("forge", "search", "web"):
+        node.command("sidecar", "stop", role).check_returncode()
+        stopped = node.wait_for(role, "stopped", "stopped (stop request)")
+        assert stopped["pid"] is None, f"C4: {role} still has a process"
+        node.status(stopped=role)
+        if role == "forge":
+            replay(node.ports["web"], [{**GIT_CASE, "status": 404, "text_has": ["No forge here"]}])
+            check_engine_allowance(node, forge_running=False)
+        elif role == "search":
+            # Use a fresh query so a cached answer cannot hide the outage.
+            result = node.caller(role, "sc11 outage")
+            assert result.returncode == 1 and "is unreachable" in result.stdout, (
+                f"C4: search caller did not report unavailability: {result.stdout}"
             )
-        if name != "web":
-            service.start()
-            ports[name] = service.ready_port(forge_http if name == "forge" else None)
-            health(service, ports[name])
-    print("C4: each outage isolated, with the forge error still served by web")
+        else:
+            result = node.caller(role)
+            assert result.returncode == 1 and "ragon web is not answering" in result.stderr, (
+                f"C4: web caller did not report unavailability: {result.stderr}"
+            )
+        node.command("sidecar", "start", role).check_returncode()
+        node.wait_for(role, "running")
+    node.status()
+    print("C4: the node stayed ready and all three callers reported their outage", flush=True)
 
 
-def run(home: Path, binaries: argparse.Namespace) -> None:
-    policy = json.loads((ROOT / "ragon-rs/supervisor/sidecars/policy.json").read_text())["sidecars"]
-    services = {
-        name: Service(name, home / name, policy[name]["share_mb"] * MIB, []) for name in ROLES
-    }
-    web, search, forge = (services[name] for name in ROLES)
-    with socket.socket() as http, socket.socket() as ssh:
-        for sock in (http, ssh):
-            sock.bind((sc.LOOPBACK, 0))
-        forge_http, forge_ssh = (sock.getsockname()[1] for sock in (http, ssh))
-        config = forge_settings(forge.home, forge_http, forge_ssh)
-    forge.command = [str(binaries.forge), "web", "--config", str(config)]
-    web.command = [str(binaries.web)]
-    web.env = (f"SC11_FORGE_URL={base(forge_http)}",)
-    search.command = [str(binaries.search)]
-    ports: dict[str, int] = {}
-    try:
-        for service in services.values():
-            service.start()
-            name = service.name
-            ports[name] = service.ready_port(forge_http if name == "forge" else None)
-            health(service, ports[name])
+def check_memory_enforcement(node: Node) -> None:
+    # Force both native processes over small policy shares, without allocating load on the host.
+    pids = {role: node.wait_for(role, "running")["pid"] for role in ("web", "search")}
+    deadline = time.monotonic() + 45
+    while time.monotonic() < deadline:
+        cards = node.cards()
+        if all(
+            cards[role]["state"] == "running"
+            and cards[role]["pid"] != pid
+            and "restarted: over its memory share" in cards[role]["line"]
+            for role, pid in pids.items()
+        ):
+            assert node.command("status").returncode == 0, "C3: memory restarts took the node down"
+            print("C3: production share enforcement and engine allowance passed", flush=True)
+            return
+        time.sleep(0.25)
+    raise AssertionError("C3: the supervisor did not restart both over-share sidecars")
 
-        check_live(services, ports, forge_ssh, policy)
-        check_outages(services, ports, forge_http, forge_ssh)
-    finally:
-        for service in services.values():
-            service.stop()
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    for role in ("web", "search", "supervisor", "engine", "search-client"):
+        parser.add_argument(f"--{role}", required=True, type=lambda s: Path(s).resolve(strict=True))
+    args = parser.parse_args()
+    with TemporaryDirectory(prefix="live-") as directory:
+        node = Node(Path(directory), args)
+        try:
+            with node.run():
+                check_live(node)
+                check_outages(node)
+        except (AssertionError, subprocess.SubprocessError):
+            for card in node.cards().values():
+                print(card["line"], file=sys.stderr)
+            raise
+    with TemporaryDirectory(prefix="memory-") as directory:
+        node = Node(Path(directory), args)
+        with node.run(low_shares=True):
+            check_memory_enforcement(node)
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    for role in ROLES:
-        parser.add_argument(f"--{role}", required=True, type=lambda s: Path(s).resolve(strict=True))
-    with TemporaryDirectory(prefix="live-") as directory:
-        run(Path(directory), parser.parse_args())
+    main()
