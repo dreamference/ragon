@@ -909,6 +909,186 @@ async fn a_watch_device_reads_and_follows_threads_and_changes_nothing() {
     serving.await.unwrap().unwrap();
 }
 
+/// GR-9 end to end: a session signed in with `profile=answers` is held to the profile on the real
+/// websocket (relay.rs applies it to real traffic, not only to the Policy stub) and opens no HTTP route.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answers_only_session_is_held_to_its_profile_on_the_real_websocket() {
+    let scratch = scratch("ws-answers");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let config = config(&scratch.dir, port, Vec::new());
+    let mut app_server = fake_app_server(&config.socket).await;
+    let server = Server::new(config).unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let serving = tokio::spawn(server::serve(server.clone(), vec![listener], async move {
+        let _ = stopped.await;
+    }));
+
+    let cookie = ragon_web_server::ask_client::sign_in_answers(&server.config.state_dir, port).await.unwrap();
+    // No HTTP route opens for it.
+    for uri in ["/", "/api/threads/files", "/api/night/status", "/api/airgapped"] {
+        let get = Request::builder().uri(uri).header(header::HOST, format!("127.0.0.1:{port}")).header(header::COOKIE, &cookie).body(Body::empty()).unwrap();
+        let status = call(&server, get).await.0;
+        assert!(status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN || status == StatusCode::SEE_OTHER, "{uri}: {status}");
+    }
+
+    let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let mut upgrade = format!("ws://127.0.0.1:{port}/ws").into_client_request_with_origin(port);
+    upgrade.headers_mut().insert(header::COOKIE, cookie.parse().unwrap());
+    let (websocket, _) = tokio_tungstenite::client_async(upgrade, tcp).await.unwrap();
+    let (sink, stream) = websocket.split();
+    let mut browser = Browser { sink, stream, next: 0 };
+    let started = browser.call(json!({ "type": "work/start" })).await;
+    assert!(started.get("error").is_none(), "{started}");
+
+    // What the profile does not name is refused and never reaches the app-server.
+    for (id, (method, params)) in [
+        ("thread/resume", json!({ "threadId": "ask-1" })),
+        ("thread/list", json!({})),
+        ("command/exec", json!({ "command": ["cat", "/etc/passwd"] })),
+        ("fs/readFile", json!({ "path": "/etc/passwd" })),
+        ("thread/shellCommand", json!({ "threadId": "ask-1", "command": "id" })),
+        ("turn/start", json!({ "threadId": "ask-1", "input": [{ "type": "text", "text": "x", "text_elements": [] }] })),
+        ("thread/start", json!({ "prompt": "chat-work", "cwd": "/" })),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let refused = browser.call(json!({ "type": "work/send", "message": { "id": 20 + id, "method": method, "params": params } })).await;
+        assert!(refused.get("error").is_some(), "{method}: {refused}");
+    }
+    let approval = browser.call(json!({ "type": "work/send", "message": { "id": 0, "result": { "decision": "accept" } } })).await;
+    assert!(approval.get("error").is_some(), "{approval}");
+    assert!(tokio::time::timeout(Duration::from_millis(500), app_server.recv()).await.is_err(), "nothing reached the app-server");
+
+    // What it may send is rebuilt: its own folder, read-only, no approvals, whatever it asked.
+    let start = json!({ "type": "work/send", "message": { "id": 40, "method": "thread/start", "params": {
+        "prompt": "ask", "cwd": "/", "sandbox": "danger-full-access", "approvalPolicy": "on-request" } } });
+    let started = browser.call(start).await;
+    assert_eq!(started["result"], Value::Null, "{started}");
+    let (frame, reply) = next_frame(&mut app_server).await;
+    assert_eq!(frame["method"], "thread/start", "{frame}");
+    assert_eq!(frame["params"]["sandbox"], "read-only", "{frame}");
+    assert_eq!(frame["params"]["approvalPolicy"], "never", "{frame}");
+    assert!(frame["params"]["cwd"].as_str().is_some_and(|cwd| cwd.rsplit('/').next().unwrap().starts_with("answers-")), "{frame}");
+
+    reply.send(json!({"id":40,"result":{"thread":{"id":"created-thread"}}})).unwrap();
+    assert_eq!(browser.message().await["id"], 40);
+    let name = json!({"type":"work/send","message":{"method":"thread/name/set","id":41,
+        "params":{"threadId":"created-thread","name":"Question"}}});
+    assert!(browser.call(name.clone()).await.get("error").is_none());
+    assert_eq!(next_frame(&mut app_server).await.0["method"], "thread/name/set");
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let search = server.config.launch.ragon.with_file_name("ragon-search");
+        std::fs::write(&search, "#!/bin/sh\nprintf '%s' '{\"results\":[{\"title\":\"Fixture\"}]}'\n").unwrap();
+        std::fs::set_permissions(&search, std::fs::Permissions::from_mode(0o700)).unwrap();
+        reply.send(json!({"method":"turn/started","params":{"threadId":"created-thread","turn":{"id":"live"}}})).unwrap();
+        let invoke = |id| json!({"method":"item/tool/call","id":id,"params":{
+            "tool":"ragon_search","threadId":"created-thread","turnId":"live","arguments":{"query":"question"}
+        }});
+        reply.send(invoke(501)).unwrap();
+        let (found, _) = next_frame(&mut app_server).await;
+        assert_eq!(found["result"]["success"], true);
+        let cwd = Path::new(frame["params"]["cwd"].as_str().unwrap());
+        std::fs::write(cwd.join("dreamference.toml"), "ragon_airgapped = 'on'\n").unwrap();
+        reply.send(invoke(502)).unwrap();
+        let (closed, _) = next_frame(&mut app_server).await;
+        assert_eq!(closed["result"]["success"], false);
+        assert!(closed["result"]["contentItems"].as_array().unwrap().is_empty());
+    }
+    let other_cookie = ragon_web_server::ask_client::sign_in_answers(&server.config.state_dir, port).await.unwrap();
+    let tcp = tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).await.unwrap();
+    let mut request = format!("ws://localhost:{port}/ws").into_client_request_with_origin(port);
+    request.headers_mut().insert(header::COOKIE, other_cookie.parse().unwrap());
+    request.headers_mut().insert(header::HOST, format!("{}:{port}", std::net::Ipv4Addr::LOCALHOST).parse().unwrap());
+    let (ws, _) = tokio_tungstenite::client_async(request, tcp).await.unwrap();
+    let (sink, stream) = ws.split();
+    let mut other = Browser {sink, stream, next:0};
+    assert!(other.call(json!({"type":"work/start"})).await.get("error").is_none());
+    assert!(other.call(name).await.get("error").is_some());
+    assert!(tokio::time::timeout(Duration::from_millis(100), app_server.recv()).await.is_err());
+
+    // Over 64 KiB, the link's cap, the socket closes and nothing is forwarded.
+    let long = json!({"call":900,"message":{"type":"work/send","message":{"method":"thread/start","id":77,"params":{"prompt":"ask","name":"x".repeat(70 << 10)}}}});
+    let _ = other.sink.send(Message::text(long.to_string())).await;
+    let ended = tokio::time::timeout(Duration::from_secs(10), async {
+        while let Some(Ok(frame)) = other.stream.next().await {
+            if frame.is_close() {
+                break;
+            }
+        }
+    });
+    assert!(ended.await.is_ok(), "an oversized message ends the link");
+    assert!(tokio::time::timeout(Duration::from_millis(100), app_server.recv()).await.is_err());
+
+    let _ = stop.send(());
+    serving.await.unwrap().unwrap();
+}
+
+/// An answers-only link behind an internet session is held to both at once: the profile refuses
+/// what it does not name, and the socket closes when the session is found ended.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answers_only_socket_of_an_internet_session_is_held_to_both() {
+    let scratch = scratch("ws-answers-public");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let config = config(&scratch.dir, port, Vec::new());
+    let mut app_server = fake_app_server(&config.socket).await;
+    let server = Server::new(config).unwrap();
+    let live = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let (held, session) = (server.clone(), live.clone());
+    let router = axum::Router::new().route(
+        "/ws",
+        axum::routing::get(move |upgrade: axum::extract::ws::WebSocketUpgrade| async move {
+            let check = session.clone();
+            let public = ragon_web_server::public::PublicSocket {
+                message_max: 1 << 20,
+                check: Arc::new(move || {
+                    let live = check.load(std::sync::atomic::Ordering::SeqCst);
+                    Box::pin(async move { live })
+                }),
+                ended: Box::pin(std::future::pending()),
+                session_gone: Arc::new(|| true),
+            };
+            upgrade.on_upgrade(move |socket| ragon_web_server::relay::run_tab_held(socket, held, None, None, true, true, false, Some(public)))
+        }),
+    );
+    let serving = tokio::spawn(async move { axum::serve(listener, router).await });
+
+    let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let upgrade = format!("ws://127.0.0.1:{port}/ws").into_client_request_with_origin(port);
+    let (websocket, _) = tokio_tungstenite::client_async(upgrade, tcp).await.unwrap();
+    let (sink, stream) = websocket.split();
+    let mut browser = Browser { sink, stream, next: 0 };
+    assert!(browser.call(json!({ "type": "work/start" })).await.get("error").is_none());
+    let exec = json!({ "type": "work/send", "message": { "id": 7, "method": "command/exec", "params": { "command": ["id"] } } });
+    let refused = browser.call(exec).await;
+    assert!(refused["error"].as_str().is_some_and(|error| error.contains("answers-only")), "{refused}");
+    let start = json!({ "type": "work/send", "message": { "id": 8, "method": "thread/start", "params": { "prompt": "ask" } } });
+    assert!(browser.call(start).await.get("error").is_none());
+    assert_eq!(next_frame(&mut app_server).await.0["params"]["sandbox"], "read-only");
+
+    live.store(false, std::sync::atomic::Ordering::SeqCst);
+    let late = json!({ "call": 99, "message": { "type": "work/send", "message": { "id": 9, "method": "thread/start", "params": { "prompt": "ask" } } } });
+    browser.sink.send(Message::text(late.to_string())).await.unwrap();
+    let closed = tokio::time::timeout(Duration::from_secs(10), async {
+        while let Some(Ok(frame)) = browser.stream.next().await {
+            if let Message::Close(frame) = frame {
+                return frame.map(|frame| frame.reason.to_string());
+            }
+        }
+        None
+    })
+    .await
+    .expect("the socket closes");
+    assert_eq!(closed.as_deref(), Some("session ended"));
+    assert!(tokio::time::timeout(Duration::from_millis(200), app_server.recv()).await.is_err(), "nothing passed after the session ended");
+    serving.abort();
+}
+
 /// Every route that takes a request other than a read, as `(method, route, a URI it answers)`; `ANY`
 /// stands for a route that takes every method. A new route of the kind fails the test below until
 /// it is listed here, and so is decided for a `watch` device.

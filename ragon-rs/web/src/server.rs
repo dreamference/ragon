@@ -123,6 +123,8 @@ pub struct Server {
     bridge_sessions: Mutex<HashSet<String>>,
     /// The desktop app's sessions. Never in `sessions`: they are no owner session.
     pub(crate) app_sessions: crate::app_session::AppSessions,
+    /// Sessions of a messenger group's answers-only link: the websocket only, held to `answersOnly`.
+    answers_sessions: Mutex<std::collections::VecDeque<String>>,
     /// Account sign-in cookies (`ragon_browser_device`) the accounts service confirmed for the
     /// request in hand: `guard` checks each request's cookie live and records it here, so the
     /// handlers' synchronous [`Server::owner_session`] sees the same answer (hash -> when).
@@ -217,6 +219,7 @@ impl Server {
             public_requests: Default::default(),
             bridge_sessions: Mutex::new(HashSet::new()),
             app_sessions: crate::app_session::AppSessions::new(),
+            answers_sessions: Mutex::default(),
             verified_browsers: Mutex::new(HashMap::new()),
             pairing_failures: AtomicU32::new(0),
             busy: Mutex::new(HashMap::new()),
@@ -395,6 +398,10 @@ impl Server {
     /// owner token counts only on `/healthz`: a sandboxed command can read the token file, so it
     /// must open nothing else (auth.rs). Which of these may open the UI pages is `guard`'s.
     pub fn authenticated(&self, path: &str, headers: &HeaderMap) -> bool {
+        // An answers-only session opens the websocket and nothing else: no file, no upload, no page.
+        if self.answers_session(headers) {
+            return path == "/ws";
+        }
         if self.owner_session(headers) || self.bridge_device(headers).is_some() {
             return true;
         }
@@ -451,8 +458,13 @@ impl Server {
     /// `ragon_session` the request carries (auth::cookies).
     pub fn session_token<'a>(&self, headers: &'a HeaderMap) -> Option<&'a str> {
         let sessions = self.sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let answers = self.answers_sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // An answers-only session is no owner session: every check of the owner's refuses it.
         auth::cookies(header_str(headers, header::COOKIE), auth::SESSION_COOKIE).find_map(|token| {
-            if sessions.contains(&auth::sha256_hex(token)) {
+            let hash = auth::sha256_hex(token);
+            if answers.contains(&hash) {
+                None
+            } else if sessions.contains(&hash) {
                 Some(token)
             } else {
                 self.public_requests.identity(token)
@@ -504,6 +516,12 @@ impl Server {
         let keys: Vec<String> = auth::cookies(header_str(headers, header::COOKIE), auth::APP_COOKIE).map(auth::sha256_hex).collect();
         // The app sends one cookie; several are not the app.
         matches!(keys.as_slice(), [key] if crate::app_session::admits(self, key).await)
+    }
+
+    /// Whether the request carries a session cookie issued with `profile=answers`.
+    pub fn answers_session(&self, headers: &HeaderMap) -> bool {
+        let answers = self.answers_sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        auth::cookies(header_str(headers, header::COOKIE), auth::SESSION_COOKIE).any(|token| answers.contains(&auth::sha256_hex(token)))
     }
 
     /// Whether the caller is a phone bridge: a `bridge=1` session (`ragon chat`) or a Signal bridge device.
@@ -625,8 +643,22 @@ impl Server {
     }
 
     pub(crate) fn new_session_with(&self, bridge: bool) -> String {
+        self.new_session_as(bridge, false)
+    }
+
+    /// A session; an answers-only one is never a bridge session, so the routes a bridge may reach are shut to it.
+    fn new_session_as(&self, bridge: bool, answers: bool) -> String {
         let token = auth::random_hex(32);
+        let token = if answers { format!("answers-{token}") } else { token };
         let hash = auth::sha256_hex(&token);
+        if answers {
+            let mut grants = self.answers_sessions.lock().unwrap_or_else(|p| p.into_inner());
+            if grants.len() >= 128 {
+                grants.pop_front();
+            }
+            grants.push_back(hash);
+            return token;
+        }
         self.sessions.lock().unwrap_or_else(|p| p.into_inner()).insert(hash.clone());
         if bridge {
             self.bridge_sessions.lock().unwrap_or_else(|p| p.into_inner()).insert(hash);
@@ -1455,6 +1487,13 @@ fn refuse_watch(server: &Server, headers: &HeaderMap) -> Option<Response> {
     })
 }
 
+/// The largest message a socket takes: 64 MiB, 64 KiB for an answers-only link (short text only),
+/// and never more than an internet session's own limit.
+fn socket_message_max(answers: bool, public: Option<usize>) -> usize {
+    let own = if answers { 64 << 10 } else { 64 << 20 };
+    public.map_or(own, |public| own.min(public))
+}
+
 async fn websocket(
     State(server): State<Arc<Server>>,
     browser: Option<axum::Extension<BrowserDevice>>,
@@ -1482,13 +1521,18 @@ async fn websocket(
         Some(token) if !server.authenticated("/ws", &headers) => server.verify_served(token).await.is_some_and(|identity| identity.is_binding()),
         _ => false,
     };
-    let bridge = server.is_bridge_caller(&headers) || binding;
+    let answers = server.answers_session(&headers);
+    if !answers && auth::cookies(header_str(&headers, header::COOKIE), auth::SESSION_COOKIE)
+        .any(|token| token.starts_with("answers-"))
+    {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let bridge = server.is_bridge_caller(&headers) || binding || answers;
     let watch = server.watch_device(&headers);
-    let upgrade = match &public {
-        Some(hold) => upgrade.max_message_size(hold.message_max).max_frame_size(hold.message_max),
-        None => upgrade.max_message_size(64 << 20),
-    };
-    upgrade.on_upgrade(move |socket| crate::relay::run_tab_held(socket, server, device_token, browser.map(|d| d.0.0), bridge, watch, public))
+    let limit = socket_message_max(answers, public.as_ref().map(|hold| hold.message_max));
+    let upgrade = upgrade.max_message_size(limit);
+    let upgrade = if public.is_some() || answers { upgrade.max_frame_size(limit) } else { upgrade };
+    upgrade.on_upgrade(move |socket| crate::relay::run_tab_held(socket, server, device_token, browser.map(|d| d.0.0), bridge, answers, watch, public))
 }
 
 /// The air-gap level, for clients that cannot read the user's configuration: the Signal bridge runs
@@ -1873,7 +1917,8 @@ async fn login(
     if !valid {
         return html_localized(StatusCode::UNAUTHORIZED, &access_i18n::localize(assets::LOGIN_FAILED_HTML, &headers));
     }
-    let token = server.new_session_with(true);
+    let answers = query.get("profile").map(String::as_str) == Some("answers");
+    let token = server.new_session_as(true, answers);
     redirect_with_cookie(format!("{}={token}; HttpOnly; SameSite=Strict; Path=/", auth::SESSION_COOKIE))
 }
 
@@ -2469,6 +2514,32 @@ mod tests {
         let bridge = with(format!("{session}=tossed; {session}={}", server.new_session_with(true)));
         assert!(server.bridge_session(&bridge));
         assert!(server.is_bridge_caller(&bridge));
+
+        assert_eq!(socket_message_max(false, None), 64 << 20);
+        assert_eq!(socket_message_max(false, Some(1 << 20)), 1 << 20);
+        assert_eq!(socket_message_max(true, None), 64 << 10);
+        assert_eq!(socket_message_max(true, Some(1 << 20)), 64 << 10);
+        assert_eq!(socket_message_max(true, Some(1 << 10)), 1 << 10);
+
+        // An answers-only session (GR-9) opens the websocket and nothing else: it is no owner
+        // session and no bridge session, whatever other cookie rides with it.
+        let answers_token = server.new_session_as(true, true);
+        let answers = with(format!("{session}={answers_token}"));
+        assert!(server.answers_session(&answers));
+        assert!(server.authenticated("/ws", &answers));
+        for path in ["/", "/api/upload", "/api/files", "/api/repos/state", "/healthz", "/api/night/status"] {
+            assert!(!server.authenticated(path, &answers), "{path}");
+        }
+        assert!(!server.owner_session(&answers) && !server.bridge_session(&answers) && !server.is_bridge_caller(&answers));
+        let both = with(format!("{session}={answers_token}; {session}={}", server.new_session_with(false)));
+        assert!(server.answers_session(&both) && !server.authenticated("/", &both), "an owner cookie beside it does not widen it");
+        assert!(!server.answers_session(&owner) && !server.answers_session(&bridge));
+        for _ in 0..128 {
+            server.new_session_as(false, true);
+        }
+        assert!(!server.authenticated("/ws", &answers));
+        assert!(!server.owner_session(&answers));
+        assert!(server.owner_session(&owner));
 
         let (_, token) = auth::add_device(&state_dir, "signal-bridge").unwrap();
         let phone = with(format!("{device}=tossed; {device}={token}"));

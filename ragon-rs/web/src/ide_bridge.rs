@@ -591,6 +591,10 @@ mod tests {
         let made = Arc::new(Mutex::new(0));
         for case in cases {
             let name = case["name"].as_str().unwrap();
+            // The answers-only profile is the policy's own (policy.rs runs those cases); the IDE bridge has no such session.
+            if case.get("profile").and_then(Value::as_str) == Some("answers") {
+                continue;
+            }
             let level = case.get("airgapped").and_then(Value::as_str).unwrap_or("off");
             let flag = |key: &str| case.get("workspaceSandbox").and_then(|w| w.get(key)).and_then(Value::as_bool).unwrap_or(false);
             let host = VectorHost {
