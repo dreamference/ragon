@@ -1484,14 +1484,21 @@ async fn phone_js(State(server): State<Arc<Server>>, headers: HeaderMap, from_pu
 
 async fn phone_sw_js(State(server): State<Arc<Server>>, headers: HeaderMap, from_public: Option<axum::Extension<crate::public::FromPublic>>) -> Response {
     match phone_check(&server, "/phone-sw.js", &headers, from_public.is_some(), false) {
-        Ok(_) => (StatusCode::OK, [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], crate::phone::PHONE_SW_JS).into_response(),
+        Ok(_) if crate::phone::notifications_on(&server.config.codex_home) => {
+            (StatusCode::OK, [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], crate::phone::PHONE_SW_JS).into_response()
+        }
+        Ok(_) => StatusCode::NOT_FOUND.into_response(),
         Err(refused) => refused,
     }
 }
 
 async fn phone_route(State(server): State<Arc<Server>>, headers: HeaderMap, from_public: Option<axum::Extension<crate::public::FromPublic>>) -> Response {
     match phone_check(&server, "/api/phone/route", &headers, from_public.is_some(), false) {
-        Ok(route) => json_response(StatusCode::OK, json!({ "route": route.name(), "risk": crate::phone::risk_for(route) })),
+        Ok(route) => json_response(StatusCode::OK, json!({
+            "route": route.name(),
+            "risk": crate::phone::risk_for(route),
+            "notifications": crate::phone::notifications_on(&server.config.codex_home),
+        })),
         Err(refused) => refused,
     }
 }
