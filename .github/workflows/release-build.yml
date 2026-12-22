@@ -1109,6 +1109,19 @@ jobs:
           # A stale vendor model catalog in a trusted home never reaches a turn (the 0.9.10.1 fault),
           # against the same ragon: under the release gate a missing binary fails instead of skipping.
           RAGON_E2E_BIN="$bin/ragon" RAGON_RELEASE_GATE=1 python -m pytest tests/test_stale_model_e2e.py -q -rs
+      - name: Test web sign-in in all browser engines
+        timeout-minutes: 20
+        run: |
+          export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/ms-playwright"
+          (cd "$GITHUB_WORKSPACE/desktop/electron" && npx playwright install --with-deps firefox webkit)
+          cd "$HOME/.cache/dreamference/ragon-codex/src/codex-rs"
+          export CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target"
+          RAGON_WEB_UI_DIST="$GITHUB_WORKSPACE/desktop/ui/dist" \
+          CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \
+            ~/.cargo/bin/cargo build --release -p ragon-web-server --example signin_node
+          python "$GITHUB_WORKSPACE/scripts/web_signin_browser_run.py" \
+            --node "$CARGO_TARGET_DIR/release/examples/signin_node" \
+            --electron "$GITHUB_WORKSPACE/desktop/electron"
       - name: Test desktop protocol types and parity against the built ragon
         env:
           RAGON_RELEASE_GATE: "1"
