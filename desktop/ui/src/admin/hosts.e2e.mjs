@@ -2154,6 +2154,11 @@ function syntheticSidecarsAdmin() {
             },
           });
         }
+        // Switching the air gap off also carries the node's typed name (ragon-rs/web/src/admin/mod.rs).
+        if (message.action === "airgap.set" && message.inputs?.level === "off"
+          && (message.nodeName ?? message.confirm?.nodeName) !== (message.node === PRIMARY ? "Primary" : "Member")) {
+          return { status: 403, body: { ok: false, refused: "node_name" } };
+        }
         const risky =
           (message.action === "airgap.set" && message.inputs?.level === "off") ||
           ["google.stop", "images.stop", "voice.stop", "codex.stop"].includes(message.action);
@@ -2255,7 +2260,12 @@ for (const host of ["web", "electron"]) {
     const fixture = syntheticSidecarsAdmin();
     page.setDefaultTimeout(25000);
     try {
-      await page.exposeFunction("answerSidecarsAdmin", fixture.answer);
+      // The desktop app's main process vets every message before it sends it (desktop/shared/policy.ts).
+      const { vetAdminMessage } = await server.ssrLoadModule(join(server.config.root, "../shared/policy.ts"));
+      await page.exposeFunction("answerSidecarsAdmin", message => {
+        if (message.type === "admin/run") vetAdminMessage(message);
+        return fixture.answer(message);
+      });
       await page.route("**/*", async route => {
         const request = route.request();
         const url = new URL(request.url());
@@ -2369,11 +2379,16 @@ for (const host of ["web", "electron"]) {
       assert.equal(forgedNet.body.ok, false);
       assert.equal(fixture.jobs.length, 1);
 
-      // Turning air-gap OFF resolves to `risky` and prompts for 428 password step-up over overlay.
-      await button("Turn off air-gap").click();
-      await dialog.getByRole("button", { name: "Turn off air-gap on Primary" }).click();
-      await dialog.getByLabel("Your account password").fill("sample-airgap-proof");
-      await dialog.getByRole("button", { name: "Turn off air-gap on Primary" }).click();
+      // Turning air-gap OFF is `danger` (owner Q76b): the password and the node's typed name, both.
+      const turnOff = async (node, password) => {
+        await button("Turn off air-gap").click();
+        const confirm = dialog.getByRole("button", { name: `Turn off air-gap on ${node}` });
+        await dialog.getByLabel("Your account password").fill(password);
+        assert.equal(await confirm.isDisabled(), true);
+        await dialog.getByLabel(`Type ${node} to confirm.`).fill(node);
+        await confirm.click();
+      };
+      await turnOff("Primary", "sample-airgap-proof");
       await page.getByText("Air-gap switched off for this node.").waitFor();
       await button("Start SearXNG").and(page.locator(":enabled")).waitFor();
 
@@ -2382,10 +2397,7 @@ for (const host of ["web", "electron"]) {
       await page.getByRole("heading", { name: "Sidecars on Member", exact: true }).waitFor();
       await page.getByText("Held air-gapped by DREAMFERENCE_RAGON_AIRGAPPED in the node environment.").waitFor();
       await page.getByText("No egress audit recorded on this node yet.").waitFor();
-      await button("Turn off air-gap").click();
-      await dialog.getByRole("button", { name: "Turn off air-gap on Member" }).click();
-      await dialog.getByLabel("Your account password").fill("sample-member-proof");
-      await dialog.getByRole("button", { name: "Turn off air-gap on Member" }).click();
+      await turnOff("Member", "sample-member-proof");
       await page.getByText("Air-gap stays on: DREAMFERENCE_RAGON_AIRGAPPED holds this node air-gapped.").waitFor();
       assert.equal(await button("Start SearXNG").isDisabled(), true);
 

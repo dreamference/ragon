@@ -74,6 +74,16 @@ describe("the forwarder checks in the main process", () => {
     expect(JSON.parse(seen[0].body ?? "")).toEqual({ node: NODE, action: "node.power-config.show", inputs: {}, nonce: NONCE });
   });
 
+  it("sends the node name typed to switch the air gap off, inside the confirmation", async () => {
+    const { seen, forwarder } = recorder();
+    await forwarder.forward({ type: "admin/run", node: NODE, action: "airgap.set", inputs: { level: "off" }, nonce: NONCE, stepUp: "step-tok", nodeName: "studio" });
+    expect(seen[0].url).toBe("https://primary.example:3100/api/admin/run");
+    expect(JSON.parse(seen[0].body ?? "")).toEqual({
+      node: NODE, action: "airgap.set", inputs: { level: "off" }, nonce: NONCE, stepUp: "step-tok",
+      confirm: { action: "airgap.set", nodeId: NODE, target: NODE, nodeName: "studio" },
+    });
+  });
+
   it("sends a GET message's fields in the query", async () => {
     const { seen, forwarder } = recorder();
     await forwarder.forward({ type: "admin/audit", days: 7 });
