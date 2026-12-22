@@ -272,6 +272,41 @@ The compatibility mode of `ragon` (RAGON_CLAUDE, built: `ragon --compat claude`)
 
 - **CL-48. The public conformance table (C0.15).** Each release's gate run writes one table of every route and feature of both APIs (from the case tables of §10 and §10.5) with *pass*, *mapped* or *not supported* per node platform; the docs site publishes it beside the release notes, generated, never edited by hand.
 
+### 10.1 CA0 case inventory
+
+Use [cases.tsv](../tests/fixtures/gate_ca0/cases.tsv) and [scopes.tsv](../tests/fixtures/gate_ca0/scopes.tsv) as input to the adapter and gate tests. Each row has a vendor, case kind, case identifier, target disposition, and one or more scope IDs. Expand a row once per scope ID. A scope names the HTTP method and path, an OpenAPI component, a shared HTTP contract, a stream event, or a recorded client. The identifiers preserve request/response direction and distinguish standard and beta operations. OpenAI field identifiers use schema paths, including union branches. Follow `ref` entries to the named component. On unsupported Claude routes, a named block shares its field rows through the nearest `<Type>` in the path. Arbitrary maps, such as a tool's input schema, have a row for the map itself.
+
+| Target | Adapter test expectation |
+|---|---|
+| works | Assert the documented wire shape and semantics. |
+| partly | Assert the row's local mapping or limit. For a mapped or ignored request feature, assert the corresponding `ragon-compat` entry. |
+| not supported | For an entire route, assert a vendor-shaped 404. For an optional feature within a supported route, check the ignored-feature behavior in §3.1 or §10.5, subject to version-specific validation. For a hosted-only error or response field, check the local equivalent or omission. |
+
+The dispositions describe the target for CA1–CA10, CA16 and CA17. CA17 covers embeddings, transcriptions and speech. Billing, organization administration, hosted agents and other vendor-side services have unsupported route entries. Platform proof belongs to CA13. With the adapter switch off, the existing node front behavior is the baseline. CA0 ships data and tests and has no switch of its own.
+
+#### Public reference snapshots
+
+- Claude's [API reference](https://platform.claude.com/llms-full.txt) supplies the direct and published alternate API operation and field inventory. The [errors](https://platform.claude.com/docs/en/api/errors), [shared error schemas](https://platform.claude.com/docs/en/api/$shared#error_details), [rate-limit headers](https://platform.claude.com/docs/en/api/rate-limits#response-headers), [versions](https://platform.claude.com/docs/en/api/versioning), and [streaming](https://platform.claude.com/docs/en/build-with-claude/streaming) pages supplement shared and streaming cases.
+- OpenAI's [published OpenAPI snapshot](https://github.com/openai/openai-openapi/blob/bcebb19ea6f419e0aa129b54b0ee1079017536e7/openapi.yaml) supplies operations, shared schemas, and event types. The [error guide](https://developers.openai.com/api/docs/guides/error-codes) and [rate-limit headers](https://developers.openai.com/api/docs/guides/rate-limits#rate-limits-in-headers) add shared HTTP cases.
+- Both sources were read on 2026-12-22 UTC. [The inventory builder](claude-api/build_case_inventory.py) takes the source directory, destination directory, and recorded request fixture. It expects `claude-full.txt`, `claude-errors.md`, `claude-shared.md`, `claude-limits.md`, `claude-stream.md`, `openai.yaml`, `openai-errors.md` and `openai-limits.md`. It reads those files locally. The case tables carry identifiers and dispositions without carrying reference prose.
+
+#### Local client observations
+
+[The request fixture](../tests/fixtures/gate_ca0/requests.json) records requests to a loopback stub from released packages, with isolated homes and a network namespace that contains only loopback. It records methods, paths, query keys, header names, allowlisted public header values and JSON structure. Auth values, IDs, model names, prompts and other JSON string and numeric values are excluded. Streaming flags are retained. The API SDK probes exercised plain, streamed and tool-definition requests. The stub supplied synthetic responses and the tools were never executed.
+
+| Clients | Observed requests |
+|---|---|
+| Anthropic Python 2.24.0 and TypeScript 1.24.0 | Messages, count tokens and models. Both sent `Authorization` and version `2026-10-21` with the supplied synthetic API key. |
+| Claude Code 2.1.355 and Claude Agent SDK Python 0.2.202 / TypeScript 0.3.355 | Streamed Messages with `beta=true`, `x-api-key`, version `2023-06-01`, and `x-claude-code-session-id`. The requests included `thinking`, `output_config` and `context_management`. The separate served model ID was accepted by all three one-turn probes. |
+| OpenAI Python 3.74.1 and TypeScript 7.80.0 | Responses, Chat Completions and Models with `Authorization`. |
+| Codex CLI 0.179.0 | Streamed Responses via a custom provider configured for HTTP SSE. The request included `tools`, `tool_choice`, `reasoning`, `include`, `store` and `prompt_cache_key`. The request carried `session-id` and `thread-id` header names. |
+
+For CA7, the current-version sampling parameter rejection applies to `temperature`, `top_p` and `top_k` even though older clients can send them. The 2026 version also rejects assistant-turn document blocks and nonempty citations in user text. The 2023 client still needs its own validation cases. [Claude version differences](https://platform.claude.com/docs/en/api/versioning#version-history)
+
+For CA8, distinguish credentials by both supported auth header forms and distinguish the Claude Models API by version. The current Anthropic SDKs use bearer auth in this capture, while the terminal path uses `x-api-key`. The session header in the terminal fixture provides the CL-33 session key candidate.
+
+These probes cover local Linux terminal/API requests. IDE sessions, client-side TLS, WebSocket transport, engine capabilities, model selection for CA17, and cross-platform gate behavior require their corresponding later rows.
+
 ### 10.5 The OpenAI half of the claim (C0.14)
 
 - **CL-57. OpenAI SDK apps:** a case table built the same way from OpenAI's public API reference for the routes the node serves (chat completions and responses, with streaming, tools, structured output and images), run with the official Python and TypeScript SDKs; a feature the node lacks is ignored or mapped and named in `ragon-compat`, as on the Claude side.
@@ -359,7 +394,7 @@ Sizes are agent-days **[E]**. Box classes: *Linux build host*, *DGX Spark lane b
 
 | Row | What | Depends on | Size | Box | Model class |
 |---|---|---|---|---|---|
-| CA0 | Phase 0: the Claude reference read into the case table (§10) with each field's verb; the requests the current Claude Code, its IDE extension and the Agent SDK send, captured against a recording stub on loopback (no vendor traffic); the gate's form on macOS and Windows; the engines' tokenize, argument streaming, thinking budget and cached-prefix reporting; the embedding and text-to-speech models chosen; every **[?]** settled | – | 3 | Linux build host, a Mac and a Windows client | strongest |
+| CA0 | [Case inventory and local client evidence](#101-ca0-case-inventory). Phase 0: the Claude reference read into the case table (§10) with each field's verb; the requests the current Claude Code, its IDE extension and the Agent SDK send, captured against a recording stub on loopback (no vendor traffic); the gate's form on macOS and Windows; the engines' tokenize, argument streaming, thinking budget and cached-prefix reporting; the embedding and text-to-speech models chosen; every **[?]** settled | – | 3 | Linux build host, a Mac and a Windows client | strongest |
 | CA1 | The adapter core: validation, the mapping of §3.1 and CL-6, documents (CL-49), the answer, stop reasons, usage, model names (CL-15), the model list in both shapes, `ragon-compat` | CA0 | 5 | Linux build host | strongest |
 | CA2 | Streaming (§3.2): the events, the deltas, errors in a stream, cancellation | CA1 | 3 | Linux build host | strongest |
 | CA3 | Tools (§5.1 to §5.3): definitions, the grammar mapping, `tool_choice`, parallel calls, tool results, the client-tool types | CA1 | 3 | Linux build host | strongest |

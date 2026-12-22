@@ -1,0 +1,2071 @@
+[
+  {
+    "client": "anthropic-python",
+    "exit_code": 0,
+    "requests": [
+      {
+        "body": {
+          "max_tokens": "int",
+          "messages": [
+            {
+              "content": "str",
+              "role": "str"
+            }
+          ],
+          "model": "str"
+        },
+        "headers": [
+          "accept",
+          "accept-encoding",
+          "anthropic-version",
+          "authorization",
+          "connection",
+          "content-length",
+          "content-type",
+          "host",
+          "user-agent",
+          "x-stainless-arch",
+          "x-stainless-async",
+          "x-stainless-lang",
+          "x-stainless-os",
+          "x-stainless-package-version",
+          "x-stainless-read-timeout",
+          "x-stainless-retry-count",
+          "x-stainless-runtime",
+          "x-stainless-runtime-version",
+          "x-stainless-timeout"
+        ],
+        "method": "POST",
+        "path": "/v1/messages",
+        "public_header_values": {
+          "accept": "application/json",
+          "anthropic-beta": [],
+          "anthropic-version": "2026-10-21",
+          "content-type": "application/json"
+        },
+        "query": {}
+      },
+      {
+        "body": {
+          "max_tokens": "int",
+          "messages": [
+            {
+              "content": "str",
+              "role": "str"
+            }
+          ],
+          "model": "str",
+          "stream": true
+        },
+        "headers": [
+          "accept",
+          "accept-encoding",
+          "anthropic-version",
+          "authorization",
+          "connection",
+          "content-length",
+          "content-type",
+          "host",
+          "user-agent",
+          "x-stainless-arch",
+          "x-stainless-async",
+          "x-stainless-lang",
+          "x-stainless-os",
+          "x-stainless-package-version",
+          "x-stainless-read-timeout",
+          "x-stainless-retry-count",
+          "x-stainless-runtime",
+          "x-stainless-runtime-version",
+          "x-stainless-timeout"
+        ],
+        "method": "POST",
+        "path": "/v1/messages",
+        "public_header_values": {
+          "accept": "application/json",
+          "anthropic-beta": [],
+          "anthropic-version": "2026-10-21",
+          "content-type": "application/json"
+        },
+        "query": {}
+      },
+      {
+        "body": {
+          "max_tokens": "int",
+          "messages": [
+            {
+              "content": "str",
+              "role": "str"
+            }
+          ],
+          "model": "str",
+          "tool_choice": {
+            "name": "str",
+            "type": "str"
+          },
+          "tools": [
+            {
+              "input_schema": {
+                "properties": {},
+                "type": "str"
+              },
+              "name": "str"
+            }
+          ]
+        },
+        "headers": [
+          "accept",
+          "accept-encoding",
+          "anthropic-version",
+          "authorization",
+          "connection",
+          "content-length",
+          "content-type",
+          "host",
+          "user-agent",
+          "x-stainless-arch",
+          "x-stainless-async",
+          "x-stainless-lang",
+          "x-stainless-os",
+          "x-stainless-package-version",
+          "x-stainless-read-timeout",
+          "x-stainless-retry-count",
+          "x-stainless-runtime",
+          "x-stainless-runtime-version",
+          "x-stainless-timeout"
+        ],
+        "method": "POST",
+        "path": "/v1/messages",
+        "public_header_values": {
+          "accept": "application/json",
+          "anthropic-beta": [],
+          "anthropic-version": "2026-10-21",
+          "content-type": "application/json"
+        },
+        "query": {}
+      },
+      {
+        "body": {
+          "messages": [
+            {
+              "content": "str",
+              "role": "str"
+            }
+          ],
+          "model": "str"
+        },
+        "headers": [
+          "accept",
+          "accept-encoding",
+          "anthropic-version",
+          "authorization",
+          "connection",
+          "content-length",
+          "content-type",
+          "host",
+          "user-agent",
+          "x-stainless-arch",
+          "x-stainless-async",
+          "x-stainless-lang",
+          "x-stainless-os",
+          "x-stainless-package-version",
+          "x-stainless-read-timeout",
+          "x-stainless-retry-count",
+          "x-stainless-runtime",
+          "x-stainless-runtime-version",
+          "x-stainless-timeout"
+        ],
+        "method": "POST",
+        "path": "/v1/messages/count_tokens",
+        "public_header_values": {
+          "accept": "application/json",
+          "anthropic-beta": [],
+          "anthropic-version": "2026-10-21",
+          "content-type": "application/json"
+        },
+        "query": {}
+      },
+      {
+        "body": null,
+        "headers": [
+          "accept",
+          "accept-encoding",
+          "anthropic-version",
+          "authorization",
+          "connection",
+          "host",
+          "user-agent",
+          "x-stainless-arch",
+          "x-stainless-async",
+          "x-stainless-lang",
+          "x-stainless-os",
+          "x-stainless-package-version",
+          "x-stainless-read-timeout",
+          "x-stainless-retry-count",
+          "x-stainless-runtime",
+          "x-stainless-runtime-version",
+          "x-stainless-timeout"
+        ],
+        "method": "GET",
+        "path": "/v1/models",
+        "public_header_values": {
+          "accept": "application/json",
+          "anthropic-beta": [],
+          "anthropic-version": "2026-10-21"
+        },
+        "query": {}
+      }
+    ],
+    "version": "2.24.0"
+  },
+  {
+    "client": "anthropic-typescript",
+    "exit_code": 0,
+    "requests": [
+      {
+        "body": {
+          "max_tokens": "int",
+          "messages": [
+            {
+              "content": "str",
+              "role": "str"
+            }
+          ],
+          "model": "str"
+        },
+        "headers": [
+          "accept",
+          "accept-encoding",
+          "accept-language",
+          "anthropic-version",
+          "authorization",
+          "connection",
+          "content-length",
+          "content-type",
+          "host",
+          "sec-fetch-mode",
+          "user-agent",
+          "x-stainless-arch",
+          "x-stainless-lang",
+          "x-stainless-os",
+          "x-stainless-package-version",
+          "x-stainless-retry-count",
+          "x-stainless-runtime",
+          "x-stainless-runtime-version",
+          "x-stainless-timeout"
+        ],
+        "method": "POST",
+        "path": "/v1/messages",
+        "public_header_values": {
+          "accept": "application/json",
+          "anthropic-beta": [],
+          "anthropic-version": "2026-10-21",
+          "content-type": "application/json"
+        },
+        "query": {}
+      },
+      {
+        "body": {
+          "max_tokens": "int",
+          "messages": [
+            {
+              "content": "str",
+              "role": "str"
+            }
+          ],
+          "model": "str",
+          "stream": true
+        },
+        "headers": [
+          "accept",
+          "accept-encoding",
+          "accept-language",
+          "anthropic-version",
+          "authorization",
+          "connection",
+          "content-length",
+          "content-type",
+          "host",
+          "sec-fetch-mode",
+          "user-agent",
+          "x-stainless-arch",
+          "x-stainless-lang",
+          "x-stainless-os",
+          "x-stainless-package-version",
+          "x-stainless-retry-count",
+          "x-stainless-runtime",
+          "x-stainless-runtime-version",
+          "x-stainless-timeout"
+        ],
+        "method": "POST",
+        "path": "/v1/messages",
+        "public_header_values": {
+          "accept": "application/json",
+          "anthropic-beta": [],
+          "anthropic-version": "2026-10-21",
+          "content-type": "application/json"
+        },
+        "query": {}
+      },
+      {
+        "body": {
+          "max_tokens": "int",
+          "messages": [
+            {
+              "content": "str",
+              "role": "str"
+            }
+          ],
+          "model": "str",
+          "tool_choice": {
+            "name": "str",
+            "type": "str"
+          },
+          "tools": [
+            {
+              "input_schema": {
+                "properties": {},
+                "type": "str"
+              },
+              "name": "str"
+            }
+          ]
+        },
+        "headers": [
+          "accept",
+          "accept-encoding",
+          "accept-language",
+          "anthropic-version",
+          "authorization",
+          "connection",
+          "content-length",
+          "content-type",
+          "host",
+          "sec-fetch-mode",
+          "user-agent",
+          "x-stainless-arch",
+          "x-stainless-lang",
+          "x-stainless-os",
+          "x-stainless-package-version",
+          "x-stainless-retry-count",
+          "x-stainless-runtime",
+          "x-stainless-runtime-version",
+          "x-stainless-timeout"
+        ],
+        "method": "POST",
+        "path": "/v1/messages",
+        "public_header_values": {
+          "accept": "application/json",
+          "anthropic-beta": [],
+          "anthropic-version": "2026-10-21",
+          "content-type": "application/json"
+        },
+        "query": {}
+      },
+      {
+        "body": {
+          "messages": [
+            {
+              "content": "str",
+              "role": "str"
+            }
+          ],
+          "model": "str"
+        },
+        "headers": [
+          "accept",
+          "accept-encoding",
+          "accept-language",
+          "anthropic-version",
+          "authorization",
+          "connection",
+          "content-length",
+          "content-type",
+          "host",
+          "sec-fetch-mode",
+          "user-agent",
+          "x-stainless-arch",
+          "x-stainless-lang",
+          "x-stainless-os",
+          "x-stainless-package-version",
+          "x-stainless-retry-count",
+          "x-stainless-runtime",
+          "x-stainless-runtime-version",
+          "x-stainless-timeout"
+        ],
+        "method": "POST",
+        "path": "/v1/messages/count_tokens",
+        "public_header_values": {
+          "accept": "application/json",
+          "anthropic-beta": [],
+          "anthropic-version": "2026-10-21",
+          "content-type": "application/json"
+        },
+        "query": {}
+      },
+      {
+        "body": null,
+        "headers": [
+          "accept",
+          "accept-encoding",
+          "accept-language",
+          "anthropic-version",
+          "authorization",
+          "connection",
+          "host",
+          "sec-fetch-mode",
+          "user-agent",
+          "x-stainless-arch",
+          "x-stainless-lang",
+          "x-stainless-os",
+          "x-stainless-package-version",
+          "x-stainless-retry-count",
+          "x-stainless-runtime",
+          "x-stainless-runtime-version",
+          "x-stainless-timeout"
+        ],
+        "method": "GET",
+        "path": "/v1/models",
+        "public_header_values": {
+          "accept": "application/json",
+          "anthropic-beta": [],
+          "anthropic-version": "2026-10-21"
+        },
+        "query": {}
+      }
+    ],
+    "version": "1.24.0"
+  },
+  {
+    "client": "openai-python",
+    "exit_code": 0,
+    "requests": [
+      {
+        "body": {
+          "input": "str",
+          "model": "str"
+        },
+        "headers": [
+          "accept",
+          "accept-encoding",
+          "authorization",
+          "connection",
+          "content-length",
+          "content-type",
+          "host",
+          "user-agent",
+          "x-stainless-arch",
+          "x-stainless-async",
+          "x-stainless-lang",
+          "x-stainless-os",
+          "x-stainless-package-version",
+          "x-stainless-read-timeout",
+          "x-stainless-retry-count",
+          "x-stainless-runtime",
+          "x-stainless-runtime-version"
+        ],
+        "method": "POST",
+        "path": "/v1/responses",
+        "public_header_values": {
+          "accept": "application/json",
+          "anthropic-beta": [],
+          "content-type": "application/json"
+        },
+        "query": {}
+      },
+      {
+        "body": {
+          "input": "str",
+          "model": "str",
+          "stream": true
+        },
+        "headers": [
+          "accept",
+          "accept-encoding",
+          "authorization",
+          "connection",
+          "content-length",
+          "content-type",
+          "host",
+          "user-agent",
+          "x-stainless-arch",
+          "x-stainless-async",
+          "x-stainless-lang",
+          "x-stainless-os",
+          "x-stainless-package-version",
+          "x-stainless-read-timeout",
+          "x-stainless-retry-count",
+          "x-stainless-runtime",
+          "x-stainless-runtime-version"
+        ],
+        "method": "POST",
+        "path": "/v1/responses",
+        "public_header_values": {
+          "accept": "application/json",
+          "anthropic-beta": [],
+          "content-type": "application/json"
+        },
+        "query": {}
+      },
+      {
+        "body": {
+          "input": "str",
+          "model": "str",
+          "tools": [
+            {
+              "name": "str",
+              "parameters": {
+                "properties": {},
+                "type": "str"
+              },
+              "strict": true,
+              "type": "str"
+            }
+          ]
+        },
+        "headers": [
+          "accept",
+          "accept-encoding",
+          "authorization",
+          "connection",
+          "content-length",
+          "content-type",
+          "host",
+          "user-agent",
+          "x-stainless-arch",
+          "x-stainless-async",
+          "x-stainless-lang",
+          "x-stainless-os",
+          "x-stainless-package-version",
+          "x-stainless-read-timeout",
+          "x-stainless-retry-count",
+          "x-stainless-runtime",
+          "x-stainless-runtime-version"
+        ],
+        "method": "POST",
+        "path": "/v1/responses",
+        "public_header_values": {
+          "accept": "application/json",
+          "anthropic-beta": [],
+          "content-type": "application/json"
+        },
+        "query": {}
+      },
+      {
+        "body": {
+          "messages": [
+            {
+              "content": "str",
+              "role": "str"
+            }
+          ],
+          "model": "str"
+        },
+        "headers": [
+          "accept",
+          "accept-encoding",
+          "authorization",
+          "connection",
+          "content-length",
+          "content-type",
+          "host",
+          "user-agent",
+          "x-stainless-arch",
+          "x-stainless-async",
+          "x-stainless-lang",
+          "x-stainless-os",
+          "x-stainless-package-version",
+          "x-stainless-read-timeout",
+          "x-stainless-retry-count",
+          "x-stainless-runtime",
+          "x-stainless-runtime-version"
+        ],
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "public_header_values": {
+          "accept": "application/json",
+          "anthropic-beta": [],
+          "content-type": "application/json"
+        },
+        "query": {}
+      },
+      {
+        "body": null,
+        "headers": [
+          "accept",
+          "accept-encoding",
+          "authorization",
+          "connection",
+          "host",
+          "user-agent",
+          "x-stainless-arch",
+          "x-stainless-async",
+          "x-stainless-lang",
+          "x-stainless-os",
+          "x-stainless-package-version",
+          "x-stainless-read-timeout",
+          "x-stainless-retry-count",
+          "x-stainless-runtime",
+          "x-stainless-runtime-version"
+        ],
+        "method": "GET",
+        "path": "/v1/models",
+        "public_header_values": {
+          "accept": "application/json",
+          "anthropic-beta": []
+        },
+        "query": {}
+      }
+    ],
+    "version": "3.74.1"
+  },
+  {
+    "client": "openai-typescript",
+    "exit_code": 0,
+    "requests": [
+      {
+        "body": {
+          "input": "str",
+          "model": "str"
+        },
+        "headers": [
+          "accept",
+          "accept-encoding",
+          "accept-language",
+          "authorization",
+          "connection",
+          "content-length",
+          "content-type",
+          "host",
+          "sec-fetch-mode",
+          "user-agent",
+          "x-stainless-arch",
+          "x-stainless-lang",
+          "x-stainless-os",
+          "x-stainless-package-version",
+          "x-stainless-retry-count",
+          "x-stainless-runtime",
+          "x-stainless-runtime-version"
+        ],
+        "method": "POST",
+        "path": "/v1/responses",
+        "public_header_values": {
+          "accept": "application/json",
+          "anthropic-beta": [],
+          "content-type": "application/json"
+        },
+        "query": {}
+      },
+      {
+        "body": {
+          "input": "str",
+          "model": "str",
+          "stream": true
+        },
+        "headers": [
+          "accept",
+          "accept-encoding",
+          "accept-language",
+          "authorization",
+          "connection",
+          "content-length",
+          "content-type",
+          "host",
+          "sec-fetch-mode",
+          "user-agent",
+          "x-stainless-arch",
+          "x-stainless-lang",
+          "x-stainless-os",
+          "x-stainless-package-version",
+          "x-stainless-retry-count",
+          "x-stainless-runtime",
+          "x-stainless-runtime-version"
+        ],
+        "method": "POST",
+        "path": "/v1/responses",
+        "public_header_values": {
+          "accept": "application/json",
+          "anthropic-beta": [],
+          "content-type": "application/json"
+        },
+        "query": {}
+      },
+      {
+        "body": {
+          "input": "str",
+          "model": "str",
+          "tools": [
+            {
+              "name": "str",
+              "parameters": {
+                "properties": {},
+                "type": "str"
+              },
+              "strict": true,
+              "type": "str"
+            }
+          ]
+        },
+        "headers": [
+          "accept",
+          "accept-encoding",
+          "accept-language",
+          "authorization",
+          "connection",
+          "content-length",
+          "content-type",
+          "host",
+          "sec-fetch-mode",
+          "user-agent",
+          "x-stainless-arch",
+          "x-stainless-lang",
+          "x-stainless-os",
+          "x-stainless-package-version",
+          "x-stainless-retry-count",
+          "x-stainless-runtime",
+          "x-stainless-runtime-version"
+        ],
+        "method": "POST",
+        "path": "/v1/responses",
+        "public_header_values": {
+          "accept": "application/json",
+          "anthropic-beta": [],
+          "content-type": "application/json"
+        },
+        "query": {}
+      },
+      {
+        "body": {
+          "messages": [
+            {
+              "content": "str",
+              "role": "str"
+            }
+          ],
+          "model": "str"
+        },
+        "headers": [
+          "accept",
+          "accept-encoding",
+          "accept-language",
+          "authorization",
+          "connection",
+          "content-length",
+          "content-type",
+          "host",
+          "sec-fetch-mode",
+          "user-agent",
+          "x-stainless-arch",
+          "x-stainless-lang",
+          "x-stainless-os",
+          "x-stainless-package-version",
+          "x-stainless-retry-count",
+          "x-stainless-runtime",
+          "x-stainless-runtime-version"
+        ],
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "public_header_values": {
+          "accept": "application/json",
+          "anthropic-beta": [],
+          "content-type": "application/json"
+        },
+        "query": {}
+      },
+      {
+        "body": null,
+        "headers": [
+          "accept",
+          "accept-encoding",
+          "accept-language",
+          "authorization",
+          "connection",
+          "host",
+          "sec-fetch-mode",
+          "user-agent",
+          "x-stainless-arch",
+          "x-stainless-lang",
+          "x-stainless-os",
+          "x-stainless-package-version",
+          "x-stainless-retry-count",
+          "x-stainless-runtime",
+          "x-stainless-runtime-version"
+        ],
+        "method": "GET",
+        "path": "/v1/models",
+        "public_header_values": {
+          "accept": "application/json",
+          "anthropic-beta": []
+        },
+        "query": {}
+      }
+    ],
+    "version": "7.80.0"
+  },
+  {
+    "client": "claude-code",
+    "exit_code": 0,
+    "requests": [
+      {
+        "body": {
+          "context_management": {
+            "edits": [
+              {
+                "keep": "str",
+                "type": "str"
+              }
+            ]
+          },
+          "max_tokens": "int",
+          "messages": [
+            {
+              "content": [
+                {
+                  "text": "str",
+                  "type": "str"
+                }
+              ],
+              "role": "str"
+            },
+            {
+              "content": [
+                {
+                  "cache_control": {
+                    "type": "str"
+                  },
+                  "text": "str",
+                  "type": "str"
+                }
+              ],
+              "role": "str"
+            }
+          ],
+          "metadata": {
+            "user_id": "str"
+          },
+          "model": "str",
+          "output_config": {
+            "effort": "str"
+          },
+          "stream": true,
+          "system": [
+            {
+              "text": "str",
+              "type": "str"
+            },
+            {
+              "cache_control": {
+                "type": "str"
+              },
+              "text": "str",
+              "type": "str"
+            }
+          ],
+          "thinking": {
+            "display": "str",
+            "type": "str"
+          },
+          "tools": [
+            {
+              "description": "str",
+              "input_schema": {
+                "$schema": "str",
+                "additionalProperties": false,
+                "properties": {
+                  "description": {
+                    "description": "str",
+                    "type": "str"
+                  },
+                  "effort": {
+                    "description": "str",
+                    "enum": [
+                      "str"
+                    ],
+                    "type": "str"
+                  },
+                  "isolation": {
+                    "description": "str",
+                    "enum": [
+                      "str"
+                    ],
+                    "type": "str"
+                  },
+                  "model": {
+                    "description": "str",
+                    "enum": [
+                      "str"
+                    ],
+                    "type": "str"
+                  },
+                  "prompt": {
+                    "description": "str",
+                    "type": "str"
+                  },
+                  "run_in_background": {
+                    "description": "str",
+                    "type": "str"
+                  },
+                  "subagent_type": {
+                    "description": "str",
+                    "type": "str"
+                  }
+                },
+                "required": [
+                  "str"
+                ],
+                "type": "str"
+              },
+              "name": "str"
+            },
+            {
+              "description": "str",
+              "input_schema": {
+                "$schema": "str",
+                "additionalProperties": false,
+                "properties": {
+                  "command": {
+                    "description": "str",
+                    "type": "str"
+                  },
+                  "dangerouslyDisableSandbox": {
+                    "description": "str",
+                    "type": "str"
+                  },
+                  "description": {
+                    "description": "str",
+                    "type": "str"
+                  },
+                  "run_in_background": {
+                    "description": "str",
+                    "type": "str"
+                  },
+                  "timeout": {
+                    "description": "str",
+                    "type": "str"
+                  }
+                },
+                "required": [
+                  "str"
+                ],
+                "type": "str"
+              },
+              "name": "str"
+            },
+            {
+              "description": "str",
+              "input_schema": {
+                "$schema": "str",
+                "additionalProperties": false,
+                "properties": {
+                  "file_path": {
+                    "description": "str",
+                    "type": "str"
+                  },
+                  "new_string": {
+                    "description": "str",
+                    "type": "str"
+                  },
+                  "old_string": {
+                    "description": "str",
+                    "type": "str"
+                  },
+                  "replace_all": {
+                    "default": false,
+                    "description": "str",
+                    "type": "str"
+                  }
+                },
+                "required": [
+                  "str"
+                ],
+                "type": "str"
+              },
+              "name": "str"
+            },
+            {
+              "description": "str",
+              "input_schema": {
+                "$schema": "str",
+                "additionalProperties": false,
+                "properties": {
+                  "channel": {
+                    "description": "str",
+                    "maxLength": "int",
+                    "type": "str"
+                  },
+                  "cursor": {
+                    "description": "str",
+                    "maxLength": "int",
+                    "type": "str"
+                  },
+                  "q": {
+                    "description": "str",
+                    "maxLength": "int",
+                    "type": "str"
+                  }
+                },
+                "type": "str"
+              },
+              "name": "str"
+            },
+            {
+              "description": "str",
+              "input_schema": {
+                "$schema": "str",
+                "additionalProperties": false,
+                "properties": {
+                  "allow_large": {
+                    "description": "str",
+                    "type": "str"
+                  },
+                  "file_path": {
+                    "description": "str",
+                    "type": "str"
+                  },
+                  "limit": {
+                    "description": "str",
+                    "exclusiveMinimum": "int",
+                    "maximum": "int",
+                    "type": "str"
+                  },
+                  "offset": {
+                    "description": "str",
+                    "maximum": "int",
+                    "minimum": "int",
+                    "type": "str"
+                  },
+                  "pages": {
+                    "description": "str",
+                    "type": "str"
+                  }
+                },
+                "required": [
+                  "str"
+                ],
+                "type": "str"
+              },
+              "name": "str"
+            },
+            {
+              "description": "str",
+              "input_schema": {
+                "$schema": "str",
+                "additionalProperties": false,
+                "properties": {
+                  "findings": {
+                    "description": "str",
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "branch": {
+                          "description": "str",
+                          "type": "str"
+                        },
+                        "category": {
+                          "description": "str",
+                          "maxLength": "int",
+                          "type": "str"
+                        },
+                        "failure_scenario": {
+                          "description": "str",
+                          "type": "str"
+                        },
+                        "file": {
+                          "description": "str",
+                          "type": "str"
+                        },
+                        "line": {
+                          "description": "str",
+                          "maximum": "int",
+                          "minimum": "int",
+                          "type": "str"
+                        },
+                        "outcome": {
+                          "description": "str",
+                          "enum": [
+                            "str"
+                          ],
+                          "type": "str"
+                        },
+                        "severity": {
+                          "description": "str",
+                          "enum": [
+                            "str"
+                          ],
+                          "type": "str"
+                        },
+                        "short_summary": {
+                          "description": "str",
+                          "maxLength": "int",
+                          "type": "str"
+                        },
+                        "summary": {
+                          "description": "str",
+                          "type": "str"
+                        },
+                        "verdict": {
+                          "description": "str",
+                          "enum": [
+                            "str"
+                          ],
+                          "type": "str"
+                        }
+                      },
+                      "required": [
+                        "str"
+                      ],
+                      "type": "str"
+                    },
+                    "maxItems": "int",
+                    "type": "str"
+                  },
+                  "level": {
+                    "description": "str",
+                    "enum": [
+                      "str"
+                    ],
+                    "type": "str"
+                  }
+                },
+                "required": [
+                  "str"
+                ],
+                "type": "str"
+              },
+              "name": "str"
+            },
+            {
+              "description": "str",
+              "input_schema": {
+                "$schema": "str",
+                "additionalProperties": false,
+                "properties": {
+                  "delaySeconds": {
+                    "description": "str",
+                    "type": "str"
+                  },
+                  "noop": {
+                    "description": "str",
+                    "type": "str"
+                  },
+                  "prompt": {
+                    "description": "str",
+                    "type": "str"
+                  },
+                  "reason": {
+                    "description": "str",
+                    "type": "str"
+                  },
+                  "stop": {
+                    "description": "str",
+                    "type": "str"
+                  }
+                },
+                "type": "str"
+              },
+              "name": "str"
+            },
+            {
+              "description": "str",
+              "input_schema": {
+                "$schema": "str",
+                "additionalProperties": false,
+                "properties": {
+                  "args": {
+                    "description": "str",
+                    "type": "str"
+                  },
+                  "skill": {
+                    "description": "str",
+                    "type": "str"
+                  }
+                },
+                "required": [
+                  "str"
+                ],
+                "type": "str"
+              },
+              "name": "str"
+            },
+            {
+              "description": "str",
+              "input_schema": {
+                "$schema": "str",
+                "additionalProperties": false,
+                "properties": {
+                  "max_results": {
+                    "default": "int",
+                    "description": "str",
+                    "type": "str"
+                  },
+                  "query": {
+                    "description": "str",
+                    "type": "str"
+                  }
+                },
+                "required": [
+                  "str"
+                ],
+                "type": "str"
+              },
+              "name": "str"
+            },
+            {
+              "description": "str",
+              "input_schema": {
+                "$schema": "str",
+                "additionalProperties": false,
+                "properties": {
+                  "args": {
+                    "description": "str"
+                  },
+                  "description": {
+                    "description": "str",
+                    "type": "str"
+                  },
+                  "name": {
+                    "description": "str",
+                    "type": "str"
+                  },
+                  "resumeFromRunId": {
+                    "description": "str",
+                    "pattern": "str",
+                    "type": "str"
+                  },
+                  "script": {
+                    "description": "str",
+                    "maxLength": "int",
+                    "type": "str"
+                  },
+                  "scriptPath": {
+                    "description": "str",
+                    "type": "str"
+                  },
+                  "title": {
+                    "description": "str",
+                    "type": "str"
+                  }
+                },
+                "type": "str"
+              },
+              "name": "str"
+            },
+            {
+              "defer_loading": true,
+              "description": "str",
+              "input_schema": {
+                "properties": {},
+                "type": "str"
+              },
+              "name": "str"
+            },
+            {
+              "description": "str",
+              "input_schema": {
+                "$schema": "str",
+                "additionalProperties": false,
+                "properties": {
+                  "content": {
+                    "description": "str",
+                    "type": "str"
+                  },
+                  "file_path": {
+                    "description": "str",
+                    "type": "str"
+                  }
+                },
+                "required": [
+                  "str"
+                ],
+                "type": "str"
+              },
+              "name": "str"
+            }
+          ]
+        },
+        "headers": [
+          "accept",
+          "accept-encoding",
+          "anthropic-beta",
+          "anthropic-dangerous-direct-browser-access",
+          "anthropic-version",
+          "connection",
+          "content-length",
+          "content-type",
+          "host",
+          "user-agent",
+          "x-api-key",
+          "x-app",
+          "x-claude-code-session-id",
+          "x-stainless-arch",
+          "x-stainless-lang",
+          "x-stainless-os",
+          "x-stainless-package-version",
+          "x-stainless-retry-count",
+          "x-stainless-runtime",
+          "x-stainless-runtime-version",
+          "x-stainless-timeout"
+        ],
+        "method": "POST",
+        "path": "/v1/messages",
+        "public_header_values": {
+          "accept": "application/json",
+          "anthropic-beta": [
+            "advanced-tool-use-2025-11-20",
+            "context-management-2025-06-27",
+            "effort-2025-11-24",
+            "interleaved-thinking-2025-05-14",
+            "mid-conversation-tool-changes-2026-07-01",
+            "thinking-token-count-2026-05-13"
+          ],
+          "anthropic-version": "2023-06-01",
+          "content-type": "application/json"
+        },
+        "query": {
+          "beta": "true"
+        }
+      }
+    ],
+    "version": "2.1.355"
+  },
+  {
+    "client": "codex-cli",
+    "exit_code": 0,
+    "requests": [
+      {
+        "body": {
+          "client_metadata": {
+            "originator": "str",
+            "root_turn_id": "str",
+            "session_id": "str",
+            "thread_id": "str",
+            "turn_id": "str",
+            "x-codex-installation-id": "str",
+            "x-codex-turn-metadata": "str",
+            "x-codex-window-id": "str"
+          },
+          "include": [
+            "str"
+          ],
+          "input": [
+            {
+              "content": [
+                {
+                  "text": "str",
+                  "type": "str"
+                }
+              ],
+              "id": "str",
+              "role": "str",
+              "type": "str"
+            }
+          ],
+          "model": "str",
+          "parallel_tool_calls": true,
+          "prompt_cache_key": "str",
+          "reasoning": {
+            "summary": "str"
+          },
+          "store": false,
+          "stream": true,
+          "tool_choice": "str",
+          "tools": [
+            {
+              "description": "str",
+              "name": "str",
+              "parameters": {
+                "additionalProperties": false,
+                "properties": {
+                  "cmd": {
+                    "description": "str",
+                    "type": "str"
+                  },
+                  "justification": {
+                    "description": "str",
+                    "type": "str"
+                  },
+                  "login": {
+                    "description": "str",
+                    "type": "str"
+                  },
+                  "max_output_tokens": {
+                    "description": "str",
+                    "type": "str"
+                  },
+                  "prefix_rule": {
+                    "description": "str",
+                    "items": {
+                      "type": "str"
+                    },
+                    "type": "str"
+                  },
+                  "sandbox_permissions": {
+                    "description": "str",
+                    "enum": [
+                      "str"
+                    ],
+                    "type": "str"
+                  },
+                  "shell": {
+                    "description": "str",
+                    "type": "str"
+                  },
+                  "tty": {
+                    "description": "str",
+                    "type": "str"
+                  },
+                  "workdir": {
+                    "description": "str",
+                    "type": "str"
+                  },
+                  "yield_time_ms": {
+                    "description": "str",
+                    "type": "str"
+                  }
+                },
+                "required": [
+                  "str"
+                ],
+                "type": "str"
+              },
+              "strict": false,
+              "type": "str"
+            },
+            {
+              "description": "str",
+              "name": "str",
+              "parameters": {
+                "additionalProperties": false,
+                "properties": {
+                  "chars": {
+                    "description": "str",
+                    "type": "str"
+                  },
+                  "max_output_tokens": {
+                    "description": "str",
+                    "type": "str"
+                  },
+                  "session_id": {
+                    "description": "str",
+                    "type": "str"
+                  },
+                  "yield_time_ms": {
+                    "description": "str",
+                    "type": "str"
+                  }
+                },
+                "required": [
+                  "str"
+                ],
+                "type": "str"
+              },
+              "strict": false,
+              "type": "str"
+            },
+            {
+              "description": "str",
+              "name": "str",
+              "tools": [
+                {
+                  "description": "str",
+                  "name": "str",
+                  "parameters": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "questions": {
+                        "description": "str",
+                        "items": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "header": {
+                              "description": "str",
+                              "type": "str"
+                            },
+                            "id": {
+                              "description": "str",
+                              "type": "str"
+                            },
+                            "options": {
+                              "description": "str",
+                              "items": {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "description": {
+                                    "description": "str",
+                                    "type": "str"
+                                  },
+                                  "label": {
+                                    "description": "str",
+                                    "type": "str"
+                                  }
+                                },
+                                "required": [
+                                  "str"
+                                ],
+                                "type": "str"
+                              },
+                              "type": "str"
+                            },
+                            "question": {
+                              "description": "str",
+                              "type": "str"
+                            }
+                          },
+                          "required": [
+                            "str"
+                          ],
+                          "type": "str"
+                        },
+                        "type": "str"
+                      }
+                    },
+                    "required": [
+                      "str"
+                    ],
+                    "type": "str"
+                  },
+                  "strict": false,
+                  "type": "str"
+                }
+              ],
+              "type": "str"
+            },
+            {
+              "description": "str",
+              "name": "str",
+              "parameters": {
+                "additionalProperties": false,
+                "properties": {
+                  "path": {
+                    "description": "str",
+                    "type": "str"
+                  }
+                },
+                "required": [
+                  "str"
+                ],
+                "type": "str"
+              },
+              "strict": false,
+              "type": "str"
+            },
+            {
+              "description": "str",
+              "name": "str",
+              "parameters": {
+                "additionalProperties": false,
+                "properties": {},
+                "type": "str"
+              },
+              "strict": false,
+              "type": "str"
+            },
+            {
+              "description": "str",
+              "name": "str",
+              "tools": [
+                {
+                  "description": "str",
+                  "name": "str",
+                  "parameters": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "target": {
+                        "description": "str",
+                        "type": "str"
+                      }
+                    },
+                    "required": [
+                      "str"
+                    ],
+                    "type": "str"
+                  },
+                  "strict": false,
+                  "type": "str"
+                },
+                {
+                  "description": "str",
+                  "name": "str",
+                  "parameters": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "id": {
+                        "description": "str",
+                        "type": "str"
+                      }
+                    },
+                    "required": [
+                      "str"
+                    ],
+                    "type": "str"
+                  },
+                  "strict": false,
+                  "type": "str"
+                },
+                {
+                  "description": "str",
+                  "name": "str",
+                  "parameters": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "interrupt": {
+                        "description": "str",
+                        "type": "str"
+                      },
+                      "items": {
+                        "description": "str",
+                        "items": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "audio_url": {
+                              "description": "str",
+                              "type": "str"
+                            },
+                            "image_url": {
+                              "description": "str",
+                              "type": "str"
+                            },
+                            "name": {
+                              "description": "str",
+                              "type": "str"
+                            },
+                            "path": {
+                              "description": "str",
+                              "type": "str"
+                            },
+                            "text": {
+                              "description": "str",
+                              "type": "str"
+                            },
+                            "type": {
+                              "description": "str",
+                              "type": "str"
+                            }
+                          },
+                          "type": "str"
+                        },
+                        "type": "str"
+                      },
+                      "message": {
+                        "description": "str",
+                        "type": "str"
+                      },
+                      "target": {
+                        "description": "str",
+                        "type": "str"
+                      }
+                    },
+                    "required": [
+                      "str"
+                    ],
+                    "type": "str"
+                  },
+                  "strict": false,
+                  "type": "str"
+                },
+                {
+                  "description": "str",
+                  "name": "str",
+                  "parameters": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "fork_context": {
+                        "description": "str",
+                        "type": "str"
+                      },
+                      "items": {
+                        "description": "str",
+                        "items": {
+                          "additionalProperties": false,
+                          "properties": {
+                            "audio_url": {
+                              "description": "str",
+                              "type": "str"
+                            },
+                            "image_url": {
+                              "description": "str",
+                              "type": "str"
+                            },
+                            "name": {
+                              "description": "str",
+                              "type": "str"
+                            },
+                            "path": {
+                              "description": "str",
+                              "type": "str"
+                            },
+                            "text": {
+                              "description": "str",
+                              "type": "str"
+                            },
+                            "type": {
+                              "description": "str",
+                              "type": "str"
+                            }
+                          },
+                          "type": "str"
+                        },
+                        "type": "str"
+                      },
+                      "message": {
+                        "description": "str",
+                        "type": "str"
+                      },
+                      "model": {
+                        "description": "str",
+                        "type": "str"
+                      },
+                      "reasoning_effort": {
+                        "description": "str",
+                        "type": "str"
+                      }
+                    },
+                    "type": "str"
+                  },
+                  "strict": false,
+                  "type": "str"
+                },
+                {
+                  "description": "str",
+                  "name": "str",
+                  "parameters": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "targets": {
+                        "description": "str",
+                        "items": {
+                          "type": "str"
+                        },
+                        "type": "str"
+                      },
+                      "timeout_ms": {
+                        "description": "str",
+                        "type": "str"
+                      }
+                    },
+                    "required": [
+                      "str"
+                    ],
+                    "type": "str"
+                  },
+                  "strict": false,
+                  "type": "str"
+                }
+              ],
+              "type": "str"
+            },
+            {
+              "description": "str",
+              "name": "str",
+              "tools": [
+                {
+                  "description": "str",
+                  "name": "str",
+                  "parameters": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "objective": {
+                        "description": "str",
+                        "type": "str"
+                      },
+                      "token_budget": {
+                        "description": "str",
+                        "type": "str"
+                      }
+                    },
+                    "required": [
+                      "str"
+                    ],
+                    "type": "str"
+                  },
+                  "strict": false,
+                  "type": "str"
+                },
+                {
+                  "description": "str",
+                  "name": "str",
+                  "parameters": {
+                    "additionalProperties": false,
+                    "properties": {},
+                    "required": [],
+                    "type": "str"
+                  },
+                  "strict": false,
+                  "type": "str"
+                },
+                {
+                  "description": "str",
+                  "name": "str",
+                  "parameters": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "status": {
+                        "description": "str",
+                        "enum": [
+                          "str"
+                        ],
+                        "type": "str"
+                      }
+                    },
+                    "required": [
+                      "str"
+                    ],
+                    "type": "str"
+                  },
+                  "strict": false,
+                  "type": "str"
+                }
+              ],
+              "type": "str"
+            },
+            {
+              "external_web_access": false,
+              "type": "str"
+            }
+          ]
+        },
+        "headers": [
+          "accept",
+          "accept-encoding",
+          "authorization",
+          "content-length",
+          "content-type",
+          "host",
+          "originator",
+          "session-id",
+          "thread-id",
+          "user-agent",
+          "x-client-request-id",
+          "x-codex-beta-features",
+          "x-codex-exclude",
+          "x-codex-exclude-stream-fields",
+          "x-codex-turn-metadata",
+          "x-codex-window-id"
+        ],
+        "method": "POST",
+        "path": "/v1/responses",
+        "public_header_values": {
+          "accept": "text/event-stream",
+          "anthropic-beta": [],
+          "content-type": "application/json"
+        },
+        "query": {}
+      }
+    ],
+    "version": "0.179.0"
+  },
+  {
+    "client": "claude-agent-python",
+    "exit_code": 0,
+    "requests": [
+      {
+        "body": {
+          "context_management": {
+            "edits": [
+              {
+                "keep": "str",
+                "type": "str"
+              }
+            ]
+          },
+          "max_tokens": "int",
+          "messages": [
+            {
+              "content": "str",
+              "role": "str"
+            },
+            {
+              "content": [
+                {
+                  "cache_control": {
+                    "type": "str"
+                  },
+                  "text": "str",
+                  "type": "str"
+                }
+              ],
+              "role": "str"
+            }
+          ],
+          "metadata": {
+            "user_id": "str"
+          },
+          "model": "str",
+          "output_config": {
+            "effort": "str"
+          },
+          "stream": true,
+          "system": [
+            {
+              "text": "str",
+              "type": "str"
+            },
+            {
+              "cache_control": {
+                "type": "str"
+              },
+              "text": "str",
+              "type": "str"
+            }
+          ],
+          "thinking": {
+            "display": "str",
+            "type": "str"
+          },
+          "tools": []
+        },
+        "headers": [
+          "accept",
+          "accept-encoding",
+          "anthropic-beta",
+          "anthropic-dangerous-direct-browser-access",
+          "anthropic-version",
+          "connection",
+          "content-length",
+          "content-type",
+          "host",
+          "user-agent",
+          "x-api-key",
+          "x-app",
+          "x-claude-code-session-id",
+          "x-stainless-arch",
+          "x-stainless-lang",
+          "x-stainless-os",
+          "x-stainless-package-version",
+          "x-stainless-retry-count",
+          "x-stainless-runtime",
+          "x-stainless-runtime-version",
+          "x-stainless-timeout"
+        ],
+        "method": "POST",
+        "path": "/v1/messages",
+        "public_header_values": {
+          "accept": "application/json",
+          "anthropic-beta": [
+            "context-management-2025-06-27",
+            "effort-2025-11-24",
+            "interleaved-thinking-2025-05-14",
+            "mid-conversation-tool-changes-2026-07-01",
+            "thinking-display-updates-2026-08-18",
+            "thinking-token-count-2026-05-13"
+          ],
+          "anthropic-version": "2023-06-01",
+          "content-type": "application/json"
+        },
+        "query": {
+          "beta": "true"
+        }
+      }
+    ],
+    "version": "0.2.202"
+  },
+  {
+    "client": "claude-agent-typescript",
+    "exit_code": 0,
+    "requests": [
+      {
+        "body": {
+          "context_management": {
+            "edits": [
+              {
+                "keep": "str",
+                "type": "str"
+              }
+            ]
+          },
+          "max_tokens": "int",
+          "messages": [
+            {
+              "content": [
+                {
+                  "text": "str",
+                  "type": "str"
+                }
+              ],
+              "role": "str"
+            },
+            {
+              "content": [
+                {
+                  "cache_control": {
+                    "type": "str"
+                  },
+                  "text": "str",
+                  "type": "str"
+                }
+              ],
+              "role": "str"
+            }
+          ],
+          "metadata": {
+            "user_id": "str"
+          },
+          "model": "str",
+          "output_config": {
+            "effort": "str"
+          },
+          "stream": true,
+          "system": [
+            {
+              "text": "str",
+              "type": "str"
+            },
+            {
+              "cache_control": {
+                "type": "str"
+              },
+              "text": "str",
+              "type": "str"
+            }
+          ],
+          "thinking": {
+            "display": "str",
+            "type": "str"
+          },
+          "tools": []
+        },
+        "headers": [
+          "accept",
+          "accept-encoding",
+          "anthropic-beta",
+          "anthropic-dangerous-direct-browser-access",
+          "anthropic-version",
+          "connection",
+          "content-length",
+          "content-type",
+          "host",
+          "user-agent",
+          "x-api-key",
+          "x-app",
+          "x-claude-code-session-id",
+          "x-stainless-arch",
+          "x-stainless-lang",
+          "x-stainless-os",
+          "x-stainless-package-version",
+          "x-stainless-retry-count",
+          "x-stainless-runtime",
+          "x-stainless-runtime-version",
+          "x-stainless-timeout"
+        ],
+        "method": "POST",
+        "path": "/v1/messages",
+        "public_header_values": {
+          "accept": "application/json",
+          "anthropic-beta": [
+            "context-management-2025-06-27",
+            "effort-2025-11-24",
+            "interleaved-thinking-2025-05-14",
+            "mid-conversation-tool-changes-2026-07-01",
+            "thinking-display-updates-2026-08-18",
+            "thinking-token-count-2026-05-13"
+          ],
+          "anthropic-version": "2023-06-01",
+          "content-type": "application/json"
+        },
+        "query": {
+          "beta": "true"
+        }
+      }
+    ],
+    "version": "0.3.355"
+  }
+]
