@@ -10,6 +10,10 @@
 //!   nothing but the health check, pending codes are kept under their SHA-256 (a listing shows no
 //!   code), and devices are kept as hashes. Signing in needs a code, and writing one needs the
 //!   user's own shell: the sandbox cannot write this folder.
+//! - **The desktop app** writes a code of its own (`app-logins/`) and redeems it from its main
+//!   process with a header no link can carry, from this machine only. Its session opens the
+//!   automations list and the monitor's state and nothing else (server.rs, `app_call`), and lasts
+//!   as long as the app and its sign-in do (app_session.rs).
 //! - **Another device:** `ragon web pair` writes an 8-digit code valid for ten minutes, for one
 //!   device. The device enters it on `/pair` and gets a long-lived device cookie; only its hash is
 //!   kept, in `devices.json`. `ragon web revoke <device>` ends it.
@@ -42,6 +46,15 @@ pub const PAIRING_ATTEMPTS: u32 = 10;
 pub const SESSION_COOKIE: &str = "ragon_session";
 /// The cookie a paired device holds.
 pub const DEVICE_COOKIE: &str = "ragon_device";
+
+/// The header the desktop app's main process redeems its own code with. A link cannot carry a
+/// header, so a code issued for the app is worth nothing in a browser's address bar.
+pub const APP_HEADER: &str = "x-ragon-app";
+/// The cookie of the desktop app's session: another name than [`SESSION_COOKIE`], because it is
+/// another credential, which opens the app's own calls and nothing else (server.rs, `app_call`).
+pub const APP_COOKIE: &str = "ragon_app_session";
+/// The folder of the codes the desktop app issues for itself (desktop/electron/src/automations.ts).
+pub const APP_LOGINS: &str = "app-logins";
 
 /// The state folder: `<home>/web`, private to the user.
 pub fn state_dir(codex_home: &Path) -> PathBuf {
@@ -291,6 +304,13 @@ pub fn issue_login_code(state: &Path) -> std::io::Result<String> {
 
 pub fn take_login_code(state: &Path, code: &str) -> bool {
     take_code(&state.join("logins"), code)
+}
+
+/// Takes a code the desktop app issued for itself. The app keeps its codes in a folder of their
+/// own: a `ragon web` older than the app's session would trade any code in `logins` for a session
+/// of the whole UI, and this way it never finds the app's.
+pub fn take_app_code(state: &Path, code: &str) -> bool {
+    take_code(&state.join(APP_LOGINS), code)
 }
 
 /// `ragon web pair`: a fresh 8-digit pairing code.

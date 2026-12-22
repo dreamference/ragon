@@ -181,7 +181,7 @@ class ForgeAnonymity:
             lines = cls.patterns(scope, denylist) or [r"(?!)"]
             staging = path.with_name(f".{path.name}.{os.getpid()}.tmp")
             descriptor = os.open(staging, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            with os.fdopen(descriptor, "w", newline="\n") as handle:
+            with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
                 handle.write("\n".join(lines) + "\n")
             Path(staging).replace(path)
 
@@ -348,7 +348,7 @@ class ForgeAnonymity:
             # whole, never an empty file that exits 0.
             staging = path.with_name(f".{path.name}.{os.getpid()}.tmp")
             try:
-                staging.write_text(text, newline="\n")
+                staging.write_text(text, encoding="utf-8", newline="\n")
                 staging.chmod(0o755)
                 staging.replace(path)
             except BaseException:

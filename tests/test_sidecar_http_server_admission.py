@@ -69,14 +69,17 @@ def test_second_connection_is_refused_while_one_is_running_then_slot_is_freed(mo
 
 
 def test_lock_is_released_when_the_handler_fails(monkeypatch):
-    class Failing(BaseHTTPRequestHandler):
-        def do_GET(self) -> None:
-            raise RuntimeError("boom")
+    failed: list[str] = []
 
+    class Failing(BaseHTTPRequestHandler):
         def log_message(self, *args: object) -> None:
             pass
 
         def handle_one_request(self) -> None:
+            # Read the whole request first: closing with unread bytes can reset the connection.
+            while self.rfile.readline() not in (b"\r\n", b""):
+                pass
+            failed.append("")
             raise RuntimeError("boom")
 
     monkeypatch.setattr(sidecar_http_server, "ADMISSION_SECONDS", 0.5)
@@ -86,7 +89,8 @@ def test_lock_is_released_when_the_handler_fails(monkeypatch):
     serving.start()
     try:
         for _ in range(3):
-            _ask(server.server_address)
+            assert _ask(server.server_address) == b""
+        assert len(failed) == 3
         assert server._active.acquire(timeout=1)
         server._active.release()
     finally:

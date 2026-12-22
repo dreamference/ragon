@@ -33,6 +33,9 @@ def binary(name: str) -> str:
     return path
 
 
+KEPT = ("PATH", "LANG", "TZ", "SYSTEMROOT")
+
+
 def environment(home: Path, model_port: int | None = None) -> dict:
     """A process environment that sees only `home`.
 
@@ -40,7 +43,8 @@ def environment(home: Path, model_port: int | None = None) -> dict:
     not at the config's `model_provider` (specs/DREAMFERENCE_RAGON_NODE.md §6.1). Tier 1 of that
     order, `DREAMFERENCE_VLLM_HOST`, names the mock model as the node's model server; Codex ignores it.
     """
-    keep = {k: v for k, v in os.environ.items() if k in ("PATH", "LANG", "TZ")}
+    # SYSTEMROOT: Windows opens no socket without it.
+    keep = {k: v for k, v in os.environ.items() if k in KEPT}
     (home / "codex").mkdir(parents=True, exist_ok=True)
     env = {**keep, "HOME": str(home), "CODEX_HOME": str(home / "codex"), "RUST_LOG": "off"}
     if model_port is not None:

@@ -58,6 +58,10 @@ pub(crate) const BROWSER_DEVICE_COOKIE: &str = "ragon_browser_device";
 #[derive(Clone)]
 struct BrowserDevice(String);
 
+/// Set by `guard` on a request it let in on the desktop app's session.
+#[derive(Clone, Copy)]
+struct AppSession;
+
 pub(crate) const DEVICE_COOKIE_MAX_AGE: u64 = 400 * 24 * 60 * 60;
 
 /// Sent with every response. The UI build carries its own copy as a `<meta>` tag, whose rules this
@@ -117,6 +121,8 @@ pub struct Server {
     sessions: Mutex<HashSet<String>>,
     pub(crate) public_requests: crate::public::ForwardedSessions,
     bridge_sessions: Mutex<HashSet<String>>,
+    /// The desktop app's sessions. Never in `sessions`: they are no owner session.
+    pub(crate) app_sessions: crate::app_session::AppSessions,
     /// Account sign-in cookies (`ragon_browser_device`) the accounts service confirmed for the
     /// request in hand: `guard` checks each request's cookie live and records it here, so the
     /// handlers' synchronous [`Server::owner_session`] sees the same answer (hash -> when).
@@ -210,6 +216,7 @@ impl Server {
             sessions: Mutex::new(HashSet::new()),
             public_requests: Default::default(),
             bridge_sessions: Mutex::new(HashSet::new()),
+            app_sessions: crate::app_session::AppSessions::new(),
             verified_browsers: Mutex::new(HashMap::new()),
             pairing_failures: AtomicU32::new(0),
             busy: Mutex::new(HashMap::new()),
@@ -479,6 +486,24 @@ impl Server {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .contains(&auth::sha256_hex(token))
         })
+    }
+
+    /// Whether the request comes from a program on this machine itself: a loopback peer, and no
+    /// front in between (a front connects from loopback too). An unknown peer is not this machine.
+    fn from_this_machine(&self, peer: Option<std::net::IpAddr>, headers: &HeaderMap) -> bool {
+        peer.is_some_and(|peer| peer.to_canonical().is_loopback()) && !self.through_proxy(headers)
+    }
+
+    /// Whether the request carries the desktop app's session: from this machine, and still that of
+    /// the sign-in it was given to (app_session.rs). It is no owner session: `guard` asks for it on
+    /// [`app_call`]'s routes only.
+    async fn app_session(&self, peer: Option<std::net::IpAddr>, headers: &HeaderMap) -> bool {
+        if !self.from_this_machine(peer, headers) {
+            return false;
+        }
+        let keys: Vec<String> = auth::cookies(header_str(headers, header::COOKIE), auth::APP_COOKIE).map(auth::sha256_hex).collect();
+        // The app sends one cookie; several are not the app.
+        matches!(keys.as_slice(), [key] if crate::app_session::admits(self, key).await)
     }
 
     /// Whether the caller is a phone bridge: a `bridge=1` session (`ragon chat`) or a Signal bridge device.
@@ -836,7 +861,8 @@ async fn guard(State(server): State<Arc<Server>>, mut request: Request, next: Ne
     }
     // `/api/sync/pair` answers 404 while the hub is off, and pairs an agent only with a code.
     // Nothing here hands a browser a way in but the account sign-in (`/api/auth/login`): `/login`
-    // mints only a phone bridge's session, which opens no page of the UI below.
+    // mints only a phone bridge's session, which opens no page of the UI below, and the desktop
+    // app's, which opens `app_call`'s routes alone.
     let public = matches!(
         path,
         "/login" | "/pair.css" | "/ragon-app-icon.png" | "/signin" | "/signin.js" | "/device" | "/codex/device" | "/oauth/authorize" | "/api/auth/login" | "/api/auth/refresh" | "/api/auth/device" | "/api/auth/authorize" | "/api/auth/session" | "/api/sync/pair" | "/api/telegram/launch-pair" | "/ragon/v1/ca.pem"
@@ -844,7 +870,10 @@ async fn guard(State(server): State<Arc<Server>>, mut request: Request, next: Ne
         || (path == "/bridge.js" && server.front_host_ok(headers));
     // A person's browser gets the UI only with an account sign-in. A bridge's session or a Signal
     // bridge's device cookie is a program's credential: it keeps its routes, never a page.
+    let peer = request.extensions().get::<axum::extract::ConnectInfo<std::net::SocketAddr>>().map(|info| info.0.ip());
+    let app = app_call(request.method(), path) && server.app_session(peer, headers).await;
     let refused = !public
+        && !app
         && (!server.authenticated(path, headers) || (ui_page(path) && server.machine_credential_only(headers)));
     if refused {
         // A browser paired before sign-in replaced pairing carries a device cookie that opens
@@ -867,6 +896,9 @@ async fn guard(State(server): State<Arc<Server>>, mut request: Request, next: Ne
     }
     if let Some(device) = browser {
         request.extensions_mut().insert(device);
+    }
+    if app {
+        request.extensions_mut().insert(AppSession);
     }
     secured(next.run(request).await)
 }
@@ -903,6 +935,9 @@ pub const SERVED_ACCOUNT: &str = "served-account.json";
 /// What `ragon web pair` answers a Signal bridge on a home with an account.
 pub const BRIDGE_PAIRS_THROUGH_ITS_ACCOUNT: &str =
     "A Signal bridge pairs through your Ragon account now: run `ragon signal setup` (or `ragon signal migrate` for a bridge paired before).\n";
+
+/// What the desktop app is told when it is not signed in to the account this server serves.
+pub const APP_OTHER_ACCOUNT: &str = "Sign in to the app with the account this machine's ragon web serves.";
 
 /// What a valid credential of another account gets (AUTH §14.6).
 pub const WRONG_ACCOUNT: &str = "This ragon web belongs to another account: its threads and files are not yours to open.\n";
@@ -944,6 +979,19 @@ fn bridge_automations_route(method: &Method, path: &str) -> bool {
             crate::automations::valid_owner_segment(segment) && valid_bridge_automation_id(id)
         }
         _ => false,
+    }
+}
+
+/// Everything the desktop app's session opens (desktop/electron/src/automations.ts
+/// `allowedRoute`, monitor.ts): the automations list and its edits, and the node monitor's state.
+fn app_call(method: &Method, path: &str) -> bool {
+    match path {
+        "/api/automations" => matches!(*method, Method::GET | Method::POST),
+        "/api/monitor/status" => *method == Method::GET,
+        _ => {
+            matches!(*method, Method::PATCH | Method::DELETE)
+                && path.strip_prefix("/api/automations/").is_some_and(valid_bridge_automation_id)
+        }
     }
 }
 
@@ -1605,6 +1653,7 @@ async fn night_add(State(server): State<Arc<Server>>, headers: HeaderMap, body: 
 async fn automations_route(
     State(server): State<Arc<Server>>,
     browser: Option<axum::Extension<BrowserDevice>>,
+    app: Option<axum::Extension<AppSession>>,
     headers: HeaderMap,
     method: Method,
     uri: axum::http::Uri,
@@ -1633,6 +1682,8 @@ async fn automations_route(
             auth::Scope::Watch => crate::automations::Caller::watch_device(device.id, served_account),
             auth::Scope::Control => crate::automations::Caller::control_device(device.id, served_account),
         }
+    } else if app.is_some() {
+        crate::automations::Caller::control_device("desktop-app".to_string(), served_account)
     } else if let Some(device) = browser {
         crate::automations::Caller::control_device(auth::sha256_hex(&device.0.0), served_account)
     } else if bridge_automations_route(&method, uri.path())
@@ -1772,11 +1823,47 @@ pub fn thread_airgapped_on(thread: Option<&str>, cwd: Option<&std::path::Path>) 
         })
 }
 
+/// The desktop app's sign-in: its own code, redeemed with [`auth::APP_HEADER`] by the app's main
+/// process on this machine, for a session that opens [`app_call`]'s routes and no page. A request
+/// a browser made (it names its origin or its fetch site) is refused, and the code is spent. The
+/// app keeps the answer open for as long as it runs: closing it ends the session.
+async fn app_login(server: &Arc<Server>, peer: Option<std::net::IpAddr>, headers: &HeaderMap, code: &str) -> Response {
+    let valid = auth::take_app_code(&server.config.state_dir, code);
+    let browser = [header::ORIGIN.as_str(), "sec-fetch-site", "sec-fetch-mode"].iter().any(|name| headers.contains_key(*name));
+    if !valid || browser || !server.from_this_machine(peer, headers) {
+        return json_response(StatusCode::UNAUTHORIZED, json!({ "error": "invalid_code", "error_description": "This code does not sign the app in." }));
+    }
+    let token = auth::random_hex(32);
+    let Some(body) = crate::app_session::open(server, auth::sha256_hex(&token)).await else {
+        // Where no scheduler runs, the app keeps its automations itself, signed in or not.
+        if !server.automations.installed() {
+            return json_response(StatusCode::SERVICE_UNAVAILABLE, json!({ "error": "no scheduler" }));
+        }
+        return json_response(StatusCode::FORBIDDEN, json!({ "error": "wrong_account", "error_description": APP_OTHER_ACCOUNT }));
+    };
+    let mut response = Response::new(body);
+    response.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    if let Ok(value) = HeaderValue::from_str(&format!("{}={token}; HttpOnly; SameSite=Strict; Path=/api/", auth::APP_COOKIE)) {
+        response.headers_mut().insert(header::SET_COOKIE, value);
+    }
+    response
+}
+
 /// A phone bridge's sign-in (`/login?code=…&bridge=1`): trades the one-time code for its session cookie.
-async fn login(State(server): State<Arc<Server>>, headers: HeaderMap, Query(query): Query<HashMap<String, String>>) -> Response {
+async fn login(
+    State(server): State<Arc<Server>>,
+    headers: HeaderMap,
+    extensions: axum::http::Extensions,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
     let code = query.get("code").map(String::as_str).unwrap_or_default();
+    if headers.contains_key(auth::APP_HEADER) {
+        let peer = extensions.get::<axum::extract::ConnectInfo<std::net::SocketAddr>>().map(|info| info.0.ip());
+        return app_login(&server, peer, &headers, code).await;
+    }
     let valid = auth::take_login_code(&server.config.state_dir, code);
-    // A one-time code signs in a phone bridge (`ragon chat`, ask_client.rs) and nothing else: a
+    // Without the app's header a one-time code signs in a phone bridge (`ragon chat`,
+    // ask_client.rs) and nothing else, and a code issued for the app signs in nobody: a
     // person's browser signs in with the account's username and password (`/`), never with a
     // link from the terminal. An old `ragon web open` link lands on the sign-in page, and its
     // code is spent either way.
@@ -2300,6 +2387,7 @@ pub async fn serve_with(
     }));
     shutdown.await;
     let _ = stop.send(());
+    server.app_sessions.stop();
     for task in tasks {
         let _ = task.await;
     }

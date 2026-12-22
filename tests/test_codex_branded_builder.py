@@ -22,10 +22,27 @@ from dreamference.runner.codex_branded_builder import (
 )
 from dreamference.runner.codex_installer import CodexInstaller
 
-RUSTC_WORKS = (
-    shutil.which("rustc") is not None
-    and subprocess.run(["rustc", "--version"], capture_output=True).returncode == 0
-)
+
+def _rustc_works() -> bool:
+    """Whether the `rustc` first on PATH runs; asking never creates a `.rustup` in the real home.
+
+    It can be a standalone compiler or a rustup proxy. A proxy without a toolchain home would create
+    one, so it is then given an empty temporary one (and fails there).
+    """
+    if shutil.which("rustc") is None:
+        return False
+    home = Path(os.environ.get("RUSTUP_HOME") or Path.home() / ".rustup")
+    with tempfile.TemporaryDirectory() as empty:
+        env = dict(os.environ)
+        if not home.is_dir():
+            env.update(RUSTUP_HOME=empty, RUSTUP_AUTO_INSTALL="0")
+        return subprocess.run(["rustc", "--version"], env=env, capture_output=True).returncode == 0
+
+
+# These run at collection, before any test has its own home.
+# A rustup proxy finds its toolchain under the real home, so a test that compiles is given this.
+RUSTUP_HOME: str = os.environ.get("RUSTUP_HOME") or str(Path.home() / ".rustup")
+RUSTC_WORKS = _rustc_works()
 SUBMODULE_PRESENT = Path(CODEX_SUBMODULE_DIR, "codex-rs").is_dir()
 
 
@@ -133,12 +150,16 @@ def test_every_patch_applies_to_the_pinned_submodule_and_leaves_it_untouched(tmp
 
 @pytest.mark.skipif(not SUBMODULE_PRESENT, reason="codex submodule not checked out")
 @pytest.mark.skipif(not RUSTC_WORKS, reason="needs a working rustc")
-def test_the_daemons_install_url_refuses_an_issuer_without_transport_protection(tmp_path):
+def test_the_daemons_install_url_refuses_an_issuer_without_transport_protection(
+    tmp_path, monkeypatch
+):
     # Attack (review 2026-11-30): the launcher names a plain-http gate in
     # CODEX_APP_SERVER_LOGIN_ISSUER, and the daemon pipes whatever that gate's install script says to
     # /bin/sh, so a script on the network path would run. The patched `install_url` and its own
     # unit test (the two Rust items pulled out of the exported source, no other crate needed) are
     # compiled and run: https and loopback are used, every other issuer gives "".
+    if Path(RUSTUP_HOME).is_dir():
+        monkeypatch.setenv("RUSTUP_HOME", RUSTUP_HOME)
     assert CodexBrandedBuilder.prepare_source(str(tmp_path / "src"))
     daemon = tmp_path / "src" / "codex-rs" / "app-server-daemon" / "src"
     update_loop = (daemon / "update_loop.rs").read_text(encoding="utf-8")
@@ -2504,3 +2525,14 @@ def test_the_export_has_one_workspace_root(stand_in_codex):
         assert "[workspace]" not in text
         assert f'name = "{name}"' in text
     assert "[workspace]" in (ragon / "other" / "Cargo.toml").read_text(encoding="utf-8")
+
+
+def test_a_standalone_rustc_works_without_a_rustup_home(tmp_path, monkeypatch):
+    # rustup is installed elsewhere and has no home; the compiler on PATH does not need it.
+    bin_dir = tmp_path / "bin"
+    _write_python_standin(bin_dir, "rustup", "raise SystemExit(1)\n")
+    _write_python_standin(bin_dir, "rustc", "print('rustc 1.0.0')\n")
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("RUSTUP_HOME", str(tmp_path / "no-such-home"))
+    assert _rustc_works()
+    assert not (tmp_path / "no-such-home").exists()

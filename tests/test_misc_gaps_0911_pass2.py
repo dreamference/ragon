@@ -149,6 +149,7 @@ def test_log_sink_on_posix_does_not_close_before_shifting(tmp_path: Path) -> Non
     (tmp_path / "comp.log").write_text("x" * 20)
     order: list[str] = []
     with (
+        mock.patch.object(os, "name", "posix"),
         mock.patch.object(LogFileSink, "close", lambda self: order.append("close")),
         mock.patch.object(LogFileSink, "_shift", lambda self: order.append("shift")),
         mock.patch.object(LogFileSink, "_open", lambda self: order.append("open")),

@@ -3,6 +3,7 @@
 import base64
 import json
 import stat
+from pathlib import Path
 
 import pytest
 from cryptography.hazmat.primitives import hashes, serialization
@@ -68,6 +69,13 @@ def test_the_claims_carry_every_name_codex_reads(tmp_path):
         "machine": "laptop",
         "sid": 7,
     }
+
+
+def test_the_claims_are_the_ones_ragon_web_reads(tmp_path):
+    """`ragon web` ties the desktop app's session to `sid` (ragon-rs/web/src/app_session.rs)."""
+    vector = Path(__file__).parent.parent / "ragon-rs/web/vectors/access-token.json"
+    claims = signer(tmp_path).claims(USER, "client-x", 7, "laptop", now=1000)
+    assert claims == json.loads(vector.read_text())["claims"]
 
 
 def test_a_token_is_rs256_and_its_payload_reads_without_padding(tmp_path):

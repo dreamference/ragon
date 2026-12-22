@@ -20,6 +20,7 @@ def _record(monkeypatch, returncode=0):
 
 def _home(monkeypatch, tmp_path):
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))  # what `~` follows on Windows
     return tmp_path / ".config/systemd/user" / f"{PSI_GUARD_UNIT}.service"
 
 

@@ -35,7 +35,8 @@ import { environments, writeEnvironment } from "./environments";
 import * as git from "./git";
 import * as prs from "./prs";
 import { changedLines } from "./repolines";
-import { automationsRequest, localWebSession } from "./automations";
+import { runRagon } from "./account";
+import { automationsRequest, closeLocalWebSession, localWebSession } from "./automations";
 import { boardFile, readBoards } from "./board";
 import { Prefs } from "./prefs";
 import { AppServer } from "./server";
@@ -301,6 +302,11 @@ export async function main(options: MainOptions): Promise<void> {
     const source = from && appWindows.get(from.webContents.id)?.kind === "full" ? from : recent(["full"]);
     const bounds = source ? cascade(source.getNormalBounds(), screen.getDisplayMatching(source.getNormalBounds()).workArea) : undefined;
     return openWindow({ kind: "full", view: view ?? (source ? appWindows.get(source.webContents.id)?.view : undefined) ?? "ask", bounds });
+  };
+  /** The app's access token lasts an hour and only `ragon` renews it: `login status` does, for an app left idle. */
+  const renewSignIn = async () => {
+    const ragon = findRagon(resourcesPath());
+    if (ragon) await runRagon(ragon, ["login", "status", "--json"], process.env);
   };
   let quitting = false;
   app.on("before-quit", () => {
@@ -753,7 +759,7 @@ export async function main(options: MainOptions): Promise<void> {
       case "automations/request": {
         const home = codexHome();
         if (!home) throw new Error("there is no CODEX_HOME");
-        return automationsRequest(home, app.getPath("home"), message.method, message.path, message.body);
+        return automationsRequest(home, app.getPath("home"), message.method, message.path, message.body, renewSignIn);
       }
       case "notify/test":
         notify([own], { title: "Ragon", body: "Notifications reach you like this.", always: true }, () => own.show());
@@ -802,7 +808,7 @@ export async function main(options: MainOptions): Promise<void> {
       case "monitor/status":
         return monitorChip(fetch, async (fresh) => {
           const home = codexHome();
-          return home ? localWebSession(home, fresh) : null;
+          return home ? localWebSession(home, fresh, renewSignIn) : null;
         });
       case "voice/transcribe":
         return transcribe(message, fetch, prefs.read().dictationWords);
@@ -1227,6 +1233,7 @@ export async function main(options: MainOptions): Promise<void> {
   });
   app.on("before-quit", () => {
     syncHost?.stop();
+    closeLocalWebSession();
     server.stop();
   });
   // Incognito questions open when the app quits, or left by one that crashed, are deleted

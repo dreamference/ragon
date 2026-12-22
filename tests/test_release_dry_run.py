@@ -11,11 +11,14 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import stat
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any, Final
 
+import pytest
 import yaml
 
 ROOT: Final = Path(__file__).resolve().parent.parent
@@ -133,18 +136,21 @@ def test_the_extension_reaches_open_vsx_only_after_a_published_release() -> None
     assert "environment" not in extension["vsix"]
     assert extension["open-vsx"]["if"] == "${{ inputs.publish }}"
     assert extension["open-vsx"]["environment"] == "release"
-    assert "uses: actions/download-artifact" in (WORKFLOWS / "ide-extension.yml").read_text()
+    assert "uses: actions/download-artifact" in (WORKFLOWS / "ide-extension.yml").read_text(
+        encoding="utf-8"
+    )
     # One asset name in the script that packs it, the workflow that uploads it and the command that
     # downloads it (`ragon ide install`), and one extension id in the manifest and that command.
     root = WORKFLOWS.parent.parent
-    assert (
-        'out="ragon-vscode-$version.vsix"'
-        in (root / "ide" / "vscode" / "scripts" / "package.sh").read_text()
+    assert 'out="ragon-vscode-$version.vsix"' in (
+        root / "ide" / "vscode" / "scripts" / "package.sh"
+    ).read_text(encoding="utf-8")
+    assert "ragon-vscode-$VERSION.vsix" in (WORKFLOWS / "ide-extension.yml").read_text(
+        encoding="utf-8"
     )
-    assert "ragon-vscode-$VERSION.vsix" in (WORKFLOWS / "ide-extension.yml").read_text()
-    installer = (root / "ragon-rs" / "src" / "ide_install.rs").read_text()
+    installer = (root / "ragon-rs" / "src" / "ide_install.rs").read_text(encoding="utf-8")
     assert 'format!("ragon-vscode-{}.vsix"' in installer
-    manifest = json.loads((root / "ide" / "vscode" / "package.json").read_text())
+    manifest = json.loads((root / "ide" / "vscode" / "package.json").read_text(encoding="utf-8"))
     assert f'EXTENSION_ID: &str = "{manifest["publisher"]}.{manifest["name"]}";' in installer
 
 
@@ -415,16 +421,16 @@ def test_every_e2e_suite_runs_in_ci_and_a_skip_fails_the_run() -> None:
     for spec in on_disk:
         assert spec in admin, spec
     assert "node --test" in admin and "CHROMIUM_EXECUTABLE" in admin
-    qa = (WORKFLOWS / "windows-qa.yml").read_text()
+    qa = (WORKFLOWS / "windows-qa.yml").read_text(encoding="utf-8")
     assert "npm run e2e" in qa
     assert "if ($env:E2E_SKIP_OK -ne 'true') { throw $note }" in qa
 
 
 def test_the_desktop_job_runs_every_admin_e2e_mjs_suite() -> None:
     """Admin .e2e.mjs suites match neither Vitest nor Playwright; only a `node --test` line runs them."""
-    steps = yaml.safe_load((WORKFLOWS / "release-build.yml").read_text())["jobs"]["desktop"][
-        "steps"
-    ]
+    steps = yaml.safe_load((WORKFLOWS / "release-build.yml").read_text(encoding="utf-8"))["jobs"][
+        "desktop"
+    ]["steps"]
     ui = ROOT / "desktop" / "ui"
     on_disk = {p.relative_to(ui).as_posix() for p in (ui / "src" / "admin").rglob("*.e2e.mjs")}
     assert on_disk
@@ -441,6 +447,28 @@ def test_the_desktop_job_runs_every_admin_e2e_mjs_suite() -> None:
     args = command.split()[2:]
     assert set(args) == on_disk and len(args) == len(on_disk)
     assert all((ui / a).is_file() for a in args)
+
+
+# The `--jq` filters of the step, evaluated for a box without `jq`; any other filter fails.
+_JQ_STANDIN: Final = """import json, sys
+
+expression, path = sys.argv[1:]
+with open(path, encoding="utf-8") as handle:
+    doc = json.load(handle)
+filters = {
+    '(.head_repository.full_name == .repository.full_name)'
+    ' and (.event | startswith("pull_request") | not)'
+    ' and (.path == ".github/workflows/release.yml")': lambda d: (
+        d["head_repository"]["full_name"] == d["repository"]["full_name"]
+        and not d["event"].startswith("pull_request")
+        and d["path"] == ".github/workflows/release.yml"
+    ),
+    "(.isDraft | not) and (.isPrerelease | not)": lambda d: (
+        not d["isDraft"] and not d["isPrerelease"]
+    ),
+}
+sys.stdout.buffer.write(b"true\\n" if filters[expression](doc) else b"false\\n")
+"""
 
 
 def _run_post_draft_step(
@@ -463,7 +491,7 @@ def _run_post_draft_step(
         ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "test-signer", "-f", str(key)],
         check=True,
     )
-    pub = Path(f"{key}.pub").read_text().strip()
+    pub = Path(f"{key}.pub").read_text(encoding="utf-8").strip()
     (work / "ragon-rs" / "release-signing.pub").write_text(f"{pub}\n")
 
     fixtures = tmp_path / "fixtures"
@@ -475,7 +503,7 @@ def _run_post_draft_step(
     digest = hashlib.sha256(vsix_bytes).hexdigest()
     sums = f"{digest}  {vsix_name}\n"
     sums_path = fixtures / "SHA256SUMS"
-    sums_path.write_text(sums)
+    sums_path.write_text(sums, encoding="utf-8", newline="\n")
     subprocess.run(
         ["ssh-keygen", "-q", "-Y", "sign", "-f", str(key), "-n", "ragon-release", str(sums_path)],
         check=True,
@@ -485,12 +513,20 @@ def _run_post_draft_step(
 
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
+    # The stand-in `gh` filters with `jq` where there is one, else with the same two filters here.
+    filter_command = "jq -r"
+    if shutil.which("jq") is None:
+        script = fixtures / "filter.py"
+        script.write_text(_JQ_STANDIN, encoding="utf-8")
+        filter_command = f'"{Path(sys.executable).as_posix()}" "{script.as_posix()}"'
     gh = bin_dir / "gh"
     gh.write_text(
         "#!/usr/bin/env bash\nset -euo pipefail\n"
-        f'fixtures="{fixtures}"\n'
-        'if [[ "$1" == api ]]; then jq -r "${!#}" "$fixtures/run.json"; exit 0; fi\n'
-        'if [[ "$1" == release && "$2" == view ]]; then jq -r "${!#}" "$fixtures/release.json"; exit 0; fi\n'
+        f'fixtures="{fixtures.as_posix()}"\n'
+        'if [[ "$1" == api ]]; then '
+        f'{filter_command} "${{!#}}" "$fixtures/run.json"; exit 0; fi\n'
+        'if [[ "$1" == release && "$2" == view ]]; then '
+        f'{filter_command} "${{!#}}" "$fixtures/release.json"; exit 0; fi\n'
         'if [[ "$1" == run && "$2" == download ]]; then\n'
         "  mkdir -p ragon-vscode\n"
         f'  cp "$fixtures/{vsix_name}" "ragon-vscode/{vsix_name}"\n'
@@ -500,18 +536,20 @@ def _run_post_draft_step(
         '  cp "$fixtures/SHA256SUMS" "$fixtures/SHA256SUMS.sig" release-sums/\n'
         "  exit 0\n"
         "fi\n"
-        "exit 2\n"
+        "exit 2\n",
+        encoding="utf-8",
+        newline="\n",
     )
     gh.chmod(gh.stat().st_mode | stat.S_IEXEC)
     env = {
         **os.environ,
-        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
         "GITHUB_REPOSITORY": "dreamference/ragon",
         "VERSION": version,
         "ARTIFACT_RUN_ID": run_id,
     }
     return subprocess.run(
-        ["bash", "-euo", "pipefail", "-c", str(step["run"])],
+        [shutil.which("bash"), "-euo", "pipefail", "-c", str(step["run"])],
         cwd=work,
         env=env,
         capture_output=True,
@@ -520,9 +558,13 @@ def _run_post_draft_step(
     )
 
 
+@pytest.mark.parametrize("hide_jq", [False, True])
 def test_post_draft_open_vsx_dispatch_verifies_run_release_state_and_signed_sums(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hide_jq: bool
 ) -> None:
+    if hide_jq:
+        which = shutil.which
+        monkeypatch.setattr(shutil, "which", lambda name: None if name == "jq" else which(name))
     trusted_run = {
         "head_repository": {"full_name": "dreamference/ragon"},
         "repository": {"full_name": "dreamference/ragon"},

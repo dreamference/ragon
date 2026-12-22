@@ -148,11 +148,12 @@ def test_run_command_names_the_secret_without_giving_it():
 
 
 def test_create_needs_a_secret_and_a_network(creds, docker, monkeypatch):
-    monkeypatch.setattr(GoogleService, "secret", classmethod(lambda cls: None))
-    assert GoogleService._create(str(creds)) is False
+    # Not `monkeypatch.undo()`: it would also drop the autouse home isolation and the `creds`
+    # folder, and the next call would write the secret into the real profile.
+    with monkeypatch.context() as patch:
+        patch.setattr(GoogleService, "secret", classmethod(lambda cls: None))
+        assert GoogleService._create(str(creds)) is False
     assert "shared secret" in GoogleService.problem
-    monkeypatch.undo()
-    monkeypatch.setattr(module.subprocess, "run", docker)
     monkeypatch.setattr(SidecarNetwork, "ensure", classmethod(lambda cls: False))
     assert GoogleService._create(str(creds)) is False
     assert "Docker network" in GoogleService.problem

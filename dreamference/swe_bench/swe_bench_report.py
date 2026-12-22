@@ -1271,7 +1271,7 @@ class SweBenchReport:
         text = cls.render(store, variant)
         if text is not None:
             (store.directory / (f"report-{variant}.md" if variant else "report.md")).write_text(
-                text
+                text, encoding="utf-8"
             )
         return text
 
