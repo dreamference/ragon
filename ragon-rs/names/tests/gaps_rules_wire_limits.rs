@@ -20,9 +20,14 @@ fn dir(label: &str) -> PathBuf {
 
 #[test]
 fn address_range_edges_are_exact() {
-    for ok in ["100.63.255.255", "100.128.0.1", "172.15.0.1", "172.32.0.1", "223.255.255.255", "::ffff:8.8.8.8"] {
-        assert!(check_address(ok).is_ok(), "{ok}");
+    use std::net::Ipv4Addr;
+
+    for octets in [[100, 63, 255, 255], [100, 128, 0, 1], [172, 15, 0, 1], [172, 32, 0, 1], [223, 255, 255, 255]] {
+        let ip = Ipv4Addr::from(octets);
+        assert!(check_address(&ip.to_string()).is_ok(), "{ip}");
     }
+    let mapped = Ipv4Addr::new(198, 51, 100, 7).to_ipv6_mapped();
+    assert!(check_address(&mapped.to_string()).is_ok(), "{mapped}");
     for bad in [
         "100.64.0.0", "0.1.2.3", "240.0.0.1", "239.1.1.1", "172.16.255.255", "172.31.0.1",
         "fd00::1", "fdff::1", "febf::1", "fe80::", "::ffff:100.64.0.1", "::ffff:127.0.0.1", "255.255.255.254",
