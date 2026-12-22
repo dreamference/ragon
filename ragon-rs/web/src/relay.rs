@@ -108,6 +108,8 @@ pub struct Shared {
     /// Whether this tab is a phone bridge's (a `signal-*` device). Only a bridge may hear a phone
     /// thread's `automation_update`: it asks the phone for YES before it answers.
     pub bridge: bool,
+    /// Threads whose turn in progress opened with a `<heartbeat>` envelope, seen on this connection.
+    pub heartbeat_turns: Mutex<HashSet<String>>,
 }
 
 impl Default for Shared {
@@ -128,6 +130,7 @@ impl Shared {
             turn_start_threads: Mutex::new(HashMap::new()),
             running_turns: Mutex::new(HashMap::new()),
             bridge: false,
+            heartbeat_turns: Mutex::new(HashSet::new()),
         }
     }
 
@@ -139,6 +142,45 @@ impl Shared {
 
 /// Whether a server request is `codex_app.automation_update` on a phone bridge's thread (its Ask
 /// folder is named `chat-…`), which only a bridge may answer (AUTOMATIONS §5).
+/// Whether a server request is `codex_app.automation_update` on a thread with a heartbeat turn in
+/// flight (seen on this connection, or a live heartbeat run record). The runner's own connection
+/// answers it under the self-only gate; no tab or bridge may see or answer it (AUTOMATIONS §5).
+fn is_heartbeat_automation_request(server: &Server, shared: &Shared, method: &str, value: &Value) -> bool {
+    if method != "item/tool/call" {
+        return false;
+    }
+    let namespace = value.pointer("/params/namespace").and_then(Value::as_str);
+    let Some(tool) = value.pointer("/params/tool").and_then(Value::as_str) else { return false };
+    if !crate::automation_tool::is_automation_tool(namespace, tool) {
+        return false;
+    }
+    let Some(thread) = value.pointer("/params/threadId").and_then(Value::as_str) else { return false };
+    shared.heartbeat_turns.lock().unwrap_or_else(|p| p.into_inner()).contains(thread)
+        || ragon_automations_sched::heartbeat_run_active_on_thread(&server.config.codex_home, thread)
+}
+
+/// Remembers which threads' turns open with a `<heartbeat>` envelope.
+fn note_heartbeat_turn(server: &Server, shared: &Shared, method: &str, params: Option<&Value>) {
+    let Some(params) = params else { return };
+    let Some(thread) = params.get("threadId").and_then(Value::as_str) else { return };
+    let mut turns = shared.heartbeat_turns.lock().unwrap_or_else(|p| p.into_inner());
+    match method {
+        "item/started" | "item/completed"
+            if ragon_automations_sched::ragon_automations::chat_heartbeats_enabled(
+                &server.config.codex_home,
+            )
+                && params.pointer("/item/type").and_then(Value::as_str) == Some("userMessage")
+                && params.get("item").is_some_and(|i| i.to_string().contains("<heartbeat>")) =>
+        {
+            turns.insert(thread.to_owned());
+        }
+        "turn/completed" => {
+            turns.remove(thread);
+        }
+        _ => {}
+    }
+}
+
 fn is_phone_automation_request(server: &Server, shared: &Shared, method: &str, value: &Value) -> bool {
     if method != "item/tool/call" {
         return false;
@@ -523,6 +565,19 @@ impl Tab {
                 self.shared.repo_openers.lock().unwrap_or_else(|p| p.into_inner()).insert(id.to_string(), PathBuf::from(cwd));
             }
         }
+        if method == Some("thread/archive")
+            && ragon_automations_sched::ragon_automations::chat_heartbeats_enabled(
+                &self.server.config.codex_home,
+            )
+            && let Some(thread_id) = vetted.pointer("/params/threadId").and_then(Value::as_str)
+        {
+            let _ = ragon_automations_sched::pause_heartbeats_for_thread(
+                &self.server.config.codex_home,
+                self.server.automations.machine(),
+                thread_id,
+                ragon_automations_sched::serve::now_ms(),
+            );
+        }
         if method == Some("turn/start") {
             if let Some(thread_id) = vetted.pointer("/params/threadId").and_then(Value::as_str) {
                 if let Some(record) = self.server.chat_repos.find_by_app_thread(&self.server.config.codex_home, thread_id) {
@@ -905,6 +960,19 @@ pub fn handle_notification_repo_limits(
                 }
             }
         }
+        "thread/archived"
+            if ragon_automations_sched::ragon_automations::chat_heartbeats_enabled(
+                &server.config.codex_home,
+            ) =>
+        {
+            let thread_id = params.get("threadId").and_then(Value::as_str).unwrap_or_default();
+            let _ = ragon_automations_sched::pause_heartbeats_for_thread(
+                &server.config.codex_home,
+                server.automations.machine(),
+                thread_id,
+                ragon_automations_sched::serve::now_ms(),
+            );
+        }
         "thread/closed" => {
             let thread_id = params.get("threadId").and_then(Value::as_str).unwrap_or_default();
             server.chat_repos.remove_thread_watches(thread_id);
@@ -959,6 +1027,10 @@ pub fn deliver(
             if !shared.bridge && is_phone_automation_request(server, shared, &method, &value) {
                 return;
             }
+            // While a heartbeat turn runs on the thread, its run's connection alone answers.
+            if is_heartbeat_automation_request(server, shared, &method, &value) {
+                return;
+            }
             shared.pending.lock().unwrap_or_else(|p| p.into_inner()).insert(key.clone());
             if matches!(
                 method.as_str(),
@@ -976,6 +1048,7 @@ pub fn deliver(
             }
         }
         Incoming::Notification { method } => {
+            note_heartbeat_turn(server, shared, &method, value.get("params"));
             server.observe_busy(tab, &method, value.get("params"));
             handle_notification_repo_limits(server, shared, &method, value.get("params"), upstream_tx);
         }
@@ -1079,6 +1152,90 @@ mod tests {
         let (out, mut rx) = mpsc::unbounded_channel();
         let other = json!({"id": 6, "method": "item/tool/call", "params": {"threadId": "11111111-1111-4111-8111-111111111111", "tool": "other"}}).to_string();
         deliver(&server, &shared, &out, 8, &other, &up_tx);
+        assert!(rx.try_recv().is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_heartbeat_turns_automation_update_reaches_neither_tabs_nor_bridges() {
+        use ragon_automations_sched::ragon_automations::{
+            AutomationCreate, AutomationFile, AutomationKind, AutomationStatus, AutomationStore, RunRecord,
+        };
+        let server = phone_test_server("hb-auto");
+        std::fs::create_dir_all(&server.config.codex_home).unwrap();
+        std::fs::write(
+            server.config.codex_home.join("config.toml"),
+            "[features]\nchat_heartbeats = true\n",
+        ).unwrap();
+        let thread = "33333333-3333-4333-8333-333333333333";
+        let file = AutomationFile::new(
+            AutomationCreate {
+                id: Some("hb".to_string()),
+                kind: AutomationKind::Heartbeat,
+                name: "hb".to_string(),
+                prompt: "Check.".to_string(),
+                status: AutomationStatus::Active,
+                rrule: "FREQ=MINUTELY;INTERVAL=5".to_string(),
+                cwds: Vec::new(),
+                model: None,
+                reasoning_effort: None,
+                target_thread_id: Some(thread.to_string()),
+                destination: Some("thread".to_string()),
+                extra: Default::default(),
+            },
+            1_796_000_000_000,
+        )
+        .unwrap();
+        let store = AutomationStore::new(&server.config.codex_home);
+        store.create(&file, None).unwrap();
+        let call = |id: u64, args: Value| {
+            json!({"id": id, "method": "item/tool/call", "params": {
+                "threadId": thread, "turnId": "t", "callId": "c", "namespace": "codex_app",
+                "tool": "automation_update", "arguments": args}})
+            .to_string()
+        };
+        let modes = [
+            json!({"mode": "update", "id": "other", "prompt": "x"}),
+            json!({"mode": "delete", "id": "other"}),
+            json!({"mode": "create", "name": "n", "prompt": "p", "rrule": "FREQ=DAILY"}),
+            json!({"mode": "update", "id": "hb", "cwds": ["/tmp"]}),
+        ];
+        let (up_tx, _up_rx) = mpsc::unbounded_channel();
+        let delivered = |bridge: bool, id: u64, args: Value| {
+            let shared = if bridge { Shared::for_bridge_tab(9) } else { Shared::for_tab(9) };
+            let (out, mut rx) = mpsc::unbounded_channel();
+            deliver(&server, &shared, &out, 9, &call(id, args), &up_tx);
+            (rx.try_recv().is_ok(), shared)
+        };
+        // No heartbeat run yet: the thread is an ordinary one.
+        assert!(delivered(false, 1, modes[0].clone()).0);
+        // A run in flight: no tab and no bridge sees or answers it, whatever the mode.
+        let mut rec = RunRecord::starting("run-1", "hb", 1_796_000_000_000, 1_796_000_000_000, None);
+        rec.state = ragon_automations_sched::ragon_automations::RunState::Running;
+        store.save_run(&rec).unwrap();
+        for (n, args) in modes.iter().enumerate() {
+            for bridge in [false, true] {
+                let (seen, shared) = delivered(bridge, 10 + n as u64, args.clone());
+                assert!(!seen, "bridge={bridge} args={args}");
+                assert!(shared.pending.lock().unwrap().is_empty());
+            }
+        }
+        // The run ends: the thread is ordinary again.
+        rec.state = ragon_automations_sched::ragon_automations::RunState::Done;
+        store.save_run(&rec).unwrap();
+        assert!(delivered(false, 20, modes[0].clone()).0);
+        // A `<heartbeat>` user message seen on this connection withholds it until the turn ends.
+        let shared = Shared::for_tab(9);
+        let (out, mut rx) = mpsc::unbounded_channel();
+        let started = json!({"method": "item/started", "params": {"threadId": thread, "item": {
+            "type": "userMessage", "content": [{"type": "text", "text": "<heartbeat>\n</heartbeat>"}]}}});
+        deliver(&server, &shared, &out, 9, &started.to_string(), &up_tx);
+        let _ = rx.try_recv();
+        deliver(&server, &shared, &out, 9, &call(30, modes[1].clone()), &up_tx);
+        assert!(rx.try_recv().is_err());
+        let done = json!({"method": "turn/completed", "params": {"threadId": thread, "turn": {"id": "t", "status": "completed"}}});
+        deliver(&server, &shared, &out, 9, &done.to_string(), &up_tx);
+        let _ = rx.try_recv();
+        deliver(&server, &shared, &out, 9, &call(31, modes[1].clone()), &up_tx);
         assert!(rx.try_recv().is_ok());
     }
 
