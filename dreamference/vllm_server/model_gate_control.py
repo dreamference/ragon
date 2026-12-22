@@ -75,11 +75,11 @@ else:
 
 SERVER_PATH: Final[str] = "/backend-api/wham/remote/control/server"
 DESKTOP_SERVER_PATH: Final[str] = relay.DESKTOP_PREFIX + "server"
-PAIRED_CLIENT_HEADER: Final[bytes] = b"ragon-paired-client"
 HOSTS_PATH: Final[str] = "/ragon/v1/control/hosts"
 ME_PATH: Final[str] = "/ragon/v1/users/me"
 WATCH_PATH: Final[str] = "/ragon/v1/control/watch"
 WATCH_HEADER: Final[bytes] = b"ragon-watch"
+PAIRED_CLIENT_HEADER: Final[bytes] = b"ragon-paired-client"
 WS_GUID: Final[bytes] = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 MAX_BODY: Final[int] = 64 * 1024
 ACCOUNTS_TIMEOUT_S: Final[float] = 5.0
@@ -361,11 +361,9 @@ class ModelGateControl:
         if access == REFUSE or host is None or account is None or bearer is None:
             self.log(f"watch refused host={target} from {context[1]}")
             await self.answer_json(writer, 403, {"detail": "Not allowed to watch this host"})
-            return True
-        if not host.connected:
+        elif not host.connected:
             await self.answer_json(writer, 503, {"detail": "This host is not linked right now"})
-            return True
-        if access == WATCH:
+        elif access == WATCH:
             await self.watch(reader, writer, (headers, host, account, bearer), context)
         else:
             await self.drive(reader, writer, (headers, host, account))
