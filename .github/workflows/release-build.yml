@@ -560,7 +560,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends strace
           python -m pip install pytest pexpect pyte
           export RAGON_E2E_RAGON="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
-          RAGON_REQUIRE_BUILT=1 python -m pytest -q -rs tests/test_ragon_no_vendor_contact.py
+          RAGON_REQUIRE_BUILT=1 python -m pytest -q -rs tests/test_ragon_no_vendor_contact.py tests/test_ragon_compaction_tools_built.py
       - name: Test the web commands
         working-directory: ragon-web-rs
         run: ~/.cargo/bin/cargo test --release --locked
