@@ -924,6 +924,27 @@ def test_a_row_on_the_second_node_reads_that_nodes_forge(tmp_path, monkeypatch):
         run.close()
 
 
+def test_a_row_starts_on_the_primary_and_a_failed_read_names_its_address(tmp_path, monkeypatch):
+    run = make_run(tmp_path, monkeypatch)[0]
+    seen = []
+
+    def state():
+        seen.append(run.forge_node)
+        raise urllib.error.HTTPError("http://node.invalid/gone/forge", 404, "Not Found", None, None)
+
+    monkeypatch.setattr(run, "require_mode", lambda: None)
+    monkeypatch.setattr(run, "state", state)
+    run.forge_node = "the-last-rows-second-node"
+    try:
+        out = run.row(run.cases[0], "plain")
+    finally:
+        run.close()
+    assert seen == [None]
+    assert out["driver_error"] == (
+        "HTTPError: HTTP Error 404: Not Found (http://node.invalid/gone/forge)"
+    )
+
+
 def test_the_run_is_in_advisor_mode_unless_told_acting_and_sets_the_nodes_switch_to_match(
     tmp_path, monkeypatch
 ):
@@ -956,8 +977,10 @@ class ModeNode(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         ok = self.path == "/api/admin/nodes" and self.headers["authorization"] == "Bearer tok"
+        # As the node does: a page route without the page's own Origin is another site's request.
+        own = self.headers["origin"] == f"http://{self.headers['host']}"
         data = json.dumps(self.body).encode()
-        self.send_response(200 if ok else 404)
+        self.send_response(403 if ok and not own else 200 if ok else 404)
         self.send_header("content-length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)

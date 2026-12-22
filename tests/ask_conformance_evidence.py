@@ -91,6 +91,10 @@ def fetch(url: str, token: str, base: str = "/api/admin/v1") -> Callable[[str], 
         request = urllib.request.Request(
             f"{url.rstrip('/')}{base}{path}", headers={"authorization": f"Bearer {token}"}
         )
+        if base == "/api/admin":
+            # The page's own routes answer only the page's Origin; the official API needs none.
+            parts = urllib.parse.urlsplit(url)
+            request.add_header("origin", f"{parts.scheme}://{parts.netloc}")
         with urllib.request.urlopen(request, timeout=30) as response:
             return json.load(response)
 

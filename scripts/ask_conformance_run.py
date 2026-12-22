@@ -483,6 +483,8 @@ class Run:
 
     def row(self, case: dict[str, Any], variant: str) -> dict[str, Any]:
         """One attempt's observation, or why there is none."""
+        # The last row's second node is not this row's: state() below must read the primary's forge.
+        self.forge_node = None
         try:
             # A changed node is rebuilt before anything is read from it: the row may then run.
             if self.stale and not self.reset():
@@ -538,7 +540,8 @@ class Run:
             # Evidence that could not be read proves nothing, and the node may have changed.
             self.stale = f"{case['id']} {variant}"
             self.close()
-            return {"driver_error": f"{type(error).__name__}: {error}"}
+            where = f" ({error.url})" if isinstance(error, urllib.error.HTTPError) else ""
+            return {"driver_error": f"{type(error).__name__}: {error}{where}"}
 
     def rows(self) -> Iterator[dict[str, Any]]:
         """One observation per case and variant, in order."""
