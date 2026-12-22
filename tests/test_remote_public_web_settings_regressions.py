@@ -43,11 +43,16 @@ def test_an_enabled_file_without_a_grant_reads_as_off(settings):
 
 
 def test_a_spent_grant_is_not_reissued_by_a_second_write(settings):
+    import fcntl
+
     settings.write(NAME, staging=False)
-    grant = settings.path.with_suffix(".resume")
-    grant.write_bytes(b"")  # the service consumed it
-    settings.write(NAME, staging=False, live_responder=True)
     assert settings.read() == (NAME, False)
+    with settings._permit(create=False) as held:
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        held.truncate(0)  # the running service consumed the grant and holds the lock
+        settings.write(NAME, staging=True, live_responder=True)
+        assert settings.read() == (NAME, True)  # readable while the service holds the lock
+    assert settings.read() is None  # released with the grant spent: no reissue
 
 
 @pytest.mark.parametrize(
