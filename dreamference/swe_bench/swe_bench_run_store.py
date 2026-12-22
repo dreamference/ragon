@@ -424,7 +424,7 @@ class SweBenchRunStore:
     @classmethod
     def _read(cls, path: Path) -> dict[str, Any] | None:
         try:
-            record = json.loads(path.read_text())
+            record = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return None
         return record if isinstance(record, dict) else None
@@ -433,5 +433,7 @@ class SweBenchRunStore:
     def _write(cls, path: Path, record: dict[str, Any]) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         staging = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-        staging.write_text(json.dumps(record, indent=2, ensure_ascii=False) + "\n")
+        staging.write_text(
+            json.dumps(record, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+        )
         Path(staging).replace(path)

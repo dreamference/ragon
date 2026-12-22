@@ -95,7 +95,7 @@ VALIDATE_COMMAND: Final[str] = "validate"
 def read_ids(path: Path) -> list[str]:
     """Instance ids from a list file, one per line, ``#`` comments ignored."""
     try:
-        lines = path.read_text().splitlines()
+        lines = path.read_text(encoding="utf-8").splitlines()
     except OSError:
         return []
     return [line.split("#", 1)[0].strip() for line in lines if line.split("#", 1)[0].strip()]
@@ -149,7 +149,7 @@ def validate(count: int, batch: int, unit: str, disk_reserve: str | None) -> int
     reserve = NightShiftHost.parse_size(settings.disk_reserve)
     order = candidates()
     CANDIDATES.write_text(f"# {len(order)} candidates, sha256 order, {time.strftime('%Y-%m-%dT%H:%M:%S%z')}\n"
-                          + "".join(f"{i}\n" for i in order))
+                          + "".join(f"{i}\n" for i in order), encoding="utf-8")
     print(f"🔎 Validating until {count} candidate(s) have a result, at most {batch} at a time, "  # noqa: T201 - CLI output
           f"keeping {settings.disk_reserve} of disk free (candidates: {CANDIDATES})", flush=True)
     tags = SweBenchImages.tags()
@@ -363,7 +363,7 @@ def draw(  # noqa: PLR0913 - main and the tests pass all eight
         seen = _reuse_summary(chosen, reused)
         lines.append(f"# Drawn: {seen}.")
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text("\n".join(lines) + "\n" + "".join(f"{i}\n" for i in chosen))
+    out.write_text("\n".join(lines) + "\n" + "".join(f"{i}\n" for i in chosen), encoding="utf-8")
     print(f"✅ {len(chosen)} tasks written to {out}" + (f" ({seen})" if seen else ""))  # noqa: T201 - CLI output
     return 0
 
