@@ -169,11 +169,14 @@ const scenarios = {
     check("59 the reopened page attached the successor to the server", seen.filter(s => s.path.endsWith("/access/session") && s.status === 200).length >= 2 && (await probe("has_session")) === true, JSON.stringify(seen));
     const me = await fetch(cfg.accounts + "/ragon/v1/users/me", { headers: { Authorization: "Bearer " + third.access_token } }).then(r => r.json());
     check("59 the browser and the server agree on the live account", me.username === cfg.ann.name);
-    // Open Admin in another tab without navigating the /signin tab (another visit would rotate
-    // its session). Use the same account credential for Ask and for the /signin sign-out.
-    await page.evaluate(token => localStorage.setItem("ragon.account.token", token), third.access_token);
-    const admin = await context.newPage();
+    // Admin's shell needs its own browser-device cookie. Use a separate profile so that cookie
+    // does not change the /signin app-server handoff path. Ask uses the /signin bearer so the
+    // real Ask router keys its conversation to the same session the /signin button will end.
+    const adminContext = await browser.newContext({ baseURL: cfg.url });
+    const admin = await adminContext.newPage();
     admin.setDefaultTimeout(T);
+    await signInUi(admin, cfg.ann.name, cfg.ann.password);
+    await admin.evaluate(token => localStorage.setItem("ragon.account.token", token), third.access_token);
     await admin.goto("/?admin=dashboard");
     await admin.getByTestId("ask-open").click();
     await admin.getByTestId("ask-input").fill("How do I add a user?");
@@ -193,6 +196,7 @@ const scenarios = {
     check("58 the page dropped its session", (await stored(page, "ragon.session")) === null);
     check("60 /signin sign-out ended the Ask Admin conversation",
       (await probe("ask_history_size", third.access_token)) === 0);
+    await adminContext.close();
     await context.close();
   },
 
