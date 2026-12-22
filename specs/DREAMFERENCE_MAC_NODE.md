@@ -219,7 +219,7 @@ A stand-in engine with the same CLI and `/v1/models` lets §4 and §6 be built a
 
 `install.sh --role node` on macOS (today it refuses, `install.sh` lines 199–200). Without `--role`, nothing changes for a client.
 
-1. **Check first, change nothing:** Apple silicon, the macOS version the engine's release names, memory (128 GB for the gate, MN5; the Metal spec's smaller recipes warn), the GPU working-set cap, FileVault state, Remote Login, the Command Line Tools, power source (desktop or laptop), cable or Wi-Fi.
+1. **Check first, change nothing:** the chip (an Apple M5 or later in 0.9.11: the engine does not start on an M1, M2 or M4, and no M3 was measured), the macOS version the engine's release names, memory (128 GB for the gate, MN5; the Metal spec's smaller recipes warn), the GPU working-set cap, FileVault state, Remote Login, the Command Line Tools, power source (desktop or laptop), cable or Wi-Fi.
 2. **Client steps as today.**
 3. **Node assets:** the engine tarball, SHA-256 against `SHA256SUMS`, unpacked under `/usr/local/lib/ragon` (root-owned, not user-writable).
 4. **One `sudo`**, for: the role account `_ragon` and the job user (a second hidden, non-administrator account that owns job worktrees and the forced-command key); the LaunchDaemons; `/Library/Application Support/Ragon` and its permissions; firewall rules; `pmset`; the `sshd_config.d` file for the job user. With FileVault off, automatic login for the owner account (§4.2): one silent password prompt, written only to `/etc/kcpassword` and the loginwindow preference. Over SSH, `sudo` asks once on the terminal; the script says so up front.

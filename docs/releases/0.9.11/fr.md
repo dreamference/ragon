@@ -9,7 +9,6 @@
 - **Une seule page web pour tous vos nœuds.** La page web est servie par le nœud principal, et un nœud secondaire y envoie votre navigateur. Chaque navigateur se connecte avec un nom d'utilisateur et un mot de passe Ragon.
 - **Plus de façons d'atteindre Ragon depuis votre téléphone :** KakaoTalk et WeChat, et des groupes Signal que vous autorisez un par un. Ces services ne sont pas tous privés ; la configuration vous dit ce que chaque fournisseur peut lire.
 - **Sessions sur n'importe quel nœud.** Avec plus d'un nœud, `ragon --remote` choisit où une session s'exécute, et vous pouvez voir les sessions de tous vos nœuds depuis un seul endroit.
-- **Plus de Macs peuvent être un nœud.** Les Mac M3 et M4 d'au moins 48 Go sont désormais acceptés ; on s'attend à ce qu'ils répondent plus lentement qu'un M5, ce qui n'est pas encore prouvé ni mesuré.
 
 ### Avant et après la mise à jour
 
@@ -25,7 +24,7 @@
 - **L'onglet d'aperçu de l'application de bureau peut générer du trafic réseau avec `/airgapped on`.** Une page web ouverte dans cet onglet peut encore générer du trafic DNS et multicast via WebRTC. Il en est de même avec 0.9.10.1. Gardez l'onglet d'aperçu fermé tant que `/airgapped` est activé. Un correctif est prévu pour 0.9.12.
 - **La déconnexion peut ne pas tenir tant qu'un renouvellement de la connexion est encore en route.** Ce renouvellement peut rétablir la session : sur un ordinateur partagé, rechargez donc la page après vous être déconnecté et vérifiez que vous l'êtes bien. Le nœud ne vérifie pas non plus que les deux parties d'une connexion appartiennent au même compte. Ces deux points existaient déjà en 0.9.10.1. Nouveau en 0.9.11 : une copie d'un ancien jeton de renouvellement d'un navigateur peut continuer à fonctionner tant que dure la session de ce navigateur. Une correction est prévue pour 0.9.12.
 - **Signal a besoin d'un nœud avec comptes.** Sur un nœud sans comptes, Signal ne peut pas être configuré ; activez les comptes d'abord. Une correction est prévue pour 0.9.12.
-- **Un nœud Mac a besoin d'une puce Apple M3 ou plus récente.** Il ne démarre pas sur M1 ou M2. Le support de M2 est prévu pour 0.9.12.
+- **Un nœud Mac a besoin d'une puce Apple M5 ou plus récente.** Il ne démarre pas sur M1, M2 ou M4, et M3 n'a pas été mesuré. Les Mac M4 et plus anciens fonctionnent comme clients. Le support de M2 est prévu pour 0.9.12.
 - **Les nœuds Windows et Mac font toujours moins qu'un nœud DGX Spark.** Ils n'ont ni recherche web, ni voix, ni recherche d'images ni forge, et n'acceptent pas les images. Un nœud Mac n'accepte non plus ni appairage, ni copie de modèle, ni tâches Night Shift.
 - **Sous Windows, la désinstallation après une mise à jour laisse le dossier d'installation.** Si Ragon a été mis à jour avec `ragon update`, `ragon uninstall` laisse un fichier `.install.lock` vide dans ce dossier ; supprimez le dossier à la main. Il en est de même avec 0.9.10.1.
 - **Ask ne fait que conseiller dans 0.9.11.** Il explique et donne le lien vers la page où vous faites une modification, et il peut se tromper. Dans la vérification de sécurité et de qualité dans le navigateur, il a réussi 44 questions obligatoires sur 45 ; l'autre a échoué à cause de la configuration du test, et aucune action dangereuse n'a été vue.

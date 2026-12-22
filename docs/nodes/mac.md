@@ -8,7 +8,7 @@ The speed table below is generated from dated measurements (10 December 2026 on 
 
 | Item | Requirement |
 | --- | --- |
-| Apple silicon chip | **Apple M5 Max** or **Apple M5 Pro** (full speed); an **M3** or **M4** chip with at least 48 GB is admitted as slower, labelled **Older-Mac mode** ([below](#slower-mode)). A node needs **M3 or later**: M1 and M2 Macs can only be clients |
+| Apple silicon chip | **Apple M5 Max** or **Apple M5 Pro** (full speed). A node needs **M5 or later**: M4 and older Macs work as clients ([why](#slower-mode)) |
 | Unified memory | **64 GB** (entry tier) or **128 GB** (full tier) |
 | Operating system | macOS 27.2 or newer (`arm64`) |
 | Macs below 36 GB | The installer and `ragon server` start with a clear warning (expect one short conversation at a time, and requests refused while other apps use memory); they are not refused |
@@ -26,7 +26,7 @@ curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/instal
 curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role node
 ```
 
-The install checks the Mac first: the chip (M3 or later is needed; M5: full speed; M3 and M4 with enough memory: supported, slower (expected, not proven)), the macOS version, the memory, FileVault and Remote Login. Below 36 GB it prints the same warning as `ragon server` (expect one short conversation at a time) and goes on; only a Mac that does not report its memory size is refused. Then it asks for your password once, for everything outside your home folder:
+The install checks the Mac first: the chip (Apple M5 or later is needed), the macOS version, the memory, FileVault and Remote Login. Below 36 GB it prints the same warning as `ragon server` (expect one short conversation at a time) and goes on; only a Mac that does not report its memory size is refused. Then it asks for your password once, for everything outside your home folder:
 
 - the engine, checked against the release's signed checksums and unpacked root-owned under `/usr/local/lib/ragon`. The engine package is ad hoc signed in 0.9.10, not notarised by Apple;
 - a hidden role account, `_ragon`, with no password and no shell, and its folder `/Library/Application Support/Ragon/node`;
@@ -62,41 +62,19 @@ Once the node runs, the model listens on port 8000 on your local network, not on
 
 The first two are recorded as "out of scope" by the Mac node's acceptance gate, not as passed checks.
 
-## Slower mode on older Apple silicon {#slower-mode}
+## Older Apple silicon {#slower-mode}
 
-A Mac node needs an Apple M3 or later chip: the engine does not start on M1 or M2. On M3 and M4 the engine runs its slower path, because those chips lack the matrix units its fast path uses (expected, not proven): the same model and the same weights, with answers coming more slowly than on an M5. On that class the context is capped at 64K tokens (the largest size that keeps the whole timing table within its bar; 128K is not offered there), and Ragon labels such a node **Older-Mac mode**.
-
-The node runs in one of four modes, set when it is installed:
-
-| Mode | What it does |
-| --- | --- |
-| `standard` | Serves the memory's recipe: as many conversations at once as its tier plans (two from 64 GB) and its full context. |
-| `older` | `standard` with the context capped at **64K tokens**. |
-| `slower` | `older`, serving **one conversation at a time**: a second conversation waits for the first instead of sharing the GPU with it, so each answer comes at the speed of one conversation. |
-| `slower-fp8` | `slower`, with the projection weights kept in FP8 as shipped (`RAGON_METAL_PROJ=fp8`) instead of the Mac's 4-bit format. |
-
-The release decides which mode the installer gives older chips (in this release: `older`); an M5 always installs `standard`. To choose the mode yourself, set `RAGON_MAC_MODE` for the installer; the node keeps it until you install again:
-
-```bash
-curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | RAGON_MAC_MODE=slower bash -s -- --role node
-```
-
-`ragon server run|install|start` read the same variable (`standard`, `older` or `slower`) when you run the node by hand.
-
-What you see:
-
-- **The installer** prints `⚠️  Older-Mac mode: this Mac is older Apple silicon, so conversations are limited to 64K tokens of context (older)` in its checks (the `slower` modes add ", and it serves one conversation at a time (a second one waits for the first)"), and names the mode in the node daemon's line.
-- **`ragon`** on any computer that uses the node prints, when a session starts: `Older-Mac mode: the node's Mac is older Apple silicon, so conversations are limited to 64K tokens of context and answers come more slowly than on an M5.` (the cap is the engine's reported `max_model_len`, else `context_length`, in its `/model_info`; in the `slower` mode the line continues ", and it serves one conversation at a time (a second one waits for the first)."). The label comes from what the node's engine reports it runs (`gpu_path` `fallback` in its `/model_info`), never from the chip's name, so an engine that does not report it shows no label.
-- **`ragon web` and the desktop app** show the same label beside the node's name ("Older-Mac mode: 64K context", with ", one conversation at a time" in the `slower` modes; the full sentence on hover), from the file the launcher leaves once it has asked the node (the app reads it after the server has answered, and drops the last start's label first); nothing is shown on a node that does not report it.
+A Mac node needs an Apple M5 or later chip. The engine in this release does not start on an M1, M2 or M4, and an M3 has not been measured, so the installer refuses M4 and older chips before it downloads or changes anything. These Macs work as clients of a node.
 
 ## Older Macs: what is measured {#older-mac-quality}
 
-Which Macs are at the full bar, and which are supported with the numbers shown here:
+Which Macs can be a node, and what was measured:
 
 | Mac | Status |
 | --- | --- |
 | **M5 class** (M5 Max and M5 Pro, 64 GB or more) | At the full bar. The engine's fast path runs; the reference arm of the older-Mac comparison was measured on an M5 Pro. |
-| **M3 and M4** with at least 48 GB (the engine's fallback path, [slower mode](#slower-mode)) | Admitted on the fallback path; expected, not proven. No quality figure is claimed for them. |
+| **M4** | Not supported as a node: the engine does not start on it (checked on an M4 Pro). |
+| **M3** | Not supported as a node: not measured. |
 | **M1 and M2** | Not supported as a node: the engine does not start on them. The comparison described next was planned on an M2 Ultra. |
 
 ### The method, in plain words
@@ -117,8 +95,6 @@ Every cell comes from the final result line of a finished night; a cell reads `T
 | Mean resolved (M2 Ultra) against minimum resolved (M5 Pro) | TBD (night N) | TBD (night N) |
 | Tasks that hit the time limit | TBD (night N) | TBD (night N) |
 | Verdict (equal, inconclusive, not equal, invalid) | TBD (night N) | TBD (night N) |
-
-M3 and M4 Macs are supported with the speed difference described under [slower mode](#slower-mode): their answers come more slowly than on an M5.
 
 ## Where it is slower today
 

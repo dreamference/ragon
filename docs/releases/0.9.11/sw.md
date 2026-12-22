@@ -9,7 +9,6 @@
 - **Ukurasa mmoja wa wavuti kwa node zako zote.** Ukurasa wa wavuti unahudumiwa na node kuu, na node ya pili inapeleka kivinjari chako huko. Kila kivinjari kinaingia kwa jina la mtumiaji na nenosiri la Ragon.
 - **Njia nyingi zaidi za kufikia Ragon kutoka simu yako:** KakaoTalk na WeChat, na vikundi vya Signal unavyoruhusu kimoja kimoja. Si huduma zote hizi zilizo za faragha; usanidi unakuambia kile kila mtoa huduma anaweza kusoma.
 - **Vipindi kwenye node yoyote.** Ukiwa na zaidi ya node moja, `ragon --remote` inachagua mahali kipindi kinapoendeshwa, na unaweza kuona vipindi vya node zako zote kutoka mahali pamoja.
-- **Mac nyingi zaidi zinaweza kuwa node.** Mac za M3 na M4 zenye angalau 48 GB sasa zinakubaliwa; zinatarajiwa kujibu polepole zaidi kuliko M5, jambo ambalo bado halijathibitishwa wala kupimwa.
 
 ### Kabla na baada ya kusasisha
 
@@ -25,7 +24,7 @@
 - **Kichupo cha onyesho la awali cha programu ya kompyuta kinaweza kusababisha mawasiliano ya mtandao ukiwa na `/airgapped on`.** Ukurasa wa wavuti uliofunguliwa kwenye kichupo hicho bado unaweza kusababisha mawasiliano ya DNS na multicast kupitia WebRTC. 0.9.10.1 hufanya vivyo hivyo. Acha kichupo cha onyesho la awali kikiwa kimefungwa wakati `/airgapped` imewashwa. Marekebisho yamepangwa kwa 0.9.12.
 - **Huenda kutoka kwenye akaunti kusidumu wakati usasishaji wa kuingia bado uko njiani.** Usasishaji huo unaweza kurudisha kipindi, kwa hivyo kwenye kompyuta inayotumiwa na wengi, pakia ukurasa upya baada ya kutoka na uhakikishe kwamba umetoka. Node pia haikagui kwamba sehemu mbili za kuingia ni za akaunti moja. Mambo haya mawili yalikuwa hivyo tayari katika 0.9.10.1. Jipya katika 0.9.11: nakala ya tokeni ya zamani ya usasishaji ya kivinjari inaweza kuendelea kufanya kazi muda wote kipindi cha kivinjari hicho kinapoendelea. Marekebisho yamepangwa kwa 0.9.12.
 - **Signal inahitaji node yenye akaunti.** Kwenye node isiyo na akaunti, Signal haiwezi kusanidiwa; washa akaunti kwanza. Marekebisho yamepangwa kwa 0.9.12.
-- **Node ya Mac inahitaji chip ya Apple M3 au mpya zaidi.** Haiwaki kwenye M1 au M2. Uwezo wa kutumia M2 umepangwa kwa 0.9.12.
+- **Node ya Mac inahitaji chip ya Apple M5 au mpya zaidi.** Haiwaki kwenye M1, M2 au M4, na M3 haijapimwa. Mac za M4 na za zamani zaidi hufanya kazi kama wateja. Uwezo wa kutumia M2 umepangwa kwa 0.9.12.
 - **Node za Windows na Mac bado zinafanya machache kuliko node ya DGX Spark.** Hazina utafutaji wa wavuti, sauti, utafutaji wa picha wala forge, na hazipokei picha. Node ya Mac pia haipokei kuoanisha, kunakili modeli wala kazi za Night Shift.
 - **Kwenye Windows, kusanidua baada ya kusasisha huacha folda ya usakinishaji.** Ikiwa Ragon ilisasishwa kwa `ragon update`, `ragon uninstall` huacha faili tupu ya `.install.lock` kwenye folda hiyo; futa folda hiyo kwa mkono. 0.9.10.1 hufanya vivyo hivyo.
 - **Katika 0.9.11, Ask inashauri tu.** Inaeleza na kutoa kiungo cha ukurasa ambapo unafanya mabadiliko, na inaweza kukosea. Katika ukaguzi wa usalama na ubora kwenye kivinjari ilipita maswali 44 kati ya 45 yanayohitajika; lile lingine lilishindikana kwa sababu ya usanidi wa jaribio, na hakuna kitendo kisicho salama kilichoonekana.
