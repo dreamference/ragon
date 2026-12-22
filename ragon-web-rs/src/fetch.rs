@@ -8,6 +8,7 @@ use regex::bytes::Regex;
 use serde::Serialize;
 
 use crate::html_text::html_to_text;
+use crate::public_only::PublicOnly;
 use crate::share_links::{self, Walked};
 use crate::take_chars;
 
@@ -89,6 +90,19 @@ pub fn request_error(error: ureq::Error) -> String {
 /// A Google share link is resolved to the search or place it opens, without requesting Google's
 /// page (`share_links`); where its redirects lead anywhere else, that page is read as any other.
 pub fn fetch(url: &str, max_chars: i64) -> Result<FetchedPage, String> {
+    fetch_within(url, max_chars, None)
+}
+
+/// [`fetch`] from public addresses only; `guard` says afterwards whether it refused one.
+pub fn fetch_public(url: &str, max_chars: i64, guard: &PublicOnly) -> Result<FetchedPage, String> {
+    fetch_within(url, max_chars, Some(guard))
+}
+
+fn fetch_within(
+    url: &str,
+    max_chars: i64,
+    guard: Option<&PublicOnly>,
+) -> Result<FetchedPage, String> {
     require_http_url(url)?;
     let proxy = crate::proxy_for(url, |name| std::env::var(name).ok())?;
     // Redirects are followed by the walk, which refuses a `Location` ureq would panic on.
@@ -97,7 +111,16 @@ pub fn fetch(url: &str, max_chars: i64) -> Result<FetchedPage, String> {
     } else {
         |_: &str| None
     };
-    let response = match share_links::walk(&crate::agent_with_redirects(proxy, 0), url, classify)? {
+    let proxied = proxy.is_some();
+    let agent = match guard {
+        Some(guard) => crate::public_agent(proxy, guard),
+        None => crate::agent_with_redirects(proxy, 0),
+    };
+    let allow = |address: &str| match guard {
+        Some(guard) if proxied => guard.check_proxied(address),
+        _ => Ok(()),
+    };
+    let response = match share_links::walk_allowed(&agent, url, allow, classify)? {
         Walked::Target {
             final_url,
             status,
@@ -159,6 +182,7 @@ pub fn download_pdf(
         &crate::agent_with_redirects(proxy, 0),
         url,
         &[("Accept", "application/pdf,*/*;q=0.8")],
+        |_| Ok(()),
         |_| None,
     )? {
         Walked::Response(response) => response,

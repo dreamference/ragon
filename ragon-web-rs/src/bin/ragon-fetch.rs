@@ -5,6 +5,7 @@ use std::process::ExitCode;
 
 use clap::Parser;
 use ragon_web::fetch;
+use ragon_web::public_only::PublicOnly;
 
 /// Fetch a URL and print its readable text.
 #[derive(Parser)]
@@ -21,6 +22,11 @@ struct Args {
     /// Emit JSON (url, final_url, status, content_type, title, text, truncated) instead of text
     #[arg(long)]
     json: bool,
+
+    /// Fetch from public addresses only, never from this machine or its networks, redirects
+    /// included; with --json a refusal has `"not_public": true`
+    #[arg(long, conflicts_with = "download")]
+    public_only: bool,
 
     /// Save the body to this new file instead, only if it is a PDF (pdf_search's download)
     #[arg(long, value_name = "FILE")]
@@ -55,7 +61,13 @@ fn main() -> ExitCode {
             }
         };
     }
-    match fetch::fetch(&args.url, args.max_chars) {
+    let guard = PublicOnly::default();
+    let fetched = if args.public_only {
+        fetch::fetch_public(&args.url, args.max_chars, &guard)
+    } else {
+        fetch::fetch(&args.url, args.max_chars)
+    };
+    match fetched {
         Ok(page) => {
             if args.json {
                 println!(
@@ -68,7 +80,9 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(error) => {
-            if args.json {
+            if args.json && guard.refused() {
+                print_json(&serde_json::json!({"error": error, "not_public": true}));
+            } else if args.json {
                 print_json(&serde_json::json!({"error": error}));
             } else {
                 println!("❌ {error}");
