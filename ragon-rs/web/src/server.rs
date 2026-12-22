@@ -989,15 +989,29 @@ async fn guard(State(server): State<Arc<Server>>, mut request: Request, next: Ne
         if path == crate::forge::OAUTH_CALLBACK && request.method() == Method::GET
             && header_str(headers, header::ACCEPT).is_some_and(|accept| accept.contains("text/html"))
         {
-            const RESUME: &str = concat!(
-                "<!doctype html><meta charset=utf-8><title>Forge sign-in</title>",
-                "<p>Sign in to Ragon in this browser before returning to Forge.</p>",
-                "<script>if (!location.hash) { const form = document.createElement('form'); form.action = location.pathname + '#forge-return'; for (const [name, value] of new URLSearchParams(location.search)) { const input = document.createElement('input'); input.type = 'hidden'; input.name = name; input.value = value; form.append(input); } document.body.append(form); HTMLFormElement.prototype.submit.call(form); }</script>",
-            );
+            const RESUME: &str = r"<!doctype html>
+<meta charset=utf-8>
+<title>Forge sign-in</title>
+<p>Sign in to Ragon in this browser before returning to Forge.</p>
+<script>
+if (!location.hash) {
+    const form = document.createElement('form');
+    form.action = location.pathname + '#forge-return';
+    for (const [name, value] of new URLSearchParams(location.search)) {
+        const input = document.createElement('input');
+        input.type = 'hidden';
+        input.name = name;
+        input.value = value;
+        Node.prototype.appendChild.call(form, input);
+    }
+    document.body.append(form);
+    HTMLFormElement.prototype.submit.call(form);
+}
+</script>";
             let mut response = html(StatusCode::UNAUTHORIZED, RESUME);
-            // The body is fixed and contains no part of the callback parameters.
+            // The hash permits only the fixed script in RESUME. Callback parameters stay in the URL.
             response.headers_mut().insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(
-                "default-src 'none'; script-src 'sha256-MQRDk0rlaZNSxpF9xhzzMGzBzQcpv+pRmslhVjVzY64='; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+                "default-src 'none'; script-src 'sha256-WZiJlNQaCEm6QiI6O9R66ZQs9b/N/c8gQ6cQIL2mAiM='; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
             ));
             return secured(response);
         }
