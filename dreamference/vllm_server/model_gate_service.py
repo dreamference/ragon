@@ -1164,10 +1164,12 @@ class ModelGateService:
     def desktop_asset(self, name: str) -> Path | None:
         """Names a public installer asset staged by the primary's release operator."""
         directory = os.environ.get("RAGON_DESKTOP_DISTRIBUTION")
-        if not directory or not DESKTOP_ASSET.fullmatch(name) or self.placement.unusable:
+        if not directory or not DESKTOP_ASSET.fullmatch(name):
             return None
         config = self.placement.config()
-        if config is not None and config.role != gate_placement.PRIMARY:
+        if self.placement.unusable or (
+            config is not None and config.role != gate_placement.PRIMARY
+        ):
             return None
         asset = Path(directory) / name
         return asset if asset.is_file() and not asset.is_symlink() else None
