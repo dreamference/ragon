@@ -173,6 +173,17 @@ enum Renewed {
     Gone,
 }
 
+/// What a browser is told about the token set its refresh brought.
+enum Told {
+    Set,
+    OtherAccount,
+    /// The account could not be checked, or the service has replaced this offer meanwhile and using
+    /// it would end the session.
+    Unchecked,
+    /// Signed out, or signed in anew, while the refresh was on its way.
+    Gone,
+}
+
 /// The sign-in state of one `ragon web`.
 pub struct Login {
     addr: String,
@@ -414,8 +425,8 @@ impl Login {
     /// Takes the service's answer to a browser's refresh into the session that refresh started from,
     /// like the app-server's own, and returns what the browser is told. A refusal or a failure is
     /// passed on as it came. A token set is passed on only when this answer's own check named the
-    /// session's account; otherwise the browser gets an error without any token, and an unchecked
-    /// successor stays in the session. It runs to its end also when the browser hangs up: the token
+    /// session's account and that sign-in is still the current one; otherwise the browser gets an
+    /// error without any token, and an unchecked successor stays in the session. It runs to its end also when the browser hangs up: the token
     /// it presented is spent. A refresh the session does not track (None) is passed on unchanged.
     pub async fn browser_answered(self: &Arc<Self>, renewal: Option<Renewal>, status: u16, answer: Value) -> (u16, Value) {
         let Some(renewal) = renewal else { return (status, answer) };
@@ -429,31 +440,35 @@ impl Login {
         let successor = self.successor(&renewal, text("refresh_token"));
         let login = self.clone();
         match tokio::spawn(async move { login.adopt_browsers(&renewal, &access, successor).await }).await {
-            Ok(Some(true)) => (status, answer),
-            Ok(Some(false)) => (400, json!({ "error": "invalid_grant", "error_description": "The session ended: sign in again." })),
-            Ok(None) | Err(_) => withheld(),
+            Ok(Told::Set) => (status, answer),
+            Ok(Told::OtherAccount) => (400, json!({ "error": "invalid_grant", "error_description": "The session ended: sign in again." })),
+            Ok(Told::Gone) => (409, json!({ "error": { "code": "session_changed", "message": "The session changed while it was renewed." } })),
+            Ok(Told::Unchecked) | Err(_) => withheld(),
         }
     }
 
     /// `adopt` for a browser's refresh, which also moves the browser's token when the browser is told
-    /// the new set. Whether the set is the session's account's; None when that is not known, or when
-    /// the service has replaced this offer meanwhile and using it would end the session.
-    async fn adopt_browsers(&self, renewal: &Renewal, access: &str, successor: Refresh) -> Option<bool> {
+    /// the new set.
+    async fn adopt_browsers(&self, renewal: &Renewal, access: &str, successor: Refresh) -> Told {
         let account = self.verify(access).await.map(|identity| identity.user_id);
         let ours = account.as_ref().map(|account| *account == renewal.started.identity.user_id);
         let mut slot = self.handoff.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         settle(&mut slot, renewal, access, successor.clone(), account);
-        let now = slot.as_mut().filter(|now| now.generation == renewal.started.generation);
-        let ours = ours.filter(|ours| !ours || !now.as_ref().is_some_and(|now| now.replaced(&successor)));
-        if let Some(now) = now {
-            if ours == Some(true) && successor.follows(&now.browser) {
-                now.browser = successor;
-                now.owed = false;
-            } else if ours.is_none() && now.browser.token == renewal.started.browser.token {
-                now.owed = true;
-            }
+        if ours == Some(false) {
+            return Told::OtherAccount;
         }
-        ours
+        let Some(now) = slot.as_mut().filter(|now| now.generation == renewal.started.generation) else {
+            return Told::Gone;
+        };
+        if ours.is_none() || now.replaced(&successor) {
+            now.owed |= now.browser.token == renewal.started.browser.token;
+            return Told::Unchecked;
+        }
+        if successor.follows(&now.browser) {
+            now.browser = successor;
+            now.owed = false;
+        }
+        Told::Set
     }
 
     /// Forgets the session at logout.

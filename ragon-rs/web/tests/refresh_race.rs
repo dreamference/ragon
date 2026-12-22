@@ -456,15 +456,24 @@ async fn a_browsers_refresh_for_another_account_ends_the_session() {
     assert!(!server.login.has_session());
 }
 
+/// A browser's refresh answered after a sign-out or a newer sign-in (also one with the very same
+/// tokens) changes nothing, and the browser gets no token that would bring the old session back.
 #[tokio::test]
-async fn a_browsers_late_refresh_does_not_change_a_newer_sign_in_with_the_same_tokens() {
-    let (server, mut grants, _dir) = web("late").await;
-    sign_in(&server.login, "a1", "r1");
-    let (task, (_, answer)) = browser(&server, &mut grants, "r1").await;
-    sign_in(&server.login, "a1", "r1");
-    answer.send(tokens("a2", "r2")).unwrap();
-    assert_eq!(task.await.unwrap(), StatusCode::OK);
-    assert_eq!(held(&server.login, &mut grants).await, Some(("a1".into(), "r1".into())));
+async fn a_browsers_late_refresh_neither_changes_nor_revives_a_session() {
+    for (n, route) in ROUTES.into_iter().enumerate() {
+        for newer in [None, Some(("a1", "r1")), Some(("b1", "s1"))] {
+            let (server, mut grants, _dir) = web(&format!("late-{n}-{}", newer.map_or("out", |(a, _)| a))).await;
+            sign_in(&server.login, "a1", "r1");
+            let (task, (_, answer)) = browser_at(&server, &mut grants, route, "r1").await;
+            server.login.clear_session();
+            if let Some((access, refresh)) = newer {
+                sign_in(&server.login, access, refresh);
+            }
+            answer.send(tokens("a2", "r2")).unwrap();
+            assert_eq!(task.await.unwrap(), StatusCode::CONFLICT, "{route:?} {newer:?}");
+            assert_eq!(held(&server.login, &mut grants).await, newer.map(|(a, r)| (a.into(), r.into())), "{route:?} {newer:?}");
+        }
+    }
 }
 
 /// The browser's and the app-server's refresh of one token, in both orders: one successor, and the
