@@ -506,8 +506,8 @@ jobs:
           RAGON_REAL_E2E=1 xvfb-run -a npx playwright test -c e2e/playwright.config.ts 'real-(?!gate-approval\.).*\.e2e\.ts$' 2>&1 | tee e2e-real.log
           # The approval specs have their own step and count, below.
           # Every other spec of the real-*.e2e.ts files ran: a skip or a missing spec is a spec that guarded nothing.
-          # real-command-review.e2e.ts has its own opt-in and is not part of the count.
-          expected=$(find e2e -name 'real-*.e2e.ts' ! -name 'real-command-review.e2e.ts' ! -name 'real-gate-approval.e2e.ts' -exec cat {} + | grep -cE '^[[:space:]]*test\(')
+          # real-command-review.e2e.ts and real-node.e2e.ts have their own opt-in and are not part of the count.
+          expected=$(find e2e -name 'real-*.e2e.ts' ! -name 'real-command-review.e2e.ts' ! -name 'real-gate-approval.e2e.ts' ! -name 'real-node.e2e.ts' -exec cat {} + | grep -cE '^[[:space:]]*test\(')
           grep -Eq "^ +$expected passed([[:space:]]|$)" e2e-real.log || { echo "the packaged-app specs did not all pass"; exit 1; }
           if grep -Eq '^ +[0-9]+ (skipped|failed)' e2e-real.log; then echo "packaged-app specs skipped or failed"; exit 1; fi
       # Tracker #292: shellApprovalDeny is off by default. Run both switch states, the actual
