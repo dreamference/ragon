@@ -944,7 +944,6 @@ impl Hub {
                 match input {
                     WecomGroupInput::Text(text) => self.group_message(&chat, &sender, true, &text).await,
                     WecomGroupInput::Stop if !self.airgapped => self.stop(&chat).await,
-                    WecomGroupInput::Answer { approval, choice } if !self.airgapped => self.answer(&chat, &approval, choice),
                     WecomGroupInput::Stop | WecomGroupInput::Answer { .. } => {}
                 }
             }

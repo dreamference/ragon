@@ -1,7 +1,6 @@
 //! The WeCom team bot against a stand-in intelligent-bot server (an axum WebSocket server on
 //! loopback) and the real hub with a scripted agent: never Tencent. KW10's acceptance: the stand-in
-//! test passes, a group message that tags the bot is answered, and an approval from a member the
-//! owner has not named is refused.
+//! test passes and a group message that tags the bot is answered. Group turns decline approvals.
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -538,25 +537,24 @@ async fn a_wrong_or_stale_code_answers_nothing() {
 }
 
 #[tokio::test]
-async fn an_approval_from_a_member_the_owner_has_not_named_is_refused_in_a_group() {
+async fn a_wecom_group_turn_declines_approvals_without_showing_a_prompt() {
     let rig = default_rig("group-approval").await;
-    // A named member tags the bot and starts a task; the agent asks for an approval in the group.
-    let code = open_approval(&rig, Some(GROUP), NAMED, 57).await;
-    // A member nobody named answers it: by yes, by yes with the code, and by the bare code.
-    for (n, text) in ["@Ragon yes".to_string(), format!("@Ragon yes {code}"), format!("@Ragon {code}")].iter().enumerate() {
-        rig.deliver(callback(&format!("req-s{n}"), &format!("ms{n}"), STRANGER, Some(GROUP), text));
-    }
-    until("the refusal", || rig.stand.texts().iter().any(|t| t.as_str() == "Only members the owner has named can start tasks or answer approvals here.")).await;
-    settle().await;
-    let refusals = rig.stand.texts().iter().filter(|t| t.starts_with("Only members the owner has named")).count();
-    assert_eq!(refusals, 1, "three tags in a row are told once, not three times");
-    assert!(rig.responses.lock().unwrap().is_empty(), "the agent was never answered by the stranger");
-    // The refusals go to the group's conversation under the stranger's own request.
-    assert!(rig.stand.responses().iter().any(|f| f["headers"]["req_id"] == "req-s0"));
-    // The named member's answer works, in the same group.
-    rig.deliver(callback("req-ok", "mok", NAMED, Some(GROUP), &format!("@Ragon yes {code}")));
-    until("answered by a named member", || !rig.responses.lock().unwrap().is_empty()).await;
-    assert_eq!(rig.responses.lock().unwrap()[0].1["decision"], "accept");
+    rig.deliver(callback("req-g", "mg", NAMED, Some(GROUP), "@Ragon start a task"));
+    until("the group turn", || !rig.turn_starts().is_empty()).await;
+    rig.events.send(json!({
+        "id": 57,
+        "method": "item/commandExecution/requestApproval",
+        "params": { "threadId": "th1", "command": "approve-only-test-command" }
+    })).unwrap();
+    until("the agent received a decision", || !rig.responses.lock().unwrap().is_empty()).await;
+
+    // A named member's attempted answer also gets no prompt or approval.
+    rig.deliver(callback("req-answer", "ma", NAMED, Some(GROUP), "@Ragon yes 1234"));
+    until("the attempted answer was refused", || rig.stand.texts().iter().any(|text| {
+        text == "Nothing is waiting for your answer."
+    })).await;
+    assert_eq!(*rig.responses.lock().unwrap(), vec![(json!(57), json!({ "decision": "decline" }))]);
+    assert!(rig.stand.texts().iter().all(|text| !text.contains("approve-only-test-command")));
 }
 
 #[tokio::test]
@@ -897,6 +895,31 @@ async fn setup_checks_the_credentials_saves_them_privately_and_never_prints_the_
     let kept = WecomConfig::load(&dir).unwrap();
     assert_eq!(kept.users, vec![OWNER.to_string(), NAMED.to_string()]);
     assert!(Groups::load(&dir).is_allowed(&wecom::group_key(GROUP)));
+}
+
+#[tokio::test]
+async fn setup_saves_a_valid_bot_name_and_drops_an_odd_one() {
+    let stand = Stand::default();
+    stand_secret(&stand);
+    let url = serve(&stand).await;
+    let root = scratch("setup-name");
+    let dir = root.path();
+
+    let mut io = Script::new(&["yes", BOT, SECRET, OWNER, " @Ragon Bot "]);
+    assert_eq!(wecom::setup(dir, &url, Lang::En, &mut io).await, SetupResult::Bound(OWNER.into()));
+    assert_eq!(WecomConfig::load(dir).unwrap().bot_name, "Ragon Bot");
+
+    let oversized_name = "é".repeat(65);
+    for name in ["Bot@Elsewhere", "Bad\u{7}Name", oversized_name.as_str(), "@"] {
+        let mut io = Script::new(&["yes", BOT, SECRET, OWNER, name]);
+        assert_eq!(wecom::setup(dir, &url, Lang::En, &mut io).await, SetupResult::Bound(OWNER.into()));
+        assert_eq!(WecomConfig::load(dir).unwrap().bot_name, "Ragon Bot", "rejected name: {name:?}");
+        assert!(io.said.iter().any(|line| line.contains("saved name will be kept")));
+    }
+
+    let mut io = Script::new(&["yes", BOT, SECRET, OWNER, ""]);
+    assert_eq!(wecom::setup(dir, &url, Lang::En, &mut io).await, SetupResult::Bound(OWNER.into()));
+    assert!(WecomConfig::load(dir).unwrap().bot_name.is_empty());
 }
 
 /// `wecom setup` takes the messenger lock a pairing holds while it writes: it saves nothing until the lock is free.
