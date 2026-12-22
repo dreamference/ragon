@@ -8,7 +8,7 @@ final; the release job makes `en.md` from this file.
 ## Ragon 0.9.11
 
 **Ragon 0.9.11 lets you reach Ragon from more places and share it with more people:** company sign-in, two more
-messengers, sessions that run on any of your nodes, and Ask in Admin to explain what a node is doing.
+messengers, and Ask in Admin to explain what a node is doing.
 
 ### What you get
 
@@ -16,7 +16,6 @@ messengers, sessions that run on any of your nodes, and Ask in Admin to explain 
 - **Company sign-in.** People can sign in with your company's own OpenID Connect provider. It is off until an administrator sets it up.
 - **One web page for all your nodes.** The web page is served by the primary node, and a secondary node sends your browser there. Every browser signs in with a Ragon username and password.
 - **More ways to reach Ragon from your phone:** KakaoTalk and WeChat, and Signal groups that you allow one by one. These services are not all private; setup tells you what each provider can read.
-- **Sessions on any node.** With more than one node, `ragon --remote` picks where a session runs, and you can see the sessions of all your nodes from one place.
 
 ### Before and after you update
 
