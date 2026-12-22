@@ -219,7 +219,7 @@ def test_terminal_rejection_and_expiry_clean_up_held_reports(tmp_path):
 
 @pytest.mark.skipif(sys.platform == "win32", reason=SPOOL_POSIX)
 def test_a_report_the_primary_answers_401_is_kept_for_the_next_round(tmp_path):
-    """A 401 is not final: the primary may not yet know this node, or be busy with another body."""
+    """A newer primary refuses a node without the signed digest; the report waits for the update."""
     state_dir = tmp_path / "gate"
     write_secondary_state(state_dir)
     assert persist_report(state_dir, "task_wait", "s" * 32, {"status": "completed"}, now=1000.0)

@@ -826,7 +826,7 @@ def make_older(c, monkeypatch, *names):
 
         def status_document(*args, gate=gate, real=gate.placement.status_document, **more):
             document = real(*args, **more)
-            document.pop(mgp.SIGNED_DIGEST_KEY, None)
+            document.pop("signed_digest", None)
             return document
 
         async def read_signed_body(reader, writer, request, config, gate=gate):
@@ -843,155 +843,66 @@ def make_older(c, monkeypatch, *names):
         monkeypatch.setattr(gate, "read_signed_body", read_signed_body)
 
 
-def older_head(caller, path, data, key=KEY, now=None):
-    signed = mgp.NodeCall.headers(key, caller, "POST", path, data, now or time.time())
-    sent = [(n.encode(), v.encode()) for n, v in signed if n != DIGEST]
-    return [*sent, (b"content-length", str(len(data)).encode())]
-
-
-class Tls:
-    def get_extra_info(self, name):
-        return object() if name == "ssl_object" else None
-
-
-async def read_at(gate, path, headers, sent=b"", ended=True):
-    """What the gate takes of this call, and whether it left the body unread."""
-    reader = asyncio.StreamReader()
-    reader.feed_data(sent)
-    if ended:
-        reader.feed_eof()
-    config = gate.placement.config()
-    taken = await gate.read_signed_body(reader, Tls(), ("POST", path, headers), config)
-    return taken, bool(reader._buffer)
-
-
-@pytest.mark.parametrize(
-    "older", ["", "P", "S", "PS"], ids=["none", "primary", "secondary", "both"]
-)
-@pytest.mark.skipif(sys.platform == "win32", reason=SPOOL_POSIX)
-def test_a_job_and_its_report_pass_between_nodes_of_two_versions(tmp_path, monkeypatch, older):
-    async def go():
-        async with cluster(tmp_path) as c:
-            turn_on(c, "P", "S")
-            make_older(c, monkeypatch, *older)
-            await create_task(c)
-            (job,) = spooled(c)
-            c.nodes["P"]["gate"].placement.reports.clear()  # the report comes long after the job
-            state = c.nodes["S"]["state"]
-            sent = await asyncio.to_thread(default_report_sender, state, report_doc(job))
-            (task,) = CloudTasks(str(c.nodes["P"]["state"])).load()["tasks"].values()
-            return sent, task["status"]
-
-    assert run(go()) == (200, "completed")
-
-
 @pytest.mark.parametrize("to", ["P", "S"])
-def test_only_a_node_known_to_be_older_may_call_without_the_digest(tmp_path, monkeypatch, to):
-    path, caller = (mgc.REPORT_PATH, "S") if to == "P" else (mgc.JOB_PATH, "P")
-    # Signed first: a stamp this old makes `NodeCall` forget the ones it gave out just now.
-    stale = older_head(caller, path, b"{}", now=time.time() - 120)
-
-    async def go():
-        async with cluster(tmp_path) as c:
-            turn_on(c, "P", "S")
-            gate = c.nodes[to]["gate"]
-
-            async def ask_status():
-                c.nodes["P"]["gate"].placement.reports.clear()
-                primary = c.nodes["P"]["gate"].placement
-                await primary.views(primary.config())
-
-            async def call(data=b"{}", **how):
-                return await read_at(gate, path, older_head(caller, path, data, **how), b"{}")
-
-            # Updated on both sides, and for the secondary also a primary it never heard from.
-            seen = [await call()]
-            await ask_status()
-            seen.append(await call())
-            with monkeypatch.context() as patch:
-                make_older(c, patch, caller)
-                await ask_status()
-                patch.setattr(gate, "read_signed_body", type(gate).read_signed_body.__get__(gate))
-                seen.append(await call())
-                refused = [
-                    await call(key=OTHER_KEY),
-                    await call(b"[]"),
-                    await read_at(gate, path, stale, b"{}"),
-                ]
-                stranger = older_head("Z", path, b"{}")
-                refused.append(await read_at(gate, path, stranger, b"{}"))
-            await ask_status()  # the node was updated
-            seen.append(await call())
-            return seen, refused
-
-    seen, refused = run(go())
-    assert seen == [(None, True), (None, True), ((caller, b"{}"), False), (None, True)]
-    # A wrong key or another body shows only once the body is there; the rest is refused unread.
-    assert refused == [(None, False), (None, False), (None, True), (None, True)]
-
-
-def test_one_older_body_is_read_at_a_time_and_not_for_longer_than_its_sender_waits(
-    tmp_path, monkeypatch
-):
-    monkeypatch.setattr(mgp, "CALL_TIMEOUT_S", 0.5)
-    active, most = [], []
-
-    async def go():
-        async with cluster(tmp_path) as c:
-            gate = c.nodes["S"]["gate"]
-            gate.placement.digests["P"] = False
-            real = gate.read_capped_body
-
-            async def watched(*args):
-                active.append(1)
-                most.append(len(active))
-                try:
-                    return await real(*args)
-                finally:
-                    active.pop()
-
-            monkeypatch.setattr(gate, "read_capped_body", watched)
-            heads = [older_head("P", mgc.JOB_PATH, b"x" * n) for n in range(1, 6)]
-            began = time.monotonic()
-            stuck = await asyncio.gather(
-                *(read_at(gate, mgc.JOB_PATH, head, ended=False) for head in heads)
-            )
-            took = time.monotonic() - began
-            good, _ = await read_at(gate, mgc.JOB_PATH, older_head("P", mgc.JOB_PATH, b"{}"), b"{}")
-            return stuck, took, good
-
-    stuck, took, good = run(go())
-    assert stuck == [(None, False)] * 5 and took < 3
-    assert set(most) == {1} and good == ("P", b"{}")
-
-
-@pytest.mark.parametrize("to", ["P", "S"])
-def test_a_forged_call_in_an_older_nodes_name_is_refused_over_tls_after_a_bounded_wait(
-    tmp_path, monkeypatch, to
-):
-    """The cost of taking an older node's calls: one body is waited for, not longer than 3 s."""
+def test_a_known_legacy_node_is_refused_before_its_body_is_read(tmp_path, monkeypatch, to):
     path, caller = (mgc.REPORT_PATH, "S") if to == "P" else (mgc.JOB_PATH, "P")
     reads = []
 
     async def go():
         async with cluster(tmp_path) as c:
             turn_on(c, "P", "S")
-            gate = c.nodes[to]["gate"]
             make_older(c, monkeypatch, caller)
             primary = c.nodes["P"]["gate"].placement
-            await primary.views(primary.config())
-            real = gate.read_capped_body
+            await primary.views(primary.config())  # warm the status cache over pinned TLS
+            gate = c.nodes[to]["gate"]
+            read = gate.read_capped_body
 
-            def watched(*args):
+            async def watched(*args):
                 reads.append(args)
-                return real(*args)
+                return await read(*args)
 
             monkeypatch.setattr(gate, "read_capped_body", watched)
-            how = {"caller": caller, "key": OTHER_KEY, "now": time.time(), "without": (DIGEST,)}
-            began = time.monotonic()
-            answer = await head_then_wait(c, to, path, how)
-            return answer, time.monotonic() - began
+            return await node_call(c, to, "POST", path, caller=caller, raw=b"{}")
 
-    answer, took = run(go())
-    assert status(answer) == 401 and len(reads) == 1
-    assert took < mgp.CALL_TIMEOUT_S + 1.5
+    answer = run(go())
+    assert reads == []
+    assert status(answer) == 401
+
+
+@pytest.mark.parametrize(
+    ("older", "report_status", "task_status"),
+    [
+        ("", 200, "completed"),
+        ("P", None, "failed"),
+        ("S", 401, "in_progress"),
+        ("PS", 200, "completed"),
+    ],
+    ids=["neither", "primary", "secondary", "both"],
+)
+@pytest.mark.skipif(sys.platform == "win32", reason=SPOOL_POSIX)
+def test_cloud_calls_between_old_and_updated_nodes(
+    tmp_path, monkeypatch, older, report_status, task_status
+):
+    async def go():
+        async with cluster(tmp_path) as c:
+            turn_on(c, "P", "S")
+            primary = CloudTasks(str(c.nodes["P"]["state"]))
+            sent = None
+            with monkeypatch.context() as legacy:
+                make_older(c, legacy, *older)
+                await create_task(c)
+                jobs = spooled(c)
+                assert len(jobs) == (0 if report_status is None else 1)
+                if jobs:
+                    state = c.nodes["S"]["state"]
+                    doc = report_doc(jobs[0])
+                    sent = await asyncio.to_thread(default_report_sender, state, doc)
+                (task,) = primary.load()["tasks"].values()
+                assert (sent, task["status"]) == (report_status, task_status)
+            if report_status == 401:
+                # Retry the same report once the secondary sends the signed digest.
+                assert await asyncio.to_thread(default_report_sender, state, doc) == 200
+                (task,) = primary.load()["tasks"].values()
+                assert task["status"] == "completed"
+
+    run(go())
