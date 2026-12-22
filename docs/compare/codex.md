@@ -27,7 +27,7 @@ Ragon is built from Codex, so the terminal session, approvals and sandbox modes 
 
 ## What Ragon changes
 
-Cloud-only features are removed, hidden or pointed at your own node. The full list is in [what Ragon removes](../terminal/overview.md#what-ragon-removes).
+Cloud-only features are removed, hidden or pointed at your own node.
 
 ## Which should you pick
 
