@@ -25,7 +25,12 @@ A message becomes a chat on the node, like [Telegram](telegram.md). Approvals ap
 - When an answer takes longer than Kakao waits for, it is held and the `/answer` quick reply fetches it.
 - There are no group chats: a channel chatbot answers one-to-one chats only.
 - At `/airgapped on` KakaoTalk pauses and says so in one line.
+
 - Night Shift's morning push is not sent to KakaoTalk.
+
+### Images
+
+KakaoTalk images are off by default. To enable them, set `chat_kakao_images = true` in the `[features]` table of the chat service's `config.toml`, then run `ragon chat start` to reload it. Send PNG, JPEG, GIF, or WebP images up to 20 MB. Approve an image Ragon offers to send back, up to 10 MB. Kakao retrieves it once through the public hooks address, and the link expires within the callback window.
 
 ## Manage it
 
