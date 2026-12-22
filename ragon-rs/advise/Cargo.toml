@@ -22,6 +22,8 @@ path = "src/bin/probe.rs"
 
 [dependencies]
 if-addrs = "0.15"
+# The hooks' git runs outside the sandbox in the agent's checkout: hardened commands only.
+ragon-safegit = { path = "../safegit" }
 serde_json = { workspace = true }
 toml = { workspace = true }
 # https to a paired node, trusting only that node's pinned CA (AD1 F2); the same client the launcher uses.

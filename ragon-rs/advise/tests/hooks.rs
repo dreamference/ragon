@@ -200,6 +200,45 @@ fn hook_sends_both_ends_of_a_large_git_diff() {
     assert!(!packet.contains(&"é".repeat(40_001)));
 }
 
+/// The agent can write `.git/config` and `.gitattributes`, and the hooks run outside the sandbox:
+/// neither hook may start a program the checkout names, and the packet still carries git's own diff.
+#[cfg(unix)]
+#[test]
+fn hooks_start_no_program_the_checkout_config_names() {
+    use std::os::unix::fs::PermissionsExt;
+    let stuck = failing_rollout(3);
+    let verdict = vec![user("change the file"), patch("tracked.txt"), assistant("Done.")];
+    for (event, lines) in [(Event::PostToolUse, &stuck), (Event::Stop, &verdict)] {
+        let stub = Stub::start(Mode::Normal, vec![]);
+        let b = session_box(&stub);
+        git(&b.dir, &["init", "--quiet"]);
+        std::fs::write(b.dir.join("tracked.txt"), "original\n").unwrap();
+        std::fs::write(b.dir.join(".gitattributes"), "tracked.txt diff=evil filter=evil\n").unwrap();
+        std::fs::write(b.dir.join("plain.txt"), "original\n").unwrap(); // no attribute: diff.external's file
+        git(&b.dir, &["add", "--", "tracked.txt", "plain.txt", ".gitattributes"]);
+        git(&b.dir, &["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "--quiet", "-m", "start"]);
+        std::fs::write(b.dir.join("tracked.txt"), "changed by the agent\n").unwrap();
+        std::fs::write(b.dir.join("plain.txt"), "plain change\n").unwrap();
+        let bin = b.dir.join(".git/programs");
+        std::fs::create_dir(&bin).unwrap();
+        for key in ["diff.external", "diff.evil.command", "filter.evil.clean", "core.fsmonitor"] {
+            let script = bin.join(key);
+            std::fs::write(&script, format!("#!/bin/sh\n: >'{}/{key}.ran'\n", bin.display())).unwrap();
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+            git(&b.dir, &["config", key, script.to_str().unwrap()]);
+        }
+
+        hook(&b, event, lines, false);
+        let ran: Vec<_> = std::fs::read_dir(&bin).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).filter(|n| n.ends_with(".ran")).collect();
+        assert!(ran.is_empty(), "the {event:?} hook started {ran:?}");
+        let requests = stub.requests();
+        let request = requests.iter().find(|r| r.path == "/v1/chat/completions").expect("a consult");
+        let body: Value = serde_json::from_str(&request.body).unwrap();
+        let packet = body["messages"][1]["content"].as_str().unwrap();
+        assert!(packet.contains("+changed by the agent") && packet.contains("+plain change"), "{event:?}: {packet}");
+    }
+}
+
 fn stuck_ok(out: &Option<String>) -> String {
     let value: Value = serde_json::from_str(out.as_deref().expect("hook output")).unwrap();
     assert_eq!(value["hookSpecificOutput"]["hookEventName"], "PostToolUse");

@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -255,7 +255,7 @@ fn wait_for_answer(
 }
 
 fn git_head(cwd: &Path) -> String {
-    Command::new("git").args(["rev-parse", "HEAD"]).current_dir(cwd).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default()
+    ragon_safegit::output(cwd, &["rev-parse", "HEAD"]).ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default()
 }
 
 #[derive(Default)]
@@ -323,13 +323,14 @@ fn capture_diff(mut reader: impl Read) -> io::Result<Diff> {
     Ok(Diff { text: head, hash: format!("{hash:016x}") })
 }
 
+/// The hooks run outside the sandbox in a checkout whose config the agent can write, so git goes
+/// through `ragon_safegit`, which starts none of the programs that config names.
 fn git_diff(cwd: &Path, head: &str) -> Diff {
-    let mut command = Command::new("git");
-    command.arg("diff");
+    let mut args = vec!["diff"];
     if !head.is_empty() {
-        command.arg(head);
+        args.push(head);
     }
-    let Ok(mut child) = command.current_dir(cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else {
+    let Ok(mut child) = ragon_safegit::command(cwd, &args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else {
         return Diff::default();
     };
     let captured = capture_diff(child.stdout.take().expect("piped git stdout"));
