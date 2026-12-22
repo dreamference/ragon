@@ -162,6 +162,17 @@ if (process.argv[2] === "night" && process.argv[3] === "every") {
   process.exit(0);
 }
 // ragon night apply <id> (DESKTOP §16 B40): says where it ran, as the real one names the checkout.
+if (process.argv[2] === "night" && process.argv[3] === "status") {
+  const timerFile = ${JSON.stringify(path.join(home, ".config", "systemd", "user", "ragon-night.timer"))};
+  if (fs.existsSync(timerFile)) {
+    const line = fs.readFileSync(timerFile, "utf8").split("\\n").find((entry) => entry.startsWith("# Night Shift window: "));
+    const window = line ? line.slice("# Night Shift window: ".length).trim() : null;
+    console.log(JSON.stringify({ timer: "on", window: window || null, running: false, queue: {} }));
+  } else {
+    console.log(JSON.stringify({ timer: "off", window: null, running: false, queue: {} }));
+  }
+  process.exit(0);
+}
 if (process.argv[2] === "night" && process.argv[3] === "apply") { console.log("Applied night/" + process.argv[4] + " to " + process.cwd() + " as uncommitted changes."); process.exit(0); }
 if (process.argv[2] === "night") { console.log(process.argv[3] === "add" ? "Queued 20151017-0930 on branch night/20151017-0930, from 1a2b3c4d5e." : "Dropped " + process.argv[4] + "."); process.exit(0); }
 // RAGON_STAND_IN_EMPTY=1: someone with no threads yet, as at the first start (DESKTOP §16 B6).

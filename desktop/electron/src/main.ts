@@ -713,7 +713,7 @@ export async function main(options: MainOptions): Promise<void> {
         return addTask(ragon, message.repo, message.task, message.test, message.on ?? null, message.bestOf ?? null);
       }
       case "night/status":
-        return nightStatus(app.getPath("home"), process.platform, codexHome() ?? undefined);
+        return nightStatus(app.getPath("home"), process.platform, codexHome() ?? undefined, findAdmin());
       case "night/drop": {
         const ragon = findRagon(resourcesPath());
         if (!ragon) throw new Error("ragon is not installed");

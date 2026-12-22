@@ -18,7 +18,10 @@ import { NIGHT_TEMPLATES, type NightTemplate } from "./nighttemplates";
 import { NightArchive } from "./NightArchive";
 import { INBOX_STATUSES, isUnread, unreadRuns } from "./nightinbox";
 import { NightRunDetails } from "./NightRunDetails";
+import { nightTimerChip, timerWords } from "./nighttimer";
 import { withThreadContext } from "./tonight";
+
+export { timerWords };
 
 /** Statuses of a task that has run (the runner's words, ragon-rs/src/night.rs), as the inbox lists them (nightinbox.ts). */
 export const FINISHED = INBOX_STATUSES;
@@ -30,13 +33,6 @@ export function unseen(tasks: bridge.NightTask[], seen: string | null, read: rea
 
 /** The attempt counts the Queue form offers (`--best-of`); the launcher takes any count of 1 or more. */
 export const BEST_OF = [1, 2, 3, 4, 5];
-
-/** Whether Night Shift runs by itself, in words, for the top of Scheduled. */
-export function timerWords(status: { timer: "on" | "off" | "unsupported"; window: string | null }): string {
-  if (status.timer === "on") return status.window ? `Night Shift is on: it works through the queue every night, ${status.window}.` : "Night Shift is on: it works through the queue every night.";
-  if (status.timer === "off") return "Night Shift is off: queued tasks wait until Run now, or until it is turned on with ragon-admin night enable.";
-  return "Night Shift has no timer on this computer: queued tasks run on Run now, or on the node that takes them.";
-}
 
 export function ScheduledView(props: {
   /** `seen`: when everything was last marked read; `onSeen` is Mark all as read (DESKTOP §16 B41). */
@@ -200,7 +196,7 @@ export function ScheduledView(props: {
             <button className="pill primary" onClick={() => compose()}>New task</button>
             <button className="pill" title="Starts the queue at once, if the machine is free" onClick={() => bridge.night.runNow().then(() => setSaid("Night Shift started; it gives way if the machine is busy.")).catch(notice)}>Run now</button>
           </div>
-          {status ? <p className={`night-timer ${status.timer}`} role="status">{timerWords(status)}</p> : null}
+          {status ? (() => { const chip = nightTimerChip(status); return <p className={chip.className} role="status">{chip.text}</p>; })() : null}
         </div>
         <div className="template-grid" role="list" aria-label="Templates">
           {NIGHT_TEMPLATES.map((entry) => (

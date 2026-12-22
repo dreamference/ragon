@@ -1,5 +1,6 @@
 // The Scheduled view's reading of Night Shift's files (DESKTOP_PARITY §2.12), in a scratch folder,
 // and its queueing through a stand-in `ragon night`.
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import { nodeScript } from "./test-ragon";
@@ -7,9 +8,51 @@ import path from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { addRepeating, addTask, dropTask, listRepeating, nightStatus, nodeName, readReport, readReports, readTasks } from "./night";
+import { nightTimerChip } from "../../ui/src/nighttimer";
+import { addRepeating, addTask, dropTask, listRepeating, nightStatus, nodeName, parseNightStatusJson, readReport, readReports, readTasks } from "./night";
 import { taskDetails, transcriptOf } from "./night";
 import { applyTask, reportBlock, taskNote } from "./night";
+
+const REPO = path.resolve(__dirname, "..", "..", "..");
+const PYTHON = process.env.RAGON_REAL_PYTHON?.trim() || "python3";
+
+function writeRealAdmin(dir: string): string {
+  const admin = path.join(dir, "ragon-admin");
+  fs.writeFileSync(
+    admin,
+    `#!/usr/bin/env bash\nset -euo pipefail\nexec ${JSON.stringify(PYTHON)} -I -c 'import sys; sys.path.insert(0, sys.argv[1]); sys.argv = ["ragon-admin", *sys.argv[2:]]; from dreamference.cli import main; main()' ${JSON.stringify(REPO)} "$@"\n`,
+    { mode: 0o755 },
+  );
+  return admin;
+}
+
+function setRealNightTimer(home: string, codexHome: string, window: string | null): void {
+  fs.mkdirSync(codexHome, { recursive: true });
+  execFileSync(
+    PYTHON,
+    [
+      "-I",
+      "-c",
+      [
+        "import subprocess, sys",
+        "sys.path.insert(0, sys.argv[1])",
+        "from dreamference.night_shift import NightShiftScheduler",
+        'NightShiftScheduler.systemctl = staticmethod(lambda args: subprocess.CompletedProcess(args, 0, "", ""))',
+        "NightShiftScheduler.lingering = classmethod(lambda cls: True)",
+        "ok = NightShiftScheduler.enable(sys.argv[2]) if sys.argv[2] else NightShiftScheduler.disable()",
+        "assert ok, 'NightShiftScheduler toggle failed'",
+      ].join("\n"),
+      REPO,
+      window ?? "",
+    ],
+    {
+      cwd: home,
+      env: { ...process.env, HOME: home, USERPROFILE: home, CODEX_HOME: codexHome },
+      stdio: ["ignore", "pipe", "pipe"],
+      timeout: 30_000,
+    },
+  );
+}
 
 describe("Night Shift for the Scheduled view", () => {
   it("reads the tasks newest first and the reports, and refuses a report name that leaves the folder", () => {
@@ -190,5 +233,53 @@ if (process.argv[4] === "list") {
     expect(await nightStatus(home, "linux", codex)).toEqual({ timer: "on", window: "01:30-06:15" });
     write("PAUSED");
     expect(await nightStatus(home, "linux", codex)).toEqual({ timer: "off", window: null });
+  });
+
+  it.runIf(process.platform === "linux")("calls the real ragon-admin night status --json on a scratch home with the timer on and off, and the chip follows", async () => {
+    const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "ragon-night-real-admin-")));
+    const codexHome = path.join(home, ".ragon");
+    const binDir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-night-real-bin-"));
+    try {
+      const admin = writeRealAdmin(binDir);
+
+      const initial = await nightStatus(home, "linux", codexHome, admin);
+      expect(initial).toEqual({ timer: "off", window: null });
+      expect(nightTimerChip(initial)).toEqual({
+        className: "night-timer off",
+        text: "Night Shift is off: queued tasks wait until Run now, or until it is turned on with ragon-admin night enable.",
+      });
+
+      setRealNightTimer(home, codexHome, "01:30-06:15");
+      const enabled = await nightStatus(home, "linux", codexHome, admin);
+      expect(enabled).toEqual({ timer: "on", window: "01:30-06:15" });
+      expect(nightTimerChip(enabled)).toEqual({
+        className: "night-timer on",
+        text: "Night Shift is on: it works through the queue every night, 01:30-06:15.",
+      });
+
+      // Even while an active automation sits on disk, a renamed status key in `night status --json` must fail, never fall back.
+      const renamedOn = nodeScript(binDir, "ragon-admin-renamed-on", 'console.log(JSON.stringify({ status: "on", window: "01:30-06:15" }));\n');
+      await expect(nightStatus(home, "linux", codexHome, renamedOn)).rejects.toThrow(/missing or invalid timer status/);
+
+      setRealNightTimer(home, codexHome, null);
+      const disabled = await nightStatus(home, "linux", codexHome, admin);
+      expect(disabled).toEqual({ timer: "off", window: null });
+      expect(nightTimerChip(disabled)).toEqual({
+        className: "night-timer off",
+        text: "Night Shift is off: queued tasks wait until Run now, or until it is turned on with ragon-admin night enable.",
+      });
+
+      const renamedOff = nodeScript(binDir, "ragon-admin-renamed-off", 'console.log(JSON.stringify({ status: "off", window: null }));\n');
+      await expect(nightStatus(home, "linux", codexHome, renamedOff)).rejects.toThrow(/missing or invalid timer status/);
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+      fs.rmSync(binDir, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it("refuses night status --json payloads whose timer key is renamed or invalid", () => {
+    expect(() => parseNightStatusJson(JSON.stringify({ status: "on", window: "01:00-07:00" }))).toThrow(/missing or invalid timer status/);
+    expect(() => parseNightStatusJson(JSON.stringify({ status: "off", window: null }))).toThrow(/missing or invalid timer status/);
+    expect(() => parseNightStatusJson(JSON.stringify({ timer: true, window: "01:00-07:00" }))).toThrow(/missing or invalid timer status/);
   });
 });

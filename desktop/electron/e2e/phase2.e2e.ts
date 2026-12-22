@@ -719,8 +719,8 @@ test("12 scheduled: Night Shift's inbox with an unread count, the queue, a task 
     await (await taskForm(page)).getByRole("button", { name: "Create" }).click();
     await expect(view.locator(".notice")).toContainText("Queued 20151017-0930");
     await view.getByRole("button", { name: "Drop" }).click();
-    // (`night every list` is Scheduled reading the repeating tasks, decision 7.)
-    await expect.poll(() => runs(home).filter((args) => args[0] === "night" && args[1] !== "every").map((args) => args.join(" "))).toEqual([
+    // (`night every list` and `night status --json` are Scheduled reading its tasks and timer, decision 7.)
+    await expect.poll(() => runs(home).filter((args) => args[0] === "night" && args[1] !== "every" && args[1] !== "status").map((args) => args.join(" "))).toEqual([
       "night add Update the changelog for 1.7", "night drop 20151016-2215",
     ]);
     // A finished run is unread until it is opened (DESKTOP §16 B41).
