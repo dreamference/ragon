@@ -179,6 +179,7 @@ _ARG_DISABLE: Final[str] = "disable"
 _ARG_DOCS: Final[str] = "docs"
 _ARG_EGRESS: Final[str] = "egress"
 _ARG_JSON_FLAG: Final[str] = "--json"
+_NIGHT_STATUS_JSON_ENV: Final[str] = "RAGON_NIGHT_STATUS_JSON"
 _ARG_ENABLE: Final[str] = "enable"
 _ARG_ENDPOINTS: Final[str] = "endpoints"
 _ARG_FETCH: Final[str] = "fetch"
@@ -2433,7 +2434,10 @@ class DreamferenceCLIController:
         night_status_parser = night_subparsers.add_parser(
             "status", help="Show the timer, the window and the queue of every repository"
         )
-        night_status_parser.add_argument("--json", action="store_true", help="Emit JSON output")
+        if os.environ.get(_NIGHT_STATUS_JSON_ENV) == "1":
+            night_status_parser.add_argument(
+                _ARG_JSON_FLAG, action="store_true", help="Emit JSON output"
+            )
         night_run_parser = night_subparsers.add_parser(
             "run", help="Work through the queue now, until the window ends"
         )
@@ -5025,7 +5029,8 @@ class DreamferenceCLIController:
         """Handles stdlib-only `night status --json` without full parser setup."""
         if raw_argv[:2] == [_ARG_NIGHT, _ARG_STATUS] and _ARG_JSON_FLAG in raw_argv[2:]:
             status_parser = argparse.ArgumentParser(prog="ragon-admin night status")
-            status_parser.add_argument(_ARG_JSON_FLAG, action="store_true")
+            if os.environ.get(_NIGHT_STATUS_JSON_ENV) == "1":
+                status_parser.add_argument(_ARG_JSON_FLAG, action="store_true")
             if status_parser.parse_args(raw_argv[2:]).json:
                 import json
 
@@ -5104,6 +5109,10 @@ class DreamferenceCLIController:
             and args.night_command == _ARG_STATUS
             and getattr(args, "json", False)
         ):
+            if os.environ.get(_NIGHT_STATUS_JSON_ENV) != "1":
+                parser.error(
+                    f"{_ARG_JSON_FLAG} requires {_NIGHT_STATUS_JSON_ENV}=1 for night status"
+                )
             import json
 
             from dreamference.night_shift import NightShiftScheduler
