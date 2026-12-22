@@ -593,6 +593,12 @@ jobs:
           bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
           export RAGON_BIN="$bin/ragon" RAGON_CONFORM_RAGON="$bin/ragon"
           python -m pytest tests/test_remote_control_t15.py -q -rs
+      - name: Test one Night Shift task against the built ragon
+        run: |
+          export RAGON_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
+          test -x "$RAGON_BIN"
+          bwrap --unshare-net --bind / / --dev /dev --proc /proc -- \
+            python -m pytest tests/test_night_shift.py::test_one_night_runs_the_release_agent_in_bubblewrap -q
       - name: Package
         run: |
           bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
