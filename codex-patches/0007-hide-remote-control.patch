@@ -1,8 +1,15 @@
-diff --git a/codex-rs/app-server-transport/src/transport/remote_control/protocol.rs b/codex-rs/app-server-transport/src/transport/remote_control/protocol.rs
 --- a/codex-rs/app-server-transport/src/transport/remote_control/protocol.rs
 +++ b/codex-rs/app-server-transport/src/transport/remote_control/protocol.rs
-@@ -284,2 +284,4 @@ pub(super) fn normalize_remote_control_base_url(remote_control_url: &str) -> io:
+@@ -284,2 +284,3 @@
          "https" if is_localhost(&host) || is_allowed_remote_control_chatgpt_host(&host) => {}
-+        // Ragon: and the one primary the launcher pinned (ragon-rs auth::PRIMARY_HOST_ENV).
 +        "https" if std::env::var("RAGON_PRIMARY_HOST").ok().as_deref() == remote_control_url.host_str() => {}
          "http" if is_localhost(&host) => {}
+@@ -289,2 +290,8 @@
++    if std::env::var_os("RAGON_DESKTOP_REMOTE").is_some() {
++        if is_allowed_remote_control_chatgpt_host(&host) {
++            return Err(map_scheme_error(()));
++        }
++        remote_control_url.set_path("/backend-api/desktop/");
++    }
+     Ok(remote_control_url)
+ }
