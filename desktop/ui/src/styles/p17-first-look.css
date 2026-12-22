@@ -7,4 +7,8 @@
 .status-line { display: flex; flex-direction: column; gap: 2px; padding: 6px 10px; font-size: 12.5px; }
 .status-line.warn strong { color: #c58a00; }
 .avatar-button .avatar { display: inline-flex; width: 24px; height: 24px; align-items: center; justify-content: center; border-radius: 50%; background: var(--accent-soft); color: var(--accent-text); font-size: 12px; font-weight: 600; }
+.avatar-menu .account-head { display: grid; grid-template-columns: 16px 1fr; column-gap: 8px; align-items: center; padding: 6px 10px; border-bottom: 1px solid var(--line); margin-bottom: 4px; }
+.account-head .avatar { display: inline-flex; width: 16px; height: 16px; align-items: center; justify-content: center; border-radius: 50%; background: var(--accent-soft); color: var(--accent-text); font-size: 10px; font-weight: 600; }
+.account-head .account-name { font-size: 14px; line-height: 18px; overflow-wrap: anywhere; }
+.account-head .account-detail { grid-column: 2; color: var(--muted); font-size: 13px; line-height: 17px; }
 .avatar-menu .account-line { padding: 6px 10px; color: var(--muted); font-size: 12.5px; border-bottom: 1px solid var(--line); margin-bottom: 4px; }

@@ -4,6 +4,7 @@
 
 import { useState } from "react";
 
+import { PickerCheck } from "./ComposerView";
 import { Icon } from "./icons";
 
 export interface StartProject {
@@ -80,13 +81,13 @@ export function StartRow(props: {
             {shown.length === 0 ? <p className="empty small">{props.projects.length === 0 ? "No projects yet." : "Nothing matches."}</p> : null}
             {shown.map((project) => (
               <button key={project.id} role="menuitemradio" aria-checked={project.id === props.project?.id} onClick={() => { close(); props.onChoose(project.id); }}>
-                <span className="picker-name">{project.name}</span>
+                <Icon name="folderTree" /><span className="picker-name">{project.name}</span><PickerCheck on={project.id === props.project?.id} />
               </button>
             ))}
             {props.onNewTaskInFolder ? (
-              <button role="menuitem" onClick={() => { close(); props.onNewTaskInFolder?.(); }}><Icon name="folder" size={12} /> New task in a folder…</button>
+              <button role="menuitem" onClick={() => { close(); props.onNewTaskInFolder?.(); }}><Icon name="folder" />New task in a folder…</button>
             ) : null}
-            <button role="menuitem" onClick={() => { close(); props.onNewProject(); }}><Icon name="plus" size={12} /> New project</button>
+            <button role="menuitem" onClick={() => { close(); props.onNewProject(); }}><Icon name="plus" />New project</button>
           </div>
         ) : null}
       </span>
@@ -99,7 +100,8 @@ export function StartRow(props: {
             <h3>Work in</h3>
             {locationRows({ worktree: props.mode !== null, nodes: props.nodes }).map((row) => (
               <button key={row.id} role="menuitemradio" aria-checked={row.id === (props.mode ?? "local")}
-                onClick={() => { close(); if (row.id.startsWith("node:")) props.onNode(row.id.slice(5)); else props.onMode(row.id as "local" | "worktree"); }}>{row.label}</button>
+                onClick={() => { close(); if (row.id.startsWith("node:")) props.onNode(row.id.slice(5)); else props.onMode(row.id as "local" | "worktree"); }}>
+                <Icon name={row.id === "worktree" ? "gitFork" : row.id === "local" ? "monitor" : "globe"} />{row.label}<PickerCheck on={row.id === (props.mode ?? "local")} /></button>
             ))}
           </div>
         ) : null}
