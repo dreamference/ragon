@@ -723,9 +723,6 @@ function onceValues(request: Request, raw: unknown): Record<string, string> | un
   ));
 }
 
-// Release switch for the Keys pane in the shared Web and Electron renderer.
-const ADMIN_KEY_MINT_IN_APP = import.meta.env.VITE_ADMIN_KEY_MINT === "1";
-
 /** Every action the shell presents on a page (the Ask reference's page side reads this list). */
 export const presentedActions = (): Action[] =>
   [summary, ...groupActions, ...backupActions, ...accountsActions, ...signinActions, ...forgeActions, ...developerActions, ...hostActions, ...sidecarsActions, ...keysActions, ...mountedActions, usage, ...settingsActions, ...nodePages];
@@ -962,7 +959,7 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
       ? String(nextInventory.primary)
       : nextNodes[0].id;
     actions = object(nextCatalogue.actions);
-    available = [...presentedActions(), ...(ADMIN_KEY_MINT_IN_APP && accounts ? [adminKeyMintAction] : [])].filter(
+    available = [...presentedActions(), ...(accounts ? [adminKeyMintAction] : [])].filter(
       action => Object.hasOwn(actions, action.id) && object(actions[action.id]).risk === action.risk,
     );
     available.push(...catalogueForms(actions, available, nextNodes));

@@ -76,8 +76,10 @@ async function answerWeb(fixture, request) {
   const url = new URL(request.url());
   const headers = request.headers();
   if (!url.pathname.startsWith("/api/admin/v1/")) {
-    assert.equal(request.method(), "POST");
-    return fixture.answer({ type: url.pathname.slice("/api/".length), ...request.postDataJSON() });
+    const message = request.method() === "GET" ? Object.fromEntries(url.searchParams) : request.postDataJSON();
+    if (url.pathname === "/api/admin/run" && message.action === "admin.key.mint"
+      && Object.hasOwn(message.inputs ?? {}, "scope")) return refused(400, "invalid_key_scope");
+    return fixture.answer({ type: url.pathname.slice("/api/".length), ...message });
   }
   const path = url.pathname.slice("/api/admin/v1".length);
   const body = request.method() === "GET" ? {} : request.postDataJSON();
@@ -2797,9 +2799,33 @@ function syntheticKeysAdmin({ mintCatalogue } = {}) {
   };
 }
 
-async function stubKeysRenderer(page, origin, host, fixture, wirePayloads) {
-  await page.exposeFunction("answerKeysAdmin", message => {
-    const out = fixture.answer(message);
+async function stubKeysRenderer(page, origin, host, fixture, wirePayloads, mintRequests) {
+  async function exchange(request) {
+    if (mintRequests && new URL(request.url()).pathname.endsWith("/admin-keys:mint")) {
+      mintRequests.push({
+        path: new URL(request.url()).pathname, method: request.method(),
+        body: request.postDataJSON(), stepUp: request.headers()["admin-step-up"],
+      });
+    }
+    return answerWeb(fixture, request);
+  }
+  let forwarder;
+  if (host === "electron" && mintRequests) {
+    const { AdminForwarder } = await server.ssrLoadModule("/@fs" +
+      new URL("../../../electron/src/admin-forward.ts", import.meta.url).pathname);
+    forwarder = new AdminForwarder(async () => ({
+      url: "https://primary.example", nodeId: PRIMARY, token: "sample-session",
+    }), async request => {
+      const { status, body } = await exchange({
+        url: () => request.url, method: () => request.method,
+        headers: () => Object.fromEntries(Object.entries(request.headers).map(([name, value]) => [name.toLowerCase(), value])),
+        postDataJSON: () => JSON.parse(request.body),
+      });
+      return { status, body: JSON.stringify(body) };
+    }, async () => "sample-ca");
+  }
+  await page.exposeFunction("answerKeysAdmin", async message => {
+    const out = forwarder ? await forwarder.forward(message) : fixture.answer(message);
     wirePayloads.push(JSON.stringify(out));
     return out;
   });
@@ -2809,7 +2835,7 @@ async function stubKeysRenderer(page, origin, host, fixture, wirePayloads) {
     if (url.origin !== origin) return route.abort();
     if (url.pathname === "/ragon/v1/users/me") return route.fulfill({ json: { role: "admin", username: "ana" } });
     if (url.pathname.startsWith("/api/admin/") && host === "web") {
-      const { status, body } = await answerWeb(fixture, request);
+      const { status, body } = await exchange(request);
       wirePayloads.push(JSON.stringify(body));
       return route.fulfill({ status, json: body });
     }
@@ -2959,15 +2985,11 @@ for (const host of ["web", "electron"]) {
     const mintLabel = "Create Admin API key";
     const mintCalls = () => fixture.runCalls.filter(call => call.action === "admin.key.mint");
     try {
-      await stubKeysRenderer(page, origin, host, fixture, []);
-      const enabled = process.env.VITE_ADMIN_KEY_MINT === "1";
+      const mintRequests = [];
+      await stubKeysRenderer(page, origin, host, fixture, [], mintRequests);
       await page.goto(`${origin}/?admin=keys`);
       await page.getByText("ops-audit", { exact: true }).waitFor();
       const form = page.getByRole("region", { name: mintLabel });
-      if (!enabled) {
-        assert.equal(await form.count(), 0, "the default switch hides the mint form");
-        return;
-      }
 
       await page.getByLabel("Target node").selectOption(MEMBER);
       await page.getByText(`Verified node UUID: ${MEMBER}`).waitFor();
@@ -2999,7 +3021,14 @@ for (const host of ["web", "electron"]) {
       const confirm = confirmation.getByRole("button", { name: `${mintLabel} on Primary`, exact: true });
       assert.equal(await confirm.isDisabled(), true);
       assert.equal(mintCalls().length, 0);
-      await confirmation.locator('input[type="password"]').fill("sample-proof");
+      const password = confirmation.locator('input[type="password"]');
+      await password.fill("wrong-proof");
+      await confirm.click();
+      await confirmation.getByRole("alert").getByText(/password was not accepted/).waitFor();
+      assert.equal(await password.inputValue(), "");
+      assert.equal(mintCalls().length, 0);
+      assert.equal(mintRequests.length, 0);
+      await password.fill("sample-proof");
       await confirm.click();
 
       const once = page.getByRole("dialog", { name: "Shown once" });
@@ -3009,6 +3038,15 @@ for (const host of ["web", "electron"]) {
         node: PRIMARY, action: "admin.key.mint",
         inputs: { name: "sample-minted-key", actions: ["cert.list", "node.user.remove"], expires: "90d", scope: "admin" },
       }]);
+      assert.equal(mintRequests.length, 1);
+      const [mintRequest] = mintRequests;
+      assert.equal(mintRequest.method, "POST");
+      assert.equal(mintRequest.path, `/api/admin/v1/nodes/${PRIMARY}/admin-keys:mint`);
+      assert.match(mintRequest.stepUp, /^keys-step-/);
+      assert.deepEqual(mintRequest.body, {
+        ...mintCalls()[0].inputs,
+        confirm: { action: "admin.key.mint", nodeId: PRIMARY, target: "sample-minted-key" },
+      });
       await once.getByRole("button", { name: "Close", exact: true }).click();
       assert.equal((await page.locator("body").innerText()).includes(fixture.MINTED_VALUE), false);
       await page.getByText("sample-minted-key", { exact: true }).waitFor();
