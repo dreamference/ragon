@@ -72,6 +72,10 @@ setup(
             "pypdfium2==5.15.2; sys_platform != 'win32' or platform_machine != 'ARM64'",
             "reportlab==5.1.2",
             "markdown>=3.7",
+            # The terminal tests of the built `ragon` (tests/test_ragon_node_slash.py and the
+            # slash-command suite).
+            "pexpect>=4.9; sys_platform != 'win32'",
+            "pyte>=0.8.2; sys_platform != 'win32'",
         ],
         # The vendor's Python SDK, unmodified: tests/test_gate_sdk_compat.py (AUTH §18). Never in the node venv.
         "sdk": ["openai>=2.0"],
