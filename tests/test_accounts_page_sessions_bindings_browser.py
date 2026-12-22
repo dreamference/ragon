@@ -1,7 +1,7 @@
-"""The shipped web server's Account page: sessions, driven in a real browser.
+"""The shipped web server's Account page: sessions and phone pairing, driven in a real browser.
 
-Audit surface "Web Account page": session revoke (one, then all, verified against a second session).
-The web server is the candidate's own `ragon web serve`; its account
+Audit surface "Web Account page": session revoke (one, then all, verified against a second session)
+and phone pairing / unlink. The web server is the candidate's own `ragon web serve`; its account
 adapter forwards to a real accounts service (the Python one, with its real store) that this test runs
 in-process. The browser reads and clicks the page; every outcome is read from the accounts store.
 
@@ -26,6 +26,7 @@ from pathlib import Path
 import pytest
 
 from dreamference.accounts import AccountsJwt, AccountsOauth, AccountsService, AccountsStore
+from dreamference.accounts.accounts_bindings import AccountsBindings
 
 DRIVER = Path(__file__).with_name("account_sessions_bindings_driver.js")
 RAGON = os.environ.get("RAGON_E2E_RAGON", "")
@@ -163,3 +164,18 @@ def test_revoke_all_ends_every_session_including_this_browsers(stack):
     assert not store.refresh_token_valid(other)
     assert _alice_sessions(store) == []
     assert store.refresh_token_valid(bystander)
+
+
+def test_a_phone_paired_with_the_code_the_page_shows_is_listed_and_unlinks(stack):
+    store = stack["store"]
+    drive(stack, "signin")
+    shown = drive(stack, "pair", KIND="telegram")["shown"]
+    code = shown.split()[-1]
+    user = store.user_by_name("alice")
+    # The chat bridge redeems the code the page displayed: it must be a real, pending code of alice.
+    AccountsBindings(store).redeem(code, "telegram", "4242")
+    listed = drive(stack, "bindings")["bindings"]
+    assert len(listed) == 1 and "telegram" in listed[0] and "4242" in listed[0], listed
+    assert [b["chat_identity"] for b in AccountsBindings(store).list(user["user_id"])] == ["4242"]
+    drive(stack, "unlink", KIND="telegram")
+    assert AccountsBindings(store).list(user["user_id"]) == []
