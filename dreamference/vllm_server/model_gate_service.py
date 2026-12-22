@@ -133,6 +133,7 @@ METHOD_GET: Final[str] = "GET"
 METHOD_HEAD: Final[str] = "HEAD"
 METHOD_OPTIONS: Final[str] = "OPTIONS"
 RESPONSES_PATH: Final[str] = "/v1/responses"
+CLAUDE_PATHS: Final[tuple[str, ...]] = ("/v1/messages", "/v1/models")
 STATE_CLOSED: Final[str] = "closed"
 KEY_PAUSED_UNTIL: Final[str] = "paused_until"
 FRAMING_CHUNKED: Final[str] = "chunked"
@@ -381,6 +382,7 @@ class ModelGateService:
         self.cloud = GateCloud(state_dir)
         self.cloud.note_restart()
         self.cloud_jobs: set[asyncio.Future[Any]] = set()
+        self.claude: Any = None  # the Claude routes, loaded on their first request
         self.ids: list[str] = []
         self.ids_at = 0.0
 
@@ -1242,7 +1244,10 @@ class ModelGateService:
                 return
             method, path, headers = request
             state = self.state(self.state_dir)
-            if await self.answer_here(reader, writer, request, (peer_address, state, head)):
+            context = (peer_address, state, head)
+            if await self.answer_here(reader, writer, request, context) or await self.answer_claude(
+                reader, writer, request, context
+            ):
                 return
             framing = self.framing(headers)
             admitted = await self.admit(
@@ -1417,6 +1422,47 @@ class ModelGateService:
             (decision.target, decision.ticket),
             (config, decision.receipt),
         )
+
+    async def answer_claude(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        request: tuple[str, str, list[tuple[bytes, bytes]]],
+        context: tuple[str, dict[str, Any], bytes],
+    ) -> bool:
+        """Answers a Claude client while `[features] claude_api` is on (RAGON_CLAUDE_API §2).
+
+        The switch is read, and the adapter loaded, only for a path such a client uses; with it
+        off every request goes on as before.
+
+        Args:
+            reader: The client's stream.
+            writer: The client's writer.
+            request: Method, path and headers.
+            context: The client's address, the gate's state and the raw head.
+
+        Returns:
+            bool: True when the request was answered here.
+        """
+        method, path, headers = request
+        if not path.startswith(CLAUDE_PATHS) or method == METHOD_OPTIONS:
+            return False
+        if (self.read_json(Path(self.state_dir) / NODE_FILE) or {}).get("claude_api") is not True:
+            return False
+        if self.claude is None:
+            self.claude = self.load_claude().ModelGateClaudeRoute(self)
+        if not self.claude.applies(method, path, headers):
+            return False
+        await self.claude.answer(reader, writer, request, context)
+        return True
+
+    @classmethod
+    def load_claude(cls) -> Any:  # noqa: ANN401 - the module, loaded only while the switch is on
+        """The Claude routes' module, imported on first use so a gate without it still starts."""
+        try:
+            return importlib.import_module("dreamference.vllm_server.model_gate_claude_route")
+        except ImportError:
+            return importlib.import_module("model_gate_claude_route")
 
     @classmethod
     def load_router(cls) -> Any:  # noqa: ANN401 - the module, loaded only for a primary that asks for the router
@@ -2254,6 +2300,21 @@ class ModelGateService:
                 head_only=method == METHOD_HEAD,
             )
             return None
+        return self.note_caller(outcome, (method, path, peer_address, headers))
+
+    def note_caller(
+        self, outcome: dict[str, Any], request: tuple[str, str, str, list[tuple[bytes, bytes]]]
+    ) -> tuple[str, str | None]:
+        """Logs who a request is from, once let through, and counts one without a credential.
+
+        Args:
+            outcome: The credential check's answer.
+            request: Method, path, peer address and headers.
+
+        Returns:
+            tuple: What `authenticate` answers: the display name and the account subject.
+        """
+        method, path, peer_address, headers = request
         user = outcome["user"]
         if user is None:
             return "", None
