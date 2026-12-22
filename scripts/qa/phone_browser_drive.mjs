@@ -1052,18 +1052,26 @@ async function collectOverlayPageLoadEvidence(page, req) {
       );
     }
 
-    const signinResp = await signInWithAccount(page, baseUrl, req);
-    const signinHeaders = await signinResp.allHeaders();
-    if (signinHeaders["referrer-policy"] !== "no-referrer") {
-      throw new Error(
-        `Expected Referrer-Policy: no-referrer on overlay /signin, got ${signinHeaders["referrer-policy"] || "(absent)"}`,
-      );
+    // The locked web page requests a browser-device cookie and attaches the session.
+    // The standalone /signin page can attach an app session but cannot unlock a browser.
+    await page.locator("#signin:not([hidden])").waitFor({ state: "visible", timeout: 20_000 });
+    await page.locator("#username").fill(req.username);
+    await page.locator("#password").fill(req.password);
+    const post = (path) => page.waitForResponse(
+      (resp) => resp.url() === `${baseUrl}/api/admin/v1/access/${path}` &&
+        resp.request().method() === "POST",
+      { timeout: 20_000 },
+    );
+    const attached = post("session").catch(() => null);
+    const [login] = await Promise.all([post("logins"), page.locator("#do-signin").click()]);
+    if (login.status() !== 200) {
+      throw new Error(`Browser sign-in refused (HTTP ${login.status()})`);
     }
-    await Promise.all([
-      page.waitForURL((url) => url.pathname === "/", { timeout: 30_000 }),
-      page.locator('#done a[href="/"]').click(),
-    ]);
-    await page.waitForLoadState("domcontentloaded");
+    const session = await attached;
+    if (!session || session.status() !== 200) {
+      throw new Error(`Browser session attach failed (HTTP ${session ? session.status() : 0})`);
+    }
+    await page.locator("html:not([data-unpaired])").waitFor({ state: "attached", timeout: 20_000 });
 
     const homeResp = await page.goto(`${baseUrl}/`, {
       waitUntil: "domcontentloaded",
