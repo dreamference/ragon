@@ -164,6 +164,7 @@
 /ragon-rs/automations-cli/tests/enable.rs        @dreamference/agent
 /ragon-rs/automations-sched/src/service.rs       @dreamference/agent
 /ragon-rs/automations-sched/tests/service.rs     @dreamference/agent
+/ragon-rs/automations-runner/tests/scheduled_app_server.rs @dreamference/agent
 /ragon-rs/desk/                                  @dreamference/agent
 /ragon-rs/tests/no_codex_signin.rs                @dreamference/agent
 /scripts/qa/post_build_no_codex_signin.sh          @dreamference/agent
