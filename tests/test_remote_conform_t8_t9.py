@@ -12,7 +12,7 @@ import asyncio
 import base64
 
 import pytest
-from remote_conform import binary, first_difference, normalize
+from remote_conform import first_difference, normalize, server_binary
 from remote_conform_runs import direct, gated
 from test_model_gate_session_ws import quiet, signed_in  # noqa: F401 - fixtures
 
@@ -84,13 +84,13 @@ async def unread_answers(attach, home, model):
 
 
 def test_t8_a_flood_gets_the_overload_answer_as_on_loopback(tmp_path, quiet, signed_in):  # noqa: F811
-    want, got = run_both(binary("codex"), tmp_path, flood)
+    want, got = run_both(server_binary(), tmp_path, flood)
     assert want["overload_code"] == [OVERLOADED], "the flood must overload Codex itself"
     assert got == want, (want, got)
 
 
 def test_t8_unread_answers_end_as_on_loopback(tmp_path, quiet, signed_in):  # noqa: F811
-    want, got = run_both(binary("codex"), tmp_path, unread_answers)
+    want, got = run_both(server_binary(), tmp_path, unread_answers)
     assert got == want, (want, got)
     assert want["other_client_ok"]
 
@@ -131,7 +131,7 @@ async def files_and_exec(attach, home, model):
 
 
 def test_t9_files_and_exec_answer_the_same_through_the_front_door(tmp_path, quiet, signed_in):  # noqa: F811
-    want, got = run_both(binary("codex"), tmp_path, files_and_exec)
+    want, got = run_both(server_binary(), tmp_path, files_and_exec)
     methods = [step[0] for step in want]
     assert methods.count("command/exec") == 3 and methods.count("fs/readFile") == 2
     assert first_difference(got, want) is None, first_difference(got, want)
