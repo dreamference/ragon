@@ -530,3 +530,15 @@ Built: the minimal image search and voice of §6 and §7 (the user's decision).
   - Not run against the real sidecar.
 - **Verified:** the Python suite, 907 passed, 91 skipped, with the same one failure from the environment. One run also failed `test_night_shift.py::…bundled_ragon…`, a timing race on a loaded machine; it passed on three reruns and on the full rerun. No Rust or front-end code changed in this part.
 
+
+## 20. The typed reply of the Ask Ragon box
+
+The Ask Ragon box of Admin mode (`ragon-rs/web/src/admin/ask/typed.rs`) can ask the model for a typed reply. The switch is `[features] ask_typed_reply` in the user's configuration, off by default and read on each question. It works in advisor mode only; where Ask acts (`RAGON_ASK_ACTING=1`), and with the switch off, the request and the second pass (`[ask] self_check`) are unchanged.
+
+- **The request.** The one call sends a JSON schema as `response_format`. `kind` comes first: `answer`, `open`, `clarify`, `change` or `refuse`. The other fields are lists of what the model was shown: the facts, controls and actions of its context, the installed pages and the fleet's nodes. The reply format is added after the box's own instructions, and the session's earlier answers are shown in the same shape.
+- **The check.** The server may ignore a schema, so Rust checks each reply: its shape, its kind against a plain question, and every fact, page, control, action and node it names. The rules of the untyped reply (secrets, refusals, destinations) are applied to it as well.
+- **A change.** The model names only the action and the node. The box writes the advice and the link, and asks for no input.
+- **One more attempt.** A reply that breaks a rule is asked for once more with the reasons, for at most 5 seconds. It takes the place of the second pass, whose model verdict on a cited fact is not asked for here.
+- **Failure.** A reply that still breaks a rule is not shown. The administrator gets one fixed sentence and the link to the Admin page in view, and the session keeps nothing of it. An answer that only lacks a citation is asked for again and then shown.
+- **A server that refuses the schema** (HTTP 400) is asked again without it, and the reply is checked the same way.
+- **The log.** A reply that broke a rule leaves one line with codes, counters and the added time, never the words or the reply.
