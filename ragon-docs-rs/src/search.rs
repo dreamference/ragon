@@ -587,6 +587,98 @@ mod tests {
     }
 
     #[test]
+    fn pinned_model_ranks_the_relevant_page_first() -> Result<()> {
+        use crate::embed::{ModelTokenizer, OnnxEmbedder};
+        use crate::extract::{Event, Extracted, Unit};
+        use std::io::Write;
+
+        let (Some(model), Some(lib)) = (
+            std::env::var_os("RAGON_DOCS_MODEL_DIR").map(PathBuf::from),
+            std::env::var_os("RAGON_DOCS_LIB_DIR").map(PathBuf::from),
+        ) else {
+            eprintln!("skipped: set RAGON_DOCS_MODEL_DIR and RAGON_DOCS_LIB_DIR");
+            return Ok(());
+        };
+        let embedder = OnnxEmbedder::load(&model, &lib, 2)?;
+        let tokenizer = ModelTokenizer::load(&model)?;
+        let dir = tempfile::tempdir()?;
+        let db = dir.path().join("manuals.db");
+        let events = dir.path().join("extract.jsonl");
+        let mut output = std::fs::File::create(&events)?;
+        let conn = store::open_rw(&db)?;
+        for (page, path, text) in [
+            (
+                1,
+                "manual-a.pdf",
+                "Prune rose bushes in late winter. Cut dead stems above an outward-facing bud.",
+            ),
+            (
+                2,
+                "manual-b.pdf",
+                "To change a flat tyre, loosen the lug nuts, jack up the vehicle and fit the spare wheel.",
+            ),
+        ] {
+            conn.execute(
+                "INSERT INTO documents(id, path, kind, size, mtime_ns, status, title) VALUES (?1, ?2, 'pdf', 100, 1, 'pending', '')",
+                rusqlite::params![page, path],
+            )?;
+            serde_json::to_writer(
+                &mut output,
+                &Event::Done {
+                    id: i64::from(page),
+                    result: Extracted {
+                        pages: Some(page),
+                        units: vec![Unit {
+                            loc: format!("p.{page}"),
+                            page: Some(page),
+                            line_first: None,
+                            line_last: None,
+                            heading: String::new(),
+                            group: None,
+                            text: text.into(),
+                        }],
+                        ..Extracted::default()
+                    },
+                },
+            )?;
+            writeln!(output)?;
+        }
+        drop(conn);
+        drop(output);
+        assert_eq!(
+            crate::index::index_worker(
+                "manuals",
+                &db,
+                &events,
+                &embedder,
+                &tokenizer,
+                &mut Vec::new()
+            )?,
+            (2, 2)
+        );
+        let mut searcher = Searcher {
+            opened: vec![Opened {
+                collection: Collection::new("manuals", dir.path().into()),
+                conn: store::open_ro(&db)?.expect("indexed collection"),
+                vectors: None,
+                stamp: stamp(&db),
+            }],
+            ..Searcher::default()
+        };
+        let query = "Replacing punctured tires";
+        let filters = Filters::default();
+        let weight = crate::config::Settings::default().bm25_weight;
+        assert!(searcher
+            .search(query, 1, &filters, None, weight)?
+            .hits
+            .is_empty());
+        let answer = searcher.search(query, 1, &filters, Some(&embedder), weight)?;
+        let hit = answer.hits.first().expect("expected a semantic match");
+        assert_eq!((hit.rel.as_str(), hit.page), ("manual-b.pdf", Some(2)));
+        Ok(())
+    }
+
+    #[test]
     fn overlap_is_dropped_when_chunks_are_joined() {
         let a = "one\ntwo\nthe shared tail line here";
         let b = "the shared tail line here\nthree";
