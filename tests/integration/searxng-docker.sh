@@ -28,24 +28,27 @@ cleanup() {
 }
 trap cleanup EXIT
 
-mkdir -p "$test_home/.config/searxng"
-# The image may change ownership of the bind mount. The enclosing home is private.
-chmod ugo+w "$test_home/.config/searxng"
-cat > "$test_home/.config/searxng/settings.yml" <<YAML
-use_default_settings:
-  engines:
-    keep_only: [ci demo]
-server:
-  secret_key: "$(python -c 'import secrets; print(secrets.token_hex(32))')"
-  limiter: false
-search:
-  formats: [html, json]
-engines:
-  - name: ci demo
-    engine: demo_offline
-    shortcut: ci
-    disabled: false
-YAML
+configure_offline_engine() {
+    # Use the settings written on the first CLI start. Replace only the
+    # engine selection, so the HTTP request still tests the default formats.
+    local settings=/etc/searxng/settings.yml
+    docker exec "$container_id" cat "$settings" |
+        python -c '
+import sys
+
+import yaml
+
+settings = yaml.safe_load(sys.stdin)
+settings["use_default_settings"]["engines"] = {"keep_only": ["ci demo"]}
+settings["engines"] = [
+    {"name": "ci demo", "engine": "demo_offline", "shortcut": "ci", "disabled": False}
+]
+yaml.safe_dump(settings, sys.stdout)
+' > "$test_home/offline.yml"
+    docker exec --user 0 -i "$container_id" sh -c 'cat > "$1"' sh "$settings" \
+        < "$test_home/offline.yml"
+    docker restart "$container_id" >/dev/null
+}
 
 assert_loopback() {
     docker inspect --format '{{json .NetworkSettings.Ports}}' "$container" |
@@ -65,11 +68,16 @@ sys.exit(f"Expected a single IPv4 loopback publication on port 8888, found {port
 }
 
 assert_search() {
-    curl --ipv4 --noproxy '*' --fail --silent --show-error \
+    local status
+    if ! status=$(curl --ipv4 --noproxy '*' --fail --silent --show-error \
         --retry 20 --retry-connrefused --retry-max-time 45 --max-time 5 \
+        --output "$test_home/search.json" --write-out '%{http_code}' \
         --get 'http://localhost:8888/search' \
         --data-urlencode 'q=ci-fixture' --data-urlencode 'format=json' \
-        --data-urlencode 'engines=ci demo' > "$test_home/search.json"
+        --data-urlencode 'engines=ci demo'); then
+        echo "SearXNG JSON search failed (HTTP $status)." >&2
+        return 1
+    fi
     python - "$test_home/search.json" <<'PY'
 import json
 import sys
@@ -91,6 +99,7 @@ if [[ "$policy" != unless-stopped ]]; then
     exit 1
 fi
 assert_loopback
+configure_offline_engine
 assert_search
 echo "SearXNG answered on loopback before the Docker restart."
 
