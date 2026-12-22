@@ -1,4 +1,4 @@
-"""The launcher's macOS test row (.github/workflows/launcher-macos.yml): read, never run.
+"""Check the launcher's hosted and nightly macOS test paths.
 
 It must run the launcher's and the supervisor's tests in the Codex export, on GitHub's own runner
 (a pull request never reaches a self-hosted one), and only when the repository variable asks.
@@ -6,8 +6,12 @@ It must run the launcher's and the supervisor's tests in the Codex export, on Gi
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 from pathlib import Path
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -49,3 +53,52 @@ def test_it_tests_the_launcher_and_the_supervisor_in_the_export_never_in_codex()
 
 def test_the_workflow_has_read_only_permissions():
     assert workflow()["permissions"] == {"contents": "read"}
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the macOS nightly script uses POSIX bash")
+def test_nightly_provisions_the_live_accounts_fixture(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Run the nightly build step with stand-ins for Git, the export, pip and Cargo."""
+    state = tmp_path / "nightly state"
+    (state / "clone" / ".git").mkdir(parents=True)
+    export = state / "export"
+    export.mkdir()
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    python = state / "venv" / "bin" / "python"
+    python.parent.mkdir(parents=True)
+
+    stubs = {
+        bin_dir / "git": 'if [[ "$*" == *" rev-parse "* ]]; then echo 12345678; fi\n',
+        python: """
+if [[ "$*" == "-m pip install argon2-cffi cryptography" ]]; then
+    touch "$MAC_NIGHTLY_DIR/dependencies-ready"
+elif [[ "$1" == "-" ]]; then
+    printf 'export RAGON_EXPORT=%q\\n' "$MAC_NIGHTLY_DIR/export" > "$2"
+else
+    exit 2
+fi
+""",
+        bin_dir / "cargo": """
+set -eu
+[[ "$PWD" == "$MAC_NIGHTLY_DIR/export" ]]
+[[ "${RAGON_TEST_PYTHONPATH:-}" == "$MAC_NIGHTLY_DIR/clone" ]]
+[[ "${RAGON_TEST_PYTHON:-}" == "$MAC_NIGHTLY_DIR/venv/bin/python" ]]
+[[ -f "$MAC_NIGHTLY_DIR/dependencies-ready" ]]
+echo "fixture ready"
+""",
+    }
+    for path, body in stubs.items():
+        path.write_text("#!/bin/bash\n" + body)
+        path.chmod(0o755)
+    monkeypatch.setenv("PATH", str(bin_dir) + os.pathsep + os.environ["PATH"])
+    monkeypatch.setenv("MAC_NIGHTLY_DIR", str(state))
+    monkeypatch.delenv("RAGON_TEST_PYTHON", raising=False)
+    monkeypatch.delenv("RAGON_TEST_PYTHONPATH", raising=False)
+    script = ROOT / "scripts" / "qa" / "mac_nightly_launcher.sh"
+    subprocess.run(["bash", str(script), "--inner"], check=True, timeout=10)
+
+    (log,) = (state / "logs").glob("run-*.log")
+    output = log.read_text()
+    assert "fixture ready\nINNER-RC=0\n" in output, output

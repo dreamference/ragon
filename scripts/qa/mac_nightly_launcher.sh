@@ -54,6 +54,14 @@ inner() {
     COMMIT="$(git -C clone rev-parse --short=8 HEAD)"
     echo "commit $COMMIT"
 
+    # Live launcher tests start the accounts service from this checkout using the nightly venv.
+    export RAGON_TEST_PYTHONPATH="$DIR/clone"
+    export RAGON_TEST_PYTHON="$DIR/venv/bin/python"
+    "$RAGON_TEST_PYTHON" -m pip install argon2-cffi cryptography || {
+        echo "accounts fixture dependency install failed"
+        return 2
+    }
+
     # The export and V8 (the same two builder calls as the workflow), in the venv's Python 3.12.
     ENVF="$DIR/export-env.sh"
     PYTHONPATH="$DIR/clone" "$DIR/venv/bin/python" - "$ENVF" <<'PY' || { echo "the export failed"; return 2; }
@@ -130,7 +138,7 @@ fi
 first="$(grep -a -m1 -E '^test .* \.\.\. FAILED' "$LOG" | sed -E 's/^test (.*) \.\.\. FAILED/\1/')"
 [ -n "$first" ] && first="test $first"
 [ -z "$first" ] && first="$(grep -a -m1 -E '^error(\[E[0-9]+\])?:' "$LOG" | cut -c1-160)"
-[ -z "$first" ] && first="$(grep -a -m1 -E 'git .* failed|export failed|V8 failed|submodule failed' "$LOG" | cut -c1-120)"
+[ -z "$first" ] && first="$(grep -a -m1 -E 'git .* failed|export failed|V8 failed|submodule failed|accounts fixture dependency install failed' "$LOG" | cut -c1-120)"
 [ -z "$first" ] && first="rc ${irc:-?}, see the log"
 result fail "$first"
 exit 1
