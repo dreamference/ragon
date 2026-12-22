@@ -5,7 +5,7 @@ same app-server on a Unix socket; the summaries must be equal ("same as on loopb
 connection with requests and leaves a large answer unread; T9 runs `fs/*`, `command/exec` and
 `process/spawn` and compares every answer after ids, times and paths are normalized.
 Needs RAGON_CONFORM_CODEX (tests/remote_conform.py). The PTY proof also needs the built
-release candidate named by RAGON_CONFORM_RAGON.
+release candidate named by RAGON_CONFORM_RAGON, and so do the stdin cases.
 """
 
 import asyncio
@@ -223,3 +223,89 @@ def test_spawned_pty_resize_matches_the_pinned_server(tmp_path, quiet, signed_in
     got = asyncio.run(gated(candidate, tmp_path, spawned_pty_sizes))
     assert want[0] == [b"24 80", b"41 113"], want
     assert got == want, (want, got)
+
+
+
+async def pipe_stdin(attach, home, _model):
+    """Write and close the owner's pipe after a second connection is refused."""
+    owner = await attach()
+    peer = await attach()
+    for client in (owner, peer):
+        assert "result" in await client.initialize(experimental_api=True)
+
+    handle = {"processHandle": "stdin-echo"}
+    spawn = await owner.call(
+        "process/spawn",
+        {
+            **handle,
+            "command": ["cat"],
+            "cwd": str(home),
+            "streamStdin": True,
+            "timeoutMs": 10_000,
+        },
+    )
+    assert spawn.get("result") == {}, spawn
+
+    refused = await peer.call(
+        "process/writeStdin",
+        {**handle, "deltaBase64": base64.b64encode(b"peer\n").decode(), "closeStdin": True},
+    )
+    assert refused.get("error") == {
+        "code": -32600,
+        "message": 'no active process for process handle "stdin-echo"',
+    }, refused
+
+    payload = "release-stdin-893\nsecond line\n"
+    written = await owner.call(
+        "process/writeStdin",
+        {**handle, "deltaBase64": base64.b64encode(payload.encode()).decode()},
+    )
+    assert written.get("result") == {}, written
+    closed = await owner.call("process/writeStdin", {**handle, "closeStdin": True})
+    assert closed.get("result") == {}, closed
+
+    exit_event = next(
+        (
+            message
+            for direction, message in owner.log
+            if direction == "in" and message.get("method") == "process/exited"
+        ),
+        None,
+    )
+    if exit_event is None:
+        exit_event = await owner.until("process/exited")
+    exited = exit_event["params"]
+    assert exited["processHandle"] == handle["processHandle"]
+    assert exited["exitCode"] == 0, exited
+    assert exited["stdout"] == payload, exited
+    assert exited["stderr"] == "", exited
+    assert "result" in await peer.call("fs/getMetadata", {"path": str(home)})
+    assert all(
+        not message.get("method", "").startswith("process/")
+        for direction, message in peer.log
+        if direction == "in"
+    ), peer.log
+
+
+async def stdin_without_opt_in(attach, home, _model):
+    """A default client can still execute a command and cannot use experimental stdin."""
+    client = await attach()
+    assert "result" in await client.initialize()
+    refused = await client.call(
+        "process/writeStdin", {"processHandle": "stdin-echo", "closeStdin": True}
+    )
+    assert refused.get("error") == {
+        "code": -32600,
+        "message": "process/writeStdin requires experimentalApi capability",
+    }, refused
+    command = await client.call("command/exec", {"command": ["echo", "legacy"], "cwd": str(home)})
+    assert command["result"]["exitCode"] == 0, command
+    assert command["result"]["stdout"] == "legacy\n", command
+
+
+def test_t9_remote_stdin_is_echoed_and_connection_scoped(tmp_path, quiet, signed_in):  # noqa: F811
+    asyncio.run(gated(binary("ragon"), tmp_path, pipe_stdin))
+
+
+def test_t9_remote_stdin_requires_opt_in(tmp_path, quiet, signed_in):  # noqa: F811
+    asyncio.run(gated(binary("ragon"), tmp_path, stdin_without_opt_in))

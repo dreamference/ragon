@@ -353,12 +353,14 @@ class Rpc:
             if message.get("method") == method:
                 return message
 
-    async def initialize(self) -> dict:
+    async def initialize(self, *, experimental_api: bool | None = None) -> dict:
         reply = await self.call(
             "initialize",
             {
                 "clientInfo": {"name": "conform", "title": None, "version": "0"},
-                "capabilities": None,
+                "capabilities": (
+                    None if experimental_api is None else {"experimentalApi": experimental_api}
+                ),
             },
         )
         await self.send({"method": "initialized"})
