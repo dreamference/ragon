@@ -148,7 +148,14 @@ def test_the_model_calls_an_mcp_tool_by_its_flat_name_and_reads_the_result(serve
         "NO_COLOR": "1",
     }
     run = subprocess.run(
-        [RAGON, "exec", "--skip-git-repo-check", "-s", "read-only", "What does widget alpha weigh?"],
+        [
+            RAGON,
+            "exec",
+            "--skip-git-repo-check",
+            "-s",
+            "read-only",
+            "What does widget alpha weigh?",
+        ],
         cwd=work,
         env=env,
         capture_output=True,
@@ -160,7 +167,9 @@ def test_the_model_calls_an_mcp_tool_by_its_flat_name_and_reads_the_result(serve
 
     received = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
     calls = [m["params"] for m in received if m.get("method") == "tools/call"]
-    assert [(c["name"], c["arguments"]) for c in calls] == [(TOOL, {"name": "alpha"})], run.stderr[-3000:]
+    assert [(c["name"], c["arguments"]) for c in calls] == [(TOOL, {"name": "alpha"})], run.stderr[
+        -3000:
+    ]
 
     offered = [t for t in Model.bodies[0]["tools"] if t.get("name") == TOOL]
     assert [t["type"] for t in offered] == ["function"], "the tool is offered under its flat name"
