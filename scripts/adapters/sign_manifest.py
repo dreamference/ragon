@@ -79,9 +79,14 @@ LAYOUT_DEPTH: Final[int] = 4  # adapters/<name>/<version>/manifest.json
 # Hugging Face keeps a file above 10 MB in LFS, with its sha256 in the metadata; anything smaller
 # than that is downloaded to be hashed, and a non-LFS file larger than this is refused.
 SMALL_FILE_LIMIT: Final[int] = 10 * 1024 * 1024
+DESIGNATED_SCRATCH_REPO: Final[str] = f"{DREAMFERENCE_HF_ORG}/adapter-sign-scratch"
 SIGN_TIMEOUT_S: Final[float] = 60.0
 KEY_MODE: Final[int] = 0o600
 TOKEN_ENV: Final[str] = "HF_ADAPTER_TOKEN"
+SCRATCH_TOKEN_ENV: Final[str] = "HF_ADAPTER_SCRATCH_TOKEN"
+RELEASE_KEY_ENV: Final[str] = "RELEASE_SIGNING_KEY"
+FIXTURE_COMMAND: Final[str] = "fixture"
+CATALOG_COMMAND: Final[str] = "catalog"
 NAME_KEY: Final[str] = "name"
 IN_ACTIONS: Final[tuple[str, str]] = ("GITHUB_ACTIONS", "true")
 
@@ -274,20 +279,19 @@ class ManifestSigner:
 
     @classmethod
     def parse_scratch_repo(
-        cls, scratch_repo: str, name: str, fallback_commit: str | None = None
+        cls, scratch_repo: str, fallback_commit: str | None = None
     ) -> tuple[str, str]:
-        """Resolves `--scratch-repo` (`<org>/<repo>` or `<org>/<repo>@<commit>`), refusing production.
+        """Resolves `--scratch-repo` and enforces the single designated scratch repository.
 
         Args:
-            scratch_repo: The scratch target argument.
-            name: The adapter's name.
+            scratch_repo: The scratch target (`<org>/<repo>` or `<org>/<repo>@<commit>`).
             fallback_commit: Commit from `source.json` when `scratch_repo` omits `@<commit>`.
 
         Returns:
-            tuple[str, str]: Scratch repository and commit.
+            tuple[str, str]: Designated scratch repository and commit.
 
         Raises:
-            ValueError: When malformed or pointing at the production adapter repository.
+            ValueError: When malformed or targeting anything other than `DESIGNATED_SCRATCH_REPO`.
         """
         if REPO_COMMIT_SEP in scratch_repo:
             repo, commit = AdapterCatalog.parse_repo(scratch_repo)
@@ -299,10 +303,10 @@ class ManifestSigner:
                     f"{scratch_repo!r} needs @<40-hex-commit> when {SOURCE_FILE} provides none"
                 )
             repo, commit = scratch_repo, fallback_commit
-        expected = f"{DREAMFERENCE_HF_ORG}/ragon-{name}"
-        if repo == expected:
+        if repo != DESIGNATED_SCRATCH_REPO:
             raise ValueError(
-                f"--scratch-repo must name a scratch repository, never production {expected}"
+                f"--scratch-repo must target the designated scratch repository "
+                f"{DESIGNATED_SCRATCH_REPO}, never {repo}"
             )
         return repo, commit
 
@@ -330,7 +334,7 @@ class ManifestSigner:
         repo, commit = AdapterCatalog.parse_repo(f"{record['repo']}@{record['commit']}")
         expected = f"{DREAMFERENCE_HF_ORG}/ragon-{name}"
         if scratch_repo:
-            target_repo, target_commit = cls.parse_scratch_repo(scratch_repo, name, commit)
+            target_repo, target_commit = cls.parse_scratch_repo(scratch_repo, commit)
             if repo not in (expected, target_repo):
                 raise ValueError(
                     f"{path} names {repo}; expected {expected} or scratch {target_repo}"
@@ -367,7 +371,7 @@ class ManifestSigner:
         name, version = parts[-3], parts[-2]
         if not NAME.fullmatch(name) or not VERSION.fullmatch(version):
             raise ValueError(f"{path} is not a valid adapters/<name>/<version>/{MANIFEST_FILE}")
-        repo, commit = cls.parse_scratch_repo(scratch_repo, name)
+        repo, commit = cls.parse_scratch_repo(scratch_repo)
         remote = hub.files(repo, commit)
         recipe = ModelMatrixRegistry.get_launch_overrides(DEFAULT_MODEL_ALIAS)
         base_repo = ModelMatrixRegistry.resolve_hf_repo(DEFAULT_MODEL_ALIAS)
@@ -994,12 +998,15 @@ def parser() -> argparse.ArgumentParser:
         command.add_argument(
             "--scratch-repo",
             default=None,
-            help="scratch repository (<org>/<repo> or <org>/<repo>@<commit>) for a dry-run dispatch",
+            help=(
+                f"designated scratch repository ({DESIGNATED_SCRATCH_REPO} or "
+                f"{DESIGNATED_SCRATCH_REPO}@<commit>) for an isolated dry-run dispatch"
+            ),
         )
     fixture.add_argument(
         "--scratch-repo",
         required=True,
-        help="scratch repository (<org>/<repo>@<commit>) holding the fixture adapter weights",
+        help=f"designated scratch repository ({DESIGNATED_SCRATCH_REPO}@<commit>) holding fixture weights",
     )
     for command in (sign, publish):
         command.add_argument("--trusted-keys", type=Path, default=TRUSTED_KEYS)
@@ -1112,6 +1119,30 @@ def run_catalog(args: argparse.Namespace) -> None:
     say(f"✅ {CATALOG_NAME} lists {entry['name']} {entry['version']} at {entry['commit']}")
 
 
+def resolve_hub(args: argparse.Namespace) -> HubClient:
+    """Builds the Hub client for the selected mode, enforcing production/scratch secret isolation.
+
+    Args:
+        args: The parsed command line.
+
+    Returns:
+        HubClient: Client configured with the mode's own Hub credential (if set).
+
+    Raises:
+        ValueError: When a scratch run receives `HF_ADAPTER_TOKEN` or `RELEASE_SIGNING_KEY`.
+    """
+    is_scratch = args.command == FIXTURE_COMMAND or bool(getattr(args, "scratch_repo", None))
+    if is_scratch:
+        leaked = [env for env in (TOKEN_ENV, RELEASE_KEY_ENV) if os.environ.get(env)]
+        if leaked:
+            raise ValueError(
+                f"scratch runs use {SCRATCH_TOKEN_ENV} and a session key; "
+                f"production secret(s) {', '.join(leaked)} must not be set"
+            )
+        return HubClient(os.environ.get(SCRATCH_TOKEN_ENV) or None)
+    return HubClient(os.environ.get(TOKEN_ENV) or None)
+
+
 def main(argv: list[str] | None = None) -> int:
     """Runs one stage.
 
@@ -1122,15 +1153,17 @@ def main(argv: list[str] | None = None) -> int:
         int: 0 when the stage passed, 1 when it stopped (with the reason on stderr).
     """
     args = parser().parse_args(argv)
-    hub = HubClient(os.environ.get(TOKEN_ENV) or None)
-    stages = {
-        "check": lambda: run_check(args, hub),
-        "sign": lambda: run_sign(args, hub),
-        "publish": lambda: run_publish(args, hub),
-        "fixture": lambda: run_fixture(args, hub),
-        "catalog": lambda: run_catalog(args),
-    }
     try:
+        if args.command == CATALOG_COMMAND:
+            run_catalog(args)
+            return 0
+        hub = resolve_hub(args)
+        stages = {
+            "check": lambda: run_check(args, hub),
+            "sign": lambda: run_sign(args, hub),
+            "publish": lambda: run_publish(args, hub),
+            "fixture": lambda: run_fixture(args, hub),
+        }
         stages[args.command]()
     except ValueError as error:
         return refuse(str(error))
