@@ -1,7 +1,7 @@
 // Real ragon web and AppServer, with an in-process loopback model. The real sync CLI pairs
 // disposable homes and writes the files SyncHost reads. The remote turn and approval run
 // through the hub, including routing to the desktop that advertises holding for the thread.
-// Set RAGON_REAL_BIN to the freshly built launcher. The desktop release gate requires it.
+// The Unix release gate requires a launcher from RAGON_REAL_BIN, RAGON_BIN, or PATH.
 
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -18,9 +18,11 @@ import { realRagon } from "./real-ragon";
 import { AppServer } from "./server";
 import { readConfig, SyncHost } from "./sync-host";
 
-const ragon = realRagon();
-if (!ragon && process.env.RAGON_RELEASE_GATE === "1") {
-  throw new Error("RAGON_RELEASE_GATE=1 but no real ragon was found (RAGON_REAL_BIN or PATH)");
+// These fixtures use ragon sync, which the Windows launcher does not provide.
+const supportsSync = process.platform !== "win32";
+const ragon = supportsSync ? realRagon({ allowRagonBin: true }) : null;
+if (supportsSync && !ragon && process.env.RAGON_RELEASE_GATE === "1") {
+  throw new Error("RAGON_RELEASE_GATE=1 but no real ragon was found (RAGON_REAL_BIN, RAGON_BIN, or PATH)");
 }
 // The one subcommand a test starts (a real `ragon web` on a scratch home); the app's own sources start none (tests/test_desktop_work.py).
 const SERVE = "serve";
@@ -215,7 +217,6 @@ describe.skipIf(!ragon)("the sync host against the real hub", () => {
         HOME: home,
         USERPROFILE: home,
         CODEX_HOME: codexHome,
-        ProgramData: path.join(home, "program-data"),
         XDG_CONFIG_HOME: path.join(home, ".config"),
         XDG_DATA_HOME: path.join(home, ".local/share"),
         XDG_STATE_HOME: path.join(home, ".local/state"),
@@ -228,9 +229,7 @@ describe.skipIf(!ragon)("the sync host against the real hub", () => {
     }
 
     const nodeEnv = deviceEnv("node");
-    const nodeConfig = process.platform === "win32"
-      ? path.join(nodeEnv.ProgramData!, "Ragon")
-      : path.join(nodeEnv.HOME!, ".config", "dreamference");
+    const nodeConfig = path.join(nodeEnv.HOME!, ".config", "dreamference");
     fs.mkdirSync(nodeConfig, { recursive: true });
     fs.writeFileSync(path.join(nodeConfig, "node-id"), "11111111-1111-4111-8111-111111111111\n");
     const run = (env: NodeJS.ProcessEnv, ...args: string[]) => {
