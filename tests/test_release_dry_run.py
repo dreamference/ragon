@@ -449,6 +449,28 @@ def test_the_desktop_job_runs_every_admin_e2e_mjs_suite() -> None:
     assert all((ui / a).is_file() for a in args)
 
 
+# The `--jq` filters of the step, evaluated for a box without `jq`; any other filter fails.
+_JQ_STANDIN: Final = """import json, sys
+
+expression, path = sys.argv[1:]
+with open(path, encoding="utf-8") as handle:
+    doc = json.load(handle)
+filters = {
+    '(.head_repository.full_name == .repository.full_name)'
+    ' and (.event | startswith("pull_request") | not)'
+    ' and (.path == ".github/workflows/release.yml")': lambda d: (
+        d["head_repository"]["full_name"] == d["repository"]["full_name"]
+        and not d["event"].startswith("pull_request")
+        and d["path"] == ".github/workflows/release.yml"
+    ),
+    "(.isDraft | not) and (.isPrerelease | not)": lambda d: (
+        not d["isDraft"] and not d["isPrerelease"]
+    ),
+}
+sys.stdout.buffer.write(b"true\\n" if filters[expression](doc) else b"false\\n")
+"""
+
+
 def _run_post_draft_step(
     tmp_path: Path,
     version: str,
@@ -491,12 +513,20 @@ def _run_post_draft_step(
 
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
+    # The stand-in `gh` filters with `jq` where there is one, else with the same two filters here.
+    filter_command = "jq -r"
+    if shutil.which("jq") is None:
+        script = fixtures / "filter.py"
+        script.write_text(_JQ_STANDIN, encoding="utf-8")
+        filter_command = f'"{Path(sys.executable).as_posix()}" "{script.as_posix()}"'
     gh = bin_dir / "gh"
     gh.write_text(
         "#!/usr/bin/env bash\nset -euo pipefail\n"
         f'fixtures="{fixtures.as_posix()}"\n'
-        'if [[ "$1" == api ]]; then jq -r "${!#}" "$fixtures/run.json"; exit 0; fi\n'
-        'if [[ "$1" == release && "$2" == view ]]; then jq -r "${!#}" "$fixtures/release.json"; exit 0; fi\n'
+        'if [[ "$1" == api ]]; then '
+        f'{filter_command} "${{!#}}" "$fixtures/run.json"; exit 0; fi\n'
+        'if [[ "$1" == release && "$2" == view ]]; then '
+        f'{filter_command} "${{!#}}" "$fixtures/release.json"; exit 0; fi\n'
         'if [[ "$1" == run && "$2" == download ]]; then\n'
         "  mkdir -p ragon-vscode\n"
         f'  cp "$fixtures/{vsix_name}" "ragon-vscode/{vsix_name}"\n'
@@ -528,13 +558,13 @@ def _run_post_draft_step(
     )
 
 
-@pytest.mark.skipif(
-    sys.platform == "win32" and shutil.which("jq") is None,
-    reason="Windows without jq: the step's stand-in `gh` filters with it",
-)
+@pytest.mark.parametrize("hide_jq", [False, True])
 def test_post_draft_open_vsx_dispatch_verifies_run_release_state_and_signed_sums(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hide_jq: bool
 ) -> None:
+    if hide_jq:
+        which = shutil.which
+        monkeypatch.setattr(shutil, "which", lambda name: None if name == "jq" else which(name))
     trusted_run = {
         "head_repository": {"full_name": "dreamference/ragon"},
         "repository": {"full_name": "dreamference/ragon"},
