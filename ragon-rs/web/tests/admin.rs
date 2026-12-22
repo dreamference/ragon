@@ -5011,12 +5011,12 @@ async fn typed_reasks_for_a_model_refusal_on_a_plain_question() {
 
 #[tokio::test]
 async fn typed_reasks_for_truncated_json() {
-    assert_typed_reask("typed-truncated", r#"{"kind":"answer","answer":"The audit log is never trimmed.""#, "Write exactly one JSON object").await;
+    assert_typed_reask("typed-truncated", r#"{"kind":"answer","answer":"The audit log is never trimmed.","cite":["fact.audit.retention"],"pa"#, "Write exactly one JSON object").await;
 }
 
 #[tokio::test]
 async fn typed_reasks_for_json_wrapped_in_prose() {
-    assert_typed_reask("typed-wrapped", r#"Here is my reply: {"kind":"answer","answer":"The audit log is never trimmed."}"#, "Write exactly one JSON object").await;
+    assert_typed_reask("typed-wrapped", r#"Here is my reply: {"kind":"answer","answer":"The audit log is never trimmed.","cite":["fact.audit.retention"]}"#, "Write exactly one JSON object").await;
 }
 
 #[tokio::test]
