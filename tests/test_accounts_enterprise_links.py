@@ -10,7 +10,7 @@ import secrets
 import threading
 
 import pytest
-from enterprise_fake_provider import ISSUER
+from enterprise_fake_provider import CLIENT_ID, ISSUER
 from test_accounts_enterprise import Node
 from test_accounts_store import blank_password
 
@@ -144,6 +144,61 @@ def test_the_first_sign_in_makes_one_regular_user_and_later_ones_keep_the_id(pri
     assert primary.user_id(tokens) == user["user_id"]
     assert primary.people() == ["dana", "root"]
     assert primary.flow.links.link_of(ISSUER, SUBJECT)["refresh"]
+
+
+@pytest.mark.parametrize("username", ["", "dana"], ids=["preview", "submit"])
+@pytest.mark.parametrize(
+    "new_client", [CLIENT_ID, "replacement-client"], ids=["revision", "client"]
+)
+def test_pending_first_sign_in_requires_the_active_registration(primary, username, new_client):
+    started, answer = primary.sign_in()
+    assert answer["reason"] == "first-sign-in"
+    staged = primary.state.edit(client_id=new_client)
+    assert primary.state.activate(staged["revision"])
+    primary.restart()
+
+    status, refusal = primary.choose(started, username)
+
+    assert (status, refusal.get("error")) == (400, "changed")
+    assert primary.people() == ["root"]
+    assert primary.flow.links.link_of(ISSUER, SUBJECT) is None
+
+
+def test_pre_upgrade_pending_first_sign_in_requires_fresh_approval(primary):
+    started, answer = primary.sign_in()
+    assert answer["reason"] == "first-sign-in"
+    pending = primary.flow.links.pending(started["handle"])
+    legacy = {key: pending[key] for key in ("iss", "sub", "refresh", "return_to")}
+    with primary.state.db as db:
+        db.execute(
+            "UPDATE enterprise_pending SET identity = ? WHERE handle_hash = ?",
+            (json.dumps(legacy), primary.state.digest(started["handle"])),
+        )
+    primary.restart()
+
+    status, refusal = primary.choose(started, "dana")
+
+    assert (status, refusal.get("error")) == (400, "changed")
+    assert primary.people() == ["root"]
+
+
+@pytest.mark.parametrize(
+    ("client_id", "review"), [("older-client", 0), (CLIENT_ID, 1)], ids=["client", "review"]
+)
+def test_pending_first_sign_in_respects_the_link_created_while_waiting(primary, client_id, review):
+    waiting, answer = primary.sign_in()
+    assert answer["reason"] == "first-sign-in"
+    primary.first()
+    with primary.state.db as db:
+        db.execute(
+            "UPDATE enterprise_links SET client_id = ?, review = ? WHERE iss = ? AND sub = ?",
+            (client_id, review, ISSUER, SUBJECT),
+        )
+
+    status, refusal = primary.choose(waiting, "other")
+
+    assert (status, refusal.get("error")) == (400, "changed")
+    assert primary.people() == ["dana", "root"]
 
 
 def test_two_pending_first_sign_ins_of_one_person_give_one_account(primary):

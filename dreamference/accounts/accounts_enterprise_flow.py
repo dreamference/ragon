@@ -289,7 +289,7 @@ class AccountsEnterpriseFlow:
             raise EnterpriseError(
                 "unassigned", "This company account is not assigned to Ragon at the provider."
             )
-        return self.finish_signin(transaction, claims, refresh, handle)
+        return self.finish_signin(transaction, config, claims, refresh, handle)
 
     def finish_test(
         self,
@@ -329,6 +329,7 @@ class AccountsEnterpriseFlow:
     def finish_signin(
         self,
         transaction: dict[str, Any],
+        config: Mapping[str, Any],
         claims: dict[str, Any],
         refresh: str,
         handle: str,
