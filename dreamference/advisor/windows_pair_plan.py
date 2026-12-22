@@ -4,6 +4,12 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Final
 
+from dreamference.advisor.windows_pair_loader import (
+    EXPERT_WIDTH,
+    EXPERTS,
+    HIDDEN,
+    WindowsPairLoader,
+)
 from dreamference.advisor.windows_pair_storage import WindowsPairStorage
 
 GIB: Final = 1 << 30
@@ -16,19 +22,13 @@ WINDOWS_RESERVE: Final = 12 * GIB
 DEDICATED_MIB: Final = 96 * 1024
 # The desktop and other programs hold about 180 MiB on an idle box.
 ADAPTER_MIB: Final = 256
-# The engine's loader keeps 384 MiB of upload buffers while it reads a stage.
-STAGING: Final = 384 * MIB
-# The engine's scratch_plan at 512 rows and 65,536 tokens.
-SCRATCH: Final = 244_319_488
-# One uploader block: a smaller margin can be lost to rounding when the weights are allocated.
+# Left for what the plan cannot count: the driver rounds up about 65 separate buffers (cache,
+# scratch, rows). That adds 1.3 MB if it rounds to 64 KiB, and 69 MB if it rounds to 2 MiB.
 MIN_MARGIN: Final = 64 * MIB
 
-# Checkpoint bytes, summed from the 33 shard headers of GLM-5.3-Flash-NVFP4.
-DENSE_LAYER: Final = 362_201_840
-KDA_LAYER: Final = 4_406_829_656
-DSA_LAYER: Final = 4_380_980_824
+# Shapes and sizes from the 33 shard headers of GLM-5.3-Flash-NVFP4.
+VOCAB: Final = (154_880, HIDDEN)
 FINAL_NORM: Final = 8_192
-VOCAB: Final = (154_880, 4_096)
 DENSE_LAYERS: Final = 3
 DSA_EVERY: Final = 4
 
@@ -63,6 +63,32 @@ MOE: Final = {
     "mlp.shared_experts.up_proj.weight": (2_048, 4_096),
     "mlp.shared_experts.down_proj.weight": (4_096, 2_048),
 }
+
+# The bytes of a layer's other tensors, which the pack keeps as they are.
+LAYER_KEPT: Final = {
+    "hc_attn_base": 96,
+    "hc_attn_scale": 12,
+    "hc_ffn_base": 96,
+    "hc_ffn_scale": 12,
+    "input_layernorm.weight": 8_192,
+    "post_attention_layernorm.weight": 8_192,
+}
+KDA_KEPT: Final = {
+    "self_attn.A_log": 256,
+    "self_attn.dt_bias": 32_768,
+    "self_attn.q_conv1d.weight": 131_072,
+    "self_attn.k_conv1d.weight": 131_072,
+    "self_attn.v_conv1d.weight": 131_072,
+    "self_attn.o_norm.weight": 256,
+}
+DSA_KEPT: Final = {
+    "self_attn.q_a_layernorm.weight": 3_072,
+    "self_attn.kv_a_layernorm.weight": 1_024,
+    "self_attn.indexer.k_norm.weight": 256,
+    "self_attn.indexer.k_norm.bias": 256,
+}
+MOE_KEPT: Final = {"mlp.gate.e_score_correction_bias": 1_152}
+DENSE_WIDTH: Final = 12_288
 
 
 @dataclass(frozen=True)
@@ -108,26 +134,37 @@ class WindowsPairPlan:
             for name, shape in (HYPER | mixer | mlp).items():
                 yield f"model.language_model.layers.{layer}.{name}", *shape
 
-    @property
-    def checkpoint(self) -> int:
-        """The half's bytes in the original checkpoint."""
-        total = VOCAB[0] * VOCAB[1] * 2 * (self._embeds + self._heads)
-        total += FINAL_NORM * self._heads
+    def kept(self) -> Iterator[int]:
+        """The bytes of every tensor the pack keeps, without the NVFP4 experts."""
+        if self._heads:
+            yield FINAL_NORM
         for layer in range(self.first, self.last + 1):
-            if layer < DENSE_LAYERS:
-                total += DENSE_LAYER
-            else:
-                total += DSA_LAYER if self._dsa(layer) else KDA_LAYER
-        return total
+            yield from LAYER_KEPT.values()
+            yield from (DSA_KEPT if self._dsa(layer) else KDA_KEPT).values()
+            if layer >= DENSE_LAYERS:
+                yield from MOE_KEPT.values()
+
+    def expert_sets(self) -> Iterator[tuple[int, int]]:
+        """Experts and width of each layer's NVFP4 set; a dense layer is a set of one."""
+        for layer in range(self.first, self.last + 1):
+            yield (1, DENSE_WIDTH) if layer < DENSE_LAYERS else (EXPERTS, EXPERT_WIDTH)
+
+    def _slices(self) -> Iterator[int]:
+        for matrix in self.matrices():
+            yield from WindowsPairStorage.stored_bytes(*matrix)
+        yield from self.kept()
+        for experts, width in self.expert_sets():
+            yield from WindowsPairLoader.expert_set(experts, width)
 
     @property
     def weights(self) -> int:
-        """The half's bytes as packed."""
-        saved = sum(
-            rows * cols * 2 - WindowsPairStorage.stored_bytes(name, rows, cols)
-            for name, rows, cols in self.matrices()
-        )
-        return self.checkpoint - saved
+        """The bytes the loader holds for the half's weights, with the padding of each slice."""
+        return WindowsPairLoader.held(self._slices())
+
+    @property
+    def scratch(self) -> int:
+        """The engine's working buffers."""
+        return WindowsPairLoader.scratch(CHUNK, CONTEXT)
 
     @property
     def cache(self) -> int:
@@ -145,10 +182,18 @@ class WindowsPairPlan:
     @property
     def peak(self) -> int:
         """Everything the engine allocates on the GPU, at its highest point during the load."""
-        return self.weights + self.cache + SCRATCH + self.rows + STAGING
+        return self.weights + self.cache + self.scratch + self.rows + WindowsPairLoader.UPLOAD
 
     def margin(self, dedicated_mib: int = DEDICATED_MIB, in_use_mib: int = 0) -> int:
-        """Bytes left on a box after the Windows reserve and what other programs hold."""
+        """Bytes left on a box after the Windows reserve and what other programs hold.
+
+        Raises:
+            ValueError: A reading cannot be right, so the box cannot be judged.
+        """
+        if dedicated_mib <= 0:
+            raise ValueError(f"{self.label}: {dedicated_mib} MiB is not a dedicated memory size")
+        if in_use_mib < 0:
+            raise ValueError(f"{self.label}: {in_use_mib} MiB is not a reading of memory in use")
         adapter = max(in_use_mib, ADAPTER_MIB) * MIB
         return dedicated_mib * MIB - WINDOWS_RESERVE - adapter - self.peak
 
@@ -159,15 +204,20 @@ class WindowsPairPlan:
         dedicated_mib: tuple[int, int] = (DEDICATED_MIB, DEDICATED_MIB),
         in_use_mib: tuple[int, int] = (0, 0),
     ) -> int:
-        """Prints both plans; returns failure when a box is short."""
+        """Prints both plans; returns failure when a box is short or its reading is invalid."""
         emit("One 65,536-token session per box; 12 GiB of each GPU stays reserved for Windows.")
         short = False
         for stage, dedicated, in_use in zip(cls.pair(), dedicated_mib, in_use_mib, strict=True):
             budget = dedicated * MIB - WINDOWS_RESERVE
-            margin = stage.margin(dedicated, in_use)
+            try:
+                margin = stage.margin(dedicated, in_use)
+            except ValueError as error:
+                short = True
+                emit(f"❌ {error}. Read this box again.")
+                continue
             emit(
                 f"{stage.label}: weights {stage.weights} B + cache {stage.cache} B + "
-                f"scratch {SCRATCH} B + rows {stage.rows} B + upload {STAGING} B + "
+                f"scratch {stage.scratch} B + rows {stage.rows} B + upload {WindowsPairLoader.UPLOAD} B + "
                 f"other programs {max(in_use, ADAPTER_MIB) * MIB} B = "
                 f"{(budget - margin) / GIB:.3f} of {budget / GIB:.3f} GiB; margin {margin:+d} B"
             )

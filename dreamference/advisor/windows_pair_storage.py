@@ -7,14 +7,23 @@ if TYPE_CHECKING:
     import torch
 
 # Attention and shared-expert matrices take 4 bits; every other BF16 matrix takes 8. With 8 bits
-# throughout, the front half is 1.5 GB over its 84 GiB; no smaller choice leaves a 64 MiB margin.
+# throughout, the front half is 1.5 GB over its 84 GiB. The set is all of both families, not the
+# smallest one that fits: b_proj at 8 bits would cost the front only 2 MB more.
 FOUR_BIT: Final = re.compile(
     r"model\.language_model\.layers\.\d+\.(self_attn\.[\w.]+|mlp\.shared_experts\.\w+)\.weight"
 )
 ROW_SCALE: Final = ".ragon_row_scale"
 BLOCK_SCALE: Final = "_scale"
 TENSOR_SCALE: Final = "_scale_2"
+INPUT_SCALE: Final = "input_scale"
+SCALE_NAMES: Final = (ROW_SCALE, ".weight_scale", ".weight_scale_2", "." + INPUT_SCALE)
+VALUES_PER_BYTE: Final = 2
 BLOCK: Final = 16
+MATRIX_RANK: Final = 2
+# The names safetensors gives the value and block-scale types.
+EIGHT_BIT_DTYPE: Final = "I8"
+FOUR_BIT_DTYPE: Final = "U8"
+BLOCK_SCALE_DTYPE: Final = "F8_E4M3"
 # The largest E2M1 value times the largest E4M3 value.
 NVFP4_PEAK: Final = 6.0 * 448.0
 SMALLEST_NORMAL: Final = 2.0**-126
@@ -32,11 +41,36 @@ class WindowsPairStorage:
         return FOUR_BIT.fullmatch(name) is not None
 
     @classmethod
-    def stored_bytes(cls, name: str, rows: int, cols: int) -> int:
-        """The bytes of a matrix with its scales."""
+    def stored_bytes(cls, name: str, rows: int, cols: int) -> tuple[int, ...]:
+        """The bytes of a matrix's values, followed by those of each scale tensor."""
         if cls.four_bit(name):
-            return rows * cols // 2 + rows * cols // BLOCK + 4
-        return rows * cols + rows * 4
+            return rows * cols // VALUES_PER_BYTE, rows * cols // BLOCK, 4
+        return rows * cols, rows * 4
+
+    @classmethod
+    def scales(cls, name: str, dtype: str, shape: list[int]) -> dict[str, tuple[str, list[int]]]:
+        """The scale tensors a stored tensor needs, with their dtypes and shapes.
+
+        A routed or dense expert comes from the checkpoint with an activation scale; the matrices
+        the packer converts to 4 bits have none.
+
+        Raises:
+            ValueError: The values are not a matrix of whole blocks.
+        """
+        if dtype not in {EIGHT_BIT_DTYPE, FOUR_BIT_DTYPE}:
+            return {}
+        block = BLOCK // VALUES_PER_BYTE if dtype == FOUR_BIT_DTYPE else 1
+        if len(shape) != MATRIX_RANK or not all(shape) or shape[1] % block:
+            raise ValueError(f"malformed {dtype} matrix: {name} has shape {shape}")
+        if dtype == EIGHT_BIT_DTYPE:
+            return {name + ROW_SCALE: ("F32", shape[:1])}
+        needed: dict[str, tuple[str, list[int]]] = {
+            name + BLOCK_SCALE: (BLOCK_SCALE_DTYPE, [shape[0], shape[1] // block]),
+            name + TENSOR_SCALE: ("F32", []),
+        }
+        if not cls.four_bit(name):
+            needed[name.removesuffix("weight") + INPUT_SCALE] = ("F32", [])
+        return needed
 
     @classmethod
     def encode(cls, name: str, matrix: "torch.Tensor") -> dict[str, "torch.Tensor"]:

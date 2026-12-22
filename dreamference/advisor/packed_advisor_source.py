@@ -1,5 +1,6 @@
 """A local ModelSource for the Windows pair's offline pack."""
 
+import hashlib
 import json
 import math
 from collections.abc import Iterable
@@ -7,8 +8,14 @@ from pathlib import Path
 from typing import Final
 
 from dreamference.advisor.manifest_entry import ManifestEntry
+from dreamference.advisor.windows_pair_storage import (
+    BLOCK_SCALE_DTYPE,
+    SCALE_NAMES,
+    WindowsPairStorage,
+)
 
 FORMAT: Final = "ragon-advisor-nvfp4-i8-v2"
+MANIFEST: Final = "manifest.json"
 
 
 class PackedAdvisorSource:
@@ -23,15 +30,36 @@ class PackedAdvisorSource:
         """The file that describes one half's tensors."""
         return f"stage-{half}.index.json"
 
+    @staticmethod
+    def json_object(path: Path) -> dict:
+        """The JSON object in a file.
+
+        Raises:
+            ValueError: The file holds something else; the message names it.
+        """
+        try:
+            data = json.loads(path.read_bytes())
+        except ValueError as error:
+            raise ValueError(f"{path.name} is not valid JSON: {error}") from error
+        if not isinstance(data, dict):
+            raise ValueError(f"{path.name} must hold a JSON object")
+        return data
+
     def _document(self, name: str) -> dict:
-        data = json.loads((self.directory / name).read_bytes())
-        if data["format"] != FORMAT:
-            raise ValueError("unrecognized Windows advisor pack format")
+        data = self.json_object(self.directory / name)
+        if data.get("format") != FORMAT:
+            raise ValueError(f"unrecognized Windows advisor pack format: {name}")
         return data
 
     def manifest(self) -> list[ManifestEntry]:
-        """Read the file hashes and stage assignments from the pack."""
-        return [ManifestEntry(**entry) for entry in self._document("manifest.json")["files"]]
+        """The files of the pack with their hashes and stages.
+
+        The manifest itself is one of them and goes to both boxes: the engine reads it beside the
+        shards to find its own and to agree on the model with the other box.
+        """
+        entries = [ManifestEntry(**entry) for entry in self._document(MANIFEST)["files"]]
+        digest = hashlib.sha256((self.directory / MANIFEST).read_bytes()).hexdigest()
+        return [*entries, ManifestEntry(MANIFEST, digest)]
 
     def open(self, name: str) -> Iterable[bytes]:
         """Stream a single packed file."""
@@ -45,17 +73,38 @@ class PackedAdvisorSource:
         """Compare one half's shards with its index.
 
         Raises:
-            ValueError: A tensor differs from the index, or a scale is not finite and positive.
+            ValueError: A tensor differs from the index, a value tensor and its scales do not
+                belong together, or a scale is not finite and positive.
         """
         tensors = self._document(self.index_name(half))["tensors"]
-        scales = {scale for tensor in tensors.values() for scale in tensor.get("scales", ())}
-        if not scales <= tensors.keys():
-            raise ValueError("the stage index names a scale it does not describe")
+        scales = self._scales(tensors)
         found: set[str] = set()
         for file in sorted({tensor["file"] for tensor in tensors.values()}):
             found |= self._check_shard(file, tensors, scales)
         if found != set(tensors):
             raise ValueError("the stage index names a tensor that no shard holds")
+
+    @staticmethod
+    def _scales(tensors: dict[str, dict]) -> set[str]:
+        """The names of all scales, once each value tensor has exactly the scales it needs."""
+        scales: set[str] = set()
+        for name, tensor in tensors.items():
+            needed = WindowsPairStorage.scales(name, tensor["dtype"], tensor["shape"])
+            if tensor.get("scales", []) != list(needed):
+                raise ValueError(f"the stage index names the wrong scales: {name}")
+            for scale, (dtype, shape) in needed.items():
+                if scale not in tensors:
+                    raise ValueError(f"missing scale: {scale}")
+                found = tensors[scale]
+                if (found["dtype"], found["shape"]) != (dtype, shape):
+                    raise ValueError(f"malformed scale: {scale} is not {dtype} {shape}")
+            scales |= needed.keys()
+        for name, tensor in tensors.items():
+            if name not in scales and (
+                tensor["dtype"] == BLOCK_SCALE_DTYPE or name.endswith(SCALE_NAMES)
+            ):
+                raise ValueError(f"a scale without its values: {name}")
+        return scales
 
     def _check_shard(self, file: str, tensors: dict[str, dict], scales: set[str]) -> set[str]:
         from safetensors import safe_open
