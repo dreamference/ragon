@@ -447,6 +447,7 @@ def _refuse_real_docker(monkeypatch, request):
                 and not _throwaway_keycloak(request, argv)
                 and not _throwaway_night_systemd(request, argv, kwargs.get("env"))
                 and not _throwaway_sshd(request, argv)
+                and not _throwaway_remote(request, argv)
             ):
                 raise AssertionError(
                     f"a test tried to run a real docker command: {argv!r}; mock it"
@@ -1217,6 +1218,28 @@ def _throwaway_sshd(request, argv) -> bool:
 from dreamference.remote.remote_settings import (  # noqa: E402
     SERVER_IMAGE as THROWAWAY_OVERLAY_SERVER_IMAGE,
 )
+
+# The throwaway NetBird overlay of tests/test_remote_revoke_wire.py (REMOTE_ACCESS §9.3): a test
+# marked `remote_container`, run only when RAGON_REMOTE_CONTAINER_TESTS=1, may start, exec into,
+# inspect and remove containers (and create/remove internal networks) of its own prefix, never
+# pulling and never touching the node's control plane (`dreamference-remote`).
+REMOTE_CONTAINER_MARK: str = "remote_container"
+THROWAWAY_REMOTE_PREFIX: str = "ragon-remote-test-"
+
+
+def _throwaway_remote(request, argv) -> bool:
+    if not request.node.get_closest_marker(REMOTE_CONTAINER_MARK) or not isinstance(
+        argv, (list, tuple)
+    ):
+        return False
+    words = [str(w) for w in argv]
+    if any(w == "dreamference-remote" or w.startswith("dreamference-remote:") for w in words):
+        return False
+    named = any(w.startswith(THROWAWAY_REMOTE_PREFIX) for w in words)
+    plain = [w for w in words[1:] if not w.startswith("-")][:2]
+    networks = plain[:1] == ["network"] and plain[1:] in (["create"], ["rm"])
+    return named and (words[1:2] in (["run"], ["rm"], ["logs"], ["exec"], ["stop"]) or networks)
+
 
 # The throwaway overlay of tests/test_remote_overlay_live.py: a test marked `overlay_containers`, run
 # only when RAGON_OVERLAY_LIVE=1, must register an active OverlayFixtureLease binding exact run
