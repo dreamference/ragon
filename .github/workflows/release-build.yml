@@ -398,6 +398,16 @@ jobs:
         working-directory: desktop/electron
         run: |
           test -f .vite/build/early-bootstrap.cjs || { echo "missing .vite/build/early-bootstrap.cjs"; exit 1; }
+      # The Night Shift spec runs a real `ragon-admin night` against the bundled `ragon`: it needs a venv
+      # of this checkout (it calls the `python` next to `ragon-admin`) and the launcher's path.
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - name: ragon-admin for the Night Shift spec
+        run: |
+          python -m venv "$RUNNER_TEMP/night-admin"
+          "$RUNNER_TEMP/night-admin/bin/pip" install -e .
+          test -x "$RUNNER_TEMP/night-admin/bin/ragon-admin"
       - name: Electron e2e specs
         working-directory: desktop/electron
         shell: bash -eo pipefail {0}
@@ -420,6 +430,9 @@ jobs:
           mkdir -p "$RAGON_LOOK_DIR"
           # debug-port.e2e.ts skips without a Chrome: hand it the one Playwright just installed.
           export RAGON_E2E_CHROME="$(node -e 'console.log(require("playwright").chromium.executablePath())')"
+          # night-shift-real.e2e.ts skips without both, and the guard below refuses that skip.
+          export RAGON_E2E_NIGHT_LAUNCHER="$PWD/resources/ragon"
+          export RAGON_E2E_NIGHT_ADMIN="$RUNNER_TEMP/night-admin/bin/ragon-admin"
           xvfb-run -a npm run e2e 2>&1 | tee e2e.log
           # A skipped spec guards nothing. Only the fixture-bound specs may skip here: they need
           # the release gate's own inputs (RAGON_GATE_E7_DIR, RAGON_E2E_NODE), which this job lacks.
