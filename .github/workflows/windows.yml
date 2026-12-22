@@ -99,14 +99,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
         with:
           targets: ${{ matrix.target }}
-      # The std-only crates, each in a copy outside the launcher workspace (they inherit nothing
-      # from it), tested natively: the air-gap resolver, the node locator, the skills crate with
-      # its directory junctions.
+      # Test these crates natively from copies outside the launcher workspace. The skills crate
+      # exercises directory junctions and model-transfer exercises the portable file protocol.
       - name: Test the launcher's standalone crates
         shell: bash
         run: |
           set -euo pipefail
-          for crate in airgapped node-locator skills; do
+          for crate in airgapped node-locator skills model-transfer; do
             rm -rf "$RUNNER_TEMP/$crate"
             cp -r "ragon-rs/$crate" "$RUNNER_TEMP/$crate"
             (cd "$RUNNER_TEMP/$crate" && cargo test --release)

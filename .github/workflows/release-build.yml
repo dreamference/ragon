@@ -506,7 +506,7 @@ jobs:
           python -m pip install pytest
           export RAGON_E2E_RAGON="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
           test -x "$RAGON_E2E_RAGON"
-          python -m pytest -q tests/test_sync_cli_lifecycle.py
+          python -m pytest -q tests/test_sync_cli_lifecycle.py tests/test_node.py::test_paired_model_sync_round_trips_through_native_model_download
           ragon-admin audit egress --sync
       # Their own tests run the two binaries against a local stand-in for SearXNG and for web
       # pages; the build above has installed the toolchain they need.
