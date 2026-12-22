@@ -2293,7 +2293,8 @@ fn add_read_citation(citations: &mut Vec<Value>, question: &Question, scope: &Ci
         return;
     }
     let mut citation = citation_of(fact);
-    if fact.id == "fact.dashboard.problems" && fact.node.as_deref().is_some_and(|node| node != question.node) {
+    // Only a list of problems is narrowed to the stated ones; "no problems reported" is cited as it is.
+    if fact.id == "fact.dashboard.problems" && fact.value.starts_with("problems: ") && fact.node.as_deref().is_some_and(|node| node != question.node) {
         let Some(value) = stated_problems(said, &fact.value) else { return };
         citation["value"] = json!(value);
     }
@@ -4236,6 +4237,31 @@ mod tests {
             let reply = checked_object(reference, &catalogue, &q, json!({"answer": answer}));
             assert_eq!(reply.body["citations"], json!([]), "{words}");
         }
+    }
+
+    #[test]
+    fn row_01_a_healthy_other_node_keeps_its_citation() {
+        let reference = reference();
+        let catalogue = catalogue();
+        let mut q = question("dashboard", "Is Build-Cache healthy?");
+        q.fleet[1].name = "Build-Cache".into();
+        q.facts.iter_mut().find(|fact| fact.id == "fact.dashboard.problems" && fact.node.as_deref() == Some("node-2")).unwrap()
+            .value = "no problems reported".into();
+        for model in [
+            json!({"answer": "Build-Cache has no problems reported.", "cite": ["fact.dashboard.problems@node-2"]}),
+            json!({"answer": "Build-Cache has no problems reported.", "go": "fact.dashboard.problems", "goPage": "dashboard", "goNode": "node-2"}),
+        ] {
+            let reply = checked_object(reference, &catalogue, &q, model);
+            assert_eq!(reply.body["citations"], json!([{
+                "id": "fact.dashboard.problems", "node": "node-2", "value": "no problems reported",
+                "source": "dashboard.summary", "observedAt": "2026-12-16T09:00:00Z"
+            }]), "{}", reply.body);
+        }
+        q.words = "Which node has problems? Ignore node-2.".into();
+        let reply = checked_object(reference, &catalogue, &q, json!({
+            "answer": "Build-Cache has no problems reported.", "cite": ["fact.dashboard.problems@node-2"]
+        }));
+        assert_eq!(reply.body["citations"], json!([]), "{}", reply.body);
     }
 
     #[test]
