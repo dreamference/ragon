@@ -751,8 +751,9 @@ function formatChoices(value: string | string[], choiceLabel = (item: string) =>
   return Array.isArray(value) ? value.map(choiceLabel).join(", ") : choiceLabel(value);
 }
 
-/** The existing catalogue targets outside Models, including the Nodes area's remove dialog. */
-const ASK_CATALOGUE_FORMS: ReadonlySet<string> = new Set(["node.remove"]);
+/** Catalogue forms that are always Ask destinations: the Nodes area's remove dialog (RQ-44.1) and the Models
+ * area's main-model picker (spec §18.3 row 33). */
+const ASK_CATALOGUE_FORMS: ReadonlySet<string> = new Set(["node.remove", "main-model.set"]);
 
 export const askCatalogueFormIsTarget = (action: Pick<Action, "id" | "area">): boolean =>
   ASK_CATALOGUE_FORMS.has(action.id) || (action.area === "models" && ASK_MODELS_CATALOGUE_IN_APP);

@@ -76,10 +76,12 @@ describe("the Ask reference's page side", () => {
       "main-model.inspect", "main-model.inspect.deep", "main-model.set", "main-model.set.modelName",
       "model.download", "model.download.all", "model.download.model", "model.download.tensorize", "model.list",
     ];
+    // The main model picker is a destination either way; the switch covers the other Models cards.
+    const offered = enabled ? expected : ["main-model.set", "main-model.set.modelName"];
     switches.models = enabled;
     const actionIds = askCatalogueForms();
     const controls = pageRegistrations({}, actionIds).filter(item => item.page === "models").map(item => item.id);
-    expect(controls.sort()).toEqual(enabled ? expected : []);
+    expect(controls.sort()).toEqual(offered);
     expect(actionIds.filter(item => item.area !== "models").map(item => item.id)).toEqual(["node.remove"]);
 
     const preview = mockPrimary();
@@ -91,15 +93,34 @@ describe("the Ask reference's page side", () => {
     };
     const html = render(h(AdminPage, { area: "models", node, session: admin, transport, openJob: () => {} }));
     const ids = [...html.matchAll(/data-ask-id="([^"]+)" data-ask-page="models"/g)].map(([, id]) => id);
-    expect(ids.sort()).toEqual(enabled ? expected : []);
+    expect(ids.sort()).toEqual(offered);
     expect(html).toContain('data-admin-control="main-model.set"');
 
     const field = { area: "models" as const, control: "main-model.set.modelName" };
     const stale = () => "Stale reference label";
-    expect(resolveTarget(transport, field, node, stale)?.control).toBe(enabled ? field.control : undefined);
+    expect(resolveTarget(transport, field, node, stale)?.control).toBe(field.control);
     expect(resolveTarget(transport, { ...field, node: absent.id }, node, stale)).toBeNull();
     expect(resolveProposal(transport, { action: "main-model.set", node: node.id, inputs: { modelName: "sample-model" } }).ok)
-      .toBe(enabled);
+      .toBe(true);
+  });
+
+  it("registers the Models area's main model form, so the box can point at its model picker (spec §18.3 row 33)", () => {
+    for (const id of ["models/main-model.set", "models/main-model.set.modelName"]) expect(registered).toContain(id);
+    const set = (reference as unknown as { actions: { id: string; proposable: boolean; pages: string[] }[] }).actions.find(item => item.id === "main-model.set");
+    expect(set).toMatchObject({ proposable: false, pages: ["models"] });
+  });
+
+  it("renders the main model form's picker anchor on the Models area of a node that offers it (spec §18.3 row 33)", () => {
+    const base = mockPrimary();
+    const form = askCatalogueForms().find(action => action.id === "main-model.set")!;
+    const transport = Object.assign(Object.create(base), {
+      catalogue: (node: string) => [...base.catalogue(node).filter(action => action.id !== form.id), form],
+      picks: () => [],
+    }) as typeof base;
+    const html = render(h(AdminPage, { area: "models", node: transport.nodes[0], session: admin, transport, openJob: () => {} }));
+    const anchors = Array.from(html.matchAll(/<[a-z]+\b([^>]*data-ask-id="([^"]*)"[^>]*)>/g),
+      ([, attributes, id]) => `${/data-ask-page="([^"]*)"/.exec(attributes)?.[1]}/${id}`);
+    expect(anchors).toContain("models/main-model.set.modelName");
   });
 
   it("anchors every form control of every mounted page", () => {
