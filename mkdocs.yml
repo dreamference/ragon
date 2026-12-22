@@ -108,6 +108,7 @@ nav:
       - Use:
           - Commands and flags: terminal/commands.md
           - Memories: terminal/memories.md
+          - Review pull requests with GitHub Actions: terminal/github-actions-review.md
       - Contribute and troubleshoot:
           - Troubleshooting: terminal/troubleshooting.md
   - Apps:

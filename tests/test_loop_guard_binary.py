@@ -11,6 +11,7 @@ second stop in a row ended the turn with the plain message.
 
 The tests skip unless the binary reads the guard's variables: `RAGON_BIN` points them at a
 build that is not installed yet (as for test_ragon_slash_commands.py). No model server is used.
+With `RAGON_RELEASE_GATE=1` (the release build) a binary without the guard fails instead of skipping.
 """
 
 import json
@@ -44,7 +45,10 @@ def binary_has_the_guard() -> bool:
 
 pytestmark = [
     pytest.mark.installed_binary,
-    pytest.mark.skipif(not binary_has_the_guard(), reason=f"{RAGON} has no loop guard"),
+    pytest.mark.skipif(
+        os.environ.get("RAGON_RELEASE_GATE") != "1" and not binary_has_the_guard(),
+        reason=f"{RAGON} has no loop guard",
+    ),
 ]
 
 
@@ -310,7 +314,8 @@ def test_with_nothing_switched_on_exec_sends_no_loop_guard_metadata(server, tmp_
 # The hint alone: with the guard and the cap off, what a run leaves the launcher with by default.
 UNTOUCHED = {"DREAMFERENCE_RAGON_LOOP_GUARD": "", "DREAMFERENCE_RAGON_OUTPUT_BUDGET": ""}
 reads_the_workload = pytest.mark.skipif(
-    not SweBenchRunner.ragon_reads(RAGON, "DREAMFERENCE_RAGON_WORKLOAD"),
+    os.environ.get("RAGON_RELEASE_GATE") != "1"
+    and not SweBenchRunner.ragon_reads(RAGON, "DREAMFERENCE_RAGON_WORKLOAD"),
     reason=f"{RAGON} names no workload",
 )
 

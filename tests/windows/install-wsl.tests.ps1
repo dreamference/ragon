@@ -270,6 +270,19 @@ try {
 
     # The dry run's list of node steps exists and is not empty.
     Check "the node steps are listed for the dry run" ($NodeInstallStepTexts.Count -ge 3) $true
+
+    # TG99-1 proof harness: WSL2 import recording requires imported=true, version 2, signed tarball SHA-256 and probe output.
+    . (Join-Path $PSScriptRoot "node-proof.ps1")
+    $ProofBundle = Invoke-NodeProofFixture (Resolve-Path $Script).Path (Join-Path $PSScriptRoot "..\fixtures\fit-win\amd395-64") "0.9.12" ""
+    $ProofRecord = ($ProofBundle | ConvertTo-Json -Depth 12) | ConvertFrom-Json
+    Check "proof harness records imported WSL2 distribution for signed tarball" ((Test-NodeProofRecord $ProofRecord).ok) $true
+    $SkippedWsl = Clone-ProofRecord $ProofBundle; $SkippedWsl.install.wsl_import.skipped = $true
+    Check "proof harness rejects skipped WSL import" ((Test-NodeProofRecord $SkippedWsl).ok) $false
+    $WrongTar = Clone-ProofRecord $ProofBundle
+    $WrongTar.install.wsl_import.tarball_sha256 = ("0" * 64)
+    $WrongTar.install.wsl_import.exec_output = "ragon-wsl-ok:" + ("0" * 64)
+    $WrongTarVerdict = Test-NodeProofRecord $WrongTar
+    Check "proof harness rejects WSL import recorded for wrong artifact digest" ((-not $WrongTarVerdict.ok) -and (($WrongTarVerdict.errors -join " ") -match "tarball_sha256")) $true
 } finally {
     Remove-Item -Recurse -Force -Path $Temp -ErrorAction SilentlyContinue
 }
