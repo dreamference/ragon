@@ -15,6 +15,8 @@ ROOT = Path(__file__).resolve().parent.parent
 E2E = ROOT / "desktop" / "electron" / "e2e"
 STEP = "Packaged app against the real ragon"
 APPROVAL_STEP = "Packaged command approval gate (shellApprovalDeny)"
+REVIEW_STEP = "Packaged command review settings (desktop_review_settings)"
+MCP_STEP = "Packaged MCP server sign-in (desktop_mcp_signin)"
 
 
 def desktop_steps() -> list[dict]:
@@ -118,6 +120,67 @@ def test_the_approval_gate_selects_its_packaged_spec_and_requires_every_case():
     )
     assert re.search(
         r"^if grep -Eq '\^ \+\[0-9\]\+ \(skipped\|failed\)' e2e-real-approval\.log; then .*exit 1",
+        script,
+        re.M,
+    )
+
+
+def test_the_command_review_step_runs_its_packaged_spec_and_requires_both_switch_states():
+    steps = desktop_steps()
+    order = names(steps)
+    # After the step that installs the package's sandbox profile.
+    assert order.index(STEP) < order.index(REVIEW_STEP)
+    step = steps[order.index(REVIEW_STEP)]
+    script = step["run"]
+    assert "if" not in step and not step.get("continue-on-error")
+    assert step["working-directory"] == "desktop/electron"
+    assert step["shell"] == "bash -eo pipefail {0}"
+    assert re.search(
+        r'^RAGON_REVIEW_E2E_APP="\$app" xvfb-run -a npx playwright test '
+        r"-c e2e/playwright\.config\.ts real-command-review 2>&1 \| tee e2e-real-review\.log$",
+        script,
+        re.M,
+    )
+    spec = (E2E / "real-command-review.e2e.ts").read_text()
+    assert "for (const enabled of [true, false])" in spec
+    assert len(re.findall(r"^\s*test\(", spec, re.M)) == 1
+    assert re.search(r"^grep -Eq '\^ \+2 passed' e2e-real-review\.log \|\| .*exit 1", script, re.M)
+    assert re.search(
+        r"^if grep -Eq '\^ \+\[0-9\]\+ \(skipped\|failed\)' e2e-real-review\.log; then .*exit 1",
+        script,
+        re.M,
+    )
+
+
+def test_the_mcp_sign_in_step_runs_its_packaged_spec_and_requires_every_case():
+    steps = desktop_steps()
+    order = names(steps)
+    # After the step that installs the package's sandbox profile.
+    assert order.index(STEP) < order.index(MCP_STEP)
+    step = steps[order.index(MCP_STEP)]
+    script = step["run"]
+    assert "if" not in step and not step.get("continue-on-error")
+    assert step["working-directory"] == "desktop/electron"
+    assert step["shell"] == "bash -eo pipefail {0}"
+    # The spec signs in with a browser of its own, which this step installs.
+    assert script.index("npx playwright install --with-deps chromium") < script.index(
+        "playwright test"
+    )
+    assert re.search(
+        r'^RAGON_MCP_SIGNIN_E2E=1 RAGON_GATE_APP="\$app" xvfb-run -a npx playwright test '
+        r"-c e2e/playwright\.config\.ts 2>&1 \| tee e2e-real-mcp\.log$",
+        script,
+        re.M,
+    )
+    config = (E2E / "playwright.config.ts").read_text()
+    assert r'testMatch: process.env.RAGON_MCP_SIGNIN_E2E === "1" ? /mcp-signin\.e2e\.ts$/' in config
+    expected = len(re.findall(r"^\s*test\(", (E2E / "mcp-signin.e2e.ts").read_text(), re.M))
+    assert expected > 0
+    assert re.search(
+        rf"^grep -Eq '\^ \+{expected} passed' e2e-real-mcp\.log \|\| .*exit 1", script, re.M
+    )
+    assert re.search(
+        r"^if grep -Eq '\^ \+\[0-9\]\+ \(skipped\|failed\)' e2e-real-mcp\.log; then .*exit 1",
         script,
         re.M,
     )
