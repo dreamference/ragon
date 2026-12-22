@@ -381,11 +381,29 @@ jobs:
       - name: Test the web commands
         working-directory: ragon-web-rs
         run: ~/.cargo/bin/cargo test --release --locked
-      # Its scopes and sandbox are stand-ins in the tests; the PDF and model cases run only when
-      # RAGON_DOCS_LIB_DIR and RAGON_DOCS_MODEL_DIR are set, which they are not here.
+      # Use the pinned, checksum-verified PDFium from Build ragon. That build can succeed
+      # even if the runtime download fails, so verify the install stamp before testing.
       - name: Test the local file index
         working-directory: ragon-docs-rs
-        run: ~/.cargo/bin/cargo test --release --locked
+        run: |
+          RAGON_DOCS_LIB_DIR="$(python - <<'PY'
+          import platform
+          from pathlib import Path
+
+          from dreamference.runner.docs_index_setup import DOCS_LIB_DIR, LIBRARIES, DocsIndexSetup
+
+          library = Path(DOCS_LIB_DIR) / "libpdfium.so"
+          if not library.is_file() or not library.stat().st_size:
+              raise SystemExit("Pinned PDFium is missing after Build ragon")
+          pin = next(sha for _, sha, _, name in LIBRARIES[platform.machine()] if name == library.name)
+          stamp = Path(DocsIndexSetup.stamp_path(str(library)))
+          if not stamp.is_file() or stamp.read_text().strip() != pin:
+              raise SystemExit("Installed PDFium does not match the release pin")
+          print(DOCS_LIB_DIR)
+          PY
+          )"
+          export RAGON_DOCS_LIB_DIR
+          ~/.cargo/bin/cargo test --release --locked
       # The messenger bridges' crates (Signal, and Matrix and Telegram through `ragon chat`), the sync
       # agent (`ragon sync`, against a real hub on loopback) and the loop guard's detector
       # (ragon-rs/loop-guard), in the
