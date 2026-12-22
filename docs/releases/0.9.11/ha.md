@@ -1,6 +1,6 @@
 ## Ragon 0.9.11
 
-**Ragon 0.9.11 yana ba ka damar isa ga Ragon daga wurare da yawa kuma ka raba shi da mutane da yawa:** shiga ta asusun kamfani, ƙarin manhajojin saƙo biyu, zaman aiki da ke gudana a kan kowane daga cikin nodinka, da Ask a cikin Admin don bayyana abin da nodi ke yi.
+**Ragon 0.9.11 yana ba ka damar isa ga Ragon daga wurare da yawa kuma ka raba shi da mutane da yawa:** shiga ta asusun kamfani, ƙarin manhajojin saƙo biyu, da Ask a cikin Admin don bayyana abin da nodi ke yi.
 
 ### Abin da kake samu
 
@@ -8,7 +8,6 @@
 - **Shiga ta asusun kamfani.** Mutane za su iya shiga ta mai ba da OpenID Connect na kamfaninku. Yana a kashe har sai mai gudanarwa ya saita shi.
 - **Shafin yanar gizo ɗaya don duk nodinka.** Nodin farko ne ke ba da shafin yanar gizon, kuma nodi na biyu yana tura burauzarka zuwa can. Kowace burauza tana shiga da sunan mai amfani da kalmar sirri na Ragon.
 - **Ƙarin hanyoyin isa ga Ragon daga wayarka:** KakaoTalk da WeChat, da ƙungiyoyin Signal da kake ba da izini ɗaya bayan ɗaya. Ba duka waɗannan sabis ɗin ne na sirri ba; saitin yana gaya maka abin da kowane mai ba da sabis zai iya karantawa.
-- **Zaman aiki a kan kowane nodi.** Idan akwai nodi fiye da ɗaya, `ragon --remote` yana zaɓar inda zaman aiki zai gudana, kuma za ka iya ganin zaman aikin duk nodinka daga wuri ɗaya.
 
 ### Kafin da bayan sabuntawa
 

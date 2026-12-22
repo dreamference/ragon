@@ -38,7 +38,7 @@ bundled `ragon` against the node's model. See
 
 ## A second DGX Spark
 
-Every DGX Spark is installed the same way and announces itself the same way; none is "primary". The one
+Every DGX Spark is installed the same way and announces itself the same way. The one
 you are sitting at manages the others, with `ragon-admin`:
 
 | Command | What it does |

@@ -1,6 +1,6 @@
 ## Ragon 0.9.11
 
-**Ragon 0.9.11 te deja llegar a Ragon desde más sitios y compartirlo con más gente:** inicio de sesión de empresa, dos mensajerías más, sesiones que se ejecutan en cualquiera de tus nodos, y Ask en Admin para explicar qué está haciendo un nodo.
+**Ragon 0.9.11 te deja llegar a Ragon desde más sitios y compartirlo con más gente:** inicio de sesión de empresa, dos mensajerías más y Ask en Admin para explicar qué está haciendo un nodo.
 
 ### Qué obtienes
 
@@ -8,7 +8,6 @@
 - **Inicio de sesión de empresa.** La gente puede iniciar sesión con el propio proveedor OpenID Connect de tu empresa. Está desactivado hasta que un administrador lo configure.
 - **Una página web para todos tus nodos.** La página web la sirve el nodo principal, y un nodo secundario envía tu navegador allí. Cada navegador inicia sesión con un nombre de usuario y contraseña de Ragon.
 - **Más formas de llegar a Ragon desde tu móvil:** KakaoTalk y WeChat, y grupos de Signal que permites uno a uno. Estos servicios no son todos privados; la configuración te dice qué puede leer cada proveedor.
-- **Sesiones en cualquier nodo.** Con más de un nodo, `ragon --remote` elige dónde se ejecuta una sesión, y puedes ver las sesiones de todos tus nodos desde un solo lugar.
 
 ### Antes y después de actualizar
 
