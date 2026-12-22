@@ -8,7 +8,6 @@ from pathlib import Path
 from typing import Final
 
 from dreamference.advisor import (
-    AdvisorEngine,
     AdvisorEnv,
     AdvisorPair,
     AdvisorService,
@@ -18,6 +17,7 @@ from dreamference.advisor import (
     ProcessAdvisorEngine,
     SshLinkKeys,
     SshLinkProbe,
+    SshPeerStatus,
     SystemdHost,
 )
 from dreamference.advisor.hf_model_source import MANIFEST_SHA256
@@ -59,15 +59,19 @@ class AdvisorCommand:
         root = Path.home() / STATE_REL
         pair = AdvisorPair()
 
-        def peer_address() -> str | None:
+        def peer_name() -> str:
             state = AdvisorState.read(root)
-            name = state.peer_node or state.peer
+            return state.peer_node or state.peer
+
+        def peer_address() -> str | None:
+            name = peer_name()
             try:
                 return pair.address(name) if name else None
             except PairRefusedError:
                 return None
 
-        engine: AdvisorEngine = ProcessAdvisorEngine(root, peer_address)
+        engine = ProcessAdvisorEngine(root, peer_address)
+        engine.peer_ready = lambda: SshPeerStatus(pair).ready(peer_name())
         return AdvisorEnv(
             root=root,
             engine=engine,

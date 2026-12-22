@@ -104,10 +104,10 @@ class HuggingFaceSource:
         return halves
 
     def manifest(self) -> list[ManifestEntry]:
-        """Every file of the checkpoint with its hash.
+        """Every file of the checkpoint with its hash and size.
 
         Raises:
-            RuntimeError: A file has no published sha256.
+            RuntimeError: A file has no published sha256 or size.
         """
         budget = [METADATA_TOTAL_LIMIT]
         deadline = time.monotonic() + METADATA_TIMEOUT_S
@@ -121,6 +121,9 @@ class HuggingFaceSource:
             if item.get("type") != KIND_FILE:
                 continue
             name = item["path"]
+            size = item.get("size")
+            if not isinstance(size, int) or size < 0:
+                raise RuntimeError(f"{name} has no published size")
             digest = (item.get("lfs") or {}).get("oid")
             if not digest:
                 if name.endswith(".safetensors"):
@@ -131,9 +134,8 @@ class HuggingFaceSource:
                     digest_builder.update(chunk)
                 digest = digest_builder.hexdigest()
             owner = halves.get(name, set())
-            entries.append(
-                ManifestEntry(name, digest, next(iter(owner)) if len(owner) == ONE_OWNER else None)
-            )
+            half = next(iter(owner)) if len(owner) == ONE_OWNER else None
+            entries.append(ManifestEntry(name, digest, half, size))
         return entries
 
     def open(self, name: str) -> Iterable[bytes]:

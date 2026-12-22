@@ -17,6 +17,7 @@ from dreamference.advisor.process_engine import ProcessAdvisorEngine
 from dreamference.advisor.service import AdvisorService
 from dreamference.advisor.ssh_link_keys import SshLinkKeys
 from dreamference.advisor.ssh_link_probe import SshLinkProbe
+from dreamference.advisor.ssh_peer_status import SshPeerStatus
 from dreamference.advisor.state import AdvisorState
 from dreamference.advisor.store import ModelStore
 from dreamference.advisor.stub_engine import StubAdvisorEngine
@@ -44,6 +45,7 @@ __all__ = [
     "ProcessAdvisorEngine",
     "SshLinkKeys",
     "SshLinkProbe",
+    "SshPeerStatus",
     "StubAdvisorEngine",
     "SystemdHost",
 ]

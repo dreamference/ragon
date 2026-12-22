@@ -4,7 +4,6 @@ import json
 import os
 import shutil
 import signal
-import socket
 import subprocess
 import sys
 import time
@@ -32,6 +31,11 @@ PID_NAME: Final[str] = "engine.pid"
 LOG_NAME: Final[str] = "engine.log"
 IDENTITY_FIELD: Final[int] = 19  # starttime, counted from the field after the command name
 GROUP_FIELD: Final[int] = 2  # pgrp, counted the same way
+# The engine's process waits here until its pid is recorded; `exec` keeps the pid and the start time.
+# A setup that dies first closes the pipe, `read` fails and nothing was ever started.
+GATE: Final[tuple[str, ...]] = (
+    "/bin/sh", "-c", 'read -r go || exit 1; exec "$@" </dev/null', "advisor-engine",
+)  # fmt: skip
 PS_TIMEOUT_S: Final[int] = 5
 PROBE_TIMEOUT_S: Final[float] = 3.0  # above the front's own 2 s probe of the peer
 STATE_READY: Final[str] = "ready"
@@ -79,6 +83,9 @@ class ProcessAdvisorEngine:
         self.port = DEFAULT_PORT  # the loopback port of half 0's front; replaceable
         self.link_port = LINK_PORT  # the port of the stage link; replaceable
         self.start_wait_s = START_WAIT_S  # how long a start may take; replaceable
+        # Whether half 0 calls the pair ready, asked by half 1; replaceable, "no" until it is set.
+        self.peer_ready: Callable[[], bool] = lambda: False
+        self._held: subprocess.Popen[bytes] | None = None  # spawned, still behind its gate
 
     def unavailable(self) -> str:
         """Why this box has no engine to run, or "" when the stage program is installed."""
@@ -86,17 +93,53 @@ class ProcessAdvisorEngine:
             return ""
         return f"its engine program ({self.binary}) is not installed"
 
-    @staticmethod
-    def _spawn_detached(argv: list[str], log: Path) -> int:
+    def _spawn_detached(self, argv: list[str], log: Path) -> int:
+        """Starts the process behind its gate; `_release` lets it run."""
         with log.open("ab") as out:
-            child = subprocess.Popen(
-                argv,
-                stdin=subprocess.DEVNULL,
+            self._held = subprocess.Popen(
+                [*GATE, *argv],
+                stdin=subprocess.PIPE,
                 stdout=out,
                 stderr=out,
                 start_new_session=True,
             )
-        return child.pid
+        return self._held.pid
+
+    def _release(self) -> None:
+        """Opens the gate: the process's pid is recorded, so every later command can stop it."""
+        held, self._held = self._held, None
+        if held and held.stdin:
+            with suppress(BrokenPipeError):  # it died already; the wait for its port says why
+                held.stdin.write(b"\n")
+                held.stdin.close()
+
+    def _drop_held(self) -> None:
+        """Ends a process that was spawned but never let through its gate."""
+        held, self._held = self._held, None
+        if held:
+            held.kill()
+            held.communicate()
+
+    def _register(self, pid: int) -> None:
+        """Records the process in the pid file, the only way a later command finds it.
+
+        Raises:
+            RuntimeError: The process runs but has no start time to tell it from a reused number.
+        """
+        started = self._identity(pid)
+        if not started and self._alive(pid):
+            raise RuntimeError(f"the engine's process ({pid}) could not be identified")
+        (self.root / PID_NAME).write_text(f"{pid} {started or ''}".strip(), encoding="utf-8")
+
+    def _abandon(self, pid: int) -> None:
+        """Stops a process whose start failed, recorded or not.
+
+        Raises:
+            RuntimeError: It does not stop; a record it has stays.
+        """
+        self._drop_held()
+        self._stop(pid)
+        (self.root / PID_NAME).unlink(missing_ok=True)
 
     @staticmethod
     def _pid_alive(pid: int) -> bool:
@@ -219,12 +262,12 @@ class ProcessAdvisorEngine:
         log = self.root / LOG_NAME
         logged = log.stat().st_size if log.exists() else 0
         pid = self._spawn(self.command(argv, model_dir, half), log)
-        started = self._identity(pid) or ""
-        (self.root / PID_NAME).write_text(f"{pid} {started}".strip(), encoding="utf-8")
         try:
+            self._register(pid)
+            self._release()
             self._wait_listening(pid, self._port(half), log, logged)
         except BaseException:
-            self.unload()
+            self._abandon(pid)
             raise
 
     def _port(self, half: int) -> int:
@@ -255,6 +298,7 @@ class ProcessAdvisorEngine:
         Raises:
             RuntimeError: A process survived SIGKILL, so the model still holds memory.
         """
+        self._drop_held()
         saved = self._saved()
         if saved:
             leader, started = saved
@@ -318,7 +362,7 @@ class ProcessAdvisorEngine:
         return states
 
     def _ready(self) -> bool:
-        """Whether half 0's front answers `/v1/models` with a ready model (the peer's link is up)."""
+        """Whether half 0's front answers `/v1/models` with a ready model (the peer's stage replied)."""
         try:
             with urllib.request.urlopen(
                 f"http://{HOST}:{self.port}{MODELS_PATH}", timeout=PROBE_TIMEOUT_S
@@ -327,24 +371,19 @@ class ProcessAdvisorEngine:
         except (OSError, ValueError, KeyError, IndexError, TypeError):
             return False
 
-    def _link_answers(self, states: set[str]) -> bool:
-        """Whether half 1's link serves its peer now, or accepts a connection."""
-        if TCP_ESTABLISHED in states:
-            return True
-        with socket.create_connection(("localhost", self.link_port), timeout=PROBE_TIMEOUT_S):
-            return True
-
     def healthy(self) -> bool:
-        """Whether the process this engine started runs AND serves its half from its own socket."""
+        """Whether the pair answers: this box's process serves its half, and the other half replied.
+
+        Half 0's front asks the peer's stage over the stage link; half 1 asks half 0 for its verdict.
+        """
         pid = self._pid()
         half = AdvisorState.read(self.root).half
         if pid is None or half not in (0, 1) or not self._alive(pid):
             return False
         try:
-            states = self._tcp_states(pid, self._port(half))
-            if not states & SERVING:
+            if not self._tcp_states(pid, self._port(half)) & SERVING:
                 return False
-            answers = self._ready() if half == 0 else self._link_answers(states)
+            answers = self._ready() if half == 0 else self.peer_ready()
         except OSError:
             return False
         return answers and self._pid() == pid and self._alive(pid)
