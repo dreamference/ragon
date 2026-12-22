@@ -12,7 +12,8 @@ import pytest
 
 ROOT: Final = Path(__file__).resolve().parents[1]
 FIXTURE: Final = ROOT / "tests/coverage/python_branch.json"
-COMMAND: Final = [sys.executable, str(ROOT / "scripts/coverage.py"), "table", "--python-json"]
+TABLE: Final = [sys.executable, str(ROOT / "scripts/coverage.py"), "table"]
+COMMAND: Final = [*TABLE, "--python-json"]
 
 
 def rows(report: Path) -> dict:
@@ -124,12 +125,43 @@ def test_rust_report_requires_each_crate(tmp_path, monkeypatch):
     leaf = source / "leaf"
     leaf.mkdir(parents=True)
     (source / "Cargo.toml").write_text('[package]\nname = "ragon-launcher"\n')
-    (leaf / "Cargo.toml").write_text('[package]\nname = "ragon-new-leaf"\n')
+    (leaf / "Cargo.toml").write_text('[package]\nname = "ragon-airgapped"\n')
     monkeypatch.setitem(build_rows.__globals__, "RUST_ROOT", source)
     (tmp_path / "ragon-launcher.json").write_text(llvm_report("ragon-rs/src/lib.rs"))
 
-    with pytest.raises(ValueError, match="missing Rust coverage reports: ragon-new-leaf"):
+    with pytest.raises(ValueError, match="missing Rust coverage reports: ragon-airgapped"):
         build_rows(tmp_path, PurePosixPath("ragon-rs"), "branches")
+
+    (leaf / "Cargo.toml").write_text('[package]\nname = "ragon-new-leaf"\n')
+    (tmp_path / "ragon-new-leaf.json").write_text(llvm_report("ragon-rs/leaf/src/lib.rs"))
+    with pytest.raises(ValueError, match="unregistered Rust crate: ragon-new-leaf"):
+        build_rows(tmp_path, PurePosixPath("ragon-rs"), "branches")
+
+
+def write_rust_reports(directory: Path, source_root: str) -> set[str]:
+    """Record two source files and two out-of-scope files for every measured crate."""
+    source = ROOT / "ragon-rs"
+    manifests = (source / "Cargo.toml", *source.glob("*/Cargo.toml"))
+    crates = set()
+    for manifest in manifests:
+        name = tomllib.loads(manifest.read_text())["package"]["name"]
+        if name == "ragon-test-home-macros":
+            continue
+        prefix = PurePosixPath(source_root.replace("\\", "/")) / manifest.parent.relative_to(source)
+        paths = [
+            str(prefix / relative)
+            for relative in (
+                "src/lib.rs",
+                "src/other.rs",
+                "tests/integration.rs",
+                "other-crate/src/lib.rs",
+            )
+        ]
+        if "\\" in source_root:
+            paths = [path.replace("/", "\\") for path in paths]
+        (directory / f"{name}.json").write_text(llvm_report(*paths))
+        crates.add(f"rust:{name}")
+    return crates
 
 
 @pytest.mark.parametrize(
@@ -140,24 +172,7 @@ def test_rust_report_requires_each_crate(tmp_path, monkeypatch):
     ],
 )
 def test_rust_reports_join_python_table(tmp_path, metric, heading, expected):
-    source = ROOT / "ragon-rs"
-    manifests = (source / "Cargo.toml", *source.glob("*/Cargo.toml"))
-    crates = set()
-    for manifest in manifests:
-        name = tomllib.loads(manifest.read_text())["package"]["name"]
-        if name == "ragon-test-home-macros":
-            continue
-        prefix = PurePosixPath("/recording/ragon") / manifest.parent.relative_to(source)
-        (tmp_path / f"{name}.json").write_text(
-            llvm_report(
-                str(prefix / "src/lib.rs"),
-                str(prefix / "src/other.rs"),
-                str(prefix / "tests/integration.rs"),
-                str(prefix / "other-crate/src/lib.rs"),
-            )
-        )
-        crates.add(f"rust:{name}")
-
+    crates = write_rust_reports(tmp_path, "/recording/ragon")
     table = subprocess.check_output(
         [
             *COMMAND,
@@ -176,3 +191,136 @@ def test_rust_reports_join_python_table(tmp_path, metric, heading, expected):
     assert "rust:ragon-test-home-macros\t0\texcluded\texcluded\tunknown" in table
     measured = {line for line in table if line.startswith("rust:") and "\texcluded\t" not in line}
     assert measured == {f"{crate}\t2\t12/20 (60.0%)\t{expected}\tunknown" for crate in crates}
+
+
+@pytest.mark.parametrize(
+    ("replacement", "message"),
+    [
+        (None, "missing Rust coverage reports: ragon-airgapped"),
+        (
+            llvm_report("ragon-rs/airgapped/tests/lib.rs"),
+            "no Rust source coverage for ragon-airgapped",
+        ),
+        (
+            llvm_report("ragon-rs/airgapped/src/lib.rs").replace(
+                "llvm.coverage.json.export", "other"
+            ),
+            "expected a single LLVM coverage export",
+        ),
+        (
+            '{"type":"llvm.coverage.json.export","data":[{},{}]}',
+            "expected a single LLVM coverage export",
+        ),
+        (
+            '{"type":"llvm.coverage.json.export","data":{"0":{}}}',
+            "expected a single LLVM coverage export",
+        ),
+        (
+            '{"type":"llvm.coverage.json.export","data":[{"files":{}}]}',
+            "expected an LLVM coverage file list",
+        ),
+        (
+            llvm_report("ragon-rs/airgapped/src/lib.rs").replace('"covered": 6', '"covered": 11'),
+            "covered lines exceeds total",
+        ),
+        (
+            llvm_report("ragon-rs/airgapped/src/lib.rs").replace('"count": 10', '"count": -1'),
+            "invalid coverage count",
+        ),
+        (
+            llvm_report("ragon-rs/airgapped/src/lib.rs").replace('"count": 10', '"count": true'),
+            "invalid coverage count",
+        ),
+        (
+            llvm_report("ragon-rs/airgapped/src/lib.rs").replace(
+                '"count": 10', '"count": 100, "count": 10'
+            ),
+            "duplicate JSON key: count",
+        ),
+        (llvm_report("ragon-rs/airgapped/src/lib.rs/"), "expected a Rust report file path"),
+        (
+            llvm_report("ragon-rs/airgapped/src/foo.rs/bar.rs", "ragon-rs/airgapped/src/foo.rs"),
+            "Rust report file path has a file ancestor",
+        ),
+        (
+            llvm_report(
+                "ragon-rs/airgapped/src/lib.rs", "ragon-rs/elsewhere/../airgapped/src/lib.rs"
+            ),
+            "invalid Rust path with parent segment",
+        ),
+        (
+            llvm_report("ragon-rs/airgapped/src/lib.rs", r"ragon-rs\airgapped\src\lib.rs"),
+            "duplicate Rust report file path",
+        ),
+    ],
+    ids=[
+        "missing",
+        "no-source",
+        "type",
+        "multiple-exports",
+        "export-object",
+        "file-list",
+        "excess-covered",
+        "negative",
+        "bool",
+        "duplicate-key",
+        "directory",
+        "file-ancestor",
+        "parent-segment",
+        "duplicate-path",
+    ],
+)
+def test_rust_cli_rejects_bad_reports_without_partial_output(tmp_path, replacement, message):
+    write_rust_reports(tmp_path, "ragon-rs")
+    report = tmp_path / "ragon-airgapped.json"
+    if replacement is None:
+        report.unlink()
+    else:
+        report.write_text(replacement)
+    result = subprocess.run(
+        [*COMMAND, FIXTURE, "--rust-json", tmp_path], capture_output=True, text=True, check=False
+    )
+    assert result.returncode == 2
+    assert result.stdout == ""
+    assert message in result.stderr
+
+
+def test_rust_only_table_and_json_with_windows_source_root(tmp_path):
+    source_root = r"C:\work\ragon-rs"
+    measured = write_rust_reports(tmp_path, source_root)
+    command = [*TABLE, "--rust-json", tmp_path, "--rust-source-root", source_root]
+    output = subprocess.check_output(command, text=True).splitlines()
+    assert output[0].split("\t")[3] == "Rust regions (covered/total)"
+    assert "rust:ragon-airgapped\t2\t12/20 (60.0%)\t10/16 (62.5%)\tunknown" in output
+
+    data = json.loads(subprocess.check_output([*command, "--json"], text=True))
+    assert data["scope"] == "reported Rust files (regions)"
+    components = {row["id"]: row for row in data["components"]}
+    excluded = "rust:ragon-test-home-macros"
+    assert components.keys() == measured | {excluded}
+    assert all(row["class"] in {"S", "P", "T"} for row in components.values())
+    assert components[excluded] == {
+        "id": excluded,
+        "class": "T",
+        "exclusion": "test helper",
+        "files": [],
+        "totals": None,
+        "mutation": None,
+    }
+    assert {name for name, row in components.items() if row["class"] == "S"} == {
+        "rust:ragon-airgapped",
+        "rust:ragon-masking",
+        "rust:ragon-node-locator",
+        "rust:ragon-remote-node",
+        "rust:ragon-safegit",
+        "rust:ragon-web-server",
+    }
+    launcher = components["rust:ragon-launcher"]
+    assert launcher["class"] == "P"
+    assert {file["path"] for file in launcher["files"]} == {"src/lib.rs", "src/other.rs"}
+    assert launcher["totals"] == {
+        "lines": 20,
+        "lines_covered": 12,
+        "regions": 16,
+        "regions_covered": 10,
+    }

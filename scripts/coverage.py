@@ -16,7 +16,6 @@ REGIONS: Final = "regions"
 ROOT: Final = Path(__file__).resolve().parents[1]
 REGISTRY: Final = ROOT / "tests/coverage/components.toml"
 RUST_ROOT: Final = ROOT / "ragon-rs"
-RUST_EXCLUSIONS: Final = {"ragon-test-home-macros": "test helper"}
 
 
 def component_for(path: PurePosixPath, owners: dict[str, str]) -> str | None:
@@ -106,6 +105,25 @@ def totals(files: list[dict], branch_run: bool, metric: str = BRANCHES) -> dict 
     return result
 
 
+def rust_specs(packages: list[str]) -> dict[str, dict]:
+    """Require a registered class for every discovered whole package."""
+    registry = tomllib.loads(REGISTRY.read_text(encoding="utf-8"))["rust"]
+    specs = {}
+    for name in packages:
+        component = f"rust:{name}"
+        spec = registry.get(component)
+        if spec is None or spec.get("package") != name or spec.get("parent") is not None:
+            raise ValueError(f"unregistered Rust crate: {name}")
+        if spec.get("class") not in ("S", "P", "T"):
+            raise ValueError(f"invalid class for {component}")
+        exclusion = spec.get("exclusion")
+        if exclusion is not None and not (isinstance(exclusion, str) and exclusion.strip()):
+            raise ValueError(f"invalid exclusion for {component}")
+        specs[name] = spec
+
+    return specs
+
+
 def rust_rows(reports: Path, source_root: PurePosixPath, metric: str) -> list[dict]:
     """Read one cargo-llvm-cov JSON export per crate in the checkout."""
     manifests = (RUST_ROOT / "Cargo.toml", *RUST_ROOT.glob("*/Cargo.toml"))
@@ -115,20 +133,26 @@ def rust_rows(reports: Path, source_root: PurePosixPath, metric: str) -> list[di
         if package is not None:
             crates[package["name"]] = manifest.parent.relative_to(RUST_ROOT)
 
+    specs = rust_specs(sorted(crates))
+
     missing = sorted(
         name
         for name in crates
-        if name not in RUST_EXCLUSIONS and not (reports / f"{name}.json").is_file()
+        if specs[name].get("exclusion") is None and not (reports / f"{name}.json").is_file()
     )
     if missing:
         raise ValueError(f"missing Rust coverage reports: {', '.join(missing)}")
 
     rows = []
     for name, directory in sorted(crates.items()):
-        exclusion = RUST_EXCLUSIONS.get(name)
+        spec = specs[name]
+        exclusion = spec.get("exclusion")
         files = []
         if exclusion is None:
-            data = json.loads((reports / f"{name}.json").read_text(encoding="utf-8"))
+            data = json.loads(
+                (reports / f"{name}.json").read_text(encoding="utf-8"),
+                object_pairs_hook=unique_json_object,
+            )
             files = rust_file_counts(data, source_root / directory / "src", metric)
             if not files:
                 raise ValueError(
@@ -137,6 +161,7 @@ def rust_rows(reports: Path, source_root: PurePosixPath, metric: str) -> list[di
         rows.append(
             {
                 "id": f"rust:{name}",
+                "class": spec["class"],
                 "files": files,
                 "totals": totals(files, True, metric),
                 "mutation": None,
@@ -146,21 +171,56 @@ def rust_rows(reports: Path, source_root: PurePosixPath, metric: str) -> list[di
     return rows
 
 
+def unique_json_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    """Reject duplicate keys before decoding loses the earlier value."""
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate JSON key: {key}")
+        result[key] = value
+    return result
+
+
+def recorded_path(raw: str) -> PurePosixPath:
+    """Compare recorded paths consistently across the recording and replay hosts."""
+    path = PurePosixPath(raw.replace("\\", "/"))
+    if os.pardir in path.parts:
+        raise ValueError(f"invalid Rust path with parent segment: {raw}")
+    return path
+
+
+def llvm_files(data: dict) -> dict[PurePosixPath, dict]:
+    """Validate the coverage export and index its files by recording path."""
+    exports = data["data"]
+    if data["type"] != LLVM_EXPORT or not isinstance(exports, list) or len(exports) != 1:
+        raise ValueError("expected a single LLVM coverage export")
+    records = exports[0]["files"]
+    if not isinstance(records, list):
+        raise ValueError("expected an LLVM coverage file list")
+    by_path = {}
+    for record in records:
+        raw = record["filename"]
+        filename = recorded_path(raw)
+        if not filename.name or raw.endswith(("/", "\\", "/.", "\\.")):
+            raise ValueError(f"expected a Rust report file path: {raw}")
+        if filename in by_path:
+            raise ValueError(f"duplicate Rust report file path: {filename}")
+        by_path[filename] = record
+    for filename in by_path:
+        if any(parent in by_path for parent in filename.parents):
+            raise ValueError(f"Rust report file path has a file ancestor: {filename}")
+
+    return by_path
+
+
 def rust_file_counts(data: dict, source: PurePosixPath, metric: str) -> list[dict]:
     """Extract source summaries for this crate, excluding other crates and tests."""
-    if data["type"] != LLVM_EXPORT or len(data["data"]) != 1:
-        raise ValueError("expected a single LLVM coverage export")
     files = []
-    seen = set()
-    for record in data["data"][0]["files"]:
-        filename = PurePosixPath(record["filename"].replace("\\", "/"))
+    for filename, record in llvm_files(data).items():
         if filename.suffix != RUST_SUFFIX or not filename.is_relative_to(source):
             continue
         path = filename.relative_to(source)
-        if os.pardir in path.parts or path in seen:
-            raise ValueError(f"invalid or duplicate Rust source path: {path}")
-        seen.add(path)
-        file = {
+        file: dict = {
             "path": str(PurePosixPath("src") / path),
             "uncovered_lines": None,
             "uncovered_branches": None,
@@ -200,8 +260,7 @@ def main() -> None:
     )
     table.add_argument(
         "--rust-source-root",
-        type=PurePosixPath,
-        default=PurePosixPath("ragon-rs"),
+        default="ragon-rs",
         help="Ragon Rust source root as recorded in the Rust exports (default: ragon-rs)",
     )
     table.add_argument(
@@ -223,7 +282,9 @@ def main() -> None:
             rows.extend(component_rows(json.loads(args.python_json.read_text(encoding="utf-8"))))
             scopes.append("reported Python files")
         if args.rust_json is not None:
-            rows.extend(rust_rows(args.rust_json, args.rust_source_root, args.rust_metric))
+            rows.extend(
+                rust_rows(args.rust_json, recorded_path(args.rust_source_root), args.rust_metric)
+            )
             scopes.append(f"reported Rust files ({args.rust_metric})")
     except (OSError, KeyError, ValueError, TypeError, AttributeError) as error:
         parser.exit(2, f"invalid coverage input: {error}\n")
