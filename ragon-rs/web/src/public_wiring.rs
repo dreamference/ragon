@@ -75,6 +75,14 @@ struct Raw {
     name: String,
     #[serde(default)]
     staging: bool,
+    #[serde(default)]
+    features: Features,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct Features {
+    #[serde(default)]
+    public_web: bool,
 }
 
 /// What `enable` recorded.
@@ -84,8 +92,8 @@ pub struct Settings {
     pub staging: bool,
 }
 
-/// `Ok(None)` when the page is off (no file, or `enabled = false`); `Err` with a sentence when the file
-/// is there and cannot be trusted.
+/// `Ok(None)` when the page is off. A start requires both `enabled = true` and an
+/// explicit `[features] public_web = true`. `Err` when the file cannot be trusted.
 pub fn read_settings(path: &Path) -> Result<Option<Settings>, String> {
     let (bytes, meta) = match public_cert::read_input(path, false, MAX_SETTINGS) {
         Ok(input) => input,
@@ -112,6 +120,9 @@ pub fn read_settings(path: &Path) -> Result<Option<Settings>, String> {
     if config.name() != raw.name {
         return Err(format!("{}: the name must be lowercase and trimmed", path.display()));
     }
+    if !raw.features.public_web {
+        return Ok(None);
+    }
     Ok(Some(Settings { name: raw.name, staging: raw.staging }))
 }
 
@@ -119,7 +130,7 @@ pub fn read_settings(path: &Path) -> Result<Option<Settings>, String> {
 /// the air gap closed the page, a restart must not reopen it (PW-55); only `enable` turns it on again.
 pub fn persist_disabled(path: &Path, settings: &Settings) -> Result<(), String> {
     use std::io::Write;
-    let text = format!("enabled = false\nname = \"{}\"\nstaging = {}\n", settings.name, settings.staging);
+    let text = format!("enabled = false\nname = \"{}\"\nstaging = {}\n\n[features]\npublic_web = false\n", settings.name, settings.staging);
     let folder = path.parent().ok_or("no folder")?;
     let temporary = folder.join(format!(".web-public-{}-{}", std::process::id(), rand::random::<u64>()));
     let mut options = std::fs::OpenOptions::new();
@@ -447,9 +458,9 @@ mod tests {
     fn the_setting_is_read_strictly_and_fails_closed() {
         let d = dir();
         assert_eq!(read_settings(&d.join("none.toml")), Ok(None), "no file is off");
-        let on = file(&d, "enabled = true\nname = \"chat.example.org\"\n", 0o600);
+        let on = file(&d, "enabled = true\nname = \"chat.example.org\"\n[features]\npublic_web = true\n", 0o600);
         assert_eq!(read_settings(&on), Ok(Some(Settings { name: "chat.example.org".into(), staging: false })));
-        let staging = file(&d, "enabled = true\nname = \"chat.example.org\"\nstaging = true\n", 0o600);
+        let staging = file(&d, "enabled = true\nname = \"chat.example.org\"\nstaging = true\n[features]\npublic_web = true\n", 0o600);
         assert!(read_settings(&staging).unwrap().unwrap().staging);
         let off = file(&d, "enabled = false\nname = \"chat.example.org\"\n", 0o600);
         assert_eq!(read_settings(&off), Ok(None));
@@ -470,7 +481,7 @@ mod tests {
         assert!(page_names(&home).is_empty(), "no setting: no name");
         std::fs::create_dir_all(home.join(".config/dreamference/web-public")).unwrap();
         let settings = home.join(SETTINGS);
-        std::fs::write(&settings, "enabled = true\nname = \"chat.example.org\"\n").unwrap();
+        std::fs::write(&settings, "enabled = true\nname = \"chat.example.org\"\n[features]\npublic_web = true\n").unwrap();
         std::fs::set_permissions(&settings, std::fs::Permissions::from_mode(0o600)).unwrap();
         assert_eq!(page_names(&home), ["chat.example.org"]);
         let record = home.join(STORE).join("names.json");

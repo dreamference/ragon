@@ -140,7 +140,7 @@ async fn plain_for(addr: SocketAddr, path: &str, host: &str) -> String {
 }
 
 fn enabled(staging: bool) -> String {
-    format!("enabled = true\nname = \"{NAME}\"\nstaging = {staging}\n")
+    format!("enabled = true\nname = \"{NAME}\"\nstaging = {staging}\n\n[features]\npublic_web = true\n")
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -150,6 +150,23 @@ async fn nothing_starts_without_the_setting_or_with_it_off() {
     home.certificate(false);
     home.settings(&format!("enabled = false\nname = \"{NAME}\"\n"));
     assert!(start(&home, Arc::default()).await.unwrap().is_none(), "disabled, even with a certificate");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_public_web_feature_requires_explicit_opt_in() {
+    let home = Home::new();
+    home.certificate(false);
+    let setting = format!("enabled = true\nname = \"{NAME}\"\n");
+    for features in ["", "[features]\npublic_web = false\n"] {
+        home.settings(&format!("{setting}{features}"));
+        assert!(start(&home, Arc::default()).await.unwrap().is_none());
+        assert!(public_wiring::page_names(&home.0).is_empty());
+    }
+    home.settings(&enabled(false));
+    let running = start(&home, Arc::default()).await.unwrap().unwrap();
+    assert!(running.tls_addr().is_some());
+    assert_eq!(public_wiring::page_names(&home.0), [NAME]);
+    running.stop().await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -241,7 +258,7 @@ async fn an_air_gap_at_start_records_the_page_as_off_so_a_later_restart_does_not
     home.settings(&enabled(true));
     home.certificate(true);
     assert!(start(&home, Arc::new(AtomicBool::new(true))).await.unwrap_err().contains("airgapped"));
-    assert_eq!(settings_text(&home), format!("enabled = false\nname = \"{NAME}\"\nstaging = true\n"));
+    assert_eq!(settings_text(&home), format!("enabled = false\nname = \"{NAME}\"\nstaging = true\n\n[features]\npublic_web = false\n"));
     assert_eq!(std::fs::metadata(home.0.join(public_wiring::SETTINGS)).unwrap().permissions().mode() & 0o777, 0o600);
     // The level is off again; without an explicit enable the page stays closed.
     assert!(start(&home, Arc::default()).await.unwrap().is_none());
@@ -257,7 +274,7 @@ async fn an_air_gap_that_closes_a_running_page_records_it_as_off_across_a_restar
     level.store(true, Ordering::SeqCst);
     tokio::time::timeout(Duration::from_secs(10), running.closed()).await.expect("closed");
     running.stop().await.unwrap();
-    assert_eq!(settings_text(&home), format!("enabled = false\nname = \"{NAME}\"\nstaging = false\n"));
+    assert_eq!(settings_text(&home), format!("enabled = false\nname = \"{NAME}\"\nstaging = false\n\n[features]\npublic_web = false\n"));
     level.store(false, Ordering::SeqCst);
     assert!(start(&home, level.clone()).await.unwrap().is_none(), "the restart after the level returned to off stays closed");
     home.settings(&enabled(false)); // an explicit `enable` writes the setting again
@@ -342,7 +359,7 @@ async fn a_failed_off_record_is_surfaced_retried_and_never_reopens_the_page_sile
     })
     .await
     .expect("the retry records it");
-    assert_eq!(settings_text(&home), format!("enabled = false\nname = \"{NAME}\"\nstaging = false\n"));
+    assert_eq!(settings_text(&home), format!("enabled = false\nname = \"{NAME}\"\nstaging = false\n\n[features]\npublic_web = false\n"));
     assert_eq!(running.stop().await, Ok(()));
     airgap.store(false, Ordering::SeqCst);
     assert_eq!(public_wiring::read_settings(&home.0.join(public_wiring::SETTINGS)), Ok(None), "a restart stays off");

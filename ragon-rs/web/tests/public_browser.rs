@@ -187,7 +187,7 @@ fn enable(home: &Path) {
     let config = home.join(".config/dreamference");
     std::fs::create_dir_all(config.join("remote/public")).unwrap();
     let settings = home.join(public_wiring::SETTINGS);
-    private(&settings, format!("enabled = true\nname = \"{NAME}\"\nstaging = true\n").as_bytes());
+    private(&settings, format!("enabled = true\nname = \"{NAME}\"\nstaging = true\n[features]\npublic_web = true\n").as_bytes());
     private(&settings.with_extension("resume"), b"1");
     private(&config.join("remote/public/route-secret"), TAG);
     // The served names as `ragon-admin web public enable` records them (`remote_public_web_store.py`).
