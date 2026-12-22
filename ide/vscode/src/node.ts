@@ -19,7 +19,7 @@ import { codexHome, servedModel } from "../../../desktop/electron/src/bridge";
 import { command } from "../../../desktop/electron/src/platform";
 import type { Requester } from "../../../desktop/shared/login";
 import { ChildProcess, parseLine, type ChildEvents, type RestartPolicy } from "../../../desktop/shared/server";
-import { EditorPrompts, FAILED, PolicyFilter, airgapThread, levelMatters, promptToCompose } from "./policy";
+import { EditorPrompts, FAILED, PolicyFilter, airgapThread, levelMatters, promptToCompose, STATE_LIMIT } from "./policy";
 import { STRINGS } from "./strings";
 
 /** Which step of the finder answered: the panel shows it. */
@@ -216,7 +216,9 @@ async function checkAirgappedOn(
 ): Promise<boolean> {
   const args = airgapThreadArgs(thread);
   const places: (string | null)[] = [null];
-  if (cwd && fs.existsSync(cwd)) places.push(cwd);
+  // A folder that is gone cannot be asked for its level, so it counts as on.
+  if (cwd && !fs.existsSync(cwd)) return true;
+  if (cwd) places.push(cwd);
   const answers = (await Promise.all(places.map((place) => runAirgapStatus(ragon, args, place, env)))).map(
     (answer): AirgapStatus => answer ?? UNKNOWN_AIRGAP,
   );
@@ -354,6 +356,7 @@ export class AppServer implements Requester {
   request(method: string, params: unknown, timeoutMs = this.options.requestTimeoutMs ?? 30_000): Promise<unknown> {
     const child = this.child;
     if (!child || !child.running) return Promise.reject(new Error("the agent's server is not running"));
+    if (this.own.size >= 256) return Promise.reject(new Error("too many pending requests"));
     const id = `${HOST_ID_PREFIX}${this.instanceTag}\u241f${++this.ownCount}`;
     const key = JSON.stringify(id);
     return new Promise((resolve, reject) => {
@@ -376,6 +379,9 @@ export class AppServer implements Requester {
     if (isRecord(message) && typeof message.id === "string" && message.id.startsWith(HOST_ID_PREFIX)) {
       throw new Error("request id reserved for the extension host");
     }
+    // The checks below await: a session stopped or replaced meanwhile must not get the message.
+    const active = this.child;
+    if (!active?.running) throw new Error("the agent's server is not running");
     const env = this.launch?.env ?? this.options.env ?? process.env;
     const ragon = this.launch?.found.path ?? null;
     const home = codexHome(env);
@@ -396,6 +402,7 @@ export class AppServer implements Requester {
       const check = this.options.airgappedOn ?? checkAirgappedOn;
       on = await check(ragon, thread, thread !== null ? this.filter.placeOf(thread) : (this.options.cwd ?? null), env);
     }
+    if (this.child !== active) throw new Error("the session changed");
     const vetted = this.filter.fromPanel(message, new EditorPrompts({ prompt, airgapped: on, askRoot: root }));
     if ("refuse" in vetted) throw new Error(vetted.refuse[FAILED]);
     const child = this.child;
@@ -439,6 +446,8 @@ export class AppServer implements Requester {
     if (filtered === null) return;
     if ("protocolError" in filtered) {
       this.events.protocolError(filtered.protocolError);
+      // A child past the state limit would have its requests dropped unanswered: end the session.
+      if (filtered.protocolError === STATE_LIMIT) this.stop();
       return;
     }
     this.events.message(filtered.deliver);

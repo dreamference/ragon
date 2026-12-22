@@ -26,6 +26,8 @@ export const STRINGS = {
   nativeUndoEditor: "could not open the file in an editor",
   nativeUndoDirty: "editor has unsaved changes",
   nativeUndoAutoSave: "Auto Save is on",
+  containerNoRagon: "Ragon is not installed in this container. Install it here with the command below, then reload the window.",
+  copyInstallCommand: "Copy install command",
   emptyBundle: "Ragon is loading.",
   notInstalled: "Ragon is not installed on this machine",
   installCommandPosix: "bash install.sh",
