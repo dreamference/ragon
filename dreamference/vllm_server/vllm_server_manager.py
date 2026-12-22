@@ -2816,6 +2816,7 @@ class VLLMServerManager:
         with contextlib.suppress(OSError):
             ModelGate.stop(port)
         ModelGate.stop_accounts()
+        ModelGate.stop_web()
 
     def stop_server(self, port: int = DEFAULT_MODEL_PORT) -> None:
         """Stops the vLLM Docker container for the given port.
@@ -2837,6 +2838,7 @@ class VLLMServerManager:
 
         ModelGate.stop(port)
         ModelGate.stop_accounts()
+        ModelGate.stop_web()
         _say(f"✅ Container {container_name} stopped.")
 
     def remove_server(self, port: int = DEFAULT_MODEL_PORT) -> None:
@@ -2855,6 +2857,7 @@ class VLLMServerManager:
 
         ModelGate.remove(port)
         ModelGate.stop_accounts()
+        ModelGate.stop_web()
         _say(f"✅ Container {container_name} removed.")
 
     def show_request_logs(self, port: int = DEFAULT_MODEL_PORT) -> None:
