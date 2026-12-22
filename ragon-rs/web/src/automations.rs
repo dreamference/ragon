@@ -329,6 +329,11 @@ impl Routes {
         self.installed.set(Installed::Plain(handler)).is_ok()
     }
 
+    /// Whether this server answers automations itself; without a handler every call is a 503.
+    pub fn installed(&self) -> bool {
+        self.installed.get().is_some()
+    }
+
     fn install_scheduler(&self, scheduler: SchedulerRoutes) -> bool {
         self.installed.set(Installed::Scheduler(scheduler)).is_ok()
     }

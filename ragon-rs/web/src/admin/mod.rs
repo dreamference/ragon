@@ -940,13 +940,9 @@ fn risk_rank(risk: &str) -> usize {
     RISKS.iter().position(|known| *known == risk).unwrap_or(0)
 }
 
-/// Whether `[accounts] enabled` is off in the user's configuration (accounts are on when it says nothing).
+/// Whether accounts are on, by the one reader the desktop app's session uses too (app_session.rs).
 fn accounts_enabled(server: &Server) -> bool {
-    let Some(text) = server.config.user_config.as_deref().and_then(|path| std::fs::read_to_string(path).ok()) else { return true };
-    toml::from_str::<toml::Table>(&text)
-        .ok()
-        .and_then(|table| table.get("accounts")?.get("enabled")?.as_bool())
-        .unwrap_or(true)
+    crate::app_session::accounts_on(server.config.user_config.as_deref())
 }
 
 /// Asks the accounts service who the token is, now: no cache, so a demotion, a removal or a
