@@ -95,6 +95,10 @@ class Hosts(Protocol):
     def host_for_token(self, token: str, server_id: str, installation_id: str) -> Any:  # noqa: ANN401
         """The host if the token is its live one."""
 
+    def paired_desktop(self, owner: str, credential: str) -> tuple[Host, str] | None:
+        """Resolve a signed-in device's credential to its desktop and client id."""
+        ...
+
     def owner_of(self, server_id: str) -> str | None:
         """The owning account's stable id."""
 
@@ -400,7 +404,13 @@ class RelayHub:
     # -- the controller side ---------------------------------------------------------------------
 
     def open_stream(
-        self, host: Host, account: str, access: str, client_id: str | None = None
+        self,
+        host: Host,
+        account: str,
+        access: str,
+        client_id: str | None = None,
+        *,
+        desktop_credential: str | None = None,
     ) -> EnvelopeLink:
         """A new stream to a linked host for its own account (S23 `drive` only).
 
@@ -409,6 +419,7 @@ class RelayHub:
             account: The controller's stable account id.
             access: Row 1's `ControlAccess.decide` result for this connection.
             client_id: A paired client's id, or None for a fresh one.
+            desktop_credential: The device's claim credential for a paired-only desktop.
 
         Returns:
             EnvelopeLink: The stream's link.
@@ -419,8 +430,15 @@ class RelayHub:
         """
         if access != DRIVE or self.hosts.owner_of(host.server_id) != account:
             raise PermissionError("only the host's own account drives it")
-        if host.paired_only and client_id is None:
-            raise PermissionError("this desktop requires a paired client")
+        if host.paired_only:
+            grant = (
+                self.hosts.paired_desktop(account, desktop_credential)
+                if desktop_credential
+                else None
+            )
+            if grant is None or grant[0].server_id != host.server_id:
+                raise PermissionError("this desktop requires a paired device credential")
+            client_id = grant[1]
         if client_id is not None and not self.hosts.client_allowed(host.environment_id, client_id):
             raise PermissionError("client is not paired with this host")
         if host.server_id not in self.sockets:
