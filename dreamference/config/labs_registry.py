@@ -22,6 +22,11 @@ SWITCHES: Final[tuple[LabsSwitch, ...]] = (
         "Switch it off here. If the sidecar is running, the next `ragon-admin server start` "
         "on this node removes it. Reuse the same `--diffusion-port` if you set a custom port.",
     ),
+    LabsSwitch(
+        "ask_context_at_tail",
+        "Places the current page data and reference in the last Admin Ask message so earlier turns can be reused.",
+        "Switch it off to restore the previous prompt layout on the next question.",
+    ),
 )
 ENGLISH: Final[dict[str, str]] = {
     "unknownSwitch": "That switch does not exist.",
