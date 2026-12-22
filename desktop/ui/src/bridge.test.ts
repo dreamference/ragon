@@ -263,8 +263,8 @@ describe("RpcClient and window/IPC bridge routes", () => {
     await prs.create("/repo", { title: "t", body: "", base: null, draft: false }, "t1");
 
     expect(preview.available()).toBe(true);
-    await preview.open("p1", "http://127.0.0.1:3000", "t1");
-    await preview.navigate("p1", "http://127.0.0.1:3000/a", "t1");
+    await preview.open("p1", "http://127.0.0.1:3000", "t1", "/repo");
+    await preview.navigate("p1", "http://127.0.0.1:3000/a", "t1", "/repo");
     await preview.go("p1", "back");
     await preview.reload("p1", true);
     await preview.place("p1", { x: 0, y: 0, width: 100, height: 100 }, true);

@@ -68,6 +68,8 @@ interface Preview {
   view: WebContentsView;
   window: BrowserWindow;
   thread: string | null;
+  /** The project folder, whose own `dreamference.toml` may say `on`. */
+  cwd: string | null;
   airgapOn: boolean;
   /** Keeps WebRTC from the page while the tab is at `on`, and the change in flight (changes run one after another). */
   guard: PeerGuard;
@@ -101,7 +103,7 @@ export class Previews {
   constructor(
     private readonly emit: (window: BrowserWindow, event: PreviewEvent) => void,
     private readonly settings: () => PreviewSettings,
-    private readonly airgapOn: (thread: string | null) => Promise<boolean>,
+    private readonly airgapOn: (thread: string | null, cwd: string | null) => Promise<boolean>,
   ) {}
 
   /** The preview session's own rules, set once: every request is decided before it connects. */
@@ -182,7 +184,7 @@ export class Previews {
    */
   private async level(id: string, preview: Preview): Promise<boolean> {
     const was = preview.airgapOn;
-    preview.airgapOn = await this.airgapOn(preview.thread);
+    preview.airgapOn = await this.airgapOn(preview.thread, preview.cwd);
     await Promise.all([this.syncGuard(id, preview), this.syncProxy()]);
     return preview.airgapOn && !was;
   }
@@ -223,8 +225,8 @@ export class Previews {
   }
 
   /** A preview tab: a view over the window's tab body, hidden until the page says where. */
-  async open(window: BrowserWindow, id: string, url: string, thread: string | null): Promise<void> {
-    if (this.previews.has(id)) return this.navigate(id, url, thread);
+  async open(window: BrowserWindow, id: string, url: string, thread: string | null, cwd: string | null = null): Promise<void> {
+    if (this.previews.has(id)) return this.navigate(id, url, thread, cwd);
     const view = new WebContentsView({
       webPreferences: {
         partition: PREVIEW_PARTITION,
@@ -243,7 +245,7 @@ export class Previews {
     const contents = view.webContents;
     // Held as `on` until its level is known.
     const guard = new PeerGuard(contents, () => void this.regain(id, preview));
-    const preview: Preview = { view, window, thread, airgapOn: true, guard, guarding: Promise.resolve(), blankFirst: false, console: [] };
+    const preview: Preview = { view, window, thread, cwd, airgapOn: true, guard, guarding: Promise.resolve(), blankFirst: false, console: [] };
     contents.ipc.on(PREVIEW_AIRGAP_CHANNEL, (event) => { event.returnValue = preview.airgapOn; });
     this.previews.set(id, preview);
     await this.level(id, preview);
@@ -322,13 +324,14 @@ export class Previews {
         this.rechecking = null;
       }
     });
-    await this.navigate(id, url, thread);
+    await this.navigate(id, url, thread, cwd);
   }
 
-  async navigate(id: string, url: string, thread: string | null): Promise<void> {
+  async navigate(id: string, url: string, thread: string | null, cwd: string | null = null): Promise<void> {
     const preview = this.previews.get(id);
     if (!preview) return;
     preview.thread = thread;
+    preview.cwd = cwd;
     const turned = await this.level(id, preview);
     const contents = preview.view.webContents;
     if (contents.isDestroyed()) return;
