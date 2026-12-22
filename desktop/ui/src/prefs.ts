@@ -118,6 +118,9 @@ export interface Prefs {
   nightRead: string[];
   /** Where /review's findings go: into the thread, or a review thread of their own. */
   reviewDelivery: "inline" | "detached";
+  /** Overrides for approval requests in new desktop Work tasks. */
+  commandReviewer: "default" | "user";
+  commandApprovalPolicy: "default" | "on-request" | "untrusted" | "never";
   /** The shell terminal tabs run, as a login shell; null for the user's `$SHELL`. */
   terminalShell: string | null;
   /** Where a new terminal opens (DESKTOP §16 B28): the bottom panel, or a tab in the tab area. */

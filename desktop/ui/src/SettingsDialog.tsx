@@ -23,14 +23,14 @@ import type { RpcClient } from "./rpc";
 import type { Listen } from "./turns";
 import { ACROSS_REPOS_KEY, type WorktreeSettings } from "./worktrees";
 
-export type SettingsPage = "general" | "documents" | "profile" | "shortcuts" | "appearance" | "configuration" | "personalization" | "archived" | "git" | "worktrees" | "browser" | "pets" | "suggestions" | "agents" | "node" | "voice" | "notifications" | "connections" | "hooks" | "import";
+export type SettingsPage = "general" | "documents" | "profile" | "shortcuts" | "appearance" | "configuration" | "approvals" | "personalization" | "archived" | "git" | "worktrees" | "browser" | "pets" | "suggestions" | "agents" | "node" | "voice" | "notifications" | "connections" | "hooks" | "import";
 
 /** Pages that moved into another (R29, R33): an old link or saved choice still lands somewhere. */
-export function settingsPageOf(id: string | null | undefined): SettingsPage | null {
+export function settingsPageOf(id: string | null | undefined, reviewSettings = false): SettingsPage | null {
   if (id === "project") return "general";
   if (id === "node") return "connections";
   if (id === "memories") return "personalization";
-  return id && PAGES.some((page) => page.id === id) ? (id as SettingsPage) : null;
+  return id && PAGES.some((page) => page.id === id && (!page.reviewSettings || reviewSettings)) ? (id as SettingsPage) : null;
 }
 
 /** What Hooks and Import need of the agent's server (they are the Customize panes, now in Settings). */
@@ -44,6 +44,7 @@ export interface CustomizeHost {
 export interface SettingsProps {
   language?: { locale: AdminLocale | null; choice: AdminLocale | null };
   customize?: CustomizeHost | null;
+  reviewSettings?: boolean;
   page: SettingsPage;
   setPage: (page: SettingsPage) => void;
   prefs: Prefs;
@@ -70,7 +71,7 @@ export interface SettingsProps {
 const GROUPS = ["Personal", "Integrations", "Coding", "Archived", "Ragon"] as const;
 type Group = (typeof GROUPS)[number];
 
-const PAGES: { id: SettingsPage; label: string; group: Group; desktopOnly?: boolean; words?: string }[] = [
+const PAGES: { id: SettingsPage; label: string; group: Group; desktopOnly?: boolean; reviewSettings?: boolean; words?: string }[] = [
   { id: "general", label: "General", group: "Personal", words: "notifications terminal enter behaviour follow-up queue steer sleep prevent file open command output text size paste attachment quick entry tray shell editor" },
   { id: "appearance", label: "Appearance", group: "Personal", words: "theme accent font colour mode" },
   { id: "voice", label: "Voice", group: "Personal", desktopOnly: true, words: "microphone dictation language" },
@@ -85,6 +86,7 @@ const PAGES: { id: SettingsPage; label: string; group: Group; desktopOnly?: bool
   { id: "connections", label: "Connections", group: "Integrations", desktopOnly: true, words: "node nodes pairing pair device remote access phone web air-gapped" },
   { id: "import", label: "Import", group: "Integrations", desktopOnly: true, words: "bring over another agent setup instructions skills sessions" },
   { id: "browser", label: "Browser", group: "Integrations", desktopOnly: true },
+  { id: "approvals", label: "Command review", group: "Coding", desktopOnly: true, reviewSettings: true, words: "approval policy reviewer permissions" },
   { id: "git", label: "Git", group: "Coding", desktopOnly: true, words: "branch prefix commit pull request draft force push review delivery instructions" },
   { id: "worktrees", label: "Worktrees", group: "Coding", desktopOnly: true, words: "worktree root auto-delete limit old" },
   { id: "hooks", label: "Hooks", group: "Coding", words: "trust review run before after turn" },
@@ -93,10 +95,10 @@ const PAGES: { id: SettingsPage; label: string; group: Group; desktopOnly?: bool
 ];
 
 /** The pages a search leaves (R17): the label or a word of the page contains the query; groups with none are dropped. */
-export function settingsNavigation(query: string, desktop: boolean, locale: AdminLocale | null = null): { group: Group; pages: typeof PAGES }[] {
+export function settingsNavigation(query: string, desktop: boolean, locale: AdminLocale | null = null, reviewSettings = false): { group: Group; pages: typeof PAGES }[] {
   const q = query.trim().toLowerCase();
   const pages = PAGES.map(page => page.id === "appearance" && locale
-    ? { ...page, label: desktopLabel("appearance", locale) } : page).filter((page) => (!page.desktopOnly || desktop) && (!q || `${page.label} ${page.words ?? ""}`.toLowerCase().includes(q)));
+    ? { ...page, label: desktopLabel("appearance", locale) } : page).filter((page) => (!page.desktopOnly || desktop) && (!page.reviewSettings || reviewSettings) && (!q || `${page.label} ${page.words ?? ""}`.toLowerCase().includes(q)));
   return GROUPS.map((group) => ({ group, pages: pages.filter((page) => page.group === group) })).filter((entry) => entry.pages.length);
 }
 
@@ -104,7 +106,7 @@ export function settingsNavigation(query: string, desktop: boolean, locale: Admi
 export function SettingsDialog(props: SettingsProps) {
   const [query, setQuery] = useState("");
   const { text, shared } = useDesktopText();
-  const groups = settingsNavigation(query, bridge.git.available(), props.language?.locale);
+  const groups = settingsNavigation(query, bridge.git.available(), props.language?.locale, props.reviewSettings);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => { if (event.key === "Escape" && !event.defaultPrevented) props.onClose(); };
     window.addEventListener("keydown", onKey);
@@ -133,6 +135,7 @@ export function SettingsDialog(props: SettingsProps) {
         {props.page === "profile" ? <Profile /> : null}
         {props.page === "shortcuts" ? <Shortcuts {...props} /> : null}
         {props.page === "appearance" ? <AppearancePage {...props} /> : null}
+        {props.page === "approvals" && props.reviewSettings ? <CommandReview {...props} /> : null}
         {props.page === "configuration" ? <Configuration {...props} /> : null}
         {props.page === "personalization" ? <Personalization {...props} /> : null}
         {props.page === "archived" ? <Archived {...props} /> : null}
@@ -613,6 +616,31 @@ function Configuration({ readConfig, writeConfig, notice }: SettingsProps) {
         {select("Approval policy", "When the agent asks before it acts.", "approval_policy", APPROVAL_POLICIES, "on-request")}
         {select("Sandbox settings", "What a command may touch. With airgapped on, Full access is refused.", "sandbox_mode", SANDBOX_MODES, "workspace-write")}
         {select("Web search", "With airgapped on, web search stays off whatever is chosen here.", "web_search", WEB_SEARCH_MODES, "cached")}
+      </SettingCard>
+    </>
+  );
+}
+
+function CommandReview({ prefs, onChange }: SettingsProps) {
+  return (
+    <>
+      <h3>Command review</h3>
+      <p>These choices apply when you start a new Work task.</p>
+      <SettingCard>
+        <SettingRow title="Reviewer" note="Who receives approval requests.">
+          <select aria-label="Reviewer" value={prefs.commandReviewer} onChange={(event) => onChange({ commandReviewer: event.target.value as Prefs["commandReviewer"] })}>
+            <option value="default">Use agent default</option>
+            <option value="user">Ask me</option>
+          </select>
+        </SettingRow>
+        <SettingRow title="When to ask" note="When to request approval under the task’s permissions.">
+          <select aria-label="When to ask" value={prefs.commandApprovalPolicy} onChange={(event) => onChange({ commandApprovalPolicy: event.target.value as Prefs["commandApprovalPolicy"] })}>
+            <option value="default">Use agent default</option>
+            <option value="on-request">On request</option>
+            <option value="untrusted">For untrusted commands</option>
+            <option value="never">Never ask</option>
+          </select>
+        </SettingRow>
       </SettingCard>
     </>
   );

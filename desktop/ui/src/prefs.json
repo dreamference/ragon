@@ -269,6 +269,14 @@
         "detached"
       ]
     },
+    "commandReviewer": {
+      "default": "default",
+      "enum": ["default", "user"]
+    },
+    "commandApprovalPolicy": {
+      "default": "default",
+      "enum": ["default", "on-request", "untrusted", "never"]
+    },
     "terminalShell": {
       "default": null,
       "type": "string",
