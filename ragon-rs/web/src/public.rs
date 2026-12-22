@@ -12,7 +12,7 @@
 
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use axum::Router;
@@ -143,6 +143,34 @@ pub(crate) fn valid_secret(secret: &[u8]) -> bool {
     secret.len() == 64 && secret.iter().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
 }
 
+/// The tunnel credential the listeners require now. Clones share it, so a renewed one reaches every
+/// listener for its next connection. It has no `Debug`: the value is never printed.
+#[derive(Clone)]
+pub struct RouteSecret(Arc<RwLock<Arc<[u8]>>>);
+
+impl RouteSecret {
+    /// Refuses anything but 64 lowercase hex characters.
+    pub fn new(secret: Vec<u8>) -> io::Result<Self> {
+        if !valid_secret(&secret) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid tunnel credential"));
+        }
+        Ok(Self(Arc::new(RwLock::new(secret.into()))))
+    }
+
+    /// Requires `secret` from the next connection on; an unusable one is refused and the present one stays.
+    pub fn replace(&self, secret: Vec<u8>) -> io::Result<()> {
+        if !valid_secret(&secret) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid tunnel credential"));
+        }
+        *self.0.write().unwrap_or_else(|e| e.into_inner()) = secret.into();
+        Ok(())
+    }
+
+    pub(crate) fn current(&self) -> Arc<[u8]> {
+        self.0.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
+
 /// Read one bounded PROXY v2 header. Only an authenticated route may supply an address.
 pub async fn read_proxy_header<S: tokio::io::AsyncRead + Unpin>(stream: &mut S, secret: &[u8]) -> Option<SocketAddr> {
     let work = async {
@@ -212,10 +240,16 @@ impl PublicListener {
         secret: Vec<u8>,
         source_ok: Arc<dyn Fn(IpAddr) -> bool + Send + Sync>,
     ) -> io::Result<Self> {
-        if !valid_secret(&secret) {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid tunnel credential"));
-        }
-        let secret: Arc<[u8]> = secret.into();
+        Self::with_credential(listener, config, RouteSecret::new(secret)?, source_ok)
+    }
+
+    /// As `with_sources`, with a credential the caller can renew while the listener runs.
+    pub fn with_credential(
+        listener: TcpListener,
+        config: Arc<rustls::ServerConfig>,
+        secret: RouteSecret,
+        source_ok: Arc<dyn Fn(IpAddr) -> bool + Send + Sync>,
+    ) -> io::Result<Self> {
         let local = listener.local_addr()?;
         if !local.ip().is_loopback() {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "the public listener binds loopback only"));
@@ -241,7 +275,7 @@ impl PublicListener {
                 let Ok(permit) = setup.clone().try_acquire_owned() else {
                     continue;
                 };
-                let (sorted, acceptor, secret) = (sorted.clone(), acceptor.clone(), secret.clone());
+                let (sorted, acceptor, secret) = (sorted.clone(), acceptor.clone(), secret.current());
                 tokio::spawn(async move {
                     let Some(client) = read_proxy_header(&mut stream, &secret).await else {
                         return;
