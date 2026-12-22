@@ -32,6 +32,7 @@ use tokio::process::Child;
 use tokio::process::Command;
 use tokio::sync::Mutex;
 use tokio::sync::broadcast;
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio_tungstenite::WebSocketStream;
 
@@ -139,6 +140,8 @@ pub struct AppServer {
     launch: Launch,
     child: Mutex<Option<Running>>,
     stderr: broadcast::Sender<String>,
+    /// True once this process is stopping: nothing waits for a server, or starts one, any more.
+    stopping: watch::Sender<bool>,
 }
 
 /// Creates the socket's folder, private to the user: the app-server refuses a parent others could
@@ -221,7 +224,7 @@ pub async fn connect_loopback(endpoint: &Path) -> std::io::Result<WebSocketStrea
 impl AppServer {
     pub fn new(socket: PathBuf, launch: Launch) -> AppServer {
         let (stderr, _) = broadcast::channel(256);
-        AppServer { socket, launch, child: Mutex::new(None), stderr }
+        AppServer { socket, launch, child: Mutex::new(None), stderr, stopping: watch::Sender::new(false) }
     }
 
     pub fn socket(&self) -> &Path {
@@ -250,8 +253,17 @@ impl AppServer {
     }
 
     /// Connects, starting the server first when nothing answers. Returns the connection and
-    /// whether this call started the server.
+    /// whether this call started the server. Ends at once when [`Self::stop_child`] is called.
     pub async fn connect(&self) -> Result<(Upstream, bool), String> {
+        let mut stopping = self.stopping.subscribe();
+        tokio::select! {
+            biased;
+            _ = async { let _ = stopping.wait_for(|stopping| *stopping).await; } => Err("ragon web is stopping".to_string()),
+            answer = self.connect_or_start() => answer,
+        }
+    }
+
+    async fn connect_or_start(&self) -> Result<(Upstream, bool), String> {
         if let Ok(upstream) = self.connect_once().await {
             return Ok((upstream, false));
         }
@@ -314,8 +326,10 @@ impl AppServer {
         Ok(Running { child, stderr })
     }
 
-    /// Stops a server this process started; one started elsewhere is left alone.
+    /// Stops a server this process started; one started elsewhere is left alone. A server still
+    /// waiting for its model holds `child` for up to [`START_TIMEOUT`], so the wait is ended first.
     pub async fn stop_child(&self) {
+        self.stopping.send_replace(true);
         if let Some(mut running) = self.child.lock().await.take() {
             let _ = running.child.kill().await;
         }
@@ -710,6 +724,39 @@ mod tests {
         let server = AppServer::new(root.join("s.sock"), launch("/bin/true", root.join("log")));
         server.stop_child().await;
         let _rx = server.stderr();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// #1014: a server that waits for a loading model listens only minutes later. Stopping `ragon
+    /// web` meanwhile must not wait for it, and must take the server with it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stopping_does_not_wait_for_a_server_that_is_still_starting() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = scratch("stopping");
+        let (script, pid_file) = (root.join("ragon"), root.join("pid"));
+        std::fs::write(&script, format!("#!/bin/sh\necho $$ > '{0}.new'\nmv '{0}.new' '{0}'\nexec sleep 600\n", pid_file.display())).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let server = std::sync::Arc::new(AppServer::new(root.join("run").join("s.sock"), launch(script.to_str().unwrap(), root.join("log"))));
+        let tab = tokio::spawn({
+            let server = server.clone();
+            async move { server.connect().await.map(|_| ()) }
+        });
+        let started = tokio::time::timeout(Duration::from_secs(20), async {
+            while !pid_file.exists() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        });
+        started.await.expect("the server was started");
+        tokio::time::timeout(Duration::from_secs(10), server.stop_child()).await.expect("stops while the server is starting");
+        assert_eq!(tab.await.unwrap(), Err("ragon web is stopping".to_string()));
+        let pid = std::fs::read_to_string(&pid_file).unwrap();
+        let alive = std::process::Command::new("kill").args(["-0", pid.trim()]).stderr(Stdio::null()).status().unwrap();
+        assert!(!alive.success(), "the server ended with it");
+        // A tab that reconnects while the process ends does not start another.
+        std::fs::remove_file(&pid_file).unwrap();
+        assert!(server.connect().await.is_err());
+        assert!(!pid_file.exists());
         let _ = std::fs::remove_dir_all(root);
     }
 }
