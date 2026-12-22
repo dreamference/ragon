@@ -41,6 +41,10 @@ The rules (each one fails closed):
   when it answers, the handshake is replayed, each thread is re-subscribed with `thread/resume`,
   the held input is delivered in order and the thread's own status is shown again. A new thread
   is never placed on a paused node. Only the client going away ends the connection.
+- The browser reverse channel (BROWSER_USE BR-4, RS-11): a frame with a top-level `ragon_browser`
+  is the channel's and never JSON-RPC. The client's `attach`, `detach` and `reply` go to the node
+  that holds the attached thread, that node's `call` goes to the client, and only while this
+  client is attached in that epoch; the other end's kinds are dropped (`BrowserChannel`).
 """
 
 import asyncio
@@ -107,6 +111,22 @@ SEND_TIMEOUT_S: Final[float] = 10.0
 MAX_MESSAGE: Final[int] = 16 * 1024 * 1024
 WS_GUID: Final[bytes] = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 WS_VERSION: Final[bytes] = b"13"
+# The browser reverse channel: the names and limits of `ragon-rs/browser/src/reverse_wire.rs`.
+BROWSER_TAG: Final[str] = "ragon_browser"
+BROWSER_DETACHED: Final[str] = (
+    "Your own browser is not reachable because this session is no longer attached to your computer."
+)
+BROWSER_CALL_KEYS: Final[frozenset[str]] = frozenset(
+    {"session_id", "epoch", "call_id", "tool", "arguments"}
+)
+BROWSER_REPLY_KEYS: Final[frozenset[str]] = frozenset({"call_id", "is_error", "text", "untrusted"})
+MAX_BROWSER_ID: Final[int] = 128
+MAX_BROWSER_TOOL: Final[int] = 64
+MAX_BROWSER_CALL: Final[int] = 64 * 1024 + 1024
+MAX_BROWSER_TEXT: Final[int] = 256 * 1024
+MAX_BROWSER_IMAGE: Final[int] = 4 * MAX_BROWSER_TEXT
+MAX_BROWSER_CALLS: Final[int] = 8
+MAX_EPOCH: Final[int] = 2**64 - 1
 HEAD_END: Final[bytes] = b"\r\n\r\n"
 HEAD_MAX: Final[int] = 16384
 DIAL_TIMEOUT_S: Final[float] = 10.0
@@ -683,6 +703,7 @@ class Router:
         self.registry = settings.registry if settings.registry is not None else PauseRegistry(None)
         self.conn = secrets.token_hex(8)
         self.left_input = False
+        self.browser = BrowserChannel(self)
 
     # -- the connection ------------------------------------------------------------------------
 
@@ -747,6 +768,9 @@ class Router:
 
     async def from_client(self, message: dict[str, Any]) -> None:
         """Routes one client message."""
+        if BROWSER_TAG in message:
+            await self.browser.from_client(message)
+            return
         method = message.get("method")
         has_id = "id" in message
         if not isinstance(method, str):
@@ -1016,6 +1040,7 @@ class Router:
         if held.gone:
             return
         held.gone = True
+        self.browser.lost(held)
         if self.upstreams.get(held.node_id) is held:
             del self.upstreams[held.node_id]
         if held.reader is not None and held.reader is not asyncio.current_task():
@@ -1068,6 +1093,9 @@ class Router:
 
     async def from_node(self, held: Upstream, message: dict[str, Any]) -> None:
         """Routes one message of a node to the client, the waiting task, or nowhere."""
+        if BROWSER_TAG in message:
+            await self.browser.from_node(held, message)
+            return
         method = message.get("method")
         if isinstance(method, str):
             if "id" in message:
@@ -1354,6 +1382,7 @@ class Router:
         if not await self.deliver_held(held):
             return False
         self.paused.pop(node_id, None)
+        await self.browser.hand_over(held)
         return True
 
     async def deliver_held(self, held: Upstream) -> bool:
@@ -1856,6 +1885,197 @@ class Router:
         return Order.after(method, position(item), boundary)
 
 
+def wire_bytes(message: dict[str, Any]) -> bytes:
+    """The JSON text of a message.
+
+    A browser frame is not escaped to ASCII: both ends cap the frame's bytes, and escapes would
+    double a page or a form written in Cyrillic or Chinese past the cap.
+    """
+    if BROWSER_TAG in message:
+        with contextlib.suppress(UnicodeEncodeError):  # a lone surrogate exists only escaped
+            return json.dumps(message, separators=(",", ":"), ensure_ascii=False).encode()
+    return json.dumps(message, separators=(",", ":")).encode()
+
+
+class BrowserChannel:
+    """The browser reverse channel through one router: the client's one attachment and its calls.
+
+    The two ends (`ragon-rs/browser/src/reverse_wire.rs`) speak tagged frames on the session's
+    connection; with the router that connection is two, so the frames are carried here. Every rule
+    fails closed:
+
+    - The client attaches one thread at a time, one its connection already knows, in an epoch that
+      only grows. Every attach first ends the attachment before it, also a refused one, and the node
+      that had it is told `detach`, in order before any later frame.
+    - A `call` goes to the client only from the link the attachment was handed to, for that thread,
+      in that epoch, with exactly the five envelope members. Any other call is answered to its node
+      at once with the detached sentence.
+    - A `reply` goes back once, to a call that waits, rebuilt from the members named here. One that
+      is late, repeated or unknown is dropped; one that is malformed becomes an error.
+    - A lost node ends the attachment (a node that starts again counts its calls from one, so the
+      old epoch cannot go on); the client attaches again. One made while the node is paused is
+      handed over when it returns.
+    """
+
+    def __init__(self, router: Router) -> None:
+        """Nothing is attached."""
+        self.router = router
+        self.session: str | None = None
+        self.epoch = 0
+        self.held: Upstream | None = None
+        self.waiting: set[str] = set()
+        self.epochs: dict[str, int] = {}
+
+    # -- the client's frames -------------------------------------------------------------------
+
+    async def from_client(self, message: dict[str, Any]) -> None:
+        """One tagged frame of the client; `call` is the node's kind and is dropped."""
+        if self.router.state != "ready":
+            return
+        kind = message[BROWSER_TAG]
+        if kind == "attach":
+            await self.attach(message)
+        elif kind == "detach" and len(message) == 1:
+            await self.end()
+        elif kind == "reply" and set(message) == {BROWSER_TAG, "reply"}:
+            await self.reply(message["reply"])
+
+    async def attach(self, message: dict[str, Any]) -> None:
+        """Ends the attachment there is, then makes the new one when it is well formed and newer."""
+        await self.end()
+        session, epoch = message.get("session_id"), message.get("epoch")
+        if (
+            set(message) != {BROWSER_TAG, "session_id", "epoch"}
+            or not isinstance(session, str)
+            or not 0 < len(session.encode(errors="replace")) <= MAX_BROWSER_ID
+            or type(epoch) is not int
+            or not self.epochs.get(session, 0) < epoch <= MAX_EPOCH
+        ):
+            return
+        node_id = await self.router.owner_of(session)
+        if self.router.threads.get(session) != node_id:
+            return  # a thread nobody named on this connection
+        self.epochs[session] = epoch
+        self.session, self.epoch = session, epoch
+        try:
+            held = await self.router.upstream(node_id)
+        except NETWORK_ERRORS:
+            await self.router.pause(node_id)
+            return
+        await self.hand_over(held)
+
+    async def hand_over(self, held: Upstream) -> None:
+        """Tells the node of an attachment it has not heard of yet."""
+        session = self.session
+        if session is None or self.held is not None:
+            return
+        if self.router.threads.get(session) != held.node_id:
+            return
+        self.held = held
+        frame = {BROWSER_TAG: "attach", "session_id": session, "epoch": self.epoch}
+        await self.router.send_to(held, frame)
+
+    async def end(self) -> None:
+        """Nothing is attached; the node that had the attachment ends its calls."""
+        held = self.held
+        self.forget()
+        if held is not None:
+            await self.router.send_to(held, {BROWSER_TAG: "detach"})
+
+    def forget(self) -> None:
+        """Nothing is attached and no call waits; an answer that still comes is dropped."""
+        self.session = None
+        self.held = None
+        self.waiting.clear()
+
+    def lost(self, held: Upstream) -> None:
+        """A node's link is gone, and with it the attachment it had."""
+        if self.held is held:
+            self.forget()
+
+    async def reply(self, reply: Any) -> None:  # noqa: ANN401
+        """The client's answer: to the node, once, when a call waits for it."""
+        call_id = reply.get("call_id") if isinstance(reply, dict) else None
+        if not isinstance(call_id, str) or call_id not in self.waiting or self.held is None:
+            return
+        self.waiting.discard(call_id)
+        await self.answer(self.held, self.checked(call_id, reply))
+
+    @staticmethod
+    def checked(call_id: str, reply: dict[str, Any]) -> dict[str, Any]:
+        """The answer when each member is what the channel names, else an error in its place."""
+        image = reply.get("image_png", "")
+        fits = (
+            set(reply) - {"image_png"} == BROWSER_REPLY_KEYS
+            and isinstance(reply["is_error"], bool)
+            and isinstance(reply["text"], str)
+            and len(reply["text"].encode(errors="replace")) <= MAX_BROWSER_TEXT
+            and reply["untrusted"] is True
+            and isinstance(image, str)
+            and len(image) <= MAX_BROWSER_IMAGE
+        )
+        if fits:
+            return reply
+        return BrowserChannel.refusal(call_id, "your own browser's answer was not usable")
+
+    # -- the node's frames ---------------------------------------------------------------------
+
+    async def from_node(self, held: Upstream, message: dict[str, Any]) -> None:
+        """One tagged frame of a node: only a `call` is taken, and only from the attached one."""
+        request = message.get("request")
+        if (
+            message[BROWSER_TAG] != "call"
+            or set(message) != {BROWSER_TAG, "request"}
+            or not isinstance(request, dict)
+        ):
+            return
+        call_id = request.get("call_id")
+        if (
+            not isinstance(call_id, str)
+            or not 0 < len(call_id.encode(errors="replace")) <= MAX_BROWSER_ID
+            or call_id in self.waiting
+        ):
+            return
+        problem = self.problem(held, request, len(wire_bytes(message)))
+        if problem is not None:
+            await self.answer(held, self.refusal(call_id, problem))
+            return
+        self.waiting.add(call_id)
+        await self.router.to_client(message)
+
+    def problem(self, held: Upstream, request: dict[str, Any], size: int) -> str | None:
+        """Why a call may not go to the client, None when it may."""
+        session, epoch, tool = (request.get(name) for name in ("session_id", "epoch", "tool"))
+        if (
+            self.held is not held
+            or self.session is None
+            or session != self.session
+            or type(epoch) is not int
+            or epoch != self.epoch
+        ):
+            return BROWSER_DETACHED
+        if (
+            set(request) != BROWSER_CALL_KEYS
+            or not isinstance(tool, str)
+            or not 0 < len(tool) <= MAX_BROWSER_TOOL
+            or not isinstance(request["arguments"], dict)
+            or size > MAX_BROWSER_CALL
+        ):
+            return "malformed browser call"
+        if len(self.waiting) >= MAX_BROWSER_CALLS:
+            return "too many browser calls at once"
+        return None
+
+    async def answer(self, held: Upstream, reply: dict[str, Any]) -> None:
+        """Hands an answer to the node that asked."""
+        await self.router.send_to(held, {BROWSER_TAG: "reply", "reply": reply})
+
+    @staticmethod
+    def refusal(call_id: str, text: str) -> dict[str, Any]:
+        """An answer that says no."""
+        return {"call_id": call_id, "is_error": True, "text": text, "untrusted": True}
+
+
 class NullLink:
     """The client side of a courier: takes everything, says nothing, until it is closed."""
 
@@ -1891,7 +2111,7 @@ class WsLink:
 
     async def send(self, message: dict[str, Any]) -> None:
         """Sends one text frame; a message over the limit is refused."""
-        raw = json.dumps(message, separators=(",", ":")).encode()
+        raw = wire_bytes(message)
         if self.closed or len(raw) > MAX_MESSAGE:
             msg = "link closed or message too large"
             raise ConnectionError(msg)
