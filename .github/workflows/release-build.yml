@@ -539,6 +539,14 @@ jobs:
           test -x "$RAGON_E2E_RAGON"
           python -m pytest -q tests/test_sync_cli_lifecycle.py
           ragon-admin audit egress --sync
+      # The compaction audit reads what the built `ragon ledger` hook writes. The `test` job has no
+      # binary and skips this file, so it runs here, where the gate turns a skip into a failure.
+      - name: Check the compaction audit reads the built ledger hook
+        run: |
+          python -m pip install pytest
+          export RAGON_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
+          test -x "$RAGON_BIN"
+          RAGON_RELEASE_GATE=1 python -m pytest -q -rs tests/test_night_shift_compaction_audit_real_ledger.py
       # Their own tests run the two binaries against a local stand-in for SearXNG and for web
       # pages; the build above has installed the toolchain they need.
       - name: Test the web commands
