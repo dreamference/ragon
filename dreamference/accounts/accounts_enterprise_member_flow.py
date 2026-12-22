@@ -156,6 +156,7 @@ class AccountsEnterpriseMemberFlow(AccountsEnterpriseFlow):
     def finish_signin(
         self,
         transaction: dict[str, Any],
+        config: Mapping[str, Any],
         claims: dict[str, Any],
         refresh: str,
         handle: str,
@@ -163,13 +164,13 @@ class AccountsEnterpriseMemberFlow(AccountsEnterpriseFlow):
         """Signs a linked identity in, links it, or holds its first sign-in."""
         if transaction["purpose"] == PURPOSE_LINK:
             return self.finish_link(transaction, claims, refresh)
-        answer = super().finish_signin(transaction, claims, refresh, handle)
+        answer = super().finish_signin(transaction, config, claims, refresh, handle)
         if answer["ok"] or answer["reason"] != UNLINKED:
             return answer
         self.links.check_key()
         self.links.refuse_new(claims["iss"], claims["sub"])
-        config = self.usable(SLOT_ACTIVE, transaction["revision"])
-        self.links.keep_pending(handle, claims, refresh, config["label"], transaction["return_to"])
+        self.usable(SLOT_ACTIVE, transaction["revision"])
+        self.links.keep_pending(handle, claims, refresh, config, transaction["return_to"])
         return {
             "ok": True,
             "reason": "first-sign-in",

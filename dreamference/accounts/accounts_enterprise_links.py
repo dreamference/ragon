@@ -395,12 +395,26 @@ class AccountsEnterpriseLinks:
         return FALLBACK_NAME
 
     def keep_pending(
-        self, handle: str, claims: Mapping[str, Any], refresh: str, label: str, return_to: str
+        self,
+        handle: str,
+        claims: Mapping[str, Any],
+        refresh: str,
+        config: Mapping[str, Any],
+        return_to: str,
     ) -> None:
         """Holds a proven, unlinked identity for its browser while it chooses a name."""
         iss, sub = claims["iss"], claims["sub"]
         sealed = self.seal_refresh(iss, sub, refresh) if refresh else ""
-        identity = json.dumps({"iss": iss, "sub": sub, "refresh": sealed, "return_to": return_to})
+        identity = json.dumps(
+            {
+                "iss": iss,
+                "sub": sub,
+                "client_id": config["client_id"],
+                "revision": config["revision"],
+                "refresh": sealed,
+                "return_to": return_to,
+            }
+        )
         with self.db:
             self.db.execute(
                 "DELETE FROM enterprise_pending WHERE expires <= ?", (self.state.clock(),)
@@ -411,7 +425,7 @@ class AccountsEnterpriseLinks:
                     self.state.digest(handle),
                     identity,
                     self.suggested_name(claims),
-                    label,
+                    config["label"],
                     self.state.clock() + TRANSACTION_LIFETIME_S,
                 ),
             )
@@ -420,7 +434,7 @@ class AccountsEnterpriseLinks:
         """The first sign-in waiting for a browser.
 
         Raises:
-            EnterpriseError: When there is none or it ran out.
+            EnterpriseError: If the approval expired or its active registration changed.
         """
         row = self.db.execute(
             "SELECT * FROM enterprise_pending WHERE handle_hash = ? AND expires > ?",
@@ -428,7 +442,18 @@ class AccountsEnterpriseLinks:
         ).fetchone()
         if row is None:
             raise EnterpriseError("expired", "Sign in with your company account again.")
-        return {**json.loads(row["identity"]), "suggested": row["suggested"], "label": row["label"]}
+        identity = json.loads(row["identity"])
+        config = self.state.config(SLOT_ACTIVE)
+        # Approvals written before registration binding have no revision or client ID.
+        if (
+            config is None
+            or not config["approved"]
+            or config["issuer"] != identity["iss"]
+            or config["revision"] != identity.get("revision")
+            or config["client_id"] != identity.get("client_id")
+        ):
+            raise EnterpriseError("changed", "The company sign-in settings changed; start again.")
+        return {**identity, "suggested": row["suggested"], "label": row["label"]}
 
     def create_linked(self, handle: str, username: str) -> tuple[dict[str, Any], bool]:
         """The first sign-in: one regular user with no password, its link and its admission.
@@ -444,18 +469,19 @@ class AccountsEnterpriseLinks:
             tuple[dict[str, Any], bool]: The user, and whether it was made now.
 
         Raises:
-            EnterpriseError: `expired`, `denied`, `no-admin`, `bad-name` or `name-taken`.
+            EnterpriseError: An expired or changed approval, or an account or name refusal.
         """
         self.check_key()
-        pending = self.pending(handle)
-        iss, sub = pending["iss"], pending["sub"]
-        config = self.state.config(SLOT_ACTIVE)
-        if config is None or config["issuer"] != iss:
-            raise EnterpriseError("changed", "The company sign-in settings changed; start again.")
         made = False
         with self.writing() as db:
+            pending = self.pending(handle)
+            iss, sub = pending["iss"], pending["sub"]
             link = self.link_of(iss, sub)
             if link is not None:
+                if link["review"] or link["client_id"] != pending["client_id"]:
+                    raise EnterpriseError(
+                        "changed", "The company sign-in settings changed; start again."
+                    )
                 user = self.person(link["user_id"])
             else:
                 self.refuse_new(iss, sub)
@@ -487,7 +513,7 @@ class AccountsEnterpriseLinks:
                         self.state.clock(),
                     ),
                 )
-                self.insert(db, (iss, sub), user_id, config, pending["refresh"])
+                self.insert(db, (iss, sub), user_id, pending, pending["refresh"])
                 user = self.person(user_id)
                 made = True
             db.execute(
