@@ -233,6 +233,112 @@ def refuse_unpublishable(runs: int, kinds: dict[str, dict[str, Any]]) -> None:
         raise ValueError(f"{words} words written: a published speed row needs {PROSE_MIN_WORDS}")
 
 
+# The three bars of the Windows comparison (tracker #84): first word on a long prompt (lower is
+# better), steady writing speed (higher), total throughput over concurrent sessions (higher).
+BAR_TTFT: Final[str] = "ttft_long_s"
+BAR_STEADY: Final[str] = "steady_tok_s"
+BAR_CONCURRENT: Final[str] = "concurrent_tok_s"
+SESSIONS_KEY: Final[str] = "sessions"
+BARS: Final[dict[str, bool]] = {BAR_TTFT: False, BAR_STEADY: True, BAR_CONCURRENT: True}
+# The record fields both arms must agree on.
+SAME_FIELDS: Final[tuple[str, ...]] = ("machine_id", "prompts_sha256", "model")
+
+
+def _median(values: list[float]) -> float:
+    return statistics.median(values)
+
+
+def bars_from_rows(rows: list[dict[str, Any]]) -> dict[str, dict[str, float]]:
+    """Fold bench rows (one JSON object per request, as bench.py writes them) into the three bars.
+
+    Long-prompt first word: median `ttft` of the `cold-<n>-*` rows per prompt length n. Steady
+    writing: tokens after the first over decode seconds on the `code-*` decode rows. Concurrent:
+    per session count, completion tokens over the wall time of the group, median over repeats.
+    """
+    ttft: dict[str, float] = {}
+    for n in sorted({r["id"].split("-")[1] for r in rows if r["id"].startswith("cold-")}, key=int):
+        ttft[n] = _median([r["ttft"] for r in rows if r["id"].startswith(f"cold-{n}-")])
+    code = [r for r in rows if r["id"].startswith("code-") and SESSIONS_KEY not in r]
+    steady: dict[str, float] = {}
+    if code:
+        steady["all"] = sum(r["usage"]["completion_tokens"] - 1 for r in code) / sum(
+            r["decode_s"] for r in code
+        )
+    concurrent: dict[str, float] = {}
+    group = [r for r in rows if r.get(SESSIONS_KEY)]
+    for n in sorted({r[SESSIONS_KEY] for r in group}):
+        totals = []
+        for rep in sorted({r["rep"] for r in group if r[SESSIONS_KEY] == n}):
+            g = [r for r in group if r[SESSIONS_KEY] == n and r["rep"] == rep]
+            wall = max(r["t_send"] + r["t_total"] for r in g) - min(r["t_send"] for r in g)
+            totals.append(sum(r["usage"]["completion_tokens"] for r in g) / wall)
+        concurrent[str(n)] = _median(totals)
+    return {BAR_TTFT: ttft, BAR_STEADY: steady, BAR_CONCURRENT: concurrent}
+
+
+def refuse_unmatched(ours: dict[str, Any], other: dict[str, Any]) -> None:
+    """Refuse a comparison whose two arms are not like for like.
+
+    Each record carries `machine_id`, `prompts_sha256`, `model` (weights file sha256 or name),
+    `precision`, an optional `precision_reason`, `quality` ({"passed": bool, "check": str}, the
+    same check on both arms) and `bars`.
+
+    Raises:
+        ValueError: Naming the first mismatch or missing proof.
+    """
+    for name in SAME_FIELDS:
+        if not ours.get(name) or not other.get(name):
+            raise ValueError(f"{name} missing: both arms must record it")
+        if ours[name] != other[name]:
+            raise ValueError(f"{name} differs: {ours[name]!r} v {other[name]!r}")
+    for arm in (ours, other):
+        quality = arm.get("quality") or {}
+        if quality.get("passed") is not True:
+            raise ValueError(f"quality proof missing or failed for {arm.get('engine', '?')}")
+    if (ours.get("quality") or {}).get("check") != (other.get("quality") or {}).get("check"):
+        raise ValueError("quality check differs: both arms must pass the same check")
+    if ours.get("precision") != other.get("precision") and not (
+        ours.get("precision_reason") or other.get("precision_reason")
+    ):
+        raise ValueError(
+            f"precision differs ({ours.get('precision')} v {other.get('precision')}) "
+            "with no recorded reason"
+        )
+
+
+def compare_bars(ours: dict[str, Any], other: dict[str, Any]) -> dict[str, Any]:
+    """The three bars of `ours` against `other`, after refusing an unmatched pair.
+
+    Per row the `ratio` is above 1 when ours is better: other/ours for the first word (lower is
+    better), ours/other for speeds. A bar is met when no row of it is below 1.
+
+    Raises:
+        ValueError: From `refuse_unmatched`, or when a bar has no row shared by both arms.
+    """
+    refuse_unmatched(ours, other)
+    bars: dict[str, Any] = {}
+    for bar, higher_better in BARS.items():
+        mine, theirs = ours["bars"].get(bar) or {}, other["bars"].get(bar) or {}
+        rows = {}
+        for key in sorted(set(mine) & set(theirs)):
+            a, b = float(mine[key]), float(theirs[key])
+            if a <= 0 or b <= 0:
+                raise ValueError(f"{bar}[{key}] is not positive")
+            rows[key] = {
+                "ours": a,
+                "other": b,
+                "ratio": round(a / b if higher_better else b / a, 4),
+            }
+        if not rows:
+            raise ValueError(f"{bar}: no row in common")
+        bars[bar] = {"rows": rows, "met": all(r["ratio"] >= 1 for r in rows.values())}
+    return {
+        "bars": bars,
+        "all_met": all(b["met"] for b in bars.values()),
+        "precision_reason": ours.get("precision_reason") or other.get("precision_reason") or "",
+    }
+
+
 def result_json(
     model: str,
     host: str,
@@ -304,11 +410,26 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--host", default="http://localhost:8000")
     parser.add_argument("--runs", type=int, default=3)
+    parser.add_argument(
+        "--compare",
+        nargs=2,
+        metavar=("OURS", "OTHER"),
+        help="compare two recorded bar records (no server needed) and print the result",
+    )
     parser.add_argument("--out", default=None, help="write the full result as JSON here")
     parser.add_argument(
         "--no-prefill", action="store_true", help="skip the 13K-token prefill probe"
     )
     args = parser.parse_args(argv)
+    if args.compare:
+        records = [json.loads(Path(p).read_text(encoding="utf-8")) for p in args.compare]
+        try:
+            outcome = compare_bars(*records)
+        except ValueError as err:
+            print(f"refused: {err}", file=sys.stderr)  # noqa: T201
+            return 2
+        print(json.dumps(outcome, indent=2))  # noqa: T201
+        return 0 if outcome["all_met"] else 1
     if args.out and args.runs < PUBLISH_MIN_RUNS:
         parser.error(f"--out writes a publishable row: --runs must be at least {PUBLISH_MIN_RUNS}")
     model, context = served_model(args.host)
