@@ -19,8 +19,10 @@
 //!   refused; so is a `ragon` built from a checkout (`ragon-admin codex build`, no release version),
 //!   whose files the checkout's build owns (it installs into the same folder).
 //!
-//! **A node, `ragon uninstall --node`** (Linux): the node's own services first, each through
-//! `ragon-admin` and best effort (`node door --remove`, `night disable`, `node disable`, `server stop`, `server remove`),
+//! **A node, `ragon uninstall --node`** (Linux, opt in with `[features] node_uninstall = true`
+//! in the user's Dreamference config): the node's own services first, each through
+//! `ragon-admin` and best effort (`node door --remove`, `night disable`, `node disable`, `server stop`,
+//! `server remove`),
 //! then `ragon-admin`'s venv (`RAGON_VENV` or `~/.local/share/dreamference/venv`), its link in
 //! `~/.local/bin`, and the node id (`~/.config/dreamference/node-id`), then the client as above.
 //! The model weights and caches (`~/.cache/dreamference`), the Docker images and the host settings
@@ -38,7 +40,16 @@ use std::path::PathBuf;
 use sha2::Digest;
 use sha2::Sha256;
 
-const USAGE: &str = "Usage: ragon uninstall [--node] [--purge] [--yes]";
+const USAGE: &str = "Usage: ragon uninstall [--purge] [--yes]";
+const NODE_USAGE: &str = "Usage: ragon uninstall [--node] [--purge] [--yes]";
+
+fn node_uninstall_enabled() -> bool {
+    crate::compat::user_config_file()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|text| text.parse::<toml::Table>().ok())
+        .and_then(|table| table.get("features")?.get("node_uninstall")?.as_bool())
+        .unwrap_or(false)
+}
 
 /// Every mDNS firewall rule of an install is named with this prefix (install.ps1).
 pub const RULE_PREFIX: &str = "Ragon-mDNS-";
@@ -326,10 +337,14 @@ its firewall rules and accounts): install.ps1 -Role node -Uninstall (add -Remove
 /// Runs `ragon uninstall …` and returns the exit code.
 pub fn run_cli(args: &[String]) -> i32 {
     let Some(options) = parse(args) else {
-        println!("{USAGE}");
+        println!("{}", if node_uninstall_enabled() { NODE_USAGE } else { USAGE });
         println!("Removes this Ragon install; --purge also removes ~/.ragon (sessions, settings); --yes asks nothing.");
         return 2;
     };
+    if options.node && !node_uninstall_enabled() {
+        eprintln!("❌ ragon uninstall: --node is disabled. To enable it, set node_uninstall = true under [features] in ~/.config/dreamference/config.toml.");
+        return 2;
+    }
     let Ok(exe) = std::env::current_exe() else {
         eprintln!("❌ ragon uninstall: could not find the running ragon");
         return 1;
