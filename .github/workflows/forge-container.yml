@@ -1,7 +1,7 @@
 name: forge container
 
 # The throwaway Forgejo of tests/test_forge_private.py on a real Docker daemon (audit row 160):
-# the pinned image, the account and hook set-up, the API's refusal of a private-repo mirror.
+# the pinned image, private-repo mirror refusal, and backup and restore of a committed repo.
 # The unit tests mock every collaborator; this job runs the container itself. A push to a rel11/
 # branch or a manual run only (the repository is public: no pull request trigger).
 
@@ -38,5 +38,10 @@ jobs:
         run: |
           set -o pipefail
           python -m pytest tests/test_forge_private.py -q -rs -p no:cacheprovider --timeout 600 | tee pytest.log
+      - name: Forgejo backup and restore round trip
+        shell: bash
+        run: |
+          set -o pipefail
+          python -m pytest tests/test_forge_backup.py -q -rs -m forge_container -p no:cacheprovider --timeout 600 | tee -a pytest.log
       - name: No skipped container test
         run: "! grep -E 'skipped|SKIPPED' pytest.log"
