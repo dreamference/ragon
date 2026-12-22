@@ -3160,6 +3160,10 @@ def test_ask_in_the_app_reaches_no_server_and_reads_no_password():
             text = text.replace(
                 "executeJavaScriptInIsolatedWorld(PICK_WORLD, [{ code: PICK_SCRIPT }], true)", ""
             )
+        # The packaged startup audit reads its own window with two fixed scripts from audit.ts.
+        if source.name == "main.ts":
+            for script in ("AUDIT_INSTALL_OBSERVERS_SCRIPT", "AUDIT_READ_SNAPSHOT_SCRIPT"):
+                text = text.replace(f"webContents.executeJavaScript({script})", "", 1)
         assert "executeJavaScript" not in text and "--print-url" not in text, source.name
         assert "admin@dreamference.dev" not in text and "chat-admin.json" not in text, source.name
 
