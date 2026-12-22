@@ -207,6 +207,22 @@ export const bridgeTransport: Transport = {
   send: (message: object) => send<void>({ type: "work/send", message }),
 };
 
+export const sshProject = {
+  enabled: () => send<boolean>({ type: "ssh-project/enabled" }),
+  open: (host: string, cwd: string) => send<string>({ type: "ssh-project/open", host, cwd }),
+  close: () => send<void>({ type: "ssh-project/close" }),
+  transport: { send: (message: object) => send<void>({ type: "ssh-project/send", message }) },
+  listen(message: (payload: unknown) => void, exit: (reason: string) => void): () => void {
+    const receive = (event: MessageEvent) => {
+      if (event.origin !== "ragon-desktop") return;
+      if (event.data?.channel === "ssh-project://message") message(event.data.payload);
+      if (event.data?.channel === "ssh-project://exit") exit(String(event.data.payload));
+    };
+    window.addEventListener("message", receive);
+    return () => window.removeEventListener("message", receive);
+  },
+};
+
 export const startServer = () => send<Started>({ type: "work/start" });
 export const stopServer = () => send<void>({ type: "work/stop" });
 export const workTarget = () => send<WorkTarget>({ type: "work/target" });
@@ -357,6 +373,12 @@ export const worktrees = {
   branches: (root: string) => send<{ current: string | null; branches: string[] }>({ type: "git/branches", root }),
 };
 
+export const chatHandoff = {
+  enabled: () => send<boolean>({ type: "handoff/enabled" }).catch(() => false),
+  send: (thread: string, cwd: string) => send<{ archived: boolean } | null>({ type: "handoff/send", thread, cwd }),
+  receive: () => send<string | null>({ type: "handoff/receive" }),
+};
+
 export interface EnvironmentAction {
   name: string;
   icon: string;
@@ -435,6 +457,13 @@ export async function fileSize(path: string): Promise<number | null> {
   if (host() !== "electron") return null;
   return send<number | null>({ type: "file/size", path });
 }
+
+export function fileEditable(path: string): Promise<boolean> {
+  return host() === "electron" ? send<boolean>({ type: "file/editable", path }) : Promise.resolve(false);
+}
+
+export const saveFileEdit = (path: string, expected: string, text: string) =>
+  send<{ saved: true } | { saved: false; current: string }>({ type: "file/save-edit", path, expected, text });
 
 /** The window's own preferences (desktop/electron/src/prefs.ts), whole. */
 export const readPrefs = () => send<Record<string, unknown>>({ type: "prefs/read" });
@@ -558,6 +587,8 @@ export const nodes = {
   list: () => send<NodeList>({ type: "node/list" }),
   use: (choice: string) => send<string>({ type: "node/use", choice }),
 };
+
+export const remoteAwakeAvailable = () => send<boolean>({ type: "connections/awake-available" });
 
 /** Settings › Notifications and Connections: the messenger bridges' or the paired devices' own status lines. */
 export const statusText = (kind: "messengers" | "devices") => send<string>({ type: "status/text", kind });
@@ -862,6 +893,13 @@ export const mcpBundles = {
   install: (token: string, values: Record<string, unknown>, replace: boolean) => send<{ name: string; dir: string; server: BundleServer }>({ type: "mcpb/install", token, values, replace }),
   remove: (name: string) => send<null>({ type: "mcpb/remove", name }),
   list: () => send<InstalledBundle[]>({ type: "mcpb/list" }),
+};
+
+export const mcpSignin = {
+  enabled: () => mcpBundles.available() ? send<boolean>({ type: "mcp/signin-available" }) : Promise.resolve(false),
+  start: (name: string, thread: string | null, cwd: string | null) => send<string>({ type: "mcp/signin-start", name, thread, cwd }),
+  open: (name: string, thread: string | null, cwd: string | null) => send<void>({ type: "mcp/signin-open", name, thread, cwd }),
+  signOut: (name: string) => send<void>({ type: "mcp/signout", name }),
 };
 
 export const recall = {

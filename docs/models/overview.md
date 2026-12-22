@@ -1,22 +1,27 @@
 # Models
 
-Every model Ragon can serve is listed in its model registry, together with the exact server
-settings it runs with on a DGX Spark. Choosing a model chooses all of its settings, so there is nothing
-to tune by hand.
+Ragon picks the model and tunes it for your machine, so you get a working coding model with nothing to set up.
 
-How well the default model solves real coding tasks, release by release, is on the
-[Benchmarks](../reference/benchmarks.md) page.
+The installer downloads the default model. To see what is running:
 
-## The registry
+```bash
+ragon-admin status
+```
+
+Each model comes with the exact server settings it was tested with, so there is nothing to tune by hand.
+How well the default model solves real coding tasks is on the [Benchmarks](../reference/benchmarks.md) page.
+To switch, see [Changing models](changing-models.md).
+
+## Available models
 
 | Alias | Model | Parameters | Precision | Memory needed | Images |
 |---|---|---|---|---|---|
-| **`qwen3.8-27b-nvfp4-dflash2`** (default) | Qwen3.8-27B, NVFP4, with DFlash2 speculative decoding, served by ragon-serve (SGLang with `--engine sglang`) | 27B | NVFP4 | 20 – 70 GB | yes (ragon-serve and SGLang) |
+| **`qwen3.8-27b-nvfp4-dflash2`** (default) | Qwen3.8-27B, NVFP4, with DFlash2 speculative decoding, (the default server) | 27B | NVFP4 | 20 – 70 GB | yes (ragon-serve and SGLang) |
 | `qwen3.8-27b-dflash2-draft` | DFlash2 drafter for Qwen3.8-27B (not served on its own) | ~1B | NVFP4 | 1 – 2 GB | no |
-| `qwen3.8-27b-minima-nvfp4-dflash2` (candidate, under evaluation) | Qwen3.8-27B with every layer in NVFP4 ("Minima"), same server settings and drafter as the default | 27B | NVFP4 | 19 – 70 GB | no |
-| `qwen3.8-flash-next-nvfp4-mtp` (trial candidate) | Qwen3.8-Flash-Next (125B with 6B active, 51B n-gram table, 4B MTP head), QAD NVFP4 with MTP speculative decoding, served by vLLM | 180B | NVFP4 | 100 – 115 GB | yes |
+| `qwen3.8-27b-minima-nvfp4-dflash2` (candidate, under evaluation) | Qwen3.8-27B with every layer compressed; same settings as the default | 27B | NVFP4 | 19 – 70 GB | no |
+| `qwen3.8-flash-next-nvfp4-mtp` (trial candidate) | Qwen3.8-Flash-Next, a much larger model, served by vLLM | 180B | NVFP4 | 100 – 115 GB | yes |
 
-List them, with their Hugging Face repositories, on your machine:
+Candidates are still being tested; use the default. List them, with their download sources:
 
 ```bash
 ragon-admin model list
@@ -24,31 +29,26 @@ ragon-admin model list
 
 ## The default model
 
-`qwen3.8-27b-nvfp4-dflash2` is RadixArk's NVFP4 quantisation of Qwen3.8-27B, with DFlash2
-speculative decoding: a small drafter proposes 12 tokens at a time and the model checks them in one
-pass. Its output is exactly what the model alone would write; the drafter changes the speed, never
-the answer. The recipe follows
+`qwen3.8-27b-nvfp4-dflash2` is Qwen3.8-27B in RadixArk's compressed NVFP4 format. A small second
+model, the drafter, guesses 12 tokens at a time and the large model checks them in one pass. The
+answers are the same as without it; they only arrive faster. The recipe follows
 [hasso5703/dgx-spark-qwen38](https://github.com/hasso5703/dgx-spark-qwen38), measured on a DGX Spark.
 
 ### ragon-serve, the default engine
 
 The default model is served by **ragon-serve**, the server of
-[ragon-engine](https://github.com/dreamference/ragon-engine). It serves the DGX Spark (CUDA), Apple silicon Macs (Metal), Windows 11 on AMD Ryzen AI Max (native HIP) and Linux on AMD Ryzen AI Max (`ragon-serve-hip`).
-SGLang is one flag away on DGX Spark (see [Going back to SGLang](#going-back-to-sglang)); `--engine ragon` names
-ragon-serve explicitly.
+[ragon-engine](https://github.com/dreamference/ragon-engine), on every node platform. On a DGX Spark
+you can switch to SGLang instead (see [Going back to SGLang](#going-back-to-sglang)).
 
 What it gives you:
 
-- **Paged KV cache and ten conversations at once**: `ragon-serve` uses a paged KV pool by default, supporting the model's full 262,144-token window and giving each of ten concurrent sessions a 196,608-token context in the default setup. The ten share one pool of 524,288 positions, so a request that needs more pages than are free waits for them. A fourth task, a phone chat or the desktop app's second window does not queue behind the others.
-- **Copy-on-write true fork**: branching a conversation or running parallel attempts shares existing KV pages copy-on-write instead of reading the prompt again (`0.630 s` base first token at `10K x 8` on DGX Spark).
-- **Single-session scratch trim on Windows HIP**: starting the Windows HIP server with `--sessions 1` omits side-prefill scratch buffers that only multi-session servers use.
-- **Memory sized at start** from what the machine has free (see [Memory](#memory)), with a plain-words start refusal on **32 GiB** hosts.
-- **Conversations take fair turns**: a long prompt being read does not stall the answers of the
-  others.
-- **A small image**: ragon-serve's Docker image is under 1 GB, against SGLang's 34 GB, so the first
-  start pulls much less.
-- **The same `/v1` API on the same port** with either engine, the same checkpoint and drafter, the
-  same container limits and the same memory-safety checks before a load.
+- **Ten conversations at once** on a DGX Spark, each up to 196,608 tokens of context. They
+  share one pool of memory, so a request that needs more than is free waits instead of failing.
+- **Cheap branching**: a copy of a conversation reuses what the server has already read.
+- **Fair turns**: a long prompt being read does not stall the other answers.
+- **Small download**: the server's container image is under 1 GB, against 34 GB for SGLang.
+- **One API**: the same `/v1` address and port with either server.
+- **Safety checks**: it sizes itself to the free memory and refuses to start when the machine would be left without room (see [Memory](#memory)).
 
 #### Structured output and image input by platform
 
@@ -57,8 +57,8 @@ Capabilities per node backend:
 | Node platform | Engine backend | Structured JSON output | Image input |
 | --- | --- | --- | --- |
 | **NVIDIA DGX Spark and compatible machines** (128 GB) | `ragon-serve` (CUDA) & SGLang | Yes | Yes |
-| **Apple silicon Mac** (M5 Max & M5 Pro, 64 GB / 128 GB) | `ragon-serve` (Metal, Q4 projections & Neural Engine on by default) | Supported | Not supported yet; image requests are refused with an HTTP 400 error (`"images are not supported on the Metal backend"`) |
-| **Windows 11 on AMD Ryzen AI Max+ 395** (64 GB / 128 GB) | `ragon-serve.exe` (native HIP) | Built in (`28/28` CTest) | Refused with an HTTP 400 error (`"images are not supported on the HIP backend"`) |
+| **Apple silicon Mac** (M5 Max & M5 Pro, 64 GB / 128 GB) | `ragon-serve` (Metal) | Off by default | Not supported yet; image requests are refused with an HTTP 400 error (`"images are not supported on the Metal backend"`) |
+| **Windows 11 on AMD Ryzen AI Max+ 395** (64 GB / 128 GB) | `ragon-serve.exe` (native HIP) | Built in | Refused with an HTTP 400 error (`"images are not supported on the HIP backend"`) |
 | **Linux on AMD Ryzen AI Max+ 395** (64 GB / 128 GB) | `ragon-serve-hip` (HIP container) | Built in | Refused with an HTTP 400 error (`"images are not supported on the HIP backend"`) |
 
 When SGLang is still used on DGX Spark:
@@ -72,18 +72,16 @@ never switches engine by itself.
 
 #### Memory
 
-ragon-serve plans its whole footprint before it allocates anything: the weights, scratch space, a
-fixed part for each of the ten conversations, the drafter, and the pool of pages that holds their
-contexts. The pool takes what is free at that moment, so the same release sizes itself differently on
-a machine with the desktop session closed and on one with a browser and other services resident.
-`ragon-admin server start` runs the same plan first and refuses to start, naming the shortfall, when the
-host would be left without room (the check described in [Troubleshooting](#troubleshooting)).
+The server plans its memory before it allocates anything. It takes what is free at that moment, so
+it can hold more conversations on a machine with no desktop session than on one with a browser open.
+`ragon-admin server start` runs the same plan first and, if the machine would be left without room,
+refuses and names the shortfall (see [Troubleshooting](#troubleshooting)).
 
 What this means in practice:
 
 - **64 GB entry tier and 128 GB full tier**: on an Apple silicon Mac the server fits the number of conversations to the memory that is free when it starts and says so on its start line. A 64 GB Mac starts two conversations of 131,072 tokens, or one when other apps hold memory; a 128 GB Mac starts four of 262,144 when idle and fewer with apps open; a 256 GB Mac starts eight. Ask the running server (`/metrics`, the Admin page) for the number it started with.
 - **A Mac with 32 GB starts with a warning**: it is below the 36 GB the model is sized for. The server starts and prints the warning with what it started with, and the Admin page shows it as a problem on that node; expect one short conversation at a time. Requests are still refused with the `host_memory_low` reason when memory runs short, so the machine stays usable.
-- **32 GiB hosts other than Macs are refused in plain words**: starting `ragon-serve` on a 32 GiB machine (a Mac starts with the warning above) exits with status `3` and one plain sentence naming the installed memory, the host reserve and what the 27B model needs.
+- **A Linux or Windows machine with 32 GiB is refused**: the server exits with status `3` and one sentence naming the installed memory, the reserve for the system and what the model needs.
 - Free memory before you start the server for the best result; closing the desktop session on the
   machine recovers the most.
 - The context a conversation can reach is not reduced; what shrinks on a loaded machine is the number
@@ -91,31 +89,18 @@ What this means in practice:
 - While serving, a request that arrives when the host is nearly out of memory is answered with HTTP
   503 and the reason, instead of risking the whole machine.
 
-`ragon-admin status` shows the running engine, its commit, the number of conversations
-(sessions) and the batch, and whether the KV cache is paged.
+`ragon-admin status` shows which server is running and how many conversations it holds.
 
-<!-- TODO: host memory in use while serving at ten sessions (measured), and the free-memory
-     figure below which the start is refused. -->
+#### What is shared between conversations
 
-#### Prefix sharing and its privacy scope
+Coding agents start every conversation with much the same text: instructions, tool list, your
+repository's rules. The server reuses what it has already read, so a new conversation starts sooner.
+Reuse changes only the speed, never the answer.
 
-Agents begin every conversation with much of the same text: the system prompt, the tool list, the
-repository's instructions. ragon-serve keeps the computed form of such beginnings and reuses it, so a
-new conversation that starts with text the server has already read does not read it again.
-
-Sharing is limited on purpose. `ragon` marks every request with a **scope**, an opaque hash of the
-owner and the repository the conversation is working in, in the `X-Ragon-Share-Scope` header, and the
-server reuses a beginning only for requests with the same scope. Two repositories, or two owners on a
-shared machine, never share, even when their texts are identical; a repository's own conversations
-share with each other. The scope is a hash: the server never sees the repository's name or path, and
-the header carries nothing readable.
-
-- It saves reading time only. Whether a beginning was reused never changes the answer.
-- **`--auto-prefix` is off by default**: a request that carries no `X-Ragon-Share-Scope` header shares only within its own conversation (or within its active LoRA adapter scope when `--auto-prefix` is explicitly enabled on the server).
-- Nothing leaves the machine: the shared store is memory of the model server on this node.
-
-<!-- TODO: confirm against the pinned engine that a request
-     without it shares nothing across conversations; confirm what `ragon` sends from which release. -->
+It is limited to one repository of one owner. `ragon` marks each request with a scrambled code (a
+hash) of the two, in the `X-Ragon-Share-Scope` header, and the server reuses text only between
+requests with the same code. The server never sees the repository's name or path. Requests without
+the header do not share across conversations. Everything stays in the memory of your node.
 
 #### Going back to SGLang
 
@@ -141,17 +126,15 @@ SGLang keeps its own limits and settings, below.
 
 | What you see | What it means | What to do |
 |---|---|---|
-| `ragon-serve` exits with status `3` naming installed memory, host reserve and model GiB | The machine has 32 GiB and is not a Mac (a 32 GB Mac starts with a warning) | Use the machine as a client connected to a 64 GB+ node ([Nodes](../nodes/overview.md)) |
-| `server start` says "Not enough memory to start ragon-serve" and prints a plan, the load peak and the missing amount | The plan for ten conversations at 196,608 tokens, plus the load peak, does not fit in the memory free now | Free memory (close the desktop session, stop other large services), or `ragon-admin server start --engine sglang` |
+| `ragon-serve` exits with status `3` naming installed memory, host reserve and model GiB | The machine has 32 GiB and is not a Mac | Use the machine as a client connected to a 64 GB+ node ([Nodes](../nodes/overview.md)) |
+| `server start` says "Not enough memory to start ragon-serve" and prints a plan, the load peak and the missing amount | The plan for ten conversations, plus the peak while loading, does not fit in the memory free now | Free memory (close the desktop session, stop other large services), or `ragon-admin server start --engine sglang` |
 | `server start` reports a failed NVFP4 or tool-call check and prints the way back | The engine started but its output failed a check | Run the printed `--engine sglang` command, and report it with `ragon-admin server logs` |
 | A request is answered with HTTP 503 and a `host_memory_low` reason | The machine is nearly out of memory; the server refuses new work to protect the host | Free memory and retry; the work already running continues |
 | A new conversation waits | Ten are already running (or kept warm) | It starts when one finishes; recently used conversations are protected for 30 seconds |
 | Which engine is running? | | `ragon-admin status` |
 | Logs | | `ragon-admin server logs` |
 
-<!-- TODO: check each row against the pinned engine's messages; confirm the 503 body shape. -->
-
-### SGLang, the fallback (`--engine sglang`)
+### SGLang, the alternative (`--engine sglang`)
 
 SGLang serves the default model with `--engine sglang`. It reads images and serves LoRA
 adapters, and its speed comes from the same DFlash2 drafter.

@@ -108,6 +108,7 @@ nav:
       - Use:
           - Commands and flags: terminal/commands.md
           - Memories: terminal/memories.md
+          - Review pull requests with GitHub Actions: terminal/github-actions-review.md
       - Contribute and troubleshoot:
           - Troubleshooting: terminal/troubleshooting.md
   - Apps:
@@ -131,11 +132,13 @@ nav:
       - Overview: nodes/overview.md
       - Connect from another computer: nodes/connect.md
       - Accounts: nodes/accounts.md
+      - Air gap: nodes/air-gap.md
       - Enterprise sign-in: nodes/enterprise-sign-in.md
       - Away from home: nodes/remote.md
       - Sessions on other nodes: nodes/remote-sessions.md
       - Monitoring: nodes/monitoring.md
       - Apple silicon Mac: nodes/mac.md
+      - Mac node speed: nodes/mac-speed.md
       - Windows on AMD Ryzen AI Max: nodes/windows.md
       - Sidecars on every node: nodes/sidecars.md
       - Windows node sidecars: nodes/windows-sidecars.md

@@ -11,16 +11,72 @@ name: AMD Linux platform
 on:
   push:
   workflow_dispatch:
+  # Other checks reuse the same conservative comparison before allocating their runners.
+  workflow_call:
+    inputs:
+      selector_only:
+        type: boolean
+        default: false
+        description: Return the decision without running the AMD suite.
+      full:
+        type: boolean
+        default: false
+    outputs:
+      run:
+        value: ${{ jobs.select.outputs.run }}
 
 permissions:
   contents: read
 
-concurrency:
-  group: amd-linux-platform-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
+  select:
+    runs-on: ubuntu-latest
+    outputs:
+      run: ${{ steps.paths.outputs.run }}
+    steps:
+      - id: paths
+        name: Select affected checks
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FULL: ${{ inputs.full || github.event_name == 'workflow_dispatch' }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        shell: python
+        run: |
+          import fnmatch
+          import json
+          import os
+          import subprocess
+
+          env = os.environ
+          base, head = env["BASE"], env["HEAD"]
+          run = True
+          if env["FULL"] != "true" and base and base != "0" * 40:
+              comparison = subprocess.run(
+                  ["gh", "api", f"repos/{env['GITHUB_REPOSITORY']}/compare/{base}...{head}"],
+                  capture_output=True,
+              )
+              if comparison.returncode == 0:
+                  try:
+                      diff = json.loads(comparison.stdout)
+                      files = diff["files"]
+                      # Only PRs use a three-dot comparison on divergent histories.
+                      statuses = ("ahead", "diverged") if env["GITHUB_EVENT_NAME"] == "pull_request" else ("ahead",)
+                      if diff["status"] in statuses and isinstance(files, list) and 0 < len(files) < 300:
+                          names = [name for f in files for name in (f["filename"], f.get("previous_filename", f["filename"]))]
+                          # Only published comparison prose and localized privacy pages are independent
+                          # of all six suites. Treat every other path, including new inputs, as code.
+                          ignored = ("docs/compare/*.md", "website/*/privacy/index.html")
+                          run = any(not any(fnmatch.fnmatchcase(name, pattern) for pattern in ignored)
+                                    for name in names)
+                  except (KeyError, TypeError, ValueError):
+                      pass  # An incomplete comparison must run the check.
+          with open(env["GITHUB_OUTPUT"], "a") as output:
+              print(f"run={str(run).lower()}", file=output)
+
   platform-tests:
+    needs: select
+    if: needs.select.outputs.run == 'true' && !inputs.selector_only
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:

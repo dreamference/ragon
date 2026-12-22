@@ -28,6 +28,13 @@ SAFE_PACK_RE: Final[re.Pattern[str]] = re.compile(r"^pack-[0-9a-f]{40,64}\.(?:pa
 BACKSLASH: Final[str] = "\\"
 EXEC_BITS: Final[int] = 0o111
 DOT_PARTS: Final[frozenset[str]] = frozenset({"", ".", ".."})
+NT: Final[str] = "nt"
+WINDOWS: Final[bool] = os.name == NT
+WINDOWS_INVALID_PART_RE: Final[re.Pattern[str]] = re.compile(
+    r'[:<>"|?*\x00-\x1f]|[. ]$'
+    r"|^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³]) *(?:\.|$)",
+    re.IGNORECASE,
+)
 EXACT_TEXT_FILES: Final[frozenset[str]] = frozenset(
     {"HEAD", "info/refs", "packed-refs", "objects/info/packs"}
 )
@@ -89,10 +96,24 @@ class AccountsPluginGit:
             )
         return False
 
+    @staticmethod
+    def _bundle_target(dest: Path, root: Path, name: str) -> Path:
+        """Validate a member and return its path before any member filesystem writes."""
+        parts = name.split("/")
+        if BACKSLASH in name or any(part in DOT_PARTS for part in parts):
+            raise ValueError(f"unsafe bundle path {name!r}")
+        if WINDOWS and any(WINDOWS_INVALID_PART_RE.search(part) for part in parts):
+            raise ValueError(f"unsafe bundle path {name!r}")
+        target = dest / name
+        if root not in target.resolve().parents:
+            raise ValueError(f"unsafe bundle path {name!r}")
+        return target
+
     @classmethod
     def _unpack_bundle_into(cls, bundle_bytes: bytes, dest: Path) -> list[Path]:
         """Extract a verified plugin bundle with strict bounds and return its executable paths."""
         dest.mkdir(parents=True, exist_ok=True)
+        root = dest.resolve()
         executables: list[Path] = []
         seen = 0
         total = 0
@@ -104,11 +125,9 @@ class AccountsPluginGit:
                 trimmed = member.name.rstrip("/")
                 if not trimmed:
                     continue
-                parts = trimmed.split("/")
-                if BACKSLASH in member.name or any(p in DOT_PARTS for p in parts):
-                    raise ValueError(f"unsafe bundle path {member.name!r}")
+                target = cls._bundle_target(dest, root, trimmed)
                 if member.isdir():
-                    (dest / trimmed).mkdir(parents=True, exist_ok=True)
+                    target.mkdir(parents=True, exist_ok=True)
                     continue
                 if not member.isfile():
                     raise ValueError(f"unsupported bundle member {member.name!r}")
@@ -118,7 +137,6 @@ class AccountsPluginGit:
                 extracted = tar.extractfile(member)
                 if extracted is None:
                     raise ValueError(f"unreadable bundle member {member.name!r}")
-                target = dest / trimmed
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(extracted.read())
                 if member.mode & EXEC_BITS:

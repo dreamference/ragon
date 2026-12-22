@@ -1000,6 +1000,17 @@ function Install-RagonNode($Paths, [string]$Tag, [string[]]$ClientBinaries, [str
         }
         throw ("these appeared after the check and are not plain folders of an administrator: " + (@($Taken | Select-Object -First 5) -join "; ") + ". Nothing was installed; find out who made them before you try again.")
     }
+    # Kept node folders: an install that did not make the state folder (kept weights, an earlier
+    # node's data) must still undo a node-id or web home that THIS run wrote before a failure.
+    $NewNodeId = -not (Test-Path -LiteralPath $Paths.NodeId)
+    $WebHome = Join-Path $Paths.State "web"
+    $WebAdvertPath = Join-Path $WebHome ".config\dreamference\node-advertise.json"
+    $NewWebHome = -not (Test-Path -LiteralPath $WebHome)
+    $WebConfig = Split-Path -Parent $WebAdvertPath
+    $NewWebConfigDirs = @($WebConfig, (Split-Path -Parent $WebConfig)) |
+        Where-Object { -not (Test-Path -LiteralPath $_) }
+    $PriorWebAdvert = if (Test-Path -LiteralPath $WebAdvertPath) { [IO.File]::ReadAllBytes($WebAdvertPath) } else { $null }
+    $WebWriteAttempted = $false
     $Created = @()
     # Models the sidecar archive replaced, kept until the node is healthy.
     $ModelsPending = $false
@@ -1083,6 +1094,7 @@ function Install-RagonNode($Paths, [string]$Tag, [string[]]$ClientBinaries, [str
         # After the queue's folders are closed and before the service starts.
         if ($JobsDir) { Set-NodeNightTimer $Paths $Tools }
         Close-NodeWebHome $Paths $Tools $NodeServiceAccount
+        $WebWriteAttempted = $true
         Set-NodeWeb $Paths $Web | Out-Null
         if ($SshdConfig -and (Set-NodeSshdBlock $SshdConfig $NodeJobAccount $Tools.Sshd)) {
             $SshdRecorded = $SshdConfig
@@ -1117,6 +1129,22 @@ function Install-RagonNode($Paths, [string]$Tag, [string[]]$ClientBinaries, [str
             if ((Invoke-NodeNative $Tools.Ragon @("sidecars", "rollback-models", "--models", $Paths.Models)) -ne 0) {
                 $Message += " (and the replaced models could not all be put back: $($script:NodeNativeOutput -join ' '))"
             }
+        }
+        if (-not $NewState) {
+            if ($NewNodeId -and (Test-Path -LiteralPath $Paths.NodeId)) { Remove-Item -Force -LiteralPath $Paths.NodeId -ErrorAction SilentlyContinue }
+            try {
+                if ($NewWebHome -and (Test-Path -LiteralPath $WebHome)) { Remove-NodeTree $WebHome }
+                elseif ($WebWriteAttempted) {
+                    if ($null -ne $PriorWebAdvert) { [IO.File]::WriteAllBytes($WebAdvertPath, $PriorWebAdvert) }
+                    elseif (Test-Path -LiteralPath $WebAdvertPath) {
+                        [IO.File]::Delete($WebAdvertPath)
+                    }
+                    foreach ($Dir in $NewWebConfigDirs) {
+                        if ((Test-Path -LiteralPath $Dir -PathType Container) -and
+                            -not (Get-ChildItem -Force -LiteralPath $Dir -ErrorAction Stop)) { [IO.Directory]::Delete($Dir) }
+                    }
+                }
+            } catch { $Message += " (and the web state could not be restored: $($_.Exception.Message))" }
         }
         try { Uninstall-RagonNode $Paths $Tools $Hooks $SshdConfig $NewState | Out-Null } catch { $Message += " (and the clean-up failed: $($_.Exception.Message))" }
         throw $Message

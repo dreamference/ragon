@@ -1,20 +1,33 @@
 # Nodes
 
-A **node** is a machine that serves Ragon's model. Every other computer that uses it is a **client**.
+One machine in your office or home runs the model, and every other computer you own uses it. That machine is a **node**; the others are **clients**.
 
-!!! note "Node platforms"
-    A node is an **NVIDIA DGX Spark** (or a compatible 128 GB machine). **Linux on AMD Ryzen AI Max** (64 GB+) has full node support. The **Apple silicon Mac node** (M5 Max and M5 Pro, 64 GB+) and the **Windows 11 node on AMD Ryzen AI Max** (64 GB+) are also nodes; the Linux, macOS and Windows clients use any of them. Machines with **32 GiB** of memory are client-only and are refused in plain words if `ragon-serve` is started on them.
+Set up the node, then run `ragon` on any other computer on the same network. It finds the node by itself:
+
+```bash
+ragon-admin node enable     # on the node, once
+ragon                       # on the other computer
+```
+
+See [Connect from another computer](connect.md) for what `node enable` opens up.
+
+## What can be a node
+
+A node needs 64 GB of memory or more. Smaller machines, including 32 GiB ones, are clients.
 
 | Node platform | Memory tiers | Engine & capabilities | Status |
 | --- | --- | --- | --- |
-| **NVIDIA DGX Spark and compatible machines** | 128 GB unified | `ragon-serve` (CUDA) and SGLang fallback; text, structured JSON output and image input | Available |
-| **Apple silicon Mac** (M5 Max, M5 Pro) | 64 GB entry · 128 GB full | `ragon-serve` (Metal, native), Q4 projections and Neural Engine by default; HTTP 400 image refusal (no image input yet) | Available |
-| **Windows 11 on AMD Ryzen AI Max+ 395** | 64 GB entry · 128 GB full | `ragon-serve.exe` (HIP, native under `ragon-node`); text and structured output; HTTP 400 image refusal | Available |
-| **Linux on AMD Ryzen AI Max+ 395** (Ubuntu 24.04) | 64 GB entry (36–40 GB carve-out) · 128 GB full (64 GB carve-out) | `ragon-serve-hip` container; text and structured output; HTTP 400 image refusal | Available ([setup guide](amd-linux.md)) |
+| **NVIDIA DGX Spark and compatible machines** | 128 GB unified | `ragon-serve` (CUDA) or SGLang; text, structured JSON output and image input | Available |
+| **Apple silicon Mac** (M5 Max, M5 Pro) | 64 GB entry · 128 GB full | `ragon-serve` (Metal); text; no image input yet | Available |
+| **Windows 11 on AMD Ryzen AI Max+ 395** | 64 GB entry · 128 GB full | `ragon-serve.exe`; text and structured output; no image input | Available |
+| **Linux on AMD Ryzen AI Max+ 395** (Ubuntu 24.04) | 64 GB entry (36–40 GB carve-out) · 128 GB full (64 GB carve-out) | `ragon-serve-hip` container; text and structured output; no image input | Available ([setup guide](amd-linux.md)) |
 
-A client finds its node by itself on your network. You can also name one with `RAGON_NODE=<host>` or `ragon node use <name>`, and `ragon node list` shows what it found.
+## More
+
+You can also name a node with `RAGON_NODE=<host>` or `ragon node use <name>`, and `ragon node list` shows what it found.
 
 - **[Connect from another computer](connect.md)**: a laptop, a second node, or a node set up from far away.
+- **[Air gap](air-gap.md)**: keep the agent off the internet, and check what reaches the network.
 - **[Accounts](accounts.md)**: every node asks you to sign in; one node, the primary, keeps the accounts and serves the web UI.
 - **[Away from home](remote.md)**: reach your node from anywhere without opening a port on your router.
 - **[Monitoring](monitoring.md)**: the node watches its own model server, memory, disk, GPU, power and services, and sends fleet notices to admin bridges.

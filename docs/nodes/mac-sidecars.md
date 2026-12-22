@@ -1,20 +1,11 @@
 # macOS node sidecars
 
-**Planned** This page describes the design. macOS node sidecars are not shipped yet; see [Apple silicon Mac](mac.md) for what a Mac node does today.
+**Planned** Search, image search, voice input and a private Git server on a Mac node, next to the model. These are not shipped yet; see [Apple silicon Mac](mac.md) for what a Mac node does today.
 
-On macOS every sidecar runs natively. There is no Docker Desktop and no Linux virtual machine, and no reboot is needed.
+The services and ports are on [Sidecars on every node](sidecars.md).
 
-| Sidecar | How it runs |
-| --- | --- |
-| Web search | a pinned SearXNG release in the Python runtime packed with Ragon, not the system's |
-| Image search | the embedder through ONNX Runtime on the CPU |
-| Speech-to-text | the speech model on the CPU, so it takes no GPU time or memory from the engine |
-| Forge | the project's own signed build of Forgejo with SQLite, its data under the node's data folder |
+## The plan
 
-Each sidecar is a LaunchDaemon of the node's role account, with a memory limit and a restart rule. `ragon server status` prints one `sidecar:` line for each.
+Every service runs natively: no Docker Desktop, no virtual machine and no reboot. Each is a system service with a memory limit and a restart rule, and `ragon server status` lists them. Speech-to-text and image search use the CPU, so they take no GPU memory from the model.
 
-## Local Network approval
-
-If macOS asks to approve a daemon that talks on your network (the forge's SSH port, its mDNS service), the installer tells you where to grant it. You do this once.
-
-The table of sidecars is on [Sidecars on every node](sidecars.md).
+If macOS asks you to allow one of them on your local network, the installer tells you where. You do this once.
