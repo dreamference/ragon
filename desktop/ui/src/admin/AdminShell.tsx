@@ -10,7 +10,8 @@ import { Icon, type IconName } from "../icons";
 import { ActionForm, AdminPreview, Dialog } from "./ActionForm";
 import { CheckStatus } from "./CheckStatus";
 import { areaMenu, areas, catalogueText, checkText, en, unavailableArea, type Area } from "./english";
-import type { AdminTransport, IdleLockState, NodeInfo, Session } from "./transport";
+import { canAdmin, type AdminTransport, type IdleLockState, type NodeInfo, type Session } from "./transport";
+import { PairingPanel } from "./pages/nodes/pairing/PairingPanel";
 import { JobDrawer, JobsPage, jobsSnapshotKey, restoreJobsDrawerFocus } from "./pages/jobs/JobsPage";
 import { AuditPage } from "./pages/audit/AuditPage";
 import { downloadFile, transportAudit } from "./pages/audit/auditTransport";
@@ -179,7 +180,11 @@ export function AdminPage({
   const heading = area === "dashboard" ? en.fleetOverview : area === "audit" ? en.fleetAudit
     : area === "keys" ? areas.keys : area === "usage" ? usageText.heading : en.page(areas[area], node.name);
   return <><h1>{heading}</h1>
-    {area === "dashboard" ? <DashboardPage {...{ node, session, transport, openJob, phone }} openArea={openArea ?? (() => {})} />
+    {area === "dashboard" ? <>
+      {node.id === transport.primary && session.accounts && canAdmin(session) && transport.pairing &&
+        <PairingPanel key={session.user} api={transport.pairing} />}
+      <DashboardPage {...{ node, session, transport, openJob, phone }} openArea={openArea ?? (() => {})} />
+    </>
     : area === "jobs" ? <JobsPage key={node.id} {...{ node, session, transport, openJob }} />
     : area === "accounts" && actions.some(action => action.id === "node.user.list")
       ? (session.accounts ? <>

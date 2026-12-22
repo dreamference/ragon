@@ -1,4 +1,5 @@
 import type { MoveTransport } from "./pages/nodes/move/moveFlow";
+import type { PairingApi } from "./pages/nodes/pairing/api";
 import type { AccountState } from "../account";
 import { en, type Area } from "./english";
 import { helpEn } from "./help/helpText";
@@ -245,6 +246,7 @@ export type ReadAction = "audit.search" | "audit.export" | "dashboard.summary" |
 export interface AdminTransport {
   nodes: NodeInfo[];
   primary: string;
+  pairing?: PairingApi;
   catalogue(node: string): Action[];
   picks(node: string, list: string): string[];
   fetchPicks?(node: string, list: string): Promise<string[]>;

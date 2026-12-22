@@ -118,6 +118,8 @@ function isDestructiveAction(route: RestRouteEntry, action: string, inputs: Reco
 const ROUTES: Readonly<Record<string, { method: "GET" | "POST"; path: string }>> = {
   "admin/catalogue": { method: "GET", path: "catalogue" },
   "admin/nodes": { method: "GET", path: "nodes" },
+  "admin/pairingRequests": { method: "GET", path: "pairingRequests" },
+  "admin/pairingApprove": { method: "POST", path: "pairingApprove" },
   "admin/run": { method: "POST", path: "run" },
   "admin/stepUp": { method: "POST", path: "v1/session/step-ups" },
   "admin/v1/unlock": { method: "POST", path: "v1/session:unlock" },

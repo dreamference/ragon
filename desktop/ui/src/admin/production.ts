@@ -10,6 +10,7 @@ import { POLICY as releasedPolicy } from "../../../shared/policy";
 import { placementText } from "./pages/placement/text";
 import { moveText } from "./pages/nodes/move/text";
 import { readMoveJob } from "./pages/nodes/move/moveFlow";
+import { pairingApi } from "./pages/nodes/pairing/api";
 import { en } from "./english";
 import { ADMIN_ROUTES, type AdminRoute, type OperationId } from "./generated/routes";
 import { restRequest } from "./restRequest";
@@ -221,7 +222,7 @@ export async function webAdminMessage({ type, ...fields }: AdminMessage): Promis
     return { status: reply.status, body };
   }
 
-  const match = /^admin\/(catalogue|nodes|pick|run|stepUp|cancel|job|jobs)$/.exec(type);
+  const match = /^admin\/(catalogue|nodes|pick|run|stepUp|cancel|job|jobs|pairingRequests|pairingApprove)$/.exec(type);
   if (!match) throw new Error(en.failed);
   const verb = match[1];
 
@@ -1152,6 +1153,7 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
     get primary() {
       return primary;
     },
+    pairing: accounts ? pairingApi(send) : undefined,
     sourceCapability: node => nodeSources.get(node) ?? null,
     watchSourceCapability(listener) {
       sourceListeners.add(listener);

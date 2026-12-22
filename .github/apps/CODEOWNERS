@@ -924,3 +924,5 @@
 /scripts/admin_style_shots.mjs                    @dreamference/quality
 /desktop/electron/e2e/admin-style-shots.e2e.ts    @dreamference/desktop
 /scripts/admin_style_app_shots.sh                 @dreamference/quality
+
+/desktop/ui/src/admin/pages/nodes/pairing/        @dreamference/desktop
