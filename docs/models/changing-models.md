@@ -1,14 +1,19 @@
 # Changing models
 
+You can switch your node to another model with three commands. Most people never need to: the default is the one Ragon is tested with.
+
+On the node:
+
 ```bash
 ragon-admin main-model set <alias>                     # pick the main model
-ragon-admin model download --model <alias>             # fetch weights ahead of time
 ragon-admin server stop && ragon-admin server start   # restart with the new choice
 ```
 
-The terminal agent needs no change: it asks the server which model it serves each time it starts.
-Image search names the served model when it starts, so `ragon-admin images start` again after a
-change (`main-model set` reminds you when it runs).
+`ragon-admin model list` shows the aliases ([Models](overview.md)). To download the files ahead of
+time, run `ragon-admin model download --model <alias>`.
 
-`ragon-admin main-model inspect` runs sample prompts against the running model and reports how it
+The terminal agent needs no change: it asks the server which model it serves each time it starts.
+Image search does need a restart: `ragon-admin images start` (`main-model set` reminds you).
+
+To check the running model, `ragon-admin main-model inspect` runs sample prompts and reports how it
 was launched.

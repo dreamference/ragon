@@ -1,6 +1,8 @@
 # Troubleshooting nodes
 
-Choose the situation that matches yours; each link goes to the section that answers it.
+Find your problem below and go straight to the fix.
+
+Start with [the three checks](#start-with-these-checks), then pick your case.
 
 <div class="grid cards" markdown>
 
@@ -8,13 +10,13 @@ Choose the situation that matches yours; each link goes to the section that answ
 
     ---
 
-    The Mac node: full support on M5 Max and M5 Pro (64 GB+), Q4 projections and Neural Engine defaults, 32 GiB plain-words refusal, and HTTP 400 image refusal.
+    Small-memory warning, images, restarting the model server.
 
 -   **[Windows on AMD Ryzen AI Max: service, driver and memory](windows.md#troubleshooting)**
 
     ---
 
-    The Windows node: `ragon-node` Windows service, Smart App Control, 32 GiB plain-words refusal, and HTTP 400 image refusal.
+    The Windows service, Smart App Control, memory and images.
 
 -   **[Linux on AMD Ryzen AI Max: setup and graphics memory](amd-linux.md#troubleshooting)**
 
@@ -65,7 +67,7 @@ ragon node list              # the nodes it found, and which one it uses
 ragon exec "say hi"          # does the model answer?
 ```
 
-!!! note "32 GiB start refusal"
-    Starting `ragon-serve` on a Linux or Windows machine with 32 GiB of memory exits immediately with status `3` and one plain sentence naming the installed memory, the host reserve and what the 27B model needs. Use a 32 GiB machine as a client connected to a 64 GB+ node. A Mac below 36 GB is not refused: it starts one small session with a warning ([Apple silicon Mac](mac.md#a-mac-with-32-gib-starts-small-with-a-warning)).
+!!! note "The model server will not start on a 32 GiB machine"
+    On Linux or Windows it exits with status `3` and says why. Use that machine as a client of a 64 GB+ node. A Mac below 36 GB starts, with a warning ([Apple silicon Mac](mac.md#a-mac-with-32-gib-starts-small-with-a-warning)).
 
 For problems with the agent itself, see the terminal agent's [Troubleshooting](../terminal/troubleshooting.md).
