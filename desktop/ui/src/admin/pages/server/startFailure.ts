@@ -39,10 +39,11 @@ function validPort(port: unknown): number | undefined {
 }
 
 /** Memory short: a smaller context, or no drafter. Port busy: another port. GPU taken: no drafter.
- * Every retry but the port one stays on the failed attempt's port. */
+ * Every retry but the port one stays on the failed attempt's port; without that port there is none. */
 export function remedies(failure: StartFailure | undefined, failedPort: unknown, failedContext?: unknown): Remedy[] {
   const attempted = validPort(failedPort);
-  const same: Inputs = attempted === undefined ? {} : { port: attempted };
+  if (attempted === undefined) return [];
+  const same: Inputs = { port: attempted };
   const noDrafter: Remedy = { key: "no-drafter", label: en.startWithoutDrafter,
     effect: en.startWithoutDrafterEffect, inputs: { noDraft: true, ...same } };
   if (failure === "memory") {

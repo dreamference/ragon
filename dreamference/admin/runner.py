@@ -28,7 +28,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from typing import Any, ClassVar, Final, TextIO, TypeGuard
 
@@ -117,7 +117,7 @@ PURE_INSTRUCTION_READS: Final[frozenset[str]] = frozenset(
 SECRET_PLACEHOLDER: Final[str] = "<secret>"
 ADMIN_FIELD: Final[str] = "admin"
 SERVER_START_ACTION: Final[str] = "server.start"
-OOM_EVENT: Final[str] = "oom"
+MAX_TCP_PORT: Final[int] = 65535
 DASHBOARD: Final[str] = "dashboard.summary"
 METRICS_HISTORY: Final[str] = "metrics.history"
 FLEET_TAG_SET: Final[str] = "fleet.tag.set"
@@ -2819,17 +2819,15 @@ class AdminRunner:
                     f"container={container}",
                     *[argument for event in events for argument in ("--filter", f"event={event}")],
                     "--format",
-                    '{{.Time}} {{index .Actor.Attributes "name"}} {{.Action}} {{index .Actor.Attributes "exitCode"}}',
+                    '{{index .Actor.Attributes "name"}} {{.Action}} {{index .Actor.Attributes "exitCode"}}',
                 ],
                 timeout=5,
             )
         except (OSError, ValueError, subprocess.SubprocessError):
             output = None
         tail = []
-        ooms: list[int] = []
         for line in (output or "").splitlines():
-            when, _, rest = line.partition(" ")
-            name, _, entry = rest.partition(" ")
+            name, _, entry = line.partition(" ")
             event, _, exit_code = entry.partition(" ")
             if (
                 name == container
@@ -2837,9 +2835,7 @@ class AdminRunner:
                 and (event != SERVER_EXIT or exit_code.strip() != SUCCESS_EXIT)
             ):
                 tail.append(event)
-                if event == OOM_EVENT and when.isdigit():
-                    ooms.append(int(when))
-        fields = cls._last_start_failure(port, ooms)
+        fields = cls._last_start_failure()
         if output is not None:
             fields["events"] = tail[-min(inputs["lines"], 100) :]
         return {
@@ -2848,12 +2844,12 @@ class AdminRunner:
         }
 
     @classmethod
-    def _last_start_failure(cls, port: object, ooms: Sequence[int]) -> dict[str, Any]:
+    def _last_start_failure(cls) -> dict[str, Any]:
         """Classify the latest failed start from its own bounded log and recorded inputs.
 
-        `ooms` are the times of `oom` events of the container on `port`. One counts only when the
-        failed start ran on that port and the event falls within the job's run; a log that names
-        no cause is otherwise left unnamed. Only the cause, the port and the context leave here.
+        A container event cannot be tied to one start attempt, so only the attempt's own log names
+        a cause. A recorded port that is no port gives no failure; an omitted one is the CLI's
+        default. Only the cause, the port and the context leave here.
         """
         from dreamference.admin import start_failure
         from dreamference.admin.jobs import STATE_FAILED, AdminJobs
@@ -2869,18 +2865,9 @@ class AdminRunner:
             except (OSError, KeyError, ValueError):
                 text = ""
             inputs = record.get("inputs", {})
-            attempted = inputs.get("port") or DEFAULT_MODEL_PORT
+            attempted = inputs.get("port", DEFAULT_MODEL_PORT)
             cause = start_failure.classify(text)
-            if not cause and attempted == port:
-                started = AdminJobs.parse_time(record.get("started"))
-                ended = AdminJobs.parse_time(record.get("ended"))
-                if (
-                    started
-                    and ended
-                    and any(started.timestamp() <= when <= ended.timestamp() for when in ooms)
-                ):
-                    cause = start_failure.MEMORY
-            if not cause:
+            if not cause or type(attempted) is not int or not 1 <= attempted <= MAX_TCP_PORT:
                 return {}
             context = start_failure.attempted_context(text, inputs.get("maxContext"))
             return {

@@ -122,26 +122,43 @@ def test_a_bare_busy_device_message_is_not_a_gpu_cause():
     assert start_failure.classify("cuda: open /dev/nvidia0: device or resource busy") == "gpu"
 
 
-@pytest.mark.parametrize(
-    ("job_port", "offset", "cause"),
-    [
-        (9123, 30, "memory"),
-        (9123, -30, None),  # an older oom, before this attempt started
-        (9123, 90, None),  # after it ended
-        (9124, 30, None),  # the attempt ran on another port's container
-    ],
-)
-def test_an_oom_event_counts_only_within_the_attempt(
-    failed_start, monkeypatch, job_port, offset, cause
-):
-    record = failed_start("exit 1", inputs={"port": job_port})
+def test_an_oom_event_never_names_the_cause(failed_start, monkeypatch):
+    record = failed_start("", inputs={"port": 9123})
+    (AdminJobs.job_dir(record["id"]) / "log.txt").unlink()
     record.update(started="2023-11-14T22:13:20Z", ended="2023-11-14T22:14:20Z")
     AdminJobs.write(record)
-    monkeypatch.setattr(
-        "dreamference.admin.start_failure.docker_events",
-        lambda argv, **kw: f"{1700000000 + offset} dreamference-vllm-9123 oom \n",
-    )
-    assert _logs().get("failure") == cause
+
+    def events(argv, **kw):
+        # Inside the job's run, in whichever line format the probe asked for.
+        when = "1700000030 " if "{{.Time}}" in argv[-1] else ""
+        return f"{when}dreamference-vllm-9123 oom \n"
+
+    monkeypatch.setattr("dreamference.admin.start_failure.docker_events", events)
+    assert _logs() == {"events": ["oom"]}
+
+
+CAUSE_LOGS = {
+    "port": "port is already allocated",
+    "memory": "out of memory",
+    "gpu": "the GPU lock is held",
+}
+
+
+@pytest.mark.parametrize("cause", CAUSE_LOGS)
+@pytest.mark.parametrize("port", [None, True, False, "9555", 9555.0, 0, -1, 65536])
+def test_an_invalid_recorded_port_names_no_failure(failed_start, cause, port):
+    failed_start(CAUSE_LOGS[cause], inputs={"port": port})
+    assert "failure" not in _logs() and "failed_port" not in _logs()
+
+
+@pytest.mark.parametrize("cause", CAUSE_LOGS)
+@pytest.mark.parametrize(
+    ("inputs", "port"), [({}, 8000), ({"port": 1}, 1), ({"port": 65535}, 65535)]
+)
+def test_a_valid_or_omitted_recorded_port_is_reported(failed_start, cause, inputs, port):
+    failed_start(CAUSE_LOGS[cause], inputs=inputs)
+    fields = _logs()
+    assert (fields["failure"], fields["failed_port"]) == (cause, port)
 
 
 def test_server_logs_name_the_failed_attempts_port(failed_start):
@@ -293,3 +310,22 @@ def test_the_retry_without_a_drafter_downloads_none(monkeypatch):
     assert fetched == []
     ModelDownloader.download_companions(DEFAULT_MODEL_ALIAS, engine="ragon")
     assert fetched
+
+
+@pytest.mark.parametrize("vram_gb", [68.7, 37.0])
+def test_strix_sizing_keeps_the_whole_fixed_budget_without_a_drafter(monkeypatch, vram_gb):
+    from dreamference.hardware import gpu_platform
+    from dreamference.hardware.model_matrix_registry import (
+        DEFAULT_MODEL_ALIAS,
+        ModelMatrixRegistry,
+    )
+    from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
+
+    monkeypatch.setattr(
+        gpu_platform, "current_platform", lambda: gpu_platform.PLATFORM_STRIX_HALO_LINUX
+    )
+    monkeypatch.setattr(gpu_platform, "strix_usable_gpu_gb", lambda: vram_gb)
+    recipe = ModelMatrixRegistry.get_launch_overrides(DEFAULT_MODEL_ALIAS, "ragon")
+    plan = VLLMServerManager.platform_plan_of(recipe)
+    assert plan is not None
+    assert VLLMServerManager.platform_plan_of(ModelMatrixRegistry.without_drafter(recipe)) == plan

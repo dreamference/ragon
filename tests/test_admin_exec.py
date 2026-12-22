@@ -2181,12 +2181,12 @@ def test_server_logs_are_bounded_and_contain_only_selected_container_events(monk
         assert kwargs["timeout"] == 5
         return "\n".join(
             [
-                *(["1700000000 dreamference-vllm-9123 start"] * 12),
-                "1700000000 dreamference-vllm-9000 oom",
-                "1700000000 dreamference-vllm-9123 request sample-private-request",
-                "1700000000 dreamference-vllm-9123 die 0",
-                "1700000000 dreamference-vllm-9123 die 137",
-                "1700000000 dreamference-vllm-9123 oom",
+                *(["dreamference-vllm-9123 start"] * 12),
+                "dreamference-vllm-9000 oom",
+                "dreamference-vllm-9123 request sample-private-request",
+                "dreamference-vllm-9123 die 0",
+                "dreamference-vllm-9123 die 137",
+                "dreamference-vllm-9123 oom",
             ]
         )
 
@@ -2229,7 +2229,7 @@ def test_server_reads_coexist_with_active_server_stop_job_lock(monkeypatch):
     monkeypatch.setattr(NodeAdvertiser, "model_port", lambda: 9123)
     monkeypatch.setattr(
         "dreamference.admin.start_failure.docker_events",
-        lambda argv, **kwargs: "1700000000 dreamference-vllm-9123 stop \n",
+        lambda argv, **kwargs: "dreamference-vllm-9123 stop \n",
     )
     status_read = AdminRunner.run(
         {"action": "status", "inputs": {}}, platform="linux", airgapped=False

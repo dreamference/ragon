@@ -52,6 +52,14 @@ describe("R3 start-failure recovery", () => {
     expect(remedies("port", undefined)).toEqual([]);
   });
 
+  it("offers no retry for any cause without a valid failed port", () => {
+    for (const cause of ["memory", "gpu", "port"] as const) {
+      for (const port of [undefined, null, true, "8000", 8000.5, 0, 80, 65_536]) {
+        expect(remedies(cause, port, 65_536)).toEqual([]);
+      }
+    }
+  });
+
   it("moves past the port the failed attempt used, not the configured one", () => {
     expect(remedies("port", 8001).map(item => item.inputs)).toEqual([{ port: 8002 }]);
   });
