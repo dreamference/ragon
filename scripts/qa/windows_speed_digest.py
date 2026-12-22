@@ -54,7 +54,6 @@ LOW: Final = Fraction(1, 10**30)
 HIGH: Final = Fraction(10**30)
 OUT_OF_RANGE: Final = "out of range"
 MAX_EXPONENT: Final = 400  # a decimal exponent beyond +-this is never converted
-MAX_INT_BITS: Final = 1400
 
 
 class _UnreadableError(Exception):
@@ -75,11 +74,9 @@ def _positive(value: object) -> Fraction | str | None:
             return OUT_OF_RANGE
         exact = Fraction(value)
     else:
-        if isinstance(value, int) and value.bit_length() > MAX_INT_BITS:
-            return OUT_OF_RANGE if value > 0 else None
-        if not math.isfinite(value) or value <= 0:
-            return None
-        exact = Fraction(str(value))
+        if value <= 0 or (isinstance(value, float) and not math.isfinite(value)):
+            return None  # an int is never converted to float here: it may exceed float range
+        exact = Fraction(value) if isinstance(value, int) else Fraction(str(value))
     return exact if LOW <= exact <= HIGH else OUT_OF_RANGE
 
 
