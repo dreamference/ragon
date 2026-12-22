@@ -55,6 +55,27 @@ For O-A and O-B, require the build team to record before/after bytes for matched
 
 Five ordered deliveries. Within O-B the clients and engine can proceed in parallel against O-A vectors. Native and live platform verification follows the release capacity rules.
 
+### Storage budgets
+
+| Limit | Value | Accounting |
+|---|---:|---|
+| Diagnostics directory | 256 MiB | All diagnostics under the managed directory |
+| Trace storage | 64 MiB | Included in the 256 MiB directory total |
+| Queued telemetry per node (provisional) | 8 MiB | Sum across all producers and pending signal batches, including framing |
+| Framed record size (provisional) | 4 KiB | Serialized bytes including framing, checked before enqueue and persistence |
+| Trace retention | 14 days | From recording, including when a segment contains multiple records |
+
+MiB and KiB are binary units. The writer reserves space before writing, including for indexes, WAL, temporary files and peak overlap during rotation. At the retention boundary it removes expired closed trace segments, then evicts closed trace segments by oldest record first until the write fits both byte limits. If it cannot safely reclaim enough space, it drops the new record. Ordinary diagnostic files are managed by LOGGING O11. The separate user-retained debug store uses its own quota under §4. The writer must also apply expiry before serving retained traces and on startup or idle housekeeping so that a quiet node cannot serve stale records.
+
+Admin shows record counts by reason from the writer. Count discarded records on successful expiry or eviction, with separate reasons for oversized records, full queues, exhausted storage and storage errors. Use the same reason keys as the storage policy. The storage policy defaults to disabled and requires explicit enablement to admit a record or reserve space. The O-B0 writer wires this policy to `[features] telemetry`, disabled by default, and the O-D1 Admin view shows its counters.
+
+### O-B per-target measurement recipe
+
+1. On each supported OS, architecture and packaging target, build the baseline without telemetry and the API-only, local SDK and exporter-enabled variants. Use the same source revision with variant selections recorded, or the exact baseline and candidate revisions if a variant cannot be built from one revision. Record the dependency locks, target triple, compiler, release profile, features, linker flags, strip command and package settings. Build all variants with matched settings apart from the telemetry changes being measured.
+2. Measure the byte length of each matched stripped executable or platform bundle, the shipped archive or installer, and the unpacked installed payload. List added runtime dependencies and their installed bytes, including any exporter sidecar. Count shared files once in the package total.
+3. On the same target host, use identical configuration, input, model, concurrency and workload. For each repeat start a fresh process tree and wait for the same readiness signal and fixed idle interval. Measure idle and peak RSS in bytes for the same process set, including the writer and exporter when present. Record the sampling interval and OS tool. Compute the process-tree peak from the largest simultaneous sum, and list the exporter separately. Keep the collector outside the measured process tree.
+4. After readiness and the idle interval, time the first request with a monotonic clock from submission to its first response byte. Use the same controlled cold or warm cache policy for every variant. Record the raw samples, repeat count, median latency and RSS summaries, plus absolute byte and latency deltas from baseline. Report unsupported variants as unavailable and flag any budget overrun before accepting the dependency.
+
 ## 4. Open design details
 
 - O-C/O-D must finalize the listing surface and per-record bundle confirmation. Use a separate bounded debug store as the design baseline so captures cannot evict ordinary signals. Set the quota before enabling capture. When it fills, refuse new captures visibly and preserve existing records until the user deletes them.
