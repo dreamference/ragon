@@ -16,7 +16,8 @@
     "typecheck": "tsc --noEmit -p .",
     "test": "vitest run",
     "package": "bash scripts/package.sh",
-    "test:ide-link": "node test/ide-link/run.cjs"
+    "test:ide-link": "node test/ide-link/run.cjs",
+    "test:ide-link:app-server": "node test/ide-link/run-app-server.cjs"
   },
   "devDependencies": {
     "@types/node": "24.13.3",
