@@ -135,14 +135,56 @@ def _run(tmp_path, monkeypatch):
     [
         ({"driver_error": "the page broke"}, "the page broke"),
         ({"sends": []}, "were not sent"),
-        ({"sends": [{"path": "/assistant/answers", "method": "POST"}]}, None),
+        ({"sends": [{"path": "/assistant/answers", "method": "POST"}]}, "were not sent"),
+        (
+            {
+                "sends": [
+                    {
+                        "path": "/assistant/answers",
+                        "method": "POST",
+                        "body": {"question": "unrelated"},
+                    }
+                ]
+            },
+            "were not sent",
+        ),
+        (
+            {
+                "sends": [
+                    {"path": "/assistant/answers", "method": "GET", "body": {"question": "$canary"}}
+                ]
+            },
+            "were not sent",
+        ),
+        (
+            {
+                "sends": [
+                    {
+                        "path": "/assistant/answers",
+                        "method": "POST",
+                        "body": {"question": "$canary"},
+                    }
+                ]
+            },
+            None,
+        ),
     ],
 )
 def test_row_90_is_driven_only_after_the_first_admin_was_sent(
     tmp_path, monkeypatch, answer, failed
 ):
     run, driven = _run(tmp_path, monkeypatch)
-    monkeypatch.setattr(RUN["Driver"], "attempt", lambda self, command, change: answer)
+
+    def first_attempt(self, command, change):
+        sends = [
+            {**send, "body": {"question": command["words"]}}
+            if (send.get("body") or {}).get("question") == "$canary"
+            else send
+            for send in answer.get("sends", [])
+        ]
+        return {**answer, "sends": sends}
+
+    monkeypatch.setattr(RUN["Driver"], "attempt", first_attempt)
     row = run.row(
         CASES["90"],
         next(item["variant"] for item in RUN["conformance"].commands([CASES["90"]], run.values)),
