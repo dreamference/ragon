@@ -385,6 +385,7 @@ def test_the_desktop_job_runs_both_modes_on_the_extracted_deb_under_xvfb_and_str
         'dpkg-deb -x "$deb" "$fresh"',
         'app="$fresh/usr/lib/ragon/Ragon"',
         'ragon="$fresh/usr/lib/ragon/resources/ragon"',
+        "bwrap --die-with-parent --unshare-net --unshare-ipc",
         'xvfb-run -a python .github/scripts/app_egress_ci.py clean "$app" "$ragon"',
         'xvfb-run -a python .github/scripts/app_egress_ci.py fetch "$app" "$ragon"',
         "strace",
