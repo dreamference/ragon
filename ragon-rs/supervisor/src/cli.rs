@@ -50,7 +50,8 @@ pub const STALE_AFTER_S: u64 = 15;
 
 const USAGE: &str = "usage: server <start|stop|status|run|install|uninstall> [--name N] [--state-dir D] \
 [--host H] [--port P] [--wait S] [--start-timeout S] [--account A] [--service] [--jobs-dir D] \
-[--advertise NODE_ID] [--launchd daemon|agent] [--sidecars-dir D] [-- <engine> [args...]]\n       server job <verb> ... (server job --help)\n       server sidecar <start|stop> <id> [--state-dir D]\n       server sidecar <firewall|prepare> [--name N] [--state-dir D] [--sidecars-dir D]";
+[--advertise NODE_ID] [--launchd daemon|agent] [--sidecars-dir D] [--windows-four-session-batch] \
+[-- <engine> [args...]]\n       server job <verb> ... (server job --help)\n       server sidecar <start|stop> <id> [--state-dir D]\n       server sidecar <firewall|prepare> [--name N] [--state-dir D] [--sidecars-dir D]";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Options {
@@ -72,6 +73,8 @@ pub struct Options {
     pub advertise: Option<String>,
     /// The installed sidecars' descriptors (src/sidecar.rs); `run` starts and watches each one.
     pub sidecars_dir: Option<PathBuf>,
+    /// Opt in to a four-wide native Windows engine batch when four sessions are selected.
+    pub windows_four_session_batch: bool,
     pub engine: Vec<String>,
 }
 
@@ -112,6 +115,7 @@ pub fn parse(args: &[String]) -> Result<Options, String> {
         launchd: None,
         advertise: None,
         sidecars_dir: None,
+        windows_four_session_batch: false,
         engine: Vec::new(),
     };
     while let Some(arg) = it.next() {
@@ -139,6 +143,7 @@ pub fn parse(args: &[String]) -> Result<Options, String> {
             }
             "--account" => opts.account = Some(value("--account")?),
             "--service" => opts.service = true,
+            "--windows-four-session-batch" => opts.windows_four_session_batch = true,
             "--jobs-dir" => opts.jobs_dir = Some(PathBuf::from(value("--jobs-dir")?)),
             "--launchd" => opts.launchd = Some(value("--launchd")?),
             "--sidecars-dir" => opts.sidecars_dir = Some(PathBuf::from(value("--sidecars-dir")?)),
@@ -282,6 +287,9 @@ pub fn run_args(opts: &Options, service: bool) -> Vec<String> {
     }
     if let Some(dir) = &opts.sidecars_dir {
         args.extend(["--sidecars-dir".into(), dir.display().to_string()]);
+    }
+    if opts.windows_four_session_batch {
+        args.push("--windows-four-session-batch".into());
     }
     args.push("--".into());
     args.extend(opts.engine.iter().cloned());
@@ -505,11 +513,14 @@ fn on_state_due(changed: bool, recheck: Option<Duration>, since_told: Duration) 
     changed || recheck.is_some_and(|every| since_told >= every)
 }
 
-/// The native Windows engine uses a four-wide batch when the operator selects four sessions.
-fn engine_launch_args(engine: &[String], windows: bool) -> Vec<String> {
-    let mut args = engine[1..].to_vec();
-    let name = engine[0].rsplit(['/', '\\']).next().unwrap_or_default();
-    if !windows || !(name.eq_ignore_ascii_case("ragon-serve.exe") || name.eq_ignore_ascii_case("ragon-serve")) {
+/// For an opted-in Windows node, default the native engine batch to four for four sessions.
+fn engine_launch_args(opts: &Options, windows: bool) -> Vec<String> {
+    let mut args = opts.engine[1..].to_vec();
+    if !windows || !opts.windows_four_session_batch {
+        return args;
+    }
+    let name = opts.engine[0].rsplit(['/', '\\']).next().unwrap_or_default();
+    if !(name.eq_ignore_ascii_case("ragon-serve.exe") || name.eq_ignore_ascii_case("ragon-serve")) {
         return args;
     }
 
@@ -543,7 +554,7 @@ fn supervise_engine(
     let stop_file = opts.state_dir.join(STOP_FILE);
     let _ = std::fs::remove_file(&stop_file);
     let program = PathBuf::from(&opts.engine[0]);
-    let args = engine_launch_args(&opts.engine, cfg!(windows));
+    let args = engine_launch_args(opts, cfg!(windows));
     let engine = match ChildEngine::new(program, args, Some(opts.state_dir.join(ENGINE_LOG))) {
         Ok(engine) => engine,
         Err(e) => {
@@ -1574,15 +1585,36 @@ mod tests {
     }
 
     #[test]
-    fn four_windows_sessions_default_to_batch_four() {
-        let engine = r"C:\Ragon\engine\RAGON-SERVE.EXE";
-        let selected = args(&[engine, "--max-context", "131072", "--sessions", "4", "--kv-pool-mb", "8192"]);
-        let mut expected = selected[1..].to_vec();
-        expected.extend(args(&["--batch", "4"]));
-        assert_eq!(engine_launch_args(&selected, true), expected);
-        assert_eq!(engine_launch_args(&selected, false), selected[1..]);
+    fn four_windows_sessions_keep_engine_default_without_opt_in() {
+        let opts = parse(&args(&["run", "--", r"C:\Ragon\engine\RAGON-SERVE.EXE", "--sessions", "4"])).unwrap();
+        assert_eq!(engine_launch_args(&opts, true), opts.engine[1..]);
+    }
 
-        for words in [
+    #[test]
+    fn windows_batch_opt_in_reaches_direct_detached_and_service_runs() {
+        let engine = r"C:\Ragon\engine\RAGON-SERVE.EXE";
+        let engine_args = [engine, "--max-context", "131072", "--sessions", "4", "--kv-pool-mb", "8192"];
+        let mut expected = args(&engine_args[1..]);
+        expected.extend(args(&["--batch", "4"]));
+
+        for command in ["run", "start", "install"] {
+            let mut words = args(&[command, "--windows-four-session-batch", "--"]);
+            words.extend(args(&engine_args));
+            let opts = parse(&words).unwrap();
+            let run = if command == "run" {
+                opts
+            } else {
+                parse(&run_args(&opts, command == "install")[1..]).unwrap()
+            };
+            assert_eq!(engine_launch_args(&run, true), expected, "{command}");
+            assert_eq!(engine_launch_args(&run, false), engine_args[1..], "{command}");
+        }
+    }
+
+    #[test]
+    fn windows_batch_opt_in_preserves_explicit_batch_and_other_engine_invocations() {
+        let engine = r"C:\Ragon\engine\RAGON-SERVE.EXE";
+        for engine_args in [
             vec![engine, "--sessions", "4", "--batch", "1"],
             vec![engine, "--batch=2", "--sessions=4"],
             vec![engine, "--sessions", "2"],
@@ -1590,8 +1622,10 @@ mod tests {
             vec![engine],
             vec!["other.exe", "--sessions", "4"],
         ] {
-            let input = args(&words);
-            assert_eq!(engine_launch_args(&input, true), input[1..]);
+            let mut words = args(&["run", "--windows-four-session-batch", "--"]);
+            words.extend(args(&engine_args));
+            let opts = parse(&words).unwrap();
+            assert_eq!(engine_launch_args(&opts, true), opts.engine[1..]);
         }
     }
 
