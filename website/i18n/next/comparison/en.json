@@ -3,7 +3,7 @@
   "comparison.row.licence": "Licence",
   "comparison.row.where": "Where it runs",
   "comparison.row.phone_home": "Phone-home connections",
-  "comparison.ragon.licence": "per LICENSE",
+  "comparison.ragon.licence": "AGPL-3.0",
   "comparison.ragon.where": "on your machine",
   "comparison.ragon.phone_home": "0, verified by audit egress",
   "comparison.ollama.licence": "MIT",

@@ -3,7 +3,7 @@
   "comparison.row.licence": "Licencia",
   "comparison.row.where": "Dónde se ejecuta",
   "comparison.row.phone_home": "Conexiones de telemetría a casa",
-  "comparison.ragon.licence": "según LICENSE",
+  "comparison.ragon.licence": "AGPL-3.0",
   "comparison.ragon.where": "en su propio equipo",
   "comparison.ragon.phone_home": "0, verificado con audit egress",
   "comparison.ollama.licence": "MIT",

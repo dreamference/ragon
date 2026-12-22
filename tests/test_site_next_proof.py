@@ -181,7 +181,7 @@ COMPARISON_CSS = NEXT_SRC / "css" / "comparison.css"
 COMPARISON_STRINGS = WEBSITE / "i18n" / "next" / "comparison" / "en.json"
 COMPARISON_PRODUCTS = ("Ragon", "Ollama", "LM Studio", "llama.cpp")
 COMPARISON_CELLS = {
-    "licence": ("per LICENSE", "MIT", "not stated (app licence not established)", "MIT"),
+    "licence": ("AGPL-3.0", "MIT", "not stated (app licence not established)", "MIT"),
     "where": (
         "on your machine",
         "locally or in the cloud",
@@ -359,7 +359,7 @@ def test_comparison_rendered_page_fills_the_table_with_the_cells() -> None:
     assert "{{" not in block
     assert block.count("<td>") == 3 * 4
     for cell in (
-        "per LICENSE",
+        "AGPL-3.0",
         "on your machine",
         "0, verified by audit egress",
         "not stated (app licence not established)",

@@ -3,7 +3,7 @@
   "comparison.row.licence": "Lisans",
   "comparison.row.where": "Nerede çalışır",
   "comparison.row.phone_home": "Ana sunucuya bağlantılar",
-  "comparison.ragon.licence": "LICENSE dosyasına göre",
+  "comparison.ragon.licence": "AGPL-3.0",
   "comparison.ragon.where": "makinenizde",
   "comparison.ragon.phone_home": "0, audit egress ile doğrulandı",
   "comparison.ollama.licence": "MIT",

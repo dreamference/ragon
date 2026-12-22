@@ -3,7 +3,7 @@
   "comparison.row.licence": "ライセンス",
   "comparison.row.where": "動作する場所",
   "comparison.row.phone_home": "外部への通信（phone-home）",
-  "comparison.ragon.licence": "LICENSE に従う",
+  "comparison.ragon.licence": "AGPL-3.0",
   "comparison.ragon.where": "お使いのマシン上",
   "comparison.ragon.phone_home": "0、egress 監査で検証",
   "comparison.ollama.licence": "MIT",
