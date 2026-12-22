@@ -13,15 +13,28 @@
 // `rg`); never the Codex app's analytics flag.
 
 import { command } from "./platform";
+import fs from "node:fs";
 import path from "node:path";
+import { parse as parseToml } from "smol-toml";
 
 import { airgapped, airgappedOn, countsAsOn } from "./airgapped";
 import { MessagePrompts, askRoot, canonicalRoot, composePrompt, forgetIncognito, isFolder, linkThread, markIncognito, sweepIncognito, writeUpload, type Upload } from "./ask";
 import { deskShellPath, openerFolder } from "./desk-path";
-import { BusyTracker, busyMarker, classify, codexHome, findRagon, servedModel, slowerMode, clearSlowerMode } from "./bridge";
+import { BusyTracker, HeartbeatTurns, busyMarker, classify, codexHome, findRagon, servedModel, slowerMode, clearSlowerMode } from "./bridge";
 import { ChildProcess } from "../../shared/server";
 import { POLICY, airgapThread, levelMatters, namedPrompt, threadPlace, vetOutgoing } from "../../shared/policy";
 import type { ForView, Started } from "./api";
+
+function chatHeartbeatsEnabled(home: string | null): boolean {
+  if (!home) return false;
+  try {
+    const features = parseToml(fs.readFileSync(path.join(home, "config.toml"), "utf8")).features;
+    return typeof features === "object" && features !== null && "chat_heartbeats" in features
+      && features.chat_heartbeats === true;
+  } catch {
+    return false;
+  }
+}
 
 export interface ServerEvents {
   deliver(message: ForView): void;
@@ -40,6 +53,8 @@ export class AppServer {
   private child: ChildProcess | null = null;
   private generation = 0;
   private readonly pending = new Set<string>();
+  private heartbeatTurns = new HeartbeatTurns();
+  private chatHeartbeats = false;
   /** Thread openers whose new thread works in an Ask folder, by request id: answered, the folder is named after the thread. */
   private readonly openers = new Map<string, string>();
   /** The folder each thread works in, as the server named it (`threadPlace`): a thread's air-gap level is read there too. */
@@ -65,6 +80,8 @@ export class AppServer {
     const env: NodeJS.ProcessEnv = { ...process.env, LOG_FORMAT: "json", RUST_LOG: process.env.RUST_LOG ?? "warn" };
     if (this.resourcesPath) env.PATH = `${this.resourcesPath}${path.delimiter}${env.PATH ?? ""}`;
     const generation = ++this.generation;
+    this.heartbeatTurns = new HeartbeatTurns();
+    this.chatHeartbeats = chatHeartbeatsEnabled(home);
     const child = new ChildProcess(
       { file: ragon, args: ["-c", "features.code_mode_host=true", "app-server"], env },
       {
@@ -155,10 +172,15 @@ export class AppServer {
         this.events.deliver({ channel: "work://protocol-error", payload: line });
         return;
       case "serverRequest":
+        // A heartbeat turn's automation_update is the run's to answer, never a window's.
+        if (this.heartbeatTurns.withholds(value)) return;
         this.pending.add(kind.key);
         break;
       case "notification": {
         const params = (value as { params?: unknown }).params;
+        if (this.chatHeartbeats) {
+          this.heartbeatTurns.observe(kind.method, params);
+        }
         // A request the server resolved (answered in another window, or ended with its turn) takes no answer any more.
         if (kind.method === "serverRequest/resolved" && typeof params === "object" && params !== null && "requestId" in params) {
           this.pending.delete(JSON.stringify((params as { requestId: unknown }).requestId));
