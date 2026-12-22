@@ -942,7 +942,7 @@ async fn password_device_opens_only_its_home_until_the_account_revokes_it() {
     let ticket = auth::random_hex(22)[..43].to_owned();
     let access = auth::random_hex(24);
     let refresh = auth::random_hex(24);
-    let live = Arc::new(AtomicBool::new(true));
+    let lookup_status = Arc::new(std::sync::atomic::AtomicU16::new(200));
     let local_accounts = axum::Router::new()
         .route("/oauth/token", post({
             let password = password.clone();
@@ -955,13 +955,14 @@ async fn password_device_opens_only_its_home_until_the_account_revokes_it() {
         }))
         .route("/oauth/browser/session", post({
             let authorization = format!("Bearer {ticket}");
-            let live = live.clone();
+            let lookup_status = lookup_status.clone();
             move |headers: HeaderMap| async move {
-                if headers[header::AUTHORIZATION] == authorization && live.load(Ordering::SeqCst) {
-                    (StatusCode::OK, json!({"user_id":"7"}).to_string())
-                } else {
-                    (StatusCode::UNAUTHORIZED, Value::Null.to_string())
+                let status = lookup_status.load(Ordering::SeqCst);
+                if headers[header::AUTHORIZATION] != authorization {
+                    return (StatusCode::UNAUTHORIZED, Value::Null.to_string());
                 }
+                let body = if status == 200 { json!({"user_id":"7"}) } else { Value::Null };
+                (StatusCode::from_u16(status).unwrap(), body.to_string())
             }
         }));
     let socket = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
@@ -995,7 +996,18 @@ async fn password_device_opens_only_its_home_until_the_account_revokes_it() {
     let read = |credential: &str| req("GET", "/healthz").header(header::COOKIE, credential).body(Body::empty()).unwrap();
     assert_eq!(call(&server, read(cookie)).await.0, StatusCode::OK);
     let (_, paired) = auth::add_device(&server.config.state_dir, "paired").unwrap();
-    live.store(false, Ordering::SeqCst);
+    let profile = || req("GET", "/ragon/v1/users/me").header(header::COOKIE, cookie)
+        .header(header::AUTHORIZATION, "Bearer sample.token.value").body(Body::empty()).unwrap();
+    // An outage still denies the request, even if this cookie just passed, but does not accuse the Bearer.
+    lookup_status.store(503, Ordering::SeqCst);
+    let (status, body) = call(&server, profile()).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["error"]["code"], "accounts_unavailable");
+    assert_eq!(call(&server, read(cookie)).await.0, StatusCode::UNAUTHORIZED);
+    lookup_status.store(401, Ordering::SeqCst);
+    let (status, body) = call(&server, profile()).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(body, server::SIGN_IN_FIRST);
     assert_eq!(call(&server, read(cookie)).await.0, StatusCode::UNAUTHORIZED);
     // A browser paired before sign-in replaced pairing is no credential (stale: it opened the home).
     assert_eq!(call(&server, read(&format!("{}={paired}", auth::DEVICE_COOKIE))).await.0, StatusCode::UNAUTHORIZED);

@@ -128,10 +128,10 @@
     if ($("new-password")) $("new-password").value = "";
     if ($("new-password-row")) $("new-password-row").hidden = true;
   }
-  function store(set, rememberBrowser) {
+  function store(set, browserGrant) {
     forgetPasswords();
     var session = { access_token: set.access_token, refresh_token: set.refresh_token, at: Date.now() };
-    if (!rememberBrowser) localStorage.setItem(KEY, JSON.stringify(session));
+    if (!browserGrant) localStorage.setItem(KEY, JSON.stringify(session));
     if (!useAppSession) {
       return Promise.resolve({ ok: true, session: session, body: {} });
     }
@@ -140,13 +140,13 @@
         if ((path === "/device" || path === "/oauth/authorize") && r.status === 403) {
           return { ok: true, session: session, body: {} };
         }
-        if (!rememberBrowser && (r.status === 401 || r.status === 403)) {
+        if (!browserGrant && (r.status === 401 || r.status === 403)) {
           localStorage.removeItem(KEY);
         }
         return { ok: false, session: null, body: r.body || {} };
       }
-      if (rememberBrowser) {
-        window.ragonDeviceSession.remember(set);
+      if (browserGrant) {
+        window.ragonDeviceSession.remember(set, browserGrant === "device");
       }
       return { ok: true, session: session, body: r.body || {} };
     });
@@ -219,11 +219,17 @@
     }
     return t("access.js.createInvalid", "Choose a username of 1 to 32 letters, digits, '.', '_' or '-', and a password of at most 256 characters.");
   }
+  function hasBrowserAccount() {
+    return useAppSession && path === "/signin" && Boolean(localStorage.getItem("ragon.account.token"));
+  }
+  function storeCompany(set) {
+    // A company grant can replace the web account after attachment, but has no browser-device cookie.
+    return store(set, hasBrowserAccount() ? "company" : undefined);
+  }
   function signIn(create) {
     var request = { username: $("username").value, password: $("password").value, create: !!create };
     // A password sign-in on an existing browser uses the same device grant as the locked page.
-    var rememberBrowser = browserSignIn || (useAppSession && path === "/signin" && !create
-      && Boolean(localStorage.getItem("ragon.account.token")));
+    var rememberBrowser = browserSignIn || (!create && hasBrowserAccount());
     if (rememberBrowser) request.remember_device = true;
     if (!$("new-password-row").hidden) request.new_password = $("new-password").value;
     post(BASE + "/logins", request).then(function (r) {
@@ -240,7 +246,7 @@
       if (!r.ok && code === "first_account_on_node" && r.body.error_description) { say(r.body.error_description, true); return; }
       if (!r.ok && code === "first_account_on_node" && own) { say(own, true); return; }
       if (!r.ok) { say(refusal(r.body, signInRefusal(r.body, create)), true); return; }
-      store(r.body, rememberBrowser).then(function (res) { if (signedIn(res)) { say("", false); afterSignIn(); } });
+      store(r.body, rememberBrowser ? "device" : undefined).then(function (res) { if (signedIn(res)) { say("", false); afterSignIn(); } });
     });
   }
 
@@ -254,7 +260,8 @@
       });
       return;
     }
-    localStorage.removeItem(KEY);
+    if (s && s.access_token === localStorage.getItem("ragon.account.token")) window.ragonDeviceSession.clear();
+    else localStorage.removeItem(KEY);
     forgetPasswords();
     if (s && s.access_token) post(BASE + "/session", null, s.access_token, "DELETE");
     say(UI.signedOut, false);
@@ -366,7 +373,7 @@
   function pollHome(deadline, wait) {
     homeTimer = setTimeout(function () {
       post("/auth/enterprise/home/session").then(function (r) {
-        if (r.ok && r.body.access_token) { stopHome(); store(r.body).then(function (res) { if (signedIn(res)) { say("", false); afterSignIn(); } }); return; }
+        if (r.ok && r.body.access_token) { stopHome(); storeCompany(r.body).then(function (res) { if (signedIn(res)) { say("", false); afterSignIn(); } }); return; }
         var err = r.body && r.body.error;
         if (err === "authorization_pending" || err === "slow_down") {
           if (Date.now() < deadline) pollHome(deadline, 5000); else { stopHome(); say(tc("codeExpired"), true); }
@@ -417,7 +424,7 @@
   function finishFirst() {
     firstStep($("first-name").value.trim()).then(function (r) {
       if (r.ok && r.body.access_token) {
-        store(r.body).then(function (res) {
+        storeCompany(r.body).then(function (res) {
           if (!signedIn(res)) return;
           say("", false);
           // A person who began on /device goes back there; only the two known pages are followed.
@@ -457,7 +464,7 @@
     history.replaceState(null, "", path);
     return post("/auth/enterprise/session").then(function (r) {
       // A failed handoff never falls back to a session an earlier person left in this browser.
-      if (r.ok) return store(r.body).then(function (res) { return signedIn(res) ? res.session : "pending"; });
+      if (r.ok) return storeCompany(r.body).then(function (res) { return signedIn(res) ? res.session : "pending"; });
       say(tc(r.body && r.body.error === "expired" ? "expired" : "refused"), true);
       return null;
     });

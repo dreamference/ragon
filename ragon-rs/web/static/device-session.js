@@ -9,10 +9,10 @@
   function saved() {
     try { return JSON.parse(localStorage.getItem(key)); } catch { return null; }
   }
-  function remember(set) {
+  function remember(set, device = true) {
     const expires = Date.now() + set.expires_in * 1000;
     localStorage.setItem(key, JSON.stringify({
-      access_token: set.access_token, refresh_token: set.refresh_token, at: Date.now(), expires, device: true
+      access_token: set.access_token, refresh_token: set.refresh_token, at: Date.now(), expires, device
     }));
     localStorage.setItem(token, set.access_token);
     localStorage.setItem(refresh, set.refresh_token);
