@@ -52,8 +52,14 @@ def test_the_step_runs_the_real_spec_on_the_made_package_under_the_sandbox_profi
     assert "RAGON_REVIEW_E2E_APP" not in script and "RAGON_REVIEW_E2E_APP" not in step.get(
         "env", {}
     )
+    # Every spec must pass; a skip is a failure. A spec inside the off/on loop runs twice.
     expected = sum(
         len(re.findall(r"^\s*test\(", spec.read_text(), re.M))
+        + len(
+            re.findall(
+                r"^for \(const enabled of \[false, true\]\) \{\n  test\(", spec.read_text(), re.M
+            )
+        )
         for spec in E2E.glob("real-*.e2e.ts")
         if spec.name != "real-command-review.e2e.ts"
     )
