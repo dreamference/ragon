@@ -630,7 +630,8 @@ async def relay_cli(binary, home, env, address, *args):
         if process.returncode is None:
             process.kill()
             await process.wait()
-    return process.returncode, (stdout + stderr).decode().strip()
+    # Start-up warnings go to stderr, so a success is judged by its stdout alone.
+    return process.returncode, (stderr if process.returncode else stdout).decode().strip()
 
 
 async def serve_host_app(host, app, done):
