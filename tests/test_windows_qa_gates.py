@@ -42,3 +42,15 @@ def test_install_job_tests_the_checkout_install_script():
 def test_issue_closes_only_when_every_job_passed():
     for job in ("gate", "python", "desktop", "install", "launcher"):
         assert f"needs.{job}.result == 'success'" in QA.read_text()
+
+
+def test_the_python_job_gates_on_the_suite_and_the_report_depends_on_it():
+    jobs = _jobs()
+    steps = {s.get("name"): s for s in jobs["python"]["steps"]}
+    run = steps["Test suite"]["run"]
+    assert "-m pytest tests/" in run
+    assert "set -o pipefail" in run and "code=${PIPESTATUS[0]}" in run
+    assert 'exit "$code"' in run
+    report = next(j for j in jobs.values() if "PASSED" in str(j.get("env", {})))
+    assert "python" in report["needs"]
+    assert "needs.python.result == 'success'" in report["env"]["PASSED"]
