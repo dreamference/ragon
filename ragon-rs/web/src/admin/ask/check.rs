@@ -376,6 +376,12 @@ fn command_tail<'a>(request: &'a str, action: &str) -> Option<&'a str> {
     })
 }
 
+/// The word for what an action's `name` names: the user of `node.user.remove`, the node of `node.remove`.
+fn input_noun<'a>(action: &'a str, name: &str) -> Option<&'a str> {
+    let (subject, _) = action.rsplit_once('.').filter(|_| name == "name")?;
+    subject.strip_prefix("node.").unwrap_or(subject).split('.').next()
+}
+
 fn has_input(words: &str, action: &str, name: &str, value: &Value) -> bool {
     let literal = value.as_str().map_or_else(|| value.to_string(), str::to_owned);
     if literal.is_empty() {
@@ -391,14 +397,7 @@ fn has_input(words: &str, action: &str, name: &str, value: &Value) -> bool {
     let label = spoken(name);
     if let Some(tail) = command_tail(request, action) {
         let target = strip_word(tail, "the").unwrap_or(tail);
-        let noun = if name == "name" {
-            action.rsplit_once('.').map_or(name, |(subject, _)| {
-                subject.strip_prefix("node.").unwrap_or(subject).split('.').next().unwrap_or(name)
-            })
-        } else {
-            &label
-        };
-        if strip_word(target, noun).is_some_and(matches_value) {
+        if strip_word(target, input_noun(action, name).unwrap_or(&label)).is_some_and(matches_value) {
             return true;
         }
         if name == "for" && action == "night.pause"
@@ -487,9 +486,6 @@ fn is_invite_request(request: &str) -> bool {
 /// Recognise short answers only after the box's own question for that input. Its duration
 /// question also asks for a full restatement, which can omit fields from the first request.
 fn answered_invite_input(words: &str, request: &str, kept: &str, inputs: &Value) -> Option<&'static str> {
-    if !is_invite_request(request) {
-        return None;
-    }
     let kept = model_object(kept);
     let ask = kept.get("ask").and_then(Value::as_str);
     let asked_for = |name: &str| ask == question_for("node.user.invite", &[name.to_string()]).as_deref();
@@ -502,11 +498,12 @@ fn answered_invite_input(words: &str, request: &str, kept: &str, inputs: &Value)
         if earlier_role.zip(current_role).is_some_and(|(earlier, current)| !earlier.eq_ignore_ascii_case(current)) {
             return None;
         }
-        let length = invite_length(words).or_else(|| invite_length(&format!("Create an invitation for {short}")))?;
+        let length = invite_length(words).or_else(|| spoken_length(short))?;
         return matches_length(length, inputs).then_some("expires");
     }
     if asked_for("role") {
-        let role = short.strip_prefix("an ").or_else(|| short.strip_prefix("a ")).unwrap_or(short);
+        let role = ["an ", "a ", "the "].iter().find_map(|article| short.strip_prefix(article)).unwrap_or(short);
+        let role = role.strip_suffix(" role").unwrap_or(role);
         if matches!(role, "user" | "admin") && matches_role(role, inputs) {
             return Some("role");
         }
@@ -514,9 +511,89 @@ fn answered_invite_input(words: &str, request: &str, kept: &str, inputs: &Value)
     None
 }
 
+/// A length said on its own, "one hour" or "for 2h", in seconds.
+fn spoken_length(words: &str) -> Option<u64> {
+    invite_length(&format!("Create an invitation for {}", strip_word(words, "for").unwrap_or(words)))
+}
+
+/// Whether `given`, the administrator's whole answer for one input, is the retry's `value` for it.
+fn gives_value(given: &str, value: &Value, spec: &Value) -> bool {
+    let said = given.trim();
+    let given = said.trim_end_matches(['.', '!']);
+    let given = given.strip_prefix('"').and_then(|given| given.strip_suffix('"')).unwrap_or(given);
+    let kind = spec["kind"].as_str().unwrap_or_default();
+    match value {
+        Value::String(value) => !value.is_empty() && (given == value || said == value
+            || (kind == "one" && given.eq_ignore_ascii_case(value))
+            || (kind.starts_with("duration") && crate::policy::duration_seconds(value).is_some_and(|length| spoken_length(given) == Some(length)))),
+        Value::Bool(on) => (if *on { ["on", "enabled", "true"] } else { ["off", "disabled", "false"] }).iter().any(|word| given.eq_ignore_ascii_case(word)),
+        Value::Array(values) => {
+            let mut said: Vec<&str> = given.split(", ").flat_map(|part| part.split(" and ")).map(|part| strip_word(part, "and").unwrap_or(part).trim()).collect();
+            let mut values: Vec<&str> = values.iter().filter_map(Value::as_str).collect();
+            said.sort_unstable();
+            values.sort_unstable();
+            !values.is_empty() && said == values
+        }
+        Value::Number(value) => given == value.to_string(),
+        _ => false,
+    }
+}
+
+/// The inputs the box's own question `ask` names, when it is a question about `action`.
+fn asked_inputs(reference: &Reference, action: &str, ask: &str) -> Vec<String> {
+    let guards: Vec<String> = benchmark_safeguards(action).iter().filter(|(_, label)| ask.contains(label)).map(|(name, _)| name.to_string()).collect();
+    if !guards.is_empty() && question_for(action, &guards).as_deref() == Some(ask) {
+        // Two benchmark actions share one question: it does not say which change it is about.
+        let shared = reference.actions.keys().any(|other| other != action && question_for(other, &guards).as_deref() == Some(ask));
+        return if shared { Vec::new() } else { guards };
+    }
+    let end = format!("{ASK_CHANGE}{}.", change_words(reference, action));
+    let Some(labels) = ask.strip_prefix(ASK_INPUTS).and_then(|rest| rest.strip_suffix(end.as_str())) else { return Vec::new() };
+    let labels: Vec<&str> = labels.split(", ").collect();
+    let declared = reference.actions.get(action).and_then(|entry| entry["inputs"].as_object());
+    declared.into_iter().flatten().map(|(name, _)| name).filter(|name| labels.contains(&input_label(action, name).as_str())).cloned().collect()
+}
+
+/// The inputs `words` give in answer to the box's own question `kept` about this change: the value alone
+/// where one input was asked for, or each value after its field name or the action's noun. A value the
+/// retry does not bring, or any clause that is no such answer, gives nothing.
+fn answered_inputs(reference: &Reference, words: &str, kept: &str, action: &str, inputs: &Value) -> Vec<String> {
+    static CLAUSE: OnceLock<regex::Regex> = OnceLock::new();
+    static PLEASE: OnceLock<regex::Regex> = OnceLock::new();
+    let kept = model_object(kept);
+    let asked = asked_inputs(reference, action, kept.get("ask").and_then(Value::as_str).unwrap_or_default());
+    let please = PLEASE.get_or_init(|| regex::Regex::new(r"(?i),? please[.!]?$").expect("a polite ending"));
+    let words = please.replace(words.trim(), "");
+    let matches = |name: &str, given: &str| inputs.get(name).is_some_and(|value| gives_value(given, value, &reference.actions[action]["inputs"][name]));
+    let labelled = |clause: &str, name: &str| -> Option<String> {
+        let clause = strip_word(clause, "the").unwrap_or(clause);
+        let label = input_label(action, name);
+        [Some(label.as_str()), input_noun(action, name)].into_iter().flatten().find_map(|word| {
+            let rest = clause.get(..word.len()).filter(|given| given.eq_ignore_ascii_case(word)).map(|_| &clause[word.len()..])?;
+            let given = rest.strip_prefix([' ', '=', ':'])?.trim_start();
+            Some(strip_word(given, "is").unwrap_or(given).to_string())
+        })
+    };
+    if let [name] = asked.as_slice()
+        && (matches(name, &words) || labelled(&words, name).is_some_and(|given| matches(name, &given)))
+    {
+        return asked;
+    }
+    let clause = CLAUSE.get_or_init(|| regex::Regex::new(r#""[^"]*"|, and |, | and |; |\n|$"#).expect("answer clauses"));
+    let (mut given, mut other, mut start) = (Vec::new(), Vec::new(), 0);
+    for end in clause.find_iter(&words).filter(|part| !part.as_str().starts_with('"')) {
+        let part = words[start..end.start()].trim();
+        start = end.end();
+        let Some((name, value)) = asked.iter().find_map(|name| labelled(part, name).map(|value| (name, value))) else { return Vec::new() };
+        if matches(name, &value) { given.push(name.clone()) } else { other.push(name.clone()) }
+    }
+    given.retain(|name| !other.contains(name));
+    given
+}
+
 /// Walk the contiguous follow-up chain for this change. Its only effect is to narrow
 /// the question. The retry still cannot prepare a review or pick its inputs.
-fn keep_unstated(names: &mut Vec<String>, words: &str, history: &[(String, String)], action: &str, inputs: &Value) {
+fn keep_unstated(reference: &Reference, names: &mut Vec<String>, words: &str, history: &[(String, String)], action: &str, inputs: &Value) {
     let mut current = words;
     names.retain(|name| !already_stated(current, action, name, inputs));
     for (request, kept) in history.iter().rev() {
@@ -524,8 +601,10 @@ fn keep_unstated(names: &mut Vec<String>, words: &str, history: &[(String, Strin
             break;
         }
         let invite = action == "node.user.invite";
-        if let Some(field) = invite.then(|| answered_invite_input(current, request, kept, inputs)).flatten() {
-            names.retain(|name| name != field);
+        let mut answered = answered_inputs(reference, current, kept, action, inputs);
+        answered.extend(invite.then(|| answered_invite_input(current, request, kept, inputs)).flatten().map(str::to_string));
+        if !answered.is_empty() {
+            names.retain(|name| !answered.contains(name));
         } else if !confirms_change(&normal_words(current), action) {
             break;
         }
@@ -541,14 +620,29 @@ fn proposed_action(raw: &str) -> String {
     model_object(raw).get("propose").map_or_else(String::new, |propose| field(propose, "action").to_string())
 }
 
+/// The fixed words of the box's question for the inputs of a change, before the inputs and before the change.
+const ASK_INPUTS: &str = "Nothing is filled in for you. State each of these for the change: ";
+const ASK_CHANGE: &str = ". The change: ";
+
+/// An input as the box's question names it.
+fn input_label(action: &str, name: &str) -> String {
+    benchmark_safeguards(action).iter().find(|(id, _)| *id == name).map_or_else(|| spoken(name), |(_, label)| label.to_string())
+}
+
+/// The change in the catalogue's words; an action without help is named by its id, so that the question
+/// always says which change it is about.
+fn change_words(reference: &Reference, action: &str) -> String {
+    let help = reference.actions.get(action).and_then(|entry| entry.get("help")).and_then(Value::as_str).unwrap_or_default().trim_end_matches('.');
+    if help.is_empty() { action.replace(['.', '-'], " ") } else { help.to_string() }
+}
+
 /// The first reply as the box's own question for `names`, the inputs of `action`: fixed words and the
 /// catalogue's names, never a value or a text of the model.
 fn asking_for(reference: &Reference, first: &Reply, action: &str, names: &[String]) -> Reply {
     let safeguards = benchmark_safeguards(action);
-    let label = |name: &String| safeguards.iter().find(|(id, _)| id == name).map_or_else(|| spoken(name), |(_, label)| label.to_string());
-    let help = reference.actions.get(action).and_then(|entry| entry.get("help")).and_then(Value::as_str).unwrap_or_default().trim_end_matches('.');
     let text = question_for(action, names).filter(|_| names.iter().all(|name| action == "node.user.invite" || safeguards.iter().any(|(id, _)| id == name))).unwrap_or_else(|| {
-        format!("Nothing is filled in for you. State each of these for the change: {}. The change: {help}.", names.iter().map(label).collect::<Vec<_>>().join(", "))
+        let labels: Vec<String> = names.iter().map(|name| input_label(action, name)).collect();
+        format!("{ASK_INPUTS}{}{ASK_CHANGE}{}.", labels.join(", "), change_words(reference, action))
     });
     let mut reply = Reply { proposal: None, reissued_from: None, ..first.clone() };
     reply.body["summary"] = json!(text);
@@ -626,7 +720,7 @@ pub async fn answer(model: &dyn Model, reference: &Reference, catalogue: &AdminC
                                 }
                             }
                         }
-                        keep_unstated(&mut names, &question.words, history, &action, inputs);
+                        keep_unstated(reference, &mut names, &question.words, history, &action, inputs);
                     }
                     let shown = if names.is_empty() {
                         // The retry cannot prepare a review with inputs the first reply did not
@@ -1079,6 +1173,81 @@ mod tests {
     no_redundant_question!(review_443_invitation_for_the_group, "accounts", "node.user.invite",
         json!({ "role": "user", "expires": "1h", "group": "team-Beta" }),
         None, "Create a user invite for one hour for the group team-Beta.");
+
+    const REMOVE_USER: Option<(&str, &[&str])> = Some(("Remove the user.", &["name"]));
+    const REMOVE_GROUP: Option<(&str, &[&str])> = Some(("Remove the group.", &["group"]));
+    no_redundant_question!(review_443_answer_name_label, "accounts", "node.user.remove", json!({ "name": "zeta" }), REMOVE_USER, "Name zeta.");
+    no_redundant_question!(review_443_answer_user_noun, "accounts", "node.user.remove", json!({ "name": "zeta" }), REMOVE_USER, "The user zeta.");
+    no_redundant_question!(review_443_answer_bare_name, "accounts", "node.user.remove", json!({ "name": "zeta" }), REMOVE_USER, "zeta.");
+    no_redundant_question!(review_443_answer_group_label, "accounts", "node.group.remove", json!({ "group": "team-Beta" }), REMOVE_GROUP, "Group team-Beta.");
+    no_redundant_question!(review_443_answer_bare_group, "accounts", "node.group.remove", json!({ "group": "team-Beta" }), REMOVE_GROUP, "team-Beta.");
+    no_redundant_question!(review_443_answer_action_without_help, "accounts", "node.user.unlock", json!({ "name": "zeta" }), Some(("Unlock the user.", &["name"])), "zeta, please.");
+    no_redundant_question!(review_443_answer_spoken_duration, "dashboard", "night.pause", json!({ "for": "2h" }), Some(("Pause the night shift.", &["for"])), "For two hours.");
+    no_redundant_question!(review_443_answer_optional_invite_group, "accounts", "node.user.invite",
+        json!({ "role": "user", "expires": "1h", "group": "team-Beta" }), Some(("Create a user invite for one hour.", &["group"])), "team-Beta.");
+    no_redundant_question!(review_443_answer_invite_for_length, "accounts", "node.user.invite",
+        json!({ "role": "admin", "expires": "1h" }), Some(("Create an admin invite.", &["expires"])), "For one hour.");
+    no_redundant_question!(review_443_answer_invite_the_role, "accounts", "node.user.invite",
+        json!({ "role": "admin", "expires": "1h" }), Some(("Create an invitation for one hour.", &["role"])), "The admin role.");
+
+    #[test]
+    fn review_443_only_an_answer_with_the_retry_s_value_counts() {
+        for words in ["Name omega.", "The user omega.", "omega.", "Not zeta.", "Name not zeta.", "The user is not zeta.", "zeta?", "Name zeta, not omega.", "Name zeta, name omega.", "Group zeta."] {
+            let reply = stated_input_conversation("accounts", "node.user.remove", json!({ "name": "zeta" }), REMOVE_USER, words);
+            assert_eq!(needs(&reply), ["name"], "{words}: {}", reply.body);
+        }
+    }
+
+    #[test]
+    fn review_443_an_answer_about_another_action_does_not_count() {
+        let offered = object("I can propose that change.", &[], Value::Null);
+        let change = |action: &str| json!({ "action": action, "node": "node-a", "inputs": { "name": "zeta" } });
+        // The last pair has no help in the catalogue: the question names the action itself.
+        for (request, asked, proposed) in [
+            ("Remove the user.", "node.user.remove", "node.user.promote"),
+            ("Restore the user.", "node.user.restore", "node.user.purge"),
+        ] {
+            let (first, kept) = after_kept(&accounts(request), &[], &offered, change(asked));
+            assert_eq!(needs(&first), ["name"], "{}", first.body);
+            let history = [(request.to_string(), kept.unwrap())];
+            for words in ["zeta.", "Name zeta.", "The user zeta."] {
+                let reply = after(&accounts(words), &history, &offered, change(proposed));
+                assert!(reply.proposal.is_none());
+                assert_eq!(needs(&reply), ["name"], "{proposed} {words}: {}", reply.body);
+                let reply = after(&accounts(words), &history, &offered, change(asked));
+                assert!(reply.proposal.is_none() && needs(&reply).is_empty(), "{asked} {words}: {}", reply.body);
+            }
+        }
+    }
+
+    #[test]
+    fn review_443_an_answer_counts_only_right_after_the_question() {
+        let offered = object("I can propose that change.", &[], Value::Null);
+        let retry = json!({ "action": "node.user.remove", "node": "node-a", "inputs": { "name": "zeta" } });
+        let (_, kept) = after_kept(&accounts("Remove the user."), &[], &offered, retry.clone());
+        let history = [("Remove the user.".to_string(), kept.unwrap()), ("Which model is serving?".to_string(), object("Qwen3.8-27B.", &[], Value::Null))];
+        assert_eq!(needs(&after(&accounts("zeta."), &history, &offered, retry)), ["name"]);
+    }
+
+    #[test]
+    fn review_443_answers_add_up_over_several_questions() {
+        let offered = object("I can propose that change.", &[], Value::Null);
+        let talk = |action: &str, inputs: Value, turns: &[(&str, &[&str])]| {
+            let mut history = Vec::new();
+            for (words, left) in turns {
+                let (reply, kept) = after_kept(&accounts(words), &history, &offered, json!({ "action": action, "node": "node-a", "inputs": inputs.clone() }));
+                assert!(reply.proposal.is_none());
+                assert_eq!(needs(&reply), *left, "{words}: {}", reply.body);
+                history.push((words.to_string(), kept.unwrap()));
+            }
+        };
+        talk("node.user.invite", json!({ "role": "admin", "expires": "1h" }), &[("Create an invitation.", &["expires", "role"]), ("One hour.", &["role"]), ("Admin.", &[])]);
+        let limits = json!({ "name": "zeta", "sessions": 8 });
+        talk("node.user.limits", limits.clone(), &[("Limit the user.", &["name", "sessions"]), ("Name zeta.", &["sessions"]), ("8.", &[])]);
+        talk("node.user.limits", limits.clone(), &[("Limit the user.", &["name", "sessions"]), ("User zeta and sessions 8.", &[])]);
+        // Two inputs were asked for: a value alone does not say which one it is.
+        talk("node.user.limits", limits, &[("Limit the user.", &["name", "sessions"]), ("zeta.", &["name", "sessions"])]);
+    }
 
     #[test]
     fn stated_input_context_does_not_borrow_other_targets() {
