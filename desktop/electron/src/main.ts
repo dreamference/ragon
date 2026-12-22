@@ -82,6 +82,7 @@ import { DEFAULT_SHORTCUT, RecentQuestions, accelerator, openQuick, placeQuick, 
 import type { SiteChoice } from "./preview-rules";
 import { openWork } from "./work";
 import { themeChoice, windowColours, type Theme } from "./theme";
+import { releaseVersion } from "./version";
 
 export interface MainOptions {
   /** What `ragon app` asked for: Work with a folder or thread, or `null` for Ask. */
@@ -221,7 +222,7 @@ export async function main(options: MainOptions): Promise<void> {
         keepAwake(busy && prefs.read().preventSleep !== false);
       },
     },
-    { bundledOnly: options.audit !== null && app.isPackaged, appVersion: app.getVersion() },
+    { bundledOnly: options.audit !== null && app.isPackaged, appVersion: releaseVersion(app.getVersion(), resourcesPath()) },
   );
   // The app as a sync host (sync-host.ts, specs/DREAMFERENCE_RAGON_SYNC.md §18): while this device is
   // paired and its agent has found the hub, another device follows the turns of this app-server and
