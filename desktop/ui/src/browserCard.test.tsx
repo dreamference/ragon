@@ -270,6 +270,28 @@ describe("snapshot summarising, folding and browser mode badges (§5.1, §10.3)"
     expect(html).not.toContain("<details open");
   });
 
+  it.each([
+    ["your browser", "Open clean browser"],
+    ["clean browser", "Open your browser"],
+  ])("keeps the %s badge when the action label names the other browser", (mode, label) => {
+    const item = mcpCall({
+      tool: "browser_click",
+      arguments: { ref: "e4", element: label },
+      result: {
+        content: [{
+          type: "text",
+          text: `browser · ${mode} · click "${label}" · shop.example\n${SAMPLE_SNAPSHOT_FRAME}`,
+        }],
+        structuredContent: null,
+        _meta: null,
+      },
+    });
+
+    expect(browserCardView(item).modeBadge).toBe(mode);
+    expect(renderToStaticMarkup(<BrowserCard item={item} />))
+      .toContain(`class="browser-badge mode-${mode === "your browser" ? "own" : "clean"}">${mode}</span>`);
+  });
+
   it("renders clean browser badge and §5.1 fallback notice, and propagates session mode across turns", () => {
     const notice = "the agent uses its own clean browser: session on a node; you are not signed in there";
     const first = mcpCall({

@@ -711,7 +711,13 @@ export function detectExplicitBrowserMode(
     }
   }
 
+  const header = outerLines.find((line) => /^browser · (your browser|clean browser) · /.test(line));
+  if (header?.startsWith("browser · your browser · ")) {
+    return { mode: "own", fallbackNotice: null };
+  }
+
   for (const line of [...outerLines, ...progress]) {
+    if (line === header) continue;
     const noticeMatch = CLEAN_NOTICE_RE.exec(line);
     if (noticeMatch) {
       mode = "clean";
@@ -727,6 +733,7 @@ export function detectExplicitBrowserMode(
     }
   }
 
+  if (header) mode = "clean";
   if (mode === null) return null;
   return { mode, fallbackNotice };
 }
