@@ -26,8 +26,13 @@ def test_sandbox_shell_fails_instead_of_skipping_under_the_gate() -> None:
     assert "RAGON_RELEASE_GATE=1 but no python3" in source
 
 
-def test_the_step_installs_bubblewrap_and_allows_user_namespaces() -> None:
-    step = _step()
+def test_the_release_installs_bubblewrap_before_the_crate_and_desk_tests() -> None:
+    text = WORKFLOW.read_text()
+    start = text.index("- name: Enable bubblewrap for sandbox tests")
+    step = text[start : text.index("\n      #", start)]
+    assert start < text.index("- name: Test every ragon-rs crate") < text.index(
+        "- name: Desk sandbox PATH against the built ragon"
+    )
     assert "apt-get install -y --no-install-recommends bubblewrap" in step
     assert "apparmor_restrict_unprivileged_userns=0" in step
 
