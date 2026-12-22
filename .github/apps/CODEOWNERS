@@ -914,6 +914,7 @@
 /desktop/ui/src/advisor.test.ts                 @dreamference/desktop
 /tests/test_chat_mac_gaps_0911.py               @dreamference/quality
 /tests/test_desktop_audit_launch.py             @dreamference/quality
+/tests/test_release_dry_run_remote.py            @dreamference/quality
 /desktop/ui/src/admin/style.test.ts               @dreamference/desktop
 /scripts/admin_style_shots.sh                     @dreamference/quality
 /scripts/admin_style_shots.mjs                    @dreamference/quality

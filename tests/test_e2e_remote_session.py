@@ -9,22 +9,46 @@ Run with RAGON_E2E_RAGON=<built ragon>; skips without it, fails when RAGON_E2E_R
 """
 
 import base64
-import fcntl
 import os
-import pty
+import secrets
 import select
 import socket
 import struct
 import subprocess
-import termios
 import time
 import urllib.request
 from pathlib import Path
 
 import pytest
 
+if os.name != "posix":
+    pytest.skip("requires a POSIX pseudo-terminal", allow_module_level=True)
+
+import fcntl
+import pty
+import termios
+
 RAGON = os.environ.get("RAGON_E2E_RAGON", "")
-TOKEN = "e2e-capability-token-0123456789abcdef"
+
+
+def _write_token(path):
+    token = secrets.token_urlsafe(32)
+    with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as stream:
+        stream.write(token)
+    return token
+
+
+def _wait_for_server(port, log):
+    for _ in range(150):
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/readyz", timeout=1) as response:
+                status = response.status
+        except OSError:
+            status = None
+        if status == 200:
+            return
+        time.sleep(0.2)
+    pytest.fail("the app-server never became ready: " + log.read_text()[-600:])
 
 
 @pytest.fixture()
@@ -36,30 +60,31 @@ def server(tmp_path):
     home = tmp_path / "home"
     home.mkdir()
     token_file = tmp_path / "token"
-    token_file.write_text(TOKEN)
-    token_file.chmod(0o600)
+    token = _write_token(token_file)
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
     env = {**os.environ, "HOME": str(home), "CODEX_HOME": str(home / ".ragon"), "TERM": "xterm"}
-    log = open(tmp_path / "server.log", "w")
-    proc = subprocess.Popen(
-        [RAGON, "app-server", "--listen", f"ws://127.0.0.1:{port}", "--ws-auth", "capability-token", "--ws-token-file", str(token_file)],
-        env=env, stdout=log, stderr=subprocess.STDOUT,
-    )
-    for _ in range(150):
+    log_path = tmp_path / "server.log"
+    command = [
+        RAGON,
+        "app-server",
+        "--listen",
+        f"ws://127.0.0.1:{port}",
+        "--ws-auth",
+        "capability-token",
+        "--ws-token-file",
+        str(token_file),
+    ]
+    with (
+        log_path.open("w") as log,
+        subprocess.Popen(command, env=env, stdout=log, stderr=subprocess.STDOUT) as proc,
+    ):
         try:
-            if urllib.request.urlopen(f"http://127.0.0.1:{port}/readyz", timeout=1).status == 200:
-                break
-        except OSError:
-            time.sleep(0.2)
-    else:
-        proc.kill()
-        pytest.fail("the app-server never became ready: " + (tmp_path / "server.log").read_text()[-600:])
-    yield {"port": port, "env": env, "log": tmp_path / "server.log"}
-    proc.terminate()
-    proc.wait(timeout=15)
-    log.close()
+            _wait_for_server(port, log_path)
+            yield {"port": port, "env": env, "token": token}
+        finally:
+            proc.kill()
 
 
 def attach(server, token, seconds=6):
@@ -67,8 +92,18 @@ def attach(server, token, seconds=6):
     master, slave = pty.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 120, 0, 0))
     proc = subprocess.Popen(
-        [RAGON, "--remote", f"ws://127.0.0.1:{server['port']}", "--remote-auth-token-env", "E2E_REMOTE_TOKEN"],
-        env={**server["env"], "E2E_REMOTE_TOKEN": token}, stdin=slave, stdout=slave, stderr=slave, close_fds=True,
+        [
+            RAGON,
+            "--remote",
+            f"ws://127.0.0.1:{server['port']}",
+            "--remote-auth-token-env",
+            "E2E_REMOTE_TOKEN",
+        ],
+        env={**server["env"], "E2E_REMOTE_TOKEN": token},
+        stdin=slave,
+        stdout=slave,
+        stderr=slave,
+        close_fds=True,
     )
     os.close(slave)
     out = b""
@@ -108,11 +143,11 @@ def upgrade(port, token=None):
 def test_the_server_refuses_an_upgrade_without_the_token_and_accepts_it_with(server):
     assert " 401 " in upgrade(server["port"])
     assert " 401 " in upgrade(server["port"], "wrong-token")
-    assert " 101 " in upgrade(server["port"], TOKEN)
+    assert " 101 " in upgrade(server["port"], server["token"])
 
 
 def test_ragon_remote_attaches_to_the_real_app_server_and_stays_up(server):
-    code, screen = attach(server, TOKEN)
+    code, screen = attach(server, server["token"])
     assert code is None, f"the client left with {code}: {screen[-400:]!r}"
     assert b"failed to connect" not in screen and len(screen) > 200, screen[-400:]
 
@@ -121,3 +156,13 @@ def test_ragon_remote_with_the_wrong_token_is_refused_and_says_why(server):
     code, screen = attach(server, "not-the-token", seconds=20)
     assert code not in (None, 0), screen[-400:]
     assert b"401 Unauthorized" in screen, screen[-400:]
+
+
+def test_server_tokens_are_fresh_and_private(tmp_path):
+    first = tmp_path / "first"
+    second = tmp_path / "second"
+    first_token = _write_token(first)
+    second_token = _write_token(second)
+    assert first_token != second_token
+    assert first.read_text() == first_token and second.read_text() == second_token
+    assert first.stat().st_mode & 0o777 == second.stat().st_mode & 0o777 == 0o600

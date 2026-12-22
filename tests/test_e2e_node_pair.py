@@ -1,34 +1,32 @@
-"""End to end: `ragon node pair` from a client against a real sshd and the real `ragon node serve-job`.
+"""Pair a built ragon client with a real Linux node over OpenSSH.
 
-Nothing here answers for the product: the client is the built `ragon` binary (`ragon node pair
-user@host port`), the node is a real OpenSSH `sshd` (its own host key and port, run by the current
-user inside a bubblewrap mount namespace so the node's home is a scratch directory and the real
-home is never written), and the node's side is the same binary run by sshd as `ragon node id`,
-`ragon node authorize` and the forced command `ragon node serve-job --key <tag>`.
-
-The one thing that stands in: the node's PASSWORD login. A test cannot know an account password, so
-the first, unrestricted logins of the pairing use the pairing key (held by an ssh-agent, as a person's password would be typed) listed in a second
-`AuthorizedKeysFile` that sshd reads after the node's own `authorized_keys`; once `authorize`
-has written the restricted line, that line matches first and every later login runs the forced
-command.
-
-Run with RAGON_E2E_RAGON=<built ragon>. Without it the tests skip; with RAGON_E2E_REQUIRE=1 a missing
-binary, sshd, ssh-keygen or bwrap is a failure (the release check sets it).
+The node uses the installed ragon-admin entry point inside a disposable login
+environment. A temporary ssh-agent key stands in for typing the login password.
+Run with RAGON_E2E_RAGON set to the built binary. RAGON_E2E_REQUIRE=1 turns
+missing prerequisites into failures.
 """
 
 import json
 import os
 import re
 import shutil
+import signal
 import socket
 import subprocess
+import sys
 import time
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pytest
 
 RAGON = os.environ.get("RAGON_E2E_RAGON", "")
 NODE_ID = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
+NODE_USER = "ragon-e2e"
+LOOPBACK = "127.0.0.1"
+
+pytestmark = pytest.mark.loopback_ssh
 
 
 def _missing(reason):
@@ -37,162 +35,328 @@ def _missing(reason):
     pytest.skip(reason)
 
 
-def _free_port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
 @pytest.fixture(scope="module")
 def tools():
+    if sys.platform != "linux" or os.getuid() == 0:
+        _missing("requires Linux and an unprivileged user")
     if not RAGON or not Path(RAGON).is_file():
         _missing("RAGON_E2E_RAGON does not name a built ragon")
-    found = {name: shutil.which(name) or (Path("/usr/sbin") / name if (Path("/usr/sbin") / name).exists() else None) for name in ("sshd", "ssh", "ssh-keygen", "bwrap")}
-    absent = [n for n, p in found.items() if not p]
-    if absent:
-        _missing(f"missing on this machine: {', '.join(absent)}")
-    return {n: str(p) for n, p in found.items()}
+    found = {
+        name: shutil.which(name, path=os.defpath + ":/usr/sbin")
+        for name in ("sshd", "ssh", "ssh-agent", "ssh-add", "ssh-keygen", "bwrap", "getent")
+    }
+    admin = Path(sys.executable).parent / "ragon-admin"
+    if not admin.is_file():
+        _missing("install the project into the Python environment running pytest")
+    missing = [name for name, path in found.items() if not path]
+    if missing:
+        _missing(f"missing on this machine: {', '.join(missing)}")
+    return {**found, "ragon-admin": admin}
 
 
-def build_world(tools, tmp_path, ragon_on_path):
-    """A client home, a node home with the real binary installed under ~/.local/bin, and a running sshd."""
-    user = os.environ.get("USER") or subprocess.run(["id", "-un"], capture_output=True, text=True).stdout.strip()
-    real_home = Path(os.path.expanduser("~"))
-    client = tmp_path / "client"
-    node = tmp_path / "node"
-    run = tmp_path / "sshd"
-    for d in (client, node / ".ssh", node / ".local" / "bin", node / ".config" / "dreamference", run):
-        d.mkdir(parents=True, exist_ok=True)
-    os.chmod(node / ".ssh", 0o700)
-    shutil.copy(RAGON, node / ".local" / "bin" / "ragon")
-    (node / ".config" / "dreamference" / "node-id").write_text(NODE_ID + "\n")
-    # Where the node's password login would be: the pairing key, accepted unrestricted until authorised.
-    (client / ".ssh").mkdir(mode=0o700)
-    key = client / ".ssh" / "ragon-node"
-    subprocess.run([tools["ssh-keygen"], "-q", "-t", "ed25519", "-N", "", "-C", "ragon-node", "-f", str(key)], check=True)
-    (run / "bootstrap_keys").write_text((Path(str(key) + ".pub")).read_text())
-    subprocess.run([tools["ssh-keygen"], "-q", "-t", "ed25519", "-N", "", "-f", str(run / "host_key")], check=True)
-    # The first probe of `pair` offers whatever the agent holds (a person would type the password
-    # here); the agent holds the pairing key, which the bootstrap file accepts.
-    agent = subprocess.run(["ssh-agent", "-s", "-a", str(run / "agent.sock")], capture_output=True, text=True, check=True)
-    agent_pid = int(re.search(r"SSH_AGENT_PID=(\d+)", agent.stdout).group(1))
-    subprocess.run(["ssh-add", str(key)], env={**os.environ, "SSH_AUTH_SOCK": str(run / "agent.sock")}, check=True, capture_output=True)
-    port = _free_port()
-    (run / "sshd_config").write_text(
-        f"Port {port}\nListenAddress 127.0.0.1\nHostKey {run}/host_key\nPidFile {run}/sshd.pid\n"
-        f"AuthorizedKeysFile {real_home}/.ssh/authorized_keys {run}/bootstrap_keys\n"
-        "PasswordAuthentication no\nKbdInteractiveAuthentication no\nUsePAM no\nStrictModes no\n"
-        "PubkeyAuthentication yes\nLogLevel ERROR\n"
-        + ("PermitUserEnvironment yes\n" if ragon_on_path else "")
+def _key(tools, path):
+    subprocess.run(
+        [tools["ssh-keygen"], "-q", "-t", "ed25519", "-N", "", "-C", "ragon-e2e", "-f", str(path)],
+        check=True,
+        capture_output=True,
+        timeout=15,
     )
-    if ragon_on_path:
-        # The install the harness otherwise lacks: ragon on the PATH of a non-interactive ssh command.
-        (node / ".ssh" / "environment").write_text(f"PATH={real_home}/.local/bin:/usr/local/bin:/usr/bin:/bin\n")
-    log = open(run / "sshd.log", "w")
-    # The node's home is the scratch directory for everything sshd starts.
-    proc = subprocess.Popen(
-        [tools["bwrap"], "--dev-bind", "/", "/", "--bind", str(node), str(real_home), tools["sshd"], "-D", "-e", "-f", str(run / "sshd_config")],
-        stdout=log, stderr=log,
-    )
-    for _ in range(100):
+    return path.with_suffix(".pub").read_text()
+
+
+@contextmanager
+def _process(args, log, **kwargs):
+    with (
+        log.open("w") as stream,
+        subprocess.Popen(args, stdout=stream, stderr=subprocess.STDOUT, **kwargs) as proc,
+    ):
         try:
-            socket.create_connection(("127.0.0.1", port), timeout=0.2).close()
-            break
+            yield proc
+        finally:
+            proc.send_signal(signal.SIGTERM)
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=10)
+
+
+def _wait_ready(proc, address, log):
+    deadline = time.monotonic() + 10
+    while proc.poll() is None and time.monotonic() < deadline:
+        try:
+            with socket.socket(
+                socket.AF_UNIX if isinstance(address, str) else socket.AF_INET
+            ) as probe:
+                probe.settimeout(0.2)
+                probe.connect(address)
+            return
         except OSError:
-            time.sleep(0.1)
-    else:
-        proc.kill()
-        pytest.fail("sshd did not listen: " + (run / "sshd.log").read_text()[-500:])
-    state = {"agent": str(run / "agent.sock"), "user": user, "port": port, "client": client, "node": node, "key": key, "known": client / ".config" / "dreamference" / "nodes" / "known_hosts", "run": run, "tools": tools}
-
-    def stop():
-        proc.terminate()
-        proc.wait(timeout=10)
-        os.kill(agent_pid, 15)
-        log.close()
-
-    return state, stop
+            time.sleep(0.05)
+    pytest.fail(f"{log.name} did not become ready: {log.read_text()[-800:]}")
 
 
-@pytest.fixture()
-def installed_node(tools, tmp_path):
-    """A node as install.sh leaves it: ragon only in ~/.local/bin, which a non-interactive ssh command does not search."""
-    state, stop = build_world(tools, tmp_path, ragon_on_path=False)
-    yield state
-    stop()
+def _node_sandbox(tools, node, run):
+    # Give sshd its own account database. HOME from pytest has no bearing on the
+    # home OpenSSH gets from getpwnam(), or on the home it sets after login.
+    passwd = run / "passwd"
+    passwd.write_text(f"{NODE_USER}:x:{os.getuid()}:{os.getgid()}::{node}:/bin/sh\n")
+    shadow = run / "shadow"
+    shadow.write_text(f"{NODE_USER}:NP:1:0:99999:7:::\n")
+    shadow.chmod(0o600)
+    nsswitch = run / "nsswitch.conf"
+    nsswitch.write_text("passwd: files\ngroup: files\nshadow: files\nhosts: files dns\n")
+    return [
+        tools["bwrap"],
+        "--die-with-parent",
+        "--unshare-pid",
+        "--unshare-ipc",
+        "--ro-bind",
+        "/",
+        "/",
+        "--dev",
+        "/dev",
+        "--proc",
+        "/proc",
+        "--bind",
+        str(node),
+        str(node),
+        "--bind",
+        str(run),
+        str(run),
+        "--ro-bind",
+        str(passwd),
+        "/etc/passwd",
+        "--ro-bind",
+        str(shadow),
+        "/etc/shadow",
+        "--ro-bind",
+        str(nsswitch),
+        "/etc/nsswitch.conf",
+        "--clearenv",
+        "--setenv",
+        "PATH",
+        os.defpath,
+        "--setenv",
+        "LC_ALL",
+        "C",
+        "--chdir",
+        str(node),
+    ]
 
 
-@pytest.fixture()
-def world(tools, tmp_path):
-    """The same node with ~/.local/bin on the PATH of ssh commands, to prove everything after the first probe."""
-    state, stop = build_world(tools, tmp_path, ragon_on_path=True)
-    yield state
-    stop()
+def _start_node(stack, tools, root, public_key):
+    node = root / "node"
+    run = root / "sshd"
+    admin = node / ".local/share/dreamference/venv/bin/ragon-admin"
+    admin.parent.mkdir(parents=True)
+    admin.symlink_to(tools["ragon-admin"])
+    link = node / ".local/bin/ragon-admin"
+    link.parent.mkdir()
+    link.symlink_to(admin)
+    (node / ".ssh").mkdir(mode=0o700)
+    config = node / ".config/dreamference"
+    config.mkdir(parents=True)
+    (config / "node-id").write_text(NODE_ID + "\n")
+    run.mkdir(mode=0o700)
+    bootstrap = run / "bootstrap_keys"
+    bootstrap.write_text(public_key)
+    _key(tools, run / "host_key")
+    with socket.socket() as sock:
+        sock.bind((LOOPBACK, 0))
+        port = sock.getsockname()[1]
+    settings = run / "sshd_config"
+    settings.write_text(
+        f"Port {port}\nListenAddress {LOOPBACK}\nHostKey {run}/host_key\nPidFile {run}/sshd.pid\n"
+        f"AllowUsers {NODE_USER}\nAuthorizedKeysFile .ssh/authorized_keys {bootstrap}\n"
+        "PasswordAuthentication no\nKbdInteractiveAuthentication no\nUsePAM no\n"
+        "DisableForwarding yes\nPermitUserRC no\nPermitUserEnvironment no\n"
+    )
+    sandbox = _node_sandbox(tools, node, run)
+    account = subprocess.run(
+        [*sandbox, tools["getent"], "passwd", NODE_USER],
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert account.returncode == 0, account.stderr
+    assert account.stdout.rstrip().split(":")[5] == str(node)
+    log = run / "sshd.log"
+    proc = stack.enter_context(
+        _process([*sandbox, tools["sshd"], "-D", "-e", "-f", str(settings)], log)
+    )
+    _wait_ready(proc, (LOOPBACK, port), log)
+    return {"node": node, "bootstrap": bootstrap, "port": port, "sandbox": sandbox}
 
 
-def ragon_pair(w, port=None):
-    env = {"HOME": str(w["client"]), "PATH": os.environ.get("PATH", ""), "USER": w["user"], "SSH_AUTH_SOCK": w["agent"]}
+@pytest.fixture
+def world(tools):
+    with TemporaryDirectory(prefix="ragon-pair-") as directory, ExitStack() as stack:
+        root = Path(directory)
+        client = root / "client"
+        (client / ".ssh").mkdir(parents=True, mode=0o700)
+        key = client / ".ssh/ragon-node"
+        public_key = _key(tools, key)
+        agent = str(root / "agent.sock")
+        log = root / "agent.log"
+        proc = stack.enter_context(_process([tools["ssh-agent"], "-D", "-a", agent], log))
+        _wait_ready(proc, agent, log)
+        subprocess.run(
+            [tools["ssh-add"], str(key)],
+            env={**os.environ, "SSH_AUTH_SOCK": agent},
+            check=True,
+            capture_output=True,
+            timeout=15,
+        )
+        node = _start_node(stack, tools, root, public_key)
+        yield {
+            **node,
+            "root": root,
+            "stack": stack,
+            "agent": agent,
+            "client": client,
+            "key": key,
+            "known": client / ".config/dreamference/nodes/known_hosts",
+            "tools": tools,
+            "public_key": public_key,
+        }
+
+
+def ragon_pair(world, port=None):
+    env = {
+        "HOME": str(world["client"]),
+        "PATH": os.defpath,
+        "SSH_AUTH_SOCK": world["agent"],
+        "LC_ALL": "C",
+    }
     return subprocess.run(
-        [RAGON, "node", "pair", f"{w['user']}@127.0.0.1", str(port or w["port"])],
-        env=env, capture_output=True, text=True, timeout=90, stdin=subprocess.DEVNULL,
+        [RAGON, "node", "pair", f"{NODE_USER}@{LOOPBACK}", str(port or world["port"])],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=90,
+        stdin=subprocess.DEVNULL,
     )
 
 
-def over_key(w, command):
-    """What a paired client's key can do: one login, key only, host key pinned to the node."""
+def over_key(world, command, *, paired=True):
+    """Run one SSH command with the fixture key and a dedicated known-hosts file."""
+    known = world["known"] if paired else world["root"] / "bootstrap_known_hosts"
+    checking = "yes" if paired else "accept-new"
     return subprocess.run(
-        [w["tools"]["ssh"], "-i", str(w["key"]), "-o", "IdentitiesOnly=yes", "-p", str(w["port"]), "-o", "BatchMode=yes",
-         "-o", f"UserKnownHostsFile={w['known']}", "-o", f"HostKeyAlias=ragon-node-{NODE_ID}", "-o", "StrictHostKeyChecking=yes",
-         f"{w['user']}@127.0.0.1", command],
-        capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL,
+        [
+            world["tools"]["ssh"],
+            "-F",
+            "/dev/null",
+            "-i",
+            str(world["key"]),
+            "-o",
+            "IdentitiesOnly=yes",
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "IdentityAgent=none",
+            "-p",
+            str(world["port"]),
+            "-o",
+            f"UserKnownHostsFile={known}",
+            "-o",
+            "GlobalKnownHostsFile=/dev/null",
+            "-o",
+            f"HostKeyAlias=ragon-node-{NODE_ID}",
+            "-o",
+            f"StrictHostKeyChecking={checking}",
+            f"{NODE_USER}@{LOOPBACK}",
+            command,
+        ],
+        env={**os.environ, "LC_ALL": "C"},
+        capture_output=True,
+        text=True,
+        timeout=30,
+        stdin=subprocess.DEVNULL,
     )
 
 
-def test_pair_with_a_node_installed_the_way_install_sh_leaves_it(installed_node):
-    """Fails today: the probe runs the bare command `ragon node id`, which a node with ragon only in ~/.local/bin does not find."""
-    done = ragon_pair(installed_node)
-    assert done.returncode == 0, done.stdout + done.stderr
-    assert "Paired with" in done.stdout
-
-
-def test_pair_with_a_real_node_over_real_ssh(world):
+def pair_node(world):
     done = ragon_pair(world)
     assert done.returncode == 0, done.stdout + done.stderr
     assert "Paired with" in done.stdout
-    record = json.loads((world["client"] / ".config" / "dreamference" / "nodes" / f"{NODE_ID}.json").read_text())
-    assert record["node"] == NODE_ID and record["user"] == world["user"] and record["ssh_port"] == world["port"]
-    # The node now holds one forced-command line for the key, carrying the node's own binary.
-    lines = (world["node"] / ".ssh" / "authorized_keys").read_text().splitlines()
-    assert len(lines) == 1 and re.search(r'command="[^"]*/ragon node serve-job --key [0-9a-f]{16}"', lines[0]), lines
-    assert "restrict" in lines[0] or "no-pty" in lines[0]
-    # And the host key is pinned under the node's id, not its address.
+    world["bootstrap"].unlink()
+
+
+def test_ssh_login_uses_the_scratch_account_and_only_scratch_is_writable(world):
+    login = over_key(world, 'printf "%s\\n" "$HOME"; pwd', paired=False)
+    assert login.returncode == 0, login.stderr
+    assert login.stdout.splitlines() == [str(world["node"])] * 2
+    outside = world["root"] / "outside"
+    outside.touch()
+    check = subprocess.run(
+        [
+            *world["sandbox"],
+            sys.executable,
+            "-c",
+            (
+                "import errno, pathlib, sys\n"
+                "try:\n"
+                "    pathlib.Path(sys.argv[1]).write_text('must stay empty')\n"
+                "except OSError as error:\n"
+                "    sys.exit(0 if error.errno == errno.EROFS else 1)\n"
+                "sys.exit(1)\n"
+            ),
+            str(outside),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert check.returncode == 0, check.stderr
+    assert outside.read_text() == ""
+
+
+def test_pair_with_a_real_node_over_real_ssh(world):
+    pair_node(world)
+    record = json.loads(world["known"].with_name(f"{NODE_ID}.json").read_text())
+    assert record["node"] == NODE_ID and record["user"] == NODE_USER
+    assert record["ssh_port"] == world["port"]
+    lines = (world["node"] / ".ssh/authorized_keys").read_text().splitlines()
+    assert len(lines) == 1
+    assert re.search(r'command="[^"]*/ragon-admin node serve-job --key [0-9a-f]{16}"', lines[0])
+    assert "restrict" in lines[0]
     assert f"ragon-node-{NODE_ID}" in world["known"].read_text()
 
 
-def test_a_paired_key_reaches_node_operations_and_nothing_else(world):
-    assert ragon_pair(world).returncode == 0
+def test_a_paired_key_reaches_node_operations_then_unpair_revokes_login(world):
+    pair_node(world)
     info = over_key(world, "info")
     assert info.returncode == 0, info.stderr
     assert json.loads(info.stdout)["node"] == NODE_ID
-    # Anything that is not a node operation is refused by the forced command, never run.
-    marker = world["node"] / "ran"
-    refused = over_key(world, f"touch {marker}; id")
-    assert refused.returncode == 2 and not marker.exists(), (refused.stdout, refused.stderr)
-    # The paired key can unpair itself, and then its login no longer works.
-    assert over_key(world, "unpair").stdout.strip() == "unpaired"
-    assert (world["node"] / ".ssh" / "authorized_keys").read_text().strip() == ""
-    # (the bootstrap file still lists the key in this harness, so the login now runs no forced command)
-    assert over_key(world, "info").returncode != 0 or "node" not in over_key(world, "info").stdout
+
+    refused = over_key(world, "echo unexpected-shell")
+    assert refused.returncode == 2, refused.stderr
+    assert refused.stdout == ""
+
+    unpaired = over_key(world, "unpair")
+    assert unpaired.returncode == 0 and unpaired.stdout.strip() == "unpaired", unpaired.stderr
+    assert (world["node"] / ".ssh/authorized_keys").read_text().strip() == ""
+    denied = over_key(world, "info")
+    assert denied.returncode == 255 and "Permission denied (publickey)" in denied.stderr
+    assert denied.stdout == ""
 
 
-def test_a_different_host_key_for_the_same_node_is_refused(world):
-    assert ragon_pair(world).returncode == 0
-    # Replace the pinned key with another one: the next login must stop, not fall back to asking.
-    known = world["known"]
-    other = world["run"] / "other"
-    subprocess.run([world["tools"]["ssh-keygen"], "-q", "-t", "ed25519", "-N", "", "-f", str(other)], check=True)
-    pub = Path(str(other) + ".pub").read_text().split()
-    lines = [l for l in known.read_text().splitlines() if not l.startswith(f"ragon-node-{NODE_ID} ")]
-    known.write_text("\n".join(lines + [f"ragon-node-{NODE_ID} {pub[0]} {pub[1]}"]) + "\n")
-    changed = over_key(world, "info")
-    assert changed.returncode != 0 and "host key verification failed" in changed.stderr.lower()
+def test_the_product_client_rejects_a_different_host_key_for_the_same_node(world):
+    pair_node(world)
+    record = world["known"].with_name(f"{NODE_ID}.json")
+    original_record = record.read_bytes()
+    original_pin = world["known"].read_text()
+    replacement = _start_node(
+        world["stack"], world["tools"], world["root"] / "replacement", world["public_key"]
+    )
+    changed = ragon_pair(world, port=replacement["port"])
+    assert changed.returncode != 0
+    assert "differs from the one pinned at an earlier pairing; refusing" in changed.stderr
+    assert record.read_bytes() == original_record
+    assert f"ragon-node-{NODE_ID} " in original_pin
+    assert all(
+        line in world["known"].read_text().splitlines() for line in original_pin.splitlines()
+    )
+    assert not (replacement["node"] / ".ssh/authorized_keys").exists()
