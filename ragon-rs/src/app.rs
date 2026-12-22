@@ -361,7 +361,7 @@ fn installer_enabled(config: Option<&str>, os: &str, arch: &str) -> bool {
     matches!(os, "macos" | "windows")
         && matches!(arch, "aarch64" | "x86_64")
         && config
-            .and_then(|config| config.parse::<toml::Value>().ok())
+            .and_then(|config| config.parse::<toml::Table>().ok())
             .and_then(|config| config.get("features")?.get("remote_sessions")?.as_bool())
             == Some(true)
 }
@@ -623,7 +623,7 @@ async fn install_desktop(
         (url, None)
     } else {
         let configured = config
-            .and_then(|text| text.parse::<toml::Value>().ok())
+            .and_then(|text| text.parse::<toml::Table>().ok())
             .and_then(|doc| doc.get("chatgpt_base_url")?.as_str().map(str::to_string))
             .filter(|url| url != crate::OFFLINE_CHATGPT_BASE_URL);
         let gate = desktop
@@ -1154,7 +1154,7 @@ mod tests {
                 applications: Some(self.applications()),
                 issuer: None,
                 host: &|| None,
-                find_primary: Arc::new(move |id| {
+                find_primary: Arc::new(move |id: &str| {
                     searches.lock().unwrap().push(id.to_string());
                     found.clone()
                 }),
