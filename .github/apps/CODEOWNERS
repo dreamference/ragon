@@ -416,6 +416,7 @@
 /desktop/ui/src/styles/                         @dreamference/desktop
 /desktop/electron/src/ssh-project.ts            @dreamference/desktop
 /desktop/electron/src/ssh-project.real.test.ts  @dreamference/desktop
+/scripts/ci/ssh_project_proof.sh                @dreamference/desktop
 /desktop/ui/src/SshProjectDialog.tsx              @dreamference/desktop
 /ragon-rs/vectors/desktop/                       @dreamference/desktop
 /desktop/ui/src/admin/CheckStatus.test.ts        @dreamference/desktop
