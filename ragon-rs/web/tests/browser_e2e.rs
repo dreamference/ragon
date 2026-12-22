@@ -163,6 +163,7 @@ async fn the_signin_and_account_pages_work_in_a_real_browser_against_the_real_ac
         "modules": modules,
         "codes": codes,
         "ann": users["ann"],
+        "dan": users["dan"],
         "cat": cat,
         "dee": dee,
     });
@@ -260,7 +261,7 @@ async fn the_signin_and_account_pages_work_in_a_real_browser_against_the_real_ac
     assert!(finished, "the driver did not reach its end");
     let failed: Vec<_> = checks.iter().filter(|(_, ok, _)| !ok).collect();
     assert!(failed.is_empty(), "failed: {failed:#?}");
-    for row in ["54 ", "55 ", "56 ", "57 ", "58 ", "59 ", "60 ", "61 "] {
+    for row in ["54 ", "55 ", "56 ", "57 ", "58 ", "59 ", "60 ", "61 ", "67 "] {
         assert!(checks.iter().any(|(name, ok, _)| *ok && name.starts_with(row)), "no passing check for audit row {row}");
     }
 }
