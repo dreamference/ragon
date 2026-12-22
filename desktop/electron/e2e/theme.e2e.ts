@@ -175,7 +175,10 @@ for (const theme of ["light", "dark"] as const) {
       await mode(page, "Work");
       await page.locator(".thread", { hasText: "flaky retry" }).click();
       await page.locator(".approval").waitFor();
-      await page.locator(".item.files summary").first().click();
+      // On the row's icon: the row's middle can be its "View changes" button, which opens Review.
+      const edit = page.locator(".item.files details").first();
+      await edit.locator("summary .icon-fileDiff").click();
+      await expect(edit).toHaveAttribute("open", "");
       await shoot("work");
 
       // The review pane, unified and split.
