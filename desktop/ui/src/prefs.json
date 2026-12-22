@@ -140,6 +140,10 @@
         "chat"
       ]
     },
+    "keepRemoteAwake": {
+      "default": false,
+      "type": "boolean"
+    },
     "preventSleep": {
       "default": true,
       "type": "boolean"

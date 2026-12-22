@@ -934,3 +934,5 @@
 /tests/coverage/components.toml             @dreamference/quality
 /tests/test_component_coverage.py           @dreamference/quality
 /tests/coverage/python_branch.json          @dreamference/quality
+/desktop/electron/src/remote-awake.ts @dreamference/desktop
+/desktop/electron/e2e/remote-awake-native.cjs @dreamference/desktop
