@@ -38,10 +38,12 @@ it.skipIf(!binary || !fixtureHome)("starts a real SSH-hosted turn, updates its f
   const home = fixtureHome as string;
   expect(os.userInfo().homedir).toBe(home);
   const remote = path.join(home, "project's files");
-  const local = path.join(await folder(home), "fixture.txt");
+  const backing = await folder(home);
   await fs.mkdir(remote);
+  const local = path.join(remote, "fixture.txt");
+  const remoteFixture = path.join(backing, "fixture.txt");
   await fs.writeFile(local, "LOCAL ONLY");
-  await fs.writeFile(path.join(remote, "fixture.txt"), "REMOTE ORIGINAL");
+  await fs.writeFile(remoteFixture, "REMOTE ORIGINAL");
   const appHome = await folder(home);
   await fs.writeFile(path.join(appHome, "config.toml"), "[features]\nremote_sessions = true\n");
   const agentHome = path.join(home, ".ragon");
@@ -101,10 +103,17 @@ it.skipIf(!binary || !fixtureHome)("starts a real SSH-hosted turn, updates its f
       "PasswordAuthentication no", "KbdInteractiveAuthentication no", "UsePAM no", "PermitRootLogin prohibit-password",
       `SetEnv DREAMFERENCE_VLLM_HOST=${endpoint} CODEX_HOME=${agentHome} DREAMFERENCE_ACCOUNTS_ENABLED=0`,
     ].join("\n") + "\n");
+    // Give sshd a different file at the very same absolute path. A local agent using the requested
+    // cwd would see the sentinel, even if it otherwise behaved exactly like the remote agent.
+    const proxy = path.join(keys, "proxy");
+    await fs.writeFile(proxy,
+      `#!/bin/sh\nexec bwrap --ro-bind / / --bind /tmp /tmp --bind "${home}" "${home}" --bind "${backing}" "${remote}" -- /usr/sbin/sshd -i -e -f "${keys}/sshd_config"\n`,
+      { mode: 0o700 },
+    );
     await fs.writeFile(path.join(keys, "ssh_config"), [
       "Host fixture", `User ${os.userInfo().username}`, `IdentityFile ${keys}/client`, `UserKnownHostsFile ${keys}/known_hosts`,
       "GlobalKnownHostsFile /dev/null", "IdentitiesOnly yes",
-      `ProxyCommand /usr/sbin/sshd -i -e -f ${keys}/sshd_config`,
+      `ProxyCommand ${proxy}`,
     ].join("\n") + "\n");
     const ssh = path.join(keys, "ssh");
     await fs.writeFile(ssh, `#!/bin/sh\nexec /usr/bin/ssh -F "${keys}/ssh_config" "$@"\n`, { mode: 0o700 });
@@ -133,7 +142,7 @@ it.skipIf(!binary || !fixtureHome)("starts a real SSH-hosted turn, updates its f
     const turn = await finished;
     expect(turn.status, turn.error?.message).toBe("completed");
     expect(outputs.join("\n")).toContain("REMOTE ORIGINAL");
-    expect(await fs.readFile(path.join(remote, "fixture.txt"), "utf8")).toBe("REMOTE UPDATED");
+    expect(await fs.readFile(remoteFixture, "utf8")).toBe("REMOTE UPDATED");
     expect(await fs.readFile(local, "utf8")).toBe("LOCAL ONLY");
     first.project.close();
 
