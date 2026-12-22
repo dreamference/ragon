@@ -11,6 +11,7 @@ import { DesktopLanguageSetting, desktopLabel, useDesktopText } from "./i18n/des
 import type { AdminLocale } from "./i18n";
 import * as bridge from "./bridge";
 import { Icon, RagonMark, type IconName } from "./icons";
+import { RemoteSessions } from "./RemoteSessions";
 import { chordOf, conflicts, keyLabel, KEYMAP, shortcutLabel, type KeyAction } from "./keymap";
 import { boardOn } from "./board";
 import { cleanAppearance, READABLE_FONT, type Appearance, type AppearanceColours, type Prefs } from "./prefs";
@@ -787,6 +788,7 @@ function ConnectionsPage({ notice, prefs, onChange, connection, setConnection }:
       {connection?.addAlias !== undefined ? (
         <AddSshDialog alias={connection.addAlias} onClose={() => setConnection?.({ pane: "ssh" })} />
       ) : null}
+      {!pane || pane === "devices" ? <RemoteSessions /> : null}
       {!pane || pane === "devices" ? (
         <StatusBlock kind="devices" title="Pairing and remote access" notice={notice}
           note="A phone or another computer signs in to this machine's web page by a pairing code you can revoke. A node elsewhere on the internet joins with a remote code."
