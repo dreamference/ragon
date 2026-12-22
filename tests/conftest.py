@@ -6,13 +6,17 @@ home folder.
 Below: no real `docker` command that changes something, no sudo and no systemd unit.
 """
 
+import contextlib
 import os
 import re
 import shutil
 import socketserver
 import sys
 import threading
+from collections.abc import Iterator, Mapping
+from dataclasses import dataclass
 from pathlib import Path
+from weakref import WeakKeyDictionary
 
 import pytest
 
@@ -432,11 +436,13 @@ def _refuse_real_docker(monkeypatch, request):
             program = (
                 argv[0] if isinstance(argv, (list, tuple)) and argv else str(argv).split(" ")[0]
             )
+            _check_night_systemd_docker_daemon(request, program, argv, kwargs.get("env"))
             if (
                 Path(str(program)).name == "docker"
                 and _changes_something(argv)
                 and not _throwaway_forge(request, argv)
                 and not _throwaway_keycloak(request, argv)
+                and not _throwaway_night_systemd(request, argv, kwargs.get("env"))
             ):
                 raise AssertionError(
                     f"a test tried to run a real docker command: {argv!r}; mock it"
@@ -562,6 +568,399 @@ def _throwaway_keycloak(request, argv) -> bool:
     plain = [w for w in words[1:] if not w.startswith("-")][:2]
     networks = plain[:1] == ["network"] and plain[1:] in (["create"], ["rm"])
     return named and (words[1:2] in (["run"], ["rm"], ["logs"], ["exec"], ["stop"]) or networks)
+
+
+# The throwaway user-systemd container of tests/test_night_shift_timer.py and
+# tests/test_night_shift_migrate.py (tracker #131): a test marked `night_systemd_container`, run
+# only when RAGON_NIGHT_SYSTEMD_CONTAINER_TESTS=1, must register an active
+# NightSystemdFixtureLease binding exact run resources, owner label, owned scratch root and local
+# Unix dockerd.
+NIGHT_SYSTEMD_CONTAINER_MARK: str = "night_systemd_container"
+NIGHT_SYSTEMD_CONTAINER_ENV: str = "RAGON_NIGHT_SYSTEMD_CONTAINER_TESTS"
+REQUIRE_NIGHT_SYSTEMD_CONTAINER_ENV: str = "RAGON_REQUIRE_NIGHT_SYSTEMD_CONTAINER"
+THROWAWAY_NIGHT_SYSTEMD_PREFIX: str = "ragon-night-systemd-test-"
+THROWAWAY_NIGHT_SYSTEMD_OWNER_LABEL: str = "com.dreamference.night-systemd-test.owner"
+MIN_NIGHT_SYSTEMD_RUN_HEX_LEN: int = 8
+MIN_NIGHT_SYSTEMD_OWNER_HEX_LEN: int = 16
+
+
+@dataclass(frozen=True)
+class NightSystemdFixtureLease:
+    run_id: str
+    image: str
+    container: str
+    owned_roots: tuple[Path, ...]
+    allowed_ro_mounts: frozenset[str]
+    owner_label: str
+
+    @classmethod
+    def create(
+        cls,
+        *,
+        run_id: str,
+        owned_root: Path,
+        allowed_ro_mounts: tuple[str, ...],
+        owner_token: str,
+    ) -> "NightSystemdFixtureLease":
+        return cls(
+            run_id=run_id,
+            image=f"{run_id}:latest",
+            container=run_id,
+            owned_roots=(Path(owned_root).resolve(),),
+            allowed_ro_mounts=frozenset(allowed_ro_mounts),
+            owner_label=f"{THROWAWAY_NIGHT_SYSTEMD_OWNER_LABEL}={owner_token}",
+        )
+
+
+_ACTIVE_NIGHT_SYSTEMD_LEASES: WeakKeyDictionary[object, NightSystemdFixtureLease] = (
+    WeakKeyDictionary()
+)
+
+
+def _night_systemd_enabled(request) -> bool:
+    return (
+        os.environ.get(NIGHT_SYSTEMD_CONTAINER_ENV) == "1"
+        and request.node.get_closest_marker(NIGHT_SYSTEMD_CONTAINER_MARK) is not None
+    )
+
+
+def _active_night_systemd_lease(request) -> NightSystemdFixtureLease | None:
+    return _ACTIVE_NIGHT_SYSTEMD_LEASES.get(request.node)
+
+
+def _night_systemd_valid_hex(text: str, min_len: int) -> bool:
+    return len(text) >= min_len and all(ch in "0123456789abcdef" for ch in text)
+
+
+def _night_systemd_valid_run_id(value: str) -> bool:
+    return value.startswith(THROWAWAY_NIGHT_SYSTEMD_PREFIX) and _night_systemd_valid_hex(
+        value.removeprefix(THROWAWAY_NIGHT_SYSTEMD_PREFIX), MIN_NIGHT_SYSTEMD_RUN_HEX_LEN
+    )
+
+
+def _night_systemd_valid_owner_label(label: str) -> bool:
+    key, sep, token = label.partition("=")
+    return (
+        key == THROWAWAY_NIGHT_SYSTEMD_OWNER_LABEL
+        and bool(sep)
+        and _night_systemd_valid_hex(token, MIN_NIGHT_SYSTEMD_OWNER_HEX_LEN)
+    )
+
+
+def _pytest_basetemp(request) -> Path | None:
+    factory = getattr(request.config, "_tmp_path_factory", None)
+    return factory.getbasetemp().resolve() if factory is not None else None
+
+
+def _validate_night_systemd_owned_root(request, root: Path) -> None:
+    resolved = root.resolve()
+    if root != resolved or not resolved.is_dir():
+        raise AssertionError(f"night systemd owned_root must be an existing resolved dir: {root}")
+    real_home = Path(REAL_HOME).resolve()
+    checkout = Path(CHECKOUT).resolve()
+    basetemp = _pytest_basetemp(request)
+    if real_home.is_relative_to(resolved):
+        raise AssertionError(f"night systemd owned_root covers REAL_HOME: {resolved}")
+    if checkout.is_relative_to(resolved) or resolved.is_relative_to(checkout):
+        raise AssertionError(f"night systemd owned_root overlaps checkout: {resolved}")
+    if basetemp is not None and basetemp.is_relative_to(resolved):
+        raise AssertionError(f"night systemd owned_root must be per-invocation, not {resolved}")
+    for dot_dir in (".docker", ".local", ".config", ".cache", ".ragon"):
+        protected = (real_home / dot_dir).resolve()
+        if resolved.is_relative_to(protected) or protected.is_relative_to(resolved):
+            raise AssertionError(f"night systemd owned_root overlaps {protected}: {resolved}")
+
+
+def _validate_night_systemd_ro_mount_spec(spec: str) -> bool:
+    parts = spec.split(":")
+    if len(parts) != 3 or not parts[0].startswith("/") or not parts[1].startswith("/"):
+        return False
+    if parts[1] == "/" or parts[2] != "ro":
+        return False
+    src = Path(parts[0]).resolve()
+    return str(src) not in REAL_DOCKER_SOCKETS and src != Path("/")
+
+
+def _validate_night_systemd_lease(request, lease: NightSystemdFixtureLease) -> None:
+    if not _night_systemd_valid_run_id(lease.run_id):
+        raise AssertionError(f"invalid night systemd run_id: {lease.run_id!r}")
+    if lease.container != lease.run_id or lease.image != f"{lease.run_id}:latest":
+        raise AssertionError(
+            f"invalid night systemd container/image: {lease.container!r} / {lease.image!r}"
+        )
+    if not _night_systemd_valid_owner_label(lease.owner_label):
+        raise AssertionError(f"invalid night systemd owner_label: {lease.owner_label!r}")
+    if not lease.owned_roots:
+        raise AssertionError("night systemd lease requires at least one owned_root")
+    for root in lease.owned_roots:
+        _validate_night_systemd_owned_root(request, root)
+    if not lease.allowed_ro_mounts or not all(
+        _validate_night_systemd_ro_mount_spec(spec) for spec in lease.allowed_ro_mounts
+    ):
+        raise AssertionError(f"invalid night systemd allowed_ro_mounts: {lease.allowed_ro_mounts}")
+
+
+@contextlib.contextmanager
+def register_night_systemd_fixture(
+    request, lease: NightSystemdFixtureLease
+) -> Iterator[NightSystemdFixtureLease]:
+    if not _night_systemd_enabled(request):
+        raise AssertionError(
+            f"night systemd fixture requires @{NIGHT_SYSTEMD_CONTAINER_MARK} "
+            f"and {NIGHT_SYSTEMD_CONTAINER_ENV}=1"
+        )
+    if request.node in _ACTIVE_NIGHT_SYSTEMD_LEASES:
+        raise AssertionError("a night systemd fixture lease is already active for this test")
+    _validate_night_systemd_lease(request, lease)
+    _ACTIVE_NIGHT_SYSTEMD_LEASES[request.node] = lease
+    try:
+        yield lease
+    finally:
+        _ACTIVE_NIGHT_SYSTEMD_LEASES.pop(request.node, None)
+
+
+def _local_unix_docker_sockets() -> frozenset[Path]:
+    paths = [Path("/var/run/docker.sock"), Path("/run/docker.sock")]
+    if hasattr(os, "getuid"):
+        paths.append(Path(f"/run/user/{os.getuid()}/docker.sock"))
+    return frozenset(path.resolve() for path in paths)
+
+
+def _path_under_owned_roots(path_text: str, roots: tuple[Path, ...]) -> bool:
+    if not path_text or not path_text.startswith("/"):
+        return False
+    candidate = Path(path_text).resolve()
+    return any(candidate.is_relative_to(root) for root in roots)
+
+
+def _night_systemd_local_docker_env(
+    lease: NightSystemdFixtureLease, env: Mapping[str, str] | None = None
+) -> bool:
+    effective = os.environ if env is None else env
+    if not isinstance(effective, Mapping):
+        return False
+    host = str(effective.get("DOCKER_HOST", "")).strip()
+    if host and (
+        not host.startswith("unix:///")
+        or Path(host.removeprefix("unix://")).resolve() not in _local_unix_docker_sockets()
+    ):
+        return False
+    context = str(effective.get("DOCKER_CONTEXT", "")).strip()
+    if (
+        context not in ("", "default")
+        or str(effective.get("DOCKER_TLS_VERIFY", "")).strip()
+        or str(effective.get("DOCKER_CERT_PATH", "")).strip()
+    ):
+        return False
+    docker_cfg = str(effective.get("DOCKER_CONFIG", "")).strip()
+    if docker_cfg:
+        return _path_under_owned_roots(docker_cfg, lease.owned_roots)
+    return _path_under_owned_roots(str(effective.get("HOME", "")).strip(), lease.owned_roots)
+
+
+def _night_systemd_local_docker_invocation(
+    lease: NightSystemdFixtureLease, argv, env: Mapping[str, str] | None = None
+) -> bool:
+    if not isinstance(argv, (list, tuple)) or len(argv) < 2 or str(argv[1]).startswith("-"):
+        return False
+    return _night_systemd_local_docker_env(lease, env)
+
+
+def _check_night_systemd_docker_daemon(
+    request, program, argv, env: Mapping[str, str] | None = None
+) -> None:
+    if Path(str(program)).name != "docker":
+        return
+    lease = _active_night_systemd_lease(request)
+    if lease is not None and not _night_systemd_local_docker_invocation(lease, argv, env):
+        raise AssertionError(
+            f"night systemd fixture tried to leave the local docker daemon: {argv!r}"
+        )
+
+
+_NIGHT_SYSTEMD_RUN_BOOL_FLAGS: frozenset[str] = frozenset({"-d", "--detach"})
+_NIGHT_SYSTEMD_RUN_ARG_FLAGS: frozenset[str] = frozenset(
+    {
+        "--name",
+        "--network",
+        "--net",
+        "--pull",
+        "--cgroupns",
+        "--cap-add",
+        "--security-opt",
+        "--pids-limit",
+        "--memory",
+        "--memory-swap",
+        "-v",
+        "--volume",
+        "-e",
+        "--env",
+        "-l",
+        "--label",
+    }
+)
+_NIGHT_SYSTEMD_EXEC_BOOL_FLAGS: frozenset[str] = frozenset({"-i", "--interactive"})
+_NIGHT_SYSTEMD_EXEC_ARG_FLAGS: frozenset[str] = frozenset(
+    {"-u", "--user", "-e", "--env", "-w", "--workdir"}
+)
+
+
+def _consume_night_docker_flag(
+    words: list[str], index: int, bool_flags: frozenset[str], arg_flags: frozenset[str]
+) -> tuple[int, str, str] | None:
+    word = words[index]
+    if word in bool_flags:
+        return index + 1, word, ""
+    if word.startswith("--") and "=" in word:
+        opt, _, val = word.partition("=")
+        return (index + 1, opt, val) if opt in arg_flags else None
+    if word in arg_flags and index + 1 < len(words):
+        return index + 2, word, words[index + 1]
+    return None
+
+
+def _night_systemd_allowed_volume(lease: NightSystemdFixtureLease, spec: str) -> bool:
+    if spec in lease.allowed_ro_mounts:
+        return True
+    parts = spec.split(":")
+    if len(parts) != 3 or not parts[0].startswith("/") or not parts[1].startswith("/"):
+        return False
+    return (
+        parts[1] != "/"
+        and parts[2] in ("ro", "rw")
+        and _path_under_owned_roots(parts[0], lease.owned_roots)
+    )
+
+
+def _night_systemd_check_run_kv(
+    lease: NightSystemdFixtureLease, opt: str, val: str, state: dict[str, object]
+) -> bool:
+    scalar_expected = {
+        "--name": ("name", lease.container),
+        "--network": ("network", "none"),
+        "--net": ("network", "none"),
+        "--pull": ("pull", "never"),
+        "--cgroupns": ("cgroupns", "private"),
+    }
+    if opt in scalar_expected:
+        key, expected = scalar_expected[opt]
+        state[key] = val
+        return val == expected
+    if opt in ("-l", "--label"):
+        labels = state["labels"]
+        assert isinstance(labels, set)
+        labels.add(val)
+        return "=" in val
+    if opt in ("-v", "--volume"):
+        return _night_systemd_allowed_volume(lease, val)
+    fixed_values = {
+        "--cap-add": ("SYS_ADMIN",),
+        "--security-opt": ("apparmor=unconfined", "no-new-privileges"),
+    }
+    return val in fixed_values[opt] if opt in fixed_values else bool(val)
+
+
+def _valid_night_systemd_import(lease: NightSystemdFixtureLease, words: list[str]) -> bool:
+    return (
+        len(words) == 6
+        and words[2] == "--change"
+        and words[3] == f"LABEL {lease.owner_label}"
+        and words[4] == "-"
+        and words[5] == lease.image
+    )
+
+
+def _valid_night_systemd_run(lease: NightSystemdFixtureLease, words: list[str]) -> bool:
+    state: dict[str, object] = {
+        "name": "",
+        "network": "",
+        "pull": "",
+        "cgroupns": "",
+        "labels": set(),
+    }
+    index = 2
+    while index < len(words) and words[index].startswith("-"):
+        parsed = _consume_night_docker_flag(
+            words, index, _NIGHT_SYSTEMD_RUN_BOOL_FLAGS, _NIGHT_SYSTEMD_RUN_ARG_FLAGS
+        )
+        if parsed is None:
+            return False
+        index, opt, val = parsed
+        if opt and val and not _night_systemd_check_run_kv(lease, opt, val, state):
+            return False
+    labels = state["labels"]
+    assert isinstance(labels, set)
+    image = words[index] if index < len(words) else ""
+    return (
+        state["name"] == lease.container
+        and state["network"] == "none"
+        and state["pull"] == "never"
+        and state["cgroupns"] == "private"
+        and lease.owner_label in labels
+        and image == lease.image
+        and index + 1 < len(words)
+    )
+
+
+def _valid_night_systemd_exec(lease: NightSystemdFixtureLease, words: list[str]) -> bool:
+    index = 2
+    while index < len(words) and words[index].startswith("-"):
+        parsed = _consume_night_docker_flag(
+            words, index, _NIGHT_SYSTEMD_EXEC_BOOL_FLAGS, _NIGHT_SYSTEMD_EXEC_ARG_FLAGS
+        )
+        if parsed is None:
+            return False
+        index = parsed[0]
+    container = words[index] if index < len(words) else ""
+    return container == lease.container and index + 1 < len(words)
+
+
+def _valid_night_systemd_targets(
+    args: list[str], allowed_flags: frozenset[str], expected_target: str
+) -> bool:
+    targets: list[str] = []
+    after_dashdash = False
+    for word in args:
+        if not after_dashdash and word == "--":
+            after_dashdash = True
+        elif not after_dashdash and word.startswith("-"):
+            if word not in allowed_flags:
+                return False
+        else:
+            targets.append(word)
+    return targets == [expected_target]
+
+
+def _valid_night_systemd_rm(lease: NightSystemdFixtureLease, words: list[str]) -> bool:
+    return _valid_night_systemd_targets(
+        words[2:], frozenset({"-f", "--force", "-v", "--volumes"}), lease.container
+    )
+
+
+def _valid_night_systemd_rmi(lease: NightSystemdFixtureLease, words: list[str]) -> bool:
+    return _valid_night_systemd_targets(words[2:], frozenset({"-f", "--force"}), lease.image)
+
+
+_NIGHT_SYSTEMD_DOCKER_VERBS = {
+    "import": _valid_night_systemd_import,
+    "run": _valid_night_systemd_run,
+    "exec": _valid_night_systemd_exec,
+    "rm": _valid_night_systemd_rm,
+    "rmi": _valid_night_systemd_rmi,
+}
+
+
+def _throwaway_night_systemd(request, argv, env: Mapping[str, str] | None = None) -> bool:
+    if not _night_systemd_enabled(request) or not isinstance(argv, (list, tuple)):
+        return False
+    lease = _active_night_systemd_lease(request)
+    if lease is None or not _night_systemd_local_docker_invocation(lease, argv, env):
+        return False
+    words = [str(w) for w in argv]
+    if words[1:3] == ["image", "rm"]:
+        return _valid_night_systemd_targets(words[3:], frozenset({"-f", "--force"}), lease.image)
+    validator = _NIGHT_SYSTEMD_DOCKER_VERBS.get(words[1] if len(words) > 1 else "")
+    return validator(lease, words) if validator is not None else False
 
 
 # The one opt-out of the offline rule: a test of the built `ragon` itself (test_ragon_slash_commands.py)
