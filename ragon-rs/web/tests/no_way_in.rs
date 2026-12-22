@@ -4,11 +4,13 @@
 //! that is not an account sign-in, none of which may open a page of the UI or come away with a
 //! browser session.
 
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::Body;
+use axum::extract::ConnectInfo;
 use axum::http::HeaderMap;
 use axum::http::Request;
 use axum::http::StatusCode;
@@ -56,10 +58,11 @@ enum Credential {
     SignalBridge,
     StalePaired,
     NodeHop,
+    App,
 }
 
-const NOT_AN_ACCOUNT: [Credential; 5] =
-    [Credential::None, Credential::Bridge, Credential::SignalBridge, Credential::StalePaired, Credential::NodeHop];
+const NOT_AN_ACCOUNT: [Credential; 6] =
+    [Credential::None, Credential::Bridge, Credential::SignalBridge, Credential::StalePaired, Credential::NodeHop, Credential::App];
 
 async fn call(server: &Arc<Server>, request: Request<Body>) -> (StatusCode, HeaderMap, String) {
     let response = tokio::time::timeout(Duration::from_secs(10), server::router(server.clone()).oneshot(request))
@@ -102,7 +105,42 @@ async fn cookie_for(server: &Arc<Server>, credential: Credential) -> Option<Stri
             let (_, token) = auth::add_device_of(state, "primary-hop", auth::DeviceKind::Node).unwrap();
             Some(format!("{}={token}", auth::DEVICE_COOKIE))
         }
+        Credential::App => {
+            app_signed_in_as(server, "7");
+            let (status, headers, body) = call(server, app_login(&app_code(server, 60), LOCAL)).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            Some(set_cookies(&headers)[0].split(';').next().unwrap().to_string())
+        }
     }
+}
+
+const LOCAL: &str = "127.0.0.1";
+
+/// The home's `auth.json` as the app's own sign-in leaves it.
+fn app_signed_in_as(server: &Server, user_id: &str) {
+    let auth = serde_json::json!({ "version": 2, "active": "p", "entries": { "p": { "tokens": { "account_id": user_id } } } });
+    std::fs::create_dir_all(&server.config.codex_home).unwrap();
+    std::fs::write(server.config.codex_home.join("auth.json"), auth.to_string()).unwrap();
+}
+
+/// A code as the app's main process writes one (desktop/electron/src/automations.ts), good for `secs`.
+fn app_code(server: &Server, secs: i64) -> String {
+    let code = auth::random_hex(16);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+    let file = server.config.state_dir.join("logins").join(auth::sha256_hex(&code));
+    auth::write_private(&file, &serde_json::json!({ "expires": now + secs, "purpose": "app" }).to_string()).unwrap();
+    code
+}
+
+fn from(mut request: Request<Body>, peer: &str) -> Request<Body> {
+    request.extensions_mut().insert(ConnectInfo(SocketAddr::new(peer.parse().unwrap(), 50000)));
+    request
+}
+
+/// The app's own redemption of `code`, from `peer`.
+fn app_login(code: &str, peer: &str) -> Request<Body> {
+    let request = Request::builder().uri(format!("/login?code={code}")).header(header::HOST, HOST).header(auth::APP_HEADER, "1");
+    from(request.body(Body::empty()).unwrap(), peer)
 }
 
 fn request(method: &str, uri: &str, cookie: Option<&str>) -> Request<Body> {
@@ -221,7 +259,7 @@ async fn no_route_lets_a_browser_in_without_an_account() {
         for route in &routes {
             let path = concrete(route);
             for method in ["GET", "POST"] {
-                let (status, headers, body) = call(&server, request(method, &path, cookie.as_deref())).await;
+                let (status, headers, body) = call(&server, from(request(method, &path, cookie.as_deref()), LOCAL)).await;
                 walked += 1;
                 let what = format!("{method} {path} with {credential:?}");
                 assert!(
@@ -291,4 +329,109 @@ async fn a_node_hop_opens_only_the_automations_api() {
     // And on its own route it is a caller.
     let (status, _, body) = call(&server, request("GET", "/api/automations", hop.as_deref())).await;
     assert_ne!(status, StatusCode::UNAUTHORIZED, "{body}");
+}
+
+/// A code issued for the desktop app is worth nothing as a link, a second time, after it expires,
+/// from another machine, through a front or from a browser; and no other code is the app's.
+#[tokio::test]
+async fn a_code_for_the_app_signs_in_the_app_once_and_nobody_else() {
+    let (_scratch, server) = node("app-code");
+    app_signed_in_as(&server, "7");
+
+    // Opened as a link, or as a bridge's: no session, and the code is spent.
+    for (suffix, expected) in [("", StatusCode::SEE_OTHER), ("&bridge=1", StatusCode::UNAUTHORIZED)] {
+        let code = app_code(&server, 60);
+        let link = from(request("GET", &format!("/login?code={code}{suffix}"), None), LOCAL);
+        let (status, headers, _) = call(&server, link).await;
+        assert_eq!(status, expected, "{suffix}");
+        assert!(set_cookies(&headers).is_empty(), "{suffix}");
+        assert_eq!(call(&server, app_login(&code, LOCAL)).await.0, StatusCode::UNAUTHORIZED, "{suffix}: spent");
+    }
+
+    // The app's own redemption, once.
+    let code = app_code(&server, 60);
+    let (status, headers, _) = call(&server, app_login(&code, LOCAL)).await;
+    assert_eq!(status, StatusCode::OK);
+    let cookies = set_cookies(&headers);
+    assert!(cookies[0].starts_with(&format!("{}=", auth::APP_COOKIE)) && cookies[0].contains("HttpOnly"), "{cookies:?}");
+    let refused = |(status, headers, body): (StatusCode, HeaderMap, String), what: &str| {
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{what}: {body}");
+        assert!(set_cookies(&headers).is_empty(), "{what}");
+    };
+    refused(call(&server, app_login(&code, LOCAL)).await, "a second time");
+    refused(call(&server, app_login(&app_code(&server, -1), LOCAL)).await, "expired");
+    refused(call(&server, app_login(&app_code(&server, 60), "192.168.1.20")).await, "another machine");
+    let mut unknown = app_login(&app_code(&server, 60), LOCAL);
+    unknown.extensions_mut().clear();
+    refused(call(&server, unknown).await, "an unknown peer");
+    for (name, value) in [("x-forwarded-for", "192.168.1.20"), ("origin", ORIGIN), ("sec-fetch-site", "none")] {
+        let mut sent = app_login(&app_code(&server, 60), LOCAL);
+        sent.headers_mut().insert(name, value.parse().unwrap());
+        refused(call(&server, sent).await, name);
+    }
+    refused(call(&server, app_login(&auth::issue_login_code(&server.config.state_dir).unwrap(), LOCAL)).await, "a code not issued for the app");
+}
+
+/// The app's session opens the calls the app makes and, on every other route, changes nothing.
+#[tokio::test]
+async fn the_apps_session_opens_the_apps_own_calls_only() {
+    let routes = routes_in_the_source();
+    let (_scratch, server) = node("walk-app-only");
+    let app = cookie_for(&server, Credential::App).await;
+    let own = [("GET", "/api/automations"), ("POST", "/api/automations"), ("PATCH", "/api/automations/a1"), ("DELETE", "/api/automations/a1"), ("GET", "/api/monitor/status")];
+    for (method, path) in own {
+        let (status, _, body) = call(&server, from(request(method, path, app.as_deref()), LOCAL)).await;
+        assert_ne!(status, StatusCode::UNAUTHORIZED, "{method} {path}: {body}");
+        // The same cookie from another machine, or through a front, is nobody's.
+        let (status, _, _) = call(&server, from(request(method, path, app.as_deref()), "192.168.1.20")).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {path} from another machine");
+        let mut proxied = from(request(method, path, app.as_deref()), LOCAL);
+        proxied.headers_mut().insert("x-forwarded-for", "192.168.1.20".parse().unwrap());
+        assert_eq!(call(&server, proxied).await.0, StatusCode::UNAUTHORIZED, "{method} {path} through a front");
+    }
+    let more = ["/api/automations/index", "/api/automations/reports", "/api/automations/runs/r1", "/api/automations/a1/run", "/api/admin/status", "/api/auth/session"];
+    let mut compared = 0;
+    for path in routes.iter().map(|route| concrete(route)).chain(more.map(str::to_string)) {
+        for method in ["GET", "POST", "PATCH", "DELETE"] {
+            if own.contains(&(method, path.as_str())) || (matches!(method, "PATCH" | "DELETE") && path == "/api/automations/x") {
+                continue;
+            }
+            let (bare, _, _) = call(&server, from(request(method, &path, None), LOCAL)).await;
+            let (with_app, _, body) = call(&server, from(request(method, &path, app.as_deref()), LOCAL)).await;
+            assert_eq!(with_app, bare, "{method} {path}: the app's session changed the answer: {}", body.chars().take(200).collect::<String>());
+            compared += 1;
+        }
+    }
+    assert!(compared > 160, "compared only {compared} requests");
+}
+
+/// With accounts on, the app acts only while it is signed in to the account this server serves.
+#[tokio::test]
+async fn the_apps_session_is_worth_the_account_the_app_is_signed_in_to() {
+    let (_scratch, server) = node("app-account");
+    let auth_json = server.config.codex_home.join("auth.json");
+    let sign_in = || app_login(&app_code(&server, 60), LOCAL);
+    let list = |cookie: &str| from(request("GET", "/api/automations", Some(cookie)), LOCAL);
+
+    let (status, headers, body) = call(&server, sign_in()).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "signed out: {body}");
+    assert!(set_cookies(&headers).is_empty());
+    assert!(body.contains(server::APP_OTHER_ACCOUNT), "{body}");
+    app_signed_in_as(&server, "8");
+    assert_eq!(call(&server, sign_in()).await.0, StatusCode::FORBIDDEN, "another account");
+
+    let cookie = cookie_for(&server, Credential::App).await.unwrap();
+    assert_ne!(call(&server, list(&cookie)).await.0, StatusCode::UNAUTHORIZED);
+    // A change of account or a sign-out ends the session it had, at the next call.
+    app_signed_in_as(&server, "8");
+    assert_eq!(call(&server, list(&cookie)).await.0, StatusCode::UNAUTHORIZED, "another account");
+    std::fs::remove_file(&auth_json).unwrap();
+    assert_eq!(call(&server, list(&cookie)).await.0, StatusCode::UNAUTHORIZED, "signed out");
+
+    // A served-account file that names nobody is not a home without accounts; no file at all is.
+    let served = server.config.state_dir.join(server::SERVED_ACCOUNT);
+    std::fs::write(&served, "{}").unwrap();
+    assert_eq!(call(&server, sign_in()).await.0, StatusCode::FORBIDDEN);
+    std::fs::remove_file(&served).unwrap();
+    assert_eq!(call(&server, sign_in()).await.0, StatusCode::OK, "accounts off");
 }

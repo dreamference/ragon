@@ -10,6 +10,9 @@
 //!   nothing but the health check, pending codes are kept under their SHA-256 (a listing shows no
 //!   code), and devices are kept as hashes. Signing in needs a code, and writing one needs the
 //!   user's own shell: the sandbox cannot write this folder.
+//! - **The desktop app** writes a code of its own (`purpose: app`) and redeems it from its main
+//!   process with a header no link can carry, from this machine only. Its session opens the
+//!   automations list and the monitor's state and nothing else (server.rs, `app_call`).
 //! - **Another device:** `ragon web pair` writes an 8-digit code valid for ten minutes, for one
 //!   device. The device enters it on `/pair` and gets a long-lived device cookie; only its hash is
 //!   kept, in `devices.json`. `ragon web revoke <device>` ends it.
@@ -42,6 +45,15 @@ pub const PAIRING_ATTEMPTS: u32 = 10;
 pub const SESSION_COOKIE: &str = "ragon_session";
 /// The cookie a paired device holds.
 pub const DEVICE_COOKIE: &str = "ragon_device";
+
+/// The header the desktop app's main process redeems its own code with. A link cannot carry a
+/// header, so a code issued for the app is worth nothing in a browser's address bar.
+pub const APP_HEADER: &str = "x-ragon-app";
+/// The cookie of the desktop app's session: another name than [`SESSION_COOKIE`], because it is
+/// another credential, which opens the app's own calls and nothing else (server.rs, `app_call`).
+pub const APP_COOKIE: &str = "ragon_app_session";
+/// `purpose` in the file of a code the desktop app issued for itself (desktop/electron/src/automations.ts).
+const APP_PURPOSE: &str = "app";
 
 /// The state folder: `<home>/web`, private to the user.
 pub fn state_dir(codex_home: &Path) -> PathBuf {
@@ -225,7 +237,10 @@ pub enum CodeOutcome {
 
 /// Takes a code: [`CodeOutcome::Valid`] when it existed and had not expired, [`CodeOutcome::Expired`]
 /// when it existed past its deadline, and [`CodeOutcome::Unknown`] otherwise. Deleted on first check.
-fn take_code_outcome(dir: &Path, code: &str) -> CodeOutcome {
+///
+/// A code is good only for the `purpose` its file names (none for a bridge's or a pairing code);
+/// asked for another one it is [`CodeOutcome::Unknown`], and spent all the same.
+fn take_code_outcome(dir: &Path, code: &str, purpose: Option<&str>) -> CodeOutcome {
     if code.is_empty() || !code.chars().all(|c| c.is_ascii_alphanumeric()) {
         return CodeOutcome::Unknown;
     }
@@ -249,10 +264,16 @@ fn take_code_outcome(dir: &Path, code: &str) -> CodeOutcome {
     if std::fs::remove_file(&path).is_err() {
         return CodeOutcome::Unknown;
     }
-    match serde_json::from_str::<Value>(&text)
-        .ok()
-        .and_then(|value| value.get("expires").and_then(Value::as_u64))
-    {
+    let Ok(value) = serde_json::from_str::<Value>(&text) else { return CodeOutcome::Unknown };
+    let meant = match (value.get("purpose"), purpose) {
+        (None, None) => true,
+        (Some(named), Some(asked)) => named.as_str() == Some(asked),
+        _ => false,
+    };
+    if !meant {
+        return CodeOutcome::Unknown;
+    }
+    match value.get("expires").and_then(Value::as_u64) {
         Some(expires) if now_secs() <= expires => CodeOutcome::Valid,
         Some(_) => CodeOutcome::Expired,
         None => CodeOutcome::Unknown,
@@ -279,7 +300,7 @@ fn sweep_taken(dir: &Path, max_age: Duration) {
 }
 
 fn take_code(dir: &Path, code: &str) -> bool {
-    take_code_outcome(dir, code) == CodeOutcome::Valid
+    take_code_outcome(dir, code, None) == CodeOutcome::Valid
 }
 
 /// `ragon web open`: a fresh one-time login code.
@@ -293,6 +314,12 @@ pub fn take_login_code(state: &Path, code: &str) -> bool {
     take_code(&state.join("logins"), code)
 }
 
+/// Takes a code the desktop app issued for itself; no other code passes, and
+/// [`take_login_code`] refuses this one.
+pub fn take_app_code(state: &Path, code: &str) -> bool {
+    take_code_outcome(&state.join("logins"), code, Some(APP_PURPOSE)) == CodeOutcome::Valid
+}
+
 /// `ragon web pair`: a fresh 8-digit pairing code.
 pub fn issue_pairing_code(state: &Path) -> std::io::Result<String> {
     let code = format!("{:08}", rand::rng().random_range(0..100_000_000u32));
@@ -302,7 +329,7 @@ pub fn issue_pairing_code(state: &Path) -> std::io::Result<String> {
 
 pub fn take_pairing_code_outcome(state: &Path, code: &str) -> CodeOutcome {
     if code.len() == 8 && code.chars().all(|c| c.is_ascii_digit()) {
-        take_code_outcome(&state.join("pairing"), code)
+        take_code_outcome(&state.join("pairing"), code, None)
     } else {
         CodeOutcome::Unknown
     }
