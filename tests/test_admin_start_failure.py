@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import time
 from unittest import mock
 
 import pytest
@@ -273,7 +274,13 @@ def test_failed_context_survives_an_unavailable_events_probe(failed_start, monke
 
     failed_start("out of memory", inputs={"maxContext": 8192})
     monkeypatch.setattr(start_failure, "docker_events", offline)
-    assert _logs() == {"failure": "memory", "failed_port": 8000, "failed_context": 8192}
+    assert _logs() == {
+        "failure": "memory",
+        "failed_port": 8000,
+        "failed_context": 8192,
+        "min_context": 256,
+        "failed_settings": {"maxContext": 8192},
+    }
 
 
 def test_read_only_the_log_tail_at_the_descriptor(failed_start, monkeypatch):
@@ -281,15 +288,18 @@ def test_read_only_the_log_tail_at_the_descriptor(failed_start, monkeypatch):
     text = "port is already allocated" + " " * limit + "out of memory"
     failed_start(text)
     reads = []
-    pread = os.pread
+    real_read = os.read
 
-    def track(fd, size, offset):
-        reads.append((size, offset))
-        return pread(fd, size, offset)
+    def track(fd, size):
+        offset = os.lseek(fd, 0, os.SEEK_CUR)
+        chunk = real_read(fd, size)
+        reads.append((len(chunk), offset))
+        return chunk
 
-    monkeypatch.setattr(os, "pread", track)
+    monkeypatch.setattr(os, "read", track)
     assert _logs()["failure"] == "memory"
-    assert reads == [(limit, len(text) - limit)]
+    assert (limit, len(text) - limit) in reads
+    assert max(size for size, _ in reads) <= limit
 
 
 def test_skip_a_replaced_log(failed_start, tmp_path):
@@ -373,3 +383,106 @@ def test_strix_sizing_keeps_the_whole_fixed_budget_without_a_drafter(monkeypatch
     plan = VLLMServerManager.platform_plan_of(recipe)
     assert plan is not None
     assert VLLMServerManager.platform_plan_of(ModelMatrixRegistry.without_drafter(recipe)) == plan
+
+
+@pytest.mark.parametrize(
+    "tail",
+    ["", "\nKernel 6.8 is below the floor.", "\nGPU memory still held by a dead process"],
+)
+def test_a_host_safety_refusal_is_no_cause(tail):
+    from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
+
+    said: list[str] = []
+    with (
+        mock.patch("dreamference.vllm_server.vllm_server_manager._say", said.append),
+        mock.patch.object(VLLMServerManager, "_swap_total_gb", return_value=0.0),
+        mock.patch.object(VLLMServerManager, "_sysctl_int", return_value=None),
+        pytest.raises(SystemExit),
+    ):
+        VLLMServerManager.check_host_safety()
+    refusal = "\n".join(said)
+    assert "Refusing to load" in refusal and "no OOM kill" in refusal
+    assert start_failure.classify(refusal + tail) is None
+    # The log's tail can lose the refusal's first line.
+    assert start_failure.classify(refusal.split("failed.", 1)[1]) is None
+
+
+def test_a_real_oom_without_a_refusal_is_still_memory():
+    assert start_failure.classify("Killed by the OOM killer: out of memory") == "memory"
+
+
+def _as_windows(monkeypatch):
+    """What Windows lacks: these flags, `os.pread`, and `select` on a pipe."""
+    for name in ("O_DIRECTORY", "O_NOFOLLOW", "O_NONBLOCK", "pread"):
+        monkeypatch.delattr(os, name, raising=False)
+
+    def sockets_only(*args):
+        raise OSError(10038, "not a socket")
+
+    monkeypatch.setattr("select.select", sockets_only)
+
+
+def test_windows_reads_the_failed_log(failed_start, monkeypatch):
+    failed_start("x" * start_failure.TAIL_BYTES + "\nport is already allocated")
+    _as_windows(monkeypatch)
+    assert _logs()["failure"] == "port"
+
+
+def test_windows_refuses_a_linked_log(failed_start, monkeypatch, tmp_path):
+    record = failed_start("")
+    log = AdminJobs.job_dir(record["id"]) / "log.txt"
+    target = tmp_path / "outside"
+    target.write_text("out of memory")
+    log.unlink()
+    log.symlink_to(target)
+    _as_windows(monkeypatch)
+    assert "failure" not in _logs()
+
+
+def test_the_event_probe_needs_no_select(monkeypatch):
+    _as_windows(monkeypatch)
+    command = [sys.executable, "-c", "print('one'); print('two')"]
+    assert start_failure.docker_events(command, timeout=20).split() == ["one", "two"]
+
+
+@pytest.mark.parametrize(
+    "script",
+    ["import time; time.sleep(30)", "import os, time; os.close(1); time.sleep(30)"],
+)
+def test_the_event_probe_keeps_its_time_limit(monkeypatch, script):
+    _as_windows(monkeypatch)
+    started = time.monotonic()
+    with pytest.raises((TimeoutError, subprocess.TimeoutExpired)):
+        start_failure.docker_events([sys.executable, "-c", script], timeout=1)
+    assert time.monotonic() - started < 10
+
+
+@pytest.mark.parametrize(
+    ("inputs", "settings"),
+    [
+        ({"port": 9000, "noDraft": False, "engine": None}, {}),
+        (
+            {"engine": "sglang", "maxContext": 8192, "noDraft": True, "noGate": True},
+            {"engine": "sglang", "maxContext": 8192, "noDraft": True, "noGate": True},
+        ),
+        ({"model": "other"}, None),
+        ({"apiKey": "<secret>"}, None),
+        ({"engine": "vllm"}, None),
+        ({"maxContext": True}, None),
+    ],
+)
+def test_server_logs_say_what_a_retry_must_repeat(failed_start, inputs, settings):
+    failed_start("out of memory", inputs=inputs)
+    assert _logs().get("failed_settings") == settings
+
+
+@pytest.mark.parametrize(("platform", "minimum"), [("strix", 32768), ("other", 256)])
+def test_server_logs_name_the_platforms_smallest_context(
+    failed_start, monkeypatch, platform, minimum
+):
+    from dreamference.hardware import gpu_platform
+
+    name = gpu_platform.PLATFORM_STRIX_HALO_LINUX if platform == "strix" else platform
+    monkeypatch.setattr(gpu_platform, "current_platform", lambda: name)
+    failed_start("out of memory")
+    assert _logs()["min_context"] == minimum

@@ -20,10 +20,24 @@ export function startFailureOf(logs: unknown): StartFailure | undefined {
   return cause === "memory" || cause === "port" || cause === "gpu" ? cause : undefined;
 }
 
-/** Reduce the failed attempt within the catalogue range. An unknown cap has no safe retry. */
-export function smallerContext(current: unknown): number | undefined {
-  if (typeof current !== "number" || !Number.isSafeInteger(current) || current <= minContext || current > maxContextLimit) return undefined;
-  return Math.max(minContext, Math.floor(current / 2));
+/** Reduce the failed attempt, no lower than the node's platform serves. An unknown cap has no safe retry. */
+export function smallerContext(current: unknown, minimum: unknown = minContext): number | undefined {
+  if (!isContext(current) || !isContext(minimum) || current <= minimum) return undefined;
+  return Math.max(minimum, Math.floor(current / 2));
+}
+
+function isContext(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= minContext && value <= maxContextLimit;
+}
+
+/** What the node says a retry must repeat. Anything else, or nothing, is an attempt no retry can stand for. */
+function retrySettings(value: unknown): Inputs | undefined {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const valid = Object.entries(value).every(([name, set]) =>
+    name === "engine" ? set === "ragon" || set === "sglang"
+      : name === "maxContext" ? isContext(set)
+        : (name === "noDraft" || name === "noGate") && set === true);
+  return valid ? value as Inputs : undefined;
 }
 
 /** The next port above the failed one, or the one below at the top of the range; none without a failed port. */
@@ -38,25 +52,36 @@ function validPort(port: unknown): number | undefined {
   return typeof port === "number" && Number.isInteger(port) && port >= 1024 && port <= 65535 ? port : undefined;
 }
 
+/** The failed attempt as `server.logs` describes it. */
+export interface FailedStart {
+  failedPort?: unknown;
+  failedContext?: unknown;
+  failedSettings?: unknown;
+  minContext?: unknown;
+}
+
 /** Memory short: a smaller context, or no drafter. Port busy: another port. GPU taken: no drafter.
- * Every retry but the port one stays on the failed attempt's port; without that port there is none. */
-export function remedies(failure: StartFailure | undefined, failedPort: unknown, failedContext?: unknown): Remedy[] {
-  const attempted = validPort(failedPort);
-  if (attempted === undefined) return [];
-  const same: Inputs = { port: attempted };
-  const noDrafter: Remedy = { key: "no-drafter", label: en.startWithoutDrafter,
-    effect: en.startWithoutDrafterEffect, inputs: { noDraft: true, ...same } };
+ * Every retry repeats the failed attempt's settings, and all but the port one its port; without
+ * either there is none. */
+export function remedies(failure: StartFailure | undefined, attempt: FailedStart): Remedy[] {
+  const attempted = validPort(attempt.failedPort);
+  const settings = retrySettings(attempt.failedSettings);
+  if (attempted === undefined || settings === undefined) return [];
+  const same: Inputs = { ...settings, port: attempted };
+  // An attempt that already left the drafter out has nothing left to leave out.
+  const noDrafter: Remedy[] = settings.noDraft === true ? [] : [{ key: "no-drafter", label: en.startWithoutDrafter,
+    effect: en.startWithoutDrafterEffect, inputs: { ...same, noDraft: true } }];
   if (failure === "memory") {
-    const maxContext = smallerContext(failedContext);
-    if (maxContext === undefined) return [noDrafter];
+    const maxContext = smallerContext(attempt.failedContext, attempt.minContext);
+    if (maxContext === undefined) return noDrafter;
     return [{ key: "smaller-context", label: en.startSmallerContext(maxContext),
-      effect: node => en.startSmallerContextEffect(node, maxContext), inputs: { maxContext, ...same } }, noDrafter];
+      effect: node => en.startSmallerContextEffect(node, maxContext), inputs: { ...same, maxContext } }, ...noDrafter];
   }
-  if (failure === "gpu") return [noDrafter];
+  if (failure === "gpu") return noDrafter;
   if (failure === "port") {
     const port = otherPort(attempted);
     return port === undefined ? [] : [{ key: "other-port", label: en.startOtherPort(port),
-      effect: node => en.startOtherPortEffect(node, port), inputs: { port } }];
+      effect: node => en.startOtherPortEffect(node, port), inputs: { ...settings, port } }];
   }
   return [];
 }

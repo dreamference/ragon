@@ -1867,13 +1867,16 @@ class AdminJobs:
     def read_log_tail(cls, job_id: str, limit: int) -> str:
         """Read at most the last limit bytes from this job's regular log file."""
         name = cls.job_dir(job_id).name
-        flags = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW
+        # Windows has neither of the first two flags, and would translate line ends without the last.
+        flags = os.O_RDONLY
+        for name_of_flag in ("O_NONBLOCK", "O_NOFOLLOW", "O_BINARY"):
+            flags |= getattr(os, name_of_flag, 0)
         with (
             cls._directory_fd(cls.jobs_dir()) as store,
             cls._directory_fd(name, dir_fd=store) as directory,
         ):
             descriptor = (
-                os.open(directory / LOG_FILE, flags)
+                cls._open_plain_file(directory / LOG_FILE, flags)
                 if isinstance(directory, Path)
                 else os.open(LOG_FILE, flags, dir_fd=directory)
             )
@@ -1881,12 +1884,29 @@ class AdminJobs:
                 return cls._tail_of(stream.fileno(), limit)
 
     @staticmethod
+    def _open_plain_file(path: Path, flags: int) -> int:
+        """Open a file by path, refusing a link or anything swapped in between the look and the open."""
+        seen = path.lstat()
+        if not stat.S_ISREG(seen.st_mode):
+            raise ValueError("invalid job log")
+        descriptor = os.open(path, flags)
+        if not os.path.samestat(seen, os.fstat(descriptor)):
+            os.close(descriptor)
+            raise ValueError("invalid job log")
+        return descriptor
+
+    @staticmethod
     def _tail_of(descriptor: int, limit: int) -> str:
         """The last limit bytes of an open log, refused unless it is a regular file."""
         info = os.fstat(descriptor)
         if not stat.S_ISREG(info.st_mode):
             raise ValueError("invalid job log")
-        return os.pread(descriptor, limit, max(0, info.st_size - limit)).decode("utf-8", "replace")
+        # `os.pread` is Unix only.
+        os.lseek(descriptor, max(0, info.st_size - limit), os.SEEK_SET)
+        tail = bytearray()
+        while len(tail) < limit and (chunk := os.read(descriptor, limit - len(tail))):
+            tail.extend(chunk)
+        return tail.decode("utf-8", "replace")
 
     @classmethod
     def read_log(cls, job_id: str, offset: int = 0) -> tuple[str, int]:

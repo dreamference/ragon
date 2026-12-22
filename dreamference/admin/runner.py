@@ -2849,11 +2849,13 @@ class AdminRunner:
 
         A container event cannot be tied to one start attempt, so only the attempt's own log names
         a cause. A recorded port that is no port gives no failure; an omitted one is the CLI's
-        default. Only the cause, the port and the context leave here.
+        default. Only the cause, the port, the context, the platform's smallest context and the
+        settings a retry repeats leave here; an attempt those cannot describe gets no settings.
         """
         from dreamference.admin import start_failure
         from dreamference.admin.jobs import STATE_FAILED, AdminJobs
         from dreamference.config.ports import DEFAULT_MODEL_PORT
+        from dreamference.hardware import gpu_platform
 
         for record in AdminJobs.records():
             if record.get("action") != SERVER_START_ACTION:
@@ -2870,10 +2872,17 @@ class AdminRunner:
             if not cause or type(attempted) is not int or not 1 <= attempted <= MAX_TCP_PORT:
                 return {}
             context = start_failure.attempted_context(text, inputs.get("maxContext"))
+            settings = start_failure.retry_settings(inputs)
             return {
                 "failure": cause,
                 "failed_port": attempted,
                 **({"failed_context": context} if context is not None else {}),
+                "min_context": (
+                    gpu_platform.STRIX_MIN_CONTEXT
+                    if gpu_platform.current_platform() == gpu_platform.PLATFORM_STRIX_HALO_LINUX
+                    else start_failure.MIN_CONTEXT
+                ),
+                **({"failed_settings": settings} if settings is not None else {}),
             }
         return {}
 
