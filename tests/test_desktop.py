@@ -16,6 +16,8 @@ import pytest
 
 from dreamference.chat import DesktopInstaller, DesktopRunner
 from dreamference.chat.desktop_runner import DESKTOP_PROJECT_DIR, ELECTRON_DIR, UI_DIR
+from dreamference.chat.speech_native import FILE_FIELD, PROMPT_FIELD
+from dreamference.chat.speech_sidecar import STT_MODEL
 
 ELECTRON = Path(ELECTRON_DIR)
 
@@ -32,6 +34,21 @@ def electron_sources() -> str:
         *sorted((ELECTRON.parent / "shared").glob("*.ts")),
     ]
     return "\n".join(path.read_text(encoding="utf-8") for path in sources)
+
+
+def test_voice_upload_matches_the_speech_sidecar() -> None:
+    voice = (ELECTRON / "src" / "voice.ts").read_text(encoding="utf-8")
+    model = re.search(
+        r"""^export const SPEECH_MODEL\s*=\s*["']([^"']+)["'];""", voice, re.MULTILINE
+    )
+    assert model is not None, "voice.ts must declare SPEECH_MODEL"
+    assert model[1] == STT_MODEL, f"Desktop sends {model[1]!r}, sidecar serves {STT_MODEL!r}"
+
+    # The native handler names the audio and prompt fields. The Speaches API also
+    # accepts model and response_format; the native handler always returns JSON.
+    fields = re.findall(r"""\bform\.append\(\s*["']([^"']+)["']\s*,""", voice)
+    expected_fields = {FILE_FIELD, PROMPT_FIELD, "model", "response_format"}
+    assert set(fields) == expected_fields, f"Desktop sends multipart fields {fields!r}"
 
 
 def test_the_app_names_one_window_and_no_web_page():
