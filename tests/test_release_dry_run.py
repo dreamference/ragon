@@ -86,7 +86,8 @@ def test_workflow_conditions_use_the_caller_event() -> None:
 
 def test_the_release_keeps_only_its_own_jobs_and_calls_the_shared_build() -> None:
     jobs = workflow("release.yml")["jobs"]
-    assert set(jobs) == {"validate", "mac-clients", "build", "suites", "release", "open-vsx"}
+    expected = {"validate", "mac-clients", "build", "suites", "release", "open-vsx", "winget"}
+    assert set(jobs) == expected
     assert jobs["build"]["uses"] == "./.github/workflows/release-build.yml"
     assert jobs["release"]["needs"] == ["validate", "build", "mac-clients", "suites"]
     assert "needs.build.result == 'success'" in jobs["release"]["if"]
@@ -100,6 +101,7 @@ def test_the_release_keeps_only_its_own_jobs_and_calls_the_shared_build() -> Non
         "generated_notes",
         "allow_fewer_assets",
         "mac_clients",
+        "winget_refresh",  # builds nothing: it skips the builds and runs the winget job alone
     }:
         assert passed[name] == f"${{{{ inputs.{name} }}}}", name
 
