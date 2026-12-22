@@ -11,7 +11,9 @@ use std::time::Duration;
 
 use ragon_docs::collections::DocsToml;
 use ragon_docs::config::Settings;
+use ragon_docs::discover::Kind;
 use ragon_docs::embed::HashEmbedder;
+use ragon_docs::extract::{self, Readers};
 use ragon_docs::host::{Host, LiveScope};
 use ragon_docs::index::{self, Env, Outcome};
 use ragon_docs::search::{Filters, Searcher};
@@ -76,9 +78,12 @@ fn exe() -> PathBuf {
 }
 
 fn lib_dir() -> Option<PathBuf> {
-    std::env::var_os("RAGON_DOCS_LIB_DIR")
-        .map(PathBuf::from)
-        .filter(|d| d.join("libpdfium.so").is_file())
+    let dir = PathBuf::from(std::env::var_os("RAGON_DOCS_LIB_DIR")?);
+    assert!(
+        dir.join("libpdfium.so").is_file(),
+        "RAGON_DOCS_LIB_DIR does not name a directory containing libpdfium.so: {dir:?}"
+    );
+    Some(dir)
 }
 
 /// A one-page PDF whose text layer is `lines`, in Helvetica.
@@ -86,8 +91,8 @@ fn pdf(lines: &[&str]) -> Vec<u8> {
     pdf_pages(&[lines], None)
 }
 
-/// A PDF of one page per entry of `pages` (an empty entry is a page with no text layer, as a
-/// scan reads), with an optional document-information title.
+/// A PDF of one page per entry of `pages` (an empty entry is an image-only page), with an
+/// optional document-information title.
 fn pdf_pages(pages: &[&[&str]], title: Option<&str>) -> Vec<u8> {
     let n = pages.len();
     // 1 catalog, 2 pages, 3 font, 4 info, then a page and its content per page.
@@ -104,14 +109,20 @@ fn pdf_pages(pages: &[&[&str]], title: Option<&str>) -> Vec<u8> {
         format!("<< /Title ({}) >>", title.unwrap_or("")),
     ];
     for (i, lines) in pages.iter().enumerate() {
-        let mut content = String::from("BT /F1 12 Tf 72 720 Td 14 TL\n");
-        for line in lines.iter() {
-            content.push_str(&format!(
-                "({}) Tj T*\n",
-                line.replace('(', "\\(").replace(')', "\\)")
-            ));
-        }
-        content.push_str("ET");
+        let content = if lines.is_empty() {
+            // A scaled 2×2 grayscale image with no text layer.
+            "q 468 0 0 648 72 72 cm\nBI /W 2 /H 2 /BPC 8 /CS /G /F /AHx ID\n00FFFF00>\nEI\nQ".into()
+        } else {
+            let mut content = String::from("BT /F1 12 Tf 72 720 Td 14 TL\n");
+            for line in *lines {
+                content.push_str(&format!(
+                    "({}) Tj T*\n",
+                    line.replace('(', "\\(").replace(')', "\\)")
+                ));
+            }
+            content.push_str("ET");
+            content
+        };
         objects.push(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents {} 0 R /Resources << /Font << /F1 3 0 R >> >> >>", 6 + 2 * i));
         objects.push(format!(
             "<< /Length {} >>\nstream\n{content}\nendstream",
@@ -138,6 +149,31 @@ fn pdf_pages(pages: &[&[&str]], title: Option<&str>) -> Vec<u8> {
         .as_bytes(),
     );
     out
+}
+
+#[test]
+fn pdf_extracts_text_and_flags_only_the_image_page_for_ocr() {
+    let Some(lib_dir) = lib_dir() else {
+        eprintln!("skipped: RAGON_DOCS_LIB_DIR is unset");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mixed.pdf");
+    let bytes = pdf_pages(&[&["First page text."], &[], &["Third page text."]], None);
+    std::fs::write(&path, bytes).unwrap();
+    let extracted = extract::extract_file(&path, Kind::Pdf, &Readers::new(&lib_dir), None).unwrap();
+
+    assert_eq!(extracted.pages, Some(3));
+    assert_eq!(extracted.needs_ocr, [2]);
+    let text: Vec<_> = extracted
+        .units
+        .iter()
+        .map(|unit| (unit.page, unit.text.trim()))
+        .collect();
+    assert_eq!(
+        text,
+        [(Some(1), "First page text."), (Some(3), "Third page text.")]
+    );
 }
 
 fn env<'a>(host: &'a LocalHost, home: &Path, exe: PathBuf) -> Env<'a> {
