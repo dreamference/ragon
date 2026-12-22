@@ -835,6 +835,13 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
                 matches!(user_args[index].as_str(), "cloud" | "cloud-tasks" | "apply" | "a")
             })
         {
+            if let Some(index) = subcommand
+                && matches!(user_args[index].as_str(), "cloud" | "cloud-tasks")
+                && user_args.get(index + 1).is_some_and(|word| word == "apply")
+                && !remote_sessions_enabled()
+            {
+                bail!("Enable [features] remote_sessions in your Dreamference config to use `ragon cloud apply`.");
+            }
             let host = node::resolve_host(false).await?;
             let codex_home = codex_utils_home_dir::find_codex_home()
                 .context("could not resolve CODEX_HOME")?
@@ -1644,6 +1651,18 @@ pub(crate) fn config_file() -> Option<PathBuf> {
         .join("dreamference")
         .join("config.toml");
     global.is_file().then_some(global)
+}
+
+/// Only the user's config may enable remote session features for a checkout.
+fn remote_sessions_enabled() -> bool {
+    let path = std::env::var_os("DREAMFERENCE_CONFIG_PATH")
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .or_else(ragon_airgapped::user_config_file);
+    path.and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|text| toml::from_str::<toml::Table>(&text).ok())
+        .and_then(|config| config.get("features")?.get("remote_sessions")?.as_bool())
+        .unwrap_or(false)
 }
 
 /// The context window assumed when neither the server nor the user says what it is.
