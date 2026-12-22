@@ -84,8 +84,6 @@ from dreamference.accounts.accounts_store import (
 from dreamference.accounts.accounts_unlocks import AccountsUnlocks
 from dreamference.accounts.accounts_usage import AccountsUsage
 from dreamference.accounts.refresh_rotation import RefreshRotation
-from dreamference.config.config_path_resolver import ConfigPathResolver
-from dreamference.config.labs_registry import SIGNAL_PAIRING_PASSWORD, LabsRegistry
 from dreamference.node.join_transport import (
     PAIRING_APPROVE_PATH,
     PAIRING_COMPLETE_PATH,
@@ -117,6 +115,8 @@ ADMIN_IDENTITY_PATH: Final[str] = "/internal/admin/identity"
 ADMIN_KEYS_PATH: Final[str] = "/internal/admin/keys"
 USERS_PATH: Final[str] = "/ragon/v1/users"
 SIGNAL_KIND: Final[str] = "signal"
+# Under sign-in-methods: tells the launcher to send the password with the Signal pairing request.
+SIGNAL_PASSWORD_CAPABILITY: Final[str] = "signal_pairing_password"
 BINDINGS_PATH: Final[str] = "/ragon/v1/bindings"
 NODES_PATH: Final[str] = "/ragon/v1/nodes"
 USAGE_PATH: Final[str] = "/ragon/v1/usage"
@@ -302,8 +302,8 @@ class AccountsOauth:
             headers, self.parse_body(headers, body) or {}
         )
         if status == HTTPStatus.OK:
-            if headers.get(":method") == GET and self.signal_pairing_password_enabled():
-                document[SIGNAL_PAIRING_PASSWORD] = True
+            if headers.get(":method") == GET:
+                document[SIGNAL_PASSWORD_CAPABILITY] = True
             return status, {}, document
         if status == HTTPStatus.UNAUTHORIZED:
             return self.unauthorized()
@@ -1315,7 +1315,7 @@ class AccountsOauth:
         if fields is None:
             return self.api_error(400, "invalid_request", "The body is not valid.")
         kind = str(fields.get("chat_kind"))
-        if kind == SIGNAL_KIND and self.signal_pairing_password_enabled():
+        if kind == SIGNAL_KIND:
             refusal = self.signal_pairing_refusal(user, found[1], fields.get("password"))
             if refusal is not None:
                 return refusal
@@ -1323,11 +1323,6 @@ class AccountsOauth:
             return 200, {}, self.bindings.create_code(user["user_id"], kind)
         except AccountsError as error:
             return self.api_error(400, "invalid_request", str(error))
-
-    @staticmethod
-    def signal_pairing_password_enabled() -> bool:
-        """Read the Signal pairing switch from the primary user's configuration."""
-        return LabsRegistry.enabled(SIGNAL_PAIRING_PASSWORD, ConfigPathResolver.user_path())
 
     def signal_pairing_refusal(
         self, user: dict[str, Any], session_id: int | None, password: object
@@ -1344,7 +1339,10 @@ class AccountsOauth:
                 return None
         if not isinstance(password, str) or not password:
             return self.api_error(
-                400, "password_required", "Enter your password again to pair Signal."
+                400,
+                "password_required",
+                "Enter your password again to pair Signal. "
+                "If you were not asked for it, run `ragon update` on that machine.",
             )
         result = self.step_up.check(user["username"], password)
         if result == OK and not user["must_change"]:

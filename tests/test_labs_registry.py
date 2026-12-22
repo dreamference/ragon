@@ -5,7 +5,6 @@ import pytest
 from dreamference.config.labs_registry import (
     DIFFUSION_SIDECAR,
     ENGLISH,
-    SIGNAL_PAIRING_PASSWORD,
     SWITCHES,
     TABLE,
     LabsRegistry,
@@ -16,7 +15,7 @@ from dreamference.config.labs_switch import LabsSwitch
 def test_registry_constants():
     assert TABLE == "labs"
     assert DIFFUSION_SIDECAR == "diffusion_sidecar"
-    assert SIGNAL_PAIRING_PASSWORD in {switch.name for switch in SWITCHES}
+    assert len(SWITCHES) == 1
     switch = SWITCHES[0]
     assert isinstance(switch, LabsSwitch)
     assert switch.name == DIFFUSION_SIDECAR
@@ -53,7 +52,7 @@ def test_enabled_bad_file(tmp_path):
 def test_list_switches(tmp_path):
     path = tmp_path / "config.toml"
     out = LabsRegistry.list_switches(path)
-    sw = next(item for item in out["switches"] if item["name"] == DIFFUSION_SIDECAR)
+    [sw] = out["switches"]
     assert sw == {
         "name": DIFFUSION_SIDECAR,
         "on": False,
@@ -74,11 +73,11 @@ def test_set_switch_unknown_or_non_bool(tmp_path):
 def test_set_switch_on_off_round_trip(tmp_path):
     path = tmp_path / "config.toml"
     assert LabsRegistry.set_switch(DIFFUSION_SIDECAR, True, path) == ENGLISH["on"]
-    switches = {item["name"]: item["on"] for item in LabsRegistry.list_switches(path)["switches"]}
-    assert switches[DIFFUSION_SIDECAR] is True
+    [sw] = LabsRegistry.list_switches(path)["switches"]
+    assert sw["on"] is True
     assert LabsRegistry.set_switch(DIFFUSION_SIDECAR, False, path) == ENGLISH["off"]
-    switches = {item["name"]: item["on"] for item in LabsRegistry.list_switches(path)["switches"]}
-    assert switches[DIFFUSION_SIDECAR] is False
+    [sw] = LabsRegistry.list_switches(path)["switches"]
+    assert sw["on"] is False
 
 
 def test_set_switch_keeps_other_tables(tmp_path):
