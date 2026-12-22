@@ -33,7 +33,7 @@
 ### 1.3. Software
 
 - **Python:** 3.10 or newer; development and tests run on 3.12. `setup.py` declares no `python_requires`.
-- **Python dependencies** (`setup.py` `install_requires`): `pyyaml`, `toml`, `rich`, `requests`, `sentence-transformers`, `sqlite-vec`, `tensorizer`, `einops`, `Pillow`, `beautifulsoup4`.
+- **Python dependencies** (`setup.py` `install_requires`): `pyyaml`, `toml`, `rich`, `requests`, `sentence-transformers`, `sqlite-vec`, `tensorizer`, `einops`, `Pillow`, `beautifulsoup4`, `safetensors`.
 - **Docker**, which is required: the model server runs only in Docker.
 - **For `ragon`:**
   - `git` with submodules (`codex/`), and a Rust toolchain via rustup (`ragon-admin codex build` installs rustup if missing);
