@@ -22,7 +22,9 @@ def test_advisor_page_says_setup_is_not_in_this_build_and_what_is_sent() -> None
     """The page states what the build does: no engine yet, no hook registration, the diff is sent."""
     page = (REPO / "docs" / "terminal" / "advisor.md").read_text(encoding="utf-8")
     engine = (REPO / "dreamference" / "cli" / "advisor_command.py").read_text(encoding="utf-8")
-    launcher = "".join(path.read_text(encoding="utf-8") for path in (REPO / "ragon-rs" / "src").glob("*.rs"))
+    launcher = "".join(
+        path.read_text(encoding="utf-8") for path in (REPO / "ragon-rs" / "src").glob("*.rs")
+    )
     ask = (REPO / "ragon-rs" / "advise" / "src" / "hook.rs").read_text(encoding="utf-8")
 
     # When the engine or the automatic consultations land, the page has to say so.

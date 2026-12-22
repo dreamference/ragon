@@ -22,7 +22,9 @@ def test_updating_page_does_not_say_that_ragon_update_goes_back() -> None:
     page = (REPO / "docs" / "get-started" / "updating.md").read_text(encoding="utf-8")
     code = (REPO / "ragon-rs" / "src" / "update.rs").read_text(encoding="utf-8")
 
-    assert "(Some(current), Some(latest)) if current > latest => Decision::NewerThanRelease," in code
+    assert (
+        "(Some(current), Some(latest)) if current > latest => Decision::NewerThanRelease," in code
+    )
     assert "`ragon update` never installs an older version" in page
     assert "installs that earlier one" not in page
     assert "bash -s -- --role client --version X.Y.Z" in page
