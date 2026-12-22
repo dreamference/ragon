@@ -4,7 +4,7 @@ Start with what failed: the install, finding the node, the model, or the agent i
 
 ## The install stopped
 
-The installer changes nothing until its checks pass, and every refusal ends with "Nothing was installed". Read the last line, then find it here.
+The installer checks the machine before it changes it. Find the refusal message below.
 
 | What it says | What to do |
 | --- | --- |
