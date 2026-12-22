@@ -164,7 +164,8 @@ test("desktop control is hidden and refused with remote sessions off", async () 
     await expect(page.getByRole("group", { name: "Control this computer" })).toHaveCount(0);
     const refusal = await page.evaluate(async () => {
       try {
-        await window.electronBridge!.sendMessageFromView({ type: "remote-sessions", action: "enable" });
+        const bridge = (window as Window & { electronBridge: { sendMessageFromView(message: object): Promise<unknown> } }).electronBridge;
+        await bridge.sendMessageFromView({ type: "remote-sessions", action: "enable" });
         return "";
       } catch (error) {
         return String(error);
