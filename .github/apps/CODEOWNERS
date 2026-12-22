@@ -1301,3 +1301,4 @@
 /tests/sidecar_conformance_live.py               @dreamference/quality
 /tests/sidecar_conformance_controls.py           @dreamference/quality
 /desktop/ui/src/admin/pages/nodes/pairing/       @dreamference/desktop
+/tests/test_advisor_real.py                     @dreamference/nodes
