@@ -124,6 +124,29 @@ if "airgapped" in sys.argv:
     sys.stdout.write(json.dumps({{"level": level, "source": "DREAMFERENCE_RAGON_AIRGAPPED"}}) + "\\n")
     sys.exit(0)
 
+if "advise" in sys.argv or os.environ.get("FAKE_SEARCH_BY") in sys.argv:
+    # As the real one: a multicast search for nodes at `off`, none at `on`.
+    if os.environ.get("DREAMFERENCE_RAGON_AIRGAPPED") == "off" or os.environ.get("FAKE_SEARCH_AT_ON"):
+        service = os.environ.get("FAKE_SEARCH_SERVICE", r"\\v_ragon-node\\4_tcp\\5local")
+        question = r"\\0\\0\\0\\0\\0\\1\\0\\0\\0\\0\\0\\0" + service + r"\\0\\0\\f\\0\\1"
+        address = os.environ.get("FAKE_SEARCH_ADDRESS", "224.0.0.251")
+        wake = os.environ.get("FAKE_WAKE", "Command Browse")
+        emit(
+            f'{{pid}} sendto(23<UDP:[127.0.0.1:40329]>, "{{wake}}", 14, MSG_NOSIGNAL, '
+            f'{{{{sa_family=AF_INET, sin_port=htons(48224), sin_addr=inet_addr("127.0.0.1")}}}}, 16) = 14'
+        )
+        emit(
+            f'{{pid}} sendto(23<UDP:[0.0.0.0:5353]>, "{{question}}", 40, 0, '
+            f'{{{{sa_family=AF_INET, sin_port=htons(5353), sin_addr=inet_addr("{{address}}")}}}}, 16) = 40'
+        )
+        emit(
+            f'{{pid}} sendto(25<UDPv6:[[::]:5353]>, "{{question}}", 40, 0, '
+            '{{sa_family=AF_INET6, sin6_port=htons(5353), sin6_flowinfo=htonl(0), '
+            'inet_pton(AF_INET6, "ff02::fb", &sin6_addr), sin6_scope_id=if_nametoindex("lo")}}, 28) = 40'
+        )
+    if "advise" in sys.argv:
+        sys.exit(0)
+
 if "app-server" in sys.argv and not os.environ.get("FAKE_SKIP_MODEL_CONNECT"):
     host = os.environ["DREAMFERENCE_VLLM_HOST"]
     parsed = urllib.parse.urlparse(host)
@@ -166,6 +189,7 @@ if os.environ.get("FAKE_EXIT_EARLY"):
 ragon = os.environ["RAGON_BIN"]
 if not os.environ.get("FAKE_SKIP_RAGON"):
     subprocess.run([ragon, "-c", "features.code_mode_host=true", "app-server"], check=True)
+    subprocess.run([ragon, "advise", "--status"], check=True)
 
 air_proc = subprocess.run([ragon, "airgapped", "--json"], capture_output=True, text=True, check=True)
 airgap_on = json.loads(air_proc.stdout)["level"] == "on"
@@ -327,6 +351,12 @@ def test_fetch_control_rejects_pre_exec_wrapper_traffic_before_the_app_starts(
         ("FAKE_SKIP_MODEL_CONNECT", "1"),
         # App produces control request plus an unexpected second external IP.
         ("FAKE_EXTRA_EXTERNAL", "1"),
+        # A multicast question for anything but Ragon's nodes, or another loopback datagram, is no node search.
+        ("FAKE_SEARCH_SERVICE", r"\x08_printer\4_tcp\5local"),
+        ("FAKE_WAKE", "hello"),
+        # The node search is `ragon advise --status`'s alone, and goes to the two multicast groups alone.
+        ("FAKE_SEARCH_BY", "app-server"),
+        ("FAKE_SEARCH_ADDRESS", "224.0.0.5"),
     ],
 )
 def test_fetch_control_rejects_unrelated_findings_and_incomplete_sessions(
@@ -354,6 +384,8 @@ def test_fetch_control_rejects_unrelated_findings_and_incomplete_sessions(
         ("FAKE_SKIP_SEEN", "/seen-sandbox"),
         ("FAKE_SKIP_RAGON", "1"),
         ("FAKE_SKIP_MODEL_CONNECT", "1"),
+        # The clean session allows no node search either.
+        ("FAKE_SEARCH_AT_ON", "1"),
     ],
 )
 def test_clean_mode_rejects_egress_or_incomplete_sessions(
