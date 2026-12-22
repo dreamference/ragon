@@ -149,6 +149,9 @@ impl Store {
                  snapshot TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS health_pull(id INTEGER PRIMARY KEY CHECK(id = 1),
                  snapshot TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS repair_told(node TEXT NOT NULL, service TEXT NOT NULL,
+                 generation INTEGER NOT NULL, started INTEGER NOT NULL, failed INTEGER NOT NULL,
+                 ended INTEGER NOT NULL, PRIMARY KEY(node, service)) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS notice_outbox(
                  id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL,
                  recipient TEXT NOT NULL, events TEXT NOT NULL,
@@ -275,6 +278,73 @@ impl Store {
             .map_err(err)?
             != 0;
         if inserted && outbox_bytes(&tx)? > OUTBOX_CAP_BYTES {
+            return Err(io::Error::new(io::ErrorKind::StorageFull, "monitor notice outbox is full"));
+        }
+        tx.commit().map_err(err)
+    }
+
+    /// Tells every admin what is new about an incident: that it began, that the repair failed and
+    /// that the service recovered, each once. The mark and the message are one transaction, so a
+    /// restart neither repeats nor loses one. An incident seen only after it ended is not told.
+    pub fn tell_repair(
+        &mut self,
+        ts: i64,
+        node: &str,
+        service: &str,
+        incident: &crate::repair::Incident,
+    ) -> io::Result<()> {
+        use crate::repair::{End, MAX_ATTEMPTS};
+        use rusqlite::OptionalExtension;
+        let tx = self.conn.transaction().map_err(err)?;
+        let told: Option<(i64, bool, bool, bool)> = tx
+            .query_row(
+                "SELECT generation, started, failed, ended FROM repair_told
+                 WHERE node = ?1 AND service = ?2",
+                [node, service],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .optional()
+            .map_err(err)?;
+        let generation = incident.generation;
+        if told.is_some_and(|told| told.0 > generation) {
+            return Ok(());
+        }
+        let (_, started, failed, ended) =
+            told.filter(|told| told.0 == generation).unwrap_or((generation, false, false, false));
+        let failing = incident.repair_failed.is_some();
+        let (event, marks) = match incident.ended {
+            Some((at, End::Recovered)) if started && !ended => {
+                let red = u64::try_from(at - incident.opened).unwrap_or(0);
+                (Event::recovered(node, service, red), (true, failed, true))
+            }
+            Some(_) => return Ok(()),
+            None if failing && !failed => {
+                let reason = format!("repair failed after {MAX_ATTEMPTS} tries");
+                (Event::notice(node, service, &reason), (true, true, false))
+            }
+            None if !started => {
+                let reason = match &incident.unrepairable {
+                    Some(reason) => format!("stopped working and is not restarted: {reason}"),
+                    None => "stopped working, Ragon restarts it".to_owned(),
+                };
+                (Event::notice(node, service, &reason), (true, false, false))
+            }
+            None => return Ok(()),
+        };
+        tx.execute(
+            "INSERT OR REPLACE INTO repair_told(node, service, generation, started, failed, ended)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![node, service, generation, marks.0, marks.1, marks.2],
+        )
+        .map_err(err)?;
+        let events = serde_json::to_string(&[event]).map_err(io::Error::other)?;
+        tx.execute(
+            "INSERT INTO notice_outbox(ts, recipient, events) VALUES (?1, ?2, ?3)
+             ON CONFLICT(ts, recipient, events) DO NOTHING",
+            params![ts, crate::fleet_alerts::BROADCAST, events],
+        )
+        .map_err(err)?;
+        if outbox_bytes(&tx)? > OUTBOX_CAP_BYTES {
             return Err(io::Error::new(io::ErrorKind::StorageFull, "monitor notice outbox is full"));
         }
         tx.commit().map_err(err)
