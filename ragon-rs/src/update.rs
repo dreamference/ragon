@@ -401,6 +401,16 @@ pub(crate) fn sends_token(url: &str) -> bool {
     url.starts_with(GITHUB_API)
 }
 
+/// Where the releases API is reached: `RAGON_RELEASE_API` (a stand-in release server, as the
+/// one-line installers take) or GitHub. Always ends in a slash. The token still goes only to
+/// `GITHUB_API`, so a stand-in server never sees it.
+fn api_base() -> String {
+    match std::env::var("RAGON_RELEASE_API") {
+        Ok(base) if !base.trim().is_empty() => format!("{}/", base.trim().trim_end_matches('/')),
+        _ => GITHUB_API.to_string(),
+    }
+}
+
 /// The token to send, if any. `GH_TOKEN` and `GITHUB_TOKEN` are used when set; the token of a
 /// logged-in `gh` is asked for only when `RAGON_RELEASE_REPO` names another repository (a
 /// private fork). The public repository needs none, and a `gh` login usually carries far more
@@ -708,7 +718,7 @@ async fn update_release() -> anyhow::Result<()> {
         _ => request,
     };
 
-    let latest_url = format!("{GITHUB_API}repos/{repo}/releases/latest");
+    let latest_url = format!("{}repos/{repo}/releases/latest", api_base());
     let response = authorized(
         &latest_url,
         client
@@ -1689,7 +1699,7 @@ async fn fetch_and_install_missing_sibling(
     };
 
     let wanted_version = current_version.trim_start_matches('v');
-    let latest_url = format!("{GITHUB_API}repos/{repo}/releases/latest");
+    let latest_url = format!("{}repos/{repo}/releases/latest", api_base());
     let latest_resp = authorized(
         &latest_url,
         client
@@ -1705,7 +1715,7 @@ async fn fetch_and_install_missing_sibling(
         if candidate_tag.trim_start_matches('v') == wanted_version {
             candidate
         } else {
-            let tag_url = format!("{GITHUB_API}repos/{repo}/releases/tags/v{wanted_version}");
+            let tag_url = format!("{}repos/{repo}/releases/tags/v{wanted_version}", api_base());
             authorized(
                 &tag_url,
                 client
@@ -1720,7 +1730,7 @@ async fn fetch_and_install_missing_sibling(
             .await?
         }
     } else {
-        let tag_url = format!("{GITHUB_API}repos/{repo}/releases/tags/v{wanted_version}");
+        let tag_url = format!("{}repos/{repo}/releases/tags/v{wanted_version}", api_base());
         authorized(
             &tag_url,
             client
@@ -3645,6 +3655,117 @@ mod tests {
         assert!(!node_due(&node, "v0.9.11"));
         assert!(!node_still_due(&node, "v0.9.11", &assets_with, listing.as_bytes()));
         let _ = std::fs::remove_dir_all(root.parent().unwrap());
+    }
+
+    /// Serves one request on a loopback port, as a stand-in release server, and hands back the
+    /// request head it saw (request line and headers).
+    fn stand_in_release_server(
+        status: &'static str,
+        json: &'static str,
+    ) -> (String, std::thread::JoinHandle<String>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut head = Vec::new();
+            let mut byte = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") {
+                if stream.read(&mut byte).unwrap() == 0 {
+                    break;
+                }
+                head.push(byte[0]);
+            }
+            let reply = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{json}",
+                json.len()
+            );
+            stream.write_all(reply.as_bytes()).unwrap();
+            String::from_utf8_lossy(&head).into_owned()
+        });
+        (base, handle)
+    }
+
+    /// The env the update reads, set for one test at a time and put back after.
+    static UPDATE_ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn with_update_env<T>(api: &str, f: impl FnOnce() -> T) -> T {
+        let _guard = UPDATE_ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let names = [
+            "RAGON_RELEASE_API",
+            "RAGON_RELEASE_REPO",
+            "GH_TOKEN",
+            "GITHUB_TOKEN",
+            "RAGON_NODE_PROGRAM_FILES",
+        ];
+        let before: Vec<_> = names.iter().map(|n| std::env::var_os(n)).collect();
+        // SAFETY: every test that reads these variables holds UPDATE_ENV.
+        unsafe {
+            std::env::set_var("RAGON_RELEASE_API", api);
+            std::env::set_var("RAGON_RELEASE_REPO", "stand-in/ragon");
+            std::env::set_var("GH_TOKEN", "must-not-reach-a-stand-in");
+            std::env::remove_var("GITHUB_TOKEN");
+            std::env::remove_var("RAGON_NODE_PROGRAM_FILES");
+        }
+        let out = f();
+        for (name, value) in names.iter().zip(before) {
+            match value {
+                Some(value) => unsafe { std::env::set_var(name, value) },
+                None => unsafe { std::env::remove_var(name) },
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn update_release_api_base_is_the_override_with_one_trailing_slash_or_github() {
+        let _guard = UPDATE_ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let before = std::env::var_os("RAGON_RELEASE_API");
+        // SAFETY: UPDATE_ENV is held.
+        unsafe { std::env::set_var("RAGON_RELEASE_API", "http://127.0.0.1:9//") };
+        assert_eq!(api_base(), "http://127.0.0.1:9/");
+        unsafe { std::env::set_var("RAGON_RELEASE_API", "") };
+        assert_eq!(api_base(), GITHUB_API);
+        unsafe { std::env::remove_var("RAGON_RELEASE_API") };
+        assert_eq!(api_base(), GITHUB_API);
+        if let Some(value) = before {
+            unsafe { std::env::set_var("RAGON_RELEASE_API", value) };
+        }
+    }
+
+    /// `ragon update` against a stand-in release server: the real `update_release` asks the
+    /// server for `/repos/<repo>/releases/latest` with the GitHub media type, never sends it the
+    /// token, and refuses a pre-release it is told is the latest.
+    #[test]
+    fn update_release_asks_the_release_server_for_the_latest_and_refuses_a_prerelease() {
+        let (api, server) = stand_in_release_server(
+            "200 OK",
+            r#"{"tag_name":"v9.9.9-rc1","prerelease":true,"draft":false,"assets":[]}"#,
+        );
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let result = with_update_env(&api, || runtime.block_on(update_release()));
+        let head = server.join().unwrap();
+        let error = format!("{:#}", result.unwrap_err());
+        assert!(error.contains("pre-release"), "{error}");
+        assert!(error.contains("v9.9.9-rc1"), "{error}");
+        assert!(
+            head.starts_with("GET /repos/stand-in/ragon/releases/latest HTTP/1.1"),
+            "{head}"
+        );
+        let lower = head.to_ascii_lowercase();
+        assert!(lower.contains("accept: application/vnd.github+json"), "{head}");
+        assert!(lower.contains("user-agent: ragon/"), "{head}");
+        assert!(!lower.contains("authorization"), "the token went to a stand-in server: {head}");
+    }
+
+    #[test]
+    fn update_release_names_the_repository_when_the_server_has_no_release() {
+        let (api, server) = stand_in_release_server("404 Not Found", r#"{"message":"Not Found"}"#);
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let result = with_update_env(&api, || runtime.block_on(update_release()));
+        server.join().unwrap();
+        let error = format!("{:#}", result.unwrap_err());
+        assert!(error.contains("no published release found in stand-in/ragon"), "{error}");
     }
 
     #[test]
