@@ -114,7 +114,10 @@ test.describe("the app on its bundled ragon and a model of ours", () => {
       ? once(child, "exit")
       : Promise.resolve([child.exitCode, child.signalCode]);
     // Let the packaged app exit on its own. The audit may run while the welcome dialog covers the composer.
-    const [exitResult, composer] = await Promise.allSettled([exit, expect(page.locator(".composer").first()).toBeAttached()]);
+    const [exitResult, composer] = await Promise.allSettled([
+      exit,
+      expect(page.locator(".composer").first()).toBeAttached({ timeout: 8_000 }),
+    ]);
     expect(exitResult, stderr).toEqual({ status: "fulfilled", value: [0, null] });
     if (composer.status === "rejected") throw composer.reason;
   });
