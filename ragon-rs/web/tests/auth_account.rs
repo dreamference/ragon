@@ -360,6 +360,8 @@ async fn the_pair_a_phone_route_forwards_the_chosen_chat_kind_as_chat_kind() {
         .body(Body::from(r#"{"kind":"telegram"}"#))
         .unwrap();
     let (status, _, body) = call(&server, request).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&body).unwrap()["once"]["code"], "ABC123");
     let sent = seen.lock().unwrap().pop().unwrap_or_default();
     // The accounts service refuses a pairing request without `chat_kind` (accounts_bindings.py).
     assert!(sent.contains(r#""chat_kind":"telegram""#), "upstream got: {sent}; answer {status} {body:?}");
