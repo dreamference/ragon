@@ -42,6 +42,7 @@ struct RequirementsDocument {
 struct Features {
     browser_use: Option<bool>,
     browser_idle_close: Option<bool>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     browser_user_rules: Option<bool>,
 }
 
@@ -169,6 +170,7 @@ impl BrowserConfig {
     }
 
     /// Enable the additional rules for the user's browser when explicitly configured.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) fn browser_user_rules_enabled(&self) -> bool {
         self.managed
             .features
