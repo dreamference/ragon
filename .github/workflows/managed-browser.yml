@@ -7,7 +7,9 @@ on:
     paths:
       - ".github/workflows/managed-browser.yml"
       - "dreamference/cli/**"
+      - "dreamference/config/airgapped_resolver.py"
       - "dreamference/runner/clean_browser_installer.py"
+      - "dreamference/runner/codex_branded_builder.py"
       - "setup.py"
       - "tests/conftest.py"
       - "tests/test_managed_browser_ci.py"
