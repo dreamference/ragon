@@ -3,7 +3,8 @@
 Written by `ragon-admin web public enable`, read by `ragon web serve` (`ragon-rs/web/src/public_wiring.rs`,
 which refuses a file that is not ours, is writable by others, or does not parse). It is the node's, never
 the repository's: nothing here reads a checkout. A sibling .resume file holds one start permission.
-The service consumes it before binding.
+The service consumes it before binding. The release switch `[features] public_web`
+must also be explicitly true in the node setting.
 """
 
 import os
@@ -98,6 +99,9 @@ class PublicWebSettings:
             return None
         if not isinstance(name, str) or not valid_name(name) or not isinstance(staging, bool):
             raise PublicRouteError(f"{self.path}: not a usable name or staging flag")
+        features = data.get("features")
+        if not isinstance(features, dict) or features.get("public_web") is not True:
+            return None
         return (name, staging) if self._authorized() else None
 
     def _publish(self, temporary: Path, *, enabled: bool, live_responder: bool) -> None:
@@ -134,6 +138,7 @@ class PublicWebSettings:
             raise PublicRouteError(f"not a usable public name: {name!r}")
         text = (
             f'enabled = {str(enabled).lower()}\nname = "{name}"\nstaging = {str(staging).lower()}\n'
+            f'\n[features]\npublic_web = {str(enabled).lower()}\n'
         )
         self.path.parent.mkdir(parents=True, exist_ok=True)
         handle, temporary = tempfile.mkstemp(dir=self.path.parent, prefix=".web-public-")
