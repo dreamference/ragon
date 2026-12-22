@@ -58,8 +58,9 @@ class PackedAdvisorSource:
         shards to find its own and to agree on the model with the other box.
         """
         entries = [ManifestEntry(**entry) for entry in self._document(MANIFEST)["files"]]
-        digest = hashlib.sha256((self.directory / MANIFEST).read_bytes()).hexdigest()
-        return [*entries, ManifestEntry(MANIFEST, digest)]
+        listing = (self.directory / MANIFEST).read_bytes()
+        digest = hashlib.sha256(listing).hexdigest()
+        return [*entries, ManifestEntry(MANIFEST, digest, size=len(listing))]
 
     def open(self, name: str) -> Iterable[bytes]:
         """Stream a single packed file."""

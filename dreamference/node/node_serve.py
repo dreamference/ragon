@@ -470,7 +470,7 @@ class NodeServe:
         if code is None:
             code = cls.routed_operation(operation, arguments)
         if code is None:
-            code = cls.advisor_operation(operation, arguments)
+            code = cls.advisor_operation(operation, arguments, key_tag)
         if code is None:
             _say(REFUSAL, stream=sys.stderr)
             return 2
@@ -512,8 +512,10 @@ class NodeServe:
         return None
 
     @staticmethod
-    def advisor_operation(operation: str, arguments: list[str]) -> int | None:
-        """Answers the Advisor pair's two fixed requests (`advisor-probe N`, `advisor-key`).
+    def advisor_operation(
+        operation: str, arguments: list[str], key_tag: str | None = None
+    ) -> int | None:
+        """Answers the Advisor pair's fixed requests (`advisor-probe N`, `advisor-key`, `advisor-status`).
 
         Returns:
             int | None: The exit code, or None when this is not one of them.
@@ -522,7 +524,7 @@ class NodeServe:
             return None
         from dreamference.node.node_advisor_serve import NodeAdvisorServe
 
-        return NodeAdvisorServe.serve(operation, arguments)
+        return NodeAdvisorServe.serve(operation, arguments, key_tag)
 
     @classmethod
     def routed_operation(cls, operation: str, arguments: list[str]) -> int | None:

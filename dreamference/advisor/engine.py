@@ -17,7 +17,7 @@ class AdvisorEngine(Protocol):
         """Stops the engine and any running answer; returns once their memory is free."""
 
     def healthy(self) -> bool:
-        """Whether the loaded half answers."""
+        """Whether the pair answers: this half serves and the other one replied."""
 
     def endpoint(self) -> tuple[str, str]:
         """The address the loaded half answers on and the path of its pinned CA PEM ("" when none)."""
