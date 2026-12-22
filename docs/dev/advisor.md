@@ -37,6 +37,8 @@ Setup is both a `ragon-admin` command and a page in Admin.
 
 Setup needs the Advisor's engine program, `ragon-glm53-pair`, on the PATH. Releases do not include it yet. Without it, setup says that the Advisor is not available on this box and changes nothing, and status says the same.
 
+Setup reports success only once the half it started listens on its own port. It does not wait for the other box: `status` tells whether the pair answers. If a step fails, or setup is interrupted, the boot target, the pairing files and an earlier setup are put back, and the downloaded model is kept. `remove`, unpairing and a new setup stop an answer that is being computed and return after its memory is free; an engine that does not stop is reported as an error.
+
 With the program installed, half 1 listens for the link and half 0 answers `/v1/models` and `/v1/chat/completions` on this machine only (127.0.0.1:8730). `ragon-admin advisor status` says "answering" only while the started process itself serves and, on half 0, while the other box's half accepts the link. Under air-gap `on`, `ragon advise` still asks an Advisor that setup installed on this box, because its other half is the node you paired. Unpairing that node stops the Advisor and removes its link keys.
 
 The peer must be a node you paired (its key and pinned host key); the link between the two boxes is ssh limited to authenticated-encryption ciphers.
@@ -52,8 +54,10 @@ The peer must be a node you paired (its key and pinned host key); the link betwe
 
 The coding session finds the advisor node on its own, first match wins: `advisor.node` in the config, the node used last time, a paired node that advertises `advisor=1`, then one browse of the network. With no node, the default is to continue silently.
 
+A session belongs to the pairing it started under. After this box is set up with another peer, sessions that are already open stop asking; new ones use the new pairing.
+
 - `advisor.level` is `auto` (default: consult when the same command still fails after two fix attempts, and before the session stops), `verdict` (before it stops only) or `off`. Any other value means `auto`.
-- `ragon advise --status` shows the node found and the level; `ragon advise "<question>"` asks once about the current directory.
+- `ragon advise --status` shows the node found, the level and whether a session on this box asks it; `ragon advise "<question>"` asks once about the current directory.
 - The `ragon advise --hook PostToolUse` and `Stop` session hooks exit 0 when a consult fails. By default they continue silently and wait up to 3 minutes for an interactive completion or 20 minutes for a background completion. Set `advisor_time_limit = true` under `[features]` in the Dreamference config to give either kind of consult 90 seconds in total, including the probe and any retry. If the pair is unavailable, refuses, or misses the deadline, the session shows “The advisor did not answer. Continuing without advice.”
 - `ragon node use <node>` warns before a coding session starts on the advisor node: it slows every consult, but the session still runs.
 
