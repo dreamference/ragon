@@ -798,7 +798,7 @@ class AccountsStore:
         rows = self.db.execute(
             "SELECT key_name AS name, created, last_use FROM keys"
             " WHERE user_id = ? AND revoked IS NULL"
-            " AND key_hash NOT IN (SELECT key_hash FROM admin_key_expiry) ORDER BY created, rowid",
+            " AND key_hash NOT IN (SELECT key_hash FROM admin_key_expiry) ORDER BY created",
             (user_id,),
         ).fetchall()
         return [dict(row) for row in rows]
