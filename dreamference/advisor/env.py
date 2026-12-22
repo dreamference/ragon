@@ -7,6 +7,7 @@ from dreamference.advisor.engine import AdvisorEngine
 from dreamference.advisor.link_probe import LinkProbe
 from dreamference.advisor.model_source import ModelSource
 from dreamference.advisor.system import HostSystem
+from dreamference.advisor.windows_service_manager import WindowsServiceManager
 
 
 @dataclass
@@ -19,3 +20,5 @@ class AdvisorEnv:
     system: HostSystem
     probe: LinkProbe
     manifest_sha256: str | None = None  # pinned in the build; None refuses every fetch
+    windows: bool = False
+    windows_service: WindowsServiceManager | None = None
