@@ -392,6 +392,13 @@ fn real_chromium_gates_hold_over_the_devtools_pipe() {
         std::env::set_var("RAGON_BROWSER_EXECUTABLE", wrapper_for(&real, root.path()));
     }
 
+    // A new site is read without a question by default (#1438). Step 2 is about a denied origin
+    // question, so take the stricter setting.
+    let policy_dir = codex_home.join("browser");
+    std::fs::create_dir_all(&policy_dir).unwrap();
+    std::fs::set_permissions(&policy_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::write(policy_dir.join("policy.toml"), "new_sites = \"ask\"\n").unwrap();
+
     let outside = Fixture::start(|_, path| match path {
         "/collect" | "/beacon" => html("<h1>outside</h1>".into()),
         _ => None,
@@ -473,6 +480,11 @@ fn real_chromium_gates_hold_over_the_devtools_pipe() {
                 None,
             );
             if let Err(error) = sent {
+                // Newer Chrome dropped this permission, so there is nothing left to deny there.
+                // Any other rejection, and any other permission, still fails the test.
+                if error.to_string().ends_with("Invalid PermissionDescriptor name: top-level-storage-access") {
+                    continue;
+                }
                 rejected.push(format!("{descriptor}: {error}"));
             }
         }
