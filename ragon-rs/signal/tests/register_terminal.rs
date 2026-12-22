@@ -8,6 +8,7 @@ use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use ragon_signal::cli::{Host, Invocation, run};
 use serde_json::Value;
@@ -70,7 +71,7 @@ fn setup(name: &str, more: &[&str], typed: &str) -> Outcome {
     std::fs::write(home.join("root/proc/meminfo"), "MemAvailable: 67108864 kB\n").unwrap();
     let peer = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/register_tools.py");
     let source = std::fs::read(peer).unwrap();
-    for program in ["sudo", "curl", "sha256sum", "tar", "install", "ragon", "hostname", "ragon-signal"] {
+    for program in ["sudo", "curl", "sha256sum", "tar", "install", "ragon", "hostname", "ragon-signal", "signal-cli"] {
         let path = home.join("bin").join(program);
         std::fs::write(&path, &source).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -81,6 +82,7 @@ fn setup(name: &str, more: &[&str], typed: &str) -> Outcome {
     let mut child = Command::new(std::env::current_exe().unwrap())
         .args(["command_under_test", "--exact", "--nocapture", "--test-threads=1"])
         .env(SCRATCH, &home)
+        .env("REGISTER_BRIDGE", env!("CARGO_BIN_EXE_ragon-signal"))
         .env("REGISTER_ARGS", serde_json::to_string(&args).unwrap())
         .env("PATH", path)
         .env("HOME", &home)
@@ -93,12 +95,51 @@ fn setup(name: &str, more: &[&str], typed: &str) -> Outcome {
     child.stdin.take().unwrap().write_all(typed.as_bytes()).unwrap();
     let done = child.wait_with_output().unwrap();
     let output = format!("{}{}", String::from_utf8_lossy(&done.stdout), String::from_utf8_lossy(&done.stderr));
-    let calls = std::fs::read_to_string(home.join("calls.jsonl"))
+    Outcome { code: done.status.code(), output, calls: calls(&home), home }
+}
+
+/// Every program started so far, with its arguments. A line still being written is left out.
+fn calls(home: &Path) -> Vec<Vec<String>> {
+    std::fs::read_to_string(home.join("calls.jsonl"))
         .unwrap_or_default()
         .lines()
-        .map(|line| serde_json::from_str::<Vec<Value>>(line).unwrap().into_iter().map(|v| v.as_str().unwrap().to_string()).collect())
-        .collect();
-    Outcome { code: done.status.code(), output, calls, home }
+        .filter_map(|line| serde_json::from_str::<Vec<Value>>(line).ok())
+        .map(|line| line.into_iter().map(|v| v.as_str().unwrap().to_string()).collect())
+        .collect()
+}
+
+/// Starts the real bridge from the settings `setup` left, as its unit does, until signal-cli has
+/// taken `number` of its starts; then stops it.
+fn start_bridge(home: &Path, state: &Path, number: usize) {
+    let served = || calls(home).into_iter().filter(|call| call[0] == "signal-cli serves").collect::<Vec<_>>();
+    let mut bridge = Command::new(env!("CARGO_BIN_EXE_ragon-signal"))
+        .args(["serve", "--state"])
+        .arg(state)
+        .arg("--runtime")
+        .arg(home.join("run"))
+        .env("HOME", home)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(std::fs::File::create(home.join("bridge.log")).unwrap())
+        .spawn()
+        .unwrap();
+    let limit = Instant::now() + Duration::from_secs(20);
+    let ended = loop {
+        let ended = bridge.try_wait().unwrap();
+        if ended.is_some() || served().len() >= number || Instant::now() > limit {
+            break ended;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let _ = bridge.kill();
+    let _ = bridge.wait();
+    let config = state.join("signal-cli").to_string_lossy().into_owned();
+    assert_eq!(
+        served(),
+        vec![vec!["signal-cli serves".to_string(), config, NUMBER.to_string()]; number],
+        "start {number} (ended: {ended:?}): {}",
+        std::fs::read_to_string(home.join("bridge.log")).unwrap()
+    );
 }
 
 /// Yes, the CAPTCHA link, the code Signal sent.
@@ -132,6 +173,14 @@ fn registers(name: &str, more: &[&str], register: &[&str]) {
     assert!(!init.iter().any(|word| word == "--linked"), "{init:?}");
     assert!(done.called(&["sudo", "systemctl", "enable", "--now"]), "{:?}", done.calls);
     assert!(done.output.contains("OWNER-CODE-42"), "{}", done.output);
+
+    // The bridge starts for the registered number, and again after a restart. Pairing with
+    // `ragon web` is a stand-in here, so the cookie it stores is written by hand.
+    let state = done.home.join("root/var/lib/ragon-signal");
+    ragon_signal::state::save_cookie(&state, "ragon_device=test").unwrap();
+    for number in 1..=2 {
+        start_bridge(&done.home, &state, number);
+    }
 }
 
 #[test]
@@ -153,4 +202,5 @@ fn a_wrong_code_fails_the_setup_and_removes_what_it_made() {
     assert!(!done.calls.iter().any(|call| call[0] == "bridge"), "{:?}", done.calls);
     assert!(!done.called(&["sudo", "systemctl", "enable"]), "{:?}", done.calls);
     assert!(done.called(&["sudo", "userdel"]), "{:?}", done.calls);
+    assert!(!done.home.join("root/var/lib/ragon-signal/bridge.json").exists(), "the bridge is left unconfigured");
 }

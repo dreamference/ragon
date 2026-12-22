@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
 """Stand-ins for every program `ragon signal setup --number` starts: sudo, curl, sha256sum, ragon,
 hostname and the bridge binary, and behind `sudo` a signal-cli that keeps the registration state
-signal-cli keeps (nothing may follow `register` before the code is verified)."""
+signal-cli keeps (nothing may follow `register` before the code is verified). `init` is the real
+bridge's own, under the scratch root; as `signal-cli` this file serves the bridge that starts then."""
 
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 
-HOME = Path(os.environ["REGISTER_PEER_HOME"])
 NAME = Path(sys.argv[0]).name
+# signal-cli is started by the bridge, which hands on no variable of this test.
+HOME = Path(os.environ.get("REGISTER_PEER_HOME") or Path(sys.argv[0]).parent.parent)
 ARGS = sys.argv[1:]
 CODE = "123456"
 
@@ -40,6 +43,28 @@ def signal_cli(args):
     marker.write_text(json.dumps(state))
 
 
+def init(args):
+    """Write the bridge's settings with the real program, its folders under the scratch root."""
+    args = list(args)
+    state = args.index("--state") + 1
+    args[state] = str(HOME / "root" / args[state].lstrip("/"))
+    args[args.index("--signal-cli") + 1] = str(HOME / "bin/signal-cli")
+    Path(args[state]).mkdir(parents=True, exist_ok=True)
+    subprocess.run([os.environ["REGISTER_BRIDGE"], *args], check=True)
+
+
+def serve(args):
+    """Answer a started bridge as signal-cli does, for the registered account only."""
+    account = args[args.index("-a") + 1]
+    state = json.loads((HOME / "state.json").read_text())
+    if account != state["account"] or not state.get("verified"):
+        sys.exit(f"User {account} is not registered.")
+    note("signal-cli serves", args[args.index("--config") + 1], account)
+    for line in sys.stdin:
+        call = json.loads(line)
+        print(json.dumps({"jsonrpc": "2.0", "id": call["id"], "result": []}), flush=True)
+
+
 def sudo(args):
     if args[:1] != ["-u"]:
         note("sudo", *args)
@@ -59,6 +84,8 @@ def sudo(args):
     else:
         given = sys.stdin.read().strip() if command[1] == "pair" else ""
         note("bridge", *command[1:], *([given] if given else []))
+        if command[1] == "init":
+            init(command[1:])
         if command[1] == "bind":
             status = HOME / "root/run/ragon-signal/status.json"
             status.parent.mkdir(parents=True, exist_ok=True)
@@ -68,6 +95,8 @@ def sudo(args):
 
 if NAME == "sudo":
     sudo(ARGS)
+elif NAME == "signal-cli":
+    serve(ARGS)
 elif NAME == "ragon":
     note("ragon", *ARGS)
     if ARGS == ["web", "status"]:
