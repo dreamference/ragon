@@ -2,9 +2,9 @@
 
 A small HTTP/1.0 server around `AccountsOauth`, run with
 `python -m dreamference.accounts.accounts_service`. It binds loopback only; the gate on port 8000
-forwards the auth routes to it. Requests are served one at a time, which also bounds the memory
-argon2 takes. A log line names the method, the path without its query and
-the status, never a body or a header.
+forwards the auth routes to it. Account operations run one at a time, which bounds the memory
+argon2 takes. Other requests run while a company callback waits on its provider.
+A log line names the method, the path without its query and the status, never a body or a header.
 """
 
 import argparse
@@ -18,11 +18,13 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any, Final
 
+from dreamference.accounts.accounts_enterprise_flow import CALLBACK_PATH
 from dreamference.accounts.accounts_enterprise_recheck_runner import AccountsEnterpriseRecheckRunner
 from dreamference.accounts.accounts_error import AccountsError
 from dreamference.accounts.accounts_jwt import KEY_FILE, AccountsJwt
 from dreamference.accounts.accounts_key_set import AccountsKeySet
-from dreamference.accounts.accounts_oauth import AccountsOauth
+from dreamference.accounts.accounts_oauth import POST, AccountsOauth
+from dreamference.accounts.accounts_parallel_server import AccountsParallelServer
 from dreamference.accounts.accounts_secondary import AccountsSecondary
 from dreamference.accounts.accounts_store import AccountsStore
 from dreamference.config.ports import ACCOUNTS_PORT, DEFAULT_MODEL_PORT
@@ -301,17 +303,40 @@ class AccountsService:
             return AccountsOauth.api_error(413, "body_too_large", "The body is too large.")
         body = request.rfile.read(length) if length else b""
         try:
+            if isinstance(request.server, AccountsParallelServer):
+                return cls._parallel_answer(oauth, request, headers, body, request.server)
             return oauth.handle(request.command, request.path, headers, body)
         except Exception as error:  # noqa: BLE001 - one answer for anything unexpected
             cls.log(f"internal error: {type(error).__name__}")
             return AccountsOauth.api_error(500, "server_error", "The accounts service failed.")
+
+    @staticmethod
+    def _parallel_answer(
+        oauth: "AccountsOauth | AccountsSecondary",
+        request: BaseHTTPRequestHandler,
+        headers: dict[str, str],
+        body: bytes,
+        server: AccountsParallelServer,
+    ) -> tuple[int, dict[str, str], dict[str, Any]]:
+        route = urllib.parse.urlsplit(request.path).path.rstrip("/")
+        with server.account_request(
+            callback=request.command == POST and route == CALLBACK_PATH
+        ) as admitted:
+            if not admitted:
+                return AccountsOauth.api_error(
+                    503, "provider_busy", "Company sign-in is busy. Start again shortly."
+                )
+            return oauth.handle(request.command, request.path, headers, body)
 
     @classmethod
     def server(
         cls, oauth: "AccountsOauth | AccountsSecondary", port: int = ACCOUNTS_PORT
     ) -> HTTPServer:
         """An HTTP server on 127.0.0.1:`port`, not yet serving (port 0 picks one)."""
-        return HTTPServer((LISTEN_HOST, port), cls.handler_class(oauth))
+        handler = cls.handler_class(oauth)
+        if isinstance(oauth, AccountsOauth):
+            return AccountsParallelServer((LISTEN_HOST, port), handler)
+        return HTTPServer((LISTEN_HOST, port), handler)
 
     @classmethod
     def main(cls, argv: list[str] | None = None) -> int:
