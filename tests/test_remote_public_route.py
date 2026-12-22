@@ -138,6 +138,20 @@ def test_the_released_configuration_is_unchanged():
     # Nothing of 0.9.10 changes: the old generator still produces the old text.
     text = RemoteBox.haproxy_config(BOX)
     assert "public" not in text and "send-proxy" not in text and ":80" not in text
+    assert "track-sc0" not in text and "stick-table" not in text
+
+
+def test_public_relay_frontends_share_one_source_connection_budget():
+    text = RemotePublicRoute.haproxy_config(BOX, PUBLIC, route_secret=SECRET)
+    tls = text.split("frontend ragon_tls\n")[1].split("frontend ragon_http\n")[0]
+    http = text.split("frontend ragon_http\n")[1].split("backend per_source\n")[0]
+    for frontend in (tls, http):
+        assert "track-sc0 src table per_source" in frontend
+        assert "reject if { sc0_conn_cur ge 50 }" in frontend
+        assert "reject if { sc0_conn_rate gt 100 }" in frontend
+    assert text.count("stick-table") == 1
+    assert "backend per_source\n    stick-table type ipv6 size 100k expire 30s " in text
+    assert "store conn_cur,conn_rate(10s)" in text
 
 
 def test_no_box_log_removes_every_log_line():
