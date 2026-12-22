@@ -92,6 +92,7 @@
 /tests/test_remote_public_web_settings_regressions.py @dreamference/quality
 /tests/test_cloud_report_persistence.py          @dreamference/quality
 /tests/test_github_review_action.py            @dreamference/quality
+/tests/test_matrix_homeserver_live.py           @dreamference/quality
 /tests/desk/                                    @dreamference/quality
 /tests/node_provision_ssh/                      @dreamference/nodes
 /tests/test_node_provision_ssh.py               @dreamference/nodes
