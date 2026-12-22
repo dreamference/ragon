@@ -16,6 +16,8 @@
 /docs/                                          @dreamference/docs
 /docs/get-started/system-requirements.md        @dreamference/docs
 /docs/get-started/will-it-run.md                @dreamference/docs
+/docs/night-shift/scheduled-tasks.md              @dreamference/docs
+/docs/extend/mcp-and-plugins.md                    @dreamference/docs
 /docs/nodes/amd-linux.md                       @dreamference/docs
 /docs/nodes/remote-sessions.md                  @dreamference/docs
 /docs/dev/desk-view-upstream.md                  @dreamference/docs
