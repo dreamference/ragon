@@ -241,8 +241,8 @@ describe("the extension's policy", () => {
     for (const name of POLICY.scratchPrompts) {
       const start = { id: 1, method: "thread/start", params: { prompt: name } };
       expect(promptToCompose(start), name).toBeNull();
-      expect(new PolicyFilter().fromPanel(start, editor(false, { name, text: "T" })), name).toEqual({ refuse: { [FAILED]: TEXT.noAskThreads } });
-      expect(new PolicyFilter().fromPanel(start, editor(false)), name).toEqual({ refuse: { [FAILED]: TEXT.noAskThreads } });
+      expect(new PolicyFilter().fromPanel(start, editor(false, { name, text: "T" })), name).toEqual({ refuse: { [FAILED]: "Open Ask in the Ragon app to start an Ask thread." } });
+      expect(new PolicyFilter().fromPanel(start, editor(false)), name).toEqual({ refuse: { [FAILED]: "Open Ask in the Ragon app to start an Ask thread." } });
     }
     for (const name of POLICY.repoPrompts) {
       const start = { id: 1, method: "thread/start", params: { prompt: name, cwd: "/work/repo" } };
@@ -251,7 +251,7 @@ describe("the extension's policy", () => {
     }
     const swe = { id: 1, method: "thread/start", params: { prompt: "high-swe" } };
     expect(promptToCompose(swe)).toBe("high-swe");
-    expect(new PolicyFilter().fromPanel(swe, editor(false))).toEqual({ refuse: { [FAILED]: TEXT.noPrompt("high-swe") } });
+    expect(new PolicyFilter().fromPanel(swe, editor(false))).toEqual({ refuse: { [FAILED]: "The prompt high-swe could not be composed." } });
     expect((sent(new PolicyFilter().fromPanel(swe, editor(false, { name: "high-swe", text: "SWE" }))).params as Record<string, unknown>).baseInstructions).toBe("SWE");
     const prompts = editor(false);
     expect(prompts.isBridge()).toBe(false);
@@ -300,4 +300,17 @@ it("stops remembering thread folders at the bound, and still follows the threads
   for (let i = 0; i < MAX_PLACES; i++) expect(filter.fromServer(line(`t${i}`))).toHaveProperty("deliver");
   expect(filter.fromServer(line("t0"))).toHaveProperty("deliver");
   expect(filter.fromServer(line("one-more"))).toEqual({ stateLimit: true });
+});
+
+it("returns the editor-language refusal when a named prompt is unavailable", () => {
+  const request = { id: 8, method: "thread/start", params: { prompt: "high-swe" } };
+  const previous = editorEnv.language;
+  try {
+    editorEnv.language = "fr-CA";
+    expect(new PolicyFilter().fromPanel(request, editor(false))).toEqual({
+      refuse: { [FAILED]: "Impossible de préparer l’invite high-swe." },
+    });
+  } finally {
+    editorEnv.language = previous;
+  }
 });

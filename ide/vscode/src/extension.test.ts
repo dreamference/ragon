@@ -20,7 +20,7 @@ import {
 import { INSTALL_COMMAND } from "./container";
 import { HOST_ID_PREFIX } from "./node";
 import { ContextSocket } from "./ipc";
-import { STRINGS } from "./strings";
+import { NATIVE_STRINGS, STRINGS } from "./strings";
 import { contentSecurityPolicy } from "./webview";
 
 const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
@@ -127,11 +127,28 @@ test("the bundle is empty and the page has no inline script or handler", () => {
   }
 });
 
-test("the manifest's titles are the strings module's", () => {
-  expect(manifest.contributes.viewsContainers.activitybar[0].title).toBe(STRINGS.viewContainerTitle);
-  expect(Object.values(manifest.contributes.views).flat()[0]).toMatchObject({ name: STRINGS.panelTitle });
-  expect(manifest.contributes.commands[0].title).toBe(STRINGS.openInTabTitle);
+const nls = JSON.parse(readFileSync(new URL("../package.nls.json", import.meta.url), "utf8"));
+const lookup = (text: string) => nls[text.replace(/^%|%$/g, "")];
+
+test("the manifest's titles are the strings module's, through package.nls.json", () => {
+  expect(lookup(manifest.contributes.viewsContainers.activitybar[0].title)).toBe(STRINGS.viewContainerTitle);
+  expect(lookup((Object.values(manifest.contributes.views).flat()[0] as { name: string }).name)).toBe(STRINGS.panelTitle);
+  expect(lookup(manifest.contributes.commands[0].title)).toBe(STRINGS.openInTabTitle);
   expect(manifest.displayName).toBe(STRINGS.panelTitle);
+});
+
+test("the editor tab and the page follow the editor's language", () => {
+  registered.language = "de";
+  activate(context);
+  (registered.commands.get(OPEN_TAB_COMMAND) as () => void)();
+  expect(registered.panels[0].title).toBe(STRINGS.tabTitle);
+  const view = { webview: new FakeWebview() };
+  (registered.views[0].provider as { resolveWebviewView(v: unknown): void }).resolveWebviewView(view);
+  expect(view.webview.html).toContain('<html lang="de">');
+  expect(view.webview.html).toContain("Ragon wird geladen.");
+  registered.language = "ar";
+  (registered.views[0].provider as { resolveWebviewView(v: unknown): void }).resolveWebviewView(view);
+  expect(view.webview.html).toContain('<html lang="ar" dir="rtl">');
 });
 
 /** Connects the real `media/preload.js` bridge inside a VM context to a `FakeWebview`. */
@@ -935,9 +952,9 @@ describe("native IDE diffs and undo", () => {
       const warning = registered.warnings.at(-1);
       expect(warning).not.toContain("closed.txt");
       expect(warning).not.toContain("background.txt");
-      expect(warning).toContain(`dirty.txt (${STRINGS.nativeUndoDirty})`);
-      expect(warning).toContain(`changed.txt (${STRINGS.nativeUndoChanged})`);
-      expect(warning).toContain(`moved.txt (${STRINGS.nativeUndoResource})`);
+      expect(warning).toContain(`dirty.txt (${NATIVE_STRINGS.nativeUndoDirty})`);
+      expect(warning).toContain(`changed.txt (${NATIVE_STRINGS.nativeUndoChanged})`);
+      expect(warning).toContain(`moved.txt (${NATIVE_STRINGS.nativeUndoResource})`);
     } finally {
       fixture.dispose();
     }
@@ -955,12 +972,12 @@ describe("native IDE diffs and undo", () => {
       registered.configuration.set("files.autoSave", "afterDelay");
       await registered.commands.get(UNDO_TURN_COMMAND)?.();
       expect(editor.document.getText()).toBe("after\n");
-      expect(registered.warnings.at(-1)).toContain(`file.txt (${STRINGS.nativeUndoAutoSave})`);
+      expect(registered.warnings.at(-1)).toContain(`file.txt (${NATIVE_STRINGS.nativeUndoAutoSave})`);
       registered.configuration.set("files.autoSave", "off");
       editor.beforeApply = () => editor.type("new editor text\n");
       await registered.commands.get(UNDO_TURN_COMMAND)?.();
       expect(editor.document.getText()).toBe("new editor text\n");
-      expect(registered.warnings.at(-1)).toBe(STRINGS.nativeUndoFailed);
+      expect(registered.warnings.at(-1)).toBe(NATIVE_STRINGS.nativeUndoFailed);
       expect(registered.edits).toEqual([]);
       expect(fs.readFileSync(file, "utf8")).toBe("after\n");
     } finally {
@@ -989,9 +1006,9 @@ describe("native IDE diffs and undo", () => {
         expect(registered.editors[0].document.getText()).toBe("after\n");
         expect(registered.editors[0].document.isDirty).toBe(false);
         const reason = {
-          "disk changed": STRINGS.nativeUndoChanged,
-          "child replaced": STRINGS.nativeUndoInterrupted,
-          "Auto Save enabled": STRINGS.nativeUndoAutoSave,
+          "disk changed": NATIVE_STRINGS.nativeUndoChanged,
+          "child replaced": NATIVE_STRINGS.nativeUndoInterrupted,
+          "Auto Save enabled": NATIVE_STRINGS.nativeUndoAutoSave,
         }[change];
         expect(registered.warnings.at(-1)).toContain(`file.txt (${reason})`);
       } finally {
@@ -1013,14 +1030,14 @@ describe("native IDE diffs and undo", () => {
       fixture.start();
       fixture.item([change], false);
       await registered.commands.get(OPEN_DIFF_COMMAND)?.();
-      expect(registered.warnings.at(-1)).toBe(STRINGS.nativeDiffUnavailable);
+      expect(registered.warnings.at(-1)).toBe(NATIVE_STRINGS.nativeDiffUnavailable);
       expect(registered.executions.some(({ id }) => id === "vscode.diff")).toBe(false);
       fs.writeFileSync(file, after);
       const editor = fixture.open("file.txt", after);
       fixture.item([change], true);
       fixture.finish();
       await registered.commands.get(UNDO_TURN_COMMAND)?.();
-      expect(registered.warnings.at(-1)).toContain(`file.txt (${STRINGS.nativeUndoLineEndings})`);
+      expect(registered.warnings.at(-1)).toContain(`file.txt (${NATIVE_STRINGS.nativeUndoLineEndings})`);
       expect(editor.document.getText()).toBe(after);
       expect(editor.document.isDirty).toBe(false);
       expect(fs.readFileSync(file, "utf8")).toBe(after);
@@ -1142,7 +1159,7 @@ describe("native IDE diffs and undo", () => {
       expect(editor.document.getText()).toBe("after\n");
       registered.beforeConfirm = undefined;
       await registered.commands.get(UNDO_TURN_COMMAND)?.();
-      expect(registered.warnings.at(-1)).toBe(STRINGS.nativeUndoUnavailable);
+      expect(registered.warnings.at(-1)).toBe(NATIVE_STRINGS.nativeUndoUnavailable);
     } finally {
       fixture.dispose();
     }
@@ -1162,9 +1179,9 @@ describe("native IDE diffs and undo", () => {
       fixture.emit("item/fileChange/patchUpdated", {
         threadId: "thread", turnId: "turn", itemId: "patch", changes: [update("file.txt")],
       });
-      expect(provider.provideTextDocumentContent(right)).toBe(STRINGS.nativeDiffUnavailable);
+      expect(provider.provideTextDocumentContent(right)).toBe(NATIVE_STRINGS.nativeDiffUnavailable);
       await registered.commands.get(OPEN_DIFF_COMMAND)?.();
-      expect(registered.warnings.at(-1)).toBe(STRINGS.nativeDiffUnavailable);
+      expect(registered.warnings.at(-1)).toBe(NATIVE_STRINGS.nativeDiffUnavailable);
     } finally {
       fixture.dispose();
     }
@@ -1184,7 +1201,7 @@ describe("native IDE diffs and undo", () => {
       });
       await registered.commands.get(UNDO_TURN_COMMAND)?.();
       expect(editor.document.getText()).toBe("after\n");
-      expect(registered.warnings.at(-1)).toBe(STRINGS.nativeUndoUnavailable);
+      expect(registered.warnings.at(-1)).toBe(NATIVE_STRINGS.nativeUndoUnavailable);
     } finally {
       fixture.dispose();
     }
