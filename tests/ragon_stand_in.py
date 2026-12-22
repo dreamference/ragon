@@ -43,9 +43,11 @@ class StandInModel(ThreadingHTTPServer):
         for request in self.requests:
             for item in request.get("input", []):
                 if item.get("type", "").endswith("_call_output"):
-                    seen[item["call_id"]] = json.dumps(item["output"]) if not isinstance(
-                        item["output"], str
-                    ) else item["output"]
+                    seen[item["call_id"]] = (
+                        json.dumps(item["output"])
+                        if not isinstance(item["output"], str)
+                        else item["output"]
+                    )
         return list(seen.values())
 
 
