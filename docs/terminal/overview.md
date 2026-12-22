@@ -60,7 +60,7 @@ benchmark (about 9 h left). Try later or run `ragon-admin night pause`."
 | **`ragon automations`** | Schedule recurring tasks with RFC 5545 `RRULE` rules under one **Scheduled** inbox (`Night Shift` runs as the `night` kind; see [Night Shift](../night-shift/overview.md)). |
 | **`ragon desk`** | Offline Word (`.docx`), Excel (`.xlsx`), PowerPoint (`.pptx`) and PDF creation and editing with visual layout checks (`ragon desk check`) and snapshot undo (`ragon desk undo`); see [Your documents](../extend/documents.md). |
 | **`ragon ide`** | `ragon ide install` installs the bundled `dreamference.ragon` extension into VS Code 1.96+ or compatible editors; see [Ragon in VS Code](../ide.md). |
-| **`ragon browser`** | Model-dispatched headless browser MCP server (`ragon browser serve`) that asks per internet site and opens local and home-network pages without asking; on a network with devices you do not trust, turn `/airgapped` on (the tool is then off) or do not use it. |
+| **`ragon browser`** | Model-dispatched headless browser MCP server (`ragon browser serve`) that by default opens new internet sites, local and home-network pages without asking and asks before actions such as sending a form or a message; on a network with devices you do not trust, turn `/airgapped` on (the tool is then off) or do not use it. |
 
 ## What Ragon removes
 
