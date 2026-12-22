@@ -694,6 +694,7 @@ jobs:
     uses: ./.github/workflows/ide-extension.yml
     with:
       version: ${{ inputs.version }}
+      test_installed_vsix: true
 
   # The Windows client (specs/DREAMFERENCE_RAGON_WINDOWS_ARM.md, Phase 1): the same workflow that
   # runs on pushes to windows/** branches, with this release's version compiled in.

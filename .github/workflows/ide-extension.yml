@@ -52,6 +52,10 @@ on:
         default: ""
   workflow_call:
     inputs:
+      test_installed_vsix:
+        description: "Install and exercise the release archive in a headless VS Code extension host"
+        type: boolean
+        default: false
       version:
         description: "Version written into the .vsix (the release's, without the leading v); empty: the manifest's"
         type: string
@@ -97,6 +101,24 @@ jobs:
         env:
           RAGON_VERSION: ${{ inputs.version }}
         run: npm run package
+      - name: Test release VSIX in VS Code
+        if: inputs.test_installed_vsix
+        # 1.96.0 is the first VS Code version supported by the extension manifest.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb xauth
+          editor="$(mktemp -d)"
+          trap 'rm -rf -- "$editor"' EXIT
+          curl --fail --silent --show-error --location --retry 3 \
+            https://update.code.visualstudio.com/1.96.0/linux-x64/stable -o "$editor/code.tar.gz"
+          tar -xzf "$editor/code.tar.gz" --strip-components=1 -C "$editor"
+          shopt -s nullglob
+          packed=(ragon-vscode-*.vsix)
+          if [[ ${#packed[@]} -ne 1 ]]; then
+            echo "::error::expected one ragon-vscode-*.vsix, found ${#packed[@]}"
+            exit 1
+          fi
+          xvfb-run -a node test/ide-link/run.cjs "$editor/code" --vsix "$PWD/${packed[0]}"
       - name: Checksum
         run: |
           shopt -s nullglob
