@@ -1952,9 +1952,10 @@ async fn auth_refresh(State(server): State<Arc<Server>>, raw: axum::body::Bytes)
         return json_response(StatusCode::BAD_REQUEST, json!({ "error": "invalid_request", "error_description": "refresh_token is required." }));
     };
     let fields = [("grant_type", "refresh_token"), ("refresh_token", refresh), ("client_id", crate::web_login::CLIENT_ID)];
+    let renewal = server.login.browser_presents(refresh);
     let answer = server.login.token(&fields).await;
     if let Ok((200, body)) = &answer {
-        server.login.browser_answered(refresh, body);
+        server.login.browser_answered(renewal, body).await;
     }
     forwarded(answer)
 }

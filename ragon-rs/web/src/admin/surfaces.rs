@@ -556,6 +556,7 @@ pub(super) async fn pre_admit(
                 ("refresh_token", refresh),
                 ("client_id", web_login::CLIENT_ID),
             ]);
+            let renewal = server.login.browser_presents(refresh);
             let ct = HeaderValue::from_static("application/x-www-form-urlencoded");
             match call_accounts(
                 server,
@@ -569,7 +570,7 @@ pub(super) async fn pre_admit(
             .await
             {
                 Ok((_, upstream)) => {
-                    server.login.browser_answered(refresh, &upstream);
+                    server.login.browser_answered(renewal, &upstream).await;
                     no_store(answer(StatusCode::OK, credential_set(&upstream)))
                 }
                 Err(r) => r,
@@ -961,7 +962,7 @@ async fn account_surface(
                     "grant_type is required.",
                 );
             };
-            let mut presented: Option<String> = None;
+            let mut renewal = None;
             let encoded = match grant_type {
                 "password" => {
                     let (Some(u), Some(p)) = (
@@ -999,7 +1000,7 @@ async fn account_surface(
                             "refresh_token is required.",
                         );
                     };
-                    presented = Some(rt.to_string());
+                    renewal = server.login.browser_presents(rt);
                     web_login::form_encode(&[
                         ("grant_type", "refresh_token"),
                         ("refresh_token", rt),
@@ -1027,9 +1028,7 @@ async fn account_surface(
             .await
             {
                 Ok((_, upstream)) => {
-                    if let Some(presented) = &presented {
-                        server.login.browser_answered(presented, &upstream);
-                    }
+                    server.login.browser_answered(renewal, &upstream).await;
                     no_store(answer(StatusCode::OK, credential_set(&upstream)))
                 }
                 Err(r) => r,
