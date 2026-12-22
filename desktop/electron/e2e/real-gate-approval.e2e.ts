@@ -4,6 +4,7 @@
 //
 // Acceptance:
 // - A shell write asking for approval raises the Work approval card (`Run this command?`).
+// - Deny sits behind the `shellApprovalDeny` switch, off by default; with it on,
 // - Deny leaves the file untouched; auto-approving the request would write the file here and fail.
 // - Approve (`Allow once`) executes the command and writes the file.
 // - Selecting `Read only` in the permission picker blocks a shell write on disk.
@@ -57,13 +58,13 @@ test.describe("Work command approval and Read only against the real ragon app-se
     }
   });
 
-  const launchWorkApp = async (stubUrl: string): Promise<DrivenApp> => {
+  const launchWorkApp = async (stubUrl: string, extraPrefs: Record<string, unknown> = {}): Promise<DrivenApp> => {
     expect(exe, "no packaged app: run `npm run package` first").not.toBeNull();
     const welcomed = (home: string) => {
       const prefs = path.join(home, ".local", "share", "dev.dreamference.ragon");
       fs.mkdirSync(prefs, { recursive: true });
       fs.mkdirSync(path.join(home, ".ragon"), { recursive: true });
-      fs.writeFileSync(path.join(prefs, "prefs.json"), JSON.stringify({ welcomed: true }));
+      fs.writeFileSync(path.join(prefs, "prefs.json"), JSON.stringify({ welcomed: true, ...extraPrefs }));
     };
     app = await launchOverCdp(exe!, { DREAMFERENCE_VLLM_HOST: stubUrl, RAGON_HIDDEN: "1" }, 90_000, welcomed);
     return app;
@@ -79,7 +80,7 @@ test.describe("Work command approval and Read only against the real ragon app-se
     let doneText = "done-deny";
     stub = await startStub((req) => shellCallItem(req, nextCall) ?? messageItem(doneText));
 
-    const { page, home } = await launchWorkApp(stub.url);
+    const { page, home } = await launchWorkApp(stub.url, { shellApprovalDeny: true });
     await switchToWork(page);
     const projectDir = await createAndSelectProject(page, home, "approvalproj");
     const targetFile = path.join(projectDir, "target.txt");
@@ -121,6 +122,45 @@ test.describe("Work command approval and Read only against the real ragon app-se
     await expect(page.locator(".approval")).toHaveCount(0);
     expect(fs.existsSync(targetFile), "Approve must write target.txt").toBe(true);
     expect(fs.readFileSync(targetFile, "utf8")).toBe("written-after-approve");
+  });
+
+  test("Deny is off by default: the card offers Allow once and Stop the turn until Settings switches it on", async () => {
+    test.setTimeout(240_000);
+    stub = await startStub(
+      (req) =>
+        shellCallItem(req, {
+          command: "printf 'written-by-shell' > switch.txt",
+          sandboxPermissions: "require_escalated",
+          justification: "Write switch.txt with approval",
+        }) ?? messageItem("done-switch"),
+    );
+
+    const { page, home } = await launchWorkApp(stub.url);
+    await switchToWork(page);
+    const projectDir = await createAndSelectProject(page, home, "switchproj");
+
+    await page.getByRole("textbox", { name: "Message", exact: true }).fill("Write switch.txt");
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+
+    const card = page.locator(".approval", { hasText: "Run this command?" });
+    await expect(card.getByRole("button", { name: "Allow once", exact: true })).toBeVisible({ timeout: 60_000 });
+    await expect(card.getByRole("button", { name: "Stop the turn", exact: true })).toBeVisible();
+    await expect(card.getByRole("button", { name: "Deny", exact: true })).toHaveCount(0);
+
+    // Switched on in Settings, the waiting card gains Deny; switched off again, it loses it.
+    await page.keyboard.press("Control+,");
+    const toggle = page.getByRole("checkbox", { name: /Offer Deny on command approvals/ });
+    await toggle.check();
+    await expect(toggle).toBeChecked();
+    await page.getByRole("button", { name: "Back to the app" }).click();
+    await expect(card.getByRole("button", { name: "Deny", exact: true })).toBeVisible();
+    await page.keyboard.press("Control+,");
+    await toggle.uncheck();
+    await expect(toggle).not.toBeChecked();
+    await page.getByRole("button", { name: "Back to the app" }).click();
+    await expect(card.getByRole("button", { name: "Allow once", exact: true })).toBeVisible();
+    await expect(card.getByRole("button", { name: "Deny", exact: true })).toHaveCount(0);
+    expect(fs.existsSync(path.join(projectDir, "switch.txt")), "nothing ran while the card waited").toBe(false);
   });
 
   test("Read only blocks a shell write on disk without writing the file", async () => {

@@ -68,7 +68,7 @@ const GROUPS = ["Personal", "Integrations", "Coding", "Archived", "Ragon"] as co
 type Group = (typeof GROUPS)[number];
 
 const PAGES: { id: SettingsPage; label: string; group: Group; desktopOnly?: boolean; words?: string }[] = [
-  { id: "general", label: "General", group: "Personal", words: "notifications terminal enter behaviour follow-up queue steer sleep prevent file open command output text size paste attachment quick entry tray shell editor" },
+  { id: "general", label: "General", group: "Personal", words: "notifications approval deny terminal enter behaviour follow-up queue steer sleep prevent file open command output text size paste attachment quick entry tray shell editor" },
   { id: "appearance", label: "Appearance", group: "Personal", words: "theme accent font colour mode" },
   { id: "voice", label: "Voice", group: "Personal", desktopOnly: true, words: "microphone dictation language" },
   { id: "configuration", label: "Configuration", group: "Personal", desktopOnly: true, words: "approval policy sandbox settings config.toml web search open" },
@@ -169,6 +169,7 @@ function General({ prefs, onChange }: SettingsProps) {
         <SwitchRow title="Prevent sleep while running" note="Keeps the machine from sleeping while a turn runs." checked={prefs.preventSleep} onChange={(value) => onChange({ preventSleep: value })} />
         <SwitchRow title="Open documents beside the chat" note="A document, PDF or image the agent creates opens in a tab beside the chat." checked={prefs.openArtifacts} onChange={(value) => onChange({ openArtifacts: value })} />
         <SwitchRow title="Long pastes become attachments" note="2,000 characters or 40 lines: a file in Ask, a block after your words in Work." checked={prefs.pasteAsFile} onChange={(value) => onChange({ pasteAsFile: value })} />
+        <SwitchRow title="Offer Deny on command approvals" note="Refuse one command and let the turn go on, where only Allow once and Stop the turn were offered." checked={prefs.shellApprovalDeny} onChange={(value) => onChange({ shellApprovalDeny: value })} />
         <SettingRow title="Text size" note={`${shortcutLabel("fontBigger")} bigger, ${shortcutLabel("fontSmaller")} smaller, ${shortcutLabel("fontReset")} back to 100%.`}>
           <span className="setting-value">{Math.round(prefs.fontScale * 100)}%</span>
           <input type="range" min={0.75} max={2} step={0.05} value={prefs.fontScale} aria-label="Text size" onChange={(event) => onChange({ fontScale: Number(event.target.value) })} />

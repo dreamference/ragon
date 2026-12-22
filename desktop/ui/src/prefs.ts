@@ -75,6 +75,8 @@ export interface Prefs {
   petShown: boolean;
   /** The agent may search earlier Ask questions (DESKTOP_PARITY_CLAUDE §4.4): copies kept and a skill in place; off by default. */
   recallQuestions: boolean;
+  /** Offer Deny on a shell command approval whose server list omits it (Settings › General); off by default. */
+  shellApprovalDeny: boolean;
   /** Quick Entry (DESKTOP_PARITY_CLAUDE §4.2): a question from anywhere through a system-wide shortcut; off by default. */
   quickEntry: boolean;
   /** Its shortcut, in the keymap's spelling (`Ctrl+Alt+Space`). */
