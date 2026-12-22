@@ -77,6 +77,9 @@ pub struct ActionTarget {
     /// `"GET"` or `"POST"` when `in_form` (a submit control's `formmethod` wins), else `None`.
     pub form_method: Option<String>,
     pub form_fields: Vec<FormField>,
+    /// A `textarea` or an editable box that is not an `<input>`: a chat page may send on a
+    /// plain Enter here, in a form or not.
+    pub enter_may_send: bool,
 }
 
 /// Planned acting tool invocation passed to [`ActionGate`] before and after DevTools input dispatch.
@@ -1094,6 +1097,7 @@ impl PageInspection {
             form_action: if in_form { form_action } else { None },
             form_method: in_form.then(|| normalize_form_method(method_raw)),
             form_fields,
+            enter_may_send: ctrl.enter_may_send(),
         }
     }
 }
@@ -1191,6 +1195,18 @@ impl ControlInfo {
                 || v.eq_ignore_ascii_case("true")
                 || v.eq_ignore_ascii_case("plaintext-only")
         })
+    }
+
+    fn enter_may_send(&self) -> bool {
+        match self.tag.as_str() {
+            "textarea" => true,
+            "input" | "select" => false,
+            _ => {
+                self.ax_editable
+                    || self.is_contenteditable_attr()
+                    || matches!(self.role.as_str(), "textbox" | "searchbox")
+            }
+        }
     }
 
     fn is_single_line_input(&self) -> bool {
@@ -2977,6 +2993,11 @@ impl ParsedKey {
     /// `true` when a modifier (Alt, Control, Meta or Shift) is held with the key.
     pub(crate) fn has_modifier(&self) -> bool {
         self.modifiers != 0
+    }
+
+    /// Shift and nothing else: a new line in a text box.
+    pub(crate) fn is_shift_only(&self) -> bool {
+        self.modifiers == 8
     }
 
     fn is_suggestion_key(&self) -> bool {
@@ -7718,5 +7739,47 @@ mod tests {
         let mut reply = [0u8; 1];
         stream.read_exact(&mut reply).unwrap();
         assert_eq!(reply, [turn::CHECK]);
+    }
+
+    #[test]
+    fn a_plain_enter_in_a_textarea_or_editable_box_asks_and_shift_enter_does_not() {
+        // A chat box outside any form sends on Enter, often over a socket no request check sees.
+        for (tag, attrs, role) in [
+            ("textarea", &[][..], "textbox"),
+            ("div", &[("contenteditable", "true")][..], "generic"),
+            ("div", &[("role", "textbox")][..], "textbox"),
+        ] {
+            for (key, asks) in [("Enter", true), ("NumpadEnter", true), ("Control+Enter", true), ("Shift+Enter", false), ("a", false)] {
+                let (rd, ad, state, recorded, _dir, channel, _turn) =
+                    mutation_fixture_at("https://chat.example/room");
+                {
+                    let mut state = state.lock().unwrap();
+                    let page = state.current_page.as_mut().unwrap();
+                    page.ax_nodes[0]["childIds"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!("20"));
+                    page.ax_nodes.push(ax_labeled(20, role, "Message", true, &[]));
+                    page.dom_root["children"][0]["children"][0]["children"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(dom_el(20, tag, attrs, vec![]));
+                    page.focused_id = Some(20);
+                }
+                let (result, prompts) = call_with_answers(
+                    &rd,
+                    &ad,
+                    &channel,
+                    "turn-1",
+                    "browser_press",
+                    json!({"key": key}),
+                    |_| "deny",
+                );
+                assert_eq!(prompts.len(), usize::from(asks), "{tag} {key}: {prompts:?} {result}");
+                if asks {
+                    assert!(calls(&recorded, "Input.dispatchKeyEvent").is_empty(), "{tag} {key}");
+                }
+            }
+        }
     }
 }

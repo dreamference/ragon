@@ -384,8 +384,12 @@ fn classify_action_on_controls(action: &PlannedAction, page_url: &str) -> Option
             let on_button = target.tag.eq_ignore_ascii_case("button")
                 || matches!(target.role.to_ascii_lowercase().as_str(), "button" | "link");
             let enter_submits = parsed.can_submit_form()
-                && target.in_form
-                && (target.tag.eq_ignore_ascii_case("input") || parsed.has_modifier());
+                && if target.enter_may_send {
+                    !parsed.is_shift_only()
+                } else {
+                    target.in_form
+                        && (target.tag.eq_ignore_ascii_case("input") || parsed.has_modifier())
+                };
             if enter_submits {
                 classify_target(target, true, page_url)
             } else if parsed.can_activate_button() && on_button {
@@ -462,6 +466,7 @@ mod tests {
             form_action: action.map(str::to_owned),
             form_method: action.map(|_| "post".to_owned()),
             form_fields: Vec::new(),
+            enter_may_send: false,
         }
     }
 
