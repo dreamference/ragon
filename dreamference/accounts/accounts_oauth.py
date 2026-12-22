@@ -112,6 +112,7 @@ def reserved_lookalike(client_id: str) -> bool:
 
 BEARER_REALM: Final[str] = 'Bearer realm="ragon"'
 ME_PATH: Final[str] = "/ragon/v1/users/me"
+PLACEMENT_GROUP_QUERY: Final[str] = "include=placement_group"
 # The web and model-gate account proxies do not forward these loopback routes.
 ADMIN_IDENTITY_PATH: Final[str] = "/internal/admin/identity"
 ADMIN_KEYS_PATH: Final[str] = "/internal/admin/keys"
@@ -826,7 +827,7 @@ class AccountsOauth:
         claims = None if credential.startswith(KEY_PREFIX) else self.signer.verify(credential)
         if claims is not None and str(claims.get("aud", "")).startswith(CLIENT_ID_PREFIX):
             info.update(self.forgejo_claims(user))
-        if headers.get(":query") == "include=placement_group":
+        if headers.get(":query") == PLACEMENT_GROUP_QUERY:
             groups = AccountsGroups(self.store.path.with_name(GROUPS_FILE))
             with contextlib.suppress(AccountsError, OSError):
                 info["placement_group"] = groups.group_of(user["username"])
