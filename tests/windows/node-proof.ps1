@@ -11,9 +11,8 @@
 #      or mismatched-artifact health responses fail.
 #   3. Successful WSL import: `wsl -l -v` (or recorded WSL state) must show the `Ragon`
 #      distribution registered at WSL 2 from the signed `ragon-wsl-<arch>.tar.gz` under test,
-#      and an in-distro probe (`wsl -d Ragon --exec ...`) must exit 0 with the imported marker /
-#      release identity. Missing, skipped, pre-existing-skip without import proof, or mismatched
-#      artifact SHA-256 fails.
+#      and an in-distro probe (`wsl -d Ragon --exec ...`) must exit 0. The digest is observed at the
+#      completed import. Missing, skipped, or mismatched artifact SHA-256 fails.
 #   4. Induced failure inventory diff: after an induced installation error, the post-failure
 #      host inventory (service, program tree, link root, job account, firewall rules, scheduled
 #      task, machine PATH, sshd_config SHA-256, and pre-existing user data files + SHA-256s)
@@ -37,6 +36,59 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 
 function Get-FileSha256([string]$Path) {
     return (Get-FileHash -Algorithm SHA256 -LiteralPath $Path).Hash.ToLowerInvariant()
+}
+
+function Get-ArchiveEngineSha256([string]$Path) {
+    $Zip = [IO.Compression.ZipFile]::OpenRead($Path)
+    try {
+        $Entry = $Zip.GetEntry("ragon-serve.exe")
+        if ($null -eq $Entry) { throw "Engine archive has no ragon-serve.exe" }
+        $Stream = $Entry.Open()
+        try { return (Get-FileHash -Algorithm SHA256 -InputStream $Stream).Hash.ToLowerInvariant() }
+        finally { $Stream.Dispose() }
+    } finally { $Zip.Dispose() }
+}
+
+function Get-ProofShell {
+    if ($PSVersionTable.PSEdition -eq "Desktop") { return (Join-Path $PSHOME "powershell.exe") }
+    if ([Environment]::OSVersion.Platform -eq "Win32NT") { return (Join-Path $PSHOME "pwsh.exe") }
+    return (Join-Path $PSHOME "pwsh")
+}
+
+function Invoke-ProofCommand([string]$Tool, [string[]]$Arguments) {
+    # Windows PowerShell 5.1 can turn redirected native stderr into a terminating error.
+    $Output = & {
+        $ErrorActionPreference = "Continue"
+        & $Tool @Arguments 2>&1 | ForEach-Object { "$_" }
+    } | Out-String
+    return @{ ExitCode = $LASTEXITCODE; Output = $Output.Trim() }
+}
+
+function Add-WslImportEvidence([string]$Source) {
+    # Observe the file actually passed to wsl.exe, while the verified stage is still open.
+    # Append only after --import exits successfully; the installer owns verification and cleanup.
+    $Anchor = 'Invoke-NodeTool $Tools.Wsl @("--import", $WslDistro, $ImportDir, $Verified.Name, "--version", "2") | Out-Null'
+    if ([regex]::Matches($Source, [regex]::Escape($Anchor)).Count -ne 1) {
+        throw "Expected one WSL import call in the installer"
+    }
+    $Evidence = 'Say "TG99-1 WSL import staged SHA-256: $((Get-FileHash -Algorithm SHA256 -LiteralPath $Verified.Name).Hash.ToLowerInvariant())"'
+    return $Source.Replace($Anchor, "$Anchor`n            $Evidence")
+}
+
+function Get-WslImportEvidence([string]$Output) {
+    return [regex]::Match($Output, '(?m)^TG99-1 WSL import staged SHA-256: [0-9a-f]{64}(?=\r?$)').Value
+}
+
+function Get-LiveFailureDiagnostic([string]$Output) {
+    $Flat = $Output -replace '\s+', ' '
+    return [regex]::Match($Flat, '(?i)sshd -t rejected it \(\d+\):.{0,512}?\bTG99InvalidDirective\b').Value
+}
+
+function Get-RagonWslVersion {
+    $Distro = Get-ChildItem "HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss" -ErrorAction SilentlyContinue |
+        ForEach-Object { Get-ItemProperty -LiteralPath $_.PSPath } |
+        Where-Object { $_.DistributionName -eq "Ragon" } | Select-Object -First 1
+    return [int]$Distro.Version
 }
 
 function Get-StringSha256([string]$Text) {
@@ -93,14 +145,23 @@ function Get-NodeProofInventory($Spec) {
         $WslConfigSha = Get-FileSha256 $WslConfigPath
     }
     $UserFiles = [ordered]@{}
+    $UserHomeScope = if ($Spec.Live) { Join-Path $Spec.UserHome ".config\dreamference" } else { $Spec.UserHome }
     foreach ($BasePair in @(
         @{ Prefix = "programdata"; Dir = $StateRoot },
-        @{ Prefix = "userhome"; Dir = $Spec.UserHome }
+        @{ Prefix = "userhome"; Dir = $UserHomeScope }
     )) {
         if ($BasePair.Dir -and (Test-Path -LiteralPath $BasePair.Dir -PathType Container)) {
             $BaseFull = [IO.Path]::GetFullPath($BasePair.Dir).TrimEnd('\', '/')
-            $Items = @(Get-ChildItem -LiteralPath $BasePair.Dir -Recurse -Force -File -ErrorAction SilentlyContinue | Sort-Object FullName)
-            foreach ($Item in $Items) {
+            # WSL's virtual disk is runtime state; observe the registration and .wslconfig separately.
+            $Items = if ($Spec.Live -and $BasePair.Prefix -eq "programdata") {
+                Get-ChildItem -LiteralPath $BasePair.Dir -Force | Where-Object { $_.Name -ne "wsl" } | ForEach-Object {
+                    if ($_.PSIsContainer) { Get-ChildItem -LiteralPath $_.FullName -Recurse -Force -File }
+                    else { $_ }
+                }
+            } else {
+                Get-ChildItem -LiteralPath $BasePair.Dir -Recurse -Force -File
+            }
+            foreach ($Item in ($Items | Sort-Object FullName)) {
                 $Full = [IO.Path]::GetFullPath($Item.FullName)
                 $Rel = $Full.Substring($BaseFull.Length).TrimStart('\', '/').Replace('\', '/')
                 $UserFiles["$($BasePair.Prefix)/$Rel"] = (Get-FileSha256 $Full)
@@ -112,7 +173,7 @@ function Get-NodeProofInventory($Spec) {
     $NightTaskPresent = [bool](& $Spec.ProbeNightTask)
     $FirewallRules = @(& $Spec.ProbeFirewall | Sort-Object)
     $MachinePath = [string](& $Spec.ProbeMachinePath)
-    $WslDistroPresent = [bool](& $Spec.ProbeWslDistro)
+    $WslVersion = [int](& $Spec.ProbeWslVersion)
 
     return [ordered]@{
         captured = $true
@@ -130,7 +191,8 @@ function Get-NodeProofInventory($Spec) {
         machine_path = $MachinePath
         sshd_config_sha256 = $SshdSha
         wslconfig_sha256 = $WslConfigSha
-        wsl_distro_present = $WslDistroPresent
+        wsl_distro_present = ($WslVersion -gt 0)
+        wsl_distro_version = $WslVersion
         preserved_files = $UserFiles
     }
 }
@@ -151,7 +213,7 @@ function Compare-NodeProofInventory($Pre, $Post) {
         "node_record_present", "state_root_present", "node_state_present",
         "link_root_present", "link_bin_present", "job_user_present",
         "night_task_present", "machine_path", "sshd_config_sha256",
-        "wslconfig_sha256", "wsl_distro_present"
+        "wslconfig_sha256", "wsl_distro_present", "wsl_distro_version"
     )
     foreach ($Key in $ScalarKeys) {
         $PreHas = if ($Pre -is [Collections.IDictionary]) { $Pre.Contains($Key) } else { $null -ne $Pre.PSObject.Properties[$Key] }
@@ -237,6 +299,8 @@ function Test-NodeProofRecord($Record) {
     if ((Get-FieldValue $Record "schema") -ne 1) {
         $Errors.Add("unsupported or missing proof schema (expected 1)")
     }
+    $ProofMode = [string](Get-FieldValue $Record "mode")
+    if ($ProofMode -notin @("fixture", "run")) { $Errors.Add("proof mode must be fixture or run") }
     $VersionTag = [string](Get-FieldValue $Record "version")
     $CleanVer = $VersionTag.TrimStart("v")
     if ($CleanVer -notmatch '^\d+\.\d+\.\d+(?:[-+][A-Za-z0-9._-]+)?$') {
@@ -341,6 +405,11 @@ function Test-NodeProofRecord($Record) {
             if (-not $HttpUrl -or $HttpUrl -notmatch '^http://127\.0\.0\.1:\d+/v1/models$' -or $Fields["url"] -ne $HttpUrl) {
                 $Errors.Add("service health http_url '$HttpUrl' must be loopback /v1/models matching status url '$($Fields['url'])'")
             }
+            $InstalledSha = [string](Get-FieldValue $Health "installed_engine_sha256")
+            $ArchiveExeSha = [string](Get-FieldValue $Health "archive_engine_sha256")
+            if ($InstalledSha -notmatch '^[0-9a-f]{64}$' -or $InstalledSha -ne $ArchiveExeSha) {
+                $Errors.Add("installed engine executable SHA-256 does not match the release archive member")
+            }
             $BodyRaw = [string](Get-FieldValue $Health "http_body")
             if (-not $BodyRaw) {
                 $Errors.Add("service health http_body is empty (real /v1/models JSON response required)")
@@ -350,6 +419,10 @@ function Test-NodeProofRecord($Record) {
                     $Models = @(Get-FieldValue $Parsed "data")
                     if ($Models.Count -lt 1 -or -not [string](Get-FieldValue $Models[0] "id")) {
                         $Errors.Add("service health /v1/models response has no model entry in data[].id")
+                    }
+                    if ($ProofMode -eq "fixture" -and
+                        [string](Get-FieldValue $Models[0] "artifact_sha256") -ne $InstalledSha) {
+                        $Errors.Add("fixture HTTP response does not identify the installed engine executable")
                     }
                 } catch {
                     $Errors.Add("service health http_body is not valid JSON")
@@ -394,7 +467,13 @@ function Test-NodeProofRecord($Record) {
                 $Errors.Add("wsl_import probe exec_exit_code must be 0, got '$(Get-FieldValue $Wsl 'exec_exit_code')'")
             }
             $ExecOut = [string](Get-FieldValue $Wsl "exec_output")
-            if (-not $ExecOut -or $ExecOut.Trim() -ne "ragon-wsl-ok:$ActualTarSha") {
+            $ImportEvidence = [string](Get-FieldValue $Wsl "import_output")
+            if ($ImportEvidence -cne "TG99-1 WSL import staged SHA-256: $ActualTarSha") {
+                $Errors.Add("WSL proof must record the staged tarball hash from the successful import")
+            }
+            if ($ProofMode -eq "run") {
+                if ($ExecOut.Trim() -cne "Linux") { $Errors.Add("live WSL probe must report the distro kernel name Linux") }
+            } elseif (-not $ExecOut -or $ExecOut.Trim() -ne "ragon-wsl-ok:$ActualTarSha") {
                 $Errors.Add("wsl_import probe exec_output must confirm imported artifact digest 'ragon-wsl-ok:<sha256>'")
             }
         }
@@ -416,11 +495,20 @@ function Test-NodeProofRecord($Record) {
         if ($null -eq $FailExit -or [int]$FailExit -eq 0) {
             $Errors.Add("induced_failure install must fail with non-zero exit_code, got '$FailExit'")
         }
-        if (-not [string](Get-FieldValue $Failure "error_message")) {
-            $Errors.Add("induced_failure.error_message must record the failure diagnostic")
+        $FailureOutput = [string](Get-FieldValue $Failure "error_message")
+        $HasDiagnostic = if ($ProofMode -eq "run") {
+            [bool](Get-LiveFailureDiagnostic $FailureOutput)
+        } else {
+            $FailureOutput -match 'sshd -t rejected it \(255\): sshd -t induced syntax failure'
+        }
+        if ((Get-FieldValue $Failure "fault_reached") -ne $true -or -not $HasDiagnostic) {
+            $Errors.Add("induced_failure must reach sshd -t and propagate the injected diagnostic")
         }
         $PreInv = Get-FieldValue $Failure "pre_inventory"
         $PostInv = Get-FieldValue $Failure "post_inventory"
+        if ((Get-FieldValue $PreInv "wsl_distro_present") -ne $true -or (Get-FieldValue $PreInv "wsl_distro_version") -ne 2) {
+            $Errors.Add("rollback baseline must retain the pre-existing Ragon WSL 2 distribution")
+        }
         $PreFilesObj = Get-FieldValue $PreInv "preserved_files"
         $PreCount = 0
         if ($null -ne $PreFilesObj) {
@@ -520,7 +608,7 @@ function New-SyntheticNodeRelease([string]$Dir, [string]$Version, [string]$FitSo
 # Runs a self-contained fixture exercise of `install.ps1 -Role node -Source <assets>` (with a real
 # loopback HTTP `/v1/models` health listener, recorded WSL2 import + probe, and an induced
 # mid-install failure verifying pre-/post-install inventory and user data survival).
-function Invoke-NodeProofFixture([string]$InstallerPath, [string]$FitFixturesDir, [string]$Version, [string]$WorkDir) {
+function Invoke-NodeProofFixture([string]$InstallerPath, [string]$FitFixturesDir, [string]$Version, [string]$WorkDir, [switch]$CheckRollbackControls) {
     $CleanRoot = $false
     if (-not $WorkDir) {
         $WorkDir = Join-Path ([IO.Path]::GetTempPath()) ("ragon-node-proof-" + [Guid]::NewGuid().ToString("N"))
@@ -537,12 +625,12 @@ function Invoke-NodeProofFixture([string]$InstallerPath, [string]$FitFixturesDir
         $Listener.Start()
         $Port = ([System.Net.IPEndPoint]$Listener.LocalEndpoint).Port
         $EngineName = "ragon-engine-$($Rel.CleanVersion)-windows-gfx1151.zip"
-        $EngineSha = $Rel.Files[$EngineName]
-        $ModelsPayload = "{`"object`":`"list`",`"data`":[{`"id`":`"RadixArk/Qwen3.8-27B-NVFP4`",`"owned_by`":`"ragon-engine`",`"max_model_len`":131072,`"artifact_sha256`":`"$EngineSha`"}]}"
+        $EngineZipPath = Join-Path $Rel.AssetsDir $EngineName
+        $PositiveStateFile = Join-Path $WorkDir "positive\host-state.json"
         $StopServer = [Threading.ManualResetEventSlim]::new($false)
         $ServerPS = [PowerShell]::Create()
         [void]$ServerPS.AddScript({
-            param($Listener, $Payload, $StopEvent)
+            param($Listener, $StateFile, $StopEvent)
             while (-not $StopEvent.IsSet) {
                 if (-not $Listener.Pending()) {
                     Start-Sleep -Milliseconds 15
@@ -559,7 +647,21 @@ function Invoke-NodeProofFixture([string]$InstallerPath, [string]$FitFixturesDir
                             $Hdr = $Reader.ReadLine()
                             if ($null -eq $Hdr -or $Hdr -eq "") { break }
                         }
-                        $Status = if ($ReqLine -match '^GET /v1/models ') { "200 OK" } else { "404 Not Found" }
+                        $Status = "404 Not Found"
+                        $Payload = '{}'
+                        if ($ReqLine -match '^GET /v1/models ') {
+                            $Status = "503 Service Unavailable"
+                            if (Test-Path -LiteralPath $StateFile -PathType Leaf) {
+                                $Service = Get-Content -LiteralPath $StateFile -Raw | ConvertFrom-Json
+                                if ($Service.ServiceInstalled -and $Service.ServiceRunning -and $Service.EnginePath -and
+                                    (Test-Path -LiteralPath $Service.EnginePath -PathType Leaf)) {
+                                    $Sha = (Get-FileHash -Algorithm SHA256 -LiteralPath $Service.EnginePath).Hash.ToLowerInvariant()
+                                    $Payload = @{ object = "list"; data = @(@{ id = "RadixArk/Qwen3.8-27B-NVFP4"; artifact_sha256 = $Sha }) } |
+                                        ConvertTo-Json -Compress -Depth 4
+                                    $Status = "200 OK"
+                                }
+                            }
+                        }
                         $BodyBytes = [Text.Encoding]::UTF8.GetBytes($Payload)
                         $Header = "HTTP/1.1 $Status`r`nContent-Type: application/json`r`nContent-Length: $($BodyBytes.Length)`r`nConnection: close`r`n`r`n"
                         $HeaderBytes = [Text.Encoding]::ASCII.GetBytes($Header)
@@ -571,7 +673,7 @@ function Invoke-NodeProofFixture([string]$InstallerPath, [string]$FitFixturesDir
                     }
                 } catch { }
             }
-        }).AddArgument($Listener).AddArgument($ModelsPayload).AddArgument($StopServer)
+        }).AddArgument($Listener).AddArgument($PositiveStateFile).AddArgument($StopServer)
         $ServerAsync = $ServerPS.BeginInvoke()
 
         try {
@@ -580,6 +682,7 @@ function Invoke-NodeProofFixture([string]$InstallerPath, [string]$FitFixturesDir
             # hash, WSL staging, node placement, health probe and rollback path in install.ps1 runs.
             $RawInstaller = Get-Content -LiteralPath $InstallerPath -Raw
             $Patched = [regex]::Replace($RawInstaller, '(?m)^\$ReleaseKeys = [^\r\n]*', "`$ReleaseKeys = @('$($Rel.PublicKey)')")
+            $Patched = Add-WslImportEvidence $Patched
             $Patched = $Patched.Replace('$Build = [Environment]::OSVersion.Version.Build', '$Build = 26100')
             $Patched = [regex]::Replace($Patched, '(?m)^(\s*\$Elevated = )[^\r\n]+', '${1}$$true')
 
@@ -621,7 +724,7 @@ function Invoke-NodeProofFixture([string]$InstallerPath, [string]$FitFixturesDir
 '@
                 "Invoke-FitCheck" = @'
 {
-    $Text = (& (Join-Path $PSHOME "pwsh") -NoProfile -File $Path -Json 2>$null) -join "`n"
+    $Text = (& (Get-ProofShell) -NoProfile -ExecutionPolicy Bypass -File $Path -Json 2>$null) -join "`n"
     if ($LASTEXITCODE -ne 0) { return $null }
     return ($Text | ConvertFrom-Json)
 }
@@ -698,7 +801,7 @@ $NodeTools = @{
         }
         $NodeTrustedAlso = @("S-1-5-32-544")
         $NodeHooks = $global:RagonProofHost.NodeHooks
-        
+
 '@
             $Patched = $Patched.Substring(0, $StartIdx) + $HostBinding + $Patched.Substring($EndIdx)
             $Patched = $Patched.Replace('@([Security.Principal.WindowsIdentity]::GetCurrent().User.Value) +', '@("S-1-5-32-544") +')
@@ -758,8 +861,7 @@ $NodeTools = @{
                 }.GetNewClosure()
                 & $SaveHostState
 
-                $PwshBin = Join-Path $PSHOME "pwsh"
-                if (-not (Test-Path -LiteralPath $PwshBin)) { $PwshBin = (Get-Command powershell -CommandType Application | Select-Object -First 1).Source }
+                $PwshBin = Get-ProofShell
 
                 $MakeShim = {
                     param([string]$Name, [string]$BodyText)
@@ -784,8 +886,20 @@ exit 0
                 $IcaclsTool = & $MakeShim "icacls-shim" $IcaclsBody
 
                 $SshdBody = @'
-$State = Get-Content -LiteralPath "__STATE_FILE__" -Raw | ConvertFrom-Json
-if ($State.InduceFailOn -eq "sshd") { Write-Output "sshd -t induced syntax failure"; exit 255 }
+$Path = "__STATE_FILE__"
+$State = Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json
+if ($args[0] -eq "-t" -and $args[1] -eq "-f" -and
+    $State.ServiceInstalled -and $State.InduceFailOn -in @("sshd", "web-restore")) {
+    $Advert = Join-Path (Split-Path -Parent $Path) "ProgramData\Ragon\web\.config\dreamference\node-advertise.json"
+    if (-not (Test-Path -LiteralPath $Advert -PathType Leaf)) { exit 1 }
+    if ($State.InduceFailOn -eq "web-restore") {
+        [IO.File]::Delete($Advert)
+        [void][IO.Directory]::CreateDirectory($Advert)
+    }
+    [IO.File]::WriteAllText("$Path.sshd-reached", "sshd -t")
+    Write-Output "sshd -t induced syntax failure"
+    exit 255
+}
 exit 0
 '@.Replace("__STATE_FILE__", $StateFile)
                 $SshdTool = & $MakeShim "sshd-shim" $SshdBody
@@ -859,7 +973,11 @@ if ($args[0] -eq "server" -and $args[1] -eq "status") {
     if ($State.ServiceInstalled -and $State.ServiceRunning -and $State.EnginePath -and (Test-Path -LiteralPath $State.EnginePath)) {
         try {
             $Resp = Invoke-WebRequest -Uri "http://127.0.0.1:$Port/v1/models" -UseBasicParsing -TimeoutSec 3
-            if ([int]$Resp.StatusCode -eq 200) { $ProbeText = "ok"; $Code = 0 } else { $ProbeText = "http $([int]$Resp.StatusCode)" }
+            $Model = ($Resp.Content | ConvertFrom-Json).data[0]
+            $InstalledSha = (Get-FileHash -Algorithm SHA256 -LiteralPath $State.EnginePath).Hash.ToLowerInvariant()
+            if ([int]$Resp.StatusCode -eq 200 -and $Model.artifact_sha256 -eq $InstalledSha) {
+                $ProbeText = "ok"; $Code = 0
+            }
         } catch { $ProbeText = "no answer" }
     }
     $SupState = if ($Code -eq 0) { "healthy" } else { "stopped" }
@@ -981,7 +1099,7 @@ exit 0
                     ProbeNightTask = { & $ReadDiskState; [bool]$HostState.NightTask }.GetNewClosure()
                     ProbeFirewall = { & $ReadDiskState; @($HostState.Firewall) }.GetNewClosure()
                     ProbeMachinePath = { [string]$HostState.MachinePath }.GetNewClosure()
-                    ProbeWslDistro = { & $ReadDiskState; [bool]$HostState.WslDistros.ContainsKey("Ragon") }.GetNewClosure()
+                    ProbeWslVersion = { & $ReadDiskState; [int]$HostState.WslDistros["Ragon"].version }.GetNewClosure()
                 }
             }
 
@@ -1034,41 +1152,55 @@ exit 0
             $PosRun = Invoke-PatchedInstaller $PositiveHost $Patched $Rel.AssetsDir $Rel.CleanVersion $Port
 
             $NodeStateDir = Join-Path $PositiveHost.ProgramData "Ragon\node"
-            $StatusLines = & $PositiveHost.RagonTool "server" "status" "--name" "ragon-node" "--state-dir" $NodeStateDir "--port" "$Port" 2>&1 | Out-String
-            $StatusCode = $LASTEXITCODE
+            $Status = Invoke-ProofCommand $PositiveHost.RagonTool @("server", "status", "--name", "ragon-node", "--state-dir", $NodeStateDir, "--port", "$Port")
 
             $HttpUrl = "http://127.0.0.1:$Port/v1/models"
             $HttpResp = Invoke-WebRequest -Uri $HttpUrl -UseBasicParsing -TimeoutSec 3
             $HttpCode = [int]$HttpResp.StatusCode
             $HttpBody = [string]$HttpResp.Content
 
-            $WslExecOut = (& $PositiveHost.WslTool "-d" "Ragon" "--exec" "ragon-wsl-probe" 2>&1 | Out-String).Trim()
-            $WslExecCode = $LASTEXITCODE
+            $WslProbe = Invoke-ProofCommand $PositiveHost.WslTool @("-d", "Ragon", "--exec", "ragon-wsl-probe")
             $WslInfo = $PositiveHost.HostState.WslDistros["Ragon"]
 
-            # --- Exercise B: Induced installation error over pre-existing user data + pre-/post-inventory diff ---
-            $FailHost = New-FixtureHost (Join-Path $WorkDir "failure") $Rel.Keygen $Port "sshd"
-            # Seed pre-existing kept user data (weights + user node-advertise choice) so rollback proves
-            # both removal of everything the failed attempt placed and preservation of existing user data.
-            $PreModelsDir = Join-Path $FailHost.ProgramData "Ragon\models"
-            New-Item -ItemType Directory -Force -Path $PreModelsDir | Out-Null
-            [IO.File]::WriteAllText((Join-Path $PreModelsDir "kept-weights.bin"), "existing-model-weights-do-not-touch")
-            $PreChoiceDir = Join-Path $FailHost.UserHome ".config\dreamference"
-            New-Item -ItemType Directory -Force -Path $PreChoiceDir | Out-Null
-            [IO.File]::WriteAllText((Join-Path $PreChoiceDir "node-advertise.json"), '{"advertise": true, "web": false}')
-            # Mark WSL distro already present on the failure host so phase 2 focuses on Install-RagonNode rollback,
-            # keeping pre-existing WSL state untouched.
-            $FailHost.HostState.WslDistros["Ragon"] = @{ dir = (Join-Path $FailHost.ProgramData "Ragon\wsl\Ragon"); version = 2; sha256 = $Rel.Files["ragon-wsl-amd64.tar.gz"] }
-            [IO.File]::WriteAllText($FailHost.StateFile, ([ordered]@{
-                ServiceInstalled = $false; ServiceRunning = $false; ServicePort = $Port; ServiceStateDir = ""
-                EnginePath = ""; NightTask = $false; Firewall = @(); WslDistros = $FailHost.HostState.WslDistros
-                InduceFailOn = "sshd"
-            } | ConvertTo-Json -Compress -Depth 5))
-            [IO.File]::WriteAllText((Join-Path $FailHost.UserHome ".wslconfig"), "[wsl2]`r`nmemory=8GB`r`nnetworkingMode=mirrored`r`n")
+            function Invoke-FixtureRollback([string]$Fault, [switch]$PriorAdvert, [switch]$NewWebHome) {
+                $FailHost = New-FixtureHost (Join-Path $WorkDir "failure-$Fault-$NewWebHome") $Rel.Keygen $Port $Fault
+                $PreModelsDir = Join-Path $FailHost.ProgramData "Ragon\models"
+                $PreChoiceDir = Join-Path $FailHost.UserHome ".config\dreamference"
+                $PreWebHome = Join-Path $FailHost.ProgramData "Ragon\web"
+                $PreWebConfig = Join-Path $PreWebHome ".config\dreamference"
+                New-Item -ItemType Directory -Force -Path $PreModelsDir, $PreChoiceDir | Out-Null
+                [IO.File]::WriteAllText((Join-Path $PreModelsDir "kept-weights.bin"), "existing-model-weights-do-not-touch")
+                [IO.File]::WriteAllText((Join-Path $PreChoiceDir "node-advertise.json"), '{"advertise": true, "web": false}')
+                if (-not $NewWebHome) {
+                    New-Item -ItemType Directory -Force -Path $PreWebHome | Out-Null
+                    [IO.File]::WriteAllText((Join-Path $PreWebHome "kept-web-setting.txt"), "preserve web setting")
+                }
+                if ($PriorAdvert) {
+                    New-Item -ItemType Directory -Force -Path $PreWebConfig | Out-Null
+                    [IO.File]::WriteAllText((Join-Path $PreWebConfig "node-advertise.json"), '{"advertise": true, "web": false}')
+                }
+                $FailHost.HostState.WslDistros["Ragon"] = @{ dir = (Join-Path $FailHost.ProgramData "Ragon\wsl\Ragon"); version = 2; sha256 = $Rel.Files["ragon-wsl-amd64.tar.gz"] }
+                [IO.File]::WriteAllText($FailHost.StateFile, ([ordered]@{
+                    ServiceInstalled = $false; ServiceRunning = $false; ServicePort = $Port; ServiceStateDir = ""
+                    EnginePath = ""; NightTask = $false; Firewall = @(); WslDistros = $FailHost.HostState.WslDistros
+                    InduceFailOn = $Fault
+                } | ConvertTo-Json -Compress -Depth 5))
+                [IO.File]::WriteAllText((Join-Path $FailHost.UserHome ".wslconfig"), "[wsl2]`r`nmemory=8GB`r`nnetworkingMode=mirrored`r`n")
 
-            $PreInventory = Get-NodeProofInventory $FailHost
-            $FailRun = Invoke-PatchedInstaller $FailHost $Patched $Rel.AssetsDir $Rel.CleanVersion $Port
-            $PostInventory = Get-NodeProofInventory $FailHost
+                $Pre = Get-NodeProofInventory $FailHost
+                $Run = Invoke-PatchedInstaller $FailHost $Patched $Rel.AssetsDir $Rel.CleanVersion $Port
+                return [ordered]@{
+                    skipped = $false
+                    induced_error = "sshd -t configuration validation failure after service, account, junction, PATH and timer setup"
+                    fault_reached = (Test-Path -LiteralPath "$($FailHost.StateFile).sshd-reached" -PathType Leaf)
+                    exit_code = $Run.ExitCode
+                    error_message = $Run.Error
+                    pre_inventory = $Pre
+                    post_inventory = (Get-NodeProofInventory $FailHost)
+                    web_home_present = (Test-Path -LiteralPath $PreWebHome)
+                    web_config_present = (Test-Path -LiteralPath (Join-Path $PreWebHome ".config"))
+                }
+            }
 
             $Bundle = [ordered]@{
                 schema = 1
@@ -1087,12 +1219,14 @@ exit 0
                     exit_code = $PosRun.ExitCode
                     service_health = [ordered]@{
                         skipped = $false
-                        status_exit_code = $StatusCode
-                        status_output = $StatusLines.Trim()
+                        status_exit_code = $Status.ExitCode
+                        status_output = $Status.Output
                         http_url = $HttpUrl
                         http_status = $HttpCode
                         http_body = $HttpBody
-                        engine_artifact_sha256 = $EngineSha
+                        engine_artifact_sha256 = (Get-FileSha256 $EngineZipPath)
+                        archive_engine_sha256 = (Get-ArchiveEngineSha256 $EngineZipPath)
+                        installed_engine_sha256 = (Get-FileSha256 $PositiveHost.HostState.EnginePath)
                     }
                     wsl_import = [ordered]@{
                         skipped = $false
@@ -1100,17 +1234,18 @@ exit 0
                         distro = "Ragon"
                         wsl_version = [int]$WslInfo.version
                         tarball_sha256 = [string]$WslInfo.sha256
-                        exec_exit_code = $WslExecCode
-                        exec_output = $WslExecOut
+                        import_output = (Get-WslImportEvidence $PosRun.Output)
+                        exec_exit_code = $WslProbe.ExitCode
+                        exec_output = $WslProbe.Output
                     }
                 }
-                induced_failure = [ordered]@{
-                    skipped = $false
-                    induced_error = "sshd -t configuration validation failure after service, account, junction, PATH and timer setup"
-                    exit_code = $FailRun.ExitCode
-                    error_message = $FailRun.Error
-                    pre_inventory = $PreInventory
-                    post_inventory = $PostInventory
+                induced_failure = (Invoke-FixtureRollback "sshd")
+            }
+            if ($CheckRollbackControls) {
+                $Bundle.rollback_controls = @{
+                    early_failure = (Invoke-FixtureRollback "server-install")
+                    restore_error = (Invoke-FixtureRollback "web-restore" -PriorAdvert)
+                    new_home = (Invoke-FixtureRollback "sshd" -NewWebHome)
                 }
             }
             return $Bundle
@@ -1146,10 +1281,59 @@ function Invoke-NodeProofChecks([string]$InstallerPath, [string]$FitFixturesDir,
         }
     }
 
-    $BaselineRaw = Invoke-NodeProofFixture $InstallerPath $FitFixturesDir $Version ""
+    $BaselineRaw = Invoke-NodeProofFixture $InstallerPath $FitFixturesDir $Version "" -CheckRollbackControls
     $Base = Clone-ProofRecord $BaselineRaw
     $V0 = Test-NodeProofRecord $Base
     & $Assert "baseline fixture bundle passes release-artifact proof harness" ([bool]$V0.ok) ($V0.errors -join "; ")
+    $Controls = $BaselineRaw.rollback_controls
+    $WebSetting = "programdata/web/kept-web-setting.txt"
+    $WebAdvert = "programdata/web/.config/dreamference/node-advertise.json"
+    $Before = $BaselineRaw.induced_failure.pre_inventory.preserved_files
+    $After = $BaselineRaw.induced_failure.post_inventory.preserved_files
+    & $Assert "rollback keeps the existing web directory and settings and removes its new advert" (
+        $Before.Contains($WebSetting) -and $After[$WebSetting] -eq $Before[$WebSetting] -and
+        $BaselineRaw.induced_failure.web_home_present -and -not $BaselineRaw.induced_failure.web_config_present -and
+        -not $After.Contains($WebAdvert))
+
+    $M = Clone-ProofRecord $BaselineRaw
+    $M.induced_failure = Clone-ProofRecord $Controls.early_failure
+    $V = Test-NodeProofRecord $M
+    & $Assert "unrelated installer failure with unchanged inventory fails the rollback proof" (
+        ($M.induced_failure.error_message -match "induced supervisor install failure") -and
+        $M.induced_failure.exit_code -ne 0 -and -not $M.induced_failure.fault_reached -and
+        @(Compare-NodeProofInventory $M.induced_failure.pre_inventory $M.induced_failure.post_inventory).Count -eq 0 -and
+        -not $V.ok -and (($V.errors -join " ") -match "propagate the injected diagnostic")) ($V.errors -join "; ")
+
+    $Restore = $Controls.restore_error
+    & $Assert "web restore error is reported and node uninstall still runs" (
+        $Restore.fault_reached -and ($Restore.error_message -match "web state could not be restored") -and
+        -not $Restore.post_inventory.service_present -and -not $Restore.post_inventory.job_user_present -and
+        -not $Restore.post_inventory.program_root_present -and -not $Restore.post_inventory.link_root_present
+    ) $Restore.error_message
+
+    $M = Clone-ProofRecord $BaselineRaw
+    $M.induced_failure = Clone-ProofRecord $Controls.new_home
+    $V = Test-NodeProofRecord $M
+    & $Assert "rollback removes an entirely new web home" ($V.ok -and -not $Controls.new_home.web_home_present) ($V.errors -join "; ")
+
+    $Live = Clone-ProofRecord $BaselineRaw
+    $Live.mode = "run"
+    $Live.install.wsl_import.exec_output = "Linux"
+    $Live.induced_failure.error_message = "sshd -t rejected it (255): line 1: Bad configuration option: TG99InvalidDirective"
+    $V = Test-NodeProofRecord $Live
+    & $Assert "live record contract accepts observed import, kernel probe and sshd diagnostic" $V.ok ($V.errors -join "; ")
+
+    $Live.install.wsl_import.exec_output = "ragon-wsl-ok:$($Live.install.wsl_import.tarball_sha256)"
+    $V = Test-NodeProofRecord $Live
+    & $Assert "host-supplied digest echoed by live probe fails" (
+        -not $V.ok -and (($V.errors -join " ") -match "kernel name Linux")) ($V.errors -join "; ")
+
+    $Live.install.wsl_import.exec_output = "Linux"
+    $Live.induced_failure.post_inventory.wsl_distro_present = $false
+    $Live.induced_failure.post_inventory.wsl_distro_version = 0
+    $V = Test-NodeProofRecord $Live
+    & $Assert "loss of the pre-existing live WSL registration fails" (
+        -not $V.ok -and (($V.errors -join " ") -match "inventory drift on 'wsl_distro_version'")) ($V.errors -join "; ")
 
     # Service health negative cases: missing, skipped, non-200 HTTP, empty/non-JSON/empty-models body,
     # non-zero status exit, unhealthy supervisor state, failed probe, mismatched engine SHA-256.
@@ -1189,6 +1373,19 @@ function Invoke-NodeProofChecks([string]$InstallerPath, [string]$FitFixturesDir,
     $V = Test-NodeProofRecord $M
     & $Assert "service health bound to wrong engine artifact SHA-256 fails" ((-not $V.ok) -and (($V.errors -join " ") -match "engine_artifact_sha256")) ($V.errors -join "; ")
 
+    $M = Clone-ProofRecord $BaselineRaw
+    $Body = $M.install.service_health.http_body | ConvertFrom-Json
+    $Body.data[0].artifact_sha256 = ("0" * 64)
+    $M.install.service_health.http_body = $Body | ConvertTo-Json -Compress -Depth 4
+    $V = Test-NodeProofRecord $M
+    & $Assert "wrong HTTP response artifact fails even with the correct archive digest" (
+        -not $V.ok -and (($V.errors -join " ") -match "fixture HTTP response does not identify")) ($V.errors -join "; ")
+
+    $M = Clone-ProofRecord $BaselineRaw; $M.install.service_health.installed_engine_sha256 = ("0" * 64)
+    $V = Test-NodeProofRecord $M
+    & $Assert "wrong installed engine executable fails" (
+        -not $V.ok -and (($V.errors -join " ") -match "installed engine executable SHA-256")) ($V.errors -join "; ")
+
     # WSL import negative cases: missing, skipped, imported=false, wrong WSL version, wrong tarball SHA-256,
     # non-zero in-distro probe exit, mismatched probe output.
     $M = Clone-ProofRecord $BaselineRaw; $M.install.PSObject.Properties.Remove("wsl_import")
@@ -1216,6 +1413,11 @@ function Invoke-NodeProofChecks([string]$InstallerPath, [string]$FitFixturesDir,
     $M = Clone-ProofRecord $BaselineRaw; $M.install.wsl_import.exec_exit_code = 5
     $V = Test-NodeProofRecord $M
     & $Assert "failing WSL in-distro probe fails" ((-not $V.ok) -and (($V.errors -join " ") -match "exec_exit_code must be 0")) ($V.errors -join "; ")
+
+    $M = Clone-ProofRecord $BaselineRaw; $M.install.wsl_import.import_output = ""
+    $V = Test-NodeProofRecord $M
+    & $Assert "missing successful staged WSL import evidence fails" (
+        -not $V.ok -and (($V.errors -join " ") -match "record the staged tarball hash")) ($V.errors -join "; ")
 
     $M = Clone-ProofRecord $BaselineRaw; $M.install.wsl_import.exec_output = "ragon-wsl-ok:wrong"
     $V = Test-NodeProofRecord $M
@@ -1331,137 +1533,184 @@ if ($MyInvocation.InvocationName -ne ".") {
             Write-Error "-Mode run requires -Assets pointing to a release artifact directory"
             exit 2
         }
-        # Live disposable Windows 11 node execution entry point for TG99-2 (#317): signs a disposable
-        # copy of $Assets if unsigned, runs positive install + HTTP /v1/models health + WSL2 import
-        # check, uninstalls, runs an induced-failure install over seeded user data with pre-/post-
-        # inventory comparison, writes -RecordPath, and grades it with Test-NodeProofRecord.
-        $RunWork = if ($Work) { $Work } else { Join-Path ([IO.Path]::GetTempPath()) ("ragon-tg99-run-" + [Guid]::NewGuid().ToString("N")) }
+        if (-not $RecordPath) { throw "-Mode run requires -RecordPath for the TG99-2 evidence" }
+        # Use a disposable, elevated x64 Windows 11 host with WSL and VirtualMachinePlatform
+        # enabled (and rebooted), OpenSSH Server installed, and no existing Ragon service or distro.
+        # Place complete model, drafter and sparse-head snapshots in the node's models directory.
+        $StateRoot = Join-Path $env:ProgramData "Ragon"
+        $Models = Join-Path $StateRoot "models"
+        foreach ($Model in @("Qwen3.8-27B-NVFP4", "qwen3.8-27b-dflash2-nvfp4-scalesearch", "qwen3.8-27b-sparse-head")) {
+            $Path = Join-Path $Models $Model
+            if (-not (Test-Path -LiteralPath $Path -PathType Container) -or
+                -not (Get-ChildItem -LiteralPath $Path -File -Recurse | Select-Object -First 1)) {
+                throw "Stage the complete model, drafter and sparse-head snapshots before -Mode run. Missing files under $Path"
+            }
+        }
+        foreach ($Feature in @("Microsoft-Windows-Subsystem-Linux", "VirtualMachinePlatform")) {
+            if ((Get-WindowsOptionalFeature -Online -FeatureName $Feature).State -ne "Enabled") {
+                throw "Enable $Feature and reboot the disposable Windows host before running the proof"
+            }
+        }
+        if (-not (Test-Path -LiteralPath (Join-Path $env:SystemRoot "System32\OpenSSH\sshd.exe")) -and
+            -not (Get-Command sshd.exe -CommandType Application -ErrorAction SilentlyContinue)) {
+            throw "OpenSSH Server is required to exercise sshd -t rollback"
+        }
+        foreach ($Override in @("RAGON_NODE_PROGRAM_FILES", "RAGON_NODE_PROGRAM_DATA", "RAGON_NODE_LINK_ROOT",
+                                 "RAGON_NODE_SSHD_CONFIG", "RAGON_WSLCONFIG_HOME", "RAGON_FIT_FIXTURES")) {
+            if ([Environment]::GetEnvironmentVariable($Override)) { throw "Clear $Override before running the live proof" }
+        }
+        $ProgramRoot = Join-Path $env:ProgramFiles "Ragon"
+        $LinkRoot = Join-Path $env:SystemDrive "Ragon"
+        if ((Get-RagonWslVersion) -or (Test-Path -LiteralPath $ProgramRoot) -or (Test-Path -LiteralPath $LinkRoot) -or
+            (Get-Service -Name "ragon-node" -ErrorAction SilentlyContinue) -or
+            (Get-LocalUser -Name "RagonJob" -ErrorAction SilentlyContinue)) {
+            throw "Start the proof on a disposable host with no existing Ragon node or WSL registration"
+        }
+
+        $WorkParent = if ($Work) { [IO.Path]::GetFullPath($Work) } else { [IO.Path]::GetTempPath() }
+        $RunWork = Join-Path $WorkParent ("ragon-tg99-run-" + [Guid]::NewGuid().ToString("N"))
         New-Item -ItemType Directory -Force -Path $RunWork | Out-Null
         $CleanVer = $Version.TrimStart("v")
-        $ReleaseDir = Join-Path $RunWork "release"
-        New-Item -ItemType Directory -Force -Path $ReleaseDir | Out-Null
-        Copy-Item -Path (Join-Path $Assets "*") -Destination $ReleaseDir -Force
-        $Keygen = (Get-Command ssh-keygen.exe -ErrorAction Stop).Source
-        $Key = Join-Path $RunWork "drill-key"
-        cmd /c "`"$Keygen`" -q -t ed25519 -N `"`" -C tg99-drill -f `"$Key`"" | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw "ssh-keygen could not create drill key" }
-        Remove-Item -Force -ErrorAction SilentlyContinue -Path (Join-Path $ReleaseDir "SHA256SUMS"), (Join-Path $ReleaseDir "SHA256SUMS.sig")
-        $Files = @(Get-ChildItem -LiteralPath $ReleaseDir -File | Sort-Object Name)
-        $RecordedFiles = [ordered]@{}
-        $Lines = foreach ($F in $Files) {
-            $Sha = Get-FileSha256 $F.FullName
-            $RecordedFiles[$F.Name] = $Sha
-            "$Sha  $($F.Name)"
-        }
-        $SumsText = ($Lines -join "`n") + "`n"
+        $ReleaseDir = (Resolve-Path -LiteralPath $Assets).Path
         $SumsPath = Join-Path $ReleaseDir "SHA256SUMS"
-        [IO.File]::WriteAllText($SumsPath, $SumsText)
-        & $Keygen -q -Y sign -n ragon-release -f $Key $SumsPath
-        if ($LASTEXITCODE -ne 0) { throw "ssh-keygen failed to sign SHA256SUMS" }
-        $Pub = (Get-Content -LiteralPath "$Key.pub" -Raw).Trim()
+        $SumsText = [IO.File]::ReadAllText($SumsPath)
+        $RecordedFiles = [ordered]@{}
+        foreach ($F in (Get-ChildItem -LiteralPath $ReleaseDir -File | Sort-Object Name)) {
+            if ($F.Name -notin @("SHA256SUMS", "SHA256SUMS.sig")) { $RecordedFiles[$F.Name] = Get-FileSha256 $F.FullName }
+        }
+        $EngineName = "ragon-engine-$CleanVer-windows-gfx1151.zip"
+        $ArchiveExeSha = Get-ArchiveEngineSha256 (Join-Path $ReleaseDir $EngineName)
         $DrillInstaller = Join-Path $RunWork "install-drill.ps1"
-        $InstText = [IO.File]::ReadAllText((Resolve-Path $Installer).Path)
-        [IO.File]::WriteAllText($DrillInstaller, ([regex]::Replace($InstText, '(?m)^\$ReleaseKeys = @\(.*\)\r?$', "`$ReleaseKeys = @('$Pub')")))
+        $InstText = [IO.File]::ReadAllText((Resolve-Path -LiteralPath $Installer).Path)
+        [IO.File]::WriteAllText($DrillInstaller, (Add-WslImportEvidence $InstText))
 
+        # In the failure phase the real sshd rejects this disposable config after native node setup
+        # reaches validation. The positive phase uses the host's normal configuration.
+        $FailureConfig = Join-Path $RunWork "invalid-sshd-config"
+        [IO.File]::WriteAllText($FailureConfig, "TG99InvalidDirective yes`n")
         $LiveSpec = @{
+            Live = $true
             ProgramFiles = $env:ProgramFiles
             ProgramData = $env:ProgramData
-            LinkRoot = (Join-Path $env:SystemDrive "Ragon")
+            LinkRoot = $LinkRoot
             UserHome = $env:USERPROFILE
-            SshdConfig = (Join-Path $env:ProgramData "ssh\sshd_config")
+            SshdConfig = $FailureConfig
             ProbeService = { [bool](Get-Service -Name "ragon-node" -ErrorAction SilentlyContinue) }
             ProbeJobUser = { [bool](Get-LocalUser -Name "RagonJob" -ErrorAction SilentlyContinue) }
             ProbeNightTask = { [bool](Get-ScheduledTask -TaskPath "\" -TaskName "Ragon-Night-Shift" -ErrorAction SilentlyContinue) }
             ProbeFirewall = { @(Get-NetFirewallRule -Name "Ragon-Node-ragon-node-*" -ErrorAction SilentlyContinue | ForEach-Object { $_.Name }) }
             ProbeMachinePath = { [string]([Microsoft.Win32.Registry]::LocalMachine.OpenSubKey("SYSTEM\CurrentControlSet\Control\Session Manager\Environment", $false).GetValue("Path", "", [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)) }
-            ProbeWslDistro = {
-                $Names = @(Get-ChildItem "HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss" -ErrorAction SilentlyContinue | ForEach-Object { (Get-ItemProperty -Path $_.PSPath).DistributionName })
-                return ($Names -contains "Ragon")
-            }
+            ProbeWslVersion = { Get-RagonWslVersion }
         }
 
-        $env:RAGON_ENABLE_WSL = "1"
-        $PosOut = (& powershell -NoProfile -ExecutionPolicy Bypass -File $DrillInstaller -Role node -Source $ReleaseDir -Version $CleanVer 2>&1 | Out-String)
-        $PosCode = $LASTEXITCODE
-        $RagonBin = Join-Path $env:ProgramFiles "Ragon\current\bin\ragon.exe"
-        $NodeState = Join-Path $env:ProgramData "Ragon\node"
-        $StatusOut = (& $RagonBin server status --name ragon-node --state-dir $NodeState --port 8000 2>&1 | Out-String)
-        $StatusCode = $LASTEXITCODE
-        $HttpCode = 0; $HttpBody = ""
+        $WinPs = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
+        $WslExe = Join-Path $env:SystemRoot "System32\wsl.exe"
+        $InstallArgs = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $DrillInstaller, "-Role", "node",
+            "-Source", $ReleaseDir, "-Version", $CleanVer, "-NoApp", "-NoSandbox")
+        $SavedWsl = $env:RAGON_ENABLE_WSL
+        $SavedClient = $env:RAGON_INSTALL_DIR
         try {
-            $Resp = Invoke-WebRequest -Uri "http://127.0.0.1:8000/v1/models" -UseBasicParsing -TimeoutSec 5
-            $HttpCode = [int]$Resp.StatusCode; $HttpBody = [string]$Resp.Content
-        } catch { }
-        $WslTarSha = $RecordedFiles["ragon-wsl-amd64.tar.gz"]
-        $WslProbe = (& wsl.exe -d Ragon --exec /bin/sh -c "printf 'ragon-wsl-ok:%s\n' '$WslTarSha'" 2>&1 | Out-String).Trim()
-        $WslProbeCode = $LASTEXITCODE
-        & powershell -NoProfile -ExecutionPolicy Bypass -File $DrillInstaller -Role node -Uninstall -RemoveData | Out-Null
-        & wsl.exe --unregister Ragon 2>$null | Out-Null
+            $env:RAGON_INSTALL_DIR = Join-Path $RunWork "client-bin"
+            $env:RAGON_ENABLE_WSL = "1"
+            $Positive = Invoke-ProofCommand $WinPs $InstallArgs
+            if ($Positive.ExitCode -ne 0) { throw "The positive signed release install failed before proof collection (exit $($Positive.ExitCode))" }
 
-        # Seed user data for controlled failure + rollback inventory verification.
-        $SeedDir = Join-Path $env:ProgramData "Ragon\models"
-        New-Item -ItemType Directory -Force -Path $SeedDir | Out-Null
-        [IO.File]::WriteAllText((Join-Path $SeedDir "kept-user-data.bin"), "preserve-across-rollback")
-        $PreInv = Get-NodeProofInventory $LiveSpec
-        $BadZip = Join-Path $ReleaseDir "ragon-engine-$CleanVer-windows-gfx1151.zip"
-        $EmptyDir = Join-Path $RunWork "no-engine"
-        New-Item -ItemType Directory -Force -Path $EmptyDir | Out-Null
-        [IO.File]::WriteAllText((Join-Path $EmptyDir "readme.txt"), "missing ragon-serve.exe")
-        Remove-Item -Force -LiteralPath $BadZip
-        [IO.Compression.ZipFile]::CreateFromDirectory($EmptyDir, $BadZip)
-        $Lines2 = @(Get-ChildItem -LiteralPath $ReleaseDir -File | Where-Object { $_.Name -notin @("SHA256SUMS", "SHA256SUMS.sig") } | Sort-Object Name | ForEach-Object { "$(Get-FileSha256 $_.FullName)  $($_.Name)" })
-        [IO.File]::WriteAllText($SumsPath, (($Lines2 -join "`n") + "`n"))
-        Remove-Item -Force -LiteralPath "$SumsPath.sig" -ErrorAction SilentlyContinue
-        & $Keygen -q -Y sign -n ragon-release -f $Key $SumsPath | Out-Null
+            $RagonBin = Join-Path $ProgramRoot "current\bin\ragon.exe"
+            $NodeState = Join-Path $StateRoot "node"
+            $Status = Invoke-ProofCommand $RagonBin @("server", "status", "--name", "ragon-node", "--state-dir", $NodeState, "--port", "8000")
+            $EnginePid = (ConvertTo-StatusFields $Status.Output)["engine_pid"]
+            $InstalledSha = ""
+            if ($EnginePid -match '^\d+$') {
+                $EngineProcess = Get-Process -Id ([int]$EnginePid) -ErrorAction SilentlyContinue
+                $ExpectedEnginePath = Join-Path $ProgramRoot "current\engine\ragon-serve.exe"
+                if ($EngineProcess.Path -eq $ExpectedEnginePath) { $InstalledSha = Get-FileSha256 $EngineProcess.Path }
+            }
+            $HttpUrl = "http://127.0.0.1:8000/v1/models"
+            $HttpCode = 0; $HttpBody = ""
+            try {
+                $Resp = Invoke-WebRequest -Uri $HttpUrl -UseBasicParsing -TimeoutSec 5
+                $HttpCode = [int]$Resp.StatusCode; $HttpBody = [string]$Resp.Content
+            } catch { }
+            $ImportEvidence = Get-WslImportEvidence $Positive.Output
+            $WslTarSha = $ImportEvidence -replace '^TG99-1 WSL import staged SHA-256: ', ''
+            $ObservedWslVersion = Get-RagonWslVersion
+            $WslProbe = Invoke-ProofCommand $WslExe @("-d", "Ragon", "--exec", "/bin/uname", "-s")
+            if ($ObservedWslVersion -gt 0) {
+                $Terminated = Invoke-ProofCommand $WslExe @("--terminate", "Ragon")
+                if ($Terminated.ExitCode -ne 0) { throw "Could not terminate the proof distro before node uninstall" }
+            }
 
-        $FailOut = (& powershell -NoProfile -ExecutionPolicy Bypass -File $DrillInstaller -Role node -Source $ReleaseDir -Version $CleanVer 2>&1 | Out-String)
-        $FailCode = $LASTEXITCODE
-        $PostInv = Get-NodeProofInventory $LiveSpec
+            # Keep the imported distro and its files across the native-only failure phase.
+            $Removed = Invoke-ProofCommand $WinPs @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $DrillInstaller, "-Role", "node", "-Uninstall")
+            if ($Removed.ExitCode -ne 0) { throw "The positive node uninstall failed (exit $($Removed.ExitCode))" }
+            $env:RAGON_ENABLE_WSL = "0"
+            $env:RAGON_NODE_SSHD_CONFIG = $FailureConfig
+            $SeedWeb = Join-Path $StateRoot "web"
+            New-Item -ItemType Directory -Force -Path $SeedWeb | Out-Null
+            [IO.File]::WriteAllText((Join-Path $SeedWeb "proof-user-data.txt"), "preserve-across-rollback")
+            $PreInv = Get-NodeProofInventory $LiveSpec
+            if ($PreInv.service_present -or $PreInv.program_root_present -or $PreInv.link_root_present -or
+                $PreInv.job_user_present -or $PreInv.night_task_present -or $PreInv.firewall_rules.Count) {
+                throw "The positive uninstall left node resources in the rollback baseline"
+            }
+            $FailureRun = Invoke-ProofCommand $WinPs $InstallArgs
+            $PostInv = Get-NodeProofInventory $LiveSpec
+        } finally {
+            $env:RAGON_ENABLE_WSL = $SavedWsl
+            $env:RAGON_INSTALL_DIR = $SavedClient
+            Remove-Item Env:\RAGON_NODE_SSHD_CONFIG -ErrorAction SilentlyContinue
+        }
 
+        $FailureDiagnostic = Get-LiveFailureDiagnostic $FailureRun.Output
         $Bundle = [ordered]@{
             schema = 1
             mode = "run"
             version = "v$CleanVer"
             target = "x86_64-pc-windows-msvc"
             artifacts = [ordered]@{
-                signature_verified = ($PosOut -match "is signed by Ragon's release key")
-                sha256sums_sha256 = (Get-StringSha256 $SumsText)
+                signature_verified = ($Positive.Output -match "is signed by Ragon's release key")
+                sha256sums_sha256 = (Get-FileSha256 $SumsPath)
                 sha256sums_text = $SumsText
                 files = $RecordedFiles
             }
             install = [ordered]@{
                 skipped = $false
-                exit_code = $PosCode
+                exit_code = $Positive.ExitCode
                 service_health = [ordered]@{
                     skipped = $false
-                    status_exit_code = $StatusCode
-                    status_output = $StatusOut.Trim()
-                    http_url = "http://127.0.0.1:8000/v1/models"
+                    status_exit_code = $Status.ExitCode
+                    status_output = $Status.Output
+                    http_url = $HttpUrl
                     http_status = $HttpCode
                     http_body = $HttpBody
-                    engine_artifact_sha256 = $RecordedFiles["ragon-engine-$CleanVer-windows-gfx1151.zip"]
+                    engine_artifact_sha256 = $RecordedFiles[$EngineName]
+                    archive_engine_sha256 = $ArchiveExeSha
+                    installed_engine_sha256 = $InstalledSha
                 }
                 wsl_import = [ordered]@{
                     skipped = $false
-                    imported = ($PosOut -match "WSL: the Ragon distribution is imported and answers\.")
+                    imported = ($Positive.Output -match "WSL: the Ragon distribution is imported and answers\.")
                     distro = "Ragon"
-                    wsl_version = 2
+                    wsl_version = $ObservedWslVersion
                     tarball_sha256 = $WslTarSha
-                    exec_exit_code = $WslProbeCode
-                    exec_output = $WslProbe
+                    import_output = $ImportEvidence
+                    exec_exit_code = $WslProbe.ExitCode
+                    exec_output = $WslProbe.Output
                 }
             }
             induced_failure = [ordered]@{
                 skipped = $false
-                induced_error = "signed engine archive missing ragon-serve.exe"
-                exit_code = $FailCode
-                error_message = $FailOut.Trim()
+                induced_error = "sshd -t rejects TG99InvalidDirective in the disposable config"
+                fault_reached = [bool]$FailureDiagnostic
+                exit_code = $FailureRun.ExitCode
+                error_message = $FailureDiagnostic
                 pre_inventory = $PreInv
                 post_inventory = $PostInv
             }
         }
         $Json = $Bundle | ConvertTo-Json -Depth 10
-        if ($RecordPath) { [IO.File]::WriteAllText($RecordPath, $Json + "`n") }
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent ([IO.Path]::GetFullPath($RecordPath))) | Out-Null
+        [IO.File]::WriteAllText($RecordPath, $Json + "`n")
         $Verdict = Test-NodeProofRecord ($Json | ConvertFrom-Json)
         if (-not $Verdict.ok) {
             foreach ($E in $Verdict.errors) { Write-Host "FAIL: $E" -ForegroundColor Red }
