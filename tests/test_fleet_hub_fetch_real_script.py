@@ -10,7 +10,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import socket
 import subprocess
 import sys
 import threading
@@ -20,6 +19,8 @@ from pathlib import Path
 import pytest
 
 from dreamference.node.fleet_hub_fetch import NOT_ON_HUB, FleetHubFetch
+
+pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="The download uses POSIX sh")
 
 REPO = "org/m"
 REVISION = "a" * 40
@@ -44,7 +45,11 @@ class _Hub(BaseHTTPRequestHandler):
         self.do_GET()
 
     def do_GET(self):
-        if not self.path.startswith(f"/api/models/{REPO}") and f"/{REPO}/resolve/" not in self.path:
+        if self.path.startswith("/api/models/org/rejected"):
+            self._send(400, b"{}")
+        elif (
+            not self.path.startswith(f"/api/models/{REPO}") and f"/{REPO}/resolve/" not in self.path
+        ):
             self._send(404, b"{}", {"X-Error-Code": "RepoNotFound"})
         elif "/tree/" in self.path:
             tree = [{"type": "file", "path": "weights.bin", "size": len(BODY), "oid": ETAG}]
@@ -134,10 +139,7 @@ def test_the_remote_script_exits_not_on_hub_for_an_unknown_repository(tmp_path, 
     assert len(session.lines) == 1  # not retried
 
 
-def test_the_remote_script_exits_one_when_the_hub_is_unreachable(tmp_path, monkeypatch):
-    with socket.socket() as endpoint:
-        endpoint.bind(("localhost", 0))
-        monkeypatch.setenv("HF_ENDPOINT", f"http://localhost:{endpoint.getsockname()[1]}")
-        fetch, _, session = _fetch(tmp_path)
-        assert fetch.download(REPO, REVISION) == 1
-        assert len(session.lines) > 1  # retried until the attempts ran out
+def test_the_remote_script_exits_one_on_other_hub_errors(tmp_path, hub_endpoint):
+    fetch, _, session = _fetch(tmp_path)
+    assert fetch.download("org/rejected", REVISION) == 1
+    assert len(session.lines) > 1  # retried until the attempts ran out
