@@ -135,6 +135,7 @@ impl WorkspaceSandbox {
 /// The rules of `policy.json`.
 #[derive(Clone, Debug)]
 pub struct Policy {
+    stop_cleans_background_terminals: bool,
     pub allowed_requests: BTreeSet<String>,
     /// The requests a phone bridge (`ragon chat`, a Signal bridge device) may send: opening, reading
     /// and naming threads and their turns. Everything else on `allowed_requests` (a command, a
@@ -362,6 +363,7 @@ impl Policy {
             return Err("policy.json: `browserSignIn` needs an absolute signInPath, a deviceCookie and absolute removedPaths".to_string());
         }
         let policy = Policy {
+            stop_cleans_background_terminals: value["releaseSwitches"]["stopCleansBackgroundTerminals"].as_bool() == Some(true),
             allowed_requests: strings(&value, "allowedRequests")?.into_iter().collect(),
             bridge_allowed_requests: strings(&value, "bridgeAllowedRequests")?.into_iter().collect(),
             allowed_notifications: strings(&value, "allowedNotifications")?.into_iter().collect(),
@@ -543,6 +545,9 @@ impl Policy {
                 }
                 if prompts.is_bridge() && !self.bridge_allowed_requests.contains(&method) {
                     return Err(format!("a phone bridge does not send {method}"));
+                }
+                if method == "thread/backgroundTerminals/clean" && !self.stop_cleans_background_terminals {
+                    return Err("background terminal cleanup is disabled".to_string());
                 }
                 if self.airgapped_refused_requests.contains(&method) && prompts.airgapped_on(airgap_thread(&object)) {
                     return Err(self.airgapped_refusal_reasons.get(&method).cloned().unwrap_or_else(|| {
@@ -1507,6 +1512,7 @@ mod tests {
     use std::sync::Mutex;
 
     /// The stubs every implementation's conformance runner uses (vectors/outgoing.json).
+    #[derive(Default)]
     struct Stub {
         made: Mutex<u32>,
         airgapped: std::sync::atomic::AtomicBool,
@@ -1635,6 +1641,25 @@ mod tests {
         }
         file.as_object_mut().unwrap().remove("desktopAccount");
         assert!(Policy::parse(&file.to_string()).unwrap_err().contains("desktopAccount"));
+    }
+
+    #[test]
+    fn background_terminal_cleanup_requires_the_release_switch_and_owner() {
+        let mut file: Value = serde_json::from_str(POLICY_JSON).unwrap();
+        let message = serde_json::json!({"id": 1, "method": "thread/backgroundTerminals/clean", "params": {"threadId": "t1"}});
+        let stub = Stub::default();
+        file["releaseSwitches"]["stopCleansBackgroundTerminals"] = Value::Bool(false);
+        let off = Policy::parse(&file.to_string()).unwrap();
+        assert_eq!(
+            off.vet_outgoing(&message, &mut HashSet::new(), &stub).unwrap_err(),
+            "background terminal cleanup is disabled"
+        );
+
+        file["releaseSwitches"]["stopCleansBackgroundTerminals"] = Value::Bool(true);
+        let on = Policy::parse(&file.to_string()).unwrap();
+        assert_eq!(on.vet_outgoing(&message, &mut HashSet::new(), &stub).unwrap(), message);
+        stub.bridge.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(on.vet_outgoing(&message, &mut HashSet::new(), &stub).unwrap_err().contains("a phone bridge"));
     }
 
     #[test]

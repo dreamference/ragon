@@ -8,18 +8,6 @@
       "out": {"id": 1, "method": "thread/list", "params": {"limit": 5}}
     },
     {
-      "name": "the owner UI can clean a thread's background terminals",
-      "message": {"id": 201, "method": "thread/backgroundTerminals/clean", "params": {"threadId": "t1"}},
-      "accept": true,
-      "out": {"id": 201, "method": "thread/backgroundTerminals/clean", "params": {"threadId": "t1"}}
-    },
-    {
-      "name": "a phone bridge cannot clean a thread's background terminals",
-      "bridge": true,
-      "message": {"id": 202, "method": "thread/backgroundTerminals/clean", "params": {"threadId": "t1"}},
-      "accept": false
-    },
-    {
       "name": "a request outside the allow-list is refused",
       "message": {"id": 2, "method": "feedback/upload", "params": {}},
       "accept": false
