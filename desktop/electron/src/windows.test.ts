@@ -85,10 +85,10 @@ describe("the window routing cases", () => {
         else if (step.server !== undefined) expect(fromServer(hub, step.server as Record<string, unknown>, pending), where).toEqual({ to: step.to, payload: step.payload });
         else if (step.from !== undefined) {
           if (step.expect === "refused") {
-            expect(() => fromWindow(hub, step.from as string, step.message, pending, prompts), where).toThrow();
+            expect(() => fromWindow(hub, step.from as string, step.message, pending, prompts, policy), where).toThrow();
             return;
           }
-          const out = fromWindow(hub, step.from, step.message, pending, prompts);
+          const out = fromWindow(hub, step.from, step.message, pending, prompts, policy);
           if (step.expect === "send") expect(out, where).toEqual({ send: step.send, reply: null });
           else if (step.expect === "reply") expect(out, where).toEqual({ send: null, reply: step.reply });
           else expect(out, where).toEqual({ send: null, reply: null });
