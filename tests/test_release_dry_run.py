@@ -380,6 +380,9 @@ def test_the_e2e_step_leaves_no_spec_a_reason_to_skip_but_the_gate_fixtures() ->
 
 def test_desktop_release_runs_electron_tests_with_the_staged_launcher() -> None:
     steps = workflow("release-build.yml")["jobs"]["desktop"]["steps"]
+    bundled = next(s for s in steps if s.get("name") == "Bundled binaries")
+    assert "ragon-automations-$target.gz" in bundled["run"]
+    assert "ragon-automation-run-one-$target.gz" in bundled["run"]
     step = next(
         s
         for s in steps
@@ -388,8 +391,16 @@ def test_desktop_release_runs_electron_tests_with_the_staged_launcher() -> None:
     assert (
         step["env"]["RAGON_REAL_BIN"] == "${{ github.workspace }}/desktop/electron/resources/ragon"
     )
+    assert step["env"]["RAGON_AUTOMATIONS_BIN"] == "${{ runner.temp }}/ragon-automations"
+    assert (
+        step["env"]["RAGON_AUTOMATION_RUNNER_BIN"]
+        == "${{ runner.temp }}/ragon-automation-run-one"
+    )
     lines = step["run"].splitlines()
     assert lines.index('test -x "$RAGON_REAL_BIN"') < lines.index("npm test")
+    assert any(
+        "RAGON_REQUIRE_REAL=1" in line and "src/automations.real.test.ts" in line for line in lines
+    )
 
 
 def test_every_e2e_suite_runs_in_ci_and_a_skip_fails_the_run() -> None:
