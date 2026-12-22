@@ -394,10 +394,14 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     // A bare `--remote` goes to the primary (remote_default.rs; REMOTE_SESSIONS §3.4, A5, D12). It
     // holds a placeholder from here, so the word after it is not read as its value; the address,
     // the CA and the token are set after the account start below.
-    let (args, bare_remote) = if std::env::var_os(UPSTREAM_TESTS_ENV).is_none() {
-        remote_default::mark(args, &user_args).map_err(anyhow::Error::msg)?
+    let (args, bare_remote, reconnect) = if std::env::var_os(UPSTREAM_TESTS_ENV).is_none() {
+        let switch = remote_default::switch();
+        let token_set = std::env::var_os(remote_default::TOKEN_ENV).is_some();
+        let reconnect = if switch { remote_default::reconnect_address(command, &user_args, token_set) } else { None };
+        let (args, bare) = remote_default::mark(command, args, &user_args, switch).map_err(anyhow::Error::msg)?;
+        (args, bare, reconnect)
     } else {
-        (args, None)
+        (args, None, None)
     };
     let user_args: Vec<String> = args
         .iter()
@@ -947,6 +951,9 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         Some(bare) => remote_default::fill(args, bare, &host).await?,
         None => args,
     };
+    if let Some(address) = &reconnect {
+        remote_default::reconnect(address, &host).await;
+    }
     // Where the session's edits land (worktree.rs; specs/DREAMFERENCE_RAGON_WORKTREE.md): in
     // place by default, as in Codex; in worktree mode a new interactive session moves into a fresh
     // worktree on a branch of its own before anything below reads the working folder.
