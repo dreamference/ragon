@@ -314,7 +314,7 @@ class AccountsEnterpriseFlow:
             )
         if subject != claims["sub"]:
             raise EnterpriseError("subject-changed", "The refresh named another person.")
-        if self.state.config(SLOT_STAGED) and not self.state.activate(config["revision"]):
+        if not self.state.activate(config):
             raise EnterpriseError("changed", "The settings changed during the test; test again.")
         return {
             "ok": True,
