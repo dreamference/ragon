@@ -1922,6 +1922,7 @@
   "app.projectText.instructions": "التعليمات",
   "app.projectText.context": "السياق",
   "app.projectText.addFiles": "إضافة ملفات",
+  "app.projectText.knowledge": "ملفات المعرفة",
   "app.projectText.drop": "أفلت الملفات أو المجلدات هنا، أو أضفها يدويًا",
   "app.projectText.create": "إنشاء المشروع",
   "app.projectText.needsName": "أعطِ المشروع اسمًا.",

@@ -1922,6 +1922,7 @@
   "app.projectText.instructions": "指示",
   "app.projectText.context": "コンテキスト",
   "app.projectText.addFiles": "ファイルを追加",
+  "app.projectText.knowledge": "ナレッジファイル",
   "app.projectText.drop": "ファイルやフォルダーをドロップするか、手動で追加",
   "app.projectText.create": "プロジェクトを作成",
   "app.projectText.needsName": "プロジェクトに名前を付けてください。",

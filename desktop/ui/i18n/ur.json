@@ -1922,6 +1922,7 @@
   "app.projectText.instructions": "ہدایات",
   "app.projectText.context": "سیاق",
   "app.projectText.addFiles": "فائلیں شامل کریں",
+  "app.projectText.knowledge": "معلوماتی فائلیں",
   "app.projectText.drop": "فائلیں یا فولڈر یہاں چھوڑیں، یا خود شامل کریں",
   "app.projectText.create": "پروجیکٹ بنائیں",
   "app.projectText.needsName": "پروجیکٹ کو ایک نام دیں۔",

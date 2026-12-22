@@ -4,6 +4,8 @@
 // or sees a path. "What do you want to work on?" is the project's standing instructions (editable in
 // full later); the Context box takes files and folders, by drop or with +, and copies them into the
 // project's folder with their layout kept. A second project of the same name is refused.
+// Edit project also lists the project's knowledge files (added on its page, ProjectPage.tsx), each with
+// Remove; a project's folders are Ragon's and never edited here.
 // Saved through `project/create` (its one root is the folder Ragon made) or `project/update`.
 
 import { useEffect, useRef, useState, type DragEvent } from "react";
@@ -12,11 +14,56 @@ import * as bridge from "./bridge";
 import { Icon } from "./icons";
 import { FILE_LIMIT_MB, MAX_FILES, dropEntries, itemsFromEntries, itemsFromFiles, type ContextItem } from "./projectDrop";
 import { projectText as t } from "./projectText";
-import { INSTRUCTIONS_KEY, instructionsOf, primaryFolder, withMetadata } from "./projects";
+import { INSTRUCTIONS_KEY, instructionsOf, primaryFolder, withMetadata, type KnowledgeFile } from "./projects";
 import type { Project } from "./protocol/v2/Project";
-import type { RpcClient } from "./rpc";
+import { RpcError, type RpcClient } from "./rpc";
 
 const LIMIT_BYTES = FILE_LIMIT_MB * 1024 * 1024;
+
+/** The projects being given a folder now, by id: a second request for one waits for the first. */
+const giving = new Map<string, Promise<string>>();
+
+/**
+ * Gives a project that has no folder one Ragon makes for it, as a new project gets, and answers its path.
+ * One request at a time for a project; one that has a folder by now keeps it, and that one is answered.
+ */
+export function giveFolder(client: RpcClient, project: Project): Promise<string> {
+  const running = giving.get(project.id);
+  if (running) return running;
+  const given = makeAndAssign(client, project).finally(() => giving.delete(project.id));
+  giving.set(project.id, given);
+  return given;
+}
+
+/** The project's first folder as the server has it now, not as the page last saw it. */
+const folderNow = async (client: RpcClient, projectId: string) =>
+  primaryFolder(((await client.request("project/read", { projectId })) as { project: Project }).project);
+
+async function makeAndAssign(client: RpcClient, project: Project): Promise<string> {
+  const assigned = await folderNow(client, project.id);
+  if (assigned) return assigned;
+  let folder = "";
+  // The name's folder may be there already (an older project of the same name): then the next number is tried.
+  for (let count = 1; !folder; count++) {
+    try {
+      folder = await bridge.projectFolders.create(count === 1 ? project.name : `${project.name} ${count}`);
+    } catch (refused) {
+      if (!(refused instanceof bridge.ProjectFolderError) || refused.code !== "taken" || count >= 20) throw refused;
+    }
+  }
+  try {
+    // Only the folder: metadata sent along would replace what was edited since the page read it.
+    await client.request("project/update", { projectId: project.id, roots: [{ path: folder }] });
+  } catch (failure) {
+    // The change may be made though its answer was lost. The folder is taken back only when the server
+    // refused and the project does not have it; an empty folder left over harms nothing.
+    const now = await folderNow(client, project.id).catch(() => undefined);
+    if (now === folder) return folder;
+    if (failure instanceof RpcError && now !== undefined) await bridge.projectFolders.remove(folder).catch(() => undefined);
+    throw failure;
+  }
+  return folder;
+}
 
 export function ProjectDialog(props: {
   client: RpcClient;
@@ -26,6 +73,8 @@ export function ProjectDialog(props: {
   names?: string[];
   onSaved: (project: Project) => void;
   onClose: () => void;
+  /** A knowledge file was removed: that is done at once, not with Save, so the page behind the dialog reads its files again. */
+  onKnowledgeChange?: () => void;
   notice: (error: unknown) => void;
 }) {
   const { client, project, notice } = props;
@@ -37,7 +86,22 @@ export function ProjectDialog(props: {
   const [saving, setSaving] = useState(false);
   // A project made before the dialog had a folder of its own takes no files here (nothing is copied into a folder the user chose).
   const [ownFolder, setOwnFolder] = useState<string | null>(null);
+  const [knowledge, setKnowledge] = useState<KnowledgeFile[]>([]);
   const chooser = useRef<HTMLInputElement>(null);
+
+  const projectId = project?.id ?? null;
+  const removeFile = (id: string, file: string) => bridge.knowledge.remove(id, file).then((left) => {
+    setKnowledge(left);
+    props.onKnowledgeChange?.();
+  }).catch(notice);
+  useEffect(() => {
+    if (!projectId || !bridge.knowledge.available()) return;
+    let live = true;
+    bridge.knowledge.list(projectId).then((found) => live && setKnowledge(found)).catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [projectId]);
 
   useEffect(() => {
     const folder = project ? primaryFolder(project) : null;
@@ -172,6 +236,21 @@ export function ProjectDialog(props: {
               </ul>
             ) : null}
             <button className="project-drop" onClick={() => chooser.current?.click()}>{t.drop}</button>
+          </div>
+        ) : null}
+        {project && knowledge.length ? (
+          <div role="group" aria-label={t.knowledge}>
+            <div className="project-context-head"><span>{t.knowledge}</span></div>
+            <ul className="project-context-items">
+              {knowledge.map((file) => (
+                <li key={file.name}>
+                  <Icon name="file" size={14} />
+                  <span className="project-context-name" title={file.name}>{file.name}</span>
+                  <button className="icon" aria-label={t.remove(file.name)} title={t.remove(file.name)}
+                    onClick={() => void removeFile(project.id, file.name)}><Icon name="x" size={12} /></button>
+                </li>
+              ))}
+            </ul>
           </div>
         ) : null}
         {error ? <p className="dialog-note warning" role="alert">{error}</p> : null}

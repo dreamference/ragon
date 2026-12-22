@@ -1922,6 +1922,7 @@
   "app.projectText.instructions": "Инструкции",
   "app.projectText.context": "Контекст",
   "app.projectText.addFiles": "Добавить файлы",
+  "app.projectText.knowledge": "Файлы знаний",
   "app.projectText.drop": "Перетащите сюда файлы или папки или добавьте их вручную",
   "app.projectText.create": "Создать проект",
   "app.projectText.needsName": "Дайте проекту название.",

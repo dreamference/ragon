@@ -12,10 +12,10 @@ test.skip((process.platform === "linux" && !process.env.DISPLAY) || !fs.existsSy
 test.afterEach(closeLeftovers);
 
 test("B13: an image pasted in Work is attached, written under CODEX_HOME and sent by its path; the chip says a text-only model will not see it", async () => {
-  const { page, home, close } = await open();
+  const { app, page, home, close } = await open();
   try {
     await mode(page, "Work");
-    await workIn(page, projectFolders(home).fetcher);
+    await workIn(app, page, projectFolders(home).fetcher);
     const composer = page.locator(".composer textarea");
     await composer.focus();
     // A screenshot on the clipboard: a PNG with no file behind it.

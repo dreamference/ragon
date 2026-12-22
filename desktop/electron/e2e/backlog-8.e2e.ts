@@ -12,9 +12,9 @@ test.skip((process.platform === "linux" && !process.env.DISPLAY) || !fs.existsSy
 test.afterEach(closeLeftovers);
 
 test("B8: a command's approval offers to always allow its prefix, answered with the rule", async () => {
-  const { page, home, close } = await open();
+  const { app, page, home, close } = await open();
   try {
-    await startWork(page, home, "Run the crate's tests with a rule.");
+    await startWork(app, page, home, "Run the crate's tests with a rule.");
     const card = page.locator(".approval", { hasText: "cargo test -p fetcher" });
     await expect(card.getByRole("button", { name: "Always allow crates.io" })).toBeVisible();
     await card.getByRole("button", { name: "Always allow cargo test …" }).click();

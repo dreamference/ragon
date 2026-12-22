@@ -1922,6 +1922,7 @@
   "app.projectText.instructions": "निर्देश",
   "app.projectText.context": "संदर्भ",
   "app.projectText.addFiles": "फ़ाइलें जोड़ें",
+  "app.projectText.knowledge": "ज्ञान फ़ाइलें",
   "app.projectText.drop": "फ़ाइलें या फ़ोल्डर यहाँ छोड़ें, या खुद जोड़ें",
   "app.projectText.create": "प्रोजेक्ट बनाएं",
   "app.projectText.needsName": "प्रोजेक्ट को एक नाम दें।",

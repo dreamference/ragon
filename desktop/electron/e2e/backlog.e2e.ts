@@ -12,9 +12,9 @@ test.skip((process.platform === "linux" && !process.env.DISPLAY) || !fs.existsSy
 test.afterEach(closeLeftovers);
 
 test("B2: a question answered in full: descriptions shown, None of the above in the user's words, a secret hidden", async () => {
-  const { page, home, close } = await open();
+  const { app, page, home, close } = await open();
   try {
-    await startWork(page, home, "Tidy the client with a question first.");
+    await startWork(app, page, home, "Tidy the client with a question first.");
     const card = page.locator(".approval.questions");
     await expect(card).toContainText("Which part first?");
     await expect(card).toContainText("fetcher/client.py and its retry loop");

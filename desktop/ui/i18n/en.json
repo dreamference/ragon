@@ -1927,6 +1927,7 @@
   "app.projectText.instructions": "Instructions",
   "app.projectText.context": "Context",
   "app.projectText.addFiles": "Add files",
+  "app.projectText.knowledge": "Knowledge files",
   "app.projectText.drop": "Drop in files or folders, or add manually",
   "app.projectText.create": "Create project",
   "app.projectText.needsName": "Give the project a name.",
