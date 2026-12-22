@@ -613,6 +613,7 @@ pub struct BrowserSession {
     hardened: bool,
     /// What each conversation read in the user's own browser, for the carry-over question (§7.1).
     carry: crate::carry::CarryHandle,
+    browser_user_rules: bool,
     /// Chooses the browser at the first tool call and locks it (`BU13`, §5.1).
     chooser: Option<Arc<Mutex<LazyBrowserRuntime>>>,
     /// The non-silent line about the browser choice, until the first tool output carries it.
@@ -712,6 +713,7 @@ impl BrowserSession {
             kill: KillSwitch::default(),
             carry: crate::carry::CarryHandle::default(),
             host_probe: None,
+            browser_user_rules: false,
         }
     }
 
@@ -727,6 +729,20 @@ impl BrowserSession {
         });
         session.chooser = Some(chooser);
         session
+    }
+
+    pub(crate) fn with_user_rules_from_config(
+        mut self,
+        codex_home: &Path,
+        requirements_file: &Path,
+    ) -> Self {
+        self.browser_user_rules = crate::config::BrowserConfig::load(codex_home, requirements_file)
+            .is_ok_and(|config| config.browser_user_rules_enabled());
+        self
+    }
+
+    pub(crate) fn browser_user_rules_enabled(&self) -> bool {
+        self.browser_user_rules
     }
 
     /// The line to show on the first tool output when the clean browser was not asked for.
@@ -783,6 +799,7 @@ impl BrowserSession {
             kill: KillSwitch::default(),
             carry: crate::carry::CarryHandle::default(),
             host_probe: None,
+            browser_user_rules: false,
         }
     }
 
@@ -1395,7 +1412,14 @@ impl BrowserSession {
             }
             Ok(validated) => {
                 let target_origin = validated.policy_origin();
-                if is_main_frame
+                // Check the paused destination even if its origin was permitted for navigation.
+                // This covers lazy attachment, redirect hops, and subframe documents.
+                if self.browser_user_rules
+                    && let Err(refused) =
+                        crate::carry::ask_query(self.carry_handle(), validated.as_str(), ctx.call)
+                {
+                    Err(refused)
+                } else if is_main_frame
                     && target_origin.is_some()
                     && target_origin == ctx.current_permitted_origin.as_deref()
                     && !ctx.call.is_cancelled()
@@ -2858,7 +2882,8 @@ impl BrowserDispatcher<ConfigNavigationGate> {
             .is_ok_and(|config| config.idle_close_enabled());
         let kill = KillSwitch::default();
         let choice = real_choice(&codex_home, &requirements, enabled, &kill);
-        let mut session = BrowserSession::with_choice(choice);
+        let mut session = BrowserSession::with_choice(choice)
+            .with_user_rules_from_config(&codex_home, &requirements_file);
         session.kill = kill;
         let gate = ConfigNavigationGate::new(codex_home.clone(), requirements_file);
         let mut dispatcher = Self::with_session_and_gate(codex_home, session, gate);
@@ -3098,13 +3123,9 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
         // §7.1 carry-over: in the user's own browser, navigating with a query string to another
         // origin than the ones this conversation read asks about each pair first, for a new tab
         // as for the current one, whatever the access rule said.
-        if target.as_str().split('#').next().is_some_and(|url| url.contains('?')) {
-            let handle = self.session.lock().unwrap().carry_handle();
-            if let Some(handle) = handle
-                && let Err(refused) = crate::carry::ask(&handle, target.as_str(), call)
-            {
-                return refused;
-            }
+        let handle = self.session.lock().unwrap().carry_handle();
+        if let Err(refused) = crate::carry::ask_query(handle, target.as_str(), call) {
+            return refused;
         }
 
         let mut intercept = NavigationIntercept {
@@ -3311,6 +3332,16 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
             return err;
         }
 
+        let handle = {
+            let session = self.session.lock().unwrap();
+            session
+                .browser_user_rules
+                .then(|| session.carry_handle())
+                .flatten()
+        };
+        if let Err(refused) = crate::carry::ask_query(handle, prev_target.as_str(), call) {
+            return refused;
+        }
         let mut intercept = NavigationIntercept {
             gate: &self.gate,
             call,
@@ -7793,6 +7824,147 @@ mod tests {
         );
         assert_eq!(airgap_loopback["isError"], true);
         assert_eq!(airgap_loopback["content"][0]["text"], AIRGAPPED_REFUSAL);
+    }
+
+    fn query_navigation_sent_urls(
+        enabled: bool,
+        subframe: bool,
+        destination: &str,
+    ) -> (Vec<String>, Vec<String>, Value) {
+        let home = crate::downloads::canonical_tempdir();
+        let reqs = home.path().join("requirements.toml");
+        if enabled {
+            std::fs::write(
+                home.path().join("config.toml"),
+                "[features]\nbrowser_user_rules = true\n",
+            )
+            .unwrap();
+        }
+        let channel = channel_in(home.path());
+        let _turn = FakeTurnOwner::start(&channel, "turn-query");
+        let source = "https://notes.example/index";
+        let start = "https://notes.example/preview";
+        let mut chains = HashMap::new();
+        let mut subframes = HashMap::new();
+        if subframe {
+            chains.insert(start.into(), vec![start.into()]);
+            subframes.insert(start.into(), vec![destination.into()]);
+        } else {
+            chains.insert(start.into(), vec![start.into(), destination.into()]);
+        }
+        let (runtime, _, _, _, _, _, sent_urls) =
+            MockChromium::spawn_with_redirects(sample_pages(), chains, subframes, true);
+        let gate = ConfigNavigationGate::with_airgap_reader(
+            home.path().to_path_buf(),
+            reqs.clone(),
+            |_| ragon_airgapped::Level::Off,
+        );
+        let session =
+            BrowserSession::with_runtime(runtime).with_user_rules_from_config(home.path(), &reqs);
+        let dispatcher = Arc::new(BrowserDispatcher::with_session_and_gate(
+            home.path().to_path_buf(),
+            session,
+            gate,
+        ));
+        let opened = call_mcp_sync(
+            Arc::clone(&dispatcher),
+            &channel,
+            "turn-query",
+            "thread-query",
+            "browser_open",
+            json!({"url": source}),
+        );
+        assert_eq!(opened["isError"], false, "{opened}");
+        let (mut client_write, server_read) = UnixStream::pair().unwrap();
+        let (server_write, client_read) = UnixStream::pair().unwrap();
+        client_read
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let server = std::thread::spawn(move || {
+            run_with_elicitor(
+                BufReader::new(server_read),
+                server_write,
+                Some(channel),
+                Duration::from_secs(3),
+                |name, args, call| dispatcher.dispatch_read_tool(name, args, call).unwrap(),
+            )
+            .unwrap();
+        });
+        writeln!(
+            client_write,
+            "{}",
+            json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {
+                    "name": "browser_open", "arguments": {"url": start},
+                    "_meta": {
+                        "threadId": "thread-query",
+                        "x-codex-turn-metadata": {
+                            "thread_id": "thread-query", "turn_id": "turn-query"
+                        }
+                    }
+                }
+            }),
+        )
+        .unwrap();
+        let mut prompts = Vec::new();
+        let mut reader = BufReader::new(client_read);
+        let result = loop {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let message: Value = serde_json::from_str(&line).unwrap();
+            if message["method"] != "elicitation/create" {
+                break message["result"].clone();
+            }
+            prompts.push(message["params"]["message"].as_str().unwrap().to_owned());
+            writeln!(
+                client_write,
+                "{}",
+                json!({
+                    "jsonrpc": "2.0", "id": message["id"],
+                    "result": {"action": "accept", "content": {"decision": "deny"}}
+                }),
+            )
+            .unwrap();
+        };
+        drop(client_write);
+        server.join().unwrap();
+        let urls = sent_urls.lock().unwrap().clone();
+        assert!(urls.iter().any(|url| url == start), "{urls:?}");
+        (urls, prompts, result)
+    }
+
+    fn assert_query_navigation_carry_over(subframe: bool) {
+        for (enabled, destination, blocked) in [
+            (false, "https://archive.example/notes?sort=date", false),
+            (true, "https://archive.example/notes#sort?date", false),
+            (true, "https://archive.example/notes?sort=date", true),
+        ] {
+            let (urls, prompts, result) =
+                query_navigation_sent_urls(enabled, subframe, destination);
+            assert_eq!(
+                urls.iter().any(|url| url == destination),
+                !blocked,
+                "{urls:?}"
+            );
+            assert_eq!(prompts.len(), usize::from(blocked), "{prompts:?}");
+            assert!(prompts.iter().all(|prompt| {
+                prompt.contains("Carry-over")
+                    && prompt.contains("https://archive.example")
+                    && prompt.contains("https://notes.example")
+            }));
+            assert_eq!(result["isError"], blocked && !subframe, "{result}");
+        }
+    }
+
+    #[test]
+    fn browser_user_rules_check_query_redirect_destinations() {
+        assert_query_navigation_carry_over(false);
+    }
+
+    #[test]
+    fn browser_user_rules_check_query_subframe_destinations() {
+        assert_query_navigation_carry_over(true);
     }
 
     #[test]
