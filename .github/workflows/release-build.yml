@@ -429,6 +429,15 @@ jobs:
           # All five ran: a skip or a missing spec is a spec that guarded nothing.
           grep -Eq '^ +5 passed' e2e-real.log || { echo "the packaged-app specs did not all pass"; exit 1; }
           if grep -Eq '^ +[0-9]+ (skipped|failed)' e2e-real.log; then echo "packaged-app specs skipped or failed"; exit 1; fi
+      # Tracker #292: shellApprovalDeny is off by default. Run both switch states, the actual
+      # Deny and Allow once replies, and the Read only check with the same package and sandbox.
+      - name: Packaged command approval gate (shellApprovalDeny)
+        working-directory: desktop/electron
+        shell: bash -eo pipefail {0}
+        run: |
+          RAGON_REAL_E2E=1 xvfb-run -a npx playwright test -c e2e/playwright.config.ts real-gate-approval 2>&1 | tee e2e-real-approval.log
+          grep -Eq '^ +3 passed' e2e-real-approval.log || { echo "the packaged approval specs did not all pass"; exit 1; }
+          if grep -Eq '^ +[0-9]+ (skipped|failed)' e2e-real-approval.log; then echo "packaged approval specs skipped or failed"; exit 1; fi
       - name: Admin and Ask browser suites
         working-directory: desktop/ui
         run: |
