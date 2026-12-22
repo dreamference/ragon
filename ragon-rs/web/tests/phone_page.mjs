@@ -5,6 +5,7 @@ import vm from "node:vm";
 import assert from "node:assert/strict";
 
 const source = fs.readFileSync(process.argv[2], "utf8");
+const html = fs.readFileSync(process.argv[2].replace(/phone\.js$/, "phone.html"), "utf8");
 class El {
   constructor() { this.children = []; this.textContent = ""; this.hidden = false; this.disabled = false; this.className = ""; this.value = ""; }
   append(...c) { for (const x of c) { x.parent = this; this.children.push(x); } }
@@ -20,8 +21,8 @@ const flush = async () => {
   for (let quiet = 0; quiet < 2; quiet = pending ? 0 : quiet + 1) await new Promise((r) => setTimeout(r, 2));
 };
 
-async function page({ reject, holdDecision, holdTurn, taskResponse, browser, hash }) {
-  const els = {};
+async function page({ reject, holdDecision, holdTurn, taskResponse, browser, hash, release = { notifications: true } }) {
+  const els = { notify: Object.assign(new El(), { hidden: /<button id="notify" hidden>/.test(html) }) };
   const document = {
     getElementById: (id) => (els[id] ||= new El()),
     createElement: () => new El(),
@@ -52,7 +53,7 @@ async function page({ reject, holdDecision, holdTurn, taskResponse, browser, has
     emit(payload) { this.onmessage({ data: JSON.stringify({ event: { channel: "work://message", payload } }) }); }
     close() { this.onclose(); }
   }
-  const fetch = async (url) => url.endsWith("cloud-task") && taskResponse ? taskResponse : new Response(JSON.stringify({ route: "lan" }));
+  const fetch = async (url) => url.endsWith("cloud-task") && taskResponse ? taskResponse : new Response(JSON.stringify({ route: "lan", ...release }));
   const ctx = { document, WebSocket, fetch, TextDecoder, location: { protocol: "http:", host: "h" }, JSON, Map, Promise, Error, setTimeout };
   // A browser with notifications: what was shown, the stored preference and the worker's messages.
   if (browser) {
@@ -251,6 +252,7 @@ const resumed = (p) => p.socket.sent.filter((f) => f.message.message?.method ===
   // In front: no notification.
   p.document.hidden = false;
   p.socket.emit(completed("t1"));
+  await flush();
   assert.equal(browser.shown.length, 0);
   p.document.hidden = true;
   p.socket.emit(completed("t1"));
@@ -258,6 +260,7 @@ const resumed = (p) => p.socket.sent.filter((f) => f.message.message?.method ===
   p.socket.emit(approval("n1", "t2"));
   p.socket.emit(completed("t1", "interrupted"));
   p.socket.emit(completed("bad id"));
+  await flush();
   assert.deepEqual(browser.shown.map((n) => [n.body, n.data.thread]), [["A turn finished.", "t1"], ["An approval is waiting.", "t2"]]);
   assert.ok(!JSON.stringify(browser.shown).includes("cmd-n1"), "no session content on the lock screen");
   // The tap opens the thread it names, not the one on screen.
@@ -265,6 +268,10 @@ const resumed = (p) => p.socket.sent.filter((f) => f.message.message?.method ===
   await flush(); await flush();
   assert.equal(p.els.title.textContent, "one");
   assert.equal(resumed(p).at(-1), "t1");
+  browser.message({ data: { type: "ragon-open", thread: "t2" } });
+  await flush(); await flush();
+  assert.equal(p.els.title.textContent, "two");
+  assert.equal(resumed(p).at(-1), "t2");
   // Switched off again: silent.
   await click(p.els.notify);
   p.socket.emit(completed("t2"));
@@ -278,10 +285,41 @@ const resumed = (p) => p.socket.sent.filter((f) => f.message.message?.method ===
   await click(p.els.sessions.children[0]);
   p.document.hidden = true;
   p.socket.emit(completed("t1"));
+  await flush();
   assert.equal(browser.shown.length, 1);
   p.context.Notification.permission = "denied";
   p.socket.emit(completed("t1"));
   assert.equal(browser.shown.length, 1);
+}
+// A previous preference or tap cannot override a missing or disabled release switch.
+for (const release of [{}, { notifications: false }, { notifications: "true" }]) {
+  const browser = phone({ permission: "granted", stored: new Map([["ragon-phone-notify", "on"]]) });
+  const p = await page({ browser, release, hash: "#thread=t2" });
+  p.document.hidden = true;
+  p.socket.emit(completed("t1"));
+  p.socket.emit(approval("off", "t2"));
+  await flush();
+  assert.equal(p.els.notify.hidden, true, "release switch off hides the notification control");
+  assert.equal(browser.registered, undefined, "release switch off does not register a worker");
+  assert.equal(browser.shown.length, 0);
+  assert.deepEqual(resumed(p), [], "release switch off ignores a stale tap");
+  await click(p.els.sessions.children[0]);
+  assert.deepEqual(resumed(p), ["t1"], "manual attach works with notifications off");
+}
+// A running page and its installed worker cannot use the old switch value.
+{
+  const release = { notifications: true };
+  const browser = phone({ permission: "granted", stored: new Map([["ragon-phone-notify", "on"]]) });
+  const p = await page({ browser, release });
+  assert.ok(browser.registered);
+  release.notifications = false;
+  p.document.hidden = true;
+  p.socket.emit(completed("t1"));
+  p.socket.emit(approval("disabled", "t2"));
+  browser.message({ data: { type: "ragon-open", thread: "t2" } });
+  await flush(); await flush();
+  assert.equal(browser.shown.length, 0, "running page checks the release switch before showing");
+  assert.deepEqual(resumed(p), [], "running page checks the release switch before reopening");
 }
 // A refused permission says so and stores nothing.
 {

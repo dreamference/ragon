@@ -43,22 +43,32 @@
       call({ type: "work/send", message: { id, method, params } }).catch((e) => { pending.delete(id); reject(e); });
     });
   }
-  function notify(kind, id) {
-    if (!notifying || !worker || !document.hidden || Notification.permission !== "granted") return;
-    if (typeof id !== "string" || !THREAD.test(id)) return;
-    const body = kind === "approval" ? "An approval is waiting." : "A turn finished.";
-    worker.showNotification("Ragon", { body, tag: kind + ":" + id, renotify: true, data: { thread: id } })
-      .catch(() => say($("notifyout"), "The browser refused the notification."));
+  const canNotify = () => notifying && worker && document.hidden && Notification.permission === "granted";
+  async function notificationsAllowed() {
+    const r = await fetch("/api/phone/route", { cache: "no-store" });
+    return r.ok && (await jsonOr(r, null))?.notifications === true;
   }
-  function open(id) {
+  async function notify(kind, id) {
+    if (!canNotify()) return;
     if (typeof id !== "string" || !THREAD.test(id)) return;
-    attach(id, names.get(id) || id).catch((e) => say($("route"), e.message));
+    try {
+      if (!await notificationsAllowed() || !canNotify()) return;
+      const body = kind === "approval" ? "An approval is waiting." : "A turn finished.";
+      await worker.showNotification("Ragon", { body, tag: kind + ":" + id, renotify: true, data: { thread: id } });
+    } catch { say($("notifyout"), "Could not show the notification."); }
+  }
+  async function open(id) {
+    if (typeof id !== "string" || !THREAD.test(id)) return;
+    try {
+      if (await notificationsAllowed()) await attach(id, names.get(id) || id);
+    } catch (e) { say($("route"), e.message); }
   }
   function showSwitch() {
     say($("notify"), notifying ? "Stop notifying me" : "Notify me while this page is in the background");
   }
   // The permission question is asked only from the button.
   async function subscribe(ask) {
+    if (!await notificationsAllowed()) throw new Error("Remote session notifications are disabled.");
     if (ask && Notification.permission !== "granted") await Notification.requestPermission();
     if (Notification.permission !== "granted") throw new Error("Notifications are blocked in this browser.");
     await navigator.serviceWorker.register("/phone-sw.js", { scope: "/phone" });
@@ -71,6 +81,7 @@
       say($("notifyout"), "Notifications need a browser that supports them, on an https address.");
       return;
     }
+    $("notify").hidden = false;
     navigator.serviceWorker.addEventListener("message", (event) => {
       if (event.data?.type === "ragon-open") open(event.data.thread);
     });
@@ -304,11 +315,13 @@
     $("refresh").onclick = () => sessions().catch((e) => say($("route"), e.message));
     $("send").onclick = () => speak().catch((e) => say($("route"), e.message));
     $("task").onclick = () => task().catch((e) => say($("taskout"), e.message));
-    notifications();
     sessions().catch((e) => say($("route"), e.message));
-    // A tap on a notification after the page was closed opens it with the thread in the address.
-    const linked = /^#thread=(.+)$/.exec(location.hash || "");
-    if (linked) open(linked[1]);
+    if (j.notifications === true) {
+      notifications();
+      // A tap after the page was closed opens it with the thread in the address.
+      const linked = /^#thread=(.+)$/.exec(location.hash || "");
+      if (linked) open(linked[1]);
+    }
   }
   start().catch((e) => say($("route"), e.message));
 })();
