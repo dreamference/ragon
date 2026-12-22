@@ -39,7 +39,7 @@ from dreamference.accounts.accounts_control_watch import AccountsControlWatch
 from dreamference.audit.admin_audit import AdminAudit
 from dreamference.vllm_server import model_gate_router as router
 from dreamference.vllm_server.model_gate_service import ModelGateService
-from dreamference.vllm_server.model_gate_tls import ModelGateTls
+from dreamference.vllm_server.model_gate_tls import SERVER_CERT, SERVER_KEY, ModelGateTls
 
 PREFIX = "/backend-api/wham/remote/control/server"
 CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann"
@@ -661,7 +661,7 @@ def _run_ragon(
 async def _squatter_server(tmp_path: Path):
     folder = ModelGateTls.ensure(tmp_path / "squatter-tls", ["localhost"])
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    ctx.load_cert_chain(str(folder / "cert.pem"), str(folder / "key.pem"))
+    ctx.load_cert_chain(str(folder / SERVER_CERT), str(folder / SERVER_KEY))
     seen: list[bytes] = []
 
     async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:

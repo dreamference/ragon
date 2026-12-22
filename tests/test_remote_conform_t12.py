@@ -71,7 +71,12 @@ def audit(tmp_path, scenario, name, **kwargs):
         str(trace),
         "--kill-on-exit",
     )
-    port = asyncio.run(gated(binary("ragon"), tmp_path / name, scenario, prefix=prefix, **kwargs))
+
+    async def ported(attach, home, model):
+        await scenario(attach, home, model)
+        return model.port
+
+    port = asyncio.run(gated(binary("ragon"), tmp_path / name, ported, prefix=prefix, **kwargs))
     return connects(trace.read_text(errors="replace")), port
 
 

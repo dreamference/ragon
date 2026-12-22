@@ -232,6 +232,14 @@ class MockModel:
                 # The ragon launcher asks the node's model server which model it serves, then starts.
                 await self._answer_listing(writer)
                 return
+            if not head.startswith(b"POST "):
+                # The built ragon probes the node's model server (`/model_info`, `/metrics`, ...):
+                # not a turn, so it must not use up a scripted item or count as a request.
+                writer.write(
+                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                )
+                await writer.drain()
+                return
             length = 0
             for line in head.split(b"\r\n"):
                 if line.lower().startswith(b"content-length:"):
@@ -294,7 +302,9 @@ def write_config(home: Path, model_port: int) -> None:
         'sandbox_mode = "read-only"\n\n[model_providers.mock]\nname = "mock"\n'
         f'base_url = "http://127.0.0.1:{model_port}/v1"\nwire_api = "responses"\n'
         "requires_openai_auth = false\nsupports_websockets = false\n"
-        "request_max_retries = 0\nstream_max_retries = 0\n",
+        "request_max_retries = 0\nstream_max_retries = 0\n"
+        # ragon's background memory agent would take a scripted item and add a request.
+        "\n[features]\nmemories = false\n",
         encoding="utf-8",
     )
 
