@@ -886,7 +886,11 @@ def test_e7_spec_reloads_in_flight_and_uses_the_current_account_controls() -> No
     spec = (SCRIPT.parent.parent / "desktop/electron/e2e/gate-signin.e2e.ts").read_text()
     # The sidebar's Account menu, not the retired header chip.
     assert "account-chip" not in spec
-    assert 'name: "Account"' in spec and 'name: "Log out"' in spec and ".avatar-menu .account-line" in spec
+    assert (
+        'name: "Account"' in spec
+        and 'name: "Log out"' in spec
+        and ".avatar-menu .account-line" in spec
+    )
     # The sign-in is sent and the page navigates in the same script task; nothing is resubmitted.
     helper = spec[spec.index("const signInThenReload") : spec.index("// Reload guard (patch 0042)")]
     assert "account/signIn" in helper and "location.reload()" in helper
