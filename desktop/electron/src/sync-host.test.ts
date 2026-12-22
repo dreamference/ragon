@@ -13,7 +13,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { powerSaveBlocker } from "electron";
 
 import type { ForView } from "./api";
-import { linuxOnExternalPower, RemoteAwake, remoteSessionsEnabled } from "./remote-awake";
+import { remoteSessionsEnabled } from "./bridge";
+import { linuxOnExternalPower, RemoteAwake } from "./remote-awake";
 import { AppServer } from "./server";
 import { EVENT_CAP, HOST_ID_PREFIX, SyncHost, hubBase, privateIp, readConfig, within, type HostOptions } from "./sync-host";
 import { nodeScript } from "./test-ragon";

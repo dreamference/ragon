@@ -53,6 +53,7 @@ export interface LinkTarget extends WorkTarget {
   send?: boolean;
   /** `ragon://settings/<page>` (DESKTOP §16 B19). */
   settingsPage?: string;
+  connection?: { pane: "computer" | "devices" | "ssh"; addAlias?: string };
   /** `ragon://new?originUrl=…`: the remote whose project the new thread starts in. */
   origin?: string;
 }
@@ -226,7 +227,7 @@ export const sshProject = {
 
 export const startServer = () => send<Started>({ type: "work/start" });
 export const stopServer = () => send<void>({ type: "work/stop" });
-export const workTarget = () => send<WorkTarget>({ type: "work/target" });
+export const workTarget = () => send<LinkTarget | null>({ type: "work/target" });
 export const advisorStatus = () => send<AdvisorStatus>({ type: "work/advisor-status" });
 export const advise = (question: string, cwd: string | null) => send<AdvisorAnswer>({ type: "work/advise", question, cwd });
 export const airgapped = (thread: string | null) => send<Airgapped>({ type: "work/airgapped", thread });

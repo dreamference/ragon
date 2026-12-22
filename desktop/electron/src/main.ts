@@ -34,7 +34,7 @@ import {
 import { webUrl } from "./links";
 import { AdminSession } from "./admin-connection";
 import { AdminForwarder } from "./admin-forward";
-import { codexHome, findAdminTool, findRagon } from "./bridge";
+import { codexHome, findAdminTool, findRagon, remoteSessionsEnabled } from "./bridge";
 import { desktopFileEdit, FileEdits } from "./file-edit";
 import { officePreview } from "./office";
 import { findEditors, openCommand, openOrReveal, terminalCommand, type Editor } from "./editors";
@@ -62,7 +62,7 @@ import { writeWorkAttachment } from "./attachments";
 import { listMemoryFiles, writeMemoryFile } from "./memoryfiles";
 import * as mcpb from "./mcpb";
 import { Nodes, statusText } from "./nodes";
-import { RemoteAwake, remoteSessionsEnabled, watchExternalPower } from "./remote-awake";
+import { RemoteAwake, watchExternalPower } from "./remote-awake";
 import { SshConnections } from "./ssh-connections";
 import { docsAdd, docsReindex, docsRemove, docsStatus, locate, syncKnowledge } from "./docs";
 import { Tasks } from "./tasks";
@@ -319,7 +319,7 @@ export async function main(options: MainOptions): Promise<void> {
       }
       return existing;
     }
-    return openWindow({ kind: "full", view, target: link ? { cwd: link.cwd, thread: link.thread } : undefined });
+    return openWindow({ kind: "full", view, target: link });
   };
   /** Shows a thread: the window whose composer it is, brought forward, or the most recent full window. */
   const showThread = (thread: string | null) => {

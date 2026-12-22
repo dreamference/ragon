@@ -1,18 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
 import { powerMonitor, powerSaveBlocker } from "electron";
-import { parse } from "smol-toml";
-
-export function remoteSessionsEnabled(home: string | null): boolean {
-  if (home === null) return false;
-  try {
-    const features = parse(fs.readFileSync(path.join(home, "config.toml"), "utf8")).features;
-    return features !== null && typeof features === "object" && "remote_sessions" in features
-      && features.remote_sessions === true;
-  } catch {
-    return false;
-  }
-}
 
 type WatchPower = (changed: (external: boolean) => void) => () => void;
 
