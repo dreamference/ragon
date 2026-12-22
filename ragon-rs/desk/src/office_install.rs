@@ -120,7 +120,7 @@ impl Platform {
             os,
             arch,
             home: var("HOME").or_else(|| var("USERPROFILE"))?,
-            local_app_data: var("LOCALAPPDATA"),
+            local_app_data: var("LOCALAPPDATA").filter(|base| base.is_absolute()),
         })
     }
 }
@@ -369,7 +369,13 @@ impl OfficeInstaller {
                         fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).map_err(|error| error.to_string())?;
                     }
                 }
-                _ => self.unpack_debs(file, &staging)?,
+                _ => {
+                    self.unpack_debs(file, &staging)?;
+                    // Checked and written before the swap: a bad archive leaves an earlier suite alone.
+                    let real = find_soffice(&staging.join("tree")).ok_or("the archive holds no soffice")?;
+                    let real = real.strip_prefix(&staging).map_err(|error| error.to_string())?;
+                    write_launcher(&staging, &office_dir.join(real))?;
+                }
             }
             Ok::<(), String>(())
         })();
@@ -380,12 +386,11 @@ impl OfficeInstaller {
         if office_dir.exists() {
             fs::rename(&office_dir, &old).map_err(|error| format!("could not replace {}: {error}", office_dir.display()))?;
         }
-        fs::rename(&staging, &office_dir).map_err(|error| format!("could not put {} in place: {error}", office_dir.display()))?;
-        let _ = fs::remove_dir_all(&old);
-        if kind == Kind::DebTarball {
-            let real = find_soffice(&office_dir.join("tree")).ok_or("the archive holds no soffice")?;
-            write_launcher(&office_dir, &real)?;
+        if let Err(error) = fs::rename(&staging, &office_dir) {
+            let _ = fs::rename(&old, &office_dir);
+            return Err(format!("could not put {} in place: {error}", office_dir.display()));
         }
+        let _ = fs::remove_dir_all(&old);
         Ok(())
     }
 

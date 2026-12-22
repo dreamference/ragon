@@ -93,7 +93,7 @@ fn host_candidates_for(extended: bool, os: &str, var: impl Fn(&str) -> Option<Pa
     if let Some(home) = home {
         paths.push(home.join("Applications").join(MAC_PROGRAM));
     }
-    if let Some(base) = local {
+    if let Some(base) = local.filter(|base| base.is_absolute()) {
         paths.push(base.join(WINDOWS_PROGRAM));
     }
     paths
