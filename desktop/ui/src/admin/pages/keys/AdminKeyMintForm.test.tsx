@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { en } from "../../english";
+import { docsLink } from "../../help/helpText";
 import { mockPrimary, type AdminTransport } from "../../transport";
 import { AdminKeyMintForm } from "./AdminKeyMintForm";
 import { keysText as text } from "./english";
@@ -56,6 +57,29 @@ it("retries a step-up challenge and keeps the minted value when inventory refres
     expect(host.querySelector("output")?.textContent).toBe("sample-once-value");
     expect(host.querySelector('[role="status"]')?.textContent).toBe(text.mintCreated);
     expect(host.querySelector('[role="alert"]')).toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});
+
+it("explains the mint and each of its fields next to the controls", async () => {
+  const mock = mockPrimary();
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(
+      <AdminKeyMintForm action={adminKeyMintAction} node={mock.nodes[0]} transport={mock} onMint={async () => {}} />,
+    ));
+    const link = docsLink("keys", "admin.key.mint");
+    const helps = [...host.querySelectorAll(".admin-help")];
+    expect(helps.map(help => help.firstChild?.textContent)).toEqual(
+      [text.mintHelp, text.mintNameHelp, text.mintScopeHelp, text.mintActionsHelp, text.mintExpiresHelp]);
+    expect(helps.every(help => help.querySelector("a")?.getAttribute("href") === link)).toBe(true);
+    for (const [index, field] of ["name", "scope", "actions", "expires"].entries()) {
+      expect(helps[index + 1].previousElementSibling?.querySelector(`[data-ask-id="admin.key.mint.${field}"]`), field).not.toBeNull();
+    }
   } finally {
     await act(async () => root.unmount());
     host.remove();

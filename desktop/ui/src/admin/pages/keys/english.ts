@@ -161,6 +161,11 @@ export const keysText = localized({
   adminKeyRevokeHelp:
     "Revokes one scoped Admin API key of the signed-in admin so it can no longer call Admin actions.",
   adminKeyFieldHelp: "The name of the scoped Admin API key to revoke.",
+  mintHelp: "Creates a scoped Admin API key for the signed-in admin. The key value is shown only once.",
+  mintNameHelp: "A name that identifies the new key in the key list.",
+  mintScopeHelp: "The highest level of access the key can have. It limits which actions you can allow.",
+  mintActionsHelp: "The key can run only the actions selected here.",
+  mintExpiresHelp: "How long the key stays valid. After that it stops working.",
   userStopHelp:
     "Stops one signed-in device, active session or user API key on the primary accounts store and leaves a notice for the account.",
   userStopNameHelp: "The user account whose device, session or API key will be stopped.",
