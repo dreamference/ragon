@@ -148,6 +148,10 @@ function Add-RollbackSabotage([string]$Source, [string]$Kind) {
     return $Source.Replace($Anchor, $Broken)
 }
 
+# The seeded files, as the inventories name them.
+$ProofSeeds = @("programdata/models/proof-model/weights.safetensors", "programdata/forge/repositories/proof.git/HEAD",
+    "programdata/web/proof-user-data.txt", "userhome/proof-settings.toml")
+
 # The state folder with user data in it, closed the way a node's uninstall leaves it (the installer
 # refuses one that users could write in). Only hosted runs call it, on a machine thrown away after.
 function New-ProofUserData([string]$StateRoot, [string]$UserHome) {
@@ -419,14 +423,23 @@ function Test-HostedServiceRecord($Record, $Health) {
         [string](Get-FieldValue $Fit "refusal") -notmatch "this machine cannot be a Ragon node") {
         $Errors.Add("without the override the installer must refuse the runner as a node")
     }
-    foreach ($Pair in @(@("before_refusal", "after_refusal"), @("before_refusal", "after_uninstall"))) {
-        $Before = Get-FieldValue (Get-FieldValue $Record "user_data") $Pair[0]
-        $After = Get-FieldValue (Get-FieldValue $Record "user_data") $Pair[1]
-        if ($null -eq $Before -or $null -eq $After) { $Errors.Add("missing user_data.$($Pair[0]) or user_data.$($Pair[1])"); continue }
-        $Names = if ($Before -is [Collections.IDictionary]) { @($Before.Keys) } else { @($Before.PSObject.Properties | ForEach-Object { $_.Name }) }
-        if ($Names.Count -lt 4) { $Errors.Add("user_data.$($Pair[0]) must hold the four seeded files") }
-        foreach ($Name in $Names) {
-            if ([string](Get-FieldValue $After $Name) -cne [string](Get-FieldValue $Before $Name)) { $Errors.Add("user data changed ($($Pair[1])): '$Name'") }
+    # The seeded files keep their first bytes to the very end: through both rollback inventories too,
+    # which alone would only show that the failed install changed nothing since the uninstall.
+    $UserData = Get-FieldValue $Record "user_data"
+    $Failure = Get-FieldValue $Record "induced_failure"
+    $Before = Get-FieldValue $UserData "before_refusal"
+    foreach ($Name in $ProofSeeds) {
+        if ([string](Get-FieldValue $Before $Name) -notmatch '^[0-9a-f]{64}$') { $Errors.Add("user_data.before_refusal must hold the seeded file '$Name'") }
+    }
+    foreach ($Later in @(
+        @{ Name = "after_refusal"; Files = (Get-FieldValue $UserData "after_refusal") },
+        @{ Name = "after_uninstall"; Files = (Get-FieldValue $UserData "after_uninstall") },
+        @{ Name = "before the failed install"; Files = (Get-FieldValue (Get-FieldValue $Failure "pre_inventory") "preserved_files") },
+        @{ Name = "after the failed install"; Files = (Get-FieldValue (Get-FieldValue $Failure "post_inventory") "preserved_files") }
+    )) {
+        if ($null -eq $Later.Files) { $Errors.Add("missing user_data: $($Later.Name)"); continue }
+        foreach ($Name in $ProofSeeds) {
+            if ([string](Get-FieldValue $Later.Files $Name) -cne [string](Get-FieldValue $Before $Name)) { $Errors.Add("user data changed ($($Later.Name)): '$Name'") }
         }
     }
     return @($Errors)
@@ -1508,7 +1521,13 @@ function Invoke-NodeProofChecks([string]$InstallerPath, [string]$FitFixturesDir,
     $Health | Add-Member -NotePropertyName service -NotePropertyValue ([pscustomobject]@{ registered = $true; start_mode = "Auto"; state = "Running"; account = "NT SERVICE\ragon-node" })
     $HostedBase | Add-Member -NotePropertyName not_proven -NotePropertyValue @("engine_health", "ragon_wsl_tarball")
     $HostedBase | Add-Member -NotePropertyName fit -NotePropertyValue ([pscustomobject]@{ override = "amd395-64"; refusal_exit_code = 1; refusal = "this machine cannot be a Ragon node: x" })
-    $Seeded = [pscustomobject]@{ a = "1"; b = "2"; c = "3"; d = "4" }
+    $Seeded = New-Object psobject
+    foreach ($Name in $ProofSeeds) {
+        $Seeded | Add-Member -NotePropertyName $Name -NotePropertyValue (Get-StringSha256 $Name)
+        foreach ($When in @("pre_inventory", "post_inventory")) {
+            $HostedBase.induced_failure.$When.preserved_files | Add-Member -Force -NotePropertyName $Name -NotePropertyValue (Get-StringSha256 $Name)
+        }
+    }
     $HostedBase | Add-Member -NotePropertyName user_data -NotePropertyValue ([pscustomobject]@{ before_refusal = $Seeded; after_refusal = $Seeded; after_uninstall = $Seeded })
     $V = Test-NodeProofRecord $HostedBase
     & $Assert "hosted record that lists what it did not prove passes" $V.ok ($V.errors -join "; ")
@@ -1522,7 +1541,10 @@ function Invoke-NodeProofChecks([string]$InstallerPath, [string]$FitFixturesDir,
         @{ Name = "hosted record with a skipped health probe fails"; Match = "service_health check was skipped"; Break = { param($H) $H.install.service_health.skipped = $true } },
         @{ Name = "hosted record with another engine installed fails"; Match = "installed engine executable"; Break = { param($H) $H.install.service_health.installed_engine_sha256 = ("0" * 64) } },
         @{ Name = "hosted record without the real fit refusal fails"; Match = "must refuse the runner"; Break = { param($H) $H.fit.refusal = "" } },
-        @{ Name = "hosted record with user data lost by the uninstall fails"; Match = "user data changed \(after_uninstall\)"; Break = { param($H) $H.user_data.after_uninstall = [pscustomobject]@{ a = "1"; b = "2"; c = "3" } } },
+        @{ Name = "hosted record with user data lost by the uninstall fails"; Match = "user data changed \(after_uninstall\)"; Break = { param($H) $H.user_data.after_uninstall.PSObject.Properties.Remove($ProofSeeds[0]) } },
+        @{ Name = "hosted record with a seed changed before the failure baseline fails"; Match = "user data changed \(before the failed install\).*user data changed \(after the failed install\)"; Break = { param($H)
+            foreach ($When in @("pre_inventory", "post_inventory")) { $H.induced_failure.$When.preserved_files.($ProofSeeds[2]) = "0" * 64 } } },
+        @{ Name = "hosted record without one of the seeded files fails"; Match = "must hold the seeded file"; Break = { param($H) $H.user_data.before_refusal.PSObject.Properties.Remove($ProofSeeds[1]) } },
         @{ Name = "hosted record without the user data lists fails"; Match = "missing user_data"; Break = { param($H) $H.PSObject.Properties.Remove("user_data") } },
         @{ Name = "hosted record without the induced failure fails"; Match = "missing 'induced_failure'"; Break = { param($H) $H.PSObject.Properties.Remove("induced_failure") } },
         @{ Name = "hosted record without the WSL import fails"; Match = "missing 'install\.wsl_import'"; Break = { param($H) $H.install.PSObject.Properties.Remove("wsl_import") } }
@@ -1886,9 +1908,12 @@ if ($MyInvocation.InvocationName -ne ".") {
             if ($Hosted) { $AfterUninstall = (Get-NodeProofInventory $LiveSpec).preserved_files }
             $env:RAGON_ENABLE_WSL = "0"
             $env:RAGON_NODE_SSHD_CONFIG = $FailureConfig
-            $SeedWeb = Join-Path $StateRoot "web"
-            New-Item -ItemType Directory -Force -Path $SeedWeb | Out-Null
-            [IO.File]::WriteAllText((Join-Path $SeedWeb "proof-user-data.txt"), "preserve-across-rollback")
+            if (-not $Hosted) {
+                # A hosted run seeded its files before the first install; they are never written again.
+                $SeedWeb = Join-Path $StateRoot "web"
+                New-Item -ItemType Directory -Force -Path $SeedWeb | Out-Null
+                [IO.File]::WriteAllText((Join-Path $SeedWeb "proof-user-data.txt"), "preserve-across-rollback")
+            }
             $PreInv = Get-NodeProofInventory $LiveSpec
             if ($PreInv.service_present -or $PreInv.program_root_present -or $PreInv.link_root_present -or
                 $PreInv.job_user_present -or $PreInv.night_task_present -or $PreInv.firewall_rules.Count) {
