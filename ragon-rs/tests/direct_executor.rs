@@ -82,11 +82,16 @@ fn executor(
     Ok(command)
 }
 
+fn release_binary() -> Result<PathBuf> {
+    std::env::var_os("RAGON_DIRECT_EXECUTOR_PROOF")
+        .map(PathBuf::from)
+        .context("set RAGON_DIRECT_EXECUTOR_PROOF to the built Ragon executable")
+}
+
 #[tokio::test]
+#[ignore = "requires a built release executable"]
 async fn direct_executor_reads_from_registered_environment_when_enabled() -> Result<()> {
-    let Some(binary) = std::env::var_os("RAGON_DIRECT_EXECUTOR_PROOF").map(PathBuf::from) else {
-        return Ok(());
-    };
+    let binary = release_binary()?;
     timeout(TIMEOUT, prove_registered_read(&binary))
         .await
         .context("direct registration, connection or file read timed out")??;
@@ -210,10 +215,9 @@ async fn forward_frames(
 }
 
 #[tokio::test]
+#[ignore = "requires a built release executable"]
 async fn direct_executor_never_registers_when_disabled() -> Result<()> {
-    let Some(binary) = std::env::var_os("RAGON_DIRECT_EXECUTOR_PROOF").map(PathBuf::from) else {
-        return Ok(());
-    };
+    let binary = release_binary()?;
     for feature in [None, Some(false)] {
         let home = TempDir::new()?;
         let registry = MockServer::start().await;
