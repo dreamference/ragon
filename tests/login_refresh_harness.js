@@ -1,5 +1,6 @@
 // Runs the shipped ragon-rs/web/static/login.js on a DOM stub against a fake accounts server that
-// rotates its refresh tokens like the real one. Reads {js, reloads, appSession} as JSON on stdin; the
+// rotates its refresh tokens like the real one, or answers each refresh with the error status
+// `refreshStatus`. Reads {js, reloads, appSession, refreshStatus} as JSON on stdin; the
 // browser's localStorage survives the reloads. Prints the stored session and every call the page made.
 const vm = require("vm");
 let raw = "";
@@ -17,6 +18,7 @@ process.stdin.on("end", async () => {
     const body = init.body ? JSON.parse(init.body) : {};
     sent.push({ method: init.method, path, refresh: body.refresh_token || null, bearer: (init.headers || {}).Authorization || null });
     let answer = null;
+    if (path.endsWith("/refresh") && input.refreshStatus) return { ok: false, status: input.refreshStatus, json: async () => ({}) };
     if (path.endsWith("/refresh")) {
       if (chain.includes(body.refresh_token)) {
         chain.push("rt" + (chain.length + 1));

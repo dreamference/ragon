@@ -382,11 +382,11 @@ async fn call_accounts(
         bytes,
     )
     .await?;
-    let parsed: Value = if raw.is_empty() {
-        json!({})
-    } else {
-        serde_json::from_slice(&raw).unwrap_or_else(|_| json!({}))
-    };
+    accounts_answer(status, wait, serde_json::from_slice(&raw).unwrap_or_else(|_| json!({})))
+}
+
+/// The accounts service's answer; one that is no success becomes the refusal the browser gets.
+fn accounts_answer(status: StatusCode, wait: Option<HeaderValue>, parsed: Value) -> Result<(StatusCode, Value), Response> {
     if !status.is_success() {
         let mut refused = upstream_error_response(status, parsed);
         if let Some(value) = wait {
@@ -395,6 +395,29 @@ async fn call_accounts(
         return Err(refused);
     }
     Ok((status, parsed))
+}
+
+/// A browser's refresh grant: sent and answered as the session it belongs to says
+/// (`Login::browser_presents`, `Login::browser_answered`).
+async fn refresh_browser(server: &Arc<Server>, refresh: &str, peer: Option<SocketAddr>) -> Response {
+    let renewal = server.login.browser_presents(refresh);
+    let encoded = web_login::form_encode(&[
+        ("grant_type", "refresh_token"),
+        ("refresh_token", renewal.as_ref().map_or(refresh, web_login::Renewal::token)),
+        ("client_id", web_login::CLIENT_ID),
+    ]);
+    let ct = HeaderValue::from_static("application/x-www-form-urlencoded");
+    let forwarded = account::forward(server, Method::POST, "/oauth/token", None, Some(&ct), None, peer, Bytes::from(encoded)).await;
+    let (status, wait, raw) = match forwarded {
+        Ok((status, _, _, wait, raw)) => (status, wait, raw),
+        Err(unreached) => return unreached,
+    };
+    let parsed = serde_json::from_slice(&raw).unwrap_or_else(|_| json!({}));
+    let (status, told) = server.login.browser_answered(renewal, status.as_u16(), parsed).await;
+    match accounts_answer(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY), wait, told) {
+        Ok((_, set)) => no_store(answer(StatusCode::OK, credential_set(&set))),
+        Err(refused) => refused,
+    }
 }
 
 /// The Ask box keeps a conversation and its pending review for one Admin session only (ADMIN_UI
@@ -551,30 +574,7 @@ pub(super) async fn pre_admit(
                     "refresh_token is required.",
                 );
             };
-            let encoded = web_login::form_encode(&[
-                ("grant_type", "refresh_token"),
-                ("refresh_token", refresh),
-                ("client_id", web_login::CLIENT_ID),
-            ]);
-            let renewal = server.login.browser_presents(refresh);
-            let ct = HeaderValue::from_static("application/x-www-form-urlencoded");
-            match call_accounts(
-                server,
-                Method::POST,
-                "/oauth/token",
-                None,
-                Some(ct),
-                peer,
-                Bytes::from(encoded),
-            )
-            .await
-            {
-                Ok((_, upstream)) => {
-                    server.login.browser_answered(renewal, &upstream).await;
-                    no_store(answer(StatusCode::OK, credential_set(&upstream)))
-                }
-                Err(r) => r,
-            }
+            refresh_browser(server, refresh, peer).await
         }
         "attachSession" => {
             let Some(token) = web_login::bearer(header_str(&head.headers, header::AUTHORIZATION))
@@ -962,7 +962,6 @@ async fn account_surface(
                     "grant_type is required.",
                 );
             };
-            let mut renewal = None;
             let encoded = match grant_type {
                 "password" => {
                     let (Some(u), Some(p)) = (
@@ -1000,12 +999,7 @@ async fn account_surface(
                             "refresh_token is required.",
                         );
                     };
-                    renewal = server.login.browser_presents(rt);
-                    web_login::form_encode(&[
-                        ("grant_type", "refresh_token"),
-                        ("refresh_token", rt),
-                        ("client_id", web_login::CLIENT_ID),
-                    ])
+                    return refresh_browser(server, rt, peer).await;
                 }
                 _ => {
                     return err(
@@ -1027,10 +1021,7 @@ async fn account_surface(
             )
             .await
             {
-                Ok((_, upstream)) => {
-                    server.login.browser_answered(renewal, &upstream).await;
-                    no_store(answer(StatusCode::OK, credential_set(&upstream)))
-                }
+                Ok((_, upstream)) => no_store(answer(StatusCode::OK, credential_set(&upstream))),
                 Err(r) => r,
             }
         }
