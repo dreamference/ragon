@@ -6,16 +6,27 @@ the data, and sending is mocked (no ssh, no tar).
 
 import io
 import json
+import os
+import socket
 import sqlite3
 import subprocess
 import tarfile
+import uuid
 from pathlib import Path
 
 import pytest
 from test_forge import make_set, repositories  # noqa: F401  (a fixture)
 
-from dreamference.forge import ForgeBackup, ForgeContainer, ForgeSettings
-from dreamference.forge.forge_settings import BACKUP_COPIES, ROLE_MIRROR, ROLE_RECORD
+from dreamference.forge import (
+    ForgeAccounts,
+    ForgeAppIni,
+    ForgeBackup,
+    ForgeContainer,
+    ForgeRepositories,
+    ForgeSettings,
+)
+from dreamference.forge.forge_settings import BACKUP_COPIES, OWNER, ROLE_MIRROR, ROLE_RECORD
+from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_pairing import NodePairing
 
 NAME = "forge-20151027-063000"
@@ -378,11 +389,260 @@ def test_forge_backup_unistr_passes_none_through_and_decodes_escapes():
 
 
 def test_the_backup_and_the_tick_never_make_a_node_id(tmp_path):
-    from dreamference.node.node_identity import NodeIdentity
-
     assert NodeIdentity.read() is None
     with pytest.raises(RuntimeError, match="no node id"):
         ForgeBackup.node_id()
     assert NodeIdentity.read() is None
     made = NodeIdentity.ensure()
     assert ForgeBackup.node_id() == made
+
+
+# -- backup, restore, clone round trip ------------------------------------------------------------
+
+
+def _build_repositories(tmp_path: Path) -> tuple[Path, str]:
+    """A real repositories folder with one committed repository, and that commit's sha."""
+    work = tmp_path / "w"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(work)], check=True)
+    (work / "hello.txt").write_text("hello forge")
+    subprocess.run(["git", "-C", str(work), "add", "hello.txt"], check=True)
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(work),
+            "-c",
+            "user.name=d",
+            "-c",
+            "user.email=d@example.com",
+            "commit",
+            "-q",
+            "-m",
+            "one",
+        ],
+        check=True,
+    )
+    sha = subprocess.check_output(["git", "-C", str(work), "rev-parse", "HEAD"], text=True).strip()
+    root = ForgeSettings.data_dir() / "git" / "repositories"
+    (root / "owner").mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        ["git", "clone", "-q", "--bare", str(work), str(root / "owner" / "demo.git")],
+        check=True,
+    )
+    return root, sha
+
+
+def _fake_dump(repos_root: Path, include_repos: bool):
+    """A stand-in for `forgejo dump`, writing the members as `make_set` does."""
+
+    def dump(cls, arguments, timeout=0):
+        target = ForgeSettings.data_dir() / "dumps" / Path(arguments[-1]).name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        dump_stream = io.BytesIO()
+        with tarfile.open(fileobj=dump_stream, mode="w:gz") as archive:
+            if include_repos:
+                archive.add(repos_root, arcname="repos")
+            sql = (
+                b"CREATE TABLE `user` (`id` INTEGER PRIMARY KEY, `name` TEXT);\n"
+                b"INSERT INTO `user` VALUES (1, unistr('own\\0065r'));\n"
+            )
+            info = tarfile.TarInfo("forgejo-db.sql")
+            info.size = len(sql)
+            archive.addfile(info, io.BytesIO(sql))
+            ini = b"[security]\nSECRET_KEY = kept\n"
+            info = tarfile.TarInfo("custom/conf/app.ini")
+            info.size = len(ini)
+            archive.addfile(info, io.BytesIO(ini))
+        target.write_bytes(dump_stream.getvalue())
+        return subprocess.CompletedProcess(arguments, 0, "", "")
+
+    return classmethod(dump)
+
+
+def test_a_backup_round_trips_a_repository_with_a_commit(tmp_path, monkeypatch):
+    repos_root, sha = _build_repositories(tmp_path)
+    monkeypatch.setattr(ForgeContainer, "forgejo", _fake_dump(repos_root, True))
+    monkeypatch.setattr(ForgeBackup, "node_id", classmethod(lambda cls: "node"))
+    folder = ForgeBackup.take()
+    assert folder is not None
+    assert (folder / "bundles" / "owner__demo.bundle").is_file()
+    restored = tmp_path / "elsewhere"
+    manifest = ForgeBackup.unpack(folder, restored)
+    assert ForgeBackup.compare(manifest, restored / "git" / "repositories") == []
+    sources = {
+        "clone1": restored / "git" / "repositories" / "owner" / "demo.git",
+        "clone2": folder / "bundles" / "owner__demo.bundle",
+    }
+    for name, source in sources.items():
+        clone = tmp_path / name
+        subprocess.run(["git", "clone", "-q", str(source), str(clone)], check=True)
+        assert (clone / "hello.txt").read_text() == "hello forge"
+        head = subprocess.check_output(["git", "-C", str(clone), "rev-parse", "HEAD"], text=True)
+        assert head.strip() == sha
+
+
+def test_a_backup_that_skips_the_repository_data_fails_the_round_trip(tmp_path, monkeypatch):
+    repos_root, _ = _build_repositories(tmp_path)
+    monkeypatch.setattr(ForgeContainer, "forgejo", _fake_dump(repos_root, False))
+    monkeypatch.setattr(ForgeBackup, "node_id", classmethod(lambda cls: "node"))
+    folder = ForgeBackup.take()
+    assert folder is not None
+    manifest = ForgeBackup.unpack(folder, tmp_path / "elsewhere")
+    assert ForgeBackup.compare(manifest, tmp_path / "elsewhere" / "git" / "repositories"), (
+        "a set without its repositories passed the restore check"
+    )
+
+
+# -- real Forgejo container backup and restore round trip -----------------------------------------
+
+
+def _free_port() -> int:
+    with socket.socket() as probe:
+        probe.bind(("localhost", 0))
+        return probe.getsockname()[1]
+
+
+@pytest.fixture
+def throwaway_forge(monkeypatch):
+    """A disposable Forgejo of the pinned image on free loopback ports, removed afterwards."""
+    if os.environ.get("RAGON_FORGE_CONTAINER_TESTS") != "1":
+        pytest.skip("set RAGON_FORGE_CONTAINER_TESTS=1 to run the throwaway Forgejo")
+    name = f"ragon-forge-test-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+    monkeypatch.setattr(ForgeContainer, "name", name)
+    monkeypatch.setattr(ForgeContainer, "network", name)
+    monkeypatch.setattr(ForgeContainer, "http_port", _free_port())
+    monkeypatch.setattr(ForgeContainer, "ssh_port", _free_port())
+    NodeIdentity.ensure()
+    ForgeSettings.update_state(role=ROLE_RECORD)
+    data = ForgeSettings.make_private_dirs()
+    ForgeAppIni.write(data, "forge-test", ROLE_RECORD)
+    assert ForgeContainer.ensure_image() and ForgeContainer.ensure_network()
+    argv = ForgeContainer.run_arguments(data, [])
+    argv.insert(2, "-d")
+    try:
+        started = subprocess.run(argv, capture_output=True, text=True, check=False)
+        assert started.returncode == 0, started.stderr
+        assert ForgeContainer.wait_until_answering(120)
+        ready, _ = ForgeAccounts.ensure()
+        assert ready
+        yield data
+    finally:
+        subprocess.run(["docker", "rm", "-f", name], capture_output=True, check=False)
+        subprocess.run(["docker", "network", "rm", name], capture_output=True, check=False)
+        subprocess.run(
+            ["chmod", "-R", "u+rwX", str(ForgeSettings.share_dir())],
+            capture_output=True,
+            check=False,
+        )
+
+
+def _push_committed_repository(tmp_path: Path, repo: str = "demo") -> str:
+    """Create `owner/<repo>` in the running throwaway Forgejo and push one commit."""
+    assert ForgeRepositories.create(OWNER, repo, private=True)
+    work = tmp_path / f"source-{repo}"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(work)], check=True)
+    (work / "hello.txt").write_text("hello forge\n")
+    subprocess.run(["git", "-C", str(work), "add", "hello.txt"], check=True)
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(work),
+            "-c",
+            "user.name=d",
+            "-c",
+            "user.email=d@example.com",
+            "commit",
+            "-q",
+            "-m",
+            "one",
+        ],
+        check=True,
+    )
+    sha = subprocess.check_output(["git", "-C", str(work), "rev-parse", "HEAD"], text=True).strip()
+    pushed = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(work),
+            *ForgeRepositories.forge_credential_arguments(),
+            "push",
+            "-q",
+            ForgeRepositories.forge_url(f"{OWNER}/{repo}"),
+            "main",
+        ],
+        env=ForgeRepositories.git_environment(ForgeAccounts.admin_token()),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert pushed.returncode == 0, pushed.stderr
+    return sha
+
+
+@pytest.mark.forge_container
+def test_throwaway_forge_backup_round_trips_a_committed_repository(throwaway_forge, tmp_path):
+    sha = _push_committed_repository(tmp_path)
+    folder = ForgeBackup.take()
+    assert folder is not None
+    assert (folder / "dump.tar.gz").is_file()
+    assert (folder / "bundles" / f"{OWNER}__demo.bundle").is_file()
+
+    restored = tmp_path / "restored"
+    manifest = ForgeBackup.unpack(folder, restored)
+    assert manifest["refs"] == {f"{OWNER}/demo": {"refs/heads/main": sha}}
+    assert ForgeBackup.compare(manifest, restored / "git" / "repositories") == []
+    assert ForgeBackup.check(folder) == 0
+
+    sources = {
+        "from-restored-repo": restored / "git" / "repositories" / OWNER / "demo.git",
+        "from-bundle": folder / "bundles" / f"{OWNER}__demo.bundle",
+    }
+    for label, source in sources.items():
+        clone = tmp_path / label
+        subprocess.run(["git", "clone", "-q", str(source), str(clone)], check=True)
+        assert (clone / "hello.txt").read_text() == "hello forge\n"
+        ref = subprocess.check_output(
+            ["git", "-C", str(clone), "rev-parse", "refs/remotes/origin/main"], text=True
+        ).strip()
+        head = subprocess.check_output(
+            ["git", "-C", str(clone), "rev-parse", "HEAD"], text=True
+        ).strip()
+        assert ref == sha
+        assert head == sha
+
+
+@pytest.mark.forge_container
+def test_throwaway_forge_backup_fails_when_dump_skips_repositories(
+    throwaway_forge, tmp_path, monkeypatch
+):
+    _push_committed_repository(tmp_path)
+    real_forgejo = ForgeContainer.forgejo
+
+    def dump_without_repositories(cls, arguments: list[str], timeout: int = 300):
+        if arguments[:1] == ["dump"]:
+            arguments = ["dump", "--skip-repository", *arguments[1:]]
+        return real_forgejo(arguments, timeout=timeout)
+
+    monkeypatch.setattr(ForgeContainer, "forgejo", classmethod(dump_without_repositories))
+    folder = ForgeBackup.take()
+    assert folder is not None
+    restored = tmp_path / "restored"
+    manifest = ForgeBackup.unpack(folder, restored)
+    assert ForgeBackup.compare(manifest, restored / "git" / "repositories") == [
+        f"{OWNER}/demo: refs/heads/main"
+    ]
+    assert ForgeBackup.check(folder) == 1
+    clone = subprocess.run(
+        [
+            "git",
+            "clone",
+            "-q",
+            str(restored / "git" / "repositories" / OWNER / "demo.git"),
+            str(tmp_path / "clone"),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert clone.returncode != 0
