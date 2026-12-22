@@ -13,7 +13,7 @@
 | S0.2 | **Windows: the sidecars and the forge run in a Ragon WSL2 distribution; the engine stays native.** This replaced WN2's "native per sidecar" (2026-11-06). | Owner Q117, 2026-11-10 |
 | S0.3 | **macOS: native per sidecar** (no Docker Desktop, no Linux VM), owned by the node's role account. | Owner MN2 (b), 2026-11-20 |
 | S0.4 | **Docker Desktop is never required.** Inside the WSL2 distribution Ragon runs Docker Engine, which has no subscription condition. | WINDOWS_NODE §4.3 |
-| S0.5 | **Not hosted on Windows or Mac nodes in 0.9.11:** the messenger bridges (they run on the primary only), the Google service, the remote-access control plane, the fleet hub. The public web page's outbound tunnel and its loopback listener are not in this list: every node platform serves the public page (owner answer Q113 of 2026-12-07; PUBLIC_WEB PW-65 and PW-66). | WINDOWS_NODE §1.2, MAC_NODE §1.2, the bridges-on-primary spec |
+| S0.5 | **Not hosted on Windows or Mac nodes in 0.9.11:** the messenger bridges (they run on the primary only), the Google service, the remote-access control plane, the fleet hub. The public web page's outbound tunnel and its loopback listener are not in this list: every node platform serves the public page (owner answer Q113 of 2026-12-07; PUBLIC_WEB PW-65 and PW-66). In 0.9.11 the Windows service's install script refuses to run (PW-65). | WINDOWS_NODE §1.2, MAC_NODE §1.2, the bridges-on-primary spec |
 | S0.6 | If a feature is late the date moves, the scope stays. | Owner Q3, 2026-12-07 |
 
 ---

@@ -8,8 +8,8 @@ anything on this machine:
 
 - `service_config`: the file the service host reads (the ssh argv with the forwards, the loopback
   listener's bind);
-- `install_script`, `uninstall_script`: the PowerShell the administrator runs once (the account's
-  directory is locked before the key is made, so the key is never readable by anyone else);
+- `install_script`: refused in this release (it could not keep other users off the private key);
+- `uninstall_script`: the PowerShell the administrator runs to remove the service;
 - `key_acl_violations`: reads `icacls` output for the private key and the state directory and names
   every principal that is not the service account or the administrators;
 - `listening_sockets`, `scan_violations`: read `netstat -ano` output, the Windows form of the PW-9
@@ -35,15 +35,11 @@ from dreamference.remote.remote_windows_socket import Socket
 
 SERVICE_NAME: Final[str] = "ragon-public-web"
 SERVICE_ACCOUNT: Final[str] = f"NT SERVICE\\{SERVICE_NAME}"
-# Well-known SIDs: the local administrators group and the system account. icacls prints names; the
-# script grants by SID so the group's localized name never matters.
-ADMINS_SID: Final[str] = "*S-1-5-32-544"
 STATE_DIR_DEFAULT: Final[str] = "C:\\ProgramData\\Ragon\\public-web"
 SSH_DEFAULT: Final[str] = "C:\\Windows\\System32\\OpenSSH\\ssh.exe"
 LOOPBACK: Final[str] = "127.0.0.1"
 # The only rights the service account has on its key and directory: read and execute for the
 # directory, read for the key. Administrators have full control.
-FAILURE_ACTIONS: Final[str] = "restart/10000/restart/10000/restart/60000"
 
 # What an administrator-run script may be given. Paths: a drive letter, backslashes, no quote, no
 # shell metacharacter, no control character, no `..` step.
@@ -202,7 +198,10 @@ class RemoteWindowsService:
         ssh: str = SSH_DEFAULT,
         ragon: str = "C:\\Program Files\\Ragon\\ragon.exe",
     ) -> str:
-        """The administrator's install script.
+        """The administrator's install script: refused in this release.
+
+        `icacls /grant:r` replaces only the named principal's entries, so a state directory that is
+        used again could keep other users' access while it holds the private key.
 
         Args:
             dns_name: The box's public DNS name.
@@ -211,81 +210,12 @@ class RemoteWindowsService:
             ssh: The OpenSSH client.
             ragon: The node's `ragon.exe`.
 
-        Returns:
-            str: PowerShell that locks the directory before the key exists, makes the key, writes the
-            configuration, creates the service under the virtual account, checks the rights it set
-            and starts it. Any failing step stops it (`$ErrorActionPreference = 'Stop'`).
+        Raises:
+            WindowsServiceError: Always; nothing is generated.
         """
-        cls.validate(dns_name, tunnel_user, state_dir, ssh, ragon)
-        config = cls.service_config(dns_name, tunnel_user, state_dir, ssh)
-        grant = f"{SERVICE_ACCOUNT}:(OI)(CI)(RX)"
-        lines = [
-            "# Written by `ragon web public setup` (specs/DREAMFERENCE_RAGON_PUBLIC_WEB.md PW-65).",
-            "$ErrorActionPreference = 'Stop'",
-            "Set-StrictMode -Version 2",
-            "$id = [Security.Principal.WindowsIdentity]::GetCurrent()",
-            "if (-not (New-Object Security.Principal.WindowsPrincipal $id).IsInRole("
-            "[Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'run as an administrator' }",
-            f"$name = {_quote(SERVICE_NAME)}",
-            f"$account = {_quote(SERVICE_ACCOUNT)}",
-            f"$dir = {_quote(state_dir)}",
-            f"$ssh = {_quote(ssh)}",
-            "if (-not (Test-Path -LiteralPath $ssh)) { throw 'the OpenSSH client is not installed' }",
-            "if (Get-Service -Name $name -ErrorAction SilentlyContinue) {"
-            " throw 'the service exists; uninstall it first' }",
-            "# The directory is locked before anything secret is put in it.",
-            "New-Item -ItemType Directory -Force -Path $dir | Out-Null",
-            f"& icacls.exe $dir /inheritance:r /grant:r {_quote(ADMINS_SID + ':(OI)(CI)(F)')}",
-            "if ($LASTEXITCODE -ne 0) { throw 'icacls failed on the state directory' }",
-            "$key = Join-Path $dir 'tunnel_ed25519'",
-            "if (-not (Test-Path -LiteralPath $key)) {",
-            "  & (Join-Path (Split-Path -Parent $ssh) 'ssh-keygen.exe') -q -t ed25519 -N ''"
-            " -C ragon-public-web -f $key",
-            "  if ($LASTEXITCODE -ne 0) { throw 'ssh-keygen failed' }",
-            "}",
-            f"& icacls.exe $key /inheritance:r /grant:r {_quote(ADMINS_SID + ':(F)')}",
-            "if ($LASTEXITCODE -ne 0) { throw 'icacls failed on the key' }",
-            "$config = @'",
-            *config.rstrip("\n").split("\n"),
-            "'@",
-            "Set-Content -LiteralPath (Join-Path $dir 'service.json') -Value $config -Encoding ascii",
-            "# The service: automatic start (boot), the virtual account, no extra privileges.",
-            f"$bin = {_quote(cls.command_line(ragon, state_dir))}",
-            "$empty = New-Object System.Security.SecureString",
-            "$credential = New-Object System.Management.Automation.PSCredential($account, $empty)",
-            "New-Service -Name $name -BinaryPathName $bin -DisplayName 'Ragon public web page' "
-            "-StartupType Automatic -Credential $credential | Out-Null",
-            "& sc.exe sidtype $name unrestricted | Out-Null",
-            "& sc.exe privs $name SeChangeNotifyPrivilege | Out-Null",
-            f"& sc.exe failure $name reset= 86400 actions= {FAILURE_ACTIONS} | Out-Null",
-            "# The virtual account exists once the service does: only then is it granted its rights.",
-            f"& icacls.exe $dir /grant:r {_quote(grant)}",
-            "if ($LASTEXITCODE -ne 0) { throw 'icacls failed granting the directory' }",
-            f"& icacls.exe $key /grant:r {_quote(SERVICE_ACCOUNT + ':(R)')}",
-            "if ($LASTEXITCODE -ne 0) { throw 'icacls failed granting the key' }",
-            "# Fail closed: read the rights back; anyone but the service account and the administrators",
-            "# on the key or the directory removes the service again.",
-            "$allowed = @($account, 'BUILTIN\\Administrators')",
-            "foreach ($item in @($dir, $key)) {",
-            "  foreach ($ace in (Get-Acl -LiteralPath $item).Access) {",
-            "    if ($ace.IsInherited -or ($allowed -notcontains $ace.IdentityReference.Value)) {",
-            "      & sc.exe delete $name | Out-Null",
-            "      throw ('unexpected access on ' + $item + ': ' + $ace.IdentityReference.Value)",
-            "    }",
-            "  }",
-            "}",
-            "foreach ($item in @($dir, $key)) {",
-            "  if ((Get-Acl -LiteralPath $item).Owner -ne 'BUILTIN\\Administrators') {",
-            "    & sc.exe delete $name | Out-Null",
-            "    throw ('unexpected owner on ' + $item)",
-            "  }",
-            "}",
-            "Start-Service -Name $name",
-            "Write-Output 'ragon-public-web-ready'",
-            "Write-Output (Get-Content -LiteralPath ($key + '.pub'))",
-            "",
-        ]
-        return "\r\n".join(lines)
+        raise WindowsServiceError(
+            "the Windows public web service is not available in this release"
+        )
 
     @classmethod
     def uninstall_script(cls, state_dir: str = STATE_DIR_DEFAULT, purge_key: bool = False) -> str:
