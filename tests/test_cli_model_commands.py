@@ -1,17 +1,31 @@
-"""`ragon-admin main-model set` and `model download`: which names they refuse and what they save or fetch."""
+"""Exercise the admin CLI for selecting, downloading, and inspecting models."""
 
+import json
+import subprocess
+import sys
 import tomllib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Thread
+from types import ModuleType
+from unittest.mock import Mock
 
 import pytest
+import requests
 
 from dreamference.chat.image_search_sidecar import ImageSearchSidecar
 from dreamference.cli import dreamference_cli_controller as controller
 from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
+from dreamference.hardware.model_downloader import ModelDownloader
 from dreamference.hardware.model_matrix_registry import (
     DEFAULT_DIFFUSION_MODEL_ALIAS,
     DEFAULT_MODEL_ALIAS,
     ModelMatrixRegistry,
 )
+from dreamference.node import NodeAdvertiser
+from dreamference.vllm_server import DiffusionServerManager, VLLMServerManager
+
+_NEW_MODEL_ALIAS = "qwen3.8-27b-minima-nvfp4-dflash2"
+_SERVED_MODEL_ID = "fixture/served-model"
 
 
 @pytest.fixture
@@ -110,3 +124,179 @@ def test_dreamference_cli_controller_handle_model_download_without_a_model_says_
     assert _run(config_path, "model", "download") == 0
     assert "No model specified" in capsys.readouterr().out
     assert downloads == []
+
+
+@pytest.fixture
+def model_endpoint():
+    requests_received = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def send_body(self, body, content_type):
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            if self.path == "/v1/models":
+                models = {"data": [{"id": _SERVED_MODEL_ID, "max_model_len": 3072}]}
+                self.send_body(json.dumps(models).encode(), "application/json")
+            elif self.path == "/metrics":
+                self.send_body(b"", "text/plain")
+            else:
+                self.send_error(404)
+
+        def do_POST(self):
+            if self.path != "/v1/chat/completions":
+                self.send_error(404)
+                return
+            payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            requests_received.append(payload)
+            if payload.get("stream"):
+                self.send_body(
+                    b'data: {"choices":[{"delta":{"content":"fixture-reply"}}]}\n\n'
+                    b'data: {"usage":{"completion_tokens":2}}\n\n'
+                    b"data: [DONE]\n\n",
+                    "text/event-stream",
+                )
+            else:
+                result = {"choices": [{"message": {"content": "fixture reply"}}]}
+                self.send_body(json.dumps(result).encode(), "application/json")
+
+    with ThreadingHTTPServer(("localhost", 0), Handler) as server:
+        thread = Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            yield f"http://localhost:{server.server_port}", server.server_port, requests_received
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def test_main_model_inspect_runs_sample_prompts_and_reports_launch(
+    config_path, model_endpoint, monkeypatch, capsys
+):
+    url, port, requests_received = model_endpoint
+    monkeypatch.setenv("DREAMFERENCE_VLLM_HOST", url)
+    monkeypatch.setenv("COLUMNS", "180")
+
+    # Keep real HTTP for the model. The Hugging Face architecture lookup has no
+    # fixture model to find, and no other endpoint should be contacted.
+    request = requests.Session.request
+
+    def request_fixture(session, method, url_requested, **kwargs):
+        if url_requested == f"https://huggingface.co/{_SERVED_MODEL_ID}/raw/main/config.json":
+            response = requests.Response()
+            response.status_code = 404
+            return response
+        assert url_requested.startswith(f"{url}/"), url_requested
+        session.trust_env = False
+        return request(session, method, url_requested, **kwargs)
+
+    monkeypatch.setattr(requests.Session, "request", request_fixture)
+    container = [
+        {
+            "Config": {
+                "Image": "fixture/model-server:inspect",
+                "Cmd": [
+                    "serve",
+                    _SERVED_MODEL_ID,
+                    "--max-model-len",
+                    "4096",
+                    "--kv-cache-dtype",
+                    "fp8",
+                    "--no-enable-prefix-caching",
+                ],
+            }
+        }
+    ]
+
+    def run_fixture(cmd, **kwargs):
+        if cmd == ["docker", "inspect", f"dreamference-vllm-{port}"]:
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(container), "")
+        return subprocess.CompletedProcess(cmd, 1, "", "")
+
+    monkeypatch.setattr(subprocess, "run", run_fixture)
+
+    assert _run(config_path, "main-model", "inspect") == 0
+    samples = []
+    for payload in requests_received:
+        prompt = payload["messages"][-1]["content"]
+        for topic in ("Wikipedia article", "red-black trees"):
+            if topic in prompt:
+                assert payload["model"] == _SERVED_MODEL_ID
+                assert payload["stream"] is True
+                samples.append((topic, payload["chat_template_kwargs"]["enable_thinking"]))
+    assert sorted(samples) == [
+        ("Wikipedia article", False),
+        ("Wikipedia article", True),
+        ("red-black trees", False),
+        ("red-black trees", True),
+    ]
+
+    out = " ".join(capsys.readouterr().out.split())
+    assert f"Model: {_SERVED_MODEL_ID}" in out
+    assert "Context: 3072 tokens" in out
+    assert "Engine Configuration" in out
+    assert "Image: fixture/model-server:inspect" in out
+    assert "Max Model Len: 4096" in out
+    assert "KV Cache Dtype: fp8" in out
+    assert "Prefix Caching: Off (recipe)" in out
+    assert out.count("fixture-reply") == 4
+
+
+def test_server_start_uses_the_alias_saved_by_main_model_set(config_path, monkeypatch):
+    config_path.write_text(f'model = "{DEFAULT_MODEL_ALIAS}"\n', encoding="utf-8")
+    launch = Mock()
+    monkeypatch.setattr(VLLMServerManager, "start_server", launch)
+    monkeypatch.setattr(DiffusionServerManager, "remove_leftover", Mock())
+    monkeypatch.setattr(NodeAdvertiser, "on_server_starting", Mock())
+    monkeypatch.setattr(DreamferenceCLIController, "_ensure_node_sidecars", Mock())
+    monkeypatch.setattr(DreamferenceCLIController, "_after_server_ready", Mock())
+    monitor = Mock(server_ready=True)
+    monkeypatch.setattr(controller, "create_model_loading_monitor", Mock(return_value=monitor))
+
+    assert _run(config_path, "main-model", "set", _NEW_MODEL_ALIAS) == 0
+    DreamferenceCLIController.run_cli(
+        ["--config", str(config_path), "server", "start", "--no-diffusion", "--engine", "sglang"]
+    )
+    launch.assert_called_once()
+    assert launch.call_args.kwargs["model"] == _NEW_MODEL_ALIAS
+
+
+def test_model_download_populates_the_configured_model_and_drafter_cache(
+    config_path,
+    tmp_path,
+    monkeypatch,
+):
+    cache = tmp_path / "hub"
+    monkeypatch.setenv("HF_HUB_CACHE", str(cache))
+    config_path.write_text(f'model = "{_NEW_MODEL_ALIAS}"\n', encoding="utf-8")
+
+    def snapshot_download(*, repo_id, token, revision):
+        assert token is None
+        snapshot = cache / f"models--{repo_id.replace('/', '--')}" / "snapshots" / revision
+        snapshot.mkdir(parents=True)
+        (snapshot / "config.json").write_text("{}", encoding="utf-8")
+        return str(snapshot)
+
+    # Replace the Hub SDK at the network boundary, leaving cache and recipe
+    # selection to the production downloader.
+    hub = ModuleType("huggingface_hub")
+    hub.snapshot_download = snapshot_download
+    monkeypatch.setitem(sys.modules, "huggingface_hub", hub)
+
+    # Use a Hub-hosted fixture drafter so the test stays at one download boundary
+    # even when the registered recipe uses release assets for its companion.
+    drafter = {"model": "fixture/drafter", "revision": "fixture-revision"}
+    spec = ModelMatrixRegistry.MATRIX[_NEW_MODEL_ALIAS]
+    monkeypatch.setitem(spec.launch_overrides, "speculative_config", drafter)
+    assert not ModelDownloader.is_model_downloaded(_NEW_MODEL_ALIAS)
+    assert not ModelDownloader.is_model_downloaded(drafter["model"], drafter["revision"])
+    assert _run(config_path, "model", "download") == 0
+    assert ModelDownloader.is_model_downloaded(_NEW_MODEL_ALIAS)
+    assert ModelDownloader.is_model_downloaded(drafter["model"], drafter["revision"])
