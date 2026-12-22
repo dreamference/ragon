@@ -8,6 +8,8 @@ So the archive holds, at its root:
 
     bin/ragon-serve          the Metal serve (the kernels are compiled into it from source at
                              start, so there is no .metallib to ship)
+    sidecars/                the packed sidecar runtime (python/bin/python3, platform.json): install.sh
+                             hands it to dreamference.chat.mac_sidecars and fails without it
     lib/<name>.dylib         every library it loads that macOS does not provide (Homebrew's PCRE2
                              and ICU today), found by `otool -L`, rewritten to load from
                              @executable_path/../lib (and @loader_path from each other), re-signed
@@ -44,7 +46,10 @@ from pathlib import Path
 ASSET_PREFIX = "ragon-engine-macos-arm64-"
 SERVE = "bin/ragon-serve"
 LIB_DIR = "lib"
-SIDECARS_DIR = "sidecars"  # the packed sidecar runtime install.sh hands to `mac_sidecars install`
+SIDECARS_DIR = "sidecars"
+# What install.sh hands to dreamference.chat.mac_sidecars: the packed runtime's interpreter.
+SIDECAR_PYTHON = "sidecars/python/bin/python3"
+TOP_DIRS = ("bin", LIB_DIR, SIDECARS_DIR)
 # Libraries every macOS has: never bundled.
 SYSTEM_PREFIXES = ("/usr/lib/", "/System/")
 # What the serve links but Homebrew provides; for the hint when cmake cannot find them.
@@ -68,6 +73,19 @@ def parse_otool_l(text: str, is_dylib: bool) -> list[str]:
         if m:
             deps.append(m.group(1))
     return deps[1:] if is_dylib else deps
+
+
+LOAD_CMDS = ("LC_LOAD_DYLIB", "LC_LOAD_WEAK_DYLIB", "LC_REEXPORT_DYLIB", "LC_LAZY_LOAD_DYLIB")
+
+
+def parse_otool_load_commands(text: str) -> list[str]:
+    """The dependencies in `otool -l FILE`: the dylib load commands of every slice, never the
+    LC_ID_DYLIB (a library's own install id), in first-seen order."""
+    deps = []
+    for m in re.finditer(r"cmd (LC_\w+)\n\s+cmdsize \d+\n\s+name (\S.*?) \(offset \d+\)", text):
+        if m.group(1) in LOAD_CMDS and m.group(2) not in deps:
+            deps.append(m.group(2))
+    return deps
 
 
 def is_system(dep: str) -> bool:
@@ -181,7 +199,7 @@ def pack(stage: Path, tarball: Path) -> list[str]:
     """
     members = []
     with tarfile.open(tarball, "w:gz", format=tarfile.PAX_FORMAT) as tar:
-        for top in ("bin", LIB_DIR, SIDECARS_DIR):
+        for top in TOP_DIRS:
             root = stage / top
             if not root.is_dir():
                 continue
@@ -209,7 +227,11 @@ def check_members(names: list[str]) -> None:
         raise SystemExit(f"members outside the tarball's folder: {bad[:3]}")
     if SERVE not in names:
         raise SystemExit(f"the tarball has no {SERVE}")
-    stray = [n for n in names if n.split("/")[0] not in ("bin", LIB_DIR, SIDECARS_DIR)]
+    if SIDECAR_PYTHON not in names:
+        raise SystemExit(
+            f"the tarball has no {SIDECAR_PYTHON}: install.sh would skip the sidecar daemons"
+        )
+    stray = [n for n in names if n.split("/")[0] not in TOP_DIRS]
     if stray:
         raise SystemExit(f"members outside bin/, lib/ and sidecars/: {stray[:3]}")
 
@@ -253,8 +275,34 @@ def run(cmd: list[str], cwd: Path | None = None) -> str:
     return done.stdout
 
 
-def otool_deps(path: Path, is_dylib: bool) -> list[str]:
-    return parse_otool_l(run(["otool", "-L", str(path)]), is_dylib)
+MACHO_MAGICS = (
+    b"\xfe\xed\xfa\xce", b"\xce\xfa\xed\xfe", b"\xfe\xed\xfa\xcf", b"\xcf\xfa\xed\xfe",
+    b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca",
+)  # fmt: skip
+
+
+def is_macho(path: Path) -> bool:
+    """True for a real Mach-O file (thin or universal): the only members otool and codesign can
+    check. Sidecar data (Python sources, JSON, text) is not."""
+    try:
+        with path.open("rb") as f:
+            magic = f.read(4)
+    except OSError:
+        return False
+    if magic == b"\xca\xfe\xba\xbe":
+        # A universal binary and a Java class file share this magic; a class file's next word
+        # (the version) is above 30, a fat header's architecture count is small.
+        with path.open("rb") as f:
+            f.seek(4)
+            count = int.from_bytes(f.read(4), "big")
+        return 0 < count < 30
+    return magic in MACHO_MAGICS
+
+
+def otool_deps(path: Path, is_dylib: bool = False) -> list[str]:
+    """Dependencies from the load commands, so a dylib's own id is never one (is_dylib is kept for
+    the callers' signature)."""
+    return parse_otool_load_commands(run(["otool", "-l", str(path)]))
 
 
 def otool_rpaths(path: Path) -> list[str]:
@@ -277,6 +325,18 @@ def codesign_cmd(target: Path, identity: str = "-", keychain: str | None = None)
     return [*cmd, str(target)]
 
 
+def sign_sidecars(stage: Path, identity: str = "-", keychain: str | None = None) -> list[Path]:
+    """Signs every Mach-O file of the copied sidecar runtime (the wheels' extensions and dylibs
+    ship unsigned or signed by others); returns what was signed."""
+    signed = []
+    for path in sorted((stage / SIDECARS_DIR).rglob("*")):
+        if path.is_symlink() or not path.is_file() or not is_macho(path):
+            continue
+        run(codesign_cmd(path, identity, keychain))
+        signed.append(path)
+    return signed
+
+
 def stage_serve(serve: Path, stage: Path, identity: str = "-", keychain: str | None = None) -> None:
     (stage / "bin").mkdir(parents=True)
     (stage / LIB_DIR).mkdir()
@@ -297,6 +357,21 @@ def stage_serve(serve: Path, stage: Path, identity: str = "-", keychain: str | N
     (stage / SERVE).chmod(0o755)
 
 
+def check_dependency(name: str, dep: str, path: Path, rpaths: list[str], root: Path) -> None:
+    """One load command of an extracted file: a system library, or a library inside `root`.
+    @rpath entries are resolved through the file's own LC_RPATH entries.
+    """
+    if is_system(dep):
+        return
+    if not dep.startswith(("@executable_path/../lib/", "@loader_path/", "@rpath/")):
+        raise SystemExit(f"{name} still loads {dep}")
+    target = resolve(dep, path, rpaths)
+    if target is None or not target.exists():
+        raise SystemExit(f"{name} loads {dep}, which is not in the tarball")
+    if not os.path.realpath(target).startswith(os.path.realpath(root) + os.sep):
+        raise SystemExit(f"{name} loads {dep}, which resolves outside the tarball")
+
+
 def verify(tarball: Path, sums_text: str | None = None) -> None:
     """Unpacks into a temporary directory and checks it as install.sh and dyld will."""
     if sums_text is not None:
@@ -315,16 +390,11 @@ def verify(tarball: Path, sums_text: str | None = None) -> None:
             roots = (str(root), os.path.realpath(root))
             for name in names:
                 path = root / name
-                if not path.is_file() or name.startswith(SIDECARS_DIR + "/"):
-                    continue  # the sidecar runtime is Python, not Mach-O the dyld check covers
-                for dep in otool_deps(path, name.startswith(LIB_DIR + "/")):
-                    if is_system(dep):
-                        continue
-                    if not dep.startswith(("@executable_path/../lib/", "@loader_path/")):
-                        raise SystemExit(f"{name} still loads {dep}")
-                    target = resolve(dep, path, [])
-                    if target is None or not target.exists():
-                        raise SystemExit(f"{name} loads {dep}, which is not in the tarball")
+                if not path.is_file() or not is_macho(path):
+                    continue
+                rpaths = otool_rpaths(path)
+                for dep in otool_deps(path):
+                    check_dependency(name, dep, path, rpaths, root)
                 run(["codesign", "--verify", "--strict", str(path)])
             # dyld itself: the serve's --help loads every library and exits.
             env = dict(os.environ, DYLD_PRINT_LIBRARIES="1")
@@ -383,8 +453,10 @@ def pack_serve(
     with tempfile.TemporaryDirectory(prefix="ragon-engine-stage-") as tmp:
         stage = Path(tmp) / "stage"
         stage_serve(serve, stage, identity, keychain)
-        if sidecars is not None:
-            stage_sidecars(sidecars, stage)
+        if sidecars is None or not sidecars.is_dir():
+            raise SystemExit(f"no sidecar runtime at {sidecars}: the Mac node needs --sidecars DIR")
+        stage_sidecars(sidecars, stage)
+        sign_sidecars(stage, identity, keychain)
         check_members(pack(stage, tarball))
     line = sums_line(tarball)
     (out / f"{tarball.name}.sha256").write_text(line)
@@ -403,6 +475,7 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("pack", help="pack a ragon-serve already built")
     p.add_argument("--serve", type=Path, required=True)
     for s in (b, p):
+        s.add_argument("--sidecars", type=Path, required=True, help="the packed sidecar runtime")
         s.add_argument("--version", required=True)
         s.add_argument("--out", type=Path, required=True)
         s.add_argument(

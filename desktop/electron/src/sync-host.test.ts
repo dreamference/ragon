@@ -9,12 +9,18 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { powerSaveBlocker } from "electron";
 
 import type { ForView } from "./api";
+import { linuxOnExternalPower, RemoteAwake, remoteSessionsEnabled } from "./remote-awake";
 import { AppServer } from "./server";
 import { EVENT_CAP, HOST_ID_PREFIX, SyncHost, hubBase, privateIp, readConfig, within, type HostOptions } from "./sync-host";
 import { nodeScript } from "./test-ragon";
+
+vi.mock("electron", () => ({
+  powerSaveBlocker: { start: vi.fn(() => 42), stop: vi.fn() },
+}));
 
 type Json = Record<string, any>;
 
@@ -28,6 +34,7 @@ const scratch = (tag: string) => {
 };
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+  vi.clearAllMocks();
   for (const dir of scratches.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
   for (const key of Object.keys(process.env)) if (!(key in savedEnv)) delete process.env[key];
   Object.assign(process.env, savedEnv);
@@ -111,6 +118,13 @@ class Hub {
 
   ack(id: number): Json | undefined {
     return this.posts.flatMap((post) => post.body.acks ?? []).find((ack: Json) => ack.id === id);
+  }
+
+  dropIdlePoll(): boolean {
+    const poll = this.held.shift();
+    if (!poll || poll.destroyed || poll.writableEnded) return false;
+    poll.destroy();
+    return true;
   }
 
   async close(): Promise<void> {
@@ -319,6 +333,75 @@ describe("what the host reads", () => {
     expect(within(secret, secret)).toBe(true);
     expect(within(path.resolve("/home/user/other"), secret)).toBe(false);
     expect(within(path.resolve("/home/user"), secret)).toBe(false);
+  });
+});
+
+describe("the idle remote host power setting", () => {
+  it.each([true, false])("honours remote_sessions=%s and reconnects between turns", async (enabled) => {
+    const r = await rig("idle-awake");
+    fs.writeFileSync(path.join(r.home, "config.toml"), `[features]\nremote_sessions = ${enabled}\n`);
+    r.host.start();
+    await until(() => offered(r.hub));
+
+    let changed: ((external: boolean) => void) | undefined;
+    const unwatch = vi.fn(() => { changed = undefined; });
+    const watch = vi.fn((listener: (external: boolean) => void) => {
+      changed = listener;
+      listener(true);
+      return unwatch;
+    });
+    const awake = new RemoteAwake(remoteSessionsEnabled(r.home), watch);
+    cleanups.push(() => awake.setPreference(false));
+    expect(awake.available).toBe(enabled);
+    expect(powerSaveBlocker.start).not.toHaveBeenCalled();
+    awake.setPreference(true);
+    expect(watch).toHaveBeenCalledTimes(enabled ? 1 : 0);
+    expect(powerSaveBlocker.start).toHaveBeenCalledTimes(enabled ? 1 : 0);
+
+    changed?.(false);
+    expect(powerSaveBlocker.stop).toHaveBeenCalledTimes(enabled ? 1 : 0);
+    changed?.(true);
+    changed?.(true);
+    expect(powerSaveBlocker.start).toHaveBeenCalledTimes(enabled ? 2 : 0);
+
+    const sent = r.hub.posts.length;
+    await until(() => r.hub.dropIdlePoll());
+    await until(() => r.hub.posts.length > sent);
+    expect(r.hub.events.some((event) => event.message.method === "turn/started")).toBe(false);
+    r.hub.push({ id: 1, kind: "send", thread: "t-2", text: "after idle reconnect", by: "the phone" });
+    await until(() => r.hub.ack(1) !== undefined);
+    expect(r.hub.ack(1)).toMatchObject({ ok: true, thread: "t-2" });
+
+    awake.setPreference(false);
+    expect(unwatch).toHaveBeenCalledTimes(enabled ? 1 : 0);
+    expect(powerSaveBlocker.stop).toHaveBeenCalledTimes(enabled ? 2 : 0);
+    if (enabled) expect(powerSaveBlocker.stop).toHaveBeenLastCalledWith(42);
+  });
+
+  it("defaults the train switch off and requires a real boolean", () => {
+    const home = scratch("remote-switch");
+    expect(remoteSessionsEnabled(home)).toBe(false);
+    fs.writeFileSync(path.join(home, "config.toml"), '[features]\nremote_sessions = "true"\n');
+    expect(remoteSessionsEnabled(home)).toBe(false);
+  });
+
+  it("counts online Linux system supplies and ignores peripherals and unknown power", () => {
+    const root = scratch("power-supplies");
+    expect(linuxOnExternalPower(root)).toBe(false);
+    const ac = path.join(root, "ac");
+    const usb = path.join(root, "usb");
+    fs.mkdirSync(ac);
+    fs.mkdirSync(usb);
+    fs.writeFileSync(path.join(ac, "type"), "Mains\n");
+    fs.writeFileSync(path.join(ac, "online"), "0\n");
+    fs.writeFileSync(path.join(usb, "type"), "USB\n");
+    fs.writeFileSync(path.join(usb, "scope"), "Device\n");
+    fs.writeFileSync(path.join(usb, "online"), "1\n");
+    expect(linuxOnExternalPower(root)).toBe(false);
+    fs.writeFileSync(path.join(ac, "online"), "1\n");
+    expect(linuxOnExternalPower(root)).toBe(true);
+    fs.writeFileSync(path.join(ac, "online"), "0\n");
+    expect(linuxOnExternalPower(root)).toBe(false);
   });
 });
 

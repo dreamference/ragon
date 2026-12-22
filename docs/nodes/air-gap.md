@@ -1,0 +1,30 @@
+# Air gap
+
+Keep the agent off the internet with one command, and check for yourself what reaches the network.
+
+```bash
+ragon airgapped default on      # every new session starts without network
+```
+
+Inside a running session on Linux or Windows, type `/airgapped on`. To lift it, `/airgapped off`; only you can, not the agent.
+
+## What "on" does
+
+The command sandbox gives everything the agent runs no network: web search, `curl`, `git fetch` and `push`, and package installs fail on purpose, and the agent is told so. The model still works, because it runs on your node, not on the internet.
+
+On a Mac the level is set when `ragon` starts: run `ragon airgapped default on` and start `ragon` again.
+
+A configuration file in a repository can only tighten your setting, never loosen it.
+
+`/airgapped on` covers what the agent runs. It does not unplug the node: downloads you start yourself, updates and [remote access](remote.md) still use the network.
+
+## Check what reaches the network
+
+```bash
+ragon-admin audit egress        # DGX Spark and Linux: traces one real session
+ragon audit egress              # Windows
+```
+
+The audit lists every network destination and process, with a verdict. A Mac node has no audit yet.
+
+See also [Privacy & security](../reference/privacy.md).

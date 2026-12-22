@@ -6,6 +6,9 @@
 .composer textarea:focus-visible { box-shadow: none; }
 .composer-actions { display: flex; gap: 6px; align-items: center; padding: 6px 8px 8px 10px; }
 .composer-actions select { border: none; background: none; font-size: 13px; color: var(--muted); padding: 4px 6px; border-radius: 6px; cursor: pointer; }
+.composer-run-location { position: relative; font-size: 13px; }
+.composer-run-location summary { cursor: pointer; color: var(--muted); padding: 4px 6px; }
+.composer-run-location .menu { top: auto; bottom: calc(100% + 6px); left: 0; min-width: max-content; }
 .composer-actions select:hover { background: var(--hover); color: var(--text); }
 button.round { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; padding: 0; border-radius: 50%; }
 button.round.primary:disabled { opacity: 0.35; }
