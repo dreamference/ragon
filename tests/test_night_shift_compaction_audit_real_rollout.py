@@ -1,9 +1,9 @@
 """The compaction audit reads a rollout the built `ragon` really wrote (tracker #49).
 
 `ragon exec` runs against a scripted `/v1/responses`: the "model" runs a command that changes a
-file and fails, reports a context nearly full, and then writes a summary that names neither. Codex
-compacts and writes the rollout; the audit must find that compaction and report what the summary
-lost. A change of the rollout's records that the audit does not follow fails here. `RAGON_BIN`
+file and fails, reports a context nearly full, and then writes a summary that names the file but
+omits the failure. Codex compacts and writes the rollout; the audit must find the compaction and
+report both the retained file and the lost failure. `RAGON_BIN`
 points at a build that is not installed yet; with `RAGON_RELEASE_GATE=1` a missing one fails.
 """
 
@@ -14,6 +14,7 @@ import subprocess
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import ClassVar
 
 import pytest
@@ -21,7 +22,7 @@ import pytest
 from dreamference.night_shift import NightShiftCompactionAudit
 
 MODEL = "stand-in/compact-model"
-SUMMARY = "## Handoff\nLooked around the project; nothing to report yet."
+SUMMARY = "## Handoff\nCreated util.py."
 
 pytestmark = [
     pytest.mark.installed_binary,
@@ -92,7 +93,8 @@ class Model(BaseHTTPRequestHandler):
             self.wfile.write(f"data: {json.dumps(event)}\n\n".encode())
 
 
-def test_the_audit_reports_what_a_real_compaction_lost(tmp_path):
+@pytest.fixture
+def real_sessions(tmp_path: Path) -> Path:
     binary = _binary()
     Model.requests = 0
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), Model)
@@ -121,12 +123,47 @@ def test_the_audit_reports_what_a_real_compaction_lost(tmp_path):
         )
     finally:
         httpd.shutdown()
+        httpd.server_close()
     assert result.returncode == 0, result.stderr[-3000:]
     assert (work / "util.py").exists(), "the scripted command did not run"
 
-    report = NightShiftCompactionAudit.run(home / ".ragon" / "sessions", tmp_path / "night")
+    return home / ".ragon" / "sessions"
 
+
+def _assert_compaction_report(report: list[str]) -> None:
     assert report, "the audit found no compaction in the rollout ragon wrote"
     assert report[0].startswith("1 compaction(s) in 1 session(s)")
-    assert "files changed: 0 of 1" in report[0] and "failed commands: 0 of 1" in report[0]
-    assert "`util.py`" in "\n".join(report[1:])
+    assert "files changed: 1 of 1" in report[0], "the audit missed the retained file"
+    assert "failed commands: 0 of 1" in report[0]
+    losses = "\n".join(report[1:])
+    assert "failed commands lost:" in losses
+    assert "files changed lost:" not in losses
+
+
+def test_the_audit_reports_what_a_real_compaction_kept_and_lost(real_sessions, tmp_path):
+    _assert_compaction_report(NightShiftCompactionAudit.run(real_sessions, tmp_path / "night"))
+
+
+@pytest.mark.parametrize(
+    ("field", "failure"),
+    [
+        ("message", "the audit missed the retained file"),
+        ("type", "the audit found no compaction"),
+    ],
+)
+def test_the_report_assertions_detect_compaction_schema_changes(
+    real_sessions: Path, tmp_path: Path, field: str, failure: str
+) -> None:
+    (rollout,) = real_sessions.rglob("rollout-*.jsonl")
+    records = [json.loads(line) for line in rollout.read_text(encoding="utf-8").splitlines()]
+    (record,) = (record for record in records if record["type"] == "compacted")
+    if field == "message":
+        payload = record["payload"]
+        payload["summary"] = payload.pop("message")
+    else:
+        record["type"] = "compaction"
+    rollout.write_text("".join(json.dumps(record) + "\n" for record in records), encoding="utf-8")
+
+    report = NightShiftCompactionAudit.run(real_sessions, tmp_path / "night")
+    with pytest.raises(AssertionError, match=failure):
+        _assert_compaction_report(report)
