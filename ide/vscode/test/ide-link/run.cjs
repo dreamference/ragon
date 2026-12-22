@@ -43,7 +43,9 @@ try {
     env.RAGON_IE8_TUI = mode;
   }
   run(editor, [
-    ...(packaged ? [] : ["--disable-extensions"]),
+    // The unpacked editor has no setuid sandbox helper or AppArmor profile, and Ubuntu 24.04 (the
+    // release runner) refuses it unprivileged user namespaces: it aborts at start without this.
+    ...(packaged ? ["--no-sandbox"] : ["--disable-extensions"]),
     "--disable-workspace-trust", "--disable-updates", "--disable-telemetry",
     "--skip-welcome", "--skip-release-notes", "--disable-gpu",
     ...profile,
