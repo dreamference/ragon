@@ -159,6 +159,12 @@ SUITES: tuple[Suite, ...] = (
         sets={"RAGON_E2E_REQUIRE": "1"},
     ),
     Suite(
+        "cloud-attempts",
+        ("tests/test_cloud_attempt_picker_tui.py",),
+        needs=("RAGON_E2E_RAGON",),
+        sets={"RAGON_E2E_REQUIRE": "1"},
+    ),
+    Suite(
         "node-slash",
         ("tests/test_ragon_node_slash.py",),
         needs=("RAGON_E2E_RAGON",),

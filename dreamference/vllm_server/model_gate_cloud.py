@@ -7,7 +7,7 @@ the node reports. Nothing here runs a prompt.
 
 Without `cloud.json` (`{"enabled": true}`) in the gate's state folder none of it applies: the
 routes keep answering with the 404 shape, exactly as before. Set `[features] remote_sessions = true`
-in the gate state folder's `config.toml` to allow multiple attempts for a newly submitted task.
+in the gate state folder's `config.toml` to submit a task with several attempts and to browse them.
 
 Every refusal is closed:
 
@@ -185,7 +185,7 @@ class CloudTasks:
             raise ValueError("cloud file nesting exceeds limit") from error
 
     def remote_sessions_enabled(self) -> bool:
-        """Allow new multi-attempt jobs only when the gate operator opts in."""
+        """Read the gate operator's opt-in for submitting and browsing several attempts."""
         try:
             features = tomllib.loads(
                 self.read_file(self.state_dir / FEATURES_FILE, CONFIG_LIMIT).decode()
@@ -372,7 +372,7 @@ class CloudTasks:
         if len(parts) == 2 and parts[0] == "tasks":  # noqa: PLR2004
             task = self.owned(user, state, parts[1])
             return (
-                (HTTP_OK, self.details(task, self.sibling_jobs(state, task)))
+                (HTTP_OK, self.details(task, self.visible_siblings(state, task)))
                 if task
                 else self.not_found(route)
             )
@@ -405,12 +405,18 @@ class CloudTasks:
         task = self.owned(user, state, identifier)
         if task is None:
             return self.not_found(route)
-        siblings = self.sibling_jobs(state, task)
-        if siblings and turn_id != task["id"] + "_a":
+        siblings = self.visible_siblings(state, task)
+        attempts = [task, *siblings] if siblings else []
+        others = [job for job in attempts if job["id"] + "_a" != turn_id]
+        if siblings and len(others) == len(attempts):
             return self.not_found(route)
         return HTTP_OK, {
-            "sibling_turns": [self.assistant_turn(job, include_diff=True) for job in siblings]
+            "sibling_turns": [self.assistant_turn(job, include_diff=True) for job in others]
         }
+
+    def visible_siblings(self, state: dict[str, Any], task: dict[str, Any]) -> list[dict[str, Any]]:
+        """The task's other attempts, or none while the switch is off."""
+        return self.sibling_jobs(state, task) if self.remote_sessions_enabled() else []
 
     def environments(
         self, user: str, state: dict[str, Any], rest: list[str], route: str
@@ -665,7 +671,7 @@ class CloudTasks:
         page = rows[start : start + limit]
         more = start + limit < len(rows)
         return HTTP_OK, {
-            "items": [self.list_item(t, self.sibling_jobs(state, t)) for t in page],
+            "items": [self.list_item(t, self.visible_siblings(state, t)) for t in page],
             "cursor": str(start + limit) if more else None,
         }
 
