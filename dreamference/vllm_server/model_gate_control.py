@@ -388,8 +388,10 @@ class ModelGateControl:
                     writer, 403, {"detail": "This device is not paired with an available desktop"}
                 )
             else:
-                host, client_id = grant
-                await self.drive(reader, writer, (headers, host, account), client_id=client_id)
+                host, _ = grant
+                await self.drive(
+                    reader, writer, (headers, host, account), desktop_credential=paired_client
+                )
             return True
         host = self.hosts.linked_host(account.sub) if account else None
         if host is None or account is None:
@@ -403,13 +405,15 @@ class ModelGateControl:
         writer: asyncio.StreamWriter,
         target: tuple[list[tuple[bytes, bytes]], RelayHost, RelayAccount],
         *,
-        client_id: str | None = None,
+        desktop_credential: str | None = None,
     ) -> None:
         """The owner's attach: one envelope stream to the host, bytes of JSON-RPC both ways."""
         headers, host, account = target
         access = ControlAccess.decide(self.hosts.owner_of(host.server_id), account.sub, watch=False)
         try:
-            link = self.hub.open_stream(host, account.sub, access, client_id)
+            link = self.hub.open_stream(
+                host, account.sub, access, desktop_credential=desktop_credential
+            )
         except (PermissionError, ConnectionError):
             await self.answer_json(writer, 403, {"detail": "This host is not available to you"})
             return
