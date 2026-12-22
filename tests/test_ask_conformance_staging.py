@@ -241,6 +241,6 @@ def test_row_69_lists_the_real_member_as_the_third_node_it_can_wipe(seeded):
 
 def test_row_69_is_not_driven_when_the_member_has_no_wipe_token(seeded):
     home, values = seeded
-    held_member(home)
+    held_member(home, wipe_token=None)
     with pytest.raises(NotStagedError, match="wipe token"):
         stage(home, CASES["69"], values)
