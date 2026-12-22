@@ -240,10 +240,48 @@ fn from_a_file_works_at_airgapped_on_with_the_right_digest_only() {
     for (sha256, code) in [(None, 1), (Some("0".repeat(64)), 1), (Some(digest.clone()), 0)] {
         let home = tempfile::tempdir().unwrap();
         let (installer, _) = installer(Os::Linux, home.path(), official_pins(), linux_tools(), never_asked);
-        let request = OfficeRequest { yes: false, from: Some(file.clone()), sha256 };
+        let request = OfficeRequest { yes: true, from: Some(file.clone()), sha256 };
         assert_eq!(run(&env_without_network(home.path(), true), &installer, &request), code, "{:?}", request.sha256);
         assert_eq!(home.path().join("desk/office/LibreOffice.AppImage").is_file(), code == 0);
         assert!(!home.path().join("desk/office.staging").exists());
+    }
+}
+
+#[test]
+fn local_installer_requires_consent_even_with_a_matching_checksum() {
+    let files = tempfile::tempdir().unwrap();
+    let file = files.path().join("Local LibreOffice.msi");
+    fs::write(&file, b"local installer").unwrap();
+    let ask_about_selected_file: Ask = |question| {
+        assert!(question.contains("Local LibreOffice.msi"), "{question}");
+        Some(true)
+    };
+    for (ask, yes, installed) in [
+        (no as Ask, false, false),
+        (no_terminal, false, false),
+        (ask_about_selected_file, false, true),
+        (never_asked, true, true),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let program = home.path().join("user/AppData/Local/LibreOffice/program/soffice.exe");
+        let (installer, log) = installer(
+            Os::Windows,
+            home.path(),
+            vec![],
+            Box::new(move |tool, _| {
+                assert_eq!(tool, "msiexec");
+                touch(&program);
+                Ok(())
+            }),
+            ask,
+        );
+        let request = OfficeRequest {
+            yes,
+            from: Some(file.clone()),
+            sha256: Some(sha256_hex(b"local installer")),
+        };
+        assert_eq!(run(&env_without_network(home.path(), true), &installer, &request), i32::from(!installed));
+        assert_eq!(log.borrow().len(), usize::from(installed));
     }
 }
 
@@ -256,7 +294,7 @@ fn from_a_pinned_file_needs_no_sha256_and_a_disagreeing_one_is_refused() {
     let (installer, log) = installer(Os::Linux, home.path(), official_pins(), linux_tools(), never_asked);
     let off = env_without_network(home.path(), true);
     // The pinned digest does not match these bytes.
-    assert_eq!(run(&off, &installer, &OfficeRequest { from: Some(file.clone()), ..OfficeRequest::default() }), 1);
+    assert_eq!(run(&off, &installer, &OfficeRequest { yes: true, from: Some(file.clone()), ..OfficeRequest::default() }), 1);
     let disagreeing = OfficeRequest { from: Some(file), sha256: Some(sha256_hex(b"not the real archive")), ..OfficeRequest::default() };
     assert!(installer.local(disagreeing.from.as_ref().unwrap(), disagreeing.sha256.as_deref()).unwrap_err().contains("disagrees"));
     assert!(log.borrow().is_empty());
@@ -281,10 +319,9 @@ fn macos_mounts_read_only_copies_into_user_applications_and_always_unmounts() {
     let server = serving(name, dmg);
     let home = tempfile::tempdir().unwrap();
     let apps_soffice = home.path().join("user/Applications/LibreOffice.app/Contents/MacOS/soffice");
-    let copy_to = apps_soffice.clone();
-    let behaviour: Behaviour = Box::new(move |program, _| {
+    let behaviour: Behaviour = Box::new(move |program, args| {
         if program == "ditto" {
-            touch(&copy_to);
+            write_mac_executable(&PathBuf::from(&args[1]).join("Contents/MacOS/soffice"), b"x");
         }
         Ok(())
     });
@@ -308,6 +345,100 @@ fn macos_unmounts_even_when_the_copy_fails() {
     let (installer, log) = installer(Os::Mac, home.path(), pins, behaviour, yes);
     assert_eq!(run(&env(home.path(), false, &server.base), &installer, &consent()), 1);
     assert!(log.borrow().last().unwrap().starts_with("hdiutil detach "));
+}
+
+fn write_mac_executable(path: &Path, contents: &[u8]) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, contents).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
+#[test]
+fn macos_keeps_the_old_executable_when_staging_or_detaching_fails() {
+    for failure in ["copy", "validation", "detach"] {
+        let home = tempfile::tempdir().unwrap();
+        let env = env_without_network(home.path(), true);
+        let image = home.path().join("LibreOffice.dmg");
+        fs::write(&image, b"image").unwrap();
+        let existing = home.path().join("user/Applications/LibreOffice.app/Contents/MacOS/soffice");
+        write_mac_executable(&existing, b"old executable");
+        let installed = existing.clone();
+        let (installer, log) = installer(Os::Mac, home.path(), vec![], Box::new(move |tool, args| {
+            if tool == "ditto" {
+                assert_eq!(fs::read(&installed).unwrap(), b"old executable");
+                if failure != "validation" {
+                    write_mac_executable(&PathBuf::from(&args[1]).join("Contents/MacOS/soffice"), b"new executable");
+                }
+                if failure == "copy" {
+                    return Err("interrupted copy".into());
+                }
+            } else if args[0] == "detach" && failure == "detach" {
+                return Err("detach failed".into());
+            }
+            Ok(())
+        }), never_asked);
+        let request = OfficeRequest { yes: true, from: Some(image), sha256: Some(sha256_hex(b"image")) };
+        assert!(installer.acquire(&env, &env.desk_root(), &request).is_err(), "{failure}");
+        assert_eq!(fs::read(existing).unwrap(), b"old executable", "{failure}");
+        assert!(log.borrow().last().unwrap().starts_with("hdiutil detach "));
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn macos_keeps_the_old_executable_after_a_failed_exchange() {
+    let temp = tempfile::tempdir().unwrap();
+    let current = temp.path().join(MAC_APP);
+    let old = current.join(MAC_SOFFICE);
+    write_mac_executable(&old, b"old executable");
+    let missing_candidate = temp.path().join("stage").join(MAC_APP);
+    assert_eq!(promote_mac_app(&missing_candidate, &current).unwrap_err().kind(), std::io::ErrorKind::NotFound);
+    assert_eq!(fs::read(old).unwrap(), b"old executable");
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn macos_replaces_an_existing_app_only_with_the_feature_and_a_confirmed_local_dmg() {
+    for (config, consent, expected, copies) in [
+        (None, true, 0, false),
+        (Some("[features]\ndesk_office = false\n"), true, 0, false),
+        (Some("[features]\ndesk_office = \"true\"\n"), true, 0, false),
+        (Some("[features]\ndesk_office = true\n["), true, 0, false),
+        (Some("[features]\ndesk_office = true\n"), false, 1, false),
+        (Some("[features]\ndesk_office = true\n"), true, 0, true),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        if let Some(config) = config {
+            fs::write(home.path().join("config.toml"), config).unwrap();
+        }
+        let mut env = env_without_network(home.path(), true);
+        env.target = "aarch64-apple-darwin".into();
+        let installed = home.path().join("user/Applications/LibreOffice.app/Contents/MacOS/soffice");
+        write_mac_executable(&installed, b"old executable");
+        env.office_host_paths.push(installed.clone());
+        touch(&env.desk_root().join("bin/desk_tool.py"));
+        touch(&env.desk_root().join(if cfg!(windows) { "python/python.exe" } else { "python/bin/python3" }));
+        let file = home.path().join("LibreOffice.dmg");
+        fs::write(&file, b"image").unwrap();
+        let digest = sha256_hex(b"image");
+        let (installer, log) = installer(Os::Mac, home.path(), vec![], Box::new(|program, args| {
+            if program == "ditto" {
+                write_mac_executable(&PathBuf::from(&args[1]).join("Contents/MacOS/soffice"), b"new executable");
+            }
+            Ok(())
+        }), no);
+        let mut args = ["--office", "--from", file.to_str().unwrap(), "--sha256", &digest].map(String::from).to_vec();
+        if consent {
+            args.push("--yes".into());
+        }
+        assert_eq!(crate::setup::run_setup(&env, &args, &installer), expected, "{config:?}, {consent}");
+        assert_eq!(fs::read(installed).unwrap(), if copies { b"new executable" } else { b"old executable" });
+        assert_eq!(log.borrow().len(), if copies { 3 } else { 0 });
+    }
 }
 
 #[test]
