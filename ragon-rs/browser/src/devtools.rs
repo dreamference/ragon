@@ -14,6 +14,9 @@ const BROWSER_READ: RawFd = 3;
 const BROWSER_WRITE: RawFd = 4;
 const MAX_FRAME: usize = 32 * 1024 * 1024;
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) const CLEAN_TRANSLATION_PREF_URL: &str = "chrome://prefs-internals/translate.enabled";
+
 /// The DevTools connection to an owned Chromium process.
 pub struct DevToolsPipe {
     link: Link,
@@ -150,6 +153,41 @@ impl DevToolsPipe {
         self.check_connection()?;
         self.scope.check(method, &params, session_id)?;
         self.write_command(method, params, session_id, deadline)
+    }
+
+    /// Reads the single effective preference checked by the clean launcher before use.
+    /// The general command allowlist does not expose Page.getResourceContent.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn read_clean_translation_pref(
+        &mut self,
+        frame: &str,
+        session: &str,
+        deadline: Instant,
+    ) -> io::Result<Value> {
+        self.check_connection()?;
+        if self.scope.is_attached() || !self.scope.owns_session(session) {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "The translation preference requires an owned clean-browser session",
+            ));
+        }
+        let id = self.write_command(
+            "Page.getResourceContent",
+            json!({"url": CLEAN_TRANSLATION_PREF_URL, "frameId": frame}),
+            Some(session),
+            deadline,
+        )?;
+        loop {
+            let mut reply = self.receive(deadline)?;
+            if reply["id"].as_u64() == Some(id) {
+                if reply["sessionId"].as_str() == Some(session) && reply["result"].is_object() {
+                    return Ok(reply["result"].take());
+                }
+                return Err(io::Error::other(
+                    "Could not read the clean translation preference",
+                ));
+            }
+        }
     }
 
     fn write_command(

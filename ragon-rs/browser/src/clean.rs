@@ -1,6 +1,6 @@
 //! Owns a clean Chromium process and serializes access to its persistent profile.
 
-use crate::devtools::DevToolsPipe;
+use crate::devtools::{CLEAN_TRANSLATION_PREF_URL, DevToolsPipe};
 use crate::guard::{CapStatus, MemoryCap};
 use rustix::fs::{
     AtFlags, Dir, Mode as FileMode, OFlags, mkdirat, open, openat, renameat, unlinkat,
@@ -23,6 +23,27 @@ use std::time::{Duration, Instant};
 
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(15);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
+
+const BACKGROUND_OFF_SWITCHES: &[&str] = &[
+    // Chromium also uses this switch to skip Safe Browsing list updates.
+    "--disable-background-networking",
+    "--disable-component-update",
+    "--disable-features=AimEnabled,AutofillServerCommunication,NetworkTimeServiceQuerying,MediaRouter,Translate,OptimizationHints,DialMediaRouteProvider,InterestFeedContentSuggestions,CertificateTransparencyComponentUpdater,DnsOverHttps,AsyncDns",
+    "--blink-settings=dnsPrefetchingEnabled=false",
+    // Even a later managed preference refresh cannot fetch a translation script.
+    "--translate-script-url=about:blank",
+    // Chromium's metrics service disables reporting on every consent update in this mode.
+    "--metrics-recording-only",
+    "--disable-field-trial-config",
+    "--disable-variations-seed-fetch",
+    "--disable-domain-reliability",
+    "--disable-client-side-phishing-detection",
+    "--safebrowsing-disable-auto-update",
+    "--no-pings",
+    "--disable-sync",
+    "--disable-quic",
+    "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+];
 
 /// A client with a display uses a visible window. Nodes use headless Chromium.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -134,9 +155,17 @@ impl CleanBrowser {
                 "An absolute Chromium executable path is required",
             ));
         }
+        let suppress_background = crate::config::browser_airgap_layers(codex_home)?;
+        // Chromium can override UserDataDir in the macOS child before reading the locked profile.
+        if suppress_background && cfg!(target_os = "macos") {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Clean Chromium background suppression cannot guarantee the locked profile on macOS",
+            ));
+        }
         let profile = Profile::acquire(codex_home, true)?.expect("profile creation requested");
-        let directory = profile.prepare()?;
-        Self::launch_prepared(executable, profile, &directory, mode, cap, kill)
+        let directory = profile.prepare(suppress_background)?;
+        Self::launch_prepared(executable, profile, &directory, mode, cap, kill, suppress_background)
     }
 
     fn launch_prepared(
@@ -146,6 +175,7 @@ impl CleanBrowser {
         mode: Mode,
         cap: Option<&MemoryCap>,
         kill: &KillSwitch,
+        suppress_background: bool,
     ) -> io::Result<Self> {
         // Chromium resolves "." to an absolute path for subsequent profile access.
         require_trusted_ancestry(directory)?;
@@ -170,6 +200,11 @@ impl CleanBrowser {
         // Linux Chromium can start a Crashpad helper in a separate session.
         #[cfg(target_os = "linux")]
         command.arg("--disable-breakpad");
+        if suppress_background {
+            command.args(BACKGROUND_OFF_SWITCHES);
+            #[cfg(target_os = "linux")]
+            command.arg("--disable-crashpad-for-testing");
+        }
         if matches!(mode, Mode::Headless) {
             command.arg("--headless");
         }
@@ -214,11 +249,15 @@ impl CleanBrowser {
             cap: cap_status,
             kill: kill.clone(),
         };
-        browser.wait_for_devtools(Instant::now() + STARTUP_TIMEOUT).map_err(|error| {
+        let deadline = Instant::now() + STARTUP_TIMEOUT;
+        browser.wait_for_devtools(deadline).map_err(|error| {
             io::Error::new(error.kind(), format!(
                 "Clean Chromium failed to start its DevTools pipe ({error}). If the browser sandbox failed to start, run `ragon-admin host setup`."
             ))
         })?;
+        if suppress_background {
+            browser.verify_translation_policy(deadline)?;
+        }
         Ok(browser)
     }
 
@@ -254,19 +293,70 @@ impl CleanBrowser {
 
     fn wait_for_devtools(&mut self, deadline: Instant) -> io::Result<()> {
         let pipe = self.devtools();
-        let id = pipe.send("Browser.getVersion", json!({}), None, deadline)?;
-        loop {
-            let message = pipe.receive(deadline)?;
-            if message["id"].as_u64() == Some(id) {
-                if message["result"]["protocolVersion"].as_str().is_some() {
-                    return Ok(());
-                }
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "DevTools rejected the startup command",
-                ));
-            }
+        let version = startup_request(pipe, "Browser.getVersion", json!({}), None, deadline)?;
+        if version["protocolVersion"].as_str().is_none() {
+            return Err(io::Error::other("DevTools rejected the startup command"));
         }
+
+        Ok(())
+    }
+
+    fn verify_translation_policy(&mut self, deadline: Instant) -> io::Result<()> {
+        let pipe = self.devtools();
+        // A mandatory TranslateEnabled policy wins over the verified on-disk preference.
+        // Query only that effective preference, in a hidden local target, before exposing
+        // the session. Any protocol error or unrecognized response drops the browser.
+        let target = startup_request(
+            pipe,
+            "Target.createTarget",
+            json!({"url": "about:blank", "hidden": true}),
+            None,
+            deadline,
+        )?;
+        let target_id = target["targetId"]
+            .as_str()
+            .ok_or_else(translation_policy_error)?;
+        let session = startup_request(
+            pipe,
+            "Target.attachToTarget",
+            json!({"targetId": target_id, "flatten": true}),
+            None,
+            deadline,
+        )?;
+        let session_id = session["sessionId"]
+            .as_str()
+            .ok_or_else(translation_policy_error)?;
+        startup_request(pipe, "Page.enable", json!({}), Some(session_id), deadline)?;
+        let navigation = startup_request(
+            pipe,
+            "Page.navigate",
+            json!({"url": CLEAN_TRANSLATION_PREF_URL}),
+            Some(session_id),
+            deadline,
+        )?;
+        let frame = navigation["frameId"]
+            .as_str()
+            .ok_or_else(translation_policy_error)?;
+        if navigation.get("errorText").is_some() {
+            return Err(translation_policy_error());
+        }
+        let resource = pipe.read_clean_translation_pref(frame, session_id, deadline)?;
+        if resource["base64Encoded"] != false
+            || resource["content"].as_str().map(str::trim) != Some("false")
+        {
+            return Err(translation_policy_error());
+        }
+        let closed = startup_request(
+            pipe,
+            "Target.closeTarget",
+            json!({"targetId": target_id}),
+            None,
+            deadline,
+        )?;
+        if closed["success"] != true {
+            return Err(translation_policy_error());
+        }
+        Ok(())
     }
 
     fn shutdown(&mut self, timeout: Duration) -> io::Result<()> {
@@ -307,6 +397,34 @@ impl CleanBrowser {
 impl Drop for CleanBrowser {
     fn drop(&mut self) {
         let _ = self.shutdown(CLOSE_TIMEOUT);
+    }
+}
+
+fn translation_policy_error() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        "Cannot verify that clean Chromium translation is disabled",
+    )
+}
+
+fn startup_request(
+    pipe: &mut DevToolsPipe,
+    method: &str,
+    params: Value,
+    session: Option<&str>,
+    deadline: Instant,
+) -> io::Result<Value> {
+    let id = pipe.send(method, params, session, deadline)?;
+    loop {
+        let mut reply = pipe.receive(deadline)?;
+        if reply["id"].as_u64() == Some(id) && reply["sessionId"].as_str() == session {
+            if reply["result"].is_object() {
+                return Ok(reply["result"].take());
+            }
+            return Err(io::Error::other(format!(
+                "Clean Chromium rejected {method}"
+            )));
+        }
     }
 }
 
@@ -433,7 +551,7 @@ fn group_has_live_processes(group: libc::pid_t) -> io::Result<bool> {
     Ok(false)
 }
 
-/// Deletes only the dedicated clean profile once its browser group has stopped.
+/// Deletes the dedicated clean profiles once the clean browser group has stopped.
 pub fn clear_profile(codex_home: &Path) -> io::Result<()> {
     if let Some(profile) = Profile::acquire(codex_home, false)? {
         profile.clear()?;
@@ -450,6 +568,9 @@ const FILE_FLAGS: OFlags = OFlags::CLOEXEC
     .union(OFlags::NONBLOCK);
 const PRIVATE_DIR: FileMode = FileMode::from_bits_truncate(0o700);
 const PRIVATE_FILE: FileMode = FileMode::from_bits_truncate(0o600);
+const PROFILE: &str = "profile";
+// Keep opt-in startup preferences apart from the default profile.
+const BACKGROUND_OFF_PROFILE: &str = "profile-background-off";
 const DISABLED_PREFERENCES: &[&[&str]] = &[
     &["credentials_enable_service"],
     &["credentials_enable_autosignin"],
@@ -536,38 +657,61 @@ impl Profile {
         }
     }
 
-    fn prepare(&self) -> io::Result<File> {
+    fn prepare(&self, suppress_background: bool) -> io::Result<File> {
+        let name = if suppress_background {
+            BACKGROUND_OFF_PROFILE
+        } else {
+            PROFILE
+        };
         let profile =
-            owned_dir(&self.root, "profile", true, 0o077)?.expect("profile creation requested");
+            owned_dir(&self.root, name, true, 0o077)?.expect("profile creation requested");
         let default = owned_dir(&profile, "Default", true, 0o022)?
             .expect("Chromium Default creation requested");
-        let mut preferences = read_preferences(&default)?.unwrap_or_else(|| json!({}));
-        for keys in DISABLED_PREFERENCES {
-            let (last, parents) = keys.split_last().expect("nonempty preference path");
-            let mut section = &mut preferences;
-            for key in parents {
-                section = preference_object(section)?
-                    .entry(*key)
-                    .or_insert_with(|| json!({}));
+        let mut settings: Vec<(&[&str], Value)> = DISABLED_PREFERENCES
+            .iter()
+            .map(|&keys| (keys, Value::Bool(false)))
+            .collect();
+        if suppress_background {
+            settings.extend([
+                (&["translate", "enabled"][..], false.into()),
+                (&["signin", "allowed"][..], false.into()),
+                (&["signin", "allowed_on_next_startup"][..], false.into()),
+                // Chromium uses 5 for a new tab; pinned tabs otherwise reopen at startup.
+                (&["session", "restore_on_startup"][..], 5.into()),
+                (&["pinned_tabs"][..], json!([])),
+                (&["net", "network_prediction_options"][..], 2.into()),
+            ]);
+            match unlinkat(&profile, "Consent To Send Stats", AtFlags::empty()) {
+                Ok(()) | Err(Errno::NOENT) => (),
+                Err(error) => return Err(error.into()),
             }
-            preference_object(section)?.insert((*last).to_owned(), Value::Bool(false));
+            apply_preferences(
+                &profile,
+                "Local State",
+                &[
+                    (&["dns_over_https", "mode"], "off".into()),
+                    // RestrictionPolicy::ALL excludes even critical studies from existing seeds.
+                    (&["variations_restrictions_by_policy"], 2.into()),
+                    (&["variations_compressed_seed"], "".into()),
+                    (&["variations_safe_compressed_seed"], "".into()),
+                    (&["was", "restarted"], false.into()),
+                    (
+                        &["user_experience_metrics", "reporting_enabled"],
+                        false.into(),
+                    ),
+                ],
+            )?;
         }
-        write_preferences(&default, &preferences)?;
-        let verified = read_preferences(&default)?.unwrap_or(Value::Null);
-        if DISABLED_PREFERENCES.iter().any(|keys| {
-            keys.iter().fold(&verified, |value, key| &value[*key]) != &Value::Bool(false)
-        }) {
-            return Err(io::Error::other(
-                "Could not verify clean Chromium preferences",
-            ));
-        }
+        apply_preferences(&default, "Preferences", &settings)?;
         Ok(profile)
     }
 
     fn clear(&self) -> io::Result<()> {
-        if let Some(profile) = owned_dir(&self.root, "profile", false, 0o077)? {
-            remove_contents(&profile)?;
-            unlinkat(&self.root, "profile", AtFlags::REMOVEDIR)?;
+        for name in [PROFILE, BACKGROUND_OFF_PROFILE] {
+            if let Some(profile) = owned_dir(&self.root, name, false, 0o077)? {
+                remove_contents(&profile)?;
+                unlinkat(&self.root, name, AtFlags::REMOVEDIR)?;
+            }
         }
         Ok(())
     }
@@ -653,13 +797,34 @@ fn preference_object(value: &mut Value) -> io::Result<&mut serde_json::Map<Strin
     })
 }
 
-fn read_preferences(dir: &File) -> io::Result<Option<Value>> {
-    let file = match openat(
-        dir,
-        "Preferences",
-        FILE_FLAGS | OFlags::RDONLY,
-        FileMode::empty(),
-    ) {
+fn apply_preferences(dir: &File, name: &str, settings: &[(&[&str], Value)]) -> io::Result<()> {
+    let mut preferences = read_preferences(dir, name)?.unwrap_or_else(|| json!({}));
+    for (keys, setting) in settings {
+        let (last, parents) = keys.split_last().expect("nonempty preference path");
+        let mut section = &mut preferences;
+        for key in parents {
+            section = preference_object(section)?
+                .entry(*key)
+                .or_insert_with(|| json!({}));
+        }
+        preference_object(section)?.insert((*last).to_owned(), setting.clone());
+    }
+
+    write_preferences(dir, name, &preferences)?;
+    let verified = read_preferences(dir, name)?.unwrap_or(Value::Null);
+    if settings
+        .iter()
+        .any(|(keys, setting)| keys.iter().fold(&verified, |value, key| &value[*key]) != setting)
+    {
+        return Err(io::Error::other(format!(
+            "Could not verify clean Chromium {name}"
+        )));
+    }
+    Ok(())
+}
+
+fn read_preferences(dir: &File, name: &str) -> io::Result<Option<Value>> {
+    let file = match openat(dir, name, FILE_FLAGS | OFlags::RDONLY, FileMode::empty()) {
         Ok(file) => File::from(file),
         Err(Errno::NOENT) => return Ok(None),
         Err(error) => return Err(error.into()),
@@ -667,29 +832,29 @@ fn read_preferences(dir: &File) -> io::Result<Option<Value>> {
     if !file.metadata()?.is_file() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "Chromium Preferences must be a regular file",
+            format!("Chromium {name} must be a regular file"),
         ));
     }
     Ok(Some(serde_json::from_reader(io::BufReader::new(file))?))
 }
 
-fn write_preferences(dir: &File, preferences: &Value) -> io::Result<()> {
-    const TEMP: &str = "Preferences.ragon-tmp";
+fn write_preferences(dir: &File, name: &str, preferences: &Value) -> io::Result<()> {
+    let temporary = format!("{name}.ragon-tmp");
     // Only the profile lock owner writes this file. Remove a stale temporary file from an
-    // interrupted launch without following it or modifying the existing Preferences.
-    match unlinkat(dir, TEMP, AtFlags::empty()) {
+    // interrupted launch without following it or modifying the existing file.
+    match unlinkat(dir, temporary.as_str(), AtFlags::empty()) {
         Ok(()) | Err(Errno::NOENT) => (),
         Err(error) => return Err(error.into()),
     }
     let file = File::from(openat(
         dir,
-        TEMP,
+        temporary.as_str(),
         FILE_FLAGS | OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL,
         PRIVATE_FILE,
     )?);
     serde_json::to_writer(&file, preferences)?;
     file.sync_all()?;
-    renameat(dir, TEMP, dir, "Preferences")?;
+    renameat(dir, temporary.as_str(), dir, name)?;
     Ok(())
 }
 
@@ -803,6 +968,146 @@ for arg in "$@"; do
 done
 "#;
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn background_suppression_is_opt_in_for_both_clean_modes() {
+        let scratch = Scratch::new();
+        let executable = scratch.executable(
+            r#"
+printf '%s\n' "$@" > "$0-args"
+cp Default/Preferences "$0-preferences"
+
+reply() {
+    local id=$1 method=$2 result=$3 session=${4:-} request
+    IFS= read -r -d '' request <&3
+    [[ "$request" = *"\"id\":$id,"* && "$request" = *"\"method\":\"$method\""* ]]
+    if [[ -n "$session" ]]; then
+        [[ "$request" = *"$session"* ]]
+        printf '{"id":%s,"sessionId":"%s","result":%s}\0' "$id" "$session" "$result" >&4
+    else
+        printf '{"id":%s,"result":%s}\0' "$id" "$result" >&4
+    fi
+}
+
+reply 1 Browser.getVersion '{"protocolVersion":"1.3"}'
+if [[ " $* " = *" --disable-background-networking "* ]]; then
+    cp 'Local State' "$0-local-state"
+    [[ ! -e 'Consent To Send Stats' ]]
+    effective=false
+    if [[ -f "$0-managed-translation" ]]; then effective=true; fi
+    reply 2 Target.createTarget '{"targetId":"target"}'
+    reply 3 Target.attachToTarget '{"sessionId":"session"}'
+    reply 4 Page.enable '{}' session
+    reply 5 Page.navigate '{"frameId":"frame"}' session
+    reply 6 Page.getResourceContent "{\"content\":\"$effective\",\"base64Encoded\":false}" session
+    if [[ "$effective" = false ]]; then
+        reply 7 Target.closeTarget '{"success":true}'
+    fi
+fi
+IFS= read -r -d '' request <&3
+[[ "$request" = *'"method":"Browser.close"'* ]]
+"#,
+        );
+        let config = scratch.0.join("config.toml");
+        let captured_args = scratch.0.join("chromium-args");
+        let captured_preferences = || -> Value {
+            serde_json::from_slice(&fs::read(scratch.0.join("chromium-preferences")).unwrap())
+                .unwrap()
+        };
+        let default_profile = scratch.0.join("browser/profile/Default");
+        let suppressed_profile = scratch.0.join("browser/profile-background-off");
+        let launch = |mode| {
+            CleanBrowser::launch(&executable, &scratch.0, mode)
+                .unwrap()
+                .close()
+                .unwrap()
+        };
+
+        launch(Mode::Headed);
+        let default_args = fs::read_to_string(&captured_args).unwrap();
+        assert!(!default_args.contains("--disable-background-networking"));
+        assert!(!suppressed_profile.exists());
+        fs::write(
+            default_profile.join("Preferences"),
+            r#"{"translate":{"enabled":true}}"#,
+        )
+        .unwrap();
+
+        fs::write(&config, "[features]\nbrowser_airgap_layers = true\n").unwrap();
+        for mode in [Mode::Headless, Mode::Headed] {
+            launch(mode);
+            let args = fs::read_to_string(&captured_args).unwrap();
+            for arg in [
+                "--disable-background-networking",
+                "--disable-component-update",
+                "--disable-crashpad-for-testing",
+                "--disable-variations-seed-fetch",
+                "--metrics-recording-only",
+                "--blink-settings=dnsPrefetchingEnabled=false",
+                "--disable-quic",
+                "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+            ] {
+                assert!(args.lines().any(|actual| actual == arg), "{arg} missing");
+            }
+            assert_eq!(
+                args.lines().any(|arg| arg == "--headless"),
+                mode == Mode::Headless
+            );
+            assert_eq!(captured_preferences()["translate"]["enabled"], false);
+
+            let local_state: Value =
+                serde_json::from_slice(&fs::read(scratch.0.join("chromium-local-state")).unwrap())
+                    .unwrap();
+            assert_eq!(local_state["variations_restrictions_by_policy"], 2);
+            assert_eq!(local_state["variations_compressed_seed"], "");
+            assert_eq!(local_state["variations_safe_compressed_seed"], "");
+            assert_eq!(local_state["dns_over_https"]["mode"], "off");
+
+            // Seed the next launch with persisted opt-ins, regular and safe variations, and consent.
+            fs::write(
+                suppressed_profile.join("Default/Preferences"),
+                r#"{"translate":{"enabled":true}}"#,
+            )
+            .unwrap();
+            fs::write(suppressed_profile.join("Local State"), r#"{"variations_compressed_seed":"regular","variations_safe_compressed_seed":"safe"}"#).unwrap();
+            fs::write(suppressed_profile.join("Consent To Send Stats"), "").unwrap();
+        }
+
+        fs::write(scratch.0.join("chromium-managed-translation"), "").unwrap();
+        let Err(error) = CleanBrowser::launch(&executable, &scratch.0, Mode::Headed) else {
+            panic!("launch accepted effective translation policy");
+        };
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+
+        fs::write(&config, "[features]\nbrowser_airgap_layers = false\n").unwrap();
+        launch(Mode::Headed);
+        assert_eq!(fs::read_to_string(&captured_args).unwrap(), default_args);
+        assert_eq!(captured_preferences()["translate"]["enabled"], true);
+        clear_profile(&scratch.0).unwrap();
+        assert!(!default_profile.exists());
+        assert!(!suppressed_profile.exists());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn background_suppression_refuses_mac_before_profile_access_or_spawn() {
+        let scratch = Scratch::new();
+        fs::write(
+            scratch.0.join("config.toml"),
+            "[features]\nbrowser_airgap_layers = true\n",
+        )
+        .unwrap();
+        let executable = scratch.executable(r#"touch "$0-spawned""#);
+        for mode in [Mode::Headless, Mode::Headed] {
+            let Err(error) = CleanBrowser::launch(&executable, &scratch.0, mode) else {
+                panic!("macOS clean launch accepted");
+            };
+            assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+        }
+        assert!(!scratch.0.join("browser").exists());
+        assert!(!scratch.0.join("chromium-spawned").exists());
+    }
+
     #[test]
     fn closes_and_reopens_a_persistent_profile() {
         let scratch = Scratch::new();
@@ -913,7 +1218,11 @@ IFS= read -r -d '' request <&3
         for mode in [Mode::Headed, Mode::Headless] {
             let browser = CleanBrowser::launch(&executable, &scratch.0, mode).unwrap();
             assert_eq!(browser.mode(), mode);
-            let expected = if mode == Mode::Headless { "true\n" } else { "false\n" };
+            let expected = if mode == Mode::Headless {
+                "true\n"
+            } else {
+                "false\n"
+            };
             assert_eq!(
                 fs::read_to_string(scratch.0.join("browser/profile/headless")).unwrap(),
                 expected
@@ -1078,9 +1387,9 @@ printf '%s\0' '{"id":1,"result":{"protocolVersion":"1.3"}}' >&4
         let replacement = scratch.0.join("replacement");
         let replacement_home = replacement.join("home");
         let original = Profile::acquire(&home, true).unwrap().unwrap();
-        let directory = original.prepare().unwrap();
+        let directory = original.prepare(false).unwrap();
         let other = Profile::acquire(&replacement_home, true).unwrap().unwrap();
-        other.prepare().unwrap();
+        other.prepare(false).unwrap();
         let sentinel = replacement_home.join("browser/profile/keep");
         fs::write(&sentinel, "keep").unwrap();
         let outside = scratch.0.join("outside");
@@ -1110,6 +1419,7 @@ IFS= read -r -d '' request <&3
             Mode::Headless,
             None,
             &KillSwitch::default(),
+            false,
         )
         .unwrap();
         assert!(moved.join("home/browser/profile/launch-marker").is_file());
@@ -1154,7 +1464,7 @@ IFS= read -r -d '' request <&3
         let scratch = Scratch::new();
         let replacement = scratch.0.join("replacement");
         let profile = Profile::acquire(&replacement, true).unwrap().unwrap();
-        profile.prepare().unwrap();
+        profile.prepare(false).unwrap();
         drop(profile);
         let sentinel = replacement.join("browser/profile/keep");
         fs::write(&sentinel, "keep").unwrap();
