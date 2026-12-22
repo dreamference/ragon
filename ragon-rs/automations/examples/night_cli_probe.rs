@@ -5,9 +5,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::process;
 
-use ragon_automations::{
-    AutomationFile, AutomationStore, LoadedAutomation, Sidecar,
-};
+use ragon_automations::{AutomationFile, AutomationStore, LoadedAutomation, Sidecar};
 use serde_json::{Map, Value, json};
 
 fn verify_entry(store: &AutomationStore, loaded: &LoadedAutomation) -> Result<Value, String> {
@@ -23,8 +21,12 @@ fn verify_entry(store: &AutomationStore, loaded: &LoadedAutomation) -> Result<Va
         .ok_or_else(|| format!("automation '{}' has no parsed AutomationFile", loaded.id))?;
     let raw_file = fs::read_to_string(store.automation_toml_path(&loaded.id))
         .map_err(|e| format!("read automation.toml for '{}': {e}", loaded.id))?;
-    let strict_file = AutomationFile::parse(&raw_file)
-        .map_err(|e| format!("strict AutomationFile::parse failed for '{}': {e}", loaded.id))?;
+    let strict_file = AutomationFile::parse(&raw_file).map_err(|e| {
+        format!(
+            "strict AutomationFile::parse failed for '{}': {e}",
+            loaded.id
+        )
+    })?;
     if !strict_file.extra.is_empty() || !file.extra.is_empty() {
         return Err(format!(
             "unknown automation.toml keys in '{}': {:?}",
@@ -43,8 +45,12 @@ fn verify_entry(store: &AutomationStore, loaded: &LoadedAutomation) -> Result<Va
     let normalized_raw = parsed_sidecar
         .to_toml_string()
         .map_err(|e| format!("Sidecar::to_toml_string failed for '{}': {e}", loaded.id))?;
-    let normalized_table: toml::Table = toml::from_str(&normalized_raw)
-        .map_err(|e| format!("normalized ragon.toml parse failed for '{}': {e}", loaded.id))?;
+    let normalized_table: toml::Table = toml::from_str(&normalized_raw).map_err(|e| {
+        format!(
+            "normalized ragon.toml parse failed for '{}': {e}",
+            loaded.id
+        )
+    })?;
     if disk_table != normalized_table {
         return Err(format!(
             "unparsed or mismatched ragon.toml keys in '{}': disk={disk_table:?} parsed={normalized_table:?}",
