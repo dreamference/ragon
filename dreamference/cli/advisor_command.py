@@ -59,18 +59,19 @@ class AdvisorCommand:
             system=SystemdHost(),
             probe=AdvisorUnavailableProbe(),
             windows=windows,
-            windows_service=WindowsServiceManager() if enabled else None,
+            windows_service=WindowsServiceManager() if windows else None,
+            windows_pair_enabled=enabled,
         )
 
     @staticmethod
-    def _parser(windows_enabled: bool) -> argparse.ArgumentParser:
+    def _parser(windows: bool) -> argparse.ArgumentParser:
         parser = AdvisorParser(prog="ragon-admin advisor", add_help=False)
         sub = parser.add_subparsers(dest="sub", parser_class=AdvisorParser, required=True)
         setup = sub.add_parser("setup")
         setup.add_argument("--half", type=int, choices=(0, 1), required=True)
         setup.add_argument("--peer", required=True)
         setup.add_argument("--keep-desktop", action="store_true")
-        if windows_enabled:
+        if windows:
             setup.add_argument("--service-executable", type=Path)
             for verb in ("start", "stop", "restart"):
                 sub.add_parser(verb)
@@ -93,11 +94,10 @@ class AdvisorCommand:
             int: 0 ok, 1 failed or not answering, 2 usage, 3 not set up (status).
         """
         env = env or cls.default_env()
-        windows_enabled = env.windows_service is not None
         try:
-            args = cls._parser(windows_enabled).parse_args(list(argv))
+            args = cls._parser(env.windows).parse_args(list(argv))
         except AdvisorUsageError:
-            print(WINDOWS_USAGE if windows_enabled else USAGE)
+            print(WINDOWS_USAGE if env.windows else USAGE)
             return USAGE_EXIT
         service = AdvisorService(env)
         handlers: dict[str, Callable[[], int]] = {
@@ -112,7 +112,7 @@ class AdvisorCommand:
             "text-only": lambda: service.text_only(args.state == STATE_ON),
         }
         try:
-            if windows_enabled and args.sub in ("start", "stop", "restart"):
+            if env.windows and args.sub in ("start", "stop", "restart"):
                 return service.windows_control(args.sub)
             return handlers[args.sub]()
         except (RuntimeError, OSError, subprocess.SubprocessError) as error:

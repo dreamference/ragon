@@ -22,3 +22,4 @@ class AdvisorEnv:
     manifest_sha256: str | None = None  # pinned in the build; None refuses every fetch
     windows: bool = False
     windows_service: WindowsServiceManager | None = None
+    windows_pair_enabled: bool = False
