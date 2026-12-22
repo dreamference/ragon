@@ -42,7 +42,7 @@ FIELDS: Final[tuple] = (
     "wall_hours",
 )
 CAVEAT: Final[str] = (
-    "Measured on a DGX Spark with the project's harness; it compares configurations, it is not a leaderboard score."
+    "These runs compare Ragon configurations measured on a DGX Spark."
 )
 # What must never reach a published page: a path, an address, an account or a host name.
 FORBIDDEN: Final[re.Pattern] = re.compile(
@@ -50,14 +50,14 @@ FORBIDDEN: Final[re.Pattern] = re.compile(
 )
 HISTORY_LINK: Final[str] = (
     "\n## Every number, with its history\n\n"
-    "The history of every published SWE-bench number, slice by slice: "
+    "See the individual runs and their variation in the "
     "[SWE-bench history](swe-bench-history.md)\n"
 )
 HEADER: Final[str] = """# Benchmarks
 
-Each release's result on SWE-bench Verified, against the default of the release before it: the
-tasks solved out of the tasks run, the p-value of the paired comparison where there is one, and the
-wall time of the run. Only numbers tied to a release are published.
+Compare how many SWE-bench Verified tasks each measured Ragon release solved against the previous release's default settings.
+
+Start with **Solved** and **Previous default** to compare the two runs. **Wall time** is the total time for the measured run. The **p-value**, where available, comes from the paired comparison.
 
 !!! note "How to read these numbers"
     {caveat}

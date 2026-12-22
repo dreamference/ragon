@@ -23,3 +23,7 @@ Ask Ragon questions in a one-to-one chat with your KakaoTalk channel.
 Kakao can read messages and answers sent through the channel. Approvals appear as quick replies. If an answer takes longer than Kakao waits, use the `/answer` quick reply. The bridge pauses in air-gapped mode.
 
 Use `ragon chat kakao users` to list pairings, `ragon chat kakao remove <key>` to remove one and `ragon chat kakao off` to turn the bridge off.
+
+## Images
+
+Images are off by default. Set `chat_kakao_images = true` under `[features]` in the chat service's `config.toml` and run `ragon chat start` again. You can then send PNG, JPEG, GIF or WebP images up to 20 MB, and approve an image Ragon offers to send back, up to 10 MB. Kakao fetches it once through the public callback address before the link expires.

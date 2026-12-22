@@ -1,11 +1,11 @@
 # Benchmarks
 
-Each release's result on SWE-bench Verified, against the default of the release before it: the
-tasks solved out of the tasks run, the p-value of the paired comparison where there is one, and the
-wall time of the run. Only numbers tied to a release are published.
+Compare how many SWE-bench Verified tasks each measured Ragon release solved against the previous release's default settings.
+
+Start with **Solved** and **Previous default** to compare the two runs. **Wall time** is the total time for the measured run. The **p-value**, where available, comes from the paired comparison.
 
 !!! note "How to read these numbers"
-    Measured on a DGX Spark with the project's harness; it compares configurations, it is not a leaderboard score.
+    These runs compare Ragon configurations measured on a DGX Spark.
 
 | Release | Benchmark | Solved | Previous default | Difference | p-value | Wall time |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -13,4 +13,4 @@ wall time of the run. Only numbers tied to a release are published.
 
 ## Every number, with its history
 
-The history of every published SWE-bench number, slice by slice: [SWE-bench history](swe-bench-history.md)
+See the individual runs and their variation in the [SWE-bench history](swe-bench-history.md)

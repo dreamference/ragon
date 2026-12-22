@@ -436,6 +436,68 @@ impl Rig {
 }
 
 #[tokio::test]
+async fn started_wechat_adapter_routes_a_turn_through_the_hub() {
+    let stand = Stand::default();
+    let root = serve(&stand).await;
+    let dir = tempfile::tempdir().unwrap();
+    let config = config(&root);
+    config.save(dir.path()).unwrap();
+
+    let (agent, mut commands) = AgentHandle::channel();
+    let (turn_tx, mut turn_started) = mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while let Some(command) = commands.recv().await {
+            if let AgentCommand::Request { method, params, reply } = command {
+                let response = match method.as_str() {
+                    "thread/start" => json!({ "thread": { "id": "thread-1" } }),
+                    "turn/start" => {
+                        turn_tx.send(params).unwrap();
+                        json!({ "turn": { "id": "turn-1", "status": "inProgress", "items": [] } })
+                    }
+                    _ => json!({}),
+                };
+                reply.send(Ok(response)).unwrap();
+            }
+        }
+    });
+    let mut hub = Hub::new(HubConfig::new(dir.path().to_path_buf()), agent, Box::new(|| false));
+    let (inbound_tx, inbound_rx) = mpsc::unbounded_channel();
+    let (events_tx, events_rx) = mpsc::unbounded_channel();
+    stand.queue_updates(batch("cursor-1", vec![msg(1, USER, "Check the status", "context-1")]));
+    assert_eq!(
+        wechat_ilink::start(&config, dir.path().to_path_buf(), &mut hub, inbound_tx, false, Some(Lang::En)),
+        BOT
+    );
+    let hub_task = tokio::spawn(hub.run(inbound_rx, events_rx));
+
+    let turn = tokio::time::timeout(Duration::from_secs(5), turn_started.recv())
+        .await
+        .expect("WeChat input did not reach the hub's agent")
+        .unwrap();
+    assert_eq!(turn["input"][0]["text"], "Check the status");
+    events_tx.send(event("item/completed", json!({
+        "threadId": "thread-1", "turnId": "turn-1",
+        "item": { "type": "agentMessage", "id": "answer", "text": "Status is green.", "phase": "final_answer" }
+    }))).unwrap();
+    events_tx.send(event("turn/completed", json!({
+        "threadId": "thread-1", "turn": { "id": "turn-1", "status": "completed" }
+    }))).unwrap();
+
+    until("the hub's reply reached the started WeChat adapter", || {
+        stand.sent_texts().iter().any(|text| text == "Status is green.")
+    }).await;
+    let calls = stand.calls_to("/ilink/bot/sendmessage");
+    let reply = calls.iter().find(|call| {
+        call.body["msg"]["item_list"][0]["text_item"]["text"] == "Status is green."
+    }).unwrap();
+    assert_eq!(reply.body["msg"]["to_user_id"], USER);
+    assert_eq!(reply.body["msg"]["context_token"], "context-1");
+    assert_eq!(reply.body["msg"]["message_type"], 2);
+    hub_task.abort();
+    let _ = hub_task.await;
+}
+
+#[tokio::test]
 async fn a_task_gets_its_answer_back_in_its_conversation() {
     let mut rig = rig("task", false, false).await;
     rig.poll(batch("c1", vec![msg(1, USER, "What is the weather in Paris today?", "ctx-1")])).await;

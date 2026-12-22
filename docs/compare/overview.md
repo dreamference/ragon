@@ -1,6 +1,6 @@
 ---
 title: How does Ragon compare?
-description: Short, sourced comparisons of Ragon with Claude Code, Codex and Ollama.
+description: Short, sourced comparisons of Ragon with Claude Code, Codex, Ollama, LM Studio and llama.cpp.
 ---
 
 # How does Ragon compare?
@@ -19,6 +19,8 @@ The short answer:
 - [Ragon and Claude Code](claude-code.md)
 - [Ragon and Codex](codex.md)
 - [Ragon and Ollama](ollama.md)
+- [Ragon and LM Studio](lm-studio.md)
+- [Ragon and llama.cpp](llama-cpp.md)
 
 ## Try Ragon
 

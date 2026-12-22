@@ -1,25 +1,25 @@
 # Memories
 
-Ragon remembers useful facts from your past conversations, on this machine only, and brings them into new ones. It is on by default.
+Ragon can carry useful facts and preferences from past conversations into new sessions.
 
-## What it does
+In an interactive session, tell Ragon what you want it to keep. For example:
 
-- After a conversation has been idle for some hours, Ragon summarises it in the background with the model your node serves, and folds the summaries into a short memory.
-- A new conversation starts with that memory, so you do not repeat yourself: a person's name, how you like answers written, the way a project is built.
-- The agent can also look a memory up, search the memories and save one in the middle of a conversation. Say "remember ..." for a fact that must stick: casual remarks are not always kept.
+> Remember that I prefer a short summary followed by the commands you ran.
 
-Nothing leaves your machine. The summaries are written by your own model, and the files are in `~/.ragon/memories/`. Each account on a node has its own, and two accounts never share them.
+Enter `/memories` in the terminal, or open **Settings → Memories** in the desktop app to manage the feature.
 
-## Cost
+## When Ragon remembers
 
-It runs in the background and never holds up an answer, but it shares your model server while it runs: a few thousand tokens per conversation summarised, and a consolidation of a few minutes at most once in six hours. After an update, only conversations from the last ten days are read.
+Interactive sessions use memories by default. Ragon uses the model on your node to summarize eligible past sessions in the background. This shares the model with your regular work.
 
-## Not for scripts
+Memories are stored with your session files in `~/.ragon/memories/` by default. Each account on a node has its own memories. Scripted and review sessions default to having memories off. An explicit setting can change that, so check the settings of any shared automation account.
 
-`ragon exec` and `ragon review` run without memories: a script, a Night Shift task or a benchmark run never sees what another one learned, and leaves nothing behind. `DREAMFERENCE_RAGON_MEMORIES=1` turns them on for one run.
+## Turn memories off or delete them
 
-## Turning it off or deleting it
+Use the memory controls in the terminal or app. To disable memories for a single run in a POSIX shell:
 
-- In the app: Settings › Memories. In the terminal: `/memories`.
-- For good: `ragon_memories = false` in the Dreamference config file, or `[features] memories = false` in `~/.ragon/config.toml`.
-- Delete everything: remove `~/.ragon/memories/` (Settings › Memories › Delete does the same).
+```bash
+DREAMFERENCE_RAGON_MEMORIES=0 ragon
+```
+
+Turning memories off leaves the saved memories on disk. Use the delete control in **Settings → Memories** to clear them.

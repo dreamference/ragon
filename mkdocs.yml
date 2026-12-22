@@ -92,6 +92,7 @@ nav:
           - Manage Night Shift: night-shift/manage.md
       - Extend Ragon:
           - Overview: extend/overview.md
+          - Subagents: extend/subagents.md
           - Skills: extend/skills.md
           - Your documents: extend/documents.md
       - Model server:
@@ -107,6 +108,10 @@ nav:
       - Overview: terminal/overview.md
       - Use:
           - Commands and flags: terminal/commands.md
+          - Run from a script or CI: terminal/scripts.md
+          - Configuration: terminal/configuration.md
+          - Web search: terminal/web-search.md
+          - Code search: terminal/code-search.md
           - Memories: terminal/memories.md
           - Review pull requests with GitHub Actions: terminal/github-actions-review.md
       - Contribute and troubleshoot:
@@ -168,6 +173,8 @@ nav:
           - Claude Code: compare/claude-code.md
           - Codex: compare/codex.md
           - Ollama: compare/ollama.md
+          - LM Studio: compare/lm-studio.md
+          - llama.cpp: compare/llama-cpp.md
 
 markdown_extensions:
   - admonition

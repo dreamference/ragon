@@ -1,0 +1,7 @@
+/* The shell (DESKTOP_PARITY §2.1, §2.19): the sidebar folded away, back and forward, the command menu, settings pages, shortcuts. */
+.work.sidebar-hidden { grid-template-columns: 0 1fr; }
+.work.sidebar-hidden.review-open { grid-template-columns: 0 minmax(360px, 1fr) minmax(420px, 48%); }
+.work.sidebar-hidden .sidebar { visibility: hidden; padding: 0; border: none; }
+.sidebar-toggle, .nav-button { color: var(--muted); }
+.nav-button:disabled { opacity: 0.35; }
+kbd { display: inline-block; font-family: var(--font-code); font-size: 11.5px; padding: 1px 6px; border: 1px solid var(--line-strong); border-bottom-width: 2px; border-radius: 5px; background: var(--raised); color: var(--muted); margin-right: 4px; white-space: nowrap; }

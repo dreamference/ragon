@@ -3580,6 +3580,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         <SidebarFoot node={nodeLine} airgapped={airgap ? { level: airgap.level, source: airgap.source } : null} advisor={advisor ? advisorLine(advisor, advising || Object.values(state.advisorRuns).includes(state.selected ?? "")) : null}>
           <StatusButton lines={statusLines({
             working: workingCount(state), monitor: monitor ?? null, airgap: airgap ? { level: airgap.level, source: airgap.source } : null, usage,
+            nextPrompt: contextCount,
             onCompress: selected ? () => client.request("thread/compact/start", { threadId: selected.thread.id }).catch(notice) : null,
           })} />
         </SidebarFoot>
@@ -4265,20 +4266,33 @@ export function StartupScreen(props: { modes: ReactNode; state: string; stderr: 
   );
 }
 
-/** Several nodes answered and none is chosen: list them; the pick is remembered and the app restarts on it. */
+/** Find nodes on request, then remember the user's choice and restart on it. */
 function NodePicker() {
   const [nodes, setNodes] = useState<bridge.NodeEntry[] | null>(null);
+  const [searching, setSearching] = useState(false);
   const [error, setError] = useState("");
-  useEffect(() => {
-    bridge.nodes.list().then((list) => setNodes(pickable(list.nodes))).catch((e) => setError(String(e instanceof Error ? e.message : e)));
-  }, []);
+  const browse = async () => {
+    setSearching(true);
+    setNodes(null);
+    setError("");
+    try {
+      const list = await bridge.nodes.list();
+      setNodes(pickable(list.nodes));
+    } catch (e) {
+      setError(String(e instanceof Error ? e.message : e));
+    } finally {
+      setSearching(false);
+    }
+  };
   const choose = (choice: string) => {
     bridge.nodes.use(choice).then(() => bridge.relaunchApp()).catch((e) => setError(String(e instanceof Error ? e.message : e)));
   };
   return (
-    <div className="info-list" aria-label="Nodes found">
-      <p>Several Ragon nodes answered. Choose the one to use:</p>
-      {nodes === null && !error ? <p className="empty small">Looking for nodes…</p> : null}
+    <div className="info-list" aria-label="Ragon nodes">
+      <button type="button" onClick={browse} disabled={searching}>Find nodes on this network</button>
+      {searching ? <p className="empty small" role="status">Looking for nodes…</p> : null}
+      {nodes?.length === 0 ? <p className="empty small" role="status">No selectable Ragon nodes found.</p> : null}
+      {nodes?.length ? <p>Choose the node to use:</p> : null}
       {(nodes ?? []).map((node) => (
         <button key={node.id || node.name} onClick={() => choose(node.choice as string)}>
           {node.name || `node ${node.id.slice(0, 8)}`}{node.model ? ` — ${node.model}` : ""}

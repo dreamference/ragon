@@ -1,0 +1,31 @@
+name: Release queue
+
+"on":
+  pull_request:
+    branches: [r12/queue-proof-244]
+    types: [opened, reopened, synchronize, edited, ready_for_review]
+  merge_group:
+    branches: [r12/queue-proof-244]
+    types: [checks_requested]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: release-queue-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  issue-reference:
+    name: Release queue issue reference
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          persist-credentials: false
+      - run: python3 scripts/release_queue.py check
+        env:
+          GH_TOKEN: ${{ github.token }}
