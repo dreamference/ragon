@@ -60,7 +60,7 @@ pub fn role(home: &Path) -> Role {
     Role::Single
 }
 
-/// Where the primary's page is: `http://<address>:<port>`, from the primary's own advertisement.
+/// The primary's web origin, resolved by the launcher.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PrimaryPage {
     pub url: String,
@@ -77,7 +77,7 @@ pub fn set_finder(finder: Finder) {
     let _ = FINDER.set(finder);
 }
 
-/// The primary's page now, or `None`. Blocks for up to one browse.
+/// The primary's page now, or `None`. Runs the launcher's blocking discovery and verification.
 pub fn find(node_id: &str) -> Option<PrimaryPage> {
     let page = FINDER.get().and_then(|finder| finder(node_id))?;
     page_base(&page.url).map(|url| PrimaryPage { url })
