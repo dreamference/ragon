@@ -196,6 +196,7 @@ function fixture() {
   const request = vi.fn(async (_method: string, _params: unknown): Promise<unknown> => ({ result: { authorizationUrl: site } }));
   const mcpSignin = new McpSignin(() => agent, () => findRagon(null), { request }, async () => {}, desktop.openExternal);
   const remoteAwake = { available: true, setPreference: vi.fn() };
+  const remoteSessions = { closeAll: vi.fn(), handle: vi.fn(async () => null as unknown) };
   const sshProjects = new Map<number, SshProject>();
   const closeSshProject = vi.fn((id: number) => void sshProjects.delete(id));
   const handle = createMessageHandler({
@@ -206,12 +207,12 @@ function fixture() {
     offline, paintTheme: vi.fn(), send,
     sendPet, sendWindows: vi.fn(), syncNight: vi.fn(), syncPet: vi.fn(), syncQuick: vi.fn(),
     syncRecall: vi.fn(), quickStatus: () => quick, saveWindowState: false, renewSignIn: vi.fn(async () => {}),
-    startupAudit: false, sshProjects, closeSshProject, sshConnections: new SshConnections(home, prefs), mcpSignin, remoteAwake,
+    startupAudit: false, sshProjects, closeSshProject, sshConnections: new SshConnections(home, prefs), mcpSignin, remoteAwake, remoteSessions,
   });
   return {
     home, agent, ask, file, nodes, target, window, own, handle, prefs, terminals, openWindow,
     newWindow, showThread, sendTerminals, offline, deliver, hub, send, sendPet, petStatus, syncHost,
-    taskEvent, adminTransport, request, remoteAwake, sshProjects, closeSshProject,
+    taskEvent, adminTransport, request, remoteAwake, remoteSessions, sshProjects, closeSshProject,
   };
 }
 
@@ -1118,6 +1119,28 @@ it("tells the computer's wake lock when its preference is written", async () => 
   expect(remoteAwake.setPreference).not.toHaveBeenCalled();
   await handle({ type: "prefs/write", values: { keepRemoteAwake: true } }, own);
   expect(remoteAwake.setPreference).toHaveBeenCalledExactlyOnceWith(true);
+});
+
+it("sends a controller's action to the window's own remote session, and a host's to the app-server", async () => {
+  const { handle, own, remoteSessions, request } = fixture();
+  remoteSessions.handle.mockResolvedValue({ devices: [] });
+  const devices = { type: "remote-sessions", action: "devices" } as const;
+  await expect(handle(devices, own)).resolves.toEqual({ devices: [] });
+  expect(remoteSessions.handle).toHaveBeenCalledExactlyOnceWith(1, devices);
+  remoteSessions.handle.mockClear();
+  await Promise.resolve(handle({ type: "remote-sessions", action: "status" }, own)).catch(() => {});
+  expect(remoteSessions.handle).not.toHaveBeenCalled();
+  expect(request).not.toHaveBeenCalled();
+});
+
+it("ends every remote session when the account signs in or out", async () => {
+  const { handle, own, remoteSessions } = fixture();
+  await handle({ type: "account/companyCancel" }, own);
+  expect(remoteSessions.closeAll).not.toHaveBeenCalled();
+  await handle({ type: "account/signOut" }, own);
+  expect(remoteSessions.closeAll).toHaveBeenCalledTimes(1);
+  await handle({ type: "account/signIn", mode: "signIn", username: "fixture", password: "fixture-only" }, own);
+  expect(remoteSessions.closeAll).toHaveBeenCalledTimes(2);
 });
 
 it("delivers the cached initialize reply to the requesting window", async () => {

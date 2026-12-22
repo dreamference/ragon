@@ -3,6 +3,7 @@
 // for what the main process sends — the Codex app's shape, so this page could also run in a
 // browser against another transport. Nothing else in the UI touches Electron.
 
+import type { RemoteSessionEvent } from "../../shared/remote-sessions";
 import type { SshConnection } from "../../shared/ssh-connection";
 import type { AccountState, CompanyStartAnswer, FormMode, SignInAnswer } from "./account";
 import type {
@@ -230,7 +231,22 @@ export const remoteSessions = {
   pairStatus: (code: string) => send<RemoteControlPairingStatusResponse>({ type: "remote-sessions", action: "pair-status", code }),
   clients: (environmentId: string, cursor: string | null) => send<RemoteControlClientsListResponse>({ type: "remote-sessions", action: "clients", environmentId, cursor }),
   revoke: (environmentId: string, clientId: string) => send<Record<string, never>>({ type: "remote-sessions", action: "revoke", environmentId, clientId }),
+  controllerStatus: () => send<boolean>({ type: "remote-sessions", action: "controller-status" }),
+  claim: (code: string) => send<null>({ type: "remote-sessions", action: "claim", code }),
+  devices: () => send<{ id: string; name: string }[]>({ type: "remote-sessions", action: "devices" }),
+  open: <T>(device: string) => send<T>({ type: "remote-sessions", action: "open", device }),
+  resume: <T>(thread: string) => send<T>({ type: "remote-sessions", action: "resume", thread }),
+  send: (thread: string, turn: string | null, text: string) => send<unknown>({ type: "remote-sessions", action: "send", thread, turn, text }),
+  close: () => send<void>({ type: "remote-sessions", action: "close" }),
 };
+
+export function listenRemoteSession(listener: (event: RemoteSessionEvent) => void): () => void {
+  const receive = (event: MessageEvent) => {
+    if (event.origin === "ragon-desktop" && event.data?.channel === "remote-sessions://event") listener(event.data.payload);
+  };
+  window.addEventListener("message", receive);
+  return () => window.removeEventListener("message", receive);
+}
 
 export const adminMessage = (message: { type: string }) =>
   send<{ status: number; body: unknown; retryAfter?: number }>(message);
