@@ -14,6 +14,12 @@
   // Everything the node sends is filed by thread id: a log and the approvals still waiting. Only the
   // attached thread is drawn, so an event of one session never shows under another's title.
   const logs = new Map(), approvals = new Map();
+  // Notifications: off until the user switches them on here, raised only while the page is in the
+  // background, from the page's own relay socket. No push service is involved, so a closed or
+  // suspended page raises none. The tap carries the thread id; the node that owns it answers.
+  const NOTIFY_KEY = "ragon-phone-notify", THREAD = /^[A-Za-z0-9._:-]{1,200}$/;
+  const names = new Map();
+  let notifying = false, worker = null;
   const threadOf = (m) => { const p = m.params || {}; return p.threadId || (p.thread && p.thread.id) || ""; };
 
   function say(node, text) { node.textContent = text; }
@@ -36,6 +42,55 @@
       pending.set(id, { resolve, reject });
       call({ type: "work/send", message: { id, method, params } }).catch((e) => { pending.delete(id); reject(e); });
     });
+  }
+  function notify(kind, id) {
+    if (!notifying || !worker || !document.hidden || Notification.permission !== "granted") return;
+    if (typeof id !== "string" || !THREAD.test(id)) return;
+    const body = kind === "approval" ? "An approval is waiting." : "A turn finished.";
+    worker.showNotification("Ragon", { body, tag: kind + ":" + id, renotify: true, data: { thread: id } })
+      .catch(() => say($("notifyout"), "The browser refused the notification."));
+  }
+  function open(id) {
+    if (typeof id !== "string" || !THREAD.test(id)) return;
+    attach(id, names.get(id) || id).catch((e) => say($("route"), e.message));
+  }
+  function showSwitch() {
+    say($("notify"), notifying ? "Stop notifying me" : "Notify me while this page is in the background");
+  }
+  // The permission question is asked only from the button.
+  async function subscribe(ask) {
+    if (ask && Notification.permission !== "granted") await Notification.requestPermission();
+    if (Notification.permission !== "granted") throw new Error("Notifications are blocked in this browser.");
+    await navigator.serviceWorker.register("/phone-sw.js", { scope: "/phone" });
+    worker = await navigator.serviceWorker.ready;
+    notifying = true;
+  }
+  function notifications() {
+    if (typeof Notification === "undefined" || typeof navigator === "undefined" || !navigator.serviceWorker) {
+      $("notify").hidden = true;
+      say($("notifyout"), "Notifications need a browser that supports them, on an https address.");
+      return;
+    }
+    navigator.serviceWorker.addEventListener("message", (event) => {
+      if (event.data?.type === "ragon-open") open(event.data.thread);
+    });
+    showSwitch();
+    $("notify").onclick = async () => {
+      say($("notifyout"), "");
+      try {
+        if (notifying) {
+          notifying = false;
+          localStorage.removeItem(NOTIFY_KEY);
+        } else {
+          await subscribe(true);
+          localStorage.setItem(NOTIFY_KEY, "on");
+        }
+      } catch (e) { say($("notifyout"), e.message); }
+      showSwitch();
+    };
+    if (localStorage.getItem(NOTIFY_KEY) === "on") {
+      subscribe(false).then(showSwitch, (e) => say($("notifyout"), e.message));
+    }
   }
   function onMessage(m) {
     if (m.id !== undefined && !m.method && pending.has(m.id)) {
@@ -64,8 +119,11 @@
       // Of a question answered elsewhere only the thread is kept: its form can be large and is never drawn.
       cards.set(m.id, elsewhere ? { message: { id: m.id, method: m.method, params: { threadId: t } }, elsewhere }
         : { message: m, sending: false, note: "" });
+      notify("approval", t);
       if (t === thread) renderApprovals();
       else say($("route"), (elsewhere ? "A question" : "An approval") + " is waiting in another session.");
+    } else if (m.method === "turn/completed" && m.params) {
+      if (m.params.turn?.status !== "interrupted") notify("turn", threadOf(m));
     } else if (m.method === "item/agentMessage/delta" && m.params) {
       const t = threadOf(m);
       if (!t || typeof t !== "string" || t.length > 256) return;
@@ -175,6 +233,7 @@
     for (const t of out.data) {
       const b = document.createElement("button");
       say(b, (t.preview || t.id || "session").slice(0, 80));
+      names.set(t.id, b.textContent);
       b.onclick = () => attach(t.id, b.textContent);
       list.append(b);
     }
@@ -245,7 +304,11 @@
     $("refresh").onclick = () => sessions().catch((e) => say($("route"), e.message));
     $("send").onclick = () => speak().catch((e) => say($("route"), e.message));
     $("task").onclick = () => task().catch((e) => say($("taskout"), e.message));
+    notifications();
     sessions().catch((e) => say($("route"), e.message));
+    // A tap on a notification after the page was closed opens it with the thread in the address.
+    const linked = /^#thread=(.+)$/.exec(location.hash || "");
+    if (linked) open(linked[1]);
   }
   start().catch((e) => say($("route"), e.message));
 })();

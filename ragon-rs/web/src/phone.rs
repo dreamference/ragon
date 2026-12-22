@@ -4,7 +4,7 @@
 //! every tab uses, so the router of §7.3 and the relay of §7.4 serve it unchanged); this module adds
 //! the page, its route check and the one call `/ws` cannot make, the cloud-task create.
 //!
-//! The `phone-page` file in the web state directory enables all four phone endpoints. It is
+//! The `phone-page` file in the web state directory enables all five phone endpoints. It is
 //! absent by default; `ragon web phone on` writes it, and `--primary` writes `phone-primary`. `phone-internet` is a separate opt-in for public access.
 //!
 //! Three ways reach the page, and every one needs a signed-in credential: the LAN (and this
@@ -27,6 +27,8 @@ use serde_json::json;
 /// The page and its script, compiled in.
 pub const PHONE_HTML: &str = include_str!("../static/phone.html");
 pub const PHONE_JS: &str = include_str!("../static/phone.js");
+/// The service worker that handles a tap on one of the page's notifications.
+pub const PHONE_SW_JS: &str = include_str!("../static/phone-sw.js");
 /// The marker that enables the phone page on this node.
 pub const PAGE_MARKER: &str = "phone-page";
 /// The marker that turns the internet route on; absent means off.
