@@ -78,6 +78,14 @@ jobs:
           engine=(proof/assets/ragon-engine-*-windows-gfx1151.zip)
           [[ ${#engine[@]} -eq 1 && -f "${engine[0]}" ]] || { echo "::error::expected one engine archive"; exit 1; }
           version="${engine[0]##*/ragon-engine-}"; version="${version%-windows-gfx1151.zip}"
+          built_as="$version"
+          # install.ps1 takes WSL from 0.9.11 on. A dry run is numbered from setup.py (0.9.0-dev.N), so
+          # its engine archive gets a 0.9.11 name here, the bytes unchanged; an older release is refused.
+          if [[ "$(printf '%s\n' 0.9.11 "${version%%-*}" | sort -V | head -1)" != 0.9.11 ]]; then
+            [[ -n "$BUILD_RUN" && "$version" == *-dev.* ]] || { echo "::error::$version is older than 0.9.11: its installer has no WSL part"; exit 1; }
+            version="0.9.11-dev.${version##*-dev.}"
+            mv "${engine[0]}" "proof/assets/ragon-engine-$version-windows-gfx1151.zip"
+          fi
           cp install.ps1 proof/keys/install.ps1
           stand_in=""
           if [[ ! -f proof/assets/ragon-wsl-amd64.tar.gz ]]; then
@@ -92,9 +100,9 @@ jobs:
             mv proof/signing/install.ps1 proof/keys/install.ps1
             rm -r proof/signing
           fi
-          jq -n --arg release "$RELEASE" --arg run "$BUILD_RUN" --arg version "$version" --arg stand_in "$stand_in" \
+          jq -n --arg release "$RELEASE" --arg run "$BUILD_RUN" --arg version "$version" --arg built_as "$built_as" --arg stand_in "$stand_in" \
             --arg commit "$(jq -r '.head_sha // ""' proof/run.json 2>/dev/null || true)" --arg harness "$GITHUB_SHA" \
-            '{release: $release, build_run: $run, build_commit: $commit, version: $version, wsl_stand_in: $stand_in, harness_commit: $harness}' \
+            '{release: $release, build_run: $run, build_commit: $commit, version: $version, built_as: $built_as, wsl_stand_in: $stand_in, harness_commit: $harness}' \
             | tee proof/keys/source.json
           { echo "version=$version"; echo "stand_in=$stand_in"; } >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
