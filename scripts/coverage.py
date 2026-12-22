@@ -62,6 +62,14 @@ def component_for(path: PurePosixPath, owners: dict[str, str]) -> str | None:
     return None
 
 
+def one_line(message: str) -> str:
+    """Escape controls, line breaks and other unprintables so report text stays inert in a log."""
+    return "".join(
+        char if char.isprintable() else char.encode("unicode_escape").decode("ascii")
+        for char in message
+    )
+
+
 def count(summary: dict, key: str) -> int:
     """Require a measured count, including a genuine zero."""
     value = summary[key]
@@ -527,7 +535,7 @@ def main() -> None:
             data = json.loads(text, object_pairs_hook=unique_object)
             rows.append(ts_rows(package, data, ts_roots.get(package)))
     except (OSError, KeyError, ValueError, TypeError, AttributeError) as error:
-        parser.exit(2, f"invalid coverage input: {error}\n")
+        parser.exit(2, f"invalid coverage input: {one_line(str(error))}\n")
     if args.json:
         scope = "reported files" if args.ts_json else " and ".join(scopes)
         json.dump({"scope": scope, "components": rows}, sys.stdout, indent=2)
