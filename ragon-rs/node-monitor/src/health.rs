@@ -4,6 +4,8 @@
 //! only the older document keeps working, and a document without `health` still reads here as version
 //! 0 with its measurements unsupported. The forced command `monitor-status` prints the file as it is.
 
+use crate::fleet_config::node_health_enabled;
+use crate::host::Host;
 use crate::{Item, State, status_json};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -67,6 +69,16 @@ fn document(run: &str, sequence: u64, now: i64, latest: &BTreeMap<String, (i64, 
         "measurements": measurements,
     });
     doc
+}
+
+/// `[features] node_health` of this node, read each time so that it applies without a restart.
+pub fn enabled_on(host: &dyn Host) -> bool {
+    host.home()
+        .and_then(|home| {
+            host.read_file(&format!("{home}/.config/dreamference/config.toml"))
+                .ok()
+        })
+        .is_some_and(|config| node_health_enabled(&config))
 }
 
 /// Writes the snapshot of this node while `[features] node_health` is on.
