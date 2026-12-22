@@ -51,6 +51,15 @@ function stampRagonVersion(packagerConfig) {
   packagerConfig.extraResource = [...(packagerConfig.extraResource || []).filter((file) => file !== stamp), stamp];
 }
 
+// The release this app is packaged as, in full, for the update notice (src/version.ts,
+// APP_VERSION_FILE): `packagerVersion` below drops a patch candidate's `-rc.N` on Windows.
+function stampAppVersion(packagerConfig, version) {
+  const stamp = path.join(resources, "app.version");
+  fs.mkdirSync(resources, { recursive: true });
+  fs.writeFileSync(stamp, `${version}\n`);
+  packagerConfig.extraResource = [...(packagerConfig.extraResource || []).filter((file) => file !== stamp), stamp];
+}
+
 // The version handed to the packager. Windows' version resource takes at most four numbers (the
 // packager reads "a.b.c.d" split on dots), and a candidate of a patch release (0.9.9.2-rc.1) has
 // five dot-separated parts: on Windows it gets the numbers only (0.9.9.2). The installer still
@@ -222,6 +231,7 @@ module.exports = {
     // `ragon`'s, for `--version` (stampRagonVersion above).
     prePackage: async (forgeConfig) => {
       forgeConfig.packagerConfig.appVersion = packagerVersion(process.env.RAGON_VERSION || pkg.version);
+      stampAppVersion(forgeConfig.packagerConfig, process.env.RAGON_VERSION || pkg.version);
       stampRagonVersion(forgeConfig.packagerConfig);
     },
     // The Codex app's fuse settings (§3, decision 6): the binary cannot be run as Node, takes no
@@ -258,3 +268,5 @@ module.exports = {
     },
   },
 };
+// For src/version.test.ts; not enumerable, so Forge does not read it as configuration.
+Object.defineProperty(module.exports, "stampAppVersion", { value: stampAppVersion });
