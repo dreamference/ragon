@@ -6,13 +6,11 @@
 //! under a Seatbelt profile, with the footprint cap and the time limit, so a dropped SSH session
 //! leaves the job running.
 //!
-//! Served: `job-submit <base64 JSON>` (and its output), `job-logs <id> [offset]`, `job-list`,
-//! `job-fetched <id>`, `job-cancel <id>`. Anything else is refused with exit 2, as on Linux.
-//! Also `git-receive-pack` and `git-upload-pack` for `jobs/<name>.git` (a job's push and fetch, as
-//! `node_serve.py` `git_service`), kept under `<jobs>/repos/<name>.git`. Not served yet: `job-out`.
+//! Serves job submission, logs, listing, fetch confirmation and cancellation; job Git push and
+//! fetch under `<jobs>/repos/<name>.git`; and `unpair` for the connecting key. Other requests,
+//! including `job-out`, are refused with exit 2.
 //!
-//! The module compiles on every Unix so its tests run on Linux too; the launcher declares it on
-//! macOS only.
+//! The launcher uses this module on macOS and also builds its tests on Linux.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -23,6 +21,8 @@ use ragon_supervisor::job_exec;
 use ragon_supervisor::job_socket;
 use ragon_supervisor::jobs::{self, NodePolicy};
 use ragon_supervisor::json::{self, Value};
+
+use crate::node_pairing;
 
 /// The refusal Linux prints (node_serve.py `REFUSAL`), word for word.
 pub const REFUSAL: &str = "ragon-admin node serve-job: this key may only ask for Ragon node operations \
@@ -47,6 +47,7 @@ pub enum Operation {
     Fetched(String),
     Cancel(String),
     Logs(String, u64),
+    Unpair,
     /// `git-receive-pack` or `git-upload-pack` for `jobs/<name>.git`: a job's push and fetch.
     Git(String, String),
     /// Part of the Linux protocol, not served by a Mac node yet.
@@ -68,6 +69,7 @@ pub fn parse_operation(original: &str) -> Operation {
     match (*op, args) {
         ("job-submit", [encoded]) => Operation::Submit((*encoded).to_string()),
         ("job-list", []) => Operation::List,
+        ("unpair", []) => Operation::Unpair,
         ("job-fetched", [id]) if jobs::is_job_id(id) => Operation::Fetched((*id).to_string()),
         ("job-cancel", [id]) if jobs::is_job_id(id) => Operation::Cancel((*id).to_string()),
         ("job-logs", [id]) if jobs::is_job_id(id) => Operation::Logs((*id).to_string(), 0),
@@ -194,23 +196,33 @@ fn hostname() -> String {
     String::from_utf8_lossy(&buf[..end]).into_owned()
 }
 
-/// Where this node keeps its jobs and the supervisor's socket.
+/// The node's job paths and the account's authorized keys file.
 #[derive(Clone, Debug)]
 pub struct Paths {
     pub jobs_dir: PathBuf,
     pub socket: PathBuf,
+    pub authorized_keys: Option<PathBuf>,
 }
 
 impl Paths {
+    #[cfg(target_os = "macos")]
     pub fn from_env() -> Self {
         let jobs_dir = std::env::var_os(JOBS_DIR_ENV).map_or_else(|| PathBuf::from(DEFAULT_JOBS_DIR), PathBuf::from);
         let socket = std::env::var_os(SOCKET_ENV).map_or_else(|| jobs_dir.join(SOCKET_NAME), PathBuf::from);
-        Self { jobs_dir, socket }
+        let authorized_keys = node_pairing::home().map(|home| node_pairing::authorized_keys_path(&home));
+        Self { jobs_dir, socket, authorized_keys }
     }
 }
 
 /// Carries out one forced-command request; the exit code as on Linux (2 for a refused request).
-pub fn serve(original: &str, paths: &Paths, node_airgapped_on: bool, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+pub fn serve(
+    original: &str,
+    forced_args: &[String],
+    paths: &Paths,
+    node_airgapped_on: bool,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> i32 {
     match parse_operation(original) {
         Operation::Submit(encoded) => {
             if let Err(reason) = decode_request(&encoded).and_then(|r| validate(&r, node_airgapped_on)) {
@@ -280,6 +292,21 @@ pub fn serve(original: &str, paths: &Paths, node_airgapped_on: bool, out: &mut d
             }
         }
         Operation::Git(service, name) => git_service(&service, &name, paths, err),
+        Operation::Unpair => {
+            // The tag is supplied by sshd's forced command for this key.
+            let Some(tag) = node_pairing::serve_key(forced_args) else { return refuse(err) };
+            if paths
+                .authorized_keys
+                .as_deref()
+                .is_some_and(|path| node_pairing::unauthorize(path, tag))
+            {
+                let _ = writeln!(out, "unpaired");
+                0
+            } else {
+                let _ = writeln!(err, "Could not remove the pairing key from authorized_keys.");
+                1
+            }
+        }
         Operation::NotYet(op) => {
             let _ = writeln!(err, "{REFUSAL}");
             let _ = writeln!(err, "This Mac node does not serve `{op}` yet.");
@@ -296,12 +323,12 @@ fn refuse(err: &mut dyn Write) -> i32 {
 
 /// `ragon node serve-job`, the forced command of a pairing key.
 #[cfg(target_os = "macos")]
-pub fn run_serve_job() -> i32 {
+pub fn run_serve_job(args: &[String]) -> i32 {
     let original = std::env::var("SSH_ORIGINAL_COMMAND").unwrap_or_default();
     // The node's level; the resolver counts a file it cannot read as `on` (AIRGAPPED §6.5), as
     // node_job.py's `node_airgap_level` does.
     let node_on = crate::airgapped::resolve(None).level == crate::airgapped::Level::On;
-    serve(&original, &Paths::from_env(), node_on, &mut std::io::stdout(), &mut std::io::stderr())
+    serve(&original, args, &Paths::from_env(), node_on, &mut std::io::stdout(), &mut std::io::stderr())
 }
 
 #[cfg(test)]
@@ -358,6 +385,60 @@ mod tests {
         }
         assert_eq!(parse_operation("bash -c id"), Operation::Refused);
         assert_eq!(parse_operation(""), Operation::Refused);
+    }
+
+    #[test]
+    fn unpair_removes_only_the_key_from_the_forced_command() {
+        let home = tempfile::tempdir().unwrap();
+        let key_file = node_pairing::authorized_keys_path(home.path());
+        let paths = Paths {
+            jobs_dir: home.path().join("jobs"),
+            socket: home.path().join("no-supervisor"),
+            authorized_keys: Some(key_file.clone()),
+        };
+        let key = "ssh-ed25519 YWJj";
+        let peer = "ssh-ed25519 ZGVm";
+        let personal_key = "ssh-ed25519 Z2hp personal\n";
+        let forced_command = |tag: &str| format!("ragon node serve-job --key {tag}");
+        let kept = node_pairing::with_authorised(personal_key, peer, &forced_command).unwrap();
+        let existing = node_pairing::with_authorised(&kept, key, &forced_command).unwrap();
+        node_pairing::write_private(&key_file, &existing).unwrap();
+        let tag = node_pairing::key_tag(key).unwrap();
+        let peer_tag = node_pairing::key_tag(peer).unwrap();
+        let args = ["serve-job".into(), "--key".into(), tag];
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+
+        assert_eq!(serve("unpair", &[], &paths, false, &mut out, &mut err), 2);
+        let override_request = format!("unpair {peer_tag}");
+        assert_eq!(serve(&override_request, &args, &paths, false, &mut out, &mut err), 2);
+        assert!(out.is_empty());
+        assert_eq!(std::fs::read_to_string(&key_file).unwrap(), existing);
+
+        err.clear();
+        assert_eq!(serve("unpair", &args, &paths, false, &mut out, &mut err), 0);
+        assert_eq!(out.as_slice(), b"unpaired\n");
+        assert!(err.is_empty());
+        assert_eq!(std::fs::read_to_string(&key_file).unwrap(), kept);
+    }
+
+    #[test]
+    fn unpair_reports_an_unreadable_key_file_as_failure() {
+        let home = tempfile::tempdir().unwrap();
+        let key_file = node_pairing::authorized_keys_path(home.path());
+        // A directory at the file path makes reads fail even under a privileged test runner.
+        std::fs::create_dir_all(&key_file).unwrap();
+        let paths = Paths {
+            jobs_dir: home.path().join("jobs"),
+            socket: home.path().join("no-supervisor"),
+            authorized_keys: Some(key_file.clone()),
+        };
+        let args = ["serve-job".into(), "--key".into(), "0123456789abcdef".into()];
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+
+        assert_eq!(serve("unpair", &args, &paths, false, &mut out, &mut err), 1);
+        assert!(out.is_empty());
+        assert!(String::from_utf8_lossy(&err).contains("Could not remove the pairing key"));
+        assert!(key_file.is_dir());
     }
 
     #[test]
@@ -452,7 +533,7 @@ mod tests {
 
     fn run(original: &str, paths: &Paths) -> (i32, String, String) {
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let code = serve(original, paths, false, &mut out, &mut err);
+        let code = serve(original, &[], paths, false, &mut out, &mut err);
         (code, String::from_utf8_lossy(&out).into_owned(), String::from_utf8_lossy(&err).into_owned())
     }
 
@@ -497,7 +578,7 @@ mod tests {
         std::fs::create_dir_all(jobs_dir.join("repos")).unwrap();
         git(&dir, &["clone", "-q", "--bare", "work", "jobs/repos/proj.git"]);
 
-        let paths = Paths { socket: jobs_dir.join(SOCKET_NAME), jobs_dir: jobs_dir.clone() };
+        let paths = Paths { socket: jobs_dir.join(SOCKET_NAME), jobs_dir: jobs_dir.clone(), authorized_keys: None };
         let store = Store::new(&jobs_dir);
         let sandbox = if cfg!(target_os = "macos") { Sandbox::Seatbelt } else { Sandbox::None };
         let server = Arc::new(SocketServer::new(store.clone()));
@@ -571,12 +652,12 @@ mod tests {
 
     #[test]
     fn other_operations_get_linuxs_refusal() {
-        let paths = Paths { jobs_dir: "/nonexistent".into(), socket: "/nonexistent/s".into() };
+        let paths = Paths { jobs_dir: "/nonexistent".into(), socket: "/nonexistent/s".into(), authorized_keys: None };
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        assert_eq!(serve("rm -rf /", &paths, true, &mut out, &mut err), 2);
+        assert_eq!(serve("rm -rf /", &[], &paths, true, &mut out, &mut err), 2);
         assert!(String::from_utf8_lossy(&err).contains(REFUSAL));
         let mut err = Vec::new();
-        assert_eq!(serve("job-out 20261125-1200-abc", &paths, true, &mut out, &mut err), 2);
+        assert_eq!(serve("job-out 20261125-1200-abc", &[], &paths, true, &mut out, &mut err), 2);
         assert!(String::from_utf8_lossy(&err).contains("does not serve `job-out` yet"));
     }
 }
