@@ -26,7 +26,8 @@ if FAULT == "exit":
     print("refused to start: too little memory", flush=True)
     os._exit(3)
 if FAULT == "loader":
-    os._exit({loader} if os.name == "nt" else {loader} & 0xFF)
+    # Windows takes the code as a signed C int; POSIX keeps its low 8 bits.
+    os._exit({loader} - (1 << 32) if os.name == "nt" else {loader} & 0xFF)
 if FAULT == "never-ready":
     time.sleep(600)
 args = dict(zip(sys.argv[1::2], sys.argv[2::2]))

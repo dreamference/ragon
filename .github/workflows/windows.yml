@@ -754,6 +754,8 @@ jobs:
           Write-Output "$name sha256 $zipHash, $seen files (engine $($pin.engine_commit)): $same"
       # The zip in dist is the one uploaded below: a DLL missing at run time, a server that does not
       # start, a wrong answer or a timeout stops the release here. A missing model fails, never skips.
+      # The runner's pre-job hook holds the box's exclusive lock for the whole job, so no lock is
+      # taken here: a second one would wait for this job itself.
       - name: The zip serves a completion
         shell: pwsh
         working-directory: engine-pin
