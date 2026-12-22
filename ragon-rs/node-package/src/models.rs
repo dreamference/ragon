@@ -202,6 +202,36 @@ mod tests {
     }
 
     #[test]
+    fn rollback_before_the_first_model_move_keeps_the_live_model() {
+        let s = store();
+        std::fs::create_dir_all(s.join(ROLLBACK)).unwrap();
+        std::fs::write(
+            journal(&s),
+            r#"{"replaced":["whisper/small.bin"],"added":["clip/vit.onnx"]}"#,
+        )
+        .unwrap();
+
+        assert_eq!(rollback(&s).unwrap(), 0);
+        assert_eq!(std::fs::read(s.join("whisper/small.bin")).unwrap(), b"old");
+        assert!(!s.join("clip/vit.onnx").exists());
+        assert!(!s.join(INCOMING).exists());
+        assert!(!pending(&s));
+        std::fs::remove_dir_all(s).unwrap();
+    }
+
+    #[test]
+    fn apply_records_replaced_and_added_models_in_the_on_disk_journal() {
+        let s = store();
+        apply(&s, &incoming()).unwrap();
+
+        let text = std::fs::read_to_string(journal(&s)).unwrap();
+        let saved: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(saved["replaced"], json!(["whisper/small.bin"]));
+        assert_eq!(saved["added"], json!(["clip/vit.onnx"]));
+        std::fs::remove_dir_all(s).unwrap();
+    }
+
+    #[test]
     fn a_torn_journal_with_nothing_moved_does_not_block_every_later_update() {
         let s = store();
         std::fs::create_dir_all(s.join(ROLLBACK)).unwrap();
