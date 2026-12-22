@@ -5,6 +5,7 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
+import { useDesktopText } from "./i18n/desktop";
 import { STATE_LABELS, type AttentionEntry } from "./attention";
 import { Icon, type IconName } from "./icons";
 import type { Thread } from "./protocol/v2/Thread";
@@ -46,6 +47,7 @@ function useDismiss(open: boolean, close: () => void) {
 }
 
 export function SpaceRail(props: { spaces: Space[]; pinned: string[]; onPin: (id: string) => void; onHome: () => void; onScheduled: () => void; onCustomize: () => void; scheduledBadge: number; avatar: ReactNode; homeActive: boolean }) {
+  const { text, shared } = useDesktopText();
   const [more, setMore] = useState(false);
   const ref = useDismiss(more, () => setMore(false));
   const onRail = props.spaces.filter((space) => props.pinned.includes(space.id));
@@ -56,20 +58,20 @@ export function SpaceRail(props: { spaces: Space[]; pinned: string[]; onPin: (id
     </button>
   );
   return (
-    <nav className="rail" aria-label="Spaces">
-      {button("Home", "squarePen", props.onHome, { active: props.homeActive })}
-      {button("Scheduled", "clock", props.onScheduled, { badge: props.scheduledBadge })}
-      {button("Customize", "plug", props.onCustomize)}
+    <nav className="rail" aria-label={text("spaces")}>
+      {button(text("home"), "squarePen", props.onHome, { active: props.homeActive })}
+      {button(text("scheduled"), "clock", props.onScheduled, { badge: props.scheduledBadge })}
+      {button(text("customize"), "plug", props.onCustomize)}
       <span className="menu-anchor rail-more" ref={ref}>
-        <button className="rail-button" aria-label="More" title="More" aria-haspopup="menu" aria-expanded={more} onClick={() => setMore(!more)}><Icon name="more" size={18} strokeWidth={1.75} /></button>
+        <button className="rail-button" aria-label={shared("admin.dashboard.dashboardText.more")} title={shared("admin.dashboard.dashboardText.more")} aria-haspopup="menu" aria-expanded={more} onClick={() => setMore(!more)}><Icon name="more" size={18} strokeWidth={1.75} /></button>
         {more ? (
-          <span className="menu rail-menu" role="menu" aria-label="More">
+          <span className="menu rail-menu" role="menu" aria-label={shared("admin.dashboard.dashboardText.more")}>
             {props.spaces.map((space) => {
               const pinned = props.pinned.includes(space.id);
               return (
                 <span key={space.id} className="menu-row" role="presentation">
                   <button role="menuitem" onClick={() => { setMore(false); space.open(); }}><Icon name={space.icon} size={14} />{space.label}{space.badge ? <span className="count">{space.badge}</span> : null}</button>
-                  <button className="icon pin-space" aria-label={pinned ? "Unpin" : "Pin"} aria-pressed={pinned} title={pinned ? `Unpin ${space.label} from the rail` : `Pin ${space.label} to the rail`}
+                  <button className="icon pin-space" aria-label={text(pinned ? "unpin" : "pin")} aria-pressed={pinned} title={pinned ? `Unpin ${space.label} from the rail` : `Pin ${space.label} to the rail`}
                     onClick={() => props.onPin(space.id)}><Icon name="pin" size={13} /></button>
                 </span>
               );
@@ -103,6 +105,7 @@ export function AvatarMenu(props: {
   onToggleTheme?: () => void;
 }) {
   const [open, setOpen] = useState(false);
+  const { shared } = useDesktopText();
   const [help, setHelp] = useState(false);
   const ref = useDismiss(open, () => { setOpen(false); setHelp(false); });
   const done = (run: () => void) => () => { setOpen(false); setHelp(false); run(); };
@@ -114,7 +117,7 @@ export function AvatarMenu(props: {
       {open ? (
         <span className="menu avatar-menu" role="menu" aria-label={props.label}>
           <span className="menu-line account-line" role="presentation">{props.line}</span>
-          <button role="menuitem" onClick={done(props.onSettings)}>Settings<span className="menu-key">{props.settingsKey}</span></button>
+          <button role="menuitem" onClick={done(props.onSettings)}>{shared("admin.shell.areas.settings")}<span className="menu-key">{props.settingsKey}</span></button>
           <span className="menu-anchor" role="presentation">
             <button role="menuitem" aria-haspopup="menu" aria-expanded={help} onClick={() => setHelp(!help)}>Help<span className="menu-key"><Icon name="chevronRight" size={12} /></span></button>
             {help ? (
@@ -137,6 +140,10 @@ export function AvatarMenu(props: {
 export function ModeSwitch(props: { view: "ask" | "work"; onPick: (view: "ask" | "work") => void; keys: { ask: string; work: string } }) {
   const [open, setOpen] = useState(false);
   const ref = useDismiss(open, () => setOpen(false));
+  const { shared } = useDesktopText();
+  const ask = shared("admin.shell.en.ask");
+  const work = shared("admin.shell.en.work");
+  const mode = shared("admin.signin.mode");
   const entry = (view: "ask" | "work", label: string) => (
     <button role="menuitemradio" aria-checked={props.view === view} onClick={() => { setOpen(false); props.onPick(view); }}>
       <span className="check">{props.view === view ? <Icon name="check" size={13} /> : null}</span>{label}<span className="menu-key">{props.keys[view]}</span>
@@ -144,10 +151,10 @@ export function ModeSwitch(props: { view: "ask" | "work"; onPick: (view: "ask" |
   );
   return (
     <span className="menu-anchor mode-switch" ref={ref}>
-      <button className="mode-button" aria-label="Mode" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
-        {props.view === "ask" ? "Ask" : "Work"}<Icon name="chevronDown" size={13} />
+      <button className="mode-button" aria-label={mode} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
+        {props.view === "ask" ? ask : work}<Icon name="chevronDown" size={13} />
       </button>
-      {open ? <span className="menu" role="menu" aria-label="Mode">{entry("ask", "Ask")}{entry("work", "Work")}</span> : null}
+      {open ? <span className="menu" role="menu" aria-label={mode}>{entry("ask", ask)}{entry("work", work)}</span> : null}
     </span>
   );
 }

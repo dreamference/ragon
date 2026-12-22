@@ -7,6 +7,8 @@
 
 import { useCallback, useEffect, useMemo, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 
+import { DesktopLanguageSetting, desktopLabel, useDesktopText } from "./i18n/desktop";
+import type { AdminLocale } from "./i18n";
 import * as bridge from "./bridge";
 import { Icon } from "./icons";
 import { chordOf, conflicts, keyLabel, KEYMAP, shortcutLabel, type KeyAction } from "./keymap";
@@ -40,6 +42,7 @@ export interface CustomizeHost {
 }
 
 export interface SettingsProps {
+  language?: { locale: AdminLocale | null; choice: AdminLocale | null };
   customize?: CustomizeHost | null;
   page: SettingsPage;
   setPage: (page: SettingsPage) => void;
@@ -90,27 +93,29 @@ const PAGES: { id: SettingsPage; label: string; group: Group; desktopOnly?: bool
 ];
 
 /** The pages a search leaves (R17): the label or a word of the page contains the query; groups with none are dropped. */
-export function settingsNavigation(query: string, desktop: boolean): { group: Group; pages: typeof PAGES }[] {
+export function settingsNavigation(query: string, desktop: boolean, locale: AdminLocale | null = null): { group: Group; pages: typeof PAGES }[] {
   const q = query.trim().toLowerCase();
-  const pages = PAGES.filter((page) => (!page.desktopOnly || desktop) && (!q || `${page.label} ${page.words ?? ""}`.toLowerCase().includes(q)));
+  const pages = PAGES.map(page => page.id === "appearance" && locale
+    ? { ...page, label: desktopLabel("appearance", locale) } : page).filter((page) => (!page.desktopOnly || desktop) && (!q || `${page.label} ${page.words ?? ""}`.toLowerCase().includes(q)));
   return GROUPS.map((group) => ({ group, pages: pages.filter((page) => page.group === group) })).filter((entry) => entry.pages.length);
 }
 
 /** Settings as a page in the main window (R17): its navigation takes the sidebar's place, the page the main area. */
 export function SettingsDialog(props: SettingsProps) {
   const [query, setQuery] = useState("");
-  const groups = settingsNavigation(query, bridge.git.available());
+  const { text, shared } = useDesktopText();
+  const groups = settingsNavigation(query, bridge.git.available(), props.language?.locale);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => { if (event.key === "Escape" && !event.defaultPrevented) props.onClose(); };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [props.onClose]);
   return (
-    <section className="settings-view" aria-label="Settings">
+    <section className="settings-view" aria-label={shared("admin.shell.areas.settings")}>
       <aside className="sidebar settings-sidebar">
-        <button className="nav-row settings-home" onClick={props.onClose} title="Back to the app"><Icon name="x" size={14} />Back to the app</button>
-        <h2>Settings</h2>
-        <input type="search" className="settings-search" value={query} placeholder="Search settings" aria-label="Search settings" onChange={(event) => setQuery(event.target.value)} />
+        <button className="nav-row settings-home" onClick={props.onClose} title={text("backToApp")}><Icon name="x" size={14} />{text("backToApp")}</button>
+        <h2>{shared("admin.shell.areas.settings")}</h2>
+        <input type="search" className="settings-search" value={query} placeholder={shared("admin.settings.settingsEn.search")} aria-label={shared("admin.settings.settingsEn.search")} onChange={(event) => setQuery(event.target.value)} />
         <nav className="settings-nav" aria-label="Settings pages">
           {groups.map(({ group, pages }) => (
             <div key={group} className="settings-group">
@@ -139,7 +144,7 @@ export function SettingsDialog(props: SettingsProps) {
         {props.page === "suggestions" ? <Suggestions {...props} /> : null}
         {props.page === "agents" ? <Agents {...props} /> : null}
         {props.page === "notifications" ? <NotificationsPage {...props} /> : null}
-        {props.page === "connections" && bridge.git.available() ? <ConnectionsPage notice={props.notice} /> : null}
+        {props.page === "connections" && bridge.git.available() ? <ConnectionsPage {...props} /> : null}
         {props.page === "hooks" || props.page === "import" ? <CustomizePane {...props} /> : null}
       </main>
     </section>
@@ -484,7 +489,8 @@ const THEME_LABELS: Record<ThemeChoice, string> = { system: "System", light: "Li
  * Appearance: the theme (System follows the system's, live), then the accent, canvas and text
  * colours of the theme shown and the fonts of both; a theme is a small JSON file.
  */
-function AppearancePage({ prefs, onChange, notice }: SettingsProps) {
+function AppearancePage({ prefs, onChange, notice, language }: SettingsProps) {
+  const { text } = useDesktopText();
   const shown = useShownTheme();
   const set = (values: Appearance) => onChange({ appearance: cleanAppearance({ ...prefs.appearance, ...values }) });
   // The colours belong to the theme shown: the light set at the top level, the dark one under `dark`.
@@ -510,7 +516,8 @@ function AppearancePage({ prefs, onChange, notice }: SettingsProps) {
   };
   return (
     <>
-      <h3>Appearance</h3>
+      <h3>{text("appearance")}</h3>
+      {language ? <DesktopLanguageSetting choice={language.choice} /> : null}
       <fieldset>
         <legend>Mode</legend>
         <span className="segmented theme-choice" role="radiogroup" aria-label="Mode">
@@ -687,10 +694,23 @@ function NotificationsPage(props: SettingsProps) {
 }
 
 /** Settings › Connections (owner answer 12): the nodes, the paired devices and remote access. */
-function ConnectionsPage({ notice }: { notice: (error: unknown) => void }) {
+function ConnectionsPage({ notice, prefs, onChange }: SettingsProps) {
+  const [awakeAvailable, setAwakeAvailable] = useState(false);
+  useEffect(() => {
+    let open = true;
+    bridge.remoteAwakeAvailable().then((available) => {
+      if (open) setAwakeAvailable(available);
+    }).catch(() => {
+      if (open) setAwakeAvailable(false);
+    });
+    return () => { open = false; };
+  }, []);
   return (
     <>
       <h3>Connections</h3>
+      {awakeAvailable ? <SwitchRow title="Keep computer awake"
+        note="Keeps this computer available for remote connections while Ragon is running and plugged in."
+        checked={prefs.keepRemoteAwake} onChange={(value) => onChange({ keepRemoteAwake: value })} /> : null}
       <NodePage notice={notice} />
       <StatusBlock kind="devices" title="Pairing and remote access" notice={notice}
         note="A phone or another computer signs in to this machine's web page by a pairing code, and each pairing can be revoked. A node somewhere else on the internet joins with a remote code."

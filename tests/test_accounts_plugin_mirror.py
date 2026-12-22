@@ -15,12 +15,14 @@ from typing import Any, Final
 
 import pytest
 
+from dreamference.accounts import accounts_plugin_mirror
 from dreamference.accounts.accounts_jwt import AccountsJwt
 from dreamference.accounts.accounts_oauth import AccountsOauth
 from dreamference.accounts.accounts_plugin_mirror import AccountsPluginMirror
 from dreamference.accounts.accounts_secondary import AccountsSecondary
 from dreamference.accounts.accounts_service import AccountsService
 from dreamference.accounts.accounts_store import AccountsStore
+from dreamference.config.airgapped_resolver import AirgappedResolver
 from dreamference.vllm_server.model_gate_service import ModelGateService
 
 ISSUER: Final[str] = "https://spark-1.local:8000"
@@ -185,6 +187,94 @@ def test_gate_routes_plugin_paths_to_accounts_service() -> None:
         assert ModelGateService.is_account_route(path), path
 
 
+def test_local_plugin_file_limit_is_checked_before_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keep a bundle at the file limit and skip an oversized file before opening it."""
+    oauth, _, _, _, local_dir = _primary_setup(tmp_path)
+    local_dir.mkdir(parents=True)
+    bundle = _make_plugin_bundle("small")
+    (local_dir / "small.tar.gz").write_bytes(bundle)
+    oversized = local_dir / "oversized.tar.gz"
+    oversized.write_bytes(bundle + b"\0")
+    monkeypatch.setattr(accounts_plugin_mirror, "MAX_MEMBER_BYTES", len(bundle))
+    real_open = Path.open
+
+    def checked_open(path: Path, *args: Any, **kwargs: Any) -> Any:
+        assert path != oversized
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", checked_open)
+    snapshot = oauth.plugins.snapshot()
+    assert snapshot is not None
+    assert set(snapshot[1]) == {"small"}
+
+
+def test_local_plugin_read_is_bounded_after_size_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Read at most the file limit plus one byte if the file grows before it opens."""
+    oauth, _, _, _, local_dir = _primary_setup(tmp_path)
+    local_dir.mkdir(parents=True)
+    path = local_dir / "growing.tar.gz"
+    bundle = _make_plugin_bundle("growing")
+    path.write_bytes(bundle)
+    monkeypatch.setattr(accounts_plugin_mirror, "MAX_MEMBER_BYTES", len(bundle))
+    real_open = Path.open
+
+    class GrowingFile(io.BytesIO):
+        def read(self, size: int = -1) -> bytes:
+            assert 0 < size <= len(bundle) + 1 - self.tell()
+            return super().read(size)
+
+    def open_after_growth(candidate: Path, *args: Any, **kwargs: Any) -> Any:
+        if candidate == path:
+            return GrowingFile(bundle + b"\0" * 8)
+        return real_open(candidate, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", open_after_growth)
+    snapshot = oauth.plugins.snapshot()
+    assert snapshot is not None
+    assert snapshot[1] == {}
+
+
+def test_snapshot_bundle_budget_covers_mirror_and_local_plugins(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Charge the merged snapshot, credit local overrides and skip over-budget candidates."""
+    oauth, _, _, archive, local_dir = _primary_setup(tmp_path)
+    archived = _write_mirror_archive(archive)
+    local_dir.mkdir()
+    replacement = _make_plugin_bundle("alpha", "9.0.0")
+    small = _make_plugin_bundle("z-small")
+    (local_dir / "alpha.tar.gz").write_bytes(replacement)
+    (local_dir / "large.tar.gz").write_bytes(_make_plugin_bundle("large") + b"\0" * 128)
+    (local_dir / "z-small.tar.gz").write_bytes(small)
+    budget = len(archived["beta"]) + len(replacement) + len(small)
+    monkeypatch.setattr(accounts_plugin_mirror, "MAX_SNAPSHOT_BUNDLE_BYTES", budget)
+
+    snapshot = oauth.plugins.snapshot()
+    assert snapshot is not None
+    assert {name: item["bundle"] for name, item in snapshot[1].items()} == {
+        "alpha": replacement,
+        "beta": archived["beta"],
+        "z-small": small,
+    }
+    assert oauth.plugins.snapshot() == snapshot
+
+
+def test_snapshot_rejects_mirror_over_bundle_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reject a verified mirror whose bundles alone exceed the snapshot budget."""
+    oauth, _, _, archive, _ = _primary_setup(tmp_path)
+    archived = _write_mirror_archive(archive)
+    budget = sum(len(bundle) for bundle in archived.values()) - 1
+    monkeypatch.setattr(accounts_plugin_mirror, "MAX_SNAPSHOT_BUNDLE_BYTES", budget)
+
+    assert oauth.plugins.snapshot() is None
+
+
 def test_catalogue_list_search_suggested_featured_and_local_merge(tmp_path: Path) -> None:
     """Verify Codex directory listing, search, suggested, featured and local index merging."""
     oauth, tok_a, _, archive, local_dir = _primary_setup(tmp_path)
@@ -325,6 +415,31 @@ def test_git_repository_needs_sign_in_and_keeps_one_cached_snapshot(tmp_path: Pa
     assert oauth.handle("GET", refs, auth, b"")[0] == HTTP_OK
     second = sorted(path.name for path in cache_root.glob("*.git"))
     assert len(second) == 1 and second != first
+
+
+def test_missing_airgap_reader_withholds_mirrored_plugins(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Serve the mirror with a readable off policy, then withhold it if the reader disappears."""
+    oauth, tok_a, _, archive, local_dir = _primary_setup(tmp_path)
+    oauth.plugins = AccountsPluginMirror(oauth, archive_path=archive, local_index_dir=local_dir)
+    _write_mirror_archive(archive)
+    monkeypatch.setenv("DREAMFERENCE_RAGON_AIRGAPPED", "off")
+    auth = {"authorization": f"Bearer {tok_a}"}
+    listing = "/backend-api/ps/plugins/list?scope=GLOBAL"
+
+    status, _, listed = oauth.handle("GET", listing, auth, b"")
+    assert status == HTTP_OK
+    assert [item["id"] for item in listed["plugins"]] == ["alpha", "beta"]
+
+    monkeypatch.setattr(
+        AirgappedResolver, "binary", classmethod(lambda cls: str(tmp_path / "missing-ragon"))
+    )
+    status, _, listed = oauth.handle("GET", listing, auth, b"")
+    assert status == HTTP_OK
+    assert listed["plugins"] == []
+    assert oauth.handle("GET", "/backend-api/ps/plugins/alpha", auth, b"")[0] == HTTP_FORBIDDEN
+    assert oauth.handle("GET", "/ragon/v1/plugins.git/HEAD", auth, b"")[0] == HTTP_FORBIDDEN
 
 
 def test_airgap_and_tampered_archive_fail_closed(tmp_path: Path) -> None:

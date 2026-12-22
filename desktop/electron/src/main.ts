@@ -39,7 +39,10 @@ import { runRagon } from "./account";
 import { automationsRequest, closeLocalWebSession, localWebSession } from "./automations";
 import { boardFile, readBoards } from "./board";
 import { Prefs } from "./prefs";
+import { McpSignin, MCP_SIGNIN_BLOCKED } from "./mcp-signin";
 import { AppServer } from "./server";
+import { programOnPath } from "./platform";
+import { SshProject, sshProjectsEnabled, sshProjectTarget } from "./ssh-project";
 import { insights, readPersonal, writePersonal } from "./insights";
 import { monitorChip } from "./monitor";
 import { addRepeating, addTask, dropRepeating, dropTask, listRepeating, nightStatus, readReport, readReports, readTasks, runNow, taskDetails } from "./night";
@@ -51,6 +54,7 @@ import { writeWorkAttachment } from "./attachments";
 import { listMemoryFiles, writeMemoryFile } from "./memoryfiles";
 import * as mcpb from "./mcpb";
 import { Nodes, statusText } from "./nodes";
+import { RemoteAwake, remoteSessionsEnabled, watchExternalPower } from "./remote-awake";
 import { docsAdd, docsReindex, docsRemove, docsStatus, locate, syncKnowledge } from "./docs";
 import { Tasks } from "./tasks";
 import { WindowHub, type WindowKind } from "./windows";
@@ -117,10 +121,17 @@ export async function main(options: MainOptions): Promise<void> {
 
   /** Every window of the app's own page, by its webContents id: full windows, and pop-outs. */
   const appWindows = new Map<number, AppWindow>();
+  const sshProjects = new Map<number, SshProject>();
+  const closeSshProject = (id: number) => {
+    sshProjects.get(id)?.close();
+    sshProjects.delete(id);
+  };
   // Hidden for the audit's session and for an end-to-end test (`RAGON_HIDDEN=1`).
   const show = options.audit === null && !process.env.RAGON_HIDDEN;
 
   const prefs = new Prefs(app.getPath("userData"));
+  const remoteAwake = new RemoteAwake(options.audit === null && remoteSessionsEnabled(codexHome()), watchExternalPower);
+  remoteAwake.setPreference(prefs.read().keepRemoteAwake === true);
   // The theme (theme.ts): the preference is nativeTheme's source before any window opens, so the
   // first paint, the native menus and the page's media query all have it.
   nativeTheme.themeSource = themeChoice(prefs.read().theme);
@@ -160,8 +171,9 @@ export async function main(options: MainOptions): Promise<void> {
   const deliver = (message: ForView) => {
     if (message.channel === "work://message") {
       // The server ended a login on its own: this process forgets it (a cancelled one is already forgotten).
-      const ended = message.payload as { method?: unknown; params?: { loginId?: unknown } } | null;
+      const ended = message.payload as { method?: unknown; params?: { loginId?: unknown; name?: unknown; threadId?: unknown } } | null;
       if (ended?.method === "account/login/completed" && typeof ended.params?.loginId === "string") companyLogin.finished(ended.params.loginId);
+      if (ended?.method === "mcpServer/oauthLogin/completed" && ended.params?.threadId == null && typeof ended.params?.name === "string") mcpSignin.finished(ended.params.name);
       // A finished turn, an approval or a question waiting: a notification, as Settings › Notifications says;
       // a click shows the thread.
       const notice = notices.take(message.payload, () => prefs.read());
@@ -178,6 +190,7 @@ export async function main(options: MainOptions): Promise<void> {
       return;
     }
     if (message.channel === "work://exit") {
+      mcpSignin.reset();
       syncHost?.stop();
       hub.reset();
       terminals.clear();
@@ -253,6 +266,7 @@ export async function main(options: MainOptions): Promise<void> {
       if (options.audit === null) session.closing(key, quitting || !others);
     });
     win.on("closed", () => {
+      closeSshProject(id);
       appWindows.delete(id);
       hub.close(key);
       sendWindows();
@@ -573,6 +587,10 @@ export async function main(options: MainOptions): Promise<void> {
     const level = ragon ? await airgappedLevel(ragon, thread, cwd) : { level: "off" as const, source: "" };
     if (countsAsOn(level)) throw new Error(`airgapped is on (${level.source}): ${what} would reach the network`);
   };
+  const mcpSignin = new McpSignin(codexHome, () => findRagon(resourcesPath()), server, async ({ thread, cwd }) => {
+    const ragon = findRagon(resourcesPath());
+    if (!ragon || countsAsOn(await airgappedLevel(ragon, thread, cwd))) throw new Error(MCP_SIGNIN_BLOCKED);
+  }, (url) => shell.openExternal(url));
   /** Preview tabs (preview.ts): their rules read Settings › Browser and the thread's air-gap level. */
   const previews = new Previews(
     (target, event) => send(target, { channel: "preview://event", payload: event }),
@@ -616,6 +634,46 @@ export async function main(options: MainOptions): Promise<void> {
     // Every account/ message goes to the router in ipc-account.ts, which names the ones it answers.
     if (typeof message.type === "string" && message.type.startsWith("account/")) return accountMessage(message as AccountMessage, accountIpc);
     switch (message.type) {
+      case "ssh-project/enabled":
+        return options.audit === null && sshProjectsEnabled(codexHome());
+      case "ssh-project/open": {
+        const home = codexHome();
+        if (options.audit !== null || !sshProjectsEnabled(home)) throw new Error("SSH projects are disabled.");
+        const { host, cwd } = sshProjectTarget(message.host, message.cwd);
+        const ssh = programOnPath("ssh");
+        if (!ssh) throw new Error("Install OpenSSH to open an SSH project.");
+        const ragon = findRagon(resourcesPath());
+        if (!ragon || countsAsOn(await airgapped(ragon, null))) throw new Error("SSH projects require airgapped to be off.");
+        if (!alive(own)) throw new Error("The project window was closed.");
+        const id = own.webContents.id;
+        if (sshProjects.has(id)) throw new Error("Disconnect the current SSH project first.");
+        const project = new SshProject(home, (payload) => send(own, { channel: "ssh-project://message", payload }), (payload) => {
+          closeSshProject(id);
+          send(own, { channel: "ssh-project://exit", payload });
+        });
+        sshProjects.set(id, project);
+        try {
+          const answer = await dialog.showMessageBox(own, {
+            type: "question", buttons: ["Connect", "Cancel"], defaultId: 1, cancelId: 1,
+            message: `Connect to ${host} over SSH?`,
+            detail: `Ragon will start or reuse its app-server on that host and open ${cwd} there.`,
+          });
+          if (answer.response !== 0 || sshProjects.get(id) !== project) throw new Error("SSH connection canceled.");
+          return await project.open(ssh, host, cwd);
+        } catch (error) {
+          if (sshProjects.get(id) === project) closeSshProject(id);
+          throw error;
+        }
+      }
+      case "ssh-project/send": {
+        const project = sshProjects.get(own.webContents.id);
+        if (!project) throw new Error("The SSH project is disconnected.");
+        project.send(message.message);
+        return null;
+      }
+      case "ssh-project/close":
+        closeSshProject(own.webContents.id);
+        return null;
       case "work/start": {
         const started = server.start();
         syncHost?.start();
@@ -873,6 +931,14 @@ export async function main(options: MainOptions): Promise<void> {
         await offline(message.thread, "a push", root);
         return git.push(root, Boolean(message.force));
       }
+      case "mcp/signin-available":
+        return mcpSignin.enabled();
+      case "mcp/signin-start":
+        return mcpSignin.start(message.name, message);
+      case "mcp/signin-open":
+        return mcpSignin.open(message.name, message);
+      case "mcp/signout":
+        return mcpSignin.signOut(message.name);
       case "open/url": {
         // A link in an answer, after the page has shown its full address and the user said open.
         const url = webUrl(message.url);
@@ -1088,10 +1154,13 @@ export async function main(options: MainOptions): Promise<void> {
         const stat = await userFs.statOrNull(message.path).catch(() => null);
         return stat?.isFile() ? stat.size : null;
       }
+      case "connections/awake-available":
+        return remoteAwake.available;
       case "prefs/read":
         return prefs.read();
       case "prefs/write": {
         const written = prefs.write(message.values);
+        if ("keepRemoteAwake" in message.values) remoteAwake.setPreference(written.keepRemoteAwake === true);
         if (["petShown", "petSize", "petImage"].some((key) => key in (message.values ?? {}))) syncPet();
         if ("recallQuestions" in (message.values ?? {})) syncRecall();
         if (["nightSeen", "nightRead"].some((key) => key in (message.values ?? {}))) syncNight();
@@ -1232,6 +1301,7 @@ export async function main(options: MainOptions): Promise<void> {
     app.quit();
   });
   app.on("before-quit", () => {
+    remoteAwake.setPreference(false);
     syncHost?.stop();
     closeLocalWebSession();
     server.stop();

@@ -63,6 +63,8 @@ export interface Prefs {
   layout: "split" | "tabs" | "chat";
   /** Keep the machine awake while a turn runs (Settings › General). */
   preventSleep: boolean;
+  /** Keep this host reachable on external power while the desktop app is running. */
+  keepRemoteAwake: boolean;
   /** Open a document or an image the agent created in a tab when its turn ends (the artifacts viewer, Settings › General). */
   openArtifacts: boolean;
   /** A long paste becomes an attachment (DESKTOP_PARITY_CLAUDE §4.6); on by default. */

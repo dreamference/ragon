@@ -135,6 +135,8 @@ def _stage(tmp_path):
     (stage / "bin" / "ragon-serve").write_bytes(b"serve")
     (stage / "bin" / "ragon-serve").chmod(0o755)
     (stage / "lib" / "libpcre2-8.0.dylib").write_bytes(b"lib")
+    (stage / "sidecars" / "python" / "bin").mkdir(parents=True)
+    (stage / "sidecars" / "python" / "bin" / "python3").write_bytes(b"py")
     return stage
 
 
@@ -162,14 +164,14 @@ def test_the_tarball_passes_install_shs_member_check(tmp_path):
 def test_members_outside_the_folder_are_refused(name):
     assert met.bad_member(name)
     with pytest.raises(SystemExit, match="outside"):
-        met.check_members(["bin/ragon-serve", name])
+        met.check_members(["bin/ragon-serve", "sidecars/python/bin/python3", name])
 
 
 def test_the_serve_must_be_there_and_nothing_beside_bin_and_lib():
     with pytest.raises(SystemExit, match="no bin/ragon-serve"):
-        met.check_members(["lib/libx.dylib"])
+        met.check_members(["lib/libx.dylib", "sidecars/python/bin/python3"])
     with pytest.raises(SystemExit, match="outside bin/, lib/ and sidecars/"):
-        met.check_members(["bin/ragon-serve", "share/x"])
+        met.check_members(["bin/ragon-serve", "sidecars/python/bin/python3", "share/x"])
     assert not met.bad_member("lib/lib..x.dylib")
 
 
@@ -248,3 +250,101 @@ def test_a_failed_command_prints_its_output_before_raising(capsys):
     with pytest.raises(subprocess.CalledProcessError):
         met.run(fail_cmd)
     assert "configure-said-this" in capsys.readouterr().err
+
+
+def test_the_tarball_carries_sidecars_and_verification_requires_them(tmp_path):
+    # Row 11: the packer dropped top-level sidecars/, so Mac nodes never got the sidecar daemons.
+    stage = _stage(tmp_path)
+    (stage / "sidecars" / "platform.json").write_text("{}")
+    members = met.pack(stage, tmp_path / "e.tar.gz")
+    assert "sidecars/python/bin/python3" in members and "sidecars/platform.json" in members
+    met.check_members(members)
+    with pytest.raises(SystemExit, match="sidecars"):
+        met.check_members(["bin/ragon-serve", "lib/libx.dylib"])
+
+
+def test_only_real_macho_files_are_checked_with_otool_and_codesign(tmp_path):
+    # Sidecar data files (sources, JSON, text) are in the tarball but are no Mach-O binaries.
+    thin = tmp_path / "thin.so"
+    thin.write_bytes(b"\xcf\xfa\xed\xfe" + b"\0" * 12)
+    fat = tmp_path / "fat"
+    fat.write_bytes(b"\xca\xfe\xba\xbe" + (2).to_bytes(4, "big") + b"\0" * 8)
+    klass = tmp_path / "A.class"
+    klass.write_bytes(b"\xca\xfe\xba\xbe" + (65).to_bytes(4, "big"))
+    assert met.is_macho(thin) and met.is_macho(fat)
+    for name, body in {
+        "x.py": b"import os\n",
+        "p.json": b"{}",
+        "e": b"",
+        "s.sh": b"#!/bin/sh\n",
+    }.items():
+        (tmp_path / name).write_bytes(body)
+        assert not met.is_macho(tmp_path / name)
+    assert not met.is_macho(klass) and not met.is_macho(tmp_path / "missing")
+
+
+def test_rpath_dependencies_resolve_inside_the_bundle(tmp_path):
+    # The pinned _tkinter extension loads @rpath/libtcl9tk9.0.dylib with LC_RPATH @loader_path/../..
+    root = tmp_path / "root"
+    ext = root / "sidecars/python/lib/python3.12/lib-dynload/_tkinter.so"
+    ext.parent.mkdir(parents=True)
+    ext.touch()
+    (root / "sidecars/python/lib/libtcl9tk9.0.dylib").touch()
+    dep, rp = "@rpath/libtcl9tk9.0.dylib", ["@loader_path/../.."]
+    met.check_dependency("x", dep, ext, rp, root)
+    with pytest.raises(SystemExit, match="not in the tarball"):
+        met.check_dependency("x", dep, ext, [], root)
+    with pytest.raises(SystemExit, match="not in the tarball"):
+        met.check_dependency("x", "@rpath/libnone.dylib", ext, rp, root)
+    (tmp_path / "outside.dylib").touch()
+    with pytest.raises(SystemExit, match="outside the tarball"):
+        met.check_dependency(
+            "x", "@rpath/outside.dylib", ext, ["@loader_path/../../../../../.."], root
+        )
+    with pytest.raises(SystemExit, match="still loads"):
+        met.check_dependency("x", "/opt/homebrew/lib/libz.dylib", ext, rp, root)
+
+
+OTOOL_L_DYLIB = """libitcl.dylib:
+Load command 3
+          cmd LC_ID_DYLIB
+      cmdsize 48
+         name libitcl4.3.8.dylib (offset 24)
+Load command 12
+          cmd LC_LOAD_DYLIB
+      cmdsize 56
+         name /usr/lib/libSystem.B.dylib (offset 24)
+Load command 13
+          cmd LC_LOAD_WEAK_DYLIB
+      cmdsize 56
+         name @rpath/libtcl9.0.dylib (offset 24)
+libitcl.dylib (architecture x86_64):
+Load command 12
+          cmd LC_LOAD_DYLIB
+      cmdsize 56
+         name /usr/lib/libSystem.B.dylib (offset 24)
+"""
+
+
+def test_a_sidecar_dylibs_own_id_is_not_a_dependency():
+    assert met.parse_otool_load_commands(OTOOL_L_DYLIB) == [
+        "/usr/lib/libSystem.B.dylib",
+        "@rpath/libtcl9.0.dylib",
+    ]
+
+
+def test_every_sidecar_macho_is_signed_before_packing(tmp_path, monkeypatch):
+    stage = tmp_path / "stage"
+    lib = stage / "sidecars/python/lib"
+    lib.mkdir(parents=True)
+    (lib / "etree.so").write_bytes(b"\xcf\xfa\xed\xfe" + b"\0" * 12)
+    (lib / "link.so").symlink_to("etree.so")
+    (lib / "x.py").write_text("import os\n")
+    calls = []
+    monkeypatch.setattr(met, "run", lambda cmd, cwd=None: calls.append(cmd) or "")
+    signed = met.sign_sidecars(stage, "ID", "kc")
+    assert signed == [lib / "etree.so"]
+    assert calls == [met.codesign_cmd(lib / "etree.so", "ID", "kc")]
+    calls.clear()
+    met.sign_sidecars(stage)
+    assert calls == [["codesign", "--force", "--sign", "-", str(lib / "etree.so")]]

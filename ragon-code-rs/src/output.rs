@@ -479,6 +479,8 @@ mod tests {
         assert_eq!(got, real.join("a/missing/deeper.py"));
         assert!(canonicalize_existing_prefix(std::path::Path::new("/")).is_some());
         // A path with a missing tail narrows like one that exists.
+        // Unix only: repository_relative narrows just '/' patterns, so a Windows C:\ path comes back unchanged.
+        #[cfg(unix)]
         assert_eq!(
             repository_relative(real.join("a/missing/*.py").to_str().unwrap(), &real),
             "a/missing/*.py"

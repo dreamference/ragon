@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+from pathlib import Path
 
 import pytest
 
@@ -94,6 +95,34 @@ def test_unpack_refuses_unsafe_paths(tmp_path, name):
     with pytest.raises(ValueError, match="unsafe"):
         AccountsPluginGit._unpack_bundle_into(_tar([(name, b"x")]), tmp_path / "out")
     assert not (tmp_path / "evil").exists()
+
+
+@pytest.mark.parametrize(
+    ("name", "contents"),
+    [("notes:draft", b"x"), ("folder./readme", b"x"), ("NUL.txt", b"x"), ("notes:draft", None)],
+)
+def test_unpack_refuses_nonportable_windows_members(tmp_path, monkeypatch, name, contents):
+    dest = tmp_path / "out"
+    monkeypatch.setattr(mod, "WINDOWS", True)
+    with pytest.raises(ValueError, match="unsafe bundle path"):
+        AccountsPluginGit._unpack_bundle_into(_tar([(name, contents)]), dest)
+    assert list(dest.iterdir()) == []
+
+
+@pytest.mark.parametrize("contents", [b"x", None])
+def test_unpack_refuses_members_resolving_outside_stage(tmp_path, monkeypatch, contents):
+    dest = tmp_path / "out"
+    resolve = Path.resolve
+
+    def resolve_member(path, *args, **kwargs):
+        if path == dest / "member":
+            return resolve(tmp_path / "sibling" / "member")
+        return resolve(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", resolve_member)
+    with pytest.raises(ValueError, match="unsafe bundle path"):
+        AccountsPluginGit._unpack_bundle_into(_tar([("member", contents)]), dest)
+    assert list(dest.iterdir()) == []
 
 
 def test_unpack_refuses_links_and_enforces_caps(tmp_path, monkeypatch):
