@@ -13159,11 +13159,15 @@ name = "ragon-log"
 version = "0.1.0"
 dependencies = [
  "flate2",
+ "getrandom 0.2.17",
  "hmac 0.12.1",
+ "libc",
  "regex",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
+ "toml 0.9.11+spec-1.1.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -13295,6 +13299,7 @@ dependencies = [
 name = "ragon-supervisor"
 version = "0.1.0"
 dependencies = [
+ "ragon-log",
  "sha1 0.10.6",
  "sha2 0.10.9",
  "tar",
