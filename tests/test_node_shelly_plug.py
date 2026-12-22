@@ -1,14 +1,113 @@
 import http.client
 import io
+import json
+import socket
+import subprocess
+import time
 import urllib.error
 import urllib.request
 from collections import deque
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from threading import Thread
 
 import pytest
 
+from dreamference.cli import main
+from dreamference.node import NodePairing, node_power_cycle
 from dreamference.node.node_shelly_plug import GEN1, GEN2, GENERATIONS, TIMEOUT_S, NodeShellyPlug
 
 PLUG = "plug-a.example.invalid"
+
+
+def test_power_cycle_holds_the_plug_off_and_waits_for_the_node_port(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Exercise power-config and power-cycle against a local Shelly and node port."""
+    switches: list[tuple[bool, float]] = []
+    probes: list[tuple[bool, float]] = []
+    switch_on = True
+    poll_seconds = 0.05
+
+    class ShellyHandler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            nonlocal switch_on
+            if self.path == "/rpc/Switch.GetStatus?id=2":
+                reply = {"output": switch_on}
+            elif self.path in (
+                "/rpc/Switch.Set?id=2&on=false",
+                "/rpc/Switch.Set?id=2&on=true",
+            ):
+                reply = {"was_on": switch_on}
+                switch_on = self.path.endswith("=true")
+                switches.append((switch_on, time.monotonic()))
+            else:
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps(reply).encode())
+
+    def run_node_command(*args: str) -> int | str | None:
+        with pytest.raises(SystemExit) as result:
+            main(["node", *args])
+        return result.value.code
+
+    with HTTPServer(("localhost", 0), ShellyHandler) as plug, socket.socket() as node_port:
+        node_port.bind(("localhost", 0))
+        getaddrinfo = socket.getaddrinfo
+
+        def resolve(host, port, *args, **kwargs):
+            # power-config accepts a hostname only. Route its HTTP port to our ephemeral server.
+            if host == PLUG:
+                assert port == 80
+                return getaddrinfo("localhost", plug.server_port, *args, **kwargs)
+            return getaddrinfo(host, port, *args, **kwargs)
+
+        def paired_info(cls, record, request):
+            assert record == {"name": "test-node"}
+            assert request == "info"
+            assert [on for on, _ in switches] == [False, True]
+            started = time.monotonic()
+            try:
+                with socket.create_connection(node_port.getsockname(), timeout=1):
+                    probes.append((True, started))
+            except ConnectionRefusedError:
+                probes.append((False, started))
+                # The node starts listening after the first real refused connection.
+                node_port.listen()
+                return subprocess.CompletedProcess([], 255)
+            return subprocess.CompletedProcess([], 0)
+
+        monkeypatch.setattr(socket, "getaddrinfo", resolve)
+        monkeypatch.setenv("no_proxy", PLUG)
+        monkeypatch.setattr(
+            NodePairing,
+            "find",
+            classmethod(lambda cls, name, browse: {"name": name}),
+        )
+        monkeypatch.setattr(NodePairing, "run", classmethod(paired_info))
+        monkeypatch.setattr(node_power_cycle, "POLL_SECONDS", poll_seconds)
+
+        assert (
+            run_node_command("power-config", "plug", "outlet", "--host", PLUG, "--channel", "2")
+            == 0
+        )
+        assert run_node_command("power-config", "node", "test-node", "--plug", "outlet") == 0
+        server = Thread(target=plug.serve_forever, kwargs={"poll_interval": 0.01})
+        server.start()
+        try:
+            assert (
+                run_node_command("power-cycle", "test-node", "--force", "--off-seconds", "5") == 0
+            )
+        finally:
+            plug.shutdown()
+            server.join()
+
+    assert [on for on, _ in switches] == [False, True]
+    assert switches[1][1] - switches[0][1] >= 5
+    assert [ready for ready, _ in probes] == [False, True]
+    assert probes[1][1] - probes[0][1] >= poll_seconds
 
 
 def test_valid_host_accepts_plain_names_and_rejects_url_parts() -> None:
