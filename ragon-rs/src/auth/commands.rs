@@ -863,11 +863,21 @@ async fn pair_signal(args: &[String], gate: &str, codex_home: &Path, profile: Op
     };
     // A person who signs in only with the company account has no password to give: the live session
     // of this machine is the proof (enterprise sign-in §3, ruling 8). Anyone else re-enters it.
-    if company_only(&primary).await {
+    let methods = sign_in_methods(&primary).await;
+    let check_at_pairing = methods["signal_pairing_password"].as_bool() == Some(true);
+    let company_only = methods["password"].as_bool() == Some(false) && methods["company"].is_object();
+    let mut request = json!({ "chat_kind": SIGNAL_KIND });
+    if company_only {
         writeln!(io.out, "Your company sign-in is live on this machine, so no password is asked.")?;
     } else {
         let password = prompt(io.out, io.input, &format!("Password for {username} (to bind Signal {identity} to it): "), true, io.tty)?;
-        if let Err(text) = primary.sign_in(&username, &password).await? {
+        if check_at_pairing {
+            if super::plain_to_another_machine(&primary.gate) {
+                writeln!(io.out, "{}", https_only_line(&primary.primary_name(), &primary.gate))?;
+                return Ok(Outcome::done(1));
+            }
+            request["password"] = Value::String(password);
+        } else if let Err(text) = primary.sign_in(&username, &password).await? {
             writeln!(io.out, "{text}")?;
             return Ok(Outcome::done(1));
         }
@@ -878,11 +888,16 @@ async fn pair_signal(args: &[String], gate: &str, codex_home: &Path, profile: Op
         writeln!(io.out, "This machine has no node service key (RAGON_API_KEY or ~/.config/dreamference/service-key), so it cannot redeem a binding: `ragon-admin node service-key` makes one on the primary.")?;
         return Ok(Outcome::done(1));
     };
-    let response = primary.authed_json(reqwest::Method::POST, "/ragon/v1/bindings", Some(json!({ "chat_kind": SIGNAL_KIND }))).await?;
+    let response = primary.authed_json(reqwest::Method::POST, "/ragon/v1/bindings", Some(request)).await?;
     let status = response.status();
     let doc: Value = response.json().await.unwrap_or(Value::Null);
     let Some(code) = doc.get("code").and_then(Value::as_str).filter(|_| status.is_success()) else {
-        writeln!(io.out, "Could not get a pairing code: {} answered {}.", primary.primary_name(), status.as_u16())?;
+        let detail = check_at_pairing.then(|| doc["error"]["message"].as_str()).flatten();
+        if let Some(detail) = detail {
+            writeln!(io.out, "Could not get a pairing code: {detail}")?;
+        } else {
+            writeln!(io.out, "Could not get a pairing code: {} answered {}.", primary.primary_name(), status.as_u16())?;
+        }
         return Ok(Outcome::done(1));
     };
     // The private file first: a file that cannot be made private never costs a redeemed key.
@@ -907,15 +922,14 @@ async fn pair_signal(args: &[String], gate: &str, codex_home: &Path, profile: Op
     Ok(Outcome::done(0))
 }
 
-/// Whether the signed-in account has no local password and a company link: the node says so under
-/// `GET /ragon/v1/users/me/sign-in-methods`. An older node, any error or a password holder is `false`.
-async fn company_only(primary: &Primary) -> bool {
-    let Ok(response) = primary.authed(reqwest::Method::GET, "/ragon/v1/users/me/sign-in-methods").await else { return false };
+/// The signed-in account's methods and Signal pairing capability, if the primary reports them.
+#[cfg(any(unix, windows))]
+async fn sign_in_methods(primary: &Primary) -> Value {
+    let Ok(response) = primary.authed(reqwest::Method::GET, "/ragon/v1/users/me/sign-in-methods").await else { return Value::Null };
     if !response.status().is_success() {
-        return false;
+        return Value::Null;
     }
-    let Ok(doc) = response.json::<Value>().await else { return false };
-    doc.get("password").and_then(Value::as_bool) == Some(false) && doc.get("company").is_some_and(Value::is_object)
+    response.json().await.unwrap_or(Value::Null)
 }
 
 /// Creates FILE for a secret, refusing one that exists: mode `0600` on Unix. On Windows the create

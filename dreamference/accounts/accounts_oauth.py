@@ -84,6 +84,8 @@ from dreamference.accounts.accounts_store import (
 from dreamference.accounts.accounts_unlocks import AccountsUnlocks
 from dreamference.accounts.accounts_usage import AccountsUsage
 from dreamference.accounts.refresh_rotation import RefreshRotation
+from dreamference.config.config_path_resolver import ConfigPathResolver
+from dreamference.config.labs_registry import SIGNAL_PAIRING_PASSWORD, LabsRegistry
 
 WEB_SURFACE: Final[str] = "web"
 PASSWORD_SURFACE: Final[str] = "x-ragon-password-surface"
@@ -106,6 +108,7 @@ ME_PATH: Final[str] = "/ragon/v1/users/me"
 ADMIN_IDENTITY_PATH: Final[str] = "/internal/admin/identity"
 ADMIN_KEYS_PATH: Final[str] = "/internal/admin/keys"
 USERS_PATH: Final[str] = "/ragon/v1/users"
+SIGNAL_KIND: Final[str] = "signal"
 BINDINGS_PATH: Final[str] = "/ragon/v1/bindings"
 NODES_PATH: Final[str] = "/ragon/v1/nodes"
 USAGE_PATH: Final[str] = "/ragon/v1/usage"
@@ -285,6 +288,8 @@ class AccountsOauth:
             headers, self.parse_body(headers, body) or {}
         )
         if status == HTTPStatus.OK:
+            if headers.get(":method") == GET and self.signal_pairing_password_enabled():
+                document[SIGNAL_PAIRING_PASSWORD] = True
             return status, {}, document
         if status == HTTPStatus.UNAUTHORIZED:
             return self.unauthorized()
@@ -1271,10 +1276,56 @@ class AccountsOauth:
         fields = self.parse_body(headers, body)
         if fields is None:
             return self.api_error(400, "invalid_request", "The body is not valid.")
+        kind = str(fields.get("chat_kind"))
+        if kind == SIGNAL_KIND and self.signal_pairing_password_enabled():
+            refusal = self.signal_pairing_refusal(user, found[1], fields.get("password"))
+            if refusal is not None:
+                return refusal
         try:
-            return 200, {}, self.bindings.create_code(user["user_id"], str(fields.get("chat_kind")))
+            return 200, {}, self.bindings.create_code(user["user_id"], kind)
         except AccountsError as error:
             return self.api_error(400, "invalid_request", str(error))
+
+    @staticmethod
+    def signal_pairing_password_enabled() -> bool:
+        """Read the Signal pairing switch from the primary user's configuration."""
+        return LabsRegistry.enabled(SIGNAL_PAIRING_PASSWORD, ConfigPathResolver.user_path())
+
+    def signal_pairing_refusal(
+        self, user: dict[str, Any], session_id: int | None, password: object
+    ) -> Answer | None:
+        """Check the signed-in person and their password before issuing a Signal code."""
+        if session_id is None or user["service"]:
+            return self.api_error(
+                403, "forbidden", "Sign in with a personal account to pair Signal."
+            )
+        if not user["has_password"] and password is None:
+            self.enterprise.links.mark_review()
+            link = self.enterprise.links.link_for_user(user["user_id"])
+            if link is not None and not link["review"] and link["suspended"] is None:
+                return None
+        if not isinstance(password, str) or not password:
+            return self.api_error(
+                400, "password_required", "Enter your password again to pair Signal."
+            )
+        result = self.step_up.check(user["username"], password)
+        if result == OK and not user["must_change"]:
+            if Enforcement.password_refused(self.store, user, "ragon-cli"):
+                return self.api_error(403, "company_signin_required", USE_COMPANY)
+            return None
+        refusals = {
+            LOCKED: (429, "step_up_locked", STEP_UP_TEXT["accounts.stepUp.locked"]),
+            MUST_CHANGE: (
+                403,
+                "password_change_required",
+                "Change your password before pairing Signal.",
+            ),
+        }
+        status, code, message = refusals.get(
+            MUST_CHANGE if result == OK else result,
+            (403, "invalid_password", STEP_UP_TEXT["accounts.stepUp.wrong"]),
+        )
+        return self.api_error(status, code, message)
 
     def redeem_binding(self, headers: dict[str, str], body: bytes) -> Answer:
         """`POST /ragon/v1/bindings/redeem`: a bridge, with its node's service key, binds a chat."""

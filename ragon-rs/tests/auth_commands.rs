@@ -99,6 +99,9 @@ fn stub(taken: &'static [&'static str]) -> Stub {
                 ("GET", me) if me.starts_with("/ragon/v1/users/me") && auth.ends_with("dead") => (401, json!({"error": "invalid_token"})),
                 ("GET", "/ragon/v1/users/me") if auth.ends_with("at") => (200, json!({"username": "ann", "role": "user"})),
                 ("GET", "/ragon/v1/users/me") => (200, json!({"username": "bot", "role": "user"})),
+                ("GET", "/ragon/v1/users/me/sign-in-methods") if taken.contains(&"signal-password") => {
+                    (200, json!({"password": true, "company": null, "signal_pairing_password": true}))
+                }
                 ("GET", "/ragon/v1/users/me/sign-in-methods") if taken.contains(&"company-only") => {
                     (200, json!({"password": false, "company": {"issuer": "https://idp.test", "subject": "ab\u{2026}yz"}, "available": true}))
                 }
@@ -112,6 +115,9 @@ fn stub(taken: &'static [&'static str]) -> Stub {
                     (200, json!({"id": "b1", "username": "ann", "key": "sk-ragon-bound", "chat_kind": parsed["chat_kind"], "chat_identity": parsed["chat_identity"]}))
                 }
                 ("POST", "/ragon/v1/bindings/redeem") => (401, json!({"error": "invalid_token"})),
+                ("POST", "/ragon/v1/bindings") if taken.contains(&"signal-password") && parsed["password"] != "right" => {
+                    (403, json!({"error": {"code": "invalid_password", "message": "The password is wrong."}}))
+                }
                 ("POST", "/ragon/v1/bindings") => (200, json!({"code": "ABC234", "chat_kind": parsed["chat_kind"], "expires_in": 3600})),
                 ("DELETE", _) => (200, json!({})),
                 _ => (404, json!({})),
@@ -484,6 +490,35 @@ async fn pair_signal_asks_the_password_again_and_leaves_the_binding_for_the_brid
     assert!(seen.iter().any(|r| r.starts_with("POST /ragon/v1/bindings {\"chat_kind\":\"signal\"} ") && r.ends_with("Bearer at")));
     assert!(seen.iter().any(|r| r.starts_with("POST /ragon/v1/bindings/redeem ") && r.contains("+15550001") && r.ends_with("Bearer sk-ragon-svc")));
     assert!(!seen.iter().any(|r| r.contains("sk-wrong")), "no other key is ever sent");
+}
+
+/// With the primary check on, the CLI sends the password in the authenticated pairing request.
+#[test]
+async fn pair_signal_submits_the_password_to_the_primary_check() {
+    let stub = stub(&["signal-password"]);
+    let (base, home) = (tempdir("pair-signal-primary"), tempdir("pair-signal-primary-home"));
+    let profile = base.join("profile");
+    let config = profile.join(".config/dreamference");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(config.join("service-key"), "sk-ragon-svc\n").unwrap();
+    let file = base.join("binding.json");
+    let args = ["signal", "--identity", "+15550001", "--out", file.to_str().unwrap()];
+    run("login", &["--username", "ann", "--password-stdin"], &stub, &home, "right\n").await;
+
+    let (code, out) = pair_in(&args, &stub, &home, &profile, "wrong\n").await;
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("The password is wrong."));
+    assert!(!file.exists());
+    assert!(!stub.seen.lock().unwrap().iter().any(|r| r.starts_with("POST /ragon/v1/bindings/redeem ")));
+
+    let (code, out) = pair_in(&args, &stub, &home, &profile, "right\n").await;
+    assert_eq!(code, 0, "{out}");
+    assert!(file.is_file());
+    let seen = stub.seen.lock().unwrap();
+    let grant_count = seen.iter().filter(|r| r.starts_with("POST /oauth/token ")).count();
+    let pairing_count = seen.iter().filter(|r| r.starts_with("POST /ragon/v1/bindings ") && r.ends_with("Bearer at")).count();
+    assert_eq!(grant_count, 1, "only the initial sign-in uses the password grant");
+    assert_eq!(pairing_count, 2, "both attempts reached the primary's pairing check");
 }
 
 /// A person who signs in only with the company account pairs Signal from the live session: no

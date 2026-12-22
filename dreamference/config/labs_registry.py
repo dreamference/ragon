@@ -12,6 +12,7 @@ from dreamference.config.labs_switch import LabsSwitch
 
 TABLE: Final[str] = "labs"
 DIFFUSION_SIDECAR: Final[str] = "diffusion_sidecar"
+SIGNAL_PAIRING_PASSWORD: Final[str] = "signal_pairing_password"
 
 
 SWITCHES: Final[tuple[LabsSwitch, ...]] = (
@@ -21,6 +22,12 @@ SWITCHES: Final[tuple[LabsSwitch, ...]] = (
         "on the next server start.",
         "Switch it off here. If the sidecar is running, the next `ragon-admin server start` "
         "on this node removes it. Reuse the same `--diffusion-port` if you set a custom port.",
+    ),
+    LabsSwitch(
+        SIGNAL_PAIRING_PASSWORD,
+        "Requires a fresh password check on the primary before a Signal pairing code is issued. "
+        "Company-only accounts can pair from a live session.",
+        "Switch it off on the primary to restore pairing with older launchers.",
     ),
 )
 ENGLISH: Final[dict[str, str]] = {

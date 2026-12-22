@@ -25,6 +25,8 @@ from dreamference.accounts.accounts_error import AccountsError
 from dreamference.accounts.accounts_forgejo_client import AccountsForgejoClient
 from dreamference.accounts.accounts_store import AccountsStore
 from dreamference.accounts.lifecycle import AccountLifecycle
+from dreamference.config.config_path_resolver import ConfigPathResolver
+from dreamference.config.labs_registry import SIGNAL_PAIRING_PASSWORD, LabsRegistry
 
 SUBJECT = "subject-0001"
 PASSWORD = "local-" + secrets.token_urlsafe(18)
@@ -238,6 +240,27 @@ def test_a_company_account_has_no_password_at_all_not_the_empty_one(primary):
     exported.import_json(primary.store.export_json())
     assert exported.password_state("dana", "") == "none"
     assert exported.user_by_name("dana")["user_id"] == primary.user_id(tokens)
+
+
+def test_signal_pairing_preserves_the_company_only_session_exception(primary):
+    LabsRegistry.set_switch(SIGNAL_PAIRING_PASSWORD, True, ConfigPathResolver.user_path())
+    tokens = primary.first()
+    path = "/ragon/v1/bindings"
+
+    status, answer = primary.call("POST", path, tokens, chat_kind="signal")
+    assert status == 200 and answer["code"]
+
+    user_id = primary.user_id(tokens)
+    assert primary.store.revoke_sessions(user_id) >= 1
+    assert primary.call("POST", path, tokens, chat_kind="signal")[0] == 401
+
+
+def test_signal_pairing_requires_the_password_when_both_sign_in_methods_exist(primary):
+    LabsRegistry.set_switch(SIGNAL_PAIRING_PASSWORD, True, ConfigPathResolver.user_path())
+    _, tokens = primary.linked_user()
+    status, answer = primary.call("POST", "/ragon/v1/bindings", tokens, chat_kind="signal")
+    assert status == 400
+    assert answer["error"]["code"] == "password_required"
 
 
 # ----- linking ------------------------------------------------------------------------------
