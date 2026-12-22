@@ -243,7 +243,11 @@ fn is_rfc1918(ip: Ipv4Addr) -> bool {
 }
 
 /// Resolve the live `/airgapped` level via the single `ragon_airgapped` reader (§9.2).
+/// `on` when there is no home folder, so the user's setting cannot be looked up.
 pub fn resolve_airgap_level(thread_id: Option<&str>) -> ragon_airgapped::Level {
+    if ragon_airgapped::user_config_file().is_none() {
+        return ragon_airgapped::Level::On;
+    }
     let env_thread = std::env::var("CODEX_THREAD_ID").unwrap_or_default();
     let env_session = std::env::var("CODEX_SESSION_ID").unwrap_or_default();
     let mut ids = Vec::with_capacity(3);
@@ -1139,6 +1143,11 @@ impl OriginGate {
             },
             |prompt| call.authorize(prompt),
         )
+    }
+
+    /// Whether the air gap is on for this conversation. A level that cannot be read is on.
+    pub fn airgapped(&self, thread_id: Option<&str>) -> bool {
+        (self.airgap_reader)(thread_id) == ragon_airgapped::Level::On
     }
 
     /// Evaluate `target` with explicit scope, turn-liveness probe, and elicitation callback.
