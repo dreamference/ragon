@@ -392,6 +392,14 @@
 
 # Messengers
 /ragon-rs/chat/                                  @dreamference/messengers
+/ragon-rs/chat/deploy/ragon-kakao-relay.service      @dreamference/messengers
+/ragon-rs/chat/deploy/relay.conf.example             @dreamference/messengers
+/ragon-rs/chat/src/bin/ragon-kakao-relay.rs          @dreamference/messengers
+/ragon-rs/chat/src/relay.rs                          @dreamference/messengers
+/ragon-rs/chat/src/relay_client.rs                   @dreamference/messengers
+/ragon-rs/chat/src/wecom.rs                          @dreamference/messengers
+/ragon-rs/chat/tests/relay.rs                        @dreamference/messengers
+/ragon-rs/chat/tests/wecom.rs                        @dreamference/messengers
 /ragon-rs/signal/windows/stage_runtime.py        @dreamference/messengers
 /ragon-rs/signal/                                @dreamference/messengers
 /ragon-rs/signal/src/native_link.rs              @dreamference/messengers

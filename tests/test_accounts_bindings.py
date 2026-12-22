@@ -115,6 +115,26 @@ def test_bindings_wechat_is_a_chat_kind_the_bridge_can_redeem(oauth, world):
     assert status == 200 and bound["chat_kind"] == "wechat" and bound["key"]
 
 
+def test_wecom_pairing_requires_the_messenger_groups_switch(oauth, world, monkeypatch, tmp_path):
+    """The primary issues and redeems WeCom codes only after the owner enables the switch."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    alice, _, service = world
+    fields = {"chat_kind": "wecom"}
+    assert call(oauth, "POST", "/ragon/v1/bindings", alice, fields)[0] == 400
+    config = tmp_path / ".config" / "dreamference" / "config.toml"
+    config.parent.mkdir(parents=True)
+    config.write_text("[features]\nmessenger_groups = true\n")
+    status, _, made = call(oauth, "POST", "/ragon/v1/bindings", alice, fields)
+    assert status == 200 and made["chat_kind"] == "wecom"
+    redeem = {**fields, "code": made["code"], "chat_identity": "fixture_member"}
+    config.write_text("[features]\nmessenger_groups = false\n")
+    assert call(oauth, "POST", "/ragon/v1/bindings/redeem", service, redeem)[0] == 400
+    config.write_text("[features]\nmessenger_groups = true\n")
+    status, _, bound = call(oauth, "POST", "/ragon/v1/bindings/redeem", service, redeem)
+    assert status == 200 and bound["chat_kind"] == "wecom"
+
+
 def test_the_primarys_chat_kinds_are_the_bridges_pairable_kinds():
     """`ragon pair <kind>` (bindings.rs KINDS) and the accounts service (CHAT_KINDS) never drift apart."""
     from pathlib import Path
