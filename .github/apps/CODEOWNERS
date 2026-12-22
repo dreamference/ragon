@@ -934,3 +934,5 @@
 /tests/coverage/components.toml             @dreamference/quality
 /tests/test_component_coverage.py           @dreamference/quality
 /tests/coverage/python_branch.json          @dreamference/quality
+/tests/test_accounts_page_phone_and_must_change_browser.py  @dreamference/web
+/tests/accounts_page_flows_driver.js  @dreamference/web
