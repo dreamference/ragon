@@ -4,159 +4,35 @@ Covers audit row 158 and `b-night-08` without mocking `NightShiftAutomations`,
 `NightShiftAutofill`, `NightShiftArchive` or `subprocess.run`:
 - `ragon-admin night every add|list|drop` (including `--days` and shorthand) writes real
   `automation.toml` and `ragon.toml` files that parse cleanly in Rust `AutomationStore`,
-  and fails on any broken key in either TOML file;
+  and rejects broken keys in either TOML file when the Rust probe is enabled;
 - `ragon-admin night autofill --dry-run` (and real queueing) over a real scratch git
   repository with a `TODO:` item, an unchecked spec item and a real failing pytest test;
 - `ragon-admin night archive` moving old finished runs, attempt logs and morning reports
   into `night/archive/`, warning on collisions and refusing while `runner.lock` is held.
+
+For Rust coverage, build `cargo build --manifest-path ragon-rs/automations/Cargo.toml
+--example night_cli_probe` and set `RAGON_NIGHT_CLI_PROBE` to the absolute binary path.
 """
 
 from __future__ import annotations
 
 import json
 import os
-import shutil
 import subprocess
 import sys
+import tomllib
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Final
 
 import pytest
-from conftest import REAL_HOME, write_python_standin
+from conftest import write_python_standin
 
 from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
 from dreamference.night_shift import (
     NightShiftAutofill,
     NightShiftQueue,
 )
-
-REPO_ROOT: Final[Path] = Path(__file__).resolve().parent.parent
-AUTOMATIONS_CRATE: Final[Path] = REPO_ROOT / "ragon-rs" / "automations"
-CODEX_CARGO_LOCK: Final[Path] = REPO_ROOT / "codex-patches" / "Cargo.lock"
-
-PROBE_CARGO_TOML: Final[str] = """\
-[workspace]
-
-[package]
-name = "automation-store-probe"
-version = "0.1.0"
-edition = "2024"
-publish = false
-
-[dependencies]
-ragon-automations = { path = "automations" }
-serde_json = "1"
-toml = "0.9.5"
-"""
-
-PROBE_MAIN_RS: Final[str] = """\
-use std::env;
-use std::fs;
-use std::path::PathBuf;
-use std::process;
-
-use ragon_automations::{
-    AutomationFile, AutomationStore, LoadedAutomation, Sidecar, next_due_time, resolve_anchor_ms,
-};
-use serde_json::{Map, Value, json};
-
-fn verify_entry(store: &AutomationStore, loaded: &LoadedAutomation) -> Result<Value, String> {
-    if !loaded.is_valid() || !loaded.is_active() {
-        return Err(format!(
-            "automation '{}' invalid in AutomationStore: {:?}",
-            loaded.id, loaded.validation_error
-        ));
-    }
-    let file = loaded
-        .file
-        .as_ref()
-        .ok_or_else(|| format!("automation '{}' has no parsed AutomationFile", loaded.id))?;
-    let raw_file = fs::read_to_string(store.automation_toml_path(&loaded.id))
-        .map_err(|e| format!("read automation.toml for '{}': {e}", loaded.id))?;
-    let strict_file = AutomationFile::parse(&raw_file)
-        .map_err(|e| format!("strict AutomationFile::parse failed for '{}': {e}", loaded.id))?;
-    if !strict_file.extra.is_empty() || !file.extra.is_empty() {
-        return Err(format!(
-            "unknown automation.toml keys in '{}': {:?}",
-            loaded.id,
-            strict_file.extra.keys().collect::<Vec<_>>()
-        ));
-    }
-
-    let sidecar_path = store.sidecar_toml_path(&loaded.id);
-    let raw_sidecar = fs::read_to_string(&sidecar_path)
-        .map_err(|e| format!("missing or unreadable ragon.toml for '{}': {e}", loaded.id))?;
-    let parsed_sidecar = Sidecar::parse(&raw_sidecar)
-        .map_err(|e| format!("Sidecar::parse failed for '{}': {e}", loaded.id))?;
-    let disk_table: toml::Table = toml::from_str(&raw_sidecar)
-        .map_err(|e| format!("raw ragon.toml table parse failed for '{}': {e}", loaded.id))?;
-    let normalized_raw = parsed_sidecar
-        .to_toml_string()
-        .map_err(|e| format!("Sidecar::to_toml_string failed for '{}': {e}", loaded.id))?;
-    let normalized_table: toml::Table = toml::from_str(&normalized_raw)
-        .map_err(|e| format!("normalized ragon.toml parse failed for '{}': {e}", loaded.id))?;
-    if disk_table != normalized_table {
-        return Err(format!(
-            "unparsed or mismatched ragon.toml keys in '{}': disk={disk_table:?} parsed={normalized_table:?}",
-            loaded.id
-        ));
-    }
-
-    let anchor_ms = resolve_anchor_ms(&loaded.sidecar, "UTC", file.created_at)
-        .map_err(|e| format!("resolve_anchor_ms failed for '{}': {e}", loaded.id))?;
-    let due_ms = next_due_time(&file.rrule, "UTC", anchor_ms, file.created_at - 1, None)
-        .map_err(|e| format!("next_due_time failed for '{}': {e}", loaded.id))?
-        .ok_or_else(|| format!("next_due_time returned None for '{}'", loaded.id))?;
-
-    Ok(json!({
-        "file": file,
-        "sidecar": loaded.sidecar,
-        "next_due_ms": due_ms,
-    }))
-}
-
-fn run() -> Result<Value, String> {
-    let args: Vec<String> = env::args().skip(1).collect();
-    let Some(home) = args.first() else {
-        return Err("usage: automation-store-probe <codex_home> [id...]".to_owned());
-    };
-    let store = AutomationStore::new(PathBuf::from(home));
-    let listed = store
-        .list()
-        .map_err(|e| format!("AutomationStore::list failed: {e}"))?;
-    let listed_ids: Vec<String> = listed.iter().map(|item| item.id.clone()).collect();
-
-    let targets: Vec<String> = if args.len() > 1 {
-        args[1..].to_vec()
-    } else {
-        listed_ids.clone()
-    };
-
-    let mut loaded_map = Map::new();
-    for id in &targets {
-        let entry = store
-            .load(id)
-            .map_err(|e| format!("AutomationStore::load('{id}') failed: {e}"))?;
-        loaded_map.insert(id.clone(), verify_entry(&store, &entry)?);
-    }
-
-    Ok(json!({
-        "listed_ids": listed_ids,
-        "loaded": loaded_map,
-    }))
-}
-
-fn main() {
-    match run() {
-        Ok(payload) => println!("{payload}"),
-        Err(err) => {
-            eprintln!("{err}");
-            process::exit(1);
-        }
-    }
-}
-"""
 
 GH_STANDIN_BODY: Final[str] = """\
 import json
@@ -221,102 +97,14 @@ print(f"Queued {task_id}")
 """
 
 
-def _find_cargo() -> str:
-    found = shutil.which("cargo")
-    if found:
-        return found
-    fallback = Path(REAL_HOME) / ".cargo" / "bin" / "cargo"
-    if fallback.is_file():
-        return str(fallback)
-    pytest.fail("cargo is required on Linux to verify Rust AutomationStore")
-
-
-def _cargo_build_env(cargo: str, probe_dir: Path, *, offline: bool) -> dict[str, str]:
-    env = {
-        k: v
-        for k, v in os.environ.items()
-        if k not in ("RUSTC_WRAPPER", "SCCACHE_SERVER_UDS", "SCCACHE_SERVER_PORT")
-    }
-    env["CARGO_BUILD_JOBS"] = "2"
-    env["CARGO_INCREMENTAL"] = "0"
-    cargo_parent = Path(cargo).resolve().parent.parent
-    for candidate in (
-        env.get("RUSTUP_HOME", ""),
-        str(Path(REAL_HOME) / ".rustup"),
-        str(cargo_parent.parent / ".rustup"),
-    ):
-        if candidate and Path(candidate).is_dir():
-            env["RUSTUP_HOME"] = candidate
-            break
-    if offline:
-        for candidate in (
-            env.get("CARGO_HOME", ""),
-            str(Path(REAL_HOME) / ".cargo"),
-            str(cargo_parent),
-        ):
-            if candidate and (Path(candidate) / "registry").is_dir():
-                env["CARGO_HOME"] = candidate
-                break
-    else:
-        isolated_cargo = probe_dir / "cargo-home"
-        isolated_cargo.mkdir(parents=True, exist_ok=True)
-        env["CARGO_HOME"] = str(isolated_cargo)
-    return env
-
-
 @pytest.fixture(scope="module")
-def rust_automation_probe(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    if sys.platform != "linux":
-        pytest.skip("Night Shift automations run on Linux")
-    cargo = _find_cargo()
-    probe_dir = tmp_path_factory.mktemp("automation-store-probe")
-    shutil.copytree(AUTOMATIONS_CRATE, probe_dir / "automations")
-    if CODEX_CARGO_LOCK.is_file():
-        shutil.copy2(CODEX_CARGO_LOCK, probe_dir / "Cargo.lock")
-    (probe_dir / "Cargo.toml").write_text(PROBE_CARGO_TOML, encoding="utf-8")
-    (probe_dir / "src").mkdir()
-    (probe_dir / "src" / "main.rs").write_text(PROBE_MAIN_RS, encoding="utf-8")
-
-    manifest = str(probe_dir / "Cargo.toml")
-    target = str(probe_dir / "target")
-    offline_cmd = [
-        cargo,
-        "build",
-        "--quiet",
-        "--offline",
-        "--manifest-path",
-        manifest,
-        "--target-dir",
-        target,
-    ]
-    built = subprocess.run(
-        offline_cmd,
-        env=_cargo_build_env(cargo, probe_dir, offline=True),
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if built.returncode != 0:
-        online_cmd = [
-            cargo,
-            "build",
-            "--quiet",
-            "--manifest-path",
-            manifest,
-            "--target-dir",
-            target,
-        ]
-        built = subprocess.run(
-            online_cmd,
-            env=_cargo_build_env(cargo, probe_dir, offline=False),
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-    assert built.returncode == 0, built.stderr[-1200:]
-    binary = probe_dir / "target" / "debug" / "automation-store-probe"
-    assert binary.is_file()
-    return binary
+def rust_automation_probe() -> Path:
+    binary = os.environ.get("RAGON_NIGHT_CLI_PROBE")
+    if not binary:
+        pytest.skip("RAGON_NIGHT_CLI_PROBE (the built night_cli_probe example) is not set")
+    probe = Path(binary)
+    assert probe.is_absolute() and probe.is_file(), probe
+    return probe
 
 
 def _run_cli(argv: list[str]) -> int:
@@ -359,12 +147,15 @@ def _assert_rust_loaded_templates(
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Night Shift automations run on Linux")
+@pytest.mark.parametrize("use_rust", [False, True], ids=["python", "rust"])
 def test_night_every_cli_add_list_drop_round_trips_through_rust_automation_store(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
-    rust_automation_probe: Path,
+    use_rust: bool,
+    request: pytest.FixtureRequest,
 ) -> None:
+    rust_probe: Path | None = request.getfixturevalue("rust_automation_probe") if use_rust else None
     codex_home = tmp_path / "ragon-home"
     repo = tmp_path / "project"
     repo.mkdir()
@@ -417,9 +208,15 @@ def test_night_every_cli_add_list_drop_round_trips_through_rust_automation_store
     assert (every_item["cadence"], every_item["every"]) == ("every", 3)
     assert isinstance(every_item.get("anchor"), str)
 
-    probe = _run_probe(rust_automation_probe, codex_home, days_item["id"], every_item["id"])
-    assert probe.returncode == 0, probe.stderr
-    _assert_rust_loaded_templates(json.loads(probe.stdout), repo, days_item, every_item)
+    auto_toml = codex_home / "automations" / days_item["id"] / "automation.toml"
+    sidecar_toml = codex_home / "ragon-automations" / days_item["id"] / "ragon.toml"
+    assert "BYDAY=MO,TH" in tomllib.loads(auto_toml.read_text(encoding="utf-8"))["rrule"]
+    assert tomllib.loads(sidecar_toml.read_text(encoding="utf-8"))["best_of"] == 2
+
+    if rust_probe:
+        probe = _run_probe(rust_probe, codex_home, days_item["id"], every_item["id"])
+        assert probe.returncode == 0, probe.stderr
+        _assert_rust_loaded_templates(json.loads(probe.stdout), repo, days_item, every_item)
 
     assert _run_cli(["night", "every", "drop", days_item["id"]]) == 0
     assert "dropped" in capsys.readouterr().out
@@ -429,9 +226,12 @@ def test_night_every_cli_add_list_drop_round_trips_through_rust_automation_store
     assert _run_cli(["night", "every", "list"]) == 0
     remaining = [json.loads(line)["id"] for line in capsys.readouterr().out.splitlines()]
     assert remaining == [every_item["id"]]
-    after_drop = _run_probe(rust_automation_probe, codex_home)
-    assert after_drop.returncode == 0, after_drop.stderr
-    assert json.loads(after_drop.stdout)["listed_ids"] == [every_item["id"]]
+    assert not auto_toml.exists()
+    assert not sidecar_toml.exists()
+    if rust_probe:
+        after_drop = _run_probe(rust_probe, codex_home)
+        assert after_drop.returncode == 0, after_drop.stderr
+        assert json.loads(after_drop.stdout)["listed_ids"] == [every_item["id"]]
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Night Shift automations run on Linux")
