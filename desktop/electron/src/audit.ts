@@ -6,7 +6,9 @@
 export interface AuditFacts {
   /** `ragon app-server` was started (not: failed to start). */
   serverStarted: boolean;
-  /** The page finished the protocol handshake (`initialize`, `initialized`) with it: the window mounted. */
+  /** The hidden app window rendered its composer. */
+  composerMounted: boolean;
+  /** The page finished the protocol handshake (`initialize`, `initialized`) with the server. */
   handshakeDone: boolean;
   /** A page that failed to load or a renderer that was gone, as the window reported it. */
   pageProblems: readonly string[];
@@ -20,6 +22,7 @@ export function auditVerdict(facts: AuditFacts): { code: number; problems: strin
   if (!facts.serverStarted) problems.push("the bundled ragon app-server did not start");
   if (facts.serverExit !== null) problems.push(`the bundled ragon app-server exited with status ${facts.serverExit}`);
   for (const problem of facts.pageProblems) problems.push(problem);
+  if (!facts.composerMounted) problems.push("the window did not mount .composer");
   if (facts.pageProblems.length === 0 && !facts.handshakeDone) problems.push("the window never completed the app-server handshake: the bundled ragon app-server had not answered it when the audit ended (it answers only once its model server does)");
   return { code: problems.length === 0 ? 0 : 1, problems };
 }
