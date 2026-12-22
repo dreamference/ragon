@@ -9,6 +9,9 @@
   "noPrompt": "{name} istemi hazırlanamadı.",
   "unsupportedMessage": "Ragon paneli {type} gönderemiyor.",
   "description": "Düzenleyicinizde yerel programlama ortağınız Ragon ile kod yazın.",
+  "executableMustBeAbsolute": "ragon.executable mutlak bir yol olmalıdır (~ genişletilmez)",
+  "executableNotRunnable": "ragon.executable çalıştırılabilir bir dosya değil",
+  "executableSetting": "`ragon` yürütülebilir dosyasının mutlak yolu (`~` genişletilmez). PATH’te veya yükleyicinin klasörlerinde aranması için boş bırakın. Makine kapsamı: bir çalışma alanı bunu ayarlayamaz.",
   "containerNoRagon": "Ragon bu kapsayıcıda kurulu değil. Aşağıdaki komutla buraya kurun, ardından pencereyi yeniden yükleyin.",
   "copyInstallCommand": "Kurulum komutunu kopyala"
 }

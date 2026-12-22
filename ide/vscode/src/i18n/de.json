@@ -9,6 +9,9 @@
   "noPrompt": "Der Prompt {name} konnte nicht erstellt werden.",
   "unsupportedMessage": "Das Ragon-Panel kann {type} nicht senden.",
   "description": "Programmieren Sie in Ihrem Editor mit Ragon, Ihrem lokalen Programmierpartner.",
+  "executableMustBeAbsolute": "ragon.executable muss ein absoluter Pfad sein (~ wird nicht aufgelöst)",
+  "executableNotRunnable": "ragon.executable ist keine ausführbare Datei",
+  "executableSetting": "Absoluter Pfad zur ausführbaren Datei `ragon` (`~` wird nicht aufgelöst). Leer lassen, um sie im PATH oder in den Ordnern des Installationsprogramms zu suchen. Gerätebereich: Ein Arbeitsbereich kann ihn nicht festlegen.",
   "containerNoRagon": "Ragon ist in diesem Container nicht installiert. Installieren Sie es hier mit dem Befehl unten und laden Sie dann das Fenster neu.",
   "copyInstallCommand": "Installationsbefehl kopieren"
 }

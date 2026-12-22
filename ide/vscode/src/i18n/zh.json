@@ -9,6 +9,9 @@
   "noPrompt": "无法组合提示词 {name}。",
   "unsupportedMessage": "Ragon 面板无法发送 {type}。",
   "description": "在编辑器中与本地编程助手 Ragon 一起编程。",
+  "executableMustBeAbsolute": "ragon.executable 必须是绝对路径（不会展开 ~）",
+  "executableNotRunnable": "ragon.executable 不是可执行文件",
+  "executableSetting": "`ragon` 可执行文件的绝对路径（不会展开 `~`）。留空则在 PATH 或安装程序的文件夹中查找。仅限计算机范围：工作区无法设置。",
   "containerNoRagon": "此容器中未安装 Ragon。请用下面的命令在这里安装，然后重新加载窗口。",
   "copyInstallCommand": "复制安装命令"
 }

@@ -2,5 +2,6 @@
   "ragon.viewContainerTitle": "Ragon",
   "ragon.panelTitle": "Ragon",
   "ragon.openInTab": "Ragon: abrir en una pestaña del editor",
-  "ragon.description": "Programa en tu editor con Ragon, tu compañero de programación local."
+  "ragon.description": "Programa en tu editor con Ragon, tu compañero de programación local.",
+  "ragon.executableSetting": "Ruta absoluta del ejecutable `ragon` (`~` no se expande). Déjela vacía para buscarlo en PATH o en las carpetas del instalador. Ámbito de máquina: un espacio de trabajo no puede definirlo."
 }

@@ -2,5 +2,6 @@
   "ragon.viewContainerTitle": "Ragon",
   "ragon.panelTitle": "Ragon",
   "ragon.openInTab": "Ragon: ایڈیٹر ٹیب میں کھولیں",
-  "ragon.description": "اپنے ایڈیٹر میں مقامی پروگرامنگ ساتھی Ragon کے ساتھ کوڈ لکھیں۔"
+  "ragon.description": "اپنے ایڈیٹر میں مقامی پروگرامنگ ساتھی Ragon کے ساتھ کوڈ لکھیں۔",
+  "ragon.executableSetting": "`ragon` قابلِ اجرا فائل کا مطلق راستہ (`~` کو پھیلایا نہیں جاتا)۔ PATH یا انسٹالر کے فولڈرز میں تلاش کے لیے خالی چھوڑیں۔ مشین اسکوپ: کوئی ورک اسپیس اسے مقرر نہیں کر سکتا۔"
 }

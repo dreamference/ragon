@@ -2,5 +2,6 @@
   "ragon.viewContainerTitle": "Ragon",
   "ragon.panelTitle": "Ragon",
   "ragon.openInTab": "Ragon: buka di tab editor",
-  "ragon.description": "Tulis kode di editor bersama Ragon, rekan pemrograman lokal Anda."
+  "ragon.description": "Tulis kode di editor bersama Ragon, rekan pemrograman lokal Anda.",
+  "ragon.executableSetting": "Jalur absolut ke berkas `ragon` (`~` tidak diperluas). Kosongkan untuk mencarinya di PATH atau di folder pemasang. Cakupan mesin: ruang kerja tidak dapat mengaturnya."
 }
