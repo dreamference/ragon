@@ -22,7 +22,7 @@ import { diffPathKey, DiffDocuments, DiffSession, nativeDiffsEnabled, OPEN_DIFF_
 import { devContainersEnabled, offerInstall, placement } from "./container";
 import { FAILED, PolicyFilter, isRefusal } from "./policy";
 import { startContextSocket, type IpcEditorApi } from "./ipc";
-import { sessionCompatibility, versionCheckEnabled } from "./session";
+import { extensionReleaseVersion, sessionCompatibility, versionCheckEnabled } from "./session";
 import { STRINGS } from "./strings";
 import { MEDIA_DIR, PRELOAD_FILE, SCRIPT_FILE, STYLE_FILE, webviewHtml } from "./webview";
 
@@ -441,7 +441,10 @@ export function activate(context: vscode.ExtensionContext, options: ExtensionOpt
     );
   }
   // The packaged manifest carries the release's version (scripts/package.sh).
-  const ownVersion = context.extension?.packageJSON?.version as string | undefined;
+  const ownVersion = extensionReleaseVersion(
+    context.extensionPath,
+    context.extension?.packageJSON?.version as string | undefined,
+  );
 
   const provider: vscode.WebviewViewProvider = {
     resolveWebviewView(view) {
