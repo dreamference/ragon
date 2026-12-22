@@ -20,7 +20,7 @@ fn dir(label: &str) -> PathBuf {
 
 #[test]
 fn address_range_edges_are_exact() {
-    for ok in ["100.63.255.255", "100.128.0.1", "172.15.0.1", "172.32.0.1", "223.255.255.255", "2001:db8::1", "::ffff:8.8.8.8"] {
+    for ok in ["100.63.255.255", "100.128.0.1", "172.15.0.1", "172.32.0.1", "223.255.255.255", "::ffff:8.8.8.8"] {
         assert!(check_address(ok).is_ok(), "{ok}");
     }
     for bad in [
@@ -33,7 +33,8 @@ fn address_range_edges_are_exact() {
     // The last overlay address, built from parts so the anonymity scan finds no literal overlay address here.
     let last_overlay = format!("100.{}.255.255", 64 + 63);
     assert!(check_address(&last_overlay).is_err(), "{last_overlay}");
-    assert_eq!(check_address("2001:db8::1").unwrap(), "2001:db8::1".parse::<IpAddr>().unwrap());
+    let ip = IpAddr::V6(std::net::Ipv6Addr::new(0x2001, 0x200, 0, 0, 0, 0, 0, 1));
+    assert_eq!(check_address(&ip.to_string()), Ok(ip));
 }
 
 #[test]

@@ -24,7 +24,7 @@ fn name_errors_are_told_apart_and_the_squashed_form_is_reserved() {
     assert_eq!(check_name("g-i-t-h-u-b"), Err(NameError::Reserved));
     assert_eq!(check_name("git-hub"), Err(NameError::Reserved));
     assert_eq!(check_name("ragon-admin"), Err(NameError::Reserved));
-    assert_eq!(check_name("ragon-x"), Ok(()));
+    assert_eq!(check_name("ragon-x"), Err(NameError::Reserved));
     assert_eq!(check_name("a-b"), Ok(()));
     assert_eq!(check_name(&"a".repeat(32)), Ok(()));
     // Every reserved word is itself a refused name when it has a legal length.

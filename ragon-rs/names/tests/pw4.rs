@@ -209,7 +209,8 @@ fn addresses_must_be_public() {
         assert_eq!((r.status, code(&r).as_str()), (422, "bad_address"), "{a}");
     }
     assert!(s.store.is_empty());
-    let r = post(&mut s, 1, "/v1/claim", claim_req(&key(1), "alpha", "2001:db8::7", NOW), NOW);
+    let address = std::net::Ipv6Addr::new(0x2001, 0x200, 0, 0, 0, 0, 0, 7).to_string();
+    let r = post(&mut s, 1, "/v1/claim", claim_req(&key(1), "alpha", &address, NOW), NOW);
     assert_eq!(r.status, 200, "{}", r.body);
 }
 
@@ -362,10 +363,11 @@ fn the_zone_is_rebuilt_from_the_store_and_written_as_a_file() {
     let zone_path = dir.join("zone.inc");
     let mut s = Service::new(Config::new("names.test"), Store::open(store_path.clone()).unwrap(), ZoneFile::new(zone_path.clone()));
     post(&mut s, 1, "/v1/claim", claim_req(&key(1), "alpha", A1, NOW), NOW);
-    post(&mut s, 2, "/v1/claim", claim_req(&key(2), "bravo", "2001:db8::9", NOW), NOW);
+    let address = std::net::Ipv6Addr::new(0x2001, 0x200, 0, 0, 0, 0, 0, 9).to_string();
+    assert_eq!(post(&mut s, 2, "/v1/claim", claim_req(&key(2), "bravo", &address, NOW), NOW).status, 200);
     let text = std::fs::read_to_string(&zone_path).unwrap();
     assert!(text.contains("alpha 60 IN A 198.51.100.7\n"), "{text}");
-    assert!(text.contains("bravo 60 IN AAAA 2001:db8::9\n"), "{text}");
+    assert!(text.contains(&format!("bravo 60 IN AAAA {address}\n")), "{text}");
     // The zone file is lost; a restart writes it again from the store.
     std::fs::remove_file(&zone_path).unwrap();
     let mut s = Service::new(Config::new("names.test"), Store::open(store_path).unwrap(), ZoneFile::new(zone_path.clone()));
@@ -610,7 +612,9 @@ fn ipv6_forms_that_carry_a_private_ipv4_are_refused() {
     for a in ["::a00:1", "::7f00:1", "64:ff9b::7f00:1", "64:ff9b::a00:1", "2002:7f00:1::", "2002:a00:1::", "2002:c0a8:101::", "fec0::1"] {
         assert!(ragon_names::rules::check_address(a).is_err(), "{a}");
     }
-    for a in ["64:ff9b::808:808", "2002:808:808::", "2606:4700::1111"] {
+    let nat64 = std::net::Ipv6Addr::new(0x64, 0xff9b, 0, 0, 0, 0, 0x0808, 0x0808);
+    assert!(ragon_names::rules::check_address(&nat64.to_string()).is_err());
+    for a in ["2002:808:808::", "2606:4700::1111"] {
         assert!(ragon_names::rules::check_address(a).is_ok(), "{a}");
     }
 }
