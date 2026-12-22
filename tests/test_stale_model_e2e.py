@@ -51,8 +51,9 @@ def built_ragon() -> None:
 class ModelServer:
     """A loopback model server that serves one model; the requests it got, by model."""
 
-    def __init__(self, model: str) -> None:
+    def __init__(self, model: str, usage: dict[str, Any] | None = None) -> None:
         self.model = model
+        usage = usage or {"input_tokens": 5, "output_tokens": 3, "total_tokens": 8}
         self.asked: list[str] = []
         server = self
 
@@ -100,7 +101,6 @@ class ModelServer:
                     "id": "msg_1",
                     "content": [{"type": "output_text", "text": f"hello from {model}"}],
                 }
-                usage = {"input_tokens": 5, "output_tokens": 3, "total_tokens": 8}
                 events = [
                     {"type": "response.created", "response": {"id": "r1", "output": []}},
                     {"type": "response.output_item.done", "item": item},
