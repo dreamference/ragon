@@ -96,13 +96,15 @@ async fn start(home: &Home, airgap: Arc<AtomicBool>) -> Result<Option<Running>, 
     public_wiring::start_on(&home.0, Front::deny(), loopback(), loopback(), Arc::new(move || level.load(Ordering::SeqCst)), Duration::from_millis(50), Duration::from_millis(25)).await
 }
 
-fn proxy_v2() -> Vec<u8> {
+fn proxy_v2() -> Vec<u8> { proxy_v2_with(TAG) }
+
+fn proxy_v2_with(tag: &[u8]) -> Vec<u8> {
     let mut out = b"\r\n\r\n\0\r\nQUIT\n".to_vec();
     out.extend([0x21, 0x11, 0, 79, 203, 0, 113, 7, 10, 0, 0, 1]);
     out.extend(4000u16.to_be_bytes());
     out.extend(443u16.to_be_bytes());
-    out.extend([ragon_web_server::public::ROUTE_TLV, 0, TAG.len() as u8]);
-    out.extend(TAG);
+    out.extend([ragon_web_server::public::ROUTE_TLV, 0, tag.len() as u8]);
+    out.extend(tag);
     out
 }
 
@@ -422,6 +424,61 @@ async fn an_unusable_route_credential_prevents_both_public_binds() {
         assert!(start(&home, Arc::new(AtomicBool::new(false))).await.is_err());
         assert_eq!(std::fs::read(home.0.join(public_wiring::SETTINGS).with_extension("resume")).unwrap(), b"1");
     }
+}
+
+/// Whether the port-80 side answers a connection that carries `tag`.
+async fn answers(addr: SocketAddr, tag: &[u8]) -> bool {
+    let mut tcp = TcpStream::connect(addr).await.unwrap();
+    tcp.write_all(&proxy_v2_with(tag)).await.unwrap();
+    // The page closes a connection it does not trust, so the later steps may fail.
+    let _ = tcp.write_all(format!("GET / HTTP/1.1\r\nHost: {NAME}\r\nConnection: close\r\n\r\n").as_bytes()).await;
+    let mut answer = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(10), tcp.read_to_end(&mut answer)).await;
+    !answer.is_empty()
+}
+
+/// Whether the TLS side completes a handshake on a connection that carries `tag`.
+async fn tls_answers(addr: SocketAddr, tag: &[u8]) -> bool {
+    let client = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(AcceptAny))
+        .with_no_client_auth();
+    let mut tcp = TcpStream::connect(addr).await.unwrap();
+    tcp.write_all(&proxy_v2_with(tag)).await.unwrap();
+    tokio_rustls::TlsConnector::from(Arc::new(client)).connect(ServerName::try_from(NAME.to_string()).unwrap(), tcp).await.is_ok()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn setting_the_route_up_again_needs_no_restart_and_an_unusable_credential_is_not_taken() {
+    let home = Home::new();
+    home.settings(&enabled(true));
+    home.certificate(true);
+    let path = home.0.join(".config/dreamference/remote/public/route-secret");
+    let running = start(&home, Arc::default()).await.unwrap().unwrap();
+    let (tls, http) = (running.tls_addr().unwrap(), running.http_addr);
+    let renewed = [b'9'; 64];
+    assert!(answers(http, TAG).await && tls_answers(tls, TAG).await);
+    assert!(!answers(http, &renewed).await && !tls_answers(tls, &renewed).await);
+
+    for unusable in [&b""[..], &[b'A'; 64], &[b'a'; 66]] {
+        std::fs::write(&path, unusable).unwrap();
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert!(answers(http, TAG).await && tls_answers(tls, TAG).await);
+        assert!(!answers(http, unusable).await && !tls_answers(tls, unusable).await);
+    }
+
+    std::fs::write(&path, [&renewed[..], b"\n"].concat()).unwrap();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while !answers(http, &renewed).await || !tls_answers(tls, &renewed).await {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("the running page never took the renewed credential");
+    assert!(!answers(http, TAG).await && !tls_answers(tls, TAG).await, "the old credential still opens the page");
+    running.stop().await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
