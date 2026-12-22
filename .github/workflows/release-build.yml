@@ -427,7 +427,7 @@ jobs:
           "$app_dir/install-sandbox-profile.sh"
           RAGON_REAL_E2E=1 xvfb-run -a npx playwright test -c e2e/playwright.config.ts 'real-.*\.e2e\.ts$' 2>&1 | tee e2e-real.log
           # A skip or a missing spec is a spec that guarded nothing.
-          grep -Eq '^ +15 passed([[:space:]]|$)' e2e-real.log || { echo "the packaged-app specs did not all pass"; exit 1; }
+          grep -Eq '^ +17 passed([[:space:]]|$)' e2e-real.log || { echo "the packaged-app specs did not all pass"; exit 1; }
           if grep -Eq '^ +[0-9]+ (skipped|failed)' e2e-real.log; then echo "packaged-app specs skipped or failed"; exit 1; fi
       - name: Admin and Ask browser suites
         working-directory: desktop/ui
