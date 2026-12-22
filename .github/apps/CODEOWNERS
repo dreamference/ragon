@@ -268,12 +268,14 @@
 /ragon-rs/browser/                               @dreamference/agent
 /ragon-rs/browser/src/elicit.rs                  @dreamference/agent
 /ragon-rs/browser/src/snapshot.rs                @dreamference/agent
+/ragon-rs/browser/src/terminal_history.rs        @dreamference/agent
 /ragon-rs/browser/src/turn.rs                    @dreamference/agent
 /ragon-rs/src/browser_turns.rs                   @dreamference/agent
 /ragon-rs/tests/browser_lifecycle.rs             @dreamference/agent
 /ragon-rs/tests/node_update_command_host.rs      @dreamference/nodes
 /ragon-rs/tests/advise_cli.rs                        @dreamference/agent
 /codex-patches/0048-browser-model-dispatch-only.patch @dreamference/agent
+/codex-patches/0050-browser-history.patch        @dreamference/agent
 /ragon-rs/web/src/app_session.rs                  @dreamference/web @dreamference/security
 /ragon-rs/web/src/admin/runtime.rs                @dreamference/web
 /ragon-rs/web/src/admin/warm_worker.rs            @dreamference/web
@@ -818,6 +820,8 @@
 /desktop/ui/src/admin/pages/host/                 @dreamference/desktop
 /desktop/ui/src/admin/pages/sidecars/             @dreamference/desktop
 /desktop/ui/src/admin/pages/keys/                 @dreamference/desktop
+/desktop/ui/src/admin/pages/keys/AdminKeyMintForm.tsx @dreamference/desktop
+/desktop/ui/src/admin/pages/keys/AdminKeyMintForm.test.tsx @dreamference/desktop
 /desktop/ui/src/admin/ask/                        @dreamference/desktop
 /desktop/ui/src/admin/ask/AskBox.test.tsx          @dreamference/desktop
 /desktop/ui/src/admin/ask/mode.test.tsx            @dreamference/desktop

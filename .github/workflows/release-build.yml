@@ -156,7 +156,7 @@ jobs:
       - name: Install the programs the remote tests run
         if: ${{ inputs.run_tests }}
         run: |
-          sudo apt-get install -y -q haproxy bubblewrap openssh-server nftables iproute2
+          sudo apt-get install -y -q haproxy bubblewrap openssh-server nftables iproute2 dbus-daemon
           # Ubuntu 24.04 blocks the unprivileged user namespaces the fence test makes.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       # The suite below runs without root, so the cloud task fence tests that need it run here: a node
@@ -174,7 +174,7 @@ jobs:
             echo "::error::a cloud task fence test was skipped"
             exit 1
           fi
-      # No GPU or Docker needed: every hardware and subprocess call in the suite is mocked.
+      # The Night Shift regression uses the runner's Docker for an isolated user systemd.
       # `-n auto --dist worksteal`: one pytest-xdist worker per core (the `dev` extra pins it), idle workers take queued tests from busy ones.
       # makensis builds desktop/electron/windows/installer.nsi in tests/test_windows_installer.py
       # (test_makensis_builds_the_installer), so a broken installer script fails the release's tests.
@@ -188,6 +188,8 @@ jobs:
           RAGON_REQUIRE_PWSH: "1"
           RAGON_REQUIRE_NETNS: "1"
           RAGON_TEST_MAKENSIS: makensis
+          RAGON_NIGHT_SYSTEMD_CONTAINER_TESTS: "1"
+          RAGON_REQUIRE_NIGHT_SYSTEMD_CONTAINER: "1"
         run: python -m pytest tests/ -q -n auto --dist worksteal
 
   release-note-row:

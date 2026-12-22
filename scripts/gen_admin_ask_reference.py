@@ -250,9 +250,9 @@ def _undo(
     return None
 
 
-# Actions of the group's membership that run on the primary whichever node the page has selected; the node
-# they act on is their `name` input (removing a node unpairs it on both sides from the primary).
-PRIMARY_ACTIONS: Final[frozenset[str]] = frozenset({"node.remove"})
+# These actions run on the primary whichever node the page has selected.
+ADMIN_KEY_MINT = "admin.key.mint"
+PRIMARY_ACTIONS: Final[frozenset[str]] = frozenset({ADMIN_KEY_MINT, "node.remove"})
 
 
 def _scope(action: str) -> str:
@@ -317,7 +317,11 @@ def generate() -> str:
         helps = _cli_help(by_path.get(cli_path))
         controls = sorted(controls_of.get(action, []))
         operation = operations.get(action)
-        reason = _not_proposable(entry, controls)
+        reason = (
+            "create Admin API keys directly on the Keys page"
+            if action == ADMIN_KEY_MINT
+            else _not_proposable(entry, controls)
+        )
         if operation is None and reason is None:
             reason = "no named operation in the Admin REST API"
         row: dict[str, Any] = {
