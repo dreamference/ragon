@@ -274,7 +274,7 @@ def load_run(runs_dir: Path, name: str) -> LocalRun:
         for rep in sorted((d / "eval" / "1").glob("*.json")) if (d / "eval" / "1").exists() else []:
             if rep.name == "grading.json":
                 continue
-            data = json.loads(rep.read_text())
+            data = json.loads(swe_bench_text.read_text(rep))
             if "resolved_ids" in data:
                 run.resolved = set(data["resolved_ids"])
                 run.graded = True

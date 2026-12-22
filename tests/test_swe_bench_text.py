@@ -90,3 +90,16 @@ def test_run_records_are_read_by_the_verdict_and_the_chooser_test(tmp_path, enco
     grading.write_bytes(json.dumps(record, ensure_ascii=False).encode(encoding))
     assert _script("swe_bench_verdict").report_results(grading) == {"a__b-1": True}
     assert _script("swe_bench_chooser_test").read_json(grading) == record
+
+
+def test_the_comparator_reads_the_harness_report_when_there_is_no_grading_record(
+    tmp_path, encoding
+):
+    run = tmp_path / "run"
+    (run / "eval" / "1").mkdir(parents=True)
+    (run / "manifest.json").write_text(json.dumps({"instances": ["a__b-1"]}), encoding="utf-8")
+    report = {"resolved_ids": ["a__b-1"], "note": f"\u00c1 {PROMPT}"}
+    (run / "eval" / "1" / "result.json").write_bytes(
+        json.dumps(report, ensure_ascii=False).encode(encoding)
+    )
+    assert _script("swe_bench_compare").load_run(tmp_path, "run").resolved == {"a__b-1"}
