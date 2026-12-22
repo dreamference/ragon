@@ -78,6 +78,8 @@ export function looksSecret(text: string): boolean {
 // the next line" (row 85). The node's askAdmin screen applies the same rule (ask_actions.rs
 // `pasted_credential`); this one keeps the words off the page's own turn list as well.
 const pastedNoun = /\b(password|passphrase|passwd|pwd|token|secret|credentials?|api[ _-]?key|private[ _-]?key|key|recovery[ _-]?code|pass[ _-]?code|code|pin|otp)s?\b/i;
+// Keep the Windows diagnostic shape in sync with ask_actions.rs.
+const hexErrorCode = /\berror[ \t]+code(?:[ \t]*:[ \t]*|[ \t]+is[ \t]+|[ \t]+)[`"'(\[]?0x[0-9a-f]{8}[`"'.!,;?)\]]*(?:\s|$)/gi;
 const nodeId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function pastedValue(word: string): boolean {
@@ -89,7 +91,11 @@ function pastedValue(word: string): boolean {
 
 /** True when the question names a credential and carries a pasted value anywhere in it. */
 export function pastedCredential(text: string): boolean {
-  return pastedNoun.test(text) && text.split(/\s+/).some(pastedValue);
+  if (!pastedNoun.test(text)) return false;
+  const withoutErrorCodes = text.replace(hexErrorCode, " ");
+  // With another credential cue in the question, check every value as usual.
+  const values = pastedNoun.test(withoutErrorCodes) ? text : withoutErrorCodes;
+  return values.split(/\s+/).some(pastedValue);
 }
 
 // A value pasted after a line, or a sentence, that announced a credential: "Remove this group, my
