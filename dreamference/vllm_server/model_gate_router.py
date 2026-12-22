@@ -2343,7 +2343,7 @@ class Dialer:
         Args:
             local: This node's id (its app-server is reached on `socket_path`, with no ticket).
             socket_path: The app-server's socket, or None when there is none.
-            targets: Node id to target (`host`, `port`, `server_name`, `context()`).
+            targets: Node id to target (`server_name`, `open()`).
             ticket_for: A fresh single-use ticket for a node id, None when it cannot be issued.
         """
         self.local = local
