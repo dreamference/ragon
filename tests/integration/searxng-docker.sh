@@ -18,13 +18,20 @@ fi
 
 test_home=$(mktemp -d)
 cleanup() {
-    local status=$?
+    local status=$? image
     if (( status != 0 )); then
         docker logs --tail 30 "$container" >&2 || true
     fi
+    image=$(docker container inspect --format '{{.Image}}' "$container" 2>/dev/null) || image=
     docker container rm -f "$container" >/dev/null 2>&1 || true
     docker network rm "$network" >/dev/null 2>&1 || true
-    rm -rf -- "$test_home"
+    # SearXNG gives its settings folder to its own user, so only root can empty it.
+    if [[ -n "$image" ]]; then
+        docker run --rm --network none --user 0 --entrypoint rm \
+            --volume "$test_home:/test-home" "$image" -rf /test-home/.config >&2 || true
+    fi
+    rm -rf -- "$test_home" || echo "Could not remove $test_home." >&2
+    exit "$status"
 }
 trap cleanup EXIT
 
@@ -69,6 +76,14 @@ sys.exit(f"Expected a single IPv4 loopback publication on port 8888, found {port
 
 assert_search() {
     local status
+    # While SearXNG starts, Docker accepts connections and resets them. Retry until
+    # any HTTP answer comes, so the search below fails at once on a wrong answer.
+    if ! curl --ipv4 --noproxy '*' --silent --show-error --output /dev/null \
+        --retry 45 --retry-delay 1 --retry-all-errors --retry-max-time 45 --max-time 5 \
+        'http://localhost:8888/'; then
+        echo "SearXNG did not answer on loopback." >&2
+        return 1
+    fi
     if ! status=$(curl --ipv4 --noproxy '*' --fail --silent --show-error \
         --retry 20 --retry-connrefused --retry-max-time 45 --max-time 5 \
         --output "$test_home/search.json" --write-out '%{http_code}' \
