@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Set up the guest OS only. Both nodes enter provisioning without prepared state or paired keys.
 set -euo pipefail
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 node_user=node
 if [[ ${1:-} == verify-updated ]]; then

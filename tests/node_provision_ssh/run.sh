@@ -21,20 +21,20 @@ cleanup() {
         if ! remaining=$(docker container ls -aq --filter "name=^/$container\$") ||
             [[ -n "$remaining" ]]; then
             echo "Could not confirm removal of container $container" >&2
-            rc=1
+            rc=125
         fi
     done
     docker network rm "$name" >/dev/null 2>&1 || :
     if ! remaining=$(docker network ls -q --filter "name=^$name\$") || [[ -n "$remaining" ]]; then
         echo "Could not confirm removal of network $name" >&2
-        rc=1
+        rc=125
     fi
     docker image rm "$image" >/dev/null 2>&1 || :
     if ! remaining=$(docker image ls -q --filter "reference=$image") || [[ -n "$remaining" ]]; then
         echo "Could not confirm removal of image $image" >&2
-        rc=1
+        rc=125
     fi
-    rm -f "$scratch/password" && rmdir "$scratch" || rc=1
+    rm -f "$scratch/password" && rmdir "$scratch" || rc=125
     exit "$rc"
 }
 trap cleanup EXIT
