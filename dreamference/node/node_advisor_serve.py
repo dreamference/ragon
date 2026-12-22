@@ -1,0 +1,56 @@
+"""The two fixed requests the Advisor pair asks of a paired node: a bounded probe stream and the pairing key."""
+
+import sys
+from pathlib import Path
+from typing import Final
+
+from dreamference.node.node_pairing import KEY_NAME
+
+PROBE_OPERATION: Final[str] = "advisor-probe"
+KEY_OPERATION: Final[str] = "advisor-key"
+MAX_PROBE_BYTES: Final[int] = 64 * 1024 * 1024
+CHUNK: Final[int] = 1 << 20
+KEY_TYPE: Final[str] = "ssh-ed25519"
+MIN_FIELDS: Final[int] = 2
+REFUSED: Final[int] = 2
+
+
+class NodeAdvisorServe:
+    """Answers `advisor-probe <bytes>` and `advisor-key` from a paired node; nothing else."""
+
+    @classmethod
+    def serve(cls, operation: str, arguments: list[str]) -> int | None:
+        """Runs one of the two requests; None when the shape is not one of them."""
+        if operation == PROBE_OPERATION and len(arguments) == 1 and arguments[0].isdecimal():
+            return cls.probe(int(arguments[0]))
+        if operation == KEY_OPERATION and not arguments:
+            return cls.public_key()
+        return None
+
+    @staticmethod
+    def probe(size: int) -> int:
+        """Writes `size` zero bytes to standard output; more than the cap is refused."""
+        if not 0 < size <= MAX_PROBE_BYTES:
+            sys.stderr.write("the probe size is out of range\n")
+            return REFUSED
+        out, left, block = sys.stdout.buffer, size, bytes(CHUNK)
+        while left:
+            take = min(left, CHUNK)
+            out.write(block[:take])
+            left -= take
+        out.flush()
+        return 0
+
+    @staticmethod
+    def public_key() -> int:
+        """Prints this box's pairing public key (`ssh-ed25519 AAAA...`), one line."""
+        path = Path("~/.ssh").expanduser() / f"{KEY_NAME}.pub"
+        try:
+            fields = path.read_text(encoding="utf-8").split()
+        except OSError:
+            fields = []
+        if len(fields) < MIN_FIELDS or fields[0] != KEY_TYPE:
+            sys.stderr.write("this box has no ed25519 pairing key\n")
+            return 1
+        sys.stdout.write(f"{fields[0]} {fields[1]}\n")
+        return 0
