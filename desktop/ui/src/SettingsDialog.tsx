@@ -15,6 +15,7 @@ import { chordOf, conflicts, keyLabel, KEYMAP, shortcutLabel, type KeyAction } f
 import { boardOn } from "./board";
 import { cleanAppearance, READABLE_FONT, type Appearance, type AppearanceColours, type Prefs } from "./prefs";
 import { useShownTheme, type ThemeChoice } from "./theme";
+import { PetPreview } from "./PetView";
 import type { Project } from "./protocol/v2/Project";
 import type { Thread } from "./protocol/v2/Thread";
 import { ExtensionsView } from "./ExtensionsView";
@@ -1122,6 +1123,7 @@ function Pets({ prefs, onChange, notice }: SettingsProps) {
     <>
       <h3>Mini &amp; Pets</h3>
       <p className="dialog-note">A small companion above your other windows that shows what the agent is doing: resting, working, waiting for you, done. Click it for a quick question or to open Ragon; drag it anywhere. Super+Alt+P shows or hides it.</p>
+      <PetPreview size={prefs.petSize} image={prefs.petImage} />
       <SettingCard>
         <SwitchRow title="Show the pet" note="Super+Alt+P shows or hides it." checked={prefs.petShown} onChange={(value) => onChange({ petShown: value })} />
         <SettingRow title="Size" note="How large the companion is.">

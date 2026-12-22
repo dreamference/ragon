@@ -186,4 +186,14 @@ describe("the look", () => {
     expect(rules).toMatch(/\.dialog\.ask-files \{[^}]*width: min\(640px/);
     expect(rules).not.toMatch(/(^|[}\n,])\s*\.ask-files\s*[{,]/);
   });
+  it("draws shortcut chips, menu rows, page tabs and the thread's rows at their sizes (tracker #977)", () => {
+    expect(rules).toMatch(/\nkbd \{[^}]*height: 20px;[^}]*font-family: var\(--font-ui\);[^}]*border-radius: 10px;[^}]*box-shadow: inset 0 0 0 1px/);
+    expect(rules).not.toMatch(/\nkbd \{[^}]*border-bottom-width/);
+    expect(rules).toMatch(/\.sidebar-toggle, \.nav-button \{ width: 28px; height: 28px;/);
+    for (const row of ["\\.menu > button", "\\.menu-row > button:first-child"]) expect(rules).toMatch(new RegExp(`\\n${row} \\{[^}]*min-height: 28px; padding: 5px 8px; line-height: 18px;`));
+    expect(rules).toMatch(/\.page \.review-scopes button \{ min-height: 36px; padding: 0 16px;/);
+    expect(rules).toMatch(/\.item\.user \{[^}]*max-width: 70%;[^}]*line-height: 24px;/);
+    expect(rules).toMatch(/\.markdown :not\(pre\) > code \{(?![^}]*border:)[^}]*border-radius: 6px; padding: 1px 6px;/);
+    expect(rules).toMatch(/\.worked-for \{[^}]*border-bottom-width: 1px;[^}]*line-height: 21px;/);
+  });
 });
