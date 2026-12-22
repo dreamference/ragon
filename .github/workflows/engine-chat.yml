@@ -25,13 +25,17 @@ jobs:
       - run: git submodule update --init --depth 1 ragon-engine
       # Keep the HTTP contract available when the server pin predates the harness.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        if: ${{ hashFiles('ragon-engine/tests/server/tiny_chat.py') == '' }}
         with:
           repository: dreamference/ragon-engine
-          ref: f17b7b45abb5b5d99fba1854f2e529846cf0f1f7
+          ref: 47e7a13690c055bb1409bcb3c6e29094028facf6
           path: chat-contract
           sparse-checkout: tests/server
           persist-credentials: false
       - run: cmake -S ragon-engine -B "$RUNNER_TEMP/tiny-build" -DRAGON_SERVE_MINI_HTTP=ON
       - run: cmake --build "$RUNNER_TEMP/tiny-build" --target ragon-serve --parallel 6
       - name: Serve the generated checkpoint and check the chat response
-        run: RAGON_SERVE_BIN="$RUNNER_TEMP/tiny-build/ragon-serve" python3 -m pytest -q chat-contract/tests/server/tiny_chat.py
+        run: |
+          contract=ragon-engine/tests/server/tiny_chat.py
+          if [[ ! -f "$contract" ]]; then contract=chat-contract/tests/server/tiny_chat.py; fi
+          RAGON_SERVE_BIN="$RUNNER_TEMP/tiny-build/ragon-serve" python3 -m pytest -q "$contract"
