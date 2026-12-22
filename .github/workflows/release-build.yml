@@ -535,6 +535,14 @@ jobs:
             CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target-standalone" \
               ~/.cargo/bin/cargo test --release --manifest-path "$src/$crate/Cargo.toml"
           done
+      - name: Test Night Shift CLI against the Rust automation store
+        run: |
+          src="$HOME/.cache/dreamference/ragon-codex/src/codex-rs/ragon"
+          export CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target-standalone"
+          ~/.cargo/bin/cargo build --release --manifest-path "$src/automations/Cargo.toml" --example night_cli_probe
+          export RAGON_NIGHT_CLI_PROBE="$CARGO_TARGET_DIR/release/examples/night_cli_probe"
+          test -x "$RAGON_NIGHT_CLI_PROBE"
+          RAGON_RELEASE_GATE=1 python -m pytest -q -rs tests/test_night_cli_real.py
       # Audit row 155: the desk PATH reaches a sandboxed shell. Without RAGON_SANDBOX_TEST the test above
       # returns ok having run nothing; here it runs against the ragon this job built, and the release
       # gate turns a missing binary or python3 into a failure.
