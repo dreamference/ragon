@@ -56,6 +56,12 @@ export interface PromptSource {
    */
   deskShellPath?(cwd: string, view: "files" | "code" | null): string | null;
   /**
+   * Whether the desktop app may switch browser use on for one thread: the user's own settings have
+   * it off, the launcher declared its server switched off (so no managed requirement forbids it),
+   * and the host says so. Without it, or in `ragon web`, the answer is no.
+   */
+  browserSwitchable?(): boolean;
+  /**
    * The workspace sandbox the policy writes on a repository thread's `turn/start` without Full
    * Access, as the thread would get it from `sandbox: "workspace-write"`: the user's
    * `[sandbox_workspace_write]`, with no network while the thread's air gap is on. Without it, or
@@ -126,6 +132,10 @@ export interface Policy {
   /** The `thread/start` field naming the window's own tools (the terminal's output, the preview's console); the policy writes their definitions as `dynamicTools`. */
   windowToolsField: string;
   bridgeWindowTools: ReadonlySet<string>;
+  /** The thread-opening field with which the desktop app asks for browser use for the thread. */
+  browserField: string;
+  /** The `config` a thread gets when the host allows the switch and the field is `true`. */
+  browserThreadConfig: Readonly<JsonObject>;
   windowTools: ReadonlyMap<string, unknown>;
   /** The desktop window's account messages to its main process (`desktopAccount`), each with the fields it carries and their kinds. */
   desktopAccount: ReadonlyMap<string, ReadonlyMap<string, AccountField>>;
@@ -237,6 +247,8 @@ export function parsePolicy(value: unknown): Policy {
     ),
     windowToolsField: string(value, "windowToolsField"),
     bridgeWindowTools: new Set(strings(value, "bridgeWindowTools")),
+    browserField: string(value, "browserField"),
+    browserThreadConfig: isObject(value.browserThreadConfig) ? value.browserThreadConfig : (() => { throw new Error("policy.json: `browserThreadConfig` must be an object"); })(),
     windowTools: new Map(Object.entries(isObject(value.windowTools) ? value.windowTools : (() => { throw new Error("policy.json: `windowTools` must be an object"); })()) as [string, unknown][]),
     desktopAccount: accountMessages(value.desktopAccount),
     adminActions: adminCatalogue(value.adminActions),
@@ -805,8 +817,21 @@ function vetThreadFields(policy: Policy, method: string, original: JsonObject, p
     }
     if (tools.length) params.dynamicTools = tools;
   }
+  // `@Browser` in Work's composer (BROWSER_USE §10.3): the host's own word, not the page's, decides
+  // whether the switch exists; at `on` and for managed requirements it never does.
+  let browser = false;
+  if (policy.browserField in params) {
+    const asked = params[policy.browserField];
+    delete params[policy.browserField];
+    if (typeof asked !== "boolean") throw new Error(`\`${policy.browserField}\` must be true or false`);
+    browser = asked;
+  }
   // At `on` the thread starts without plugins, whatever the page asked (`config` is dropped).
-  let config: JsonObject = prompts.airgappedOn(null) ? { ...policy.airgappedThreadConfig } : {};
+  let config: JsonObject = prompts.airgappedOn(null)
+    ? { ...policy.airgappedThreadConfig }
+    : browser && !prompts.isBridge() && !(policy.promptField in params) && prompts.browserSwitchable?.() === true
+      ? { ...policy.browserThreadConfig }
+      : {};
   // A resumed thread of a prompt with a config of its own is known by its folder's name.
   const resumedAs = existing === null ? undefined : promptOfFolder(policy, existing);
   if (resumedAs !== undefined) config = { ...config, ...policy.promptThreadConfig.get(resumedAs) };
@@ -910,6 +935,10 @@ export function vetOutgoing(message: unknown, pending: Set<string>, prompts: Pro
     const namesTools = isObject(object.params) && policy.windowToolsField in object.params;
     if (namesTools && !policy.promptOpeners.has(method)) {
       throw new Error(`window tools can only be named when a thread is started, not by ${method}`);
+    }
+    const namesBrowser = isObject(object.params) && policy.browserField in object.params;
+    if (namesBrowser && method !== "thread/start") {
+      throw new Error(`browser use can only be asked for when a thread is started, not by ${method}`);
     }
     if (policy.threadOpeners.has(method) && isObject(object.params)) {
       object.params = vetThreadParams(policy, method, object.params, prompts);
