@@ -103,6 +103,35 @@ def test_cli_decide_prints_staged_true_and_false(staged_files, capsys):
         )
 
 
+def test_cli_decide_excludes_a_release_candidate_of_the_pinned_version(staged_files, capsys):
+    _, pin_path = staged_files
+    assert stage.main(["--pin", str(pin_path), "decide", "--version", f"{VERSION}-rc.1"]) == 0
+    assert capsys.readouterr().out == "staged=false\n"
+
+
+def test_cli_decide_refuses_an_explicit_engine_ref_that_differs_from_the_pin(staged_files):
+    _, pin_path = staged_files
+    with pytest.raises(SystemExit, match="but the staged tarball is"):
+        stage.main(
+            ["--pin", str(pin_path), "decide", "--version", VERSION, "--engine-ref", "b" * 40]
+        )
+
+
+def test_cli_requires_a_subcommand(staged_files, capsys):
+    _, pin_path = staged_files
+    with pytest.raises(SystemExit) as exc_info:
+        stage.main(["--pin", str(pin_path)])
+    assert exc_info.value.code == 2
+    assert "the following arguments are required: cmd" in capsys.readouterr().err
+
+
+def test_cli_refuses_a_missing_pin(tmp_path):
+    pin_path = tmp_path / "missing.json"
+    with pytest.raises(FileNotFoundError) as exc_info:
+        stage.main(["--pin", str(pin_path), "decide", "--version", VERSION])
+    assert exc_info.value.filename == str(pin_path)
+
+
 def test_cli_fetch_refuses_a_version_the_pin_does_not_name(staged_files, tmp_path):
     _, pin_path = staged_files
     argv = [
