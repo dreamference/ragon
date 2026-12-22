@@ -49,7 +49,7 @@ pub const KIND_EXAMPLES: usize = 6;
 pub const FAMILY_EXAMPLES_MIN: usize = 2;
 
 /// The page files, by name.
-pub const FILES: [(&str, &str); 21] = [
+pub const FILES: [(&str, &str); 22] = [
     ("core", include_str!("../../prompts/admin-ask/core.md")),
     ("answer", include_str!("../../prompts/admin-ask/answer.md")),
     ("clarify", include_str!("../../prompts/admin-ask/clarify.md")),
@@ -63,6 +63,7 @@ pub const FILES: [(&str, &str); 21] = [
     ("invites", include_str!("../../prompts/admin-ask/invites.md")),
     ("keys", include_str!("../../prompts/admin-ask/keys.md")),
     ("messengers", include_str!("../../prompts/admin-ask/messengers.md")),
+    ("models", include_str!("../../prompts/admin-ask/models.md")),
     ("night", include_str!("../../prompts/admin-ask/night.md")),
     ("nodes", include_str!("../../prompts/admin-ask/nodes.md")),
     ("server", include_str!("../../prompts/admin-ask/server.md")),
