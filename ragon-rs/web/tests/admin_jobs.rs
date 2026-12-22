@@ -1177,6 +1177,7 @@ else:
     // Privileged Start/Restart (`server.start`) and `node.reboot` remain unavailable without root tickets.
     let start_inputs = json!({
         "noGate": false,
+        "noDraft": false,
         "tensorize": false,
         "noDiffusion": true,
         "enableAutoToolChoice": false,

@@ -1213,7 +1213,7 @@ async fn a_member_job_grey_reason_reaches_the_admin_page() {
 #[tokio::test]
 async fn every_request_writes_one_audit_line_with_no_secret_in_it() {
     let env = env("audit", true, &[]).await;
-    let start = json!({ "noGate": false, "tensorize": false, "noDiffusion": false, "enableAutoToolChoice": false, "hfToken": "hf_planted_secret", "model": "acme/model-1" });
+    let start = json!({ "noGate": false, "noDraft": false, "tensorize": false, "noDiffusion": false, "enableAutoToolChoice": false, "hfToken": "hf_planted_secret", "model": "acme/model-1" });
     *env.answer.lock().unwrap() = RunAnswer::Done { result: json!({ "ok": true, "once": { "key": "planted-once" }, "log": ["planted-log"] }) };
     let (status, body) = send(&env, &Spec::post("run", run_body(N1, "server.start", start, 1))).await;
     assert_eq!(status, StatusCode::OK);
