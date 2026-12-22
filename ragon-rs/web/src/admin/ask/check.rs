@@ -676,7 +676,11 @@ impl<'a> Reading<'a> {
         }
         for at in 0..parts.len() {
             let end = parts.get(at + 1).map_or(sentence.len(), |next| next.cut);
-            parts[at].text = sentence[parts[at].start.min(end)..end].trim();
+            // `start` stays where the text begins: values are cut out of the sentence by these offsets.
+            let start = parts[at].start.min(end);
+            let text = sentence[start..end].trim_start();
+            parts[at].start = end - text.len();
+            parts[at].text = text.trim_end();
         }
         parts
     }
@@ -749,6 +753,14 @@ impl<'a> Reading<'a> {
             && self.value(name).is_some_and(|value| gives_value(&words, value, self.kind(name), self.fleet))
         {
             return (HashMap::from([(name.as_str(), true)]), true);
+        }
+        // Another value in answer disagrees with the retry, and leaves what earlier turns said as it was.
+        if let [name] = asked
+            && let Some((name, _)) = self.declared.and_then(|declared| declared.get_key_value(name))
+            && self.value(name).is_some()
+            && self.answers_bare(name, &words)
+        {
+            return (HashMap::from([(name.as_str(), false)]), true);
         }
         let ends = SENTENCE.get_or_init(|| regex::Regex::new(r#""[^"]*"|[.!?]\s+|\n+"#).expect("sentence ends"));
         let (mut ours, mut requested, mut start) = (!asked.is_empty(), false, 0);
@@ -883,6 +895,22 @@ impl<'a> Reading<'a> {
         }
         let continues = !asked.is_empty() && (requested || !read.is_empty());
         (read, continues)
+    }
+
+    /// Whether `words` are nothing but a value for the input `name`, whatever the retry brought.
+    fn answers_bare(&self, name: &str, words: &str) -> bool {
+        let said = strip_any(unended(words), &["the"]);
+        if words.ends_with('?') || said.is_empty() || self.is_switch(name) || self.label(said).is_some() || self.confirms(said)
+            || ["no", "none", "nope", "never"].iter().any(|word| said.eq_ignore_ascii_case(word))
+            || !matches!(self.about(said, false), (About::Unclear, _, _))
+        {
+            return false;
+        }
+        match self.kind(name) {
+            "duration" => spoken_length(said).is_some(),
+            "time" => time_of_day(said).is_some(),
+            _ => !said.contains(char::is_whitespace),
+        }
     }
 
     fn confirms(&self, words: &str) -> bool {
@@ -1599,6 +1627,26 @@ mod tests {
         for words in ["Name omega.", "The user omega.", "omega.", "Not zeta.", "Name not zeta.", "The user is not zeta.", "zeta?", "Name zeta, not omega.", "Name zeta, name omega.", "Group zeta."] {
             let reply = stated_input_conversation("accounts", "node.user.remove", json!({ "name": "zeta" }), REMOVE_USER, words);
             assert_eq!(needs(&reply), ["name"], "{words}: {}", reply.body);
+        }
+    }
+
+    #[test]
+    fn review_443_another_value_in_answer_keeps_what_was_said_before() {
+        let data = json!({ "dataset": "lite", "validate": true });
+        let history = box_asked(SETUP, "Set up the benchmark with validation on.", &["dataset"]);
+        assert!(asks_for(SETUP, "dataset", &data, &history, "Full."));
+        assert!(!asks_for(SETUP, "validate", &data, &history, "Full."));
+        // A question is no answer, so nothing carries over it.
+        assert!(asks_for(SETUP, "validate", &data, &history, "Full?"));
+    }
+
+    #[test]
+    fn review_443_a_part_starts_where_its_text_does() {
+        let inputs = json!({});
+        let reading = Reading::new(Reference::installed(), &[], SETUP, &inputs);
+        let sentence = "Set up the benchmark,  \u{e9}t\u{e9} and \t \u{fc}ber,   \u{5348}";
+        for part in reading.parts(sentence) {
+            assert_eq!(sentence.get(part.start..part.start + part.text.len()), Some(part.text));
         }
     }
 
