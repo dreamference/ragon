@@ -7,6 +7,7 @@ import shlex
 import subprocess
 import sys
 from pathlib import Path
+from typing import NamedTuple
 
 import pytest
 from test_automation_run_one_real_app_server import StandIn
@@ -22,16 +23,67 @@ MEMORY = "fixture-project-memory"
 RULE = "fixture-project-rule"
 SKILL = "fixture-skill-description"
 HOOK = "fixture-project-hook"
-HOOK_COMMAND = "printf %s " + shlex.quote(
-    json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": HOOK}})
-)
+PLUGIN = "fixture-plugin-skill"
+DECOY = "decoy-"
 
 
-def approve_hook(binary: Path, project: Path) -> str:
+def write_claude_files(project: Path, home: Path, prefix: str = "") -> str:
+    """Write a repository with every kind of Claude Code file; return its hook command."""
+    project.mkdir()
+    subprocess.run(
+        ["git", "init", "-q", str(project)],
+        env={"PATH": os.defpath, "HOME": str(home), "GIT_CONFIG_NOSYSTEM": "1"},
+        check=True,
+    )
+    (project / "AGENTS.md").write_text(prefix + AGENTS + "\n")
+    (project / "CLAUDE.md").write_text(prefix + MEMORY + "\n")
+    rules = project / ".claude/rules/nested"
+    rules.mkdir(parents=True)
+    (rules / "project.md").write_text(prefix + RULE + "\n")
+    skill = project / f".claude/skills/{prefix}takeover-fixture"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text(
+        f"---\nname: {prefix}takeover-fixture\ndescription: {prefix}{SKILL}\n---\nUse it.\n"
+    )
+    output = {"hookEventName": "SessionStart", "additionalContext": prefix + HOOK}
+    script = project / ".claude/session-start"
+    script.write_text(
+        "#!/bin/sh\nprintf %s " + shlex.quote(json.dumps({"hookSpecificOutput": output})) + "\n"
+    )
+    script.chmod(0o755)
+    command = str(script)
+    # The launcher and shlex quote a longer command differently, and the approval covers the text.
+    assert shlex.quote(command) == command
+    (project / ".claude/settings.json").write_text(
+        json.dumps(
+            {"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": command}]}]}}
+        )
+    )
+    return command
+
+
+def install_plugin(home: Path, enabled: bool) -> None:
+    """Put a plugin on disk as Claude Code records it for the user."""
+    plugins = home / ".claude/plugins"
+    root = plugins / "cache/market/tools/1.0"
+    (root / ".claude-plugin").mkdir(parents=True)
+    (root / ".claude-plugin/plugin.json").write_text(json.dumps({"name": "tools"}))
+    (root / "skills/plugin-fixture").mkdir(parents=True)
+    (root / "skills/plugin-fixture/SKILL.md").write_text(
+        f"---\nname: plugin-fixture\ndescription: {PLUGIN}\n---\nUse it.\n"
+    )
+    record = {"tools@market": [{"scope": "user", "installPath": str(root), "version": "1.0"}]}
+    (plugins / "installed_plugins.json").write_text(json.dumps({"version": 2, "plugins": record}))
+    if enabled:
+        (home / ".claude/settings.json").write_text(
+            json.dumps({"enabledPlugins": {"tools@market": True}})
+        )
+
+
+def approve_hook(binary: Path, project: Path, hook: str) -> str:
     """Seed the exact native hook approval that a user saves in /hooks."""
     command = (
-        f"{shlex.quote(str(binary))} compat takeover-hook {os.fsencode(project).hex()} "
-        f"-- {shlex.quote(HOOK_COMMAND)}"
+        f"{shlex.quote(str(binary))} compat takeover-hook {os.fsencode(project).hex()} -- {hook}"
     )
     identity = {
         "event_name": "session_start",
@@ -41,22 +93,41 @@ def approve_hook(binary: Path, project: Path) -> str:
     return f'[hooks.state."/<session-flags>/config.toml:session_start:1:0"]\ntrusted_hash = "sha256:{digest}"\n'
 
 
+class Case(NamedTuple):
+    """One launch: the switch, what is approved, and which markers the model must be sent."""
+
+    mode: str
+    memory: bool = False
+    rule: bool = False
+    hook: bool = False
+    skill: bool = True
+    plugin: bool = False
+    trusted: bool = True
+    approved: bool = True
+    plugin_enabled: bool = True
+    elsewhere: bool = False
+
+
+ON = Case("on", memory=True, rule=True, hook=True, plugin=True)
+
+
 @pytest.mark.parametrize(
-    ("mode", "trusted", "approved", "expected"),
+    "case",
     [
-        ("on", True, True, (True, True, True, True)),
-        ("off", True, True, (False, False, False, True)),
-        ("absent", True, True, (False, False, False, True)),
-        ("repository-only", True, True, (False, False, False, True)),
-        ("explicit-off", True, True, (False, False, False, True)),
-        ("on", False, True, (True, False, False, False)),
-        ("on", True, False, (True, True, False, True)),
+        pytest.param(ON, id="on"),
+        pytest.param(Case("off"), id="off"),
+        pytest.param(Case("absent"), id="default"),
+        pytest.param(Case("repository-only"), id="local-opt-in"),
+        pytest.param(Case("explicit-off"), id="explicit-opt-out"),
+        pytest.param(
+            ON._replace(trusted=False, rule=False, hook=False, skill=False), id="untrusted"
+        ),
+        pytest.param(ON._replace(approved=False, hook=False), id="unapproved"),
+        pytest.param(ON._replace(plugin_enabled=False, plugin=False), id="plugin-not-enabled"),
+        pytest.param(ON._replace(elsewhere=True), id="other-directory"),
     ],
-    ids=["on", "off", "default", "local-opt-in", "explicit-opt-out", "untrusted", "unapproved"],
 )
-def test_native_session_reads_claude_files_at_the_configured_scope(
-    server, tmp_path, mode, trusted, approved, expected
-):
+def test_native_session_reads_claude_files_at_the_configured_scope(server, tmp_path, case):
     """Check the outbound prompt for instructions, rules, hook context and the skill catalogue."""
     binary = Path(os.environ["RAGON_BIN"]).resolve() if "RAGON_BIN" in os.environ else None
     if binary is None:
@@ -65,53 +136,38 @@ def test_native_session_reads_claude_files_at_the_configured_scope(
 
     home = tmp_path / "home"
     project = tmp_path / "project"
+    decoy = tmp_path / "decoy"
     config = home / ".config/dreamference/config.toml"
     config.parent.mkdir(parents=True)
     enabled = "[features]\nclaude_takeover = true\n"
-    if mode in {"on", "explicit-off"}:
+    if case.mode in {"on", "explicit-off"}:
         config.write_text(enabled)
-    elif mode == "off":
+    elif case.mode == "off":
         config.write_text("[features]\nclaude_takeover = false\n")
+
+    hook = write_claude_files(project, home)
+    write_claude_files(decoy, home, DECOY)
+    install_plugin(home, enabled=case.plugin_enabled)
+    if case.mode == "repository-only":
+        (project / "dreamference.toml").write_text(enabled)
 
     codex_home = home / ".ragon"
     codex_home.mkdir()
-    trust_level = "trusted" if trusted else "untrusted"
-    preferences = (
-        f"[projects.{json.dumps(str(project))}]\ntrust_level = {json.dumps(trust_level)}\n"
+    trust_level = "trusted" if case.trusted else "untrusted"
+    preferences = "".join(
+        f"[projects.{json.dumps(str(path))}]\ntrust_level = {json.dumps(level)}\n"
+        for path, level in ((project, trust_level), (decoy, "trusted"))
     )
-    if approved:
-        preferences += approve_hook(binary, project)
+    if case.approved:
+        preferences += approve_hook(binary, project, hook)
     (codex_home / "config.toml").write_text(preferences)
 
-    project.mkdir()
-    subprocess.run(
-        ["git", "init", "-q", str(project)],
-        env={"PATH": os.defpath, "HOME": str(home), "GIT_CONFIG_NOSYSTEM": "1"},
-        check=True,
-    )
-    if mode == "repository-only":
-        (project / "dreamference.toml").write_text(enabled)
-    (project / "AGENTS.md").write_text(AGENTS + "\n")
-    (project / "CLAUDE.md").write_text(MEMORY + "\n")
-    rules = project / ".claude/rules/nested"
-    rules.mkdir(parents=True)
-    (rules / "project.md").write_text(RULE + "\n")
-    skill = project / ".claude/skills/takeover-fixture"
-    skill.mkdir(parents=True)
-    (skill / "SKILL.md").write_text(
-        f"---\nname: takeover-fixture\ndescription: {SKILL}\n---\nUse the fixture.\n"
-    )
-    (project / ".claude/settings.json").write_text(
-        json.dumps(
-            {"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": HOOK_COMMAND}]}]}}
-        )
-    )
-
-    args = ["--compat", "off"] if mode == "explicit-off" else []
+    args = ["--compat", "off"] if case.mode == "explicit-off" else []
+    directory = ["-C", str(project)] if case.elsewhere else []
     address, port = server.server_address
     result = subprocess.run(
-        [str(binary), *args, "exec", "--sandbox", "read-only", "Reply pong."],
-        cwd=project,
+        [str(binary), *args, "exec", *directory, "--sandbox", "read-only", "Reply pong."],
+        cwd=decoy if case.elsewhere else project,
         env={
             "PATH": os.defpath,
             "HOME": str(home),
@@ -130,6 +186,17 @@ def test_native_session_reads_claude_files_at_the_configured_scope(
     assert result.returncode == 0, result.stderr[-4000:]
     assert StandIn.bodies, "launcher never submitted a model request"
     request = json.dumps(StandIn.bodies[-1])
+    # What the launcher said and saved, shown by pytest when a marker is wrong.
+    print(result.stderr[-3000:])
+    print((codex_home / "config.toml").read_text()[-3000:])
     assert AGENTS in request
-    for marker, present in zip((MEMORY, RULE, HOOK, SKILL), expected, strict=True):
+    assert DECOY not in request
+    wanted = {
+        MEMORY: case.memory,
+        RULE: case.rule,
+        HOOK: case.hook,
+        SKILL: case.skill,
+        PLUGIN: case.plugin,
+    }
+    for marker, present in wanted.items():
         assert (marker in request) == present, marker
