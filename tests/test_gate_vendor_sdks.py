@@ -1,0 +1,119 @@
+"""Both vendors' released SDKs, unmodified, against a real gate (RAGON_CLAUDE_API row CA1).
+
+The gate is the real node front; the engine behind it plays recorded answers. The Python SDKs are
+the `sdk` test extra, the TypeScript ones `tests/vendor_sdks` (`npm ci` there). Neither is in the
+node's own environment, so a machine without them skips; with `RAGON_REQUIRE_VENDOR_SDKS=1`, as in
+the workflow, a missing SDK fails instead.
+"""
+
+import importlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).parent / "fixtures"))
+from recorded_engine import MODEL, REPLY, WINDOW, completion
+from test_model_gate_claude import Gate
+
+KEY = "sk-ragon-test"
+ASK = [{"role": "user", "content": "ping"}]
+TYPESCRIPT = Path(__file__).parent / "vendor_sdks"
+
+
+def missing(what):
+    if os.environ.get("RAGON_REQUIRE_VENDOR_SDKS") == "1":
+        pytest.fail(f"{what} is not installed and RAGON_REQUIRE_VENDOR_SDKS is set")
+    pytest.skip(f"{what} is not installed")
+
+
+def sdk(name):
+    try:
+        return importlib.import_module(name)
+    except ImportError:
+        missing(f"the Python package {name}")
+
+
+@pytest.fixture
+def gate(tmp_path):
+    running = Gate(tmp_path / "gate")
+    # The stub behind the credential check: this test is about the shapes, not the sign-in.
+    running.service.auth.check = signed_in
+    yield running
+    running.stop()
+
+
+async def signed_in(head, method, path, headers):
+    return {"verdict": "serve", "user": "t-alice", "sub": "u1", "credentialed": True}
+
+
+def test_the_anthropic_python_sdk(gate):
+    anthropic = sdk("anthropic")
+    client = anthropic.Anthropic(
+        base_url=f"http://127.0.0.1:{gate.port}", api_key=KEY, max_retries=0, timeout=20
+    )
+    message = client.messages.create(model="claude-opus-5-6", max_tokens=64, messages=ASK)
+    assert isinstance(message, anthropic.types.Message)
+    assert (message.content[0].text, message.stop_reason, message.model) == (
+        REPLY,
+        "end_turn",
+        MODEL,
+    )
+    assert (message.usage.input_tokens, message.usage.cache_read_input_tokens) == (4, 8)
+    assert message._request_id.startswith("req_")
+    # The answer goes back in as the next turn, as an SDK loop sends it.
+    turns = [*ASK, message.to_param(), {"role": "user", "content": "again"}]
+    client.messages.create(model=MODEL, max_tokens=64, messages=turns)
+    assert gate.engine.generated[-1]["messages"][1] == {"role": "assistant", "content": REPLY}
+
+    names = [model.id for model in client.models.list(limit=1)]  # pages by itself
+    assert names[0] == MODEL and len(names) > 1
+    model = client.models.retrieve("claude-opus-5-6")
+    assert (model.max_input_tokens, model.lifecycle) == (WINDOW, "active")
+    assert model.capabilities.structured_outputs.supported is True
+    assert model.capabilities.effort.max.supported is False
+
+    gate.engine.queue(completion(matched_stop="END"))
+    message = client.messages.create(
+        model=MODEL, max_tokens=64, messages=ASK, stop_sequences=["END"]
+    )
+    assert (message.stop_reason, message.stop_sequence) == ("stop_sequence", "END")
+    with pytest.raises(anthropic.NotFoundError) as error:
+        client.messages.create(model="nope", max_tokens=64, messages=ASK)
+    assert error.value.body["error"]["type"] == "not_found_error"
+
+
+def test_the_openai_python_sdk(gate):
+    openai = sdk("openai")
+    client = openai.OpenAI(
+        base_url=f"http://127.0.0.1:{gate.port}/v1", api_key=KEY, max_retries=0, timeout=20
+    )
+    reply = client.chat.completions.create(model=MODEL, messages=ASK)
+    assert (reply.choices[0].message.content, reply.choices[0].finish_reason) == (REPLY, "stop")
+    assert MODEL in [model.id for model in client.models.list()]
+
+
+def test_both_typescript_sdks(gate):
+    node = shutil.which("node")
+    if node is None or not (TYPESCRIPT / "node_modules").is_dir():
+        missing("the TypeScript SDKs (npm ci in tests/vendor_sdks)")
+    run = subprocess.run(
+        [node, "plain.mjs", f"http://127.0.0.1:{gate.port}", KEY, MODEL],
+        cwd=TYPESCRIPT,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert run.returncode == 0, run.stderr[-2000:]
+    read = json.loads(run.stdout)
+    claude = read["anthropic"]
+    assert (claude["text"], claude["stop"], claude["model"]) == (REPLY, "end_turn", MODEL)
+    assert (claude["usage"]["input_tokens"], claude["usage"]["output_tokens"]) == (4, 3)
+    assert claude["request"].startswith("req_") and claude["one"] == MODEL
+    assert claude["models"][0] == MODEL and len(claude["models"]) > 1
+    assert claude["refused"]["typed"] is True and claude["refused"]["status"] == 404
+    assert read["openai"] == {"text": REPLY, "finish": "stop"}

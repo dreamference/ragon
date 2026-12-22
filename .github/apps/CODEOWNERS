@@ -1000,4 +1000,6 @@
 /tests/test_ragon_removed_commands.py             @dreamference/quality
 /tests/test_install_ps1_binary_checksum.py        @dreamference/quality
 /tests/test_model_gate_claude.py                 @dreamference/nodes @dreamference/models
+/tests/test_gate_vendor_sdks.py                  @dreamference/nodes @dreamference/models
+/tests/vendor_sdks/                              @dreamference/nodes @dreamference/models
 /tests/fixtures/recorded_engine.py               @dreamference/nodes @dreamference/models
