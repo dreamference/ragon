@@ -92,10 +92,12 @@ fn linux_lan_kind(links: &Value, name: &str) -> bool {
             return false;
         }
         match link["linkinfo"]["info_kind"].as_str() {
-            None | Some("bridge" | "openvswitch" | "veth" | "dsa") => true,
+            None | Some("veth" | "dsa") => true,
+            // OVS can forward to userspace ports that do not appear in the link dump.
+            Some("openvswitch") => false,
             // These only relabel another device's traffic: that device decides.
             Some("vlan" | "macvlan" | "ipvlan") => link["link"].as_str().is_some_and(|parent| accepted(links, parent, depth - 1)),
-            Some("bond" | "team") => {
+            Some("bridge" | "bond" | "team") => {
                 let mut members = links.iter().filter(|member| member["master"] == name).peekable();
                 members.peek().is_some() && members.all(|member| member["ifname"].as_str().is_some_and(|member| accepted(links, member, depth - 1)))
             }
@@ -118,22 +120,31 @@ fn macos_route(text: &str) -> Option<Route> {
 /// of `/sbin/ifconfig NAME`, read only for the devices that stand on others.
 #[cfg(any(test, target_os = "macos"))]
 fn macos_lan_kind(name: &str, ifconfig: &dyn Fn(&str) -> Option<String>) -> bool {
-    let driver = name.trim_end_matches(|c: char| c.is_ascii_digit());
-    if driver == name {
-        return false;
+    fn accepted(name: &str, ifconfig: &dyn Fn(&str) -> Option<String>, depth: u8) -> bool {
+        let driver = name.trim_end_matches(|c: char| c.is_ascii_digit());
+        if depth == 0 || driver == name {
+            return false;
+        }
+        let below = |key: &str| {
+            ifconfig(name).is_some_and(|text| {
+                let mut devices = text.lines().filter_map(|line| line.split_once(key)).flat_map(|(_, devices)| devices.split_whitespace()).peekable();
+                devices.peek().is_some() && devices.all(|device| accepted(device, ifconfig, depth - 1))
+            })
+        };
+        match driver {
+            "en" | "vmnet" => true,
+            "vlan" => below("parent interface:"),
+            "bond" => below("bond interfaces:"),
+            "bridge" => ifconfig(name).is_some_and(|text| {
+                let mut members = text.lines().filter_map(|line| line.trim_start().strip_prefix("member:")).peekable();
+                members.peek().is_some() && members.all(|member| {
+                    member.split_whitespace().next().is_some_and(|device| accepted(device, ifconfig, depth - 1))
+                })
+            }),
+            _ => false,
+        }
     }
-    let below = |key: &str| {
-        ifconfig(name).is_some_and(|text| {
-            let mut devices = text.lines().filter_map(|line| line.split_once(key)).flat_map(|(_, devices)| devices.split_whitespace()).peekable();
-            devices.peek().is_some() && devices.all(|device| device.trim_end_matches(|c: char| c.is_ascii_digit()) == "en")
-        })
-    };
-    match driver {
-        "en" | "bridge" | "vmnet" => true,
-        "vlan" => below("parent interface:"),
-        "bond" => below("bond interfaces:"),
-        _ => false,
-    }
+    accepted(name, ifconfig, 8)
 }
 
 /// The parts of a Windows `MIB_IF_ROW2` that tell a VPN adapter from the local network.
@@ -163,6 +174,20 @@ fn windows_lan_kind(adapter: &WindowsAdapter) -> bool {
     matches!(adapter.if_type, ETHERNET | WIFI)
         && adapter.tunnel_type == 0
         && (adapter.hardware || SWITCHES.iter().any(|switch| adapter.description.starts_with(switch)))
+}
+
+/// Read route details only for the interface selected by the unrestricted Windows lookup.
+#[cfg(any(test, windows))]
+fn windows_route(interfaces: &[Interface], selected: u32, details: impl FnOnce(u32) -> Option<(u32, bool)>) -> Option<Route> {
+    if selected == 0 {
+        return None;
+    }
+    let (index, gateway) = details(selected)?;
+    if index != selected {
+        return None;
+    }
+    let device = interfaces.iter().find(|i| i.index == Some(index))?.name.clone();
+    Some(Route { device, gateway })
 }
 
 // ---- asking the system ---------------------------------------------------------------------------
@@ -244,8 +269,8 @@ mod system {
 #[cfg(windows)]
 mod system {
     use super::*;
-    use windows_sys::Win32::NetworkManagement::IpHelper::{GetBestRoute2, GetIfEntry2, MIB_IF_ROW2, MIB_IPFORWARD_ROW2};
-    use windows_sys::Win32::Networking::WinSock::{AF_INET, AF_INET6, SOCKADDR_INET};
+    use windows_sys::Win32::NetworkManagement::IpHelper::{GetBestInterfaceEx, GetBestRoute2, GetIfEntry2, MIB_IF_ROW2, MIB_IPFORWARD_ROW2};
+    use windows_sys::Win32::Networking::WinSock::{AF_INET, AF_INET6, AF_UNSPEC, SOCKADDR_INET};
 
     pub(super) fn interfaces() -> Option<Vec<Interface>> {
         if_addrs::get_if_addrs().ok()
@@ -264,22 +289,59 @@ mod system {
                 to.Ipv6.sin6_addr.u.Byte = ip.octets();
             }
         }
-        // SAFETY: the address is an initialized sockaddr of its family, and the outputs live through
-        // the call.
-        let status = unsafe { GetBestRoute2(std::ptr::null(), 0, std::ptr::null(), &to, 0, &mut row, &mut source) };
-        if status != 0 {
+        let mut selected = 0;
+        // SAFETY: the address is a fully initialized sockaddr of its family; selected is writable.
+        if unsafe { GetBestInterfaceEx((&to as *const SOCKADDR_INET).cast(), &mut selected) } != 0 {
             return None;
         }
-        // SAFETY: the family says which member of the union the system filled in.
-        let gateway = unsafe {
-            match row.NextHop.si_family {
-                AF_INET => row.NextHop.Ipv4.sin_addr.S_un.S_addr != 0,
-                AF_INET6 => row.NextHop.Ipv6.sin6_addr.u.Byte != [0; 16],
-                _ => return None,
+        windows_route(interfaces, selected, |index| {
+            // SAFETY: index comes from IP Helper, the input sockaddr is initialized and both
+            // outputs are writable for the duration of the call.
+            let status = unsafe { GetBestRoute2(std::ptr::null(), index, std::ptr::null(), &to, 0, &mut row, &mut source) };
+            if status != 0 {
+                return None;
             }
-        };
-        let device = interfaces.iter().find(|i| i.index == Some(row.InterfaceIndex))?.name.clone();
-        Some(Route { device, gateway })
+            Some((row.InterfaceIndex, has_gateway(&row.NextHop)?))
+        })
+    }
+
+    fn has_gateway(next_hop: &SOCKADDR_INET) -> Option<bool> {
+        // SAFETY: SOCKADDR_INET starts with the family in all layouts. For AF_UNSPEC the
+        // all-zero sentinel has no active family. The IPv6 layout covers the whole union.
+        unsafe {
+            match next_hop.si_family {
+                AF_INET => Some(next_hop.Ipv4.sin_addr.S_un.S_addr != 0),
+                AF_INET6 => Some(next_hop.Ipv6.sin6_addr.u.Byte != [0; 16]),
+                AF_UNSPEC if next_hop.Ipv6.sin6_port == 0
+                    && next_hop.Ipv6.sin6_flowinfo == 0
+                    && next_hop.Ipv6.sin6_addr.u.Byte == [0; 16]
+                    && next_hop.Ipv6.Anonymous.sin6_scope_id == 0 =>
+                {
+                    Some(false)
+                }
+                _ => None,
+            }
+        }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn windows_next_hop_accepts_only_valid_on_link_sentinels() {
+        // Every field starts at zero; AF_UNSPEC is the untagged on-link sentinel.
+        let mut hop: SOCKADDR_INET = unsafe { std::mem::zeroed() };
+        assert_eq!(has_gateway(&hop), Some(false));
+        hop.Ipv4.sin_addr.S_un.S_addr = u32::from_ne_bytes([192, 168, 1, 1]);
+        assert_eq!(has_gateway(&hop), None, "untagged nonzero next hop");
+        hop.Ipv4.sin_family = AF_INET;
+        assert_eq!(has_gateway(&hop), Some(true));
+        hop.Ipv4.sin_addr.S_un.S_addr = 0;
+        assert_eq!(has_gateway(&hop), Some(false));
+
+        hop.Ipv6.sin6_family = AF_INET6;
+        hop.Ipv6.sin6_addr.u.Byte = [0; 16];
+        assert_eq!(has_gateway(&hop), Some(false));
+        hop.Ipv6.sin6_addr.u.Byte = "fd00:1::1".parse::<std::net::Ipv6Addr>().unwrap().octets();
+        assert_eq!(has_gateway(&hop), Some(true));
     }
 
     pub(super) fn is_lan_kind(interface: &Interface) -> bool {
@@ -434,8 +496,6 @@ mod tests {
             on(device("tap1", "ether", "tun"), "master", "bond1"),
             {"ifname": "ppp0", "link_type": "ppp"},
             {"ifname": "odd0"},
-            device("br0", "ether", "bridge"),
-            device("ovs0", "ether", "openvswitch"),
             device("veth0", "ether", "veth"),
             device("bond0", "ether", "bond"),
             device("bond1", "ether", "bond"),
@@ -451,13 +511,32 @@ mod tests {
             device("gre0", "ether", "gretap"),
             device("new0", "ether", "something-new"),
         ]);
-        for name in ["eth0", "br0", "ovs0", "veth0", "bond0", "vlan0"] {
+        for name in ["eth0", "veth0", "bond0", "vlan0"] {
             assert!(linux_lan_kind(&links, name), "{name}");
         }
         for name in ["tap0", "tun0", "wg0", "vxlan0", "gre0", "new0", "ppp0", "odd0", "bond1", "bond2", "vlan1", "vlan2", "vlan3", "absent"] {
             assert!(!linux_lan_kind(&links, name), "{name}");
         }
         assert!(!linux_lan_kind(&Value::Null, "eth0"));
+    }
+
+    #[test]
+    fn linux_bridge_requires_known_lan_members() {
+        let mut links = json!([
+            {"ifname": "br0", "link_type": "ether", "linkinfo": {"info_kind": "bridge"}},
+            {"ifname": "veth0", "link_type": "ether", "master": "br0", "linkinfo": {"info_kind": "veth"}},
+            {"ifname": "tap0", "link_type": "ether", "linkinfo": {"info_kind": "tun"}},
+            {"ifname": "empty0", "link_type": "ether", "linkinfo": {"info_kind": "bridge"}},
+            {"ifname": "ovs0", "link_type": "ether", "linkinfo": {"info_kind": "openvswitch"}},
+            {"ifname": "vlan0", "link_type": "ether", "link": "br0", "linkinfo": {"info_kind": "vlan"}}
+        ]);
+        assert!(linux_lan_kind(&links, "br0"), "plain bridge");
+        assert!(linux_lan_kind(&links, "vlan0"), "VLAN over a plain bridge");
+        links[2]["master"] = json!("br0");
+        assert!(!linux_lan_kind(&links, "br0"), "bridge with a TAP member");
+        assert!(!linux_lan_kind(&links, "vlan0"), "VLAN over a bridge with a TAP member");
+        assert!(!linux_lan_kind(&links, "empty0"), "bridge without visible members");
+        assert!(!linux_lan_kind(&links, "ovs0"), "opaque userspace switch");
     }
 
     #[test]
@@ -480,10 +559,27 @@ mod tests {
             "bond0" => Some("bond0: flags=8843<UP>\n\tbond interfaces: en1 en2\n".to_string()),
             _ => None,
         };
-        for name in ["en0", "en12", "bridge100", "vmnet8", "vlan0", "bond0"] {
+        for name in ["en0", "en12", "vmnet8", "vlan0", "bond0"] {
             assert!(macos_lan_kind(name, &ifconfig), "{name}");
         }
         for name in ["utun4", "ipsec0", "ppp0", "tap0", "feth0", "gif0", "awdl0", "vlan1", "vlan2", "vlan3", "bond1", "en", "new0", ""] {
+            assert!(!macos_lan_kind(name, &ifconfig), "{name}");
+        }
+    }
+
+    #[test]
+    fn macos_bridge_requires_known_lan_members() {
+        let ifconfig = |name: &str| match name {
+            "bridge0" => Some("bridge0: flags=8863<UP>\n\tmember: en0 flags=3<LEARNING,DISCOVER>\n"),
+            "bridge1" => Some("bridge1: flags=8863<UP>\n\tmember: en0 flags=3<LEARNING,DISCOVER>\n\tmember: feth0 flags=3<LEARNING,DISCOVER>\n"),
+            "bridge2" => Some("bridge2: flags=8863<UP>\n\tmember: en0 flags=3<LEARNING,DISCOVER>\n\tmember:\n"),
+            "bridge3" => Some("bridge3: flags=8863<UP>\n"),
+            "bridge4" => Some("bridge4: flags=8863<UP>\n\tmember: bridge4 flags=3<LEARNING,DISCOVER>\n"),
+            "vlan0" => Some("vlan0: flags=8843<UP>\n\tvlan: 5 parent interface: bridge1\n"),
+            _ => None,
+        }.map(str::to_string);
+        assert!(macos_lan_kind("bridge0", &ifconfig), "plain bridge");
+        for name in ["bridge1", "bridge2", "bridge3", "bridge4", "bridge5", "vlan0"] {
             assert!(!macos_lan_kind(name, &ifconfig), "{name}");
         }
     }
@@ -496,6 +592,34 @@ mod tests {
         assert!(macos_route(&text("      flags: <UP,GATEWAY,DONE,STATIC>\n")).unwrap().gateway);
         assert!(macos_route(&text("")).is_none());
         assert!(macos_route("route: writing to routing socket: not in table\n").is_none());
+    }
+
+    #[test]
+    fn windows_route_details_must_match_the_selected_interface() {
+        let mut interfaces = machine();
+        for interface in &mut interfaces {
+            interface.index = match interface.name.as_str() {
+                "lan" => Some(12),
+                "vpn" => Some(23),
+                _ => None,
+            };
+        }
+        let accepts = |ip: &str, selected, row: Option<(u32, bool)>| {
+            judge(ip.parse().unwrap(), &interfaces, |_| {
+                windows_route(&interfaces, selected, |requested| {
+                    assert_eq!(requested, selected);
+                    row
+                })
+            }, |interface| interface.name == "lan")
+        };
+        for ip in ["192.168.1.3", "fd00:1::3"] {
+            assert!(accepts(ip, 12, Some((12, false))), "on-link: {ip}");
+            assert!(!accepts(ip, 12, Some((12, true))), "routed: {ip}");
+            assert!(!accepts(ip, 23, Some((23, false))), "diverted: {ip}");
+            assert!(!accepts(ip, 23, Some((12, false))), "route disagrees with selected interface: {ip}");
+            assert!(!accepts(ip, 0, Some((12, false))), "missing interface: {ip}");
+            assert!(!accepts(ip, 12, None), "missing route: {ip}");
+        }
     }
 
     #[test]
