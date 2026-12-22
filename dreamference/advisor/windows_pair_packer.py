@@ -10,17 +10,16 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
 from dreamference.advisor.manifest_entry import ManifestEntry
-from dreamference.advisor.packed_advisor_source import FORMAT, PackedAdvisorSource
+from dreamference.advisor.packed_advisor_source import FORMAT, MANIFEST, PackedAdvisorSource
 from dreamference.advisor.store import ModelStore
 from dreamference.advisor.windows_pair_plan import CUT, LAYERS
-from dreamference.advisor.windows_pair_storage import WindowsPairStorage
+from dreamference.advisor.windows_pair_storage import MATRIX_RANK, WindowsPairStorage
 
 if TYPE_CHECKING:
     import torch
 
 TARGET_LAYER: Final = re.compile(r"model\.language_model\.layers\.(\d+)\.")
 EMBEDDING: Final = "model.language_model.embed_tokens.weight"
-MATRIX_RANK: Final = 2
 SHARD_BYTES: Final = 64 << 20
 CONFIG: Final = "config.json"
 GENERATION_CONFIG: Final = "generation_config.json"
@@ -34,6 +33,7 @@ class WindowsPairPacker:
         self._folder = folder
         self._entries: list[ManifestEntry] = []
         self._seen: set[str] = set()
+        self._added: set[str] = set()
         self._tensors: tuple[dict[str, Any], dict[str, Any]] = ({}, {})
 
     @staticmethod
@@ -67,9 +67,11 @@ class WindowsPairPacker:
         with safe_open(self._folder / name, framework="pt", device="cpu") as shard:
             for key in tensors:
                 part = shard.get_slice(key)
-                self._tensors[half].setdefault(key, {}).update(
-                    file=name, dtype=part.get_dtype(), shape=part.get_shape()
-                )
+                dtype, shape = part.get_dtype(), part.get_shape()
+                tensor = {"file": name, "dtype": dtype, "shape": shape}
+                if scales := WindowsPairStorage.scales(key, dtype, shape):
+                    tensor["scales"] = list(scales)
+                self._tensors[half][key] = tensor
         self._add(name, half)
         tensors.clear()
 
@@ -91,7 +93,7 @@ class WindowsPairPacker:
                 packed = {name: tensor}
                 if tensor.dtype == torch.bfloat16 and tensor.ndim == MATRIX_RANK:
                     packed = WindowsPairStorage.encode(name, tensor)
-                    self._tensors[half][name] = {"scales": [key for key in packed if key != name]}
+                    self._added |= packed.keys() - {name}
                 size = sum(t.numel() * t.element_size() for t in packed.values())
                 batch = batches[half]
                 if batch and sizes[half] + size > SHARD_BYTES:
@@ -105,9 +107,11 @@ class WindowsPairPacker:
 
     def _finish(self, source: Path) -> str:
         """Add the configuration, the stage indexes and the manifest; return its digest."""
+        PackedAdvisorSource.json_object(source / CONFIG)
         shutil.copyfile(source / CONFIG, self._folder / CONFIG)
         self._add(CONFIG, None)
         if (source / GENERATION_CONFIG).exists():
+            PackedAdvisorSource.json_object(source / GENERATION_CONFIG)
             shutil.copyfile(source / GENERATION_CONFIG, self._folder / GENERATION_CONFIG)
             self._add(GENERATION_CONFIG, None)
         written = PackedAdvisorSource(self._folder)
@@ -122,8 +126,8 @@ class WindowsPairPacker:
             "cuts": [CUT],
             "files": [asdict(entry) for entry in self._entries],
         }
-        (self._folder / "manifest.json").write_bytes(json.dumps(manifest, sort_keys=True).encode())
-        return ModelStore.manifest_digest(self._entries)
+        (self._folder / MANIFEST).write_bytes(json.dumps(manifest, sort_keys=True).encode())
+        return ModelStore.manifest_digest(written.manifest())
 
     @classmethod
     def _sources(cls, source: Path) -> tuple[list[Path], set[str] | None]:
@@ -131,17 +135,17 @@ class WindowsPairPacker:
         index = source / "model.safetensors.index.json"
         if not index.exists():
             return shards, None
-        weights = json.loads(index.read_bytes()).get("weight_map")
-        if not isinstance(weights, dict) or set(weights.values()) != {p.name for p in shards}:
+        weights = PackedAdvisorSource.json_object(index).get("weight_map")
+        if not isinstance(weights, dict) or not all(isinstance(v, str) for v in weights.values()):
+            raise ValueError(f"{index.name} must map each tensor to a shard name")
+        if set(weights.values()) != {p.name for p in shards}:
             raise ValueError("the checkpoint shards do not match the index")
         return shards, {name for name in weights if cls._half(name) is not None}
 
     def _reject_reserved(self) -> None:
         """A scale the pack adds must not take the name of a tensor the checkpoint already has."""
-        for half in self._tensors:
-            for tensor in half.values():
-                if taken := self._seen.intersection(tensor.get("scales", ())):
-                    raise ValueError(f"reserved tensor name: {min(taken)}")
+        if taken := self._added & self._seen:
+            raise ValueError(f"reserved tensor name: {min(taken)}")
 
     @classmethod
     def pack(cls, source: Path, destination: Path) -> str:
@@ -151,6 +155,8 @@ class WindowsPairPacker:
             FileExistsError: The destination is already there.
             ValueError: The checkpoint is incomplete or holds a tensor that cannot be packed.
         """
+        from safetensors import SafetensorError
+
         if destination.exists():
             raise FileExistsError(destination)
         sources, indexed_targets = cls._sources(source)
@@ -159,7 +165,10 @@ class WindowsPairPacker:
             folder.mkdir()
             packer = cls(folder)
             for shard in sources:
-                packer._shard(shard)
+                try:
+                    packer._shard(shard)
+                except SafetensorError as error:
+                    raise ValueError(f"{shard.name}: {error}") from error
             packer._reject_reserved()
             if indexed_targets is not None and packer._seen != indexed_targets:
                 raise ValueError("the target tensors do not match the checkpoint index")
