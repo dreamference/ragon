@@ -472,6 +472,110 @@ fn on_windows_the_private_folders_stop_inheriting_the_job_accounts_read() {
 }
 
 #[test]
+fn decode_takes_padded_and_unpadded_url_safe_base64_and_names_what_is_wrong() {
+    let value = json!({"id": ID, "task": "t"});
+    let raw = value.to_string();
+    let padded = base64::engine::general_purpose::URL_SAFE.encode(&raw);
+    let unpadded = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&raw);
+    assert_eq!(decode(&padded), Ok(value.clone()));
+    assert_eq!(decode(&unpadded), Ok(value.clone()));
+    // Surrounding whitespace (a trailing newline from a shell) is trimmed.
+    assert_eq!(decode(&format!("  {unpadded}\n")), Ok(value));
+    assert_eq!(decode("%%%"), Err("the request is not base64".to_string()));
+    // Standard-alphabet characters are not URL-safe base64.
+    assert_eq!(decode("+/+/"), Err("the request is not base64".to_string()));
+    let text = base64::engine::general_purpose::URL_SAFE.encode("not json");
+    assert_eq!(decode(&text), Err("the request is not JSON".to_string()));
+}
+
+#[test]
+fn a_cancel_leaves_only_a_task_that_has_not_finished_changed() {
+    assert_eq!(cancelled("queued"), "cancelled");
+    assert_eq!(cancelled("interrupted"), "cancelled");
+    assert_eq!(cancelled("running"), "cancel-requested");
+    for finished in ["done", "failed", "cancelled", "cancel-requested", ""] {
+        assert_eq!(cancelled(finished), finished);
+    }
+}
+
+#[test]
+fn a_task_sent_again_is_matched_on_base_task_and_sender_and_answered_with_its_status() {
+    let base = "a".repeat(40);
+    let sent = |sender: &str, task: &str, base: &str| {
+        json!({"id": ID, "base": base, "task": task, "remote": {"sender": sender}, "status": "running"})
+    };
+    let existing = sent("node-a", "do it", &base);
+    assert_eq!(held(&existing, &sent("node-a", "do it", &base)), Ok(json!({"status": "running", "note": "this node already holds it"})));
+    // A record with no status answers "queued".
+    let mut bare = existing.clone();
+    bare["status"] = json!("");
+    assert_eq!(held(&bare, &sent("node-a", "do it", &base)).map(|reply| reply["status"].clone()), Ok(json!("queued")));
+    bare.as_object_mut().map(|map| map.remove("status"));
+    assert_eq!(held(&bare, &sent("node-a", "do it", &base)).map(|reply| reply["status"].clone()), Ok(json!("queued")));
+    // Each of the three keys alone makes it another task under the same id.
+    for other in [sent("node-b", "do it", &base), sent("node-a", "other", &base), sent("node-a", "do it", &"b".repeat(40))] {
+        let error = held(&existing, &other).expect_err("another task under the same id");
+        assert!(error.contains(&format!("a task {ID} already exists on this node")), "{error}");
+    }
+}
+
+#[test]
+fn the_submit_note_says_whether_the_node_starts_it_now_or_in_its_next_window() {
+    let (places, _) = node("note");
+    let (start, end, text) = window(&places);
+    let in_note = window_note(&places, start);
+    assert!(in_note.starts_with("this node's night run starts it within a minute"), "{in_note}");
+    assert!(in_note.contains(&text), "{in_note}");
+    // One minute before the start is outside (the end is exclusive, the window is half-open).
+    let before = start - chrono::TimeDelta::minutes(1);
+    if !inside(before, start, end) {
+        let out_note = window_note(&places, before);
+        assert!(out_note.starts_with("outside this node's window"), "{out_note}");
+        assert!(out_note.contains(&text), "{out_note}");
+    }
+    assert!(!inside(end, start, end) || start > end, "the end of a window is not inside it");
+}
+
+#[test]
+fn check_fills_defaults_and_clips_what_the_sender_wrote() {
+    let (places, base) = node("defaults");
+    // No author, no sender name, an empty test command: the node's defaults and a null test.
+    let mut bare = request(ID, &base, "task text");
+    bare["author"] = json!({});
+    bare["sender_name"] = json!("");
+    bare["test"] = json!("");
+    let record = check(&places, &bare).expect("accepted");
+    assert_eq!(record["author"], json!({"name": "Ragon Night Shift", "email": "ragon-night@localhost"}));
+    assert_eq!(record["history"][0]["note"], "from ?");
+    assert!(record["test"].is_null(), "{record}");
+    assert_eq!(record["status"], "queued");
+    assert_eq!(record["attempts"], 0);
+    assert_eq!(record["nudges"], 0);
+    // A request without an `author` object at all is the same.
+    let mut none = request(ID, &base, "task text");
+    none.as_object_mut().map(|map| map.remove("author"));
+    assert_eq!(check(&places, &none).expect("accepted")["author"]["name"], "Ragon Night Shift");
+
+    // Long names are clipped by characters (not bytes), a test command is kept.
+    let mut long = request(ID, &base, "task text");
+    long["author"] = json!({"name": "é".repeat(150), "email": "e".repeat(300)});
+    long["sender"] = json!("s".repeat(150));
+    long["sender_name"] = json!("n".repeat(150));
+    long["test"] = json!("cargo test");
+    let record = check(&places, &long).expect("accepted");
+    assert_eq!(record["author"]["name"].as_str().map(|s| s.chars().count()), Some(100));
+    assert_eq!(record["author"]["email"].as_str().map(str::len), Some(200));
+    assert_eq!(record["remote"]["sender"].as_str().map(str::len), Some(100));
+    assert_eq!(record["remote"]["sender_name"].as_str().map(str::len), Some(100));
+    assert_eq!(record["history"][0]["note"].as_str().map(str::len), Some("from ".len() + 80));
+    assert_eq!(record["test"], "cargo test");
+    // An air-gap level that is exactly "off" passes; a missing one passes too.
+    let mut missing = request(ID, &base, "task text");
+    missing.as_object_mut().map(|map| map.remove("airgapped"));
+    assert!(check(&places, &missing).is_ok());
+}
+
+#[test]
 fn a_request_is_read_with_or_without_base64_padding_and_url_safe_letters() {
     // A sender that strips the padding (or a shell that mangles `=`) must still be understood.
     let value = json!({"id": ID, "task": "??>>~~ é!"});
