@@ -1,5 +1,5 @@
-//! `run` with `[features] node_health` on and off: the real loop, with a stand-in for `ssh` and for
-//! the pairing's Python program.
+//! `run` with `[features] node_health` on and off: the real loop, with a stand-in for `ssh`, for
+//! `systemctl`, so that no service of this machine is touched, and for the pairing's Python program.
 #![cfg(unix)]
 
 use std::os::unix::fs::PermissionsExt;
@@ -44,6 +44,20 @@ fn start(home: &Path, switch: &str) -> Monitor {
         &format!(
             "printf '%s\\n' \"$*\" >> '{}'\necho '{PEER}'",
             home.join("ssh.log").display()
+        ),
+    );
+    // The web service is dead until it is restarted; every other unit is not installed.
+    program(
+        &bin.join("systemctl"),
+        &format!(
+            "echo \"$XDG_RUNTIME_DIR $*\" >> '{0}/systemctl.log'\n\
+             case \"$*\" in\n\
+             *' restart ragon-web.service') : > '{0}/web-runs';;\n\
+             *' show -p Id,'*' ragon-web.service '*)\n\
+             state=failed; [ -e '{0}/web-runs' ] && state=active\n\
+             printf 'Id=ragon-web.service\\nLoadState=loaded\\nUnitFileState=enabled\\nActiveState=%s\\n' $state;;\n\
+             esac",
+            home.display()
         ),
     );
     let routes = r#"{"peer":{"options":["-p","22"],"user":"u","hosts":["127.0.0.1"]}}"#;
@@ -111,4 +125,61 @@ fn switched_off_it_samples_and_neither_writes_nor_asks() {
     );
     assert!(!state.join("status.json").exists());
     assert!(!home.path().join("ssh.log").exists());
+    assert!(!state.join("repair.json").exists());
+    assert_eq!(restarts(home.path()), "");
+}
+
+fn restarts(home: &Path) -> String {
+    let log = std::fs::read_to_string(home.join("systemctl.log")).unwrap_or_default();
+    log.lines()
+        .filter(|line| line.contains("restart"))
+        .collect()
+}
+
+/// A dead web service whose incident an earlier run of the monitor opened.
+#[cfg(target_os = "linux")]
+#[test]
+fn switched_on_it_restarts_the_dead_service_once_and_says_so() {
+    use ragon_node_monitor::repair::{Ledger, ServiceKey, ServiceManager, Target, UnitState};
+    use ragon_node_monitor::store::Store;
+
+    struct WebIsDead;
+    impl ServiceManager for WebIsDead {
+        fn states(&self) -> Vec<(Target, UnitState)> {
+            vec![(
+                Target::Service(ServiceKey::Web),
+                self.state(ServiceKey::Web),
+            )]
+        }
+        fn state(&self, _: ServiceKey) -> UnitState {
+            UnitState::Failed { unrepairable: None }
+        }
+        fn restart(&self, _: ServiceKey) -> std::io::Result<()> {
+            unreachable!("only the monitor restarts here")
+        }
+    }
+    let home = tempfile::tempdir().unwrap();
+    let state = home.path().join(".local/share/dreamference/monitor/node");
+    std::fs::create_dir_all(&state).unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    Ledger::new(&state).observe(now - 20, &WebIsDead).unwrap();
+    let _monitor = start(home.path(), "true");
+    let db = state.join("monitor.sqlite");
+    wait_for("no notice", || {
+        Store::read_notices(&db, 0).is_ok_and(|batch| !batch.notices.is_empty())
+    });
+    // SAFETY: getuid only returns the caller's user id.
+    let uid = unsafe { libc::getuid() };
+    assert_eq!(
+        restarts(home.path()),
+        format!("/run/user/{uid} --user --job-mode=ignore-dependencies restart ragon-web.service")
+    );
+    let status = state.join("status.json");
+    wait_for("the snapshot does not say so", || {
+        std::fs::read_to_string(&status)
+            .is_ok_and(|text| text.contains("running again after 1 of 3 tries"))
+    });
 }
