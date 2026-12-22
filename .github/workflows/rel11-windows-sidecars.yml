@@ -116,8 +116,8 @@ jobs:
   # sidecars on Windows, as a NON-BLOCKING extra (the job above stays the gate). Its crates are not in
   # SIDECAR_CRATES yet because their tests are not known green on Windows; this job finds out.
   sidecars-unrun:
-    needs: sidecars
-    if: ${{ always() }}
+    needs: [select, sidecars]
+    if: ${{ !cancelled() && needs.select.outputs.run == 'true' }}
     runs-on: [self-hosted, windows, rel11-win]
     continue-on-error: true
     timeout-minutes: 90
