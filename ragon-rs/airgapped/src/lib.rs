@@ -805,6 +805,8 @@ fn file_tier(result: std::io::Result<String>) -> Option<FileRead> {
 #[cfg(feature = "automation-reader")]
 pub const AUTOMATION_CONFIG_LIMIT: usize = 256 * 1024;
 
+/// Reads one tier without blocking on a pipe or device. A link is followed, as every other reader
+/// of these files does.
 #[cfg(feature = "automation-reader")]
 fn read_automation_file(path: &Path) -> Option<FileRead> {
     use std::io::{Error, Read};
@@ -814,23 +816,15 @@ fn read_automation_file(path: &Path) -> Option<FileRead> {
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
-            options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+            options.custom_flags(libc::O_NONBLOCK);
         }
         #[cfg(windows)]
         {
             use std::os::windows::fs::OpenOptionsExt;
-            options.custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
             options.security_qos_flags(0); // SECURITY_ANONYMOUS
         }
         let file = options.open(path)?;
         let metadata = file.metadata()?;
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::MetadataExt;
-            if metadata.file_attributes() & 0x400 != 0 {
-                return Err(Error::other("automation configuration is a reparse point"));
-            }
-        }
         if !metadata.is_file() {
             return Err(Error::other(
                 "automation configuration is not a regular file",
