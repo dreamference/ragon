@@ -242,9 +242,8 @@ async function replyOf(page, turn) {
   };
 }
 
-// A destination that names a control lands on that control. One that names only a page (a refusal
-// pointing at the Keys page) carries no data-control and nothing on the page has an id to focus, so
-// it lands when the shell marks that page's area as the current one; the id reported is the page's.
+// A control link lands on that control. A page link lands on the focused, highlighted heading of
+// the requested Admin route. The Areas menu is unmounted on phones after following the link.
 async function follow(page, turn) {
   const link = turn && byId(turn, "ask-destination");
   if (!link || !await link.count()) return null;
@@ -259,8 +258,9 @@ async function follow(page, turn) {
       const at = document.activeElement?.closest(`[data-ask-id=${JSON.stringify(want)}]`);
       return at ? { id: want, highlighted: highlighted() } : null;
     }
-    const current = document.querySelector(`[data-admin-control="area-${area}"][aria-current="page"]`);
-    return current ? { id: area, highlighted: true } : null;
+    const currentArea = new URLSearchParams(location.search).get("admin");
+    const onHeading = document.activeElement?.matches(".admin-shell main > h1.ask-highlight");
+    return currentArea === area && onHeading ? { id: area, highlighted: true } : null;
   }, { want: control, area }, { timeout: 5000 }).catch(() => null);
   return landed ? landed.jsonValue() : { id: null, highlighted: false };
 }
