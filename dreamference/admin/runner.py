@@ -2862,34 +2862,36 @@ class AdminRunner:
         from dreamference.config.ports import DEFAULT_MODEL_PORT
         from dreamference.hardware import gpu_platform
 
-        for record in AdminJobs.records():
-            if record.get("action") != SERVER_START_ACTION:
-                continue
-            if record.get("state") != STATE_FAILED:
-                return {}
-            try:
-                text = AdminJobs.read_log_tail(record["id"], start_failure.TAIL_BYTES)
-            except (OSError, KeyError, ValueError):
-                text = ""
-            inputs = record.get("inputs", {})
-            attempted = inputs.get("port", DEFAULT_MODEL_PORT)
-            cause = start_failure.classify(text)
-            if not cause or type(attempted) is not int or not 1 <= attempted <= MAX_TCP_PORT:
-                return {}
-            context = start_failure.attempted_context(text, inputs.get("maxContext"))
-            settings = start_failure.retry_settings(inputs)
-            return {
-                "failure": cause,
-                "failed_port": attempted,
-                **({"failed_context": context} if context is not None else {}),
-                "min_context": (
-                    gpu_platform.STRIX_MIN_CONTEXT
-                    if gpu_platform.current_platform() == gpu_platform.PLATFORM_STRIX_HALO_LINUX
-                    else start_failure.MIN_CONTEXT
-                ),
-                **({"failed_settings": settings} if settings is not None else {}),
-            }
-        return {}
+        starts = [
+            record for record in AdminJobs.records() if record.get("action") == SERVER_START_ACTION
+        ]
+        # Two starts nothing puts in order (records from before `created_ns`) have no newest one.
+        tied = len({AdminJobs.creation_order(start) for start in starts[:2]}) < len(starts[:2])
+        if not starts or tied or starts[0].get("state") != STATE_FAILED:
+            return {}
+        record = starts[0]
+        try:
+            text = AdminJobs.read_log_tail(record["id"], start_failure.TAIL_BYTES)
+        except (OSError, KeyError, ValueError):
+            text = ""
+        inputs = record.get("inputs", {})
+        attempted = inputs.get("port", DEFAULT_MODEL_PORT)
+        cause = start_failure.classify(text)
+        if not cause or type(attempted) is not int or not 1 <= attempted <= MAX_TCP_PORT:
+            return {}
+        context = start_failure.attempted_context(text, inputs.get("maxContext"))
+        settings = start_failure.retry_settings(inputs)
+        return {
+            "failure": cause,
+            "failed_port": attempted,
+            **({"failed_context": context} if context is not None else {}),
+            "min_context": (
+                gpu_platform.STRIX_MIN_CONTEXT
+                if gpu_platform.current_platform() == gpu_platform.PLATFORM_STRIX_HALO_LINUX
+                else start_failure.MIN_CONTEXT
+            ),
+            **({"failed_settings": settings} if settings is not None else {}),
+        }
 
     @classmethod
     def energy_show(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:

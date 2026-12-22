@@ -32,6 +32,7 @@ import stat
 import subprocess
 import sys
 import threading
+import time
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import closing, contextmanager, redirect_stderr, redirect_stdout, suppress
@@ -108,6 +109,8 @@ ERROR_MAX: Final[int] = 500
 
 RECORD_FILE: Final[str] = "record.json"
 LOG_FILE: Final[str] = "log.txt"
+# When the record was made, in nanoseconds: two jobs of one second share the same `started`.
+CREATED_FIELD: Final[str] = "created_ns"
 BUNDLE_FILE: Final[str] = "bundle.tar.gz"
 BUNDLE_CAP_BYTES: Final[int] = 16 * 1024 * 1024
 SHA256_HEX_LEN: Final[int] = 64
@@ -617,6 +620,15 @@ class AdminJobs:
             return None
         return None
 
+    @staticmethod
+    def creation_order(record: Mapping[str, Any]) -> tuple[str, int]:
+        """Sorts records by when they were made: `started` has one second, `created_ns` splits it.
+
+        A record from before `created_ns` counts as the oldest of its second.
+        """
+        created = record.get(CREATED_FIELD)
+        return str(record.get("started", "")), created if type(created) is int else 0
+
     @classmethod
     def _history_at(cls, store_fd: int | Path) -> tuple[list[tuple[dict[str, Any], str]], set[str]]:
         """Return the sorted history and each job's inode-bound prune record name."""
@@ -635,7 +647,7 @@ class AdminJobs:
         # A pending record owns this ID until the original directory has been removed.
         records.update(pending)
         history = sorted(
-            records.values(), key=lambda entry: str(entry[0].get("started", "")), reverse=True
+            records.values(), key=lambda entry: cls.creation_order(entry[0]), reverse=True
         )
         return history, set(pending)
 
@@ -830,6 +842,7 @@ class AdminJobs:
             "inputs": shown,
             "admin": {"id": admin["id"], "username": admin["username"]},
             "started": cls.stamp(),
+            CREATED_FIELD: time.time_ns(),
             "ended": None,
             "state": STATE_QUEUED,
             "stage": "",
