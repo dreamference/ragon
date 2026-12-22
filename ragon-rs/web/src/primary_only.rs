@@ -60,18 +60,6 @@ pub fn role(home: &Path) -> Role {
     Role::Single
 }
 
-/// The Labs switch for verifying the primary's HTTPS endpoint before using its web URL.
-pub const AUTHENTICATE_PRIMARY_PAGE: &str = "authenticate_primary_page";
-
-/// Whether this node has opted into authenticated primary-page discovery.
-pub fn authenticate_primary_page(home: &Path) -> bool {
-    std::fs::read_to_string(home.join(".config/dreamference/config.toml"))
-        .ok()
-        .and_then(|text| text.parse::<toml::Table>().ok())
-        .and_then(|table| table.get("labs")?.get(AUTHENTICATE_PRIMARY_PAGE)?.as_bool())
-        .unwrap_or(false)
-}
-
 /// The primary's web origin, resolved by the launcher.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PrimaryPage {
