@@ -487,6 +487,185 @@ async fn a_bound_chat_body() {
     serving.await.unwrap().unwrap();
 }
 
+/// A bound Telegram topic's commands and button presses pass through the keyed link to the web
+/// server. The forge stand-in advances the bare repository's base ref only on a valid merge request.
+#[tokio::test]
+async fn a_bound_telegram_chat_pushes_and_merges_its_checkout() {
+    const CHAT: &str = "telegram:42/7";
+    const BASE_REF: &str = "refs/heads/main";
+
+    struct RoomyHost;
+    impl ragon_web_server::chat_repos::HostProbe for RoomyHost {
+        fn free_bytes(&self, _path: &Path) -> Result<u64, String> {
+            Ok(1 << 50)
+        }
+        fn swe_night_running(&self) -> bool {
+            false
+        }
+    }
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let output = std::process::Command::new("git")
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("HOME", dir)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .current_dir(dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+        String::from_utf8(output.stdout).unwrap().trim().to_string()
+    }
+
+    let scratch = scratch("bound-repo");
+    let seed = scratch.dir.join("seed");
+    std::fs::create_dir(&seed).unwrap();
+    git(&seed, &["init", "--initial-branch=main"]);
+    git(&seed, &["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-m", "seed"]);
+    let initial = git(&seed, &["rev-parse", "HEAD"]);
+    let bare = scratch.dir.join("repo.git");
+    git(&scratch.dir, &["clone", "--bare", "seed", "repo.git"]);
+
+    let repos = json!({ "ok": true, "data": [{
+        "full_name": "org/widget", "default_branch": "main", "private": true,
+        "updated_at": "2015-10-20T12:00:00Z", "permissions": { "push": true },
+        "clone_url": format!("file://{}", bare.display())
+    }] });
+    fn phone_ref(bare: &Path) -> String {
+        git(bare, &["for-each-ref", "--format=%(refname)", "refs/heads/phone/"])
+    }
+
+    let forge_repo = bare.clone();
+    let forge = axum::Router::new()
+        .route("/api/v1/version", axum::routing::get(|| async { axum::Json(json!({ "version": "1.22.0" })) }))
+        .route("/api/v1/repos/search", axum::routing::get(move || async move { axum::Json(repos) }))
+        .route("/api/v1/repos/org/widget/pulls", axum::routing::get({
+            let bare = bare.clone();
+            move || async move {
+                let reference = phone_ref(&bare);
+                let branch = reference.strip_prefix("refs/heads/").unwrap();
+                axum::Json(json!([{ "number": 1, "head": { "ref": branch }, "base": { "ref": "main" } }]))
+            }
+        }))
+        .route("/api/v1/repos/org/widget/commits/{sha}/status", axum::routing::get(|| async {
+            axum::Json(json!({ "state": "success", "total_count": 1 }))
+        }))
+        .route("/api/v1/repos/org/widget/pulls/1", axum::routing::get({
+            let bare = bare.clone();
+            move || async move {
+                axum::Json(json!({ "mergeable": true, "head": { "sha": git(&bare, &["rev-parse", &phone_ref(&bare)]) }, "base": { "ref": "main" } }))
+            }
+        }))
+        .route("/api/v1/repos/org/widget/pulls/1/merge", axum::routing::post(move |axum::Json(body): axum::Json<Value>| async move {
+            use axum::http::StatusCode;
+            let head = git(&forge_repo, &["rev-parse", &phone_ref(&forge_repo)]);
+            if body != json!({ "Do": "merge", "head_commit_id": head }) {
+                return StatusCode::CONFLICT;
+            }
+            git(&forge_repo, &["merge-base", "--is-ancestor", BASE_REF, &head]);
+            git(&forge_repo, &["update-ref", BASE_REF, &head]);
+            StatusCode::NO_CONTENT
+        }));
+    let forge_listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let forge_url = format!("http://{}", forge_listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(forge_listener, forge).await.unwrap() });
+
+    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let codex_home = scratch.dir.join("home");
+    let state_dir = auth::state_dir(&codex_home);
+    std::fs::create_dir_all(&state_dir).unwrap();
+    std::fs::write(state_dir.join("served-account.json"), json!({ "user_id": "7", "username": "owner-user" }).to_string()).unwrap();
+    std::fs::write(state_dir.join("server.json"), json!({ "port": address.port() }).to_string()).unwrap();
+    auth::write_private(&state_dir.join(ragon_web_server::chat_repos::TOKEN_FILE), "fixture\n").unwrap();
+    let user_config = scratch.dir.join("user/.config/dreamference/config.toml");
+    std::fs::create_dir_all(user_config.parent().unwrap()).unwrap();
+    std::fs::write(&user_config, "").unwrap();
+    let (accounts_addr, _) = accounts_stand_in().await;
+    let config = Config {
+        forge_url: Some(forge_url),
+        user_config: Some(user_config),
+        accounts_addr,
+        ..Config::for_test(&scratch.dir, codex_home, address.port())
+    };
+    let mut frames = fake_app_server(&config.socket).await;
+    let server = Server::new(config).unwrap();
+    server.chat_repos.set_probe(std::sync::Arc::new(RoomyHost));
+    server.chat_repos.set_allow_file_protocol(true);
+    let web = tokio::spawn(server::serve(server.clone(), vec![listener], std::future::pending()));
+
+    // Open from the web app for the base chat. Its bound forum topic uses that checkout via
+    // the topic-to-repo mapping and receives the Hub's own completion messages.
+    let origin = format!("http://{address}");
+    let opened = reqwest::Client::new().post(format!("{origin}/api/repos/open"))
+        .header("Origin", &origin)
+        .header("Cookie", format!("{}={}", auth::SESSION_COOKIE, server.mint_internal_session()))
+        .json(&json!({ "repo": "org/widget", "bridge": "telegram", "chat": "42" }))
+        .send().await.unwrap();
+    let status = opened.status();
+    let checkout: Value = opened.json().await.unwrap();
+    assert_eq!(status, reqwest::StatusCode::OK, "{checkout}");
+    let branch = format!("phone/{}", checkout["thread"].as_str().unwrap());
+    let push_ref = format!("refs/heads/{branch}");
+    let worktree = Path::new(checkout["cwd"].as_str().unwrap());
+    std::fs::write(worktree.join("feature.txt"), "messenger checkout\n").unwrap();
+    git(worktree, &["add", "feature.txt"]);
+    git(worktree, &["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", "advance checkout"]);
+    let head = git(worktree, &["rev-parse", "HEAD"]);
+
+    let chat_dir = scratch.dir.join("chat");
+    std::fs::create_dir(&chat_dir).unwrap();
+    ragon_chat::store::set_repo_topic(&chat_dir, 42, "org/widget", 7);
+    let mut bindings = ragon_chat::bindings::Bindings::default();
+    bindings.bind("telegram", "42", ragon_chat::bindings::Binding { username: "owner-user".into(), key: OWNER_KEY.into(), chat: "telegram:42".into() });
+    bindings.save(&chat_dir).unwrap();
+    let (bridge, commands) = AgentHandle::channel();
+    let (events_tx, mut events) = mpsc::unbounded_channel();
+    let link = tokio::spawn(ragon_chat::agent::run_link(WebTarget { state: state_dir, ragon: None, key: Some(OWNER_KEY.into()) }, commands, events_tx));
+    let (frame, reply) = next_frame(&mut frames).await;
+    assert_eq!(frame["method"], "initialize");
+    reply.send(json!({ "id": frame["id"], "result": {} })).unwrap();
+    assert_eq!(next_frame(&mut frames).await.0["method"], "initialized");
+    assert_eq!(tokio::time::timeout(Duration::from_secs(10), events.recv()).await.unwrap().unwrap()["method"], ragon_chat::agent::CONNECTED);
+
+    let (owner, _owner_commands) = AgentHandle::channel();
+    let mut hub = Hub::new(HubConfig::new(chat_dir), owner, Box::new(|| false))
+        .with_owner_account(Box::new(|| Some("owner-user".into())))
+        .with_user_links(Box::new(move |key| {
+            assert_eq!(key, OWNER_KEY);
+            bridge.clone()
+        }));
+    let (out_tx, mut out) = mpsc::unbounded_channel();
+    hub.add_adapter("telegram", out_tx);
+
+    for (command, prompt, button, outcome, notice, target, before) in [
+        ("/push", format!("Push 1 commits of org/widget ({branch}) to the forge?"), "Push", "Pushing.",
+         "Pushed 1 commits of org/widget.".to_string(), push_ref.as_str(), None),
+        ("/merge", format!("Merge 1 commits of org/widget ({branch}) into main?"), "Merge", "Merging.",
+         format!("Merged {branch} into main in org/widget."), BASE_REF, Some(initial.as_str())),
+    ] {
+        hub.on_inbound(Inbound::Text { chat: CHAT.into(), text: command.into() }).await;
+        let message = next_out(&mut out).await;
+        let Outbound::Approval { chat, id, text, options } = message else {
+            panic!("{command} did not ask for confirmation: {message:?}");
+        };
+        assert_eq!(chat, CHAT);
+        assert_eq!(text, prompt);
+        assert_eq!(options, [button, "Cancel"]);
+        let previous = git(&bare, &["for-each-ref", "--format=%(objectname)", target]);
+        assert_eq!(previous, before.unwrap_or(""), "{command} changed a ref before confirmation");
+
+        hub.on_inbound(Inbound::Answer { chat: CHAT.into(), approval: id.clone(), choice: 0 }).await;
+        assert_eq!(next_out(&mut out).await, Outbound::ApprovalClosed { chat: CHAT.into(), id, outcome: outcome.into() });
+        assert_eq!(next_out(&mut out).await, Outbound::Notice { chat: CHAT.into(), text: notice });
+        assert_eq!(git(&bare, &["rev-parse", target]), head);
+    }
+    assert_eq!(git(&bare, &["rev-parse", &push_ref]), head);
+    link.abort();
+    web.abort();
+}
+
 /// Accounts on: another account's binding key at the socket is refused with 403 (the link reports it
 /// once, fails its requests and its chat is told), which is not the 401 of an unknown key (the link then
 /// only retries). The same key opens none of the bridge's HTTP routes either.
