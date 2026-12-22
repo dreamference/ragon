@@ -32,6 +32,27 @@ Needs JDK 21. From `ide/jetbrains/`:
 
 The core's tests read the repository's `ragon-rs/web/` files, so they run from a checkout.
 
+## Install from local files
+
+Close the target IDE. Set `jetbrains_plugin = true` under `[features]` in your user Ragon config
+(`~/.ragon/config.toml`, or `config.toml` under `CODEX_HOME` if set). The default is off.
+
+Transfer the signed plugin ZIP from the Marketplace or the release operator and supply the
+expected SHA-256 for that exact file. The installer refuses unsigned Gradle and build-job ZIPs.
+Obtain the public signing certificate through a trusted channel independent of the ZIP and
+stage the Marketplace signer JAR pinned in `signer.lock`. With Python 3.11+ and Java on PATH,
+run from a source checkout:
+
+```sh
+python3 scripts/jetbrains_offline_install.py plugin-signed.zip \
+  --sha256 <digest-of-the-signed-zip> --certificate trusted-plugin-signing.pem \
+  --signer marketplace-zip-signer-cli.jar --plugins-dir <absolute-ide-plugins-directory>
+```
+
+The installer verifies the SHA-256 and the signature locally before it writes to the selected IDE's
+existing plugins directory. It installs under `ragon/`. When an older Ragon plugin occupies that
+directory, the installer replaces it. Restart the IDE to load the plugin.
+
 ## Dependencies and licences
 
 Nothing is added to the shipped plugin beyond the IDE's own libraries: the core has no runtime
