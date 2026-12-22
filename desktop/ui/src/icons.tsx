@@ -65,7 +65,10 @@ const PATHS = {
 export type IconName = keyof typeof PATHS;
 
 /** One icon, `size` px square (16 in rows, 20 in the bar: §3.4). */
-export function Icon({ name, size = 16, strokeWidth = 2 }: { name: IconName; size?: number; strokeWidth?: number }) {
+/** The sizes an icon is drawn at: with a small label, with text, on its own, in a header, in the rail, and, from 36, as a picture. */
+export type IconSize = 12 | 14 | 16 | 18 | 20 | 36 | 40;
+
+export function Icon({ name, size = 16, strokeWidth = 2 }: { name: IconName; size?: IconSize; strokeWidth?: number }) {
   return (
     <svg className={`icon-svg icon-${name}`} width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor"
       strokeWidth={strokeWidth} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
