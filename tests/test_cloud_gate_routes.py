@@ -1093,6 +1093,34 @@ def test_requested_attempts_finish_independently_under_one_cloud_task(tmp_path):
     run(go())
 
 
+@pytest.mark.parametrize("first", [mgc.RUNNING, mgc.FAILED, mgc.COMPLETED])
+def test_an_attempt_keeps_its_number_when_an_earlier_one_has_no_patch(tmp_path, first):
+    """Patch 0054 counts every attempt the gate lists, so the gate must list the patchless ones."""
+    cloud = plain_cloud(tmp_path)
+    set_remote_sessions(tmp_path, True)
+    request = json.loads(task_body(cloud.add_environment("repo", REPO)))
+    request["metadata"] = {"best_of_n": 3}
+    _, made = cloud.answer("alice", "POST", "wham/tasks", {}, json.dumps(request).encode())
+    state = cloud.load()
+    root = state["tasks"][made["id"]]
+    second, third = (state["tasks"][job] for job in root["sibling_job_ids"])
+    root["status"] = first
+    second.update(status=mgc.FAILED, error="no node took it")
+    third.update(status=mgc.COMPLETED, diff=DIFF)
+    cloud.save(state)
+
+    detail = f"wham/tasks/{made['id']}"
+    _, details = cloud.answer("alice", "GET", detail, {}, b"")
+    main = details["current_assistant_turn"]
+    assert details["current_diff_task_turn"] is None
+    _, answer = cloud.answer("alice", "GET", f"{detail}/turns/{main['id']}/sibling_turns", {}, b"")
+    turns = [main, *answer["sibling_turns"]]
+    assert [turn["attempt_placement"] for turn in turns] == [0, 1, 2]
+    patches = [[i for i in turn["output_items"] if i["type"] == "pr"] for turn in turns]
+    assert [len(patch) for patch in patches] == [0, 0, 1]
+    assert patches[2][0]["output_diff"]["diff"] == DIFF
+
+
 @pytest.mark.parametrize(
     ("enabled", "metadata", "count"),
     [

@@ -555,6 +555,8 @@ def test_the_patches_stay_small():
     # 0052 (the Noise rendezvous dialers trust CODEX_CA_CERTIFICATE, 3,020 bytes) has its own
     # allowance, so it gives the rest of the series no extra room.
     assert sizes.pop("0052-rendezvous-ca-certificate.patch") <= 3_020
+    # 0054 keeps a cloud attempt's number when an earlier attempt has no patch; half of it is its test.
+    assert sizes.pop("0054-cloud-attempt-numbers.patch") <= 2_978
     assert sum(sizes.values()) - sign_in_growth < 132_500
 
 
