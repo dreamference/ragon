@@ -41,6 +41,7 @@ struct RequirementsDocument {
 #[derive(Default, Deserialize)]
 struct Features {
     browser_use: Option<bool>,
+    remote_browser_approvals: Option<bool>,
 }
 
 #[derive(Default, Deserialize)]
@@ -157,6 +158,13 @@ impl BrowserConfig {
                 .browser_use
                 .or(self.user.features.browser_use)
                 .unwrap_or(true)
+    }
+
+    /// The release switch requires an explicit user opt-in and honors a managed refusal.
+    pub fn remote_browser_approvals(&self) -> bool {
+        self.enabled()
+            && self.user.features.remote_browser_approvals == Some(true)
+            && self.managed.features.remote_browser_approvals != Some(false)
     }
 
     pub fn allow_history_access(&self) -> bool {
@@ -364,7 +372,7 @@ fn read_document<T: Default + for<'de> Deserialize<'de>>(path: &Path) -> io::Res
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid browser configuration"))
 }
 
-pub(crate) fn system_requirements_file() -> PathBuf {
+pub fn system_requirements_file() -> PathBuf {
     #[cfg(windows)]
     {
         windows_program_data_dir()

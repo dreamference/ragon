@@ -218,6 +218,13 @@ pub trait NavigationGate: Send + Sync {
     ) -> Result<(), ToolOutput> {
         Err(ToolOutput::error(crate::downloads::DOWNLOAD_NEEDS_APPROVAL))
     }
+
+    /// Whether `target` is allowed right now without asking anyone: current policy, live grants
+    /// and their lifetimes decide, a prompt would mean no. Used before showing metadata of a
+    /// page that may have moved. The default refuses: a gate that cannot say shows nothing.
+    fn permits_without_asking<W: Write>(&self, _target: &ValidatedUrl, _call: &Call<'_, W>) -> bool {
+        false
+    }
 }
 
 /// Default navigation gate enforcing [`OriginGate`] (`BU16`, §§4.4, 4.6, 7.1, 7.2, 7.4, 9.2).
@@ -285,6 +292,20 @@ impl NavigationGate for ConfigNavigationGate {
         self.origin_gate
             .evaluate_call(target, call)
             .into_tool_result()
+    }
+
+    fn permits_without_asking<W: Write>(&self, target: &ValidatedUrl, call: &Call<'_, W>) -> bool {
+        let asked = std::cell::Cell::new(false);
+        let verdict = self.origin_gate.evaluate_with(
+            target,
+            call.scope(),
+            || !call.is_cancelled() && call.is_turn_live(),
+            |_| {
+                asked.set(true);
+                crate::elicit::Outcome::Denied(crate::elicit::DenyReason::Declined)
+            },
+        );
+        !asked.get() && matches!(verdict, crate::origins::OriginVerdict::Allow(_))
     }
 
     fn check_download<W: Write>(
@@ -2692,19 +2713,62 @@ impl Drop for BrowserSession {
     }
 }
 
-/// The live browser choice: the session's turn channel and screen, `/airgapped`, `policy.toml`.
+/// The eligibility inputs the extension route and the native chooser both read.
+/// Whether one of `ids` is a thread a phone bridge answers. With no folder to read the marks
+/// from, nothing shows it is not: it is treated as one (the clean browser).
+pub(crate) fn marks_say_bridge(marks: Option<&Path>, ids: &[&str]) -> bool {
+    marks.is_none_or(|dir| ragon_airgapped::bridge_thread_in(dir, ids))
+}
+
+pub(crate) fn session_situation_with(
+    home: &Path,
+    requirements: &Path,
+    thread: Option<&str>,
+    var: impl Fn(&str) -> Option<std::ffi::OsString>,
+    airgapped: bool,
+    marked: impl FnOnce(&[&str]) -> bool,
+) -> Situation {
+    let setting = crate::policy::MutationPolicy::load(home, requirements).browser();
+    let env_thread = var("CODEX_THREAD_ID");
+    let bridge = marked(&[thread.unwrap_or_default(), env_thread.as_deref().and_then(|id| id.to_str()).unwrap_or_default()]);
+    Situation::from_env(var, airgapped, bridge, setting)
+}
+
 fn real_choice(codex_home: &Path, requirements: &Path, kill: &KillSwitch) -> LazyBrowserRuntime {
+    let user_home = ragon_airgapped::home_dir().unwrap_or_else(|| codex_home.to_path_buf());
+    real_choice_in(
+        codex_home,
+        requirements,
+        ragon_airgapped::bridge_marks_dir(),
+        |name| std::env::var_os(name),
+        crate::origins::resolve_airgap_level,
+        Seams::real(&user_home, kill),
+    )
+}
+
+/// [`real_choice`] with its inputs given: the folder of phone-bridge marks (`None`: none can be
+/// read, so the thread is never a bridge thread), the environment, the `/airgapped` reader and
+/// the browser seams. Production passes the real ones; tests pass stand-ins.
+pub(crate) fn real_choice_in(
+    codex_home: &Path,
+    requirements: &Path,
+    marks: Option<PathBuf>,
+    var: impl Fn(&str) -> Option<std::ffi::OsString> + Send + 'static,
+    airgap: impl Fn(Option<&str>) -> ragon_airgapped::Level + Send + 'static,
+    seams: Seams,
+) -> LazyBrowserRuntime {
     let home = codex_home.to_path_buf();
     let requirements = requirements.to_path_buf();
-    let user_home = ragon_airgapped::home_dir().unwrap_or_else(|| home.clone());
     LazyBrowserRuntime::new(
         move |thread_id| {
-            let setting = crate::policy::MutationPolicy::load(&home, &requirements).browser();
-            let airgapped =
-                crate::origins::resolve_airgap_level(thread_id) == ragon_airgapped::Level::On;
-            Situation::from_env(|name| std::env::var_os(name), airgapped, setting)
+            let airgapped = airgap(thread_id) == ragon_airgapped::Level::On;
+            session_situation_with(&home, &requirements, thread_id, &var, airgapped, |ids| {
+                crate::config::BrowserConfig::load(&home, &requirements)
+                    .is_ok_and(|config| config.remote_browser_approvals())
+                    && marks_say_bridge(marks.as_deref(), ids)
+            })
         },
-        Seams::real(&user_home, kill),
+        seams,
     )
 }
 
@@ -2846,7 +2910,7 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
 
     /// The browser's pages load whatever they name (images, scripts, sockets), which no
     /// address check sees, so under the air gap there is no browser at all.
-    fn refuse_airgapped<W: Write>(&self, call: &Call<'_, W>) -> Option<ToolOutput> {
+    pub(crate) fn refuse_airgapped<W: Write>(&self, call: &Call<'_, W>) -> Option<ToolOutput> {
         if let Ok(mut threads) = self.threads.lock() {
             threads.insert(call.scope().thread_id.clone());
         }
@@ -8284,6 +8348,7 @@ mod tests {
                 attended: true,
                 screen: true,
                 airgapped: false,
+                bridge: false,
                 setting: crate::policy::BrowserSetting::User,
             },
             seams,
@@ -8352,6 +8417,7 @@ mod tests {
                     attended: true,
                     screen: true,
                     airgapped: *live.lock().unwrap(),
+                    bridge: false,
                     setting: crate::policy::BrowserSetting::User,
                 }
             },
@@ -8399,6 +8465,7 @@ mod tests {
                 attended: true,
                 screen: false,
                 airgapped: false,
+                bridge: false,
                 setting: crate::policy::BrowserSetting::User,
             },
             Seams {

@@ -255,6 +255,14 @@
 /ragon-rs/tests/advise_cli.rs                        @dreamference/agent
 /codex-patches/0048-browser-model-dispatch-only.patch @dreamference/agent
 /ragon-rs/web/src/app_session.rs                  @dreamference/web @dreamference/security
+/ragon-rs/browser/src/ext_broker.rs                @dreamference/agent
+/ragon-rs/browser/src/ext_pair.rs                  @dreamference/agent
+/ragon-rs/browser/src/ext_tools.rs                 @dreamference/agent
+/ragon-rs/browser/src/ext_tools/tests.rs           @dreamference/agent
+/browser-extension/                              @dreamference/agent
+/docs/dev/browser-extension.md                   @dreamference/agent
+/scripts/build_firefox_extension.py              @dreamference/agent
+/tests/test_firefox_extension.py                 @dreamference/agent
 /ragon-rs/web/src/admin/runtime.rs                @dreamference/web
 /ragon-rs/web/src/admin/warm_worker.rs            @dreamference/web
 /ragon-rs/web/src/admin/rest_adapters.rs          @dreamference/web

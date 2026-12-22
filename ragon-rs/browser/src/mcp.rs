@@ -252,7 +252,7 @@ fn serve_stdio() -> io::Result<()> {
             std::env::var(turn::CHANNEL_ENV).ok(),
             DEFAULT_TIMEOUT,
             enabled,
-            production_dispatch(home.clone(), requirements.clone()),
+            local_dispatch(home.clone(), requirements.clone()),
         );
     }
     #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
@@ -268,6 +268,17 @@ fn serve_stdio() -> io::Result<()> {
     run_messages(io::stdin().lock(), io::stdout().lock(), enabled, |_, _| {
         SCOPE_REQUIRED.into()
     })
+}
+
+/// The stdio server can use the locally paired Firefox before the native browser.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn local_dispatch<W: Write>(
+    home: std::path::PathBuf,
+    requirements: std::path::PathBuf,
+) -> impl Fn(&str, &Value, &Call<'_, W>) -> ToolOutput + Send + Sync {
+    let extension = crate::ext_pair::ExtensionRoute::new(home.clone(), requirements.clone());
+    let dispatcher = crate::read_tools::BrowserDispatcher::new(home.clone(), requirements.clone());
+    dispatch_with_extension(home, requirements, dispatcher, Some(extension))
 }
 
 /// The attach route's tool dispatcher, shared by the local server and the reverse channel.
@@ -286,6 +297,16 @@ pub(crate) fn dispatch_session<W: Write>(
     requirements: std::path::PathBuf,
     dispatcher: crate::read_tools::BrowserDispatcher<crate::read_tools::ConfigNavigationGate>,
 ) -> impl Fn(&str, &Value, &Call<'_, W>) -> ToolOutput + Send + Sync {
+    dispatch_with_extension(home, requirements, dispatcher, None)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn dispatch_with_extension<W: Write>(
+    home: std::path::PathBuf,
+    requirements: std::path::PathBuf,
+    dispatcher: crate::read_tools::BrowserDispatcher<crate::read_tools::ConfigNavigationGate>,
+    extension: Option<crate::ext_pair::ExtensionRoute>,
+) -> impl Fn(&str, &Value, &Call<'_, W>) -> ToolOutput + Send + Sync {
     let act_dispatcher = crate::act_tools::ActDispatcher::with_action_gate(
         crate::mutations::MutationGate::with_origin_gate(home, requirements, dispatcher.shared_origin_gate()),
     );
@@ -294,8 +315,15 @@ pub(crate) fn dispatch_session<W: Write>(
     crate::read_tools::watch_airgap(std::sync::Arc::downgrade(&dispatcher));
     move |name: &str, arguments: &Value, call: &Call<'_, W>| {
         dispatcher.prepare_call(call);
-        let output = dispatcher
-            .dispatch_read_tool(name, arguments, call)
+        if name.starts_with("browser_")
+            && let Some(refusal) = dispatcher.refuse_airgapped(call)
+        {
+            return refusal;
+        }
+        let output = extension
+            .as_ref()
+            .and_then(|route| route.dispatch(dispatcher.gate(), name, arguments, call))
+            .or_else(|| dispatcher.dispatch_read_tool(name, arguments, call))
             .or_else(|| act_dispatcher.dispatch_act_tool(&dispatcher, name, arguments, call))
             .unwrap_or_else(|| ToolOutput::error(format!("{name} is not implemented yet.")));
         // Switched on during the call: its browser is gone, so its own error would mislead.
@@ -326,10 +354,12 @@ pub fn run_cli(args: &[String]) -> i32 {
                 }
             }
         }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        Some("pair") => crate::ext_pair::run_pair(&args[1..], &mut io::stdout(), &mut io::stderr()),
         #[cfg(unix)]
         Some("turn-ended") if args.len() == 2 => turn::run_hook(&args[1]),
         _ => {
-            eprintln!("usage: ragon browser <serve|clear>");
+            eprintln!("usage: ragon browser <serve|pair|clear>");
             2
         }
     }
