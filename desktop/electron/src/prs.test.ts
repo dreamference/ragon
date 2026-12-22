@@ -5,7 +5,8 @@ import path from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { branchName, ghEnv, handle, list, prNumber, review, type Gate, type Message } from "./prs";
+import ghFields from "./fixtures/gh-pr-json-fields.json";
+import { activity as comments, branchName, ghEnv, handle, list, prNumber, review, view, type Gate, type Message } from "./prs";
 import { nodeScript } from "./test-ragon";
 
 describe("the pull-request tab's gh", () => {
@@ -117,6 +118,19 @@ else if (args[1] === "create") console.log("https://github.example/acme/fetcher/
     await handle(create({ title: "Log every retry" }), gate("off"));
     expect(ran()[1].args).toEqual(["pr", "create", "--title=Log every retry", "--body="]);
   });
+
+  // The stand-in answers any field name; a real `gh` refuses one it does not know ("Unknown JSON field").
+  // The fixture pins the names gh accepts, so a misspelled one in prs.ts fails here.
+  it.skipIf(scriptOnly)("asks gh --json only for field names gh has", async () => {
+    await list(dir, "open");
+    await view(dir, 12);
+    await comments(dir, 12);
+    const asked = ran().map(({ args }) => ({ command: `${args[0]} ${args[1]}` as "pr list" | "pr view", fields: args[args.indexOf("--json") + 1].split(",") }));
+    expect(asked.map(({ command }) => command)).toEqual(["pr list", "pr view", "pr view"]);
+    for (const { command, fields } of asked) expect(fields.filter((field) => !ghFields[command].includes(field)), `gh ${command} --json`).toEqual([]);
+    // A new --json list in prs.ts has to be run above too.
+    expect(fs.readFileSync(path.join(__dirname, "prs.ts"), "utf8").match(/"--json"/g)).toHaveLength(asked.length);
+  }, 45_000);
 
   it("refuses an empty title or an odd base before gh runs", async () => {
     await expect(handle(create({ title: "  " }), gate("off"))).rejects.toThrow("needs a title");
