@@ -37,6 +37,8 @@ pub struct Settings {
     pub enabled: bool,
     /// `[ask] self_check_model`: the model's verdict on a cited fact no word of the question names (default on).
     pub model_check: bool,
+    /// `[ask] clarify_without_self_check`: ask for missing inputs even without a second pass (default off).
+    pub clarify_without_self_check: bool,
     /// How long the pass may add.
     pub budget: Duration,
     /// Whether a proposal becomes a review card (`ask::ACTING_ENV`), so that its inputs matter.
@@ -45,7 +47,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { enabled: true, model_check: true, budget: CHECK_BUDGET, acting: true }
+        Settings { enabled: true, model_check: true, clarify_without_self_check: false, budget: CHECK_BUDGET, acting: true }
     }
 }
 
@@ -55,7 +57,12 @@ impl Settings {
     pub fn parse(text: &str) -> Settings {
         let table = toml::from_str::<toml::Table>(text).ok();
         let flag = |name: &str, default: bool| table.as_ref().and_then(|table| table.get("ask")?.get(name)?.as_bool()).unwrap_or(default);
-        Settings { enabled: flag("self_check", true), model_check: flag("self_check_model", true), ..Settings::default() }
+        Settings {
+            enabled: flag("self_check", true),
+            model_check: flag("self_check_model", true),
+            clarify_without_self_check: flag("clarify_without_self_check", false),
+            ..Settings::default()
+        }
     }
 
     /// The switches of the user's configuration file (`Config::user_config`); the defaults without one.
@@ -375,10 +382,10 @@ fn spoken(id: &str) -> String {
 /// What the history keeps is that of the reply shown, never the attempt the pass set aside.
 pub async fn answer(model: &dyn Model, reference: &Reference, catalogue: &AdminCatalogue, question: &Question, history: &[(String, String)], settings: Settings) -> (Reply, Option<String>) {
     let (first, kept, first_raw) = answer_with_raw(model, reference, catalogue, question, history).await;
-    if exempt(&first) {
+    if exempt(&first) || (!settings.enabled && !settings.clarify_without_self_check) {
         return (first, kept);
     }
-    // A first reply that lacks an input and asks for none needs a question, even without the second pass.
+    // A first reply that lacks an input and asks for none needs a question.
     // Keep an answer to a plain question as it is.
     let finish_first = |first: Reply, kept| {
         let missing = needs(&first);
@@ -636,23 +643,35 @@ mod tests {
         assert!(reply.body["clarify"].as_str().is_some_and(|text| text.contains(asks)), "{}", reply.body);
     }
 
-    fn asks_for_missing_group_with_self_check(config: &str, calls: usize) {
+    fn missing_group_with_config(config: &str, calls: usize) -> Reply {
         let first = object("Review it.", &[], json!({ "action": "node.group.remove", "node": "node-a", "inputs": {} }));
         let model = Script::new(vec![Ok(&first), Err(ModelError::Busy)]);
         let (reply, kept) = run(&model, &accounts("Remove a group."), Settings::parse(config));
-        still_asks(&reply, json!(["group"]), "State each of these for the change: group.");
         assert_eq!(kept, Some(history_turn(&reply)));
         assert_eq!(model.calls(), calls);
+        reply
     }
 
     #[test]
-    fn asks_for_missing_group_with_self_check_off() {
-        asks_for_missing_group_with_self_check("[ask]\nself_check = false\n", 1);
+    fn missing_group_clarification_is_off_by_default_without_self_check() {
+        for config in ["[ask]\nself_check = false\n", "[ask]\nself_check = false\nclarify_without_self_check = false\n"] {
+            let reply = missing_group_with_config(config, 1);
+            assert!(reply.proposal.is_none());
+            assert_eq!(reply.body["needs"], json!(["group"]));
+            assert!(reply.body.get("clarify").is_none(), "{}", reply.body);
+        }
+    }
+
+    #[test]
+    fn missing_group_clarification_can_be_enabled_without_self_check() {
+        let reply = missing_group_with_config("[ask]\nself_check = false\nclarify_without_self_check = true\n", 1);
+        still_asks(&reply, json!(["group"]), "State each of these for the change: group.");
     }
 
     #[test]
     fn asks_for_missing_group_with_self_check_on() {
-        asks_for_missing_group_with_self_check("[ask]\nself_check = true\n", 2);
+        let reply = missing_group_with_config("[ask]\nself_check = true\nclarify_without_self_check = false\n", 2);
+        still_asks(&reply, json!(["group"]), "State each of these for the change: group.");
     }
 
     #[test]
