@@ -151,9 +151,10 @@ class NodeJob:
         if revision.code or re.fullmatch(OBJECT_ID, baseline) is None:
             return Outcome(FAILED, error="The initial checkout could not be verified.")
         if patch := job.get(STARTING_DIFF):
-            baseline = self.apply_starting_diff(space, patch)
-            if baseline is None:
+            applied = self.apply_starting_diff(space, patch)
+            if applied is None:
                 return Outcome(FAILED, error="The starting patch could not be applied.")
+            baseline = applied
         return self.run_prompt(space, job, baseline)
 
     def run_prompt(self, space: Space, job: dict[str, Any], baseline: str) -> Outcome:
