@@ -59,7 +59,7 @@ def test_the_workflow_has_read_only_permissions():
 def test_nightly_provisions_the_live_accounts_fixture(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Run the nightly build step with stand-ins for Git, the export, pip and Cargo."""
+    """Run the nightly build step with stand-ins for Git, uv, the export and Cargo."""
     state = tmp_path / "nightly state"
     (state / "clone" / ".git").mkdir(parents=True)
     export = state / "export"
@@ -71,10 +71,13 @@ def test_nightly_provisions_the_live_accounts_fixture(
 
     stubs = {
         bin_dir / "git": 'if [[ "$*" == *" rev-parse "* ]]; then echo 12345678; fi\n',
+        bin_dir / "uv": """
+[[ "$*" == "pip install --python $MAC_NIGHTLY_DIR/venv/bin/python argon2-cffi cryptography" ]] || exit 2
+touch "$MAC_NIGHTLY_DIR/dependencies-ready"
+""",
+        # Like a uv venv: no pip module, so anything but the export fails.
         python: """
-if [[ "$*" == "-m pip install argon2-cffi cryptography" ]]; then
-    touch "$MAC_NIGHTLY_DIR/dependencies-ready"
-elif [[ "$1" == "-" ]]; then
+if [[ "$1" == "-" ]]; then
     printf 'export RAGON_EXPORT=%q\\n' "$MAC_NIGHTLY_DIR/export" > "$2"
 else
     exit 2
@@ -94,6 +97,7 @@ echo "fixture ready"
         path.chmod(0o755)
     monkeypatch.setenv("PATH", str(bin_dir) + os.pathsep + os.environ["PATH"])
     monkeypatch.setenv("MAC_NIGHTLY_DIR", str(state))
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.delenv("RAGON_TEST_PYTHON", raising=False)
     monkeypatch.delenv("RAGON_TEST_PYTHONPATH", raising=False)
     script = ROOT / "scripts" / "qa" / "mac_nightly_launcher.sh"
