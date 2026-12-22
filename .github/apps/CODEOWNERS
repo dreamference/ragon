@@ -454,6 +454,19 @@
 /dreamference/advisor/                          @dreamference/nodes
 /dreamference/advisor/link_authorization.py       @dreamference/nodes
 /dreamference/advisor/ssh_reply.py                @dreamference/nodes
+/dreamference/advisor/advisor_http_handler.py     @dreamference/nodes
+/dreamference/advisor/advisor_http_server.py      @dreamference/nodes
+/dreamference/advisor/generation_error.py         @dreamference/nodes
+/dreamference/advisor/hf_model_source.py          @dreamference/nodes
+/dreamference/advisor/http_constants.py           @dreamference/nodes
+/dreamference/advisor/http_server.py              @dreamference/nodes
+/dreamference/advisor/link_binding.py             @dreamference/nodes
+/dreamference/advisor/link_keys.py                @dreamference/nodes
+/dreamference/advisor/process_engine.py           @dreamference/nodes
+/dreamference/advisor/ssh_link_keys.py            @dreamference/nodes
+/dreamference/advisor/ssh_link_probe.py           @dreamference/nodes
+/dreamference/advisor/stage_generator.py          @dreamference/nodes
+/dreamference/node/node_advisor_serve.py          @dreamference/nodes
 /dreamference/node/                             @dreamference/nodes
 /dreamference/node/node_model_probe.py           @dreamference/nodes
 /dreamference/node/node_admin_runtime.py         @dreamference/nodes
@@ -949,3 +962,7 @@
 /desktop/electron/src/remote-awake.ts @dreamference/desktop
 /desktop/electron/e2e/remote-awake-native.cjs @dreamference/desktop
 /tests/test_advisor_real.py                     @dreamference/nodes
+/tests/test_advisor_shipped.py                  @dreamference/nodes
+/tests/fixtures/advisor/release_manifest.json     @dreamference/nodes
+/ragon-rs/advise/src/setup.rs                    @dreamference/agent
+/ragon-rs/advise/tests/setup.rs                  @dreamference/agent
