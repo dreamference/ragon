@@ -22,13 +22,23 @@ tests=("${compiled[@]}" fair_gate fork_bench layers layers_selftest validate_sel
 pattern=$(IFS='|'; echo "${tests[*]}")
 ctest --test-dir "$scratch/build" --no-tests=error --output-on-failure \
   -R "^($pattern)$" --output-junit "$scratch/results.xml"
-python3 - "$scratch/results.xml" "${tests[@]}" <<'PY'
+ctest --test-dir "$scratch/build" --show-only=json-v1 > "$scratch/registered.json"
+python3 - "$scratch/results.xml" "$scratch/registered.json" "${tests[@]}" <<'PY'
+import json
 import sys
 import xml.etree.ElementTree as ET
 
 passed = {case.attrib["name"] for case in ET.parse(sys.argv[1]).iter("testcase")
           if case.get("status") == "run" and len(case.findall("skipped")) == 0}
-missing = set(sys.argv[2:]) - passed
+host = set(sys.argv[3:])
+with open(sys.argv[2]) as inventory:
+    registered = {test["name"] for test in json.load(inventory)["tests"]}
+device = set("kernels tree megakernel paged paged_head_major kvq8 attention_rows topk w0 "
+             "memset_order stream prefill vision lora_kernels validate_gb10".split())
+unknown = registered - host - device
+if unknown:
+    sys.exit("Unclassified CTests (assign to host or device): " + ", ".join(sorted(unknown)))
+missing = host - passed
 if missing:
     sys.exit("Host tests missing or skipped: " + ", ".join(sorted(missing)))
 PY
