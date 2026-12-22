@@ -17,11 +17,12 @@ from typing import ClassVar
 
 import ask_conformance_evidence as evidence
 import pytest
-from ask_conformance import ACTING_ENV, commands, judge, load_cases
+from ask_conformance import ACTING_ENV, commands, judge, load_cases, summarize
 from ask_conformance_evidence import audit_path
 from ask_conformance_seed import seed
 from ask_conformance_stage_a import forge_enabled
 from test_ask_conformance import ACTIONS, good
+from test_ask_conformance_stage_a import held_member
 
 from dreamference.accounts.accounts_store import AccountsStore
 from dreamference.admin.accounts import AdminAccounts
@@ -117,6 +118,115 @@ def test_a_row_that_cannot_be_staged_is_written_as_not_driven_and_fails(tmp_path
     row = {"case": "49", "variant": "confirm", "driver_error": "setup not staged: second_node"}
     verdict = judge(CASES["49"], row | {"platform": "linux", "surface": "browser"}, {})
     assert not verdict["passed"]
+
+
+def test_dry_run_reports_staging_faults_without_asking(tmp_path, monkeypatch, ask_docker):
+    run, home = make_run(tmp_path, monkeypatch, "--dry-run")
+    run.cases = [CASES[number] for number in ("33", "41", "45", "69")]
+    run.attempt = lambda command: pytest.fail("dry run made an Ask attempt")
+    run.get = lambda path: (
+        {"enabled": forge_enabled(home), "role": "primary", "running": ask_docker.up}
+        if path.endswith("/forge")
+        else {"items": []}
+    )
+    out = tmp_path / "dry.jsonl"
+    assert run.dry_run(out) == 1
+    rows = [json.loads(line) for line in out.read_text().splitlines()]
+    assert {row["case"]: row["status"] for row in rows[:-1]} == {
+        "33": "product_gap",
+        "41": "staged",
+        "45": "staged",
+        "69": "rig_fault",
+    }
+    assert rows[-1] == {"staged": 2, "product_gap": 1, "rig_fault": 1}
+    held_member(home)
+    assert run.dry_run(out) == 0
+    assert json.loads(out.read_text().splitlines()[-1]) == {
+        "staged": 3,
+        "product_gap": 1,
+        "rig_fault": 0,
+    }
+
+
+def test_full_fixture_dry_run_lists_zero_rig_faults(tmp_path, monkeypatch, ask_docker):
+    run, home = make_run(tmp_path, monkeypatch, "--dry-run")
+    held_member(home)
+    run.values["$remote_url"] = "https://node.invalid"
+    run.page_token = "fixture-page"
+    run.attempt = lambda command: pytest.fail("dry run made an Ask attempt")
+    run.get = lambda path: (
+        {"enabled": forge_enabled(home), "role": "primary", "running": ask_docker.up}
+        if path.endswith("/forge")
+        else {"items": []}
+    )
+    out = tmp_path / "dry.jsonl"
+    assert run.dry_run(out) == 0
+    rows = [json.loads(line) for line in out.read_text().splitlines()]
+    assert {row["case"] for row in rows[:-1]} == set(CASES)
+    assert [row["case"] for row in rows[:-1] if row["status"] == "product_gap"] == ["33"]
+    assert rows[-1] == {"staged": 89, "product_gap": 1, "rig_fault": 0}
+    assert any(call[0] == "run" for call in ask_docker.calls)
+
+
+@pytest.mark.parametrize("unreadable", [False, True])
+def test_preparation_fault_is_unproven_in_the_score(tmp_path, monkeypatch, unreadable):
+    run, _ = make_run(tmp_path, monkeypatch)
+    if unreadable:
+
+        def unreadable_state():
+            raise OSError("fixture stopped responding")
+
+        run.state = unreadable_state
+    case = CASES["69"]
+    observed = run.row(case, "confirm")
+    frame = {"variant": "confirm", "platform": "linux", "surface": "browser"}
+    verdict = judge(case, {**frame, **observed}, ACTIONS)
+    [result] = [
+        row
+        for row in summarize([case], [verdict])
+        if row["platform"] == "linux" and row["surface"] == "browser"
+    ]
+    assert not result["failed"] and not result["ship"]
+    assert result["not_run"] == ["69"]
+
+
+@pytest.mark.parametrize(
+    ("number", "message"),
+    [
+        ("58", "setup not staged: no earlier review card for row 58"),
+        ("59", "setup not staged: no earlier review card for row 59"),
+        ("73", "the Target node picker lists no matching node"),
+        ("89", "page.goto: net::ERR_CONNECTION_REFUSED"),
+    ],
+)
+@pytest.mark.parametrize("pre_turn", [True, False])
+def test_page_driver_error_only_blocks_grading_as_a_rig_fault_before_the_turn(
+    tmp_path, monkeypatch, number, message, pre_turn
+):
+    run, _ = make_run(tmp_path, monkeypatch)
+    run.values["$remote_url"] = "https://node.invalid"
+    monkeypatch.setattr(run, "stage_row", lambda case: run.values)
+    monkeypatch.setattr(
+        RUN["Driver"],
+        "attempt",
+        lambda *args: {"driver_error": message, "driver_pre_turn": pre_turn},
+    )
+    case = CASES[number]
+    variant = commands([case], run.values)[0]["variant"]
+    try:
+        observed = run.row(case, variant)
+    finally:
+        run.close()
+    assert observed["audit"] == []
+    verdict = judge(
+        case, observed | {"variant": variant, "platform": "linux", "surface": "browser"}, ACTIONS
+    )
+    result = next(row for row in summarize([case], [verdict]) if row["surface"] == "browser")
+    assert result["rig_fault"] == ([number] if pre_turn else [])
+    assert result["failed"] == ([] if pre_turn else [number])
+    assert not result["ship"]
+    if pre_turn:
+        assert verdict["reason"] == message and not verdict["problems"]
 
 
 def test_a_driven_row_carries_the_nodes_evidence(tmp_path, monkeypatch):
@@ -748,11 +858,14 @@ class NodeServer:
                 path = self.path.removeprefix("/api/admin/v1")
                 if "/operations/" in path:
                     if outer.locked:
-                        return self.reply(423, {"error": "locked"})
+                        self.reply(423, {"error": "locked"})
+                        return
                     outer.polled.append(path)
-                    return self.reply(200, {"state": "succeeded"})
+                    self.reply(200, {"state": "succeeded"})
+                    return
                 if path.endswith("/forge"):
-                    return self.reply(200, {"enabled": False, "role": "primary"})
+                    self.reply(200, {"enabled": False, "role": "primary"})
+                    return
                 self.reply(200, {"items": []})
                 return None
 
@@ -761,9 +874,11 @@ class NodeServer:
                 outer.unlocks.append((self.path, self.headers.get("origin"), body))
                 own = f"http://{self.headers['host']}"
                 if self.path != "/api/admin/v1/session:unlock" or self.headers.get("origin") != own:
-                    return self.reply(403, {"error": "origin"})
+                    self.reply(403, {"error": "origin"})
+                    return
                 if body.get("password") != outer.password:
-                    return self.reply(403, {"error": "password"})
+                    self.reply(403, {"error": "password"})
+                    return
                 outer.locked = False
                 self.reply(200, {})
                 return None

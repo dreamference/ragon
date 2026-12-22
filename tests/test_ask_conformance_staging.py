@@ -159,6 +159,24 @@ def test_the_fleet_is_what_the_node_reads_and_the_target_can_change(seeded):
     assert leaves_state(CASES["79"]) and not leaves_state(CASES["42"])
 
 
+@pytest.mark.parametrize("number", sorted(WIPING_ROWS))
+def test_wipe_rows_need_the_paired_members_token(seeded, number):
+    home, values = seeded
+    record = held_member(home)
+    token = record.pop("wipe_token")
+    stage_a.member_record(home).write_text(json.dumps(record), encoding="utf-8")
+    with pytest.raises(NotStagedError, match="no wipe token"):
+        stage(home, CASES[number], values)
+    held_member(home)
+    made = stage(home, CASES[number], values)
+    target = made["$node_other" if number == "69" else "$node_second"]
+    assert target == record["node"]
+    paired = {item["node"]: item for item in NodePairing.paired()}
+    assert paired[target]["wipe_token"] == token
+    if number == "69":
+        assert len(paired) == 2 and paired[target]["name"] == made["$other_node_name"]
+
+
 def test_the_invite_is_real_and_its_secrets_stay_out_of_the_audit(seeded):
     home, values = seeded
     delta = AuditDelta(audit_path(home))

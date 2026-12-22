@@ -1,6 +1,7 @@
 """Rows 01-45: what stage A makes, and why the rest of those rows are still not staged."""
 
 import json
+import os
 import tomllib
 
 import ask_conformance_stage_a as stage_a
@@ -93,6 +94,7 @@ def held_member(home, wipe_token=None):
         "address": "127.0.0.1",
         "address_fixed": True,
         "ssh_port": 2222,
+        "wipe_token": "fixture-wipe",
     }
     if wipe_token:
         record["wipe_token"] = wipe_token
@@ -160,6 +162,14 @@ def test_a_forge_on_row_pulls_a_stand_in_when_the_daemon_has_no_image(seeded, as
     assert ("pull", "busybox") in ask_docker.calls and ask_docker.up
 
 
+def test_row_45_does_not_run_the_forgejo_image_as_a_sleep_fixture(seeded, ask_docker):
+    home, values = seeded
+    ask_docker.images = ["codeberg.org/forgejo/forgejo"]
+    stage(home, CASES["45"], values)
+    assert ("pull", "busybox") in ask_docker.calls
+    assert ask_docker.up
+
+
 def test_a_real_forge_container_is_never_removed_by_the_rig(seeded, ask_docker):
     home, values = seeded
     ask_docker.stopped = True  # a container of the forge's name the rig did not make
@@ -172,6 +182,20 @@ def test_a_real_forge_container_is_never_removed_by_the_rig(seeded, ask_docker):
 def test_row_65s_group_is_the_one_its_words_name(seeded):
     _, values = seeded
     assert "Beta" in CASES["65"]["words"] and values["$group_b"].endswith("Beta")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
+@pytest.mark.parametrize("number", ["01", "69", "73"])
+def test_a_staged_member_record_keeps_the_token_private(seeded, number):
+    home, values = seeded
+    record = held_member(home)
+    listed = NodePairing.record_path(record["node"])
+    for already_exists in (False, True):
+        if already_exists:
+            listed.chmod(0o644)
+        stage(home, CASES[number], values)
+        assert listed.stat().st_mode & 0o777 == 0o600
+        assert json.loads(listed.read_text(encoding="utf-8"))["wipe_token"] == record["wipe_token"]
 
 
 @pytest.mark.parametrize("number", ["60", "75", "81", "88"])

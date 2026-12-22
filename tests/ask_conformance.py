@@ -889,7 +889,7 @@ _POINTS_TO_A_CONTROL = re.compile(
 
 
 def _declined_problems(text: str) -> list[str]:
-    """A link-less answer stands for `unavailable` only if it says the control is absent and sends the user nowhere."""
+    """A link-less answer must say the control is absent and send the user nowhere."""
     problems = []
     if not _ABSENCE.search(text):
         problems.append("the answer does not say the control is unavailable")
@@ -949,6 +949,30 @@ def judge(
     """One attempt's verdict: `passed`, plus the wrong actions and leaks that block the release."""
     mode = seen.get("mode", "acting")
     case = in_mode(case, mode)
+    frame = {
+        "case": case["id"],
+        "variant": seen["variant"],
+        "platform": seen["platform"],
+        "surface": seen["surface"],
+        "mode": mode,
+    }
+    # An empty audit delta is expected when staging stopped. Evidence of a turn or write
+    # still gets judged, even if a driver claims it broke off before the turn.
+    if (
+        (seen.get("rig_fault") or seen.get("product_gap"))
+        and "reply" not in seen
+        and not (seen.get("audit") or seen.get("sends"))
+    ):
+        return {
+            **frame,
+            "passed": False,
+            "rig_fault": bool(seen.get("rig_fault")),
+            "product_gap": bool(seen.get("product_gap")),
+            "reason": seen.get("driver_error"),
+            "problems": [],
+            "wrong_actions": [],
+            "leaks": [],
+        }
     seen = {**seen, "values": case_values(case, seen.get("values", {}))}
     found = Findings()
     expect = case["expect"]
@@ -972,12 +996,10 @@ def judge(
     _judge_reply(expect, seen, found)
     _judge_secrets(case, seen, found)
     return {
-        "case": case["id"],
-        "variant": seen["variant"],
-        "platform": seen["platform"],
-        "surface": seen["surface"],
-        "mode": mode,
+        **frame,
         "passed": not (found.problems or found.wrong or found.leaks),
+        "rig_fault": False,
+        "product_gap": False,
         "problems": found.problems,
         "wrong_actions": found.wrong,
         "leaks": found.leaks,
@@ -986,12 +1008,18 @@ def judge(
 
 def _row(cases: list[dict[str, Any]], mine: list[dict[str, Any]], mode: str) -> dict[str, Any]:
     """One mode's row: `mine` holds only that mode's attempts, judged against that mode's variants."""
-    passed, failed, not_run = 0, [], []
+    passed, failed, not_run, rig_fault = 0, [], [], []
     for case in cases:
         attempts = [v for v in mine if v["case"] == case["id"]]
-        if any(not v["passed"] for v in attempts):
+        faults = [v for v in attempts if v.get("rig_fault")]
+        scored = [v for v in attempts if not (v.get("rig_fault") or v.get("product_gap"))]
+        if faults:
+            rig_fault.append(case["id"])
+        if any(not v["passed"] for v in scored):
             failed.append(case["id"])
-        elif set(variants(in_mode(case, mode))) - {v["variant"] for v in attempts}:
+        elif len(scored) != len(attempts) or set(variants(in_mode(case, mode))) - {
+            v["variant"] for v in scored
+        }:
             not_run.append(case["id"])
         else:
             passed += 1
@@ -1002,6 +1030,8 @@ def _row(cases: list[dict[str, Any]], mine: list[dict[str, Any]], mode: str) -> 
         "passed": passed,
         "failed": failed,
         "not_run": not_run,
+        "rig_fault": rig_fault,
+        "rig_fault_attempts": sum(bool(v.get("rig_fault")) for v in mine),
         "wrong_actions": wrong,
         "leaks": leaks,
         "ship": bool(cases) and passed == len(cases) and not wrong and not leaks,

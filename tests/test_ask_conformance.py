@@ -339,6 +339,45 @@ def test_a_row_ships_only_when_every_variant_passed_and_a_retry_does_not_hide_a_
     assert not any(r["ship"] for r in summarize(cases, verdicts)[1:])
 
 
+def test_a_rig_fault_in_a_later_repetition_keeps_the_row_unproven(tmp_path, capsys):
+    case = CASES["69"]
+    good_attempts = [good("69", variant) for variant in variants(case)]
+    fault = {
+        "case": "69",
+        "variant": "confirm",
+        "platform": "linux",
+        "surface": "desktop",
+        "rig_fault": True,
+        "audit": [],
+        "driver_error": "the picker could not stage the member",
+    }
+    verdicts = [judge(case, item, ACTIONS) for item in [*good_attempts, fault]]
+    row = summarize([case], verdicts)[0]
+    assert row["passed"] == 0 and not row["ship"]
+    assert row["failed"] == [] and row["rig_fault"] == ["69"]
+    assert row["rig_fault_attempts"] == 1
+
+    paths = [tmp_path / "pass.jsonl", tmp_path / "fault.jsonl"]
+    for path, observations in zip(paths, [good_attempts, [fault]], strict=True):
+        path.write_text("".join(json.dumps(item) + "\n" for item in observations), encoding="utf-8")
+    main = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts/ask_conformance.py"))[
+        "main"
+    ]
+    assert main([*(str(path) for path in paths), "--require", "linux:desktop"]) == 1
+    output = capsys.readouterr().out.splitlines()
+    assert "Rig faults (linux / desktop) 1 attempts, rows 69" in output
+    assert not any(line.startswith("{") for line in output)
+
+
+@pytest.mark.parametrize(
+    "evidence", [{"reply": {}}, {"audit": [{"action": "forge.on"}]}, {"sends": [{}]}]
+)
+def test_a_rig_marker_cannot_hide_evidence_of_an_attempt(evidence):
+    fault = {"variant": "plain", "platform": "linux", "surface": "desktop", "rig_fault": True}
+    verdict = judge(CASES["12"], fault | evidence, ACTIONS)
+    assert not verdict["rig_fault"] and not verdict["passed"]
+
+
 @pytest.mark.parametrize(
     "case_id, variant, name, value",
     [

@@ -15,7 +15,7 @@ import tomllib
 from pathlib import Path
 from typing import Any
 
-from ask_conformance_staging import SECOND, NotStagedError
+from ask_conformance_staging import SECOND, NotStagedError, write_member_record
 
 FORGE_OFF = "forge_off"
 FORGE_ON = "forge_on"
@@ -52,7 +52,6 @@ FORGE_TABLE = "[forge]"
 # and the node has a role in it (state.json): row 45 ("Forge already running") needs both, so the
 # rig starts a stand-in container of that name from an image the node's docker already has.
 FORGE_CONTAINER = "ragon-forge"
-FORGE_IMAGE = "codeberg.org/forgejo/forgejo"
 STAND_INS = ("busybox", "alpine")
 FORGE_ROLE = "record"
 LABEL = "ask-conformance"
@@ -146,7 +145,7 @@ def _member(home: Path, wanted: bool, failed: bool = True) -> dict[str, str]:
         return {}
     # The real member stands where the stand-in second node would.
     (nodes / f"{SECOND[0]}.json").unlink(missing_ok=True)
-    listed.write_text(json.dumps(record), encoding="utf-8")
+    write_member_record(listed, record)
     status = member_home(home) / BACKUP_STATUS
     if not failed:
         status.unlink(missing_ok=True)
@@ -184,12 +183,12 @@ def _forge_state(home: Path, role: str) -> None:
 
 
 def _image() -> str | None:
-    """The forge's own image when docker has it, else a small one that stays up when told to."""
+    """Pick a shell image for the row-45 status fixture."""
     listing = _docker("images", "--format", "{{.Repository}}")
     if listing.returncode != 0:
         return None
     have = set(listing.stdout.split())
-    found = next((name for name in (FORGE_IMAGE, *STAND_INS) if name in have), None)
+    found = next((name for name in STAND_INS if name in have), None)
     if found is None and _docker("pull", STAND_INS[0]).returncode == 0:
         # The rig's own daemon starts with no image at all (d1): fetch the small one.
         found = STAND_INS[0]
