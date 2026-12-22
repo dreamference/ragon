@@ -15,12 +15,12 @@ test.afterEach(closeLeftovers);
 const text = (line: { params?: Record<string, unknown> }) => String(((line.params?.input as { text?: string }[] | undefined) ?? [])[0]?.text ?? "");
 
 test("B38: /init writes AGENTS.md as the turn's change, and with one there proposes edits to it", async () => {
-  const { page, home, close } = await open();
+  const { app, page, home, close } = await open();
   try {
     const { fetcher } = projectFolders(home);
     const agents = path.join(fetcher, "AGENTS.md");
     await mode(page, "Work");
-    await workIn(page, fetcher);
+    await workIn(app, page, fetcher);
     const composer = page.locator(".composer textarea");
     // In Work's / menu.
     await composer.fill("/ini");

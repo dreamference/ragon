@@ -12,7 +12,7 @@ test.skip((process.platform === "linux" && !process.env.DISPLAY) || !fs.existsSy
 test.afterEach(closeLeftovers);
 
 test("B22: Enter sends a one-line prompt and, once it has several lines, starts another", async () => {
-  const { page, home, close } = await open();
+  const { app, page, home, close } = await open();
   try {
     await page.keyboard.press("ControlOrMeta+,");
     const settings = page.getByRole("region", { name: "Settings" });
@@ -20,7 +20,7 @@ test("B22: Enter sends a one-line prompt and, once it has several lines, starts 
     await expect.poll(() => readPrefs(home).enterBehaviour).toBe("multiline");
     await page.keyboard.press("Escape");
     await mode(page, "Work");
-    await workIn(page, projectFolders(home).fetcher);
+    await workIn(app, page, projectFolders(home).fetcher);
     const composer = page.locator(".composer textarea");
     await composer.fill("First line\nsecond line");
     await composer.press("End");

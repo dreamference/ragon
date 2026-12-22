@@ -11,9 +11,9 @@ test.skip((process.platform === "linux" && !process.env.DISPLAY) || !fs.existsSy
 test.afterEach(closeLeftovers);
 
 test("B3: the plan checklist above the composer while the turn runs, updated in place, kept in the turn", async () => {
-  const { page, home, close } = await open();
+  const { app, page, home, close } = await open();
   try {
-    await startWork(page, home, "Fix the retry with a plan.");
+    await startWork(app, page, home, "Fix the retry with a plan.");
     const live = page.getByRole("region", { name: "The agent's plan" });
     await expect(live).toContainText("Read the retry loop");
     await expect(live).toContainText("0 of 3 done");

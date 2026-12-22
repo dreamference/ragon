@@ -14,7 +14,7 @@ import { expect, test, type ElectronApplication, type Page } from "@playwright/t
 
 import { closeApp, closeLeftovers, launch, mode, fromMore } from "./apps";
 
-import { DIFF, projectFolders, received, runs, writeStandIn, workIn } from "./stand-in";
+import { DIFF, newProject, projectFolders, received, runs, writeStandIn, workIn } from "./stand-in";
 import { binName, writeBin } from "./node-bin";
 import { homeEnv } from "./node-bin";
 
@@ -456,10 +456,10 @@ test("6 pets: Ragon's ragon above the windows, working with a turn, a quick ques
 });
 
 test("7 suggested prompts: off by default; on, a finished turn brings the predicted next message, Tab takes it (DESKTOP_PARITY_CLAUDE §4.6)", async () => {
-  const { page, home, shoot, close } = await open();
+  const { app, page, home, shoot, close } = await open();
   try {
     await mode(page, "Work");
-    await workIn(page, projectFolders(home).fetcher);
+    await workIn(app, page, projectFolders(home).fetcher);
     await page.locator(".composer textarea").fill("Make the retry test deterministic.");
     await page.keyboard.press("Enter");
     await expect(page.locator(".item.agent").last()).toContainText("Done: the retry counter");
@@ -641,10 +641,10 @@ test("10 message board: off until Settings › Agents turns it on; the subagents
 });
 
 test("a finished turn keeps its question and its commands when ragon's turn/completed lists only the answer", async () => {
-  const { page, home, close } = await open();
+  const { app, page, home, close } = await open();
   try {
     await mode(page, "Work");
-    await workIn(page, projectFolders(home).fetcher);
+    await workIn(app, page, projectFolders(home).fetcher);
     await page.locator(".composer textarea").fill("Run the tests with a command, then fix the retry.");
     await page.keyboard.press("Enter");
     await expect(page.locator(".item.agent").last()).toContainText("Done: the retry counter");
@@ -660,10 +660,10 @@ test("a finished turn keeps its question and its commands when ragon's turn/comp
 });
 
 test("item 14: an MCP server's question shows in its thread, a form answered and a link declined", async () => {
-  const { page, home, close } = await open();
+  const { app, page, home, close } = await open();
   try {
     await mode(page, "Work");
-    await workIn(page, projectFolders(home).fetcher);
+    await workIn(app, page, projectFolders(home).fetcher);
     await page.locator(".composer textarea").fill("File the bug with a form, then with a link.");
     await page.keyboard.press("Enter");
     const form = page.locator(".approval.elicitation", { hasText: "Which ticket should this go under?" });
@@ -774,12 +774,7 @@ test("item 13: a project with two folders, instructions and a knowledge file; a 
 test("item 13 in Ask: a project with no folder, a question asked in it with its instructions, kept in its scratch folder", async () => {
   const { page, home, close } = await open();
   try {
-    await page.getByRole("button", { name: "New project" }).click();
-    const dialog = page.getByRole("dialog", { name: "New project" });
-    await dialog.getByRole("textbox", { name: "Project name" }).fill("Reading group");
-    await dialog.getByRole("textbox", { name: "Project instructions" }).fill("Answer in plain words for a book club.");
-    await dialog.getByRole("button", { name: "Create project" }).click();
-    await expect(page.locator(".server-project h2", { hasText: "Reading group" })).toBeVisible();
+    await newProject(page, "Reading group", "Answer in plain words for a book club.");
     await expect(page.locator(".starting-project")).toContainText("Reading group");
     await page.locator(".composer textarea").fill("Who narrates the second half?");
     await page.keyboard.press("Enter");
@@ -859,10 +854,10 @@ test("item 17: Activity opens on what needs you, a waiting thread first, filters
 });
 
 test("decision 5: a new thread may read its terminal tab and the preview's console when the agent asks, a secret masked", async () => {
-  const { page, home, close } = await open();
+  const { app, page, home, close } = await open();
   try {
     await mode(page, "Work");
-    await workIn(page, projectFolders(home).fetcher);
+    await workIn(app, page, projectFolders(home).fetcher);
     await page.locator(".composer textarea").fill("Start the dev server.");
     await page.keyboard.press("Enter");
     // The policy wrote the tools' own definitions; the page only named them.
