@@ -27,6 +27,7 @@ import re
 import secrets
 import stat
 import time
+import tomllib
 from collections.abc import Awaitable, Callable
 from itertools import islice
 from pathlib import Path
@@ -44,6 +45,9 @@ def bounded_text(value: str, limit: int) -> bool:
 
 
 CLOUD_FILE: Final[str] = "cloud.json"
+FEATURES_FILE: Final[str] = "config.toml"
+MAX_SIBLING_DIFFS: Final[int] = 3
+SIBLING_DIFFS: Final[str] = "sibling_diffs"
 STORE_DIR: Final[str] = "cloud-store"
 STATE_FILE: Final[str] = "cloud-state.json"
 NOTICES_FILE: Final[str] = "cloud-notices.json"
@@ -149,8 +153,8 @@ class CloudTasks:
     # -- the file ---------------------------------------------------------------------------
 
     @staticmethod
-    def read_document(path: Path, limit: int) -> Any:  # noqa: ANN401
-        """Read a bounded JSON document from the same regular file inspected before opening."""
+    def read_file(path: Path, limit: int) -> bytes:
+        """Read a bounded regular file from the same inode inspected before opening."""
         before = path.lstat()
         if not stat.S_ISREG(before.st_mode) or before.st_size > limit:
             raise ValueError("unusable cloud file")
@@ -162,8 +166,13 @@ class CloudTasks:
             data = stream.read(opened.st_size + 1)
         if len(data) != opened.st_size:
             raise ValueError("cloud file changed during read")
+        return data
+
+    @classmethod
+    def read_document(cls, path: Path, limit: int) -> Any:  # noqa: ANN401
+        """Read a bounded JSON document."""
         try:
-            return json.loads(data)
+            return json.loads(cls.read_file(path, limit))
         except RecursionError as error:
             raise ValueError("cloud file nesting exceeds limit") from error
 
@@ -174,6 +183,17 @@ class CloudTasks:
         except (OSError, ValueError):
             return False
         return isinstance(document, dict) and document.get("enabled") is True
+
+    def remote_sessions(self) -> bool:
+        """Read the default-off feature switch from the primary gate's state directory."""
+        try:
+            config = tomllib.loads(
+                self.read_file(self.state_dir / FEATURES_FILE, CONFIG_LIMIT).decode()
+            )
+        except (OSError, ValueError, RecursionError):
+            return False
+        features = config.get("features")
+        return isinstance(features, dict) and features.get("remote_sessions") is True
 
     def store_dir(self) -> Path:
         """Writable subfolder for mutable state when present (Docker `:ro` gate), else `state_dir`."""
@@ -333,10 +353,18 @@ class CloudTasks:
             return self.listing(user, state, query)
         if len(parts) == 2 and parts[0] == "tasks":  # noqa: PLR2004
             task = self.owned(user, state, parts[1])
-            return (HTTP_OK, self.details(task)) if task else self.not_found(route)
+            return (
+                (HTTP_OK, self.details(task, self.remote_sessions()))
+                if task
+                else self.not_found(route)
+            )
         if parts[0::2] == SIBLING_SHAPE and len(parts) == len(SIBLING_SHAPE) * 2 - 1:
             task = self.owned(user, state, parts[1])
-            return (HTTP_OK, {"sibling_turns": []}) if task else self.not_found(route)
+            return (
+                (HTTP_OK, {"sibling_turns": self.sibling_turns(task, parts[3])})
+                if task
+                else self.not_found(route)
+            )
         return self.not_found(route)
 
     @classmethod
@@ -540,7 +568,7 @@ class CloudTasks:
         }
 
     @classmethod
-    def details(cls, task: dict[str, Any]) -> dict[str, Any]:
+    def details(cls, task: dict[str, Any], remote_sessions: bool = False) -> dict[str, Any]:
         """One task as `CodeTaskDetailsResponse`: the user turn, the assistant turn, the diff turn."""
         user_turn = {
             "id": task["id"] + "_u",
@@ -572,6 +600,8 @@ class CloudTasks:
         }
         if task["error"]:
             assistant["error"] = {"code": "node_job_failed", "message": task["error"]}
+        if remote_sessions and task.get(SIBLING_DIFFS):
+            assistant["attempt_placement"] = 1
         diff_turn = dict(assistant, id=task["id"] + "_d")
         if task["diff"]:
             diff_turn["output_items"] = [
@@ -583,6 +613,20 @@ class CloudTasks:
             "current_assistant_turn": assistant,
             "current_diff_task_turn": diff_turn if task["diff"] else None,
         }
+
+    def sibling_turns(self, task: dict[str, Any], turn_id: str) -> list[dict[str, Any]]:
+        """Return the additional diff turns in their original attempt order."""
+        if turn_id != task["id"] + "_a" or not self.remote_sessions():
+            return []
+        return [
+            {
+                "id": f"{task['id']}_a_{placement}",
+                "attempt_placement": placement,
+                "turn_status": COMPLETED,
+                "output_items": [{"type": "pr", "output_diff": {"diff": diff}}],
+            }
+            for placement, diff in enumerate(task.get(SIBLING_DIFFS, []), start=2)
+        ]
 
     # -- the node job -----------------------------------------------------------------------
 
@@ -797,6 +841,11 @@ class CloudTasks:
         if checked is None:
             return self.bad("The report is malformed or too large.")
         status, turns, diff, error = checked
+        if isinstance(document, dict) and SIBLING_DIFFS in document and self.remote_sessions():
+            siblings = document[SIBLING_DIFFS]
+            if not self.valid_sibling_diffs(siblings, diff, status):
+                return self.bad("The attempt diffs are malformed or too large.")
+            task[SIBLING_DIFFS] = siblings
         now = self.clock()
         task.update(status=status, turns=turns, diff=diff, error=error, updated_at=now)
         try:
@@ -807,6 +856,23 @@ class CloudTasks:
             }
         self.record_notice(task, now)
         return HTTP_OK, {"ok": True}
+
+    @staticmethod
+    def valid_sibling_diffs(siblings: object, diff: str, status: str) -> bool:
+        """Keep all completed attempt patches within the original per-task byte budget."""
+        if not isinstance(siblings, list) or len(siblings) > MAX_SIBLING_DIFFS:
+            return False
+        if not siblings:
+            return True
+        return (
+            status == COMPLETED
+            and bool(diff)
+            and all(
+                isinstance(item, str) and item and bounded_text(item, DIFF_LIMIT)
+                for item in siblings
+            )
+            and len(diff.encode()) + sum(len(item.encode()) for item in siblings) <= DIFF_LIMIT
+        )
 
     def load_notices(self) -> dict[str, Any]:
         """Read the bounded notice outbox; absent or unreadable starts fresh without failing a report."""
