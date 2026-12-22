@@ -811,7 +811,7 @@ pub async fn run_cli_with_runner_gate(
     if matches!(words.first().copied(), Some("open" | "pair" | "status"))
         && let crate::primary_only::Role::Secondary(primary) = crate::primary_only::role(&environment.home)
     {
-        return on_secondary(words[0], &primary, words.contains(&"--no-browser") || words.contains(&"--print-url"));
+        return on_secondary(words[0], primary, words.contains(&"--no-browser") || words.contains(&"--print-url")).await;
     }
     match words.first().copied() {
         Some("serve") => serve_command(&args[1..], &environment, runner_gate).await,
@@ -1427,9 +1427,10 @@ fn print_login_url(state: &Path) -> i32 {
 /// `open`, `pair` and `status` on a secondary: the primary's page, found by its id now. `open`
 /// opens it in this machine's browser (or prints it with `--no-browser` / `--print-url`); there is
 /// no one-time link, since this node keeps no sign-in for the primary's page.
-fn on_secondary(command: &str, primary: &str, print_only: bool) -> i32 {
-    let page = crate::primary_only::find(primary);
-    let line = crate::primary_only::secondary_line(primary, page.as_ref());
+async fn on_secondary(command: &str, primary: String, print_only: bool) -> i32 {
+    let id = primary.clone();
+    let page = tokio::task::spawn_blocking(move || crate::primary_only::find(&id)).await.ok().flatten();
+    let line = crate::primary_only::secondary_line(&primary, page.as_ref());
     let Some(page) = page else {
         eprintln!("{line}");
         return 1;

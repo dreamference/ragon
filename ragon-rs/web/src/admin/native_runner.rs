@@ -57,6 +57,11 @@ const RUNTIME_ROOT_ACTIONS: &[&str] = &[
 ];
 const LAB_SWITCHES: &[(&str, &str, &str)] = &[
     (
+        crate::primary_only::AUTHENTICATE_PRIMARY_PAGE,
+        "On a secondary, verify the primary's HTTPS page against the paired primary CA before sending browsers there. Restart the secondary web service to apply.",
+        "Set switch off and restart the secondary web service to return to discovery by node ID alone.",
+    ),
+    (
         "dflash2",
         "Enable DFlash-2 speculative attention kernel when supported.",
         "Set switch off and restart the model server.",

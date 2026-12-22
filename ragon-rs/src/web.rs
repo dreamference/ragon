@@ -9,7 +9,11 @@
 //! status|owner-pairing` from an elevated prompt act on that server (an ordinary prompt cannot read
 //! the folder, and is told how to reach it). See [`choose_home`].
 
-use std::path::PathBuf;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use ragon_web_server::primary_only::{self, PrimaryPage};
 
 use crate::node;
 
@@ -106,17 +110,61 @@ pub async fn run_cli(args: &[String]) -> i32 {
     run_in(args, codex_home, home).await
 }
 
-/// The primary's web UI, found now by one browse for its node id: the address comes from the
-/// primary's own advertisement, never from a stored one (owner 2026-12-20). `None` when it does not
-/// answer or shares no web UI.
-fn find_primary_page(node_id: &str) -> Option<ragon_web_server::primary_only::PrimaryPage> {
+/// Discover the primary by ID, then apply this secondary's configured trust policy.
+fn find_primary_page(node_id: &str, authenticate: bool, codex_home: &Path) -> Option<PrimaryPage> {
     use node::Browser;
-    let wanted = node::Node { node: node_id.to_string(), ..node::Node::default() };
-    primary_page_in(&node::MdnsBrowser.browse(Some(&wanted)), node_id)
+    let wanted = node::Node {
+        node: node_id.to_string(),
+        ..node::Node::default()
+    };
+    primary_page_for(&node::MdnsBrowser.browse(Some(&wanted)), node_id, authenticate, codex_home)
+}
+
+fn primary_page_for(adverts: &[node::Advert], node_id: &str, authenticate: bool, codex_home: &Path) -> Option<PrimaryPage> {
+    if !authenticate {
+        return primary_page_in(adverts, node_id);
+    }
+    if node_id.is_empty() || !node_id.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-') {
+        return None;
+    }
+    let pin = crate::remote_attach::load_pin(crate::remote_attach::Host::current().ok()?, codex_home, node_id).ok()?;
+    let advert = adverts
+        .iter()
+        .find(|advert| advert.node.node == node_id && advert.node.web_port.is_some())?;
+    let port = advert.node.web_port.filter(|port| *port != 0)?;
+    let host = advert.dns_host.trim_end_matches('.').to_ascii_lowercase();
+    let label = host.strip_suffix(".local")?;
+    if label.is_empty()
+        || label.len() > 63
+        || label.starts_with('-')
+        || label.ends_with('-')
+        || !label.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+    {
+        return None;
+    }
+
+    // The advertised address supplies the socket to check. The DNS-SD name is the TLS identity
+    // and is also the HTTPS hostname the browser must validate. No request data goes into this
+    // credential-free check, and only the paired primary's existing CA is trusted.
+    let address = SocketAddr::new(advert.node.address.parse().ok()?, port);
+    let url = format!("https://{host}:{port}");
+    let ca = reqwest::Certificate::from_pem(pin.pem.as_bytes()).ok()?;
+    let client = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .https_only(true)
+        .tls_built_in_root_certs(false)
+        .add_root_certificate(ca)
+        .redirect(reqwest::redirect::Policy::none())
+        .resolve(&host, address)
+        .timeout(Duration::from_secs(2))
+        .build()
+        .ok()?;
+    let response = client.head(&url).send().ok()?;
+    (response.status().is_success() || response.status() == reqwest::StatusCode::UNAUTHORIZED).then_some(PrimaryPage { url })
 }
 
 /// The page of the advert whose id is `node_id`; any other id is ignored.
-pub fn primary_page_in(adverts: &[node::Advert], node_id: &str) -> Option<ragon_web_server::primary_only::PrimaryPage> {
+pub fn primary_page_in(adverts: &[node::Advert], node_id: &str) -> Option<PrimaryPage> {
     if node_id.is_empty() {
         return None;
     }
@@ -124,7 +172,7 @@ pub fn primary_page_in(adverts: &[node::Advert], node_id: &str) -> Option<ragon_
         .iter()
         .filter(|advert| advert.node.node == node_id)
         .find_map(|advert| advert.node.web_url())
-        .map(|url| ragon_web_server::primary_only::PrimaryPage { url })
+        .map(|url| PrimaryPage { url })
 }
 
 /// `ragon web <args>` with `codex_home` and `home` resolved.
@@ -148,7 +196,9 @@ async fn run_in(args: &[String], codex_home: PathBuf, home: PathBuf) -> i32 {
     // The desk environment first on the `PATH` of a thread that works in a desk folder (desk_path.rs).
     ragon_web_server::desk_path::set_source(ragon_desk::shell_path::for_thread);
     // On a secondary the page is the primary's, found by its node id at each request (primary_only.rs).
-    ragon_web_server::primary_only::set_finder(std::sync::Arc::new(find_primary_page));
+    let authenticate = primary_only::authenticate_primary_page(&home);
+    let page_codex_home = codex_home.clone();
+    primary_only::set_finder(std::sync::Arc::new(move |id| find_primary_page(id, authenticate, &page_codex_home)));
     let environment = ragon_web_server::Environment { codex_home, home, ragon, child_env: child_env() };
     ragon_web_server::run_cli_with_runner_gate(args, environment, gate).await
 }
@@ -233,5 +283,147 @@ mod tests {
         assert_eq!(primary_page_in(&[advert(other, Some("3100"))], primary), None);
         assert_eq!(primary_page_in(&[advert(primary, None)], primary), None);
         assert_eq!(primary_page_in(&[advert(primary, Some("3100"))], ""), None);
+    }
+
+    const PRIMARY_ID: &str = "fixture-primary";
+    const PRIMARY_NAME: &str = "fixture-primary.local";
+
+    fn web_advert(port: u16) -> node::Advert {
+        node::Advert {
+            dns_host: format!("{PRIMARY_NAME}."),
+            node: node::Node {
+                node: PRIMARY_ID.into(),
+                address: std::net::Ipv4Addr::LOCALHOST.to_string(),
+                web_port: Some(port),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    fn set_primary_page_switch(home: &Path, on: bool) {
+        let config = home.join(".config/dreamference");
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::write(
+            config.join("config.toml"),
+            format!("[labs]\n{} = {on}\n", primary_only::AUTHENTICATE_PRIMARY_PAGE),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn primary_page_switch_off_keeps_discovery_by_node_id() {
+        let home = tempfile::tempdir().unwrap();
+        let adverts = [web_advert(3100)];
+        let old_page = Some(PrimaryPage {
+            url: adverts[0].node.web_url().unwrap(),
+        });
+        let codex_home = home.path().join(".ragon");
+        assert_eq!(
+            primary_page_for(
+                &adverts,
+                PRIMARY_ID,
+                primary_only::authenticate_primary_page(home.path()),
+                &codex_home
+            ),
+            old_page
+        );
+        set_primary_page_switch(home.path(), false);
+        assert_eq!(
+            primary_page_for(
+                &adverts,
+                PRIMARY_ID,
+                primary_only::authenticate_primary_page(home.path()),
+                &codex_home
+            ),
+            old_page
+        );
+    }
+
+    async fn tls_web_fixture(common_name: &str) -> (u16, String) {
+        use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair};
+        use std::sync::Arc;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let mut params = CertificateParams::default();
+        params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        params.distinguished_name.push(DnType::CommonName, common_name);
+        let ca_key = KeyPair::generate().unwrap();
+        let ca = params.self_signed(&ca_key).unwrap();
+        let issuer = Issuer::new(params, ca_key);
+        let key = KeyPair::generate().unwrap();
+        let cert = CertificateParams::new(vec![PRIMARY_NAME.into()])
+            .unwrap()
+            .signed_by(&key, &issuer)
+            .unwrap();
+        let tls = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![cert.der().clone()],
+                rustls::pki_types::PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
+            )
+            .unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(tls));
+        let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((socket, _)) = listener.accept().await {
+                let Ok(mut stream) = acceptor.accept(socket).await else { continue };
+                let mut head = Vec::new();
+                while head.len() < 4096 && !head.ends_with(b"\r\n\r\n") {
+                    let Ok(byte) = stream.read_u8().await else { break };
+                    head.push(byte);
+                }
+                if head.starts_with(b"HEAD / HTTP/1.1\r\n") && head.ends_with(b"\r\n\r\n") {
+                    let _ = stream
+                        .write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                        .await;
+                    let _ = stream.shutdown().await;
+                }
+            }
+        });
+        (port, ca.pem())
+    }
+
+    #[tokio::test]
+    async fn primary_page_switch_on_requires_the_pinned_ca_and_https_name() {
+        let fixture = tempfile::tempdir().unwrap();
+        let home = fixture.path().to_path_buf();
+        set_primary_page_switch(&home, true);
+        let authenticate = primary_only::authenticate_primary_page(&home);
+        let codex_home = home.join(".ragon");
+        let (trusted_port, trusted_ca) = tls_web_fixture("Paired fixture CA").await;
+        let (foreign_port, _) = tls_web_fixture("Unpaired fixture CA").await;
+        tokio::task::spawn_blocking(move || {
+            let trusted = web_advert(trusted_port);
+            assert_eq!(
+                primary_page_for(std::slice::from_ref(&trusted), PRIMARY_ID, authenticate, &codex_home),
+                None,
+                "no CA pin"
+            );
+            let pin = crate::auth::pin::path(&codex_home, PRIMARY_ID);
+            std::fs::create_dir_all(pin.parent().unwrap()).unwrap();
+            std::fs::write(&pin, trusted_ca).unwrap();
+            assert_eq!(
+                primary_page_for(&[web_advert(foreign_port)], PRIMARY_ID, authenticate, &codex_home),
+                None,
+                "unpaired CA"
+            );
+            let wrong_name = node::Advert {
+                dns_host: "different-fixture.local.".into(),
+                ..trusted.clone()
+            };
+            assert_eq!(
+                primary_page_for(&[wrong_name], PRIMARY_ID, authenticate, &codex_home),
+                None,
+                "wrong HTTPS name"
+            );
+            let page = primary_page_for(&[trusted], PRIMARY_ID, authenticate, &codex_home).expect("paired HTTPS origin");
+            assert_eq!(page.url, format!("https://{PRIMARY_NAME}:{trusted_port}"));
+        })
+        .await
+        .unwrap();
     }
 }
