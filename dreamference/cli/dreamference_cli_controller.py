@@ -197,8 +197,9 @@ _ARG_NODE: Final[str] = "node"
 _ARG_SSO: Final[str] = "sso"
 _ARG_ACCOUNTS: Final[str] = "accounts"
 _ARG_FEATURES: Final[str] = "features"
+_ARG_PUSH: Final[str] = "push"
 _PAIRING_V2_COMMANDS: Final[dict[str, str]] = {
-    "push": "Deploy and pair a secondary node from this primary",
+    _ARG_PUSH: "Deploy and pair a secondary node from this primary",
     "request": "Request pairing with a primary node",
 }
 _ARG_NVFP4: Final[str] = "nvfp4"
@@ -2652,7 +2653,20 @@ class DreamferenceCLIController:
         node_subparsers.add_parser(_ARG_FEATURES, help="List this node's feature switches as JSON")
         if NodeSettings.features()[NODE_PAIRING_V2]:
             for command, help_text in _PAIRING_V2_COMMANDS.items():
-                node_subparsers.add_parser(command, help=help_text)
+                pairing_parser = node_subparsers.add_parser(command, help=help_text)
+                if command == _ARG_PUSH:
+                    pairing_parser.add_argument("address", help="Secondary hostname or address")
+                    pairing_parser.add_argument("--user", required=True, help="Secondary SSH user")
+                    pairing_parser.add_argument("--ssh-port", type=int, default=22, help="SSH port")
+                    pairing_parser.add_argument(
+                        "--identity",
+                        type=pathlib.Path,
+                        help="Existing SSH private key. Without it, SSH asks for a hidden password.",
+                    )
+                    pairing_parser.epilog = (
+                        "Linux secondary with SSH already enabled and its host key enrolled in "
+                        "~/.ssh/known_hosts. The installer may ask separately for sudo."
+                    )
         AccountsAdmin.add_parser(node_subparsers)
         AccountsKeyAdmin.add_parser(node_subparsers)
         AccountsEnterpriseAdmin.add_parser(node_subparsers)
@@ -2963,13 +2977,17 @@ class DreamferenceCLIController:
             "job-exec", help="(Run inside a job's systemd unit) carry out one job"
         )
         node_job_exec_parser.add_argument("job", help="The job id")
-        node_subparsers.add_parser(
-            "authorize",
+        node_authorize = node_subparsers.add_parser(
+            _ARG_AUTHORIZE,
             help=(
                 "(Run by `node add` on the other node) authorise a public key, read from standard "
                 "input, for node operations only"
             ),
         )
+        push_authorize = node_authorize.add_mutually_exclusive_group()
+        push_authorize.add_argument("--check-primary", action="store_true", help=argparse.SUPPRESS)
+        push_authorize.add_argument("--follow-primary", action="store_true", help=argparse.SUPPRESS)
+        push_authorize.add_argument("--revoke-push", metavar="TAG", help=argparse.SUPPRESS)
         node_subparsers.add_parser(_ARG_ADMIN_HOP, help=argparse.SUPPRESS)
         node_serve_parser = node_subparsers.add_parser(
             "serve-job",
@@ -5061,6 +5079,12 @@ class DreamferenceCLIController:
 
             print(json.dumps(NodeSettings.features()))
             return
+        if args.command == _ARG_NODE and args.node_command == _ARG_PUSH:
+            from dreamference.node.node_pairing import NodePairing
+
+            sys.exit(
+                0 if NodePairing.push(args.address, args.user, args.ssh_port, args.identity) else 1
+            )
         if args.command == _ARG_NODE and args.node_command in _PAIRING_V2_COMMANDS:
             parser.error(f"node {args.node_command} is not available in this build")
         if args.command == _ARG_ADMIN_EXEC:
@@ -5649,6 +5673,16 @@ class DreamferenceCLIController:
 
                 sys.exit(FleetAskpass.ask())
             if args.node_command == _ARG_AUTHORIZE:
+                if args.revoke_push is not None:
+                    sys.exit(0 if NodeServe.revoke_push(args.revoke_push) else 1)
+                if args.check_primary or args.follow_primary:
+                    from dreamference.node.node_admin_runtime import NodeAdminRuntime
+
+                    sys.exit(
+                        0
+                        if NodeAdminRuntime.push_follow(sys.stdin, check_only=args.check_primary)
+                        else 1
+                    )
                 sys.exit(0 if NodeServe.authorize(sys.stdin.read()) else 1)
             if args.node_command == _ARG_SERVE_JOB:
                 sys.exit(NodeServe.serve(os.environ.get("SSH_ORIGINAL_COMMAND"), key_tag=args.key))
