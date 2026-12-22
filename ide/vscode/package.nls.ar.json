@@ -2,5 +2,6 @@
   "ragon.viewContainerTitle": "Ragon",
   "ragon.panelTitle": "Ragon",
   "ragon.openInTab": "Ragon: فتح في علامة تبويب المحرر",
-  "ragon.description": "برمج في محررك مع Ragon، رفيق البرمجة المحلي."
+  "ragon.description": "برمج في محررك مع Ragon، رفيق البرمجة المحلي.",
+  "ragon.executableSetting": "المسار المطلق للملف التنفيذي `ragon` (لا يُوسَّع الرمز `~`). اتركه فارغًا للبحث عنه في PATH أو في مجلدات المثبّت. نطاق الجهاز: لا يمكن لمساحة العمل تعيينه."
 }

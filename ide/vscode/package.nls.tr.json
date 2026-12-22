@@ -2,5 +2,6 @@
   "ragon.viewContainerTitle": "Ragon",
   "ragon.panelTitle": "Ragon",
   "ragon.openInTab": "Ragon: Düzenleyici sekmesinde aç",
-  "ragon.description": "Düzenleyicinizde yerel programlama ortağınız Ragon ile kod yazın."
+  "ragon.description": "Düzenleyicinizde yerel programlama ortağınız Ragon ile kod yazın.",
+  "ragon.executableSetting": "`ragon` yürütülebilir dosyasının mutlak yolu (`~` genişletilmez). PATH’te veya yükleyicinin klasörlerinde aranması için boş bırakın. Makine kapsamı: bir çalışma alanı bunu ayarlayamaz."
 }

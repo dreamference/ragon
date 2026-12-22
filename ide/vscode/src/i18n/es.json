@@ -9,6 +9,9 @@
   "noPrompt": "No se pudo preparar la instrucción {name}.",
   "unsupportedMessage": "El panel de Ragon no puede enviar {type}.",
   "description": "Programa en tu editor con Ragon, tu compañero de programación local.",
+  "executableMustBeAbsolute": "ragon.executable debe ser una ruta absoluta (~ no se expande)",
+  "executableNotRunnable": "ragon.executable no es un archivo ejecutable",
+  "executableSetting": "Ruta absoluta del ejecutable `ragon` (`~` no se expande). Déjela vacía para buscarlo en PATH o en las carpetas del instalador. Ámbito de máquina: un espacio de trabajo no puede definirlo.",
   "containerNoRagon": "Ragon no está instalado en este contenedor. Instálalo aquí con el comando de abajo y vuelve a cargar la ventana.",
   "copyInstallCommand": "Copiar el comando de instalación"
 }

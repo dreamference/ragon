@@ -9,6 +9,9 @@
   "noPrompt": "プロンプト {name} を作成できませんでした。",
   "unsupportedMessage": "Ragon パネルから {type} を送信できません。",
   "description": "エディターでローカルのペアプログラミングパートナー Ragon とコードを書くことができます。",
+  "executableMustBeAbsolute": "ragon.executable は絶対パスで指定してください（~ は展開されません）",
+  "executableNotRunnable": "ragon.executable は実行可能ファイルではありません",
+  "executableSetting": "`ragon` 実行ファイルの絶対パスです（`~` は展開されません）。空にすると PATH またはインストーラーのフォルダーから検索します。マシンスコープ: ワークスペースからは設定できません。",
   "containerNoRagon": "このコンテナーには Ragon がインストールされていません。下のコマンドでここにインストールしてから、ウィンドウを再読み込みしてください。",
   "copyInstallCommand": "インストールコマンドをコピー"
 }

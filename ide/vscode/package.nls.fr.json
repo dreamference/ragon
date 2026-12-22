@@ -2,5 +2,6 @@
   "ragon.viewContainerTitle": "Ragon",
   "ragon.panelTitle": "Ragon",
   "ragon.openInTab": "Ragon : ouvrir dans un onglet de l'éditeur",
-  "ragon.description": "Programmez dans votre éditeur avec Ragon, votre partenaire de programmation local."
+  "ragon.description": "Programmez dans votre éditeur avec Ragon, votre partenaire de programmation local.",
+  "ragon.executableSetting": "Chemin absolu de l’exécutable `ragon` (`~` n’est pas développé). Laissez vide pour le chercher dans PATH ou dans les dossiers du programme d’installation. Portée machine : un espace de travail ne peut pas le définir."
 }
