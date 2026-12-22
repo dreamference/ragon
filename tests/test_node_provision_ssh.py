@@ -14,6 +14,8 @@ REPO: Final = FIXTURE.parent.parent
 
 def test_node_provision_ssh_scripts_are_valid_bash() -> None:
     """Check all fixture scripts even when the container gate is off."""
+    if not shutil.which("bash"):
+        pytest.skip("Bash is needed for the fixture syntax check")
     for name in ("run.sh", "setup.sh", "exercise.sh"):
         subprocess.run(["bash", "-n", str(FIXTURE / name)], check=True, timeout=10)
 
@@ -23,10 +25,13 @@ def require_node_provision_ssh() -> None:
     """Leave local pytest offline by default and fail on missing inputs when opted in."""
     if os.environ.get("RAGON_REQUIRE_NODE_PROVISION_SSH") != "1":
         pytest.skip("Set RAGON_REQUIRE_NODE_PROVISION_SSH=1 to run the OpenSSH fixture")
-    assert os.environ.get("RAGON_NODE_PROVISION_TEST_IMAGE"), (
-        "Prepare tests/node_provision_ssh/Dockerfile and set RAGON_NODE_PROVISION_TEST_IMAGE"
-    )
-    assert shutil.which("docker"), "The required node provisioning test needs Docker"
+    if not os.environ.get("RAGON_NODE_PROVISION_TEST_IMAGE"):
+        pytest.fail(
+            "Prepare tests/node_provision_ssh/Dockerfile and set RAGON_NODE_PROVISION_TEST_IMAGE",
+            pytrace=False,
+        )
+    if not shutil.which("docker"):
+        pytest.fail("The required node provisioning test needs Docker", pytrace=False)
 
 
 def _run_provision(source: Path) -> subprocess.CompletedProcess[str]:
