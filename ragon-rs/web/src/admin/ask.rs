@@ -1144,6 +1144,11 @@ fn safeguard_setting(clause: &str, label: &str) -> Option<bool> {
     }
 }
 
+/// The duration in the invite request itself, in seconds.
+fn invite_length(words: &str) -> Option<u64> {
+    invitation_in_words(words).map(|(seconds, _)| seconds)
+}
+
 /// Read the duration and role from the invite request itself, excluding other clauses and notes.
 fn invitation_in_words(words: &str) -> Option<(u64, Option<&'static str>)> {
     static INVITE_LENGTH: OnceLock<regex::Regex> = OnceLock::new();
