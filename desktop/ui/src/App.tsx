@@ -145,6 +145,8 @@ import { threadContext, withThreadContext } from "./tonight";
 import { NightCards } from "./NightCards";
 import { tasksOf, tieTask } from "./nightthread";
 import { ProjectDialog, giveFolder } from "./ProjectDialog";
+import { SshProjectDialog } from "./SshProjectDialog";
+import { sshProject } from "./bridge";
 import { ProjectPage } from "./ProjectPage";
 import { contextItem, contextStamp, isContextText, isRemoved, knowledgeCollection, movedBefore, ordered, needsFolder, canComposeHere, startsWithoutFolder, looksLikeFilesTask, primaryFolder, projectContext, secondaryFolders, shownProjects, withMetadata, REMOVED_KEY, type KnowledgeFile } from "./projects";
 import { ElicitationCard } from "./ElicitationCard";
@@ -383,6 +385,11 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   // or question starts in, and the open project menu.
   const [serverProjects, setServerProjects] = useState<Project[]>([]);
   const [projectDialog, setProjectDialog] = useState<{ project: Project | null } | null>(null);
+  const [sshProjectOpen, setSshProjectOpen] = useState(false);
+  const [sshProjectsEnabled, setSshProjectsEnabled] = useState(false);
+  useEffect(() => {
+    if (HOST === "electron") void sshProject.enabled().then(setSshProjectsEnabled).catch(() => {});
+  }, []);
   /** Knowledge files removed in the project dialog, counted: the project's page reads its files again. */
   const [knowledgeChanges, setKnowledgeChanges] = useState(0);
   const [newProject, setNewProject] = useState<string | null>(null);
@@ -2851,6 +2858,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     pathMenu !== null ||
     exporting !== null ||
     projectDialog !== null ||
+    sshProjectOpen ||
     editingEnv;
   const closeEscapeLayers = () => {
     setFileSearch(null);
@@ -2876,6 +2884,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     setPathMenu(null);
     setExporting(null);
     setProjectDialog(null);
+    setSshProjectOpen(false);
     setEditingEnv(false);
   };
   const activeBackTarget = backTarget({
@@ -3474,6 +3483,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
                 <button className="icon" aria-label="Add new project" title="Add new project" onClick={() => setProjectDialog({ project: null })}><Icon name="plus" size={14} /></button>
               </div>
             )}
+            {sshProjectsEnabled && !found ? (
+              <button className="nav-row new-project-button" onClick={() => setSshProjectOpen(true)}><Icon name="folderTree" />Open SSH project</button>
+            ) : null}
             {found || prefs.threadOrder === "chronological" ? null : listedProjects.map((project) => projectSection(project, workThreads.filter((thread) => thread.projectId === project.id && !prefs.pinnedThreads.includes(thread.id) && !sectioned.has(thread.id)), "work"))}
             {found || prefs.threadOrder === "chronological" ? null : pinnedFirst(folderGroups.map((group) => ({ ...group, threads: group.threads.filter((thread) => !inProject(thread)) })), prefs.pinnedProjects, (project) => project.cwd)
               .filter((project) => project.threads.some((thread) => !prefs.pinnedThreads.includes(thread.id) && !sectioned.has(thread.id)) || prefs.pinnedProjects.includes(project.cwd)).map((project) => (
@@ -4004,6 +4016,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           onAction={(action) => void pathAction(action, pathMenu.path)} />
       ) : null}
       {exporting ? <ExportDialog client={client} thread={exporting.thread} title={exporting.title} home={exporting.home} notice={notice} onClose={() => setExporting(null)} /> : null}
+      {sshProjectOpen ? <SshProjectDialog onClose={() => setSshProjectOpen(false)} /> : null}
       {projectDialog ? (
         <ProjectDialog client={client} project={projectDialog.project} names={serverProjects.map((each) => each.name)} notice={notice} onClose={() => setProjectDialog(null)}
           onKnowledgeChange={() => setKnowledgeChanges((count) => count + 1)}

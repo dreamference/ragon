@@ -40,6 +40,8 @@ import { automationsRequest, closeLocalWebSession, localWebSession } from "./aut
 import { boardFile, readBoards } from "./board";
 import { Prefs } from "./prefs";
 import { AppServer } from "./server";
+import { programOnPath } from "./platform";
+import { SshProject, sshProjectsEnabled, sshProjectTarget } from "./ssh-project";
 import { insights, readPersonal, writePersonal } from "./insights";
 import { monitorChip } from "./monitor";
 import { addRepeating, addTask, dropRepeating, dropTask, listRepeating, nightStatus, readReport, readReports, readTasks, runNow, taskDetails } from "./night";
@@ -117,6 +119,11 @@ export async function main(options: MainOptions): Promise<void> {
 
   /** Every window of the app's own page, by its webContents id: full windows, and pop-outs. */
   const appWindows = new Map<number, AppWindow>();
+  const sshProjects = new Map<number, SshProject>();
+  const closeSshProject = (id: number) => {
+    sshProjects.get(id)?.close();
+    sshProjects.delete(id);
+  };
   // Hidden for the audit's session and for an end-to-end test (`RAGON_HIDDEN=1`).
   const show = options.audit === null && !process.env.RAGON_HIDDEN;
 
@@ -253,6 +260,7 @@ export async function main(options: MainOptions): Promise<void> {
       if (options.audit === null) session.closing(key, quitting || !others);
     });
     win.on("closed", () => {
+      closeSshProject(id);
       appWindows.delete(id);
       hub.close(key);
       sendWindows();
@@ -616,6 +624,46 @@ export async function main(options: MainOptions): Promise<void> {
     // Every account/ message goes to the router in ipc-account.ts, which names the ones it answers.
     if (typeof message.type === "string" && message.type.startsWith("account/")) return accountMessage(message as AccountMessage, accountIpc);
     switch (message.type) {
+      case "ssh-project/enabled":
+        return options.audit === null && sshProjectsEnabled(codexHome());
+      case "ssh-project/open": {
+        const home = codexHome();
+        if (options.audit !== null || !sshProjectsEnabled(home)) throw new Error("SSH projects are disabled.");
+        const { host, cwd } = sshProjectTarget(message.host, message.cwd);
+        const ssh = programOnPath("ssh");
+        if (!ssh) throw new Error("Install OpenSSH to open an SSH project.");
+        const ragon = findRagon(resourcesPath());
+        if (!ragon || countsAsOn(await airgapped(ragon, null))) throw new Error("SSH projects require airgapped to be off.");
+        if (!alive(own)) throw new Error("The project window was closed.");
+        const id = own.webContents.id;
+        if (sshProjects.has(id)) throw new Error("Disconnect the current SSH project first.");
+        const project = new SshProject(home, (payload) => send(own, { channel: "ssh-project://message", payload }), (payload) => {
+          closeSshProject(id);
+          send(own, { channel: "ssh-project://exit", payload });
+        });
+        sshProjects.set(id, project);
+        try {
+          const answer = await dialog.showMessageBox(own, {
+            type: "question", buttons: ["Connect", "Cancel"], defaultId: 1, cancelId: 1,
+            message: `Connect to ${host} over SSH?`,
+            detail: `Ragon will start or reuse its app-server on that host and open ${cwd} there.`,
+          });
+          if (answer.response !== 0 || sshProjects.get(id) !== project) throw new Error("SSH connection canceled.");
+          return await project.open(ssh, host, cwd);
+        } catch (error) {
+          if (sshProjects.get(id) === project) closeSshProject(id);
+          throw error;
+        }
+      }
+      case "ssh-project/send": {
+        const project = sshProjects.get(own.webContents.id);
+        if (!project) throw new Error("The SSH project is disconnected.");
+        project.send(message.message);
+        return null;
+      }
+      case "ssh-project/close":
+        closeSshProject(own.webContents.id);
+        return null;
       case "work/start": {
         const started = server.start();
         syncHost?.start();

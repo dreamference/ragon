@@ -207,6 +207,22 @@ export const bridgeTransport: Transport = {
   send: (message: object) => send<void>({ type: "work/send", message }),
 };
 
+export const sshProject = {
+  enabled: () => send<boolean>({ type: "ssh-project/enabled" }),
+  open: (host: string, cwd: string) => send<string>({ type: "ssh-project/open", host, cwd }),
+  close: () => send<void>({ type: "ssh-project/close" }),
+  transport: { send: (message: object) => send<void>({ type: "ssh-project/send", message }) },
+  listen(message: (payload: unknown) => void, exit: (reason: string) => void): () => void {
+    const receive = (event: MessageEvent) => {
+      if (event.origin !== "ragon-desktop") return;
+      if (event.data?.channel === "ssh-project://message") message(event.data.payload);
+      if (event.data?.channel === "ssh-project://exit") exit(String(event.data.payload));
+    };
+    window.addEventListener("message", receive);
+    return () => window.removeEventListener("message", receive);
+  },
+};
+
 export const startServer = () => send<Started>({ type: "work/start" });
 export const stopServer = () => send<void>({ type: "work/stop" });
 export const workTarget = () => send<WorkTarget>({ type: "work/target" });
