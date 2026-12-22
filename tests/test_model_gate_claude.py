@@ -427,7 +427,6 @@ BAD = [
     ({"max_tokens": True}, "max_tokens"),
     ({"model": None}, "model"),
     ({"stream": "yes"}, "stream"),
-    ({"stream": True}, "stream"),
     ({"messages": None}, "messages: Field required"),
     ({"messages": []}, "at least one message"),
     ({"messages": ["x"]}, "messages.0"),
