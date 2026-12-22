@@ -179,7 +179,6 @@ _ARG_DISABLE: Final[str] = "disable"
 _ARG_DOCS: Final[str] = "docs"
 _ARG_EGRESS: Final[str] = "egress"
 _ARG_JSON_FLAG: Final[str] = "--json"
-_NIGHT_STATUS_JSON_ENV: Final[str] = "RAGON_NIGHT_STATUS_JSON"
 _ARG_ENABLE: Final[str] = "enable"
 _ARG_ENDPOINTS: Final[str] = "endpoints"
 _ARG_FETCH: Final[str] = "fetch"
@@ -190,6 +189,8 @@ _ARG_INDEX: Final[str] = "index"
 _ARG_JOBS: Final[str] = "jobs"
 _ARG_MATRIX: Final[str] = "matrix"
 _ARG_NIGHT: Final[str] = "night"
+_NIGHT_STATUS_JSON_ENV: Final[str] = "RAGON_NIGHT_STATUS_JSON"
+_NIGHT_STATUS_JSON_ENABLED: Final[str] = "1"
 _ARG_USER: Final[str] = "user"
 _ARG_NODE: Final[str] = "node"
 _ARG_SSO: Final[str] = "sso"
@@ -2434,7 +2435,7 @@ class DreamferenceCLIController:
         night_status_parser = night_subparsers.add_parser(
             "status", help="Show the timer, the window and the queue of every repository"
         )
-        if os.environ.get(_NIGHT_STATUS_JSON_ENV) == "1":
+        if os.environ.get(_NIGHT_STATUS_JSON_ENV) == _NIGHT_STATUS_JSON_ENABLED:
             night_status_parser.add_argument(
                 _ARG_JSON_FLAG, action="store_true", help="Emit JSON output"
             )
@@ -5029,7 +5030,7 @@ class DreamferenceCLIController:
         """Handles stdlib-only `night status --json` without full parser setup."""
         if raw_argv[:2] == [_ARG_NIGHT, _ARG_STATUS] and _ARG_JSON_FLAG in raw_argv[2:]:
             status_parser = argparse.ArgumentParser(prog="ragon-admin night status")
-            if os.environ.get(_NIGHT_STATUS_JSON_ENV) == "1":
+            if os.environ.get(_NIGHT_STATUS_JSON_ENV) == _NIGHT_STATUS_JSON_ENABLED:
                 status_parser.add_argument(_ARG_JSON_FLAG, action="store_true")
             if status_parser.parse_args(raw_argv[2:]).json:
                 import json
@@ -5109,7 +5110,7 @@ class DreamferenceCLIController:
             and args.night_command == _ARG_STATUS
             and getattr(args, "json", False)
         ):
-            if os.environ.get(_NIGHT_STATUS_JSON_ENV) != "1":
+            if os.environ.get(_NIGHT_STATUS_JSON_ENV) != _NIGHT_STATUS_JSON_ENABLED:
                 parser.error(
                     f"{_ARG_JSON_FLAG} requires {_NIGHT_STATUS_JSON_ENV}=1 for night status"
                 )
