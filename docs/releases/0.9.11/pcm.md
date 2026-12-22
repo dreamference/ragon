@@ -28,4 +28,5 @@
 - **Mac node need Apple M3 chip or later.** E no fit start for M1 or M2. Support for M2 don plan for 0.9.12.
 - **Windows and Mac nodes still dey do less pass DGX Spark node.** Dem no get web search, voice, image search or forge, and dem no dey accept images. Mac node also no dey take pairing, model copy or Night Shift tasks.
 - **For Windows, if you uninstall after update, di install folder go remain.** If you don update Ragon with `ragon update`, `ragon uninstall` go leave one empty `.install.lock` file for dat folder; delete di folder by hand. 0.9.10.1 dey do di same.
+- **`ragon desk undo` never dey work for Windows yet.** E no dey keep any snapshot there before Ragon change file, so make your own copy of important files first.
 - **Ask only dey advise for 0.9.11.** E dey explain and link to di page wey you go make di change, and e fit be wrong. For di safety and quality check for di browser, e don pass 44 of 45 required questions; di oda one fail because of di test setup, and dem no see any unsafe action.

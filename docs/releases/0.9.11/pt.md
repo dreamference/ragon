@@ -28,4 +28,5 @@
 - **Um nó Mac precisa de um chip Apple M3 ou posterior.** Não arranca em M1 nem em M2. O suporte para M2 está previsto para a 0.9.12.
 - **Os nós Windows e Mac ainda fazem menos do que um nó DGX Spark.** Não têm pesquisa na web, voz, pesquisa de imagens nem forge, e não aceitam imagens. Um nó Mac também não aceita emparelhamento, cópia de modelo nem tarefas do Night Shift.
 - **No Windows, desinstalar depois de uma atualização deixa a pasta de instalação.** Se o Ragon foi atualizado com `ragon update`, `ragon uninstall` deixa um ficheiro `.install.lock` vazio nessa pasta; apague a pasta à mão. A 0.9.10.1 faz o mesmo.
+- **`ragon desk undo` ainda não funciona no Windows.** Aí não é guardado nenhum instantâneo antes de o Ragon alterar um ficheiro, por isso faça primeiro a sua própria cópia dos ficheiros importantes.
 - **O Ask só aconselha na 0.9.11.** Explica e liga para a página onde faz uma alteração, e pode estar errado. Na verificação de segurança e qualidade no browser, acertou em 44 de 45 perguntas obrigatórias; a outra falhou por causa da configuração do teste, e nenhuma ação insegura foi vista.

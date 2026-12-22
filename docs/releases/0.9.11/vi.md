@@ -28,4 +28,5 @@
 - **Một nút Mac cần chip Apple M3 trở lên.** Nó không khởi động trên M1 hay M2. Hỗ trợ M2 được lên kế hoạch cho 0.9.12.
 - **Các nút Windows và Mac vẫn làm ít hơn một nút DGX Spark.** Chúng không có tìm kiếm web, giọng nói, tìm kiếm hình ảnh hay forge, và không nhận hình ảnh. Một nút Mac cũng không nhận ghép cặp, sao chép mô hình hay các tác vụ Night Shift.
 - **Trên Windows, gỡ cài đặt sau khi cập nhật vẫn để lại thư mục cài đặt.** Nếu Ragon đã được cập nhật bằng `ragon update`, `ragon uninstall` để lại một tệp `.install.lock` rỗng trong thư mục đó; hãy tự xóa thư mục. 0.9.10.1 cũng vậy.
+- **`ragon desk undo` chưa hoạt động trên Windows.** Ở đó không có ảnh chụp nhanh nào được lưu trước khi Ragon thay đổi tệp, vì vậy hãy tự sao chép các tệp quan trọng trước.
 - **Ask chỉ tư vấn trong 0.9.11.** Nó giải thích và liên kết tới trang nơi bạn thực hiện một thay đổi, và nó có thể sai. Trong bài kiểm tra an toàn và chất lượng trong trình duyệt, nó vượt qua 44 trong số 45 câu hỏi bắt buộc; câu còn lại không đạt do thiết lập bài kiểm tra, và không có hành động mất an toàn nào được thấy.

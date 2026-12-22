@@ -28,4 +28,5 @@
 - **Un nodo Mac necesita un chip Apple M3 o posterior.** No arranca en M1 ni M2. El soporte para M2 está previsto para 0.9.12.
 - **Los nodos Windows y Mac siguen haciendo menos que un nodo DGX Spark.** No tienen búsqueda web, voz, búsqueda de imágenes ni forge, y no aceptan imágenes. Un nodo Mac tampoco acepta emparejamiento, copia de modelo ni tareas de Night Shift.
 - **En Windows, desinstalar después de una actualización deja la carpeta de instalación.** Si Ragon se actualizó con `ragon update`, `ragon uninstall` deja un archivo `.install.lock` vacío en esa carpeta; borra la carpeta a mano. En 0.9.10.1 ocurre lo mismo.
+- **`ragon desk undo` todavía no funciona en Windows.** Allí no se guarda ninguna instantánea antes de que Ragon cambie un archivo, así que haz antes tu propia copia de los archivos importantes.
 - **Ask solo aconseja en 0.9.11.** Explica y enlaza a la página donde haces un cambio, y puede equivocarse. En la comprobación de seguridad y calidad en el navegador superó 44 de 45 preguntas obligatorias; la otra falló por la configuración de la prueba, y no se vio ninguna acción insegura.

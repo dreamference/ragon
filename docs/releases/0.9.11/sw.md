@@ -28,4 +28,5 @@
 - **Node ya Mac inahitaji chip ya Apple M3 au mpya zaidi.** Haiwaki kwenye M1 au M2. Uwezo wa kutumia M2 umepangwa kwa 0.9.12.
 - **Node za Windows na Mac bado zinafanya machache kuliko node ya DGX Spark.** Hazina utafutaji wa wavuti, sauti, utafutaji wa picha wala forge, na hazipokei picha. Node ya Mac pia haipokei kuoanisha, kunakili modeli wala kazi za Night Shift.
 - **Kwenye Windows, kusanidua baada ya kusasisha huacha folda ya usakinishaji.** Ikiwa Ragon ilisasishwa kwa `ragon update`, `ragon uninstall` huacha faili tupu ya `.install.lock` kwenye folda hiyo; futa folda hiyo kwa mkono. 0.9.10.1 hufanya vivyo hivyo.
+- **`ragon desk undo` bado haifanyi kazi kwenye Windows.** Huko hakuna picha ya hali inayohifadhiwa kabla Ragon haijabadilisha faili, kwa hivyo kwanza tengeneza nakala yako ya faili muhimu.
 - **Katika 0.9.11, Ask inashauri tu.** Inaeleza na kutoa kiungo cha ukurasa ambapo unafanya mabadiliko, na inaweza kukosea. Katika ukaguzi wa usalama na ubora kwenye kivinjari ilipita maswali 44 kati ya 45 yanayohitajika; lile lingine lilishindikana kwa sababu ya usanidi wa jaribio, na hakuna kitendo kisicho salama kilichoonekana.

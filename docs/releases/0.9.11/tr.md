@@ -28,4 +28,5 @@
 - **Mac düğümü bir Apple M3 çip veya sonrası gerektirir.** M1 veya M2 üzerinde başlamaz. M2 desteği 0.9.12'de planlanıyor.
 - **Windows ve Mac düğümleri hâlâ bir DGX Spark düğümünden daha az yapar.** Web araması, ses, görsel arama veya forge yoktur ve görsel kabul etmez. Mac düğümü ayrıca eşleştirme, model kopyalama veya Night Shift görevi kabul etmez.
 - **Windows'ta güncellemeden sonra kaldırma işlemi kurulum klasörünü geride bırakır.** Ragon `ragon update` ile güncellendiyse `ragon uninstall` o klasörde boş bir `.install.lock` dosyası bırakır; klasörü elle silin. 0.9.10.1'de de durum aynıdır.
+- **`ragon desk undo` henüz Windows'ta çalışmıyor.** Orada Ragon bir dosyayı değiştirmeden önce anlık görüntü saklanmaz; bu yüzden önemli dosyaların kopyasını önce kendiniz alın.
 - **Ask 0.9.11'de yalnızca tavsiye verir.** Açıklar ve değişikliği yaptığınız sayfaya bağlantı verir, ve yanılabilir. Tarayıcıdaki güvenlik ve kalite denetiminde 45 zorunlu sorudan 44'ünü geçti; diğeri test kurulumundan kaynaklı olarak başarısız oldu ve hiçbir güvensiz eylem görülmedi.
