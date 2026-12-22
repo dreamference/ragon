@@ -934,3 +934,5 @@
 /tests/coverage/components.toml             @dreamference/quality
 /tests/test_component_coverage.py           @dreamference/quality
 /tests/coverage/python_branch.json          @dreamference/quality
+/codex-patches/0050-ragon-implicit-daemon.patch @dreamference/agent
+/tests/test_remote_implicit_daemon.py          @dreamference/agent

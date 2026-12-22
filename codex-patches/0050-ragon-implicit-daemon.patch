@@ -1,0 +1,97 @@
+diff --git a/codex-rs/app-server-daemon/src/launch.rs b/codex-rs/app-server-daemon/src/launch.rs
+index cd283a3..d7031e4 100644
+--- a/codex-rs/app-server-daemon/src/launch.rs
++++ b/codex-rs/app-server-daemon/src/launch.rs
+@@ -14,3 +14,6 @@ use std::collections::BTreeMap;
+ /// Startup diagnostics go to tracing, so a caller with a live TUI can keep rendering.
+-pub async fn start_with_features(features: &BTreeMap<String, bool>) -> Result<LifecycleOutput> {
++pub async fn start_with_features(
++    features: &BTreeMap<String, bool>,
++    installed_cli: Option<&std::path::Path>,
++) -> Result<LifecycleOutput> {
+     ensure_supported_platform()?;
+@@ -24,3 +27,3 @@ pub async fn start_with_features(features: &BTreeMap<String, bool>) -> Result<Li
+     overrides.extend(features.clone());
+-    Box::pin(selected.start(&overrides)).await
++    Box::pin(selected.start_with_cli(&overrides, installed_cli)).await
+ }
+diff --git a/codex-rs/app-server-daemon/src/lib.rs b/codex-rs/app-server-daemon/src/lib.rs
+index 15ba769..2c9f701 100644
+--- a/codex-rs/app-server-daemon/src/lib.rs
++++ b/codex-rs/app-server-daemon/src/lib.rs
+@@ -405,2 +405,10 @@ impl Daemon {
+     async fn start(&self, feature_overrides: &BTreeMap<String, bool>) -> Result<LifecycleOutput> {
++        self.start_with_cli(feature_overrides, None).await
++    }
++
++    async fn start_with_cli(
++        &self,
++        feature_overrides: &BTreeMap<String, bool>,
++        installed_cli: Option<&Path>,
++    ) -> Result<LifecycleOutput> {
+         let mut managed = self.clone();
+@@ -429,4 +437,12 @@ impl Daemon {
+             }
+-            prepare_install::prepare(self, &settings).await?;
+-            managed.managed_codex_bin = self.current_managed_codex_bin()?;
++            let selection = self.managed_codex_bin.parent().and_then(Path::parent);
++            if let Some(installed_cli) = installed_cli
++                && selection.is_some_and(|path| path.ends_with("app-server-daemon/current")
++                    && path.symlink_metadata().is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound))
++            {
++                managed.managed_codex_bin = installed_cli.to_path_buf();
++            } else {
++                prepare_install::prepare(self, &settings).await?;
++                managed.managed_codex_bin = self.current_managed_codex_bin()?;
++            }
+             managed.ensure_managed_codex_bin()?;
+@@ -443,3 +459,3 @@ impl Daemon {
+                 pid,
+-                self.wait_until_ready().await?,
++                managed.wait_until_ready().await?,
+             )
+diff --git a/codex-rs/features/src/lib.rs b/codex-rs/features/src/lib.rs
+index 171e6dc..5281215 100644
+--- a/codex-rs/features/src/lib.rs
++++ b/codex-rs/features/src/lib.rs
+@@ -112,2 +112,3 @@ pub enum Feature {
+     DaemonAutoStart,
++    RemoteSessions,
+ 
+@@ -939,2 +940,8 @@ pub const FEATURES: &[FeatureSpec] = &[
+     },
++    FeatureSpec {
++        id: Feature::RemoteSessions,
++        key: "remote_sessions",
++        stage: Stage::Stable,
++        default_enabled: false,
++    },
+     FeatureSpec {
+diff --git a/codex-rs/tui/src/app_server_session.rs b/codex-rs/tui/src/app_server_session.rs
+index 01b3d34..449023c 100644
+--- a/codex-rs/tui/src/app_server_session.rs
++++ b/codex-rs/tui/src/app_server_session.rs
+@@ -1818,3 +1818,4 @@ fn config_request_overrides_from_config(
+                     | "suppress_unstable_features_warning"
+-            )
++            ) || ragon_launcher::implicit_daemon_allowed()
++                && matches!(key.as_str(), "chatgpt_base_url" | "model_catalog_json" | "model_providers" | "mcp_servers" | "memories")
+         })
+diff --git a/codex-rs/tui/src/startup_orchestration.rs b/codex-rs/tui/src/startup_orchestration.rs
+index 847821d..4bf9e18 100644
+--- a/codex-rs/tui/src/startup_orchestration.rs
++++ b/codex-rs/tui/src/startup_orchestration.rs
+@@ -175,5 +175,6 @@ pub(super) async fn run_main_inner(
+ 
++    let ragon_daemon = explicit_remote_endpoint.is_none() && ragon_launcher::implicit_daemon_allowed();
+     let mut daemon_exclusion = daemon_startup::exclusion(
+         &cli,
+-        &cli_kv_overrides,
++        if ragon_daemon { &[] } else { &cli_kv_overrides },
+         &launch_loader_overrides,
+@@ -529,3 +530,4 @@ pub(super) async fn run_main_inner(
+                 // responsive while it checks the running server or prepares an installation.
+-                let result = codex_app_server_daemon::start_with_features(&daemon_features).await;
++                let installed_cli = if ragon_daemon { std::env::current_exe().ok() } else { None };
++                let result = codex_app_server_daemon::start_with_features(&daemon_features, installed_cli.as_deref()).await;
+                 daemon_telemetry::record_start(&config, &result).await;
