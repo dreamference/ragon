@@ -155,6 +155,7 @@ const scenarios = {
     // Rotate once through the app-server callback before reopening the page. The saved browser
     // grant is now one rotation behind. The node must use its current grant and attach the result.
     check("61 the app-server refreshed the active handoff", (await probe("app_refreshed")) === true);
+    check("61 the app-server received the existing handoff before reload", (await probe("watch_attach")) === true);
     // Row 59: reopen the page: it refreshes the saved session and attaches the successor.
     await page.reload();
     await page.waitForSelector("#done:not([hidden])");
