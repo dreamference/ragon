@@ -10,9 +10,9 @@
 //    computed `next_due_ms[id]` and advancing `last_tick_ms`.
 //  - A file the bridge writes itself (the local store, with no server) must be one the real
 //    `ragon automations` accepts (`valid: true`, `validation_error: null`), preserving comments,
-//    key order, unknown `extra` keys, `sidecar`, multi-line prompt and schedule across an in-place
+//    unknown `extra` keys, `sidecar`, multi-line prompt and schedule across an in-place
 //    PATCH (`patchTomlPreservingFormat`).
-// Skipped on non-Linux or where `ragon` / `ragon-automations` is absent, unless RAGON_REQUIRE_REAL=1.
+// Skipped on non-Linux or where any required binary is absent, unless RAGON_REQUIRE_REAL=1.
 
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
@@ -29,51 +29,27 @@ const ragon = realRagon();
 // The one subcommand a test starts (a real `ragon web` on a scratch home); the app's own sources start none (tests/test_desktop_work.py).
 const SERVE = "serve";
 
-function resolveAutomationsSibling(launcher: string | null): string | null {
-  if (!launcher || process.platform !== "linux") return null;
-  const explicit = process.env.RAGON_AUTOMATIONS_BIN?.trim();
-  if (explicit && fs.existsSync(explicit)) return explicit;
-  let realLauncher = launcher;
+function executableSibling(envName: string, name: string): string | null {
+  if (!ragon || process.platform !== "linux") return null;
   try {
-    realLauncher = fs.realpathSync.native(launcher);
+    const binary = process.env[envName]?.trim() ||
+      path.join(path.dirname(fs.realpathSync.native(ragon)), name);
+    fs.accessSync(binary, fs.constants.X_OK);
+    return fs.realpathSync.native(binary);
   } catch {
-    // Keep launcher path as-is.
+    return null;
   }
-  const beside = path.join(path.dirname(realLauncher), "ragon-automations");
-  if (fs.existsSync(beside)) return beside;
-  const home = process.env.HOME;
-  if (home) {
-    const installed = path.join(home, ".local/share/dreamference/ragon/bin/ragon-automations");
-    if (fs.existsSync(installed)) return installed;
-  }
-  return null;
 }
 
-function resolveRunnerSibling(launcher: string | null): string | null {
-  if (!launcher || process.platform !== "linux") return null;
-  const explicit = process.env.RAGON_AUTOMATION_RUNNER_BIN?.trim();
-  if (explicit && fs.existsSync(explicit)) return explicit;
-  let realLauncher = launcher;
-  try {
-    realLauncher = fs.realpathSync.native(launcher);
-  } catch {
-    // Keep launcher path as-is.
-  }
-  const beside = path.join(path.dirname(realLauncher), "ragon-automation-run-one");
-  if (fs.existsSync(beside)) return beside;
-  const home = process.env.HOME;
-  if (home) {
-    const installed = path.join(home, ".local/share/dreamference/ragon/bin/ragon-automation-run-one");
-    if (fs.existsSync(installed)) return installed;
-  }
-  return null;
+const automationsCli = executableSibling("RAGON_AUTOMATIONS_BIN", "ragon-automations");
+const runner = executableSibling("RAGON_AUTOMATION_RUNNER_BIN", "ragon-automation-run-one");
+const canRunReal = process.platform === "linux" && Boolean(ragon && automationsCli && runner);
+if (process.platform === "linux" && requireReal() && !canRunReal) {
+  throw new Error("RAGON_REQUIRE_REAL=1 requires ragon, ragon-automations and ragon-automation-run-one on Linux");
 }
 
-const automationsCli = resolveAutomationsSibling(ragon);
-if (process.platform === "linux" && requireReal() && (!ragon || !automationsCli)) {
-  throw new Error("RAGON_REQUIRE_REAL=1 on Linux requires both `ragon` and `ragon-automations`");
-}
-const canRunReal = process.platform === "linux" && Boolean(ragon && automationsCli);
+// The scheduler ordinarily polls every 10 seconds (automations-sched/src/engine.rs).
+const WAKE_BUDGET_MS = 5_000;
 
 const BODY = {
   id: "bridge-check",
@@ -120,37 +96,21 @@ function homes(): ScratchEnv {
   fs.mkdirSync(codexHome, { recursive: true });
   fs.mkdirSync(binDir, { recursive: true });
 
-  // Stage a scratch bin dir where `ragon` is a real file (or hardlink/copy, not a symlink back to a
-  // directory without siblings) alongside `ragon-automations` and an executable
-  // `ragon-automation-run-one` so `ragon web serve`'s gated scheduler starts immediately.
-  const srcRagon = fs.realpathSync.native(ragon as string);
-  const stagedRagon = path.join(binDir, "ragon");
-  try {
-    fs.linkSync(srcRagon, stagedRagon);
-  } catch {
-    fs.copyFileSync(srcRagon, stagedRagon);
-    fs.chmodSync(stagedRagon, 0o755);
-  }
-  const stagedCli = path.join(binDir, "ragon-automations");
-  const srcCli = fs.realpathSync.native(automationsCli as string);
-  try {
-    fs.linkSync(srcCli, stagedCli);
-  } catch {
-    fs.copyFileSync(srcCli, stagedCli);
-    fs.chmodSync(stagedCli, 0o755);
-  }
-  const stagedRunner = path.join(binDir, "ragon-automation-run-one");
-  const realRunner = resolveRunnerSibling(ragon);
-  if (realRunner) {
-    const srcRunner = fs.realpathSync.native(realRunner);
+  // The launcher needs real sibling binaries to enable its scheduler.
+  const binaries = [
+    ["ragon", ragon],
+    ["ragon-automations", automationsCli],
+    ["ragon-automation-run-one", runner],
+  ] as const;
+  for (const [name, source] of binaries) {
+    if (!source) throw new Error(`Missing fixture binary ${name}`);
+    const src = fs.realpathSync.native(source);
+    const dest = path.join(binDir, name);
     try {
-      fs.linkSync(srcRunner, stagedRunner);
+      fs.linkSync(src, dest);
     } catch {
-      fs.copyFileSync(srcRunner, stagedRunner);
-      fs.chmodSync(stagedRunner, 0o755);
+      fs.copyFileSync(src, dest);
     }
-  } else {
-    fs.writeFileSync(stagedRunner, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
   }
 
   const env: NodeJS.ProcessEnv = {
@@ -158,10 +118,17 @@ function homes(): ScratchEnv {
     HOME: home,
     USERPROFILE: home,
     CODEX_HOME: codexHome,
-    RAGON_AUTOMATIONS_BIN: stagedCli,
+    XDG_CONFIG_HOME: path.join(home, "config"),
+    XDG_DATA_HOME: path.join(home, "data"),
+    XDG_STATE_HOME: path.join(home, "state"),
+    XDG_CACHE_HOME: path.join(home, "cache"),
+    RAGON_AUTOMATIONS_BIN: path.join(binDir, "ragon-automations"),
+    TZ: "UTC",
   };
   for (const unset of [
     "DREAMFERENCE_RAGON_AIRGAPPED",
+    "DREAMFERENCE_VLLM_HOST",
+    "RAGON_AUTOMATION_RUNNER",
     "DREAMFERENCE_CONFIG_PATH",
     "DREAMFERENCE_RAGON_NODE",
     "RAGON_AUTOMATIONS_NODE",
@@ -170,7 +137,7 @@ function homes(): ScratchEnv {
   ]) {
     delete env[unset];
   }
-  return { home, codexHome, launcher: stagedRagon, env };
+  return { home, codexHome, launcher: path.join(binDir, "ragon"), env };
 }
 
 /** The real launcher's JSON for `ragon automations <args>` in `scratch`'s Codex home. */
@@ -266,7 +233,13 @@ describe.skipIf(!canRunReal)("the Automations bridge against the real ragon", ()
     }, "initial ragon web scheduler tick");
     const initialTickMs = initialSched.last_tick_ms as number;
 
-    const created = (await automationsRequest(codexHome, home, "POST", "/api/automations", BODY)) as {
+    // Put the next run hours away so the scheduler only computes a due time.
+    const hour = (new Date().getUTCHours() + 6) % 24;
+    const created = (await automationsRequest(codexHome, home, "POST", "/api/automations", {
+      ...BODY,
+      cwds: [home],
+      rrule: `FREQ=DAILY;BYHOUR=${hour};BYMINUTE=0`,
+    })) as {
       automation: { owner: string; valid: boolean; sidecar: { node?: string } };
     };
     // `ragon web`'s scheduler store answers with owner "local" (HostMachine::machine_name without node-id);
@@ -280,15 +253,15 @@ describe.skipIf(!canRunReal)("the Automations bridge against the real ragon", ()
     const logins = path.join(codexHome, "web", "logins");
     expect(fs.existsSync(logins) ? fs.readdirSync(logins) : []).toEqual([]);
 
-    // Proves the scheduler wake path fired: `(self.wake)()` woke the loop immediately (rather than
-    // sleeping 60 s or silently falling back to local disk writes) and computed `next_due_ms`.
+    // A tick inside this window precedes the next periodic tick.
     const wokenCreate = await waitFor(() => {
       const s = readSchedulerState(codexHome);
       const due = s?.next_due_ms?.[BODY.id];
-      return typeof s?.last_tick_ms === "number" && s.last_tick_ms >= initialTickMs && typeof due === "number" && due > 0
+      return typeof s?.last_tick_ms === "number" && s.last_tick_ms >= initialTickMs &&
+        s.last_tick_ms < initialTickMs + WAKE_BUDGET_MS && typeof due === "number" && due > 0
         ? s
         : null;
-    }, "scheduler wake and next_due_ms after POST");
+    }, "scheduler wake and next_due_ms after POST", WAKE_BUDGET_MS);
     const afterCreateTick = wokenCreate.last_tick_ms as number;
 
     // Wait briefly so wall clock advances, then PATCH to PAUSED through `ragon web` and verify the
@@ -304,12 +277,13 @@ describe.skipIf(!canRunReal)("the Automations bridge against the real ragon", ()
       const s = readSchedulerState(codexHome);
       return typeof s?.last_tick_ms === "number" &&
         s.last_tick_ms > afterCreateTick &&
+        s.last_tick_ms < afterCreateTick + WAKE_BUDGET_MS &&
         s.next_due_ms !== undefined &&
         Object.prototype.hasOwnProperty.call(s.next_due_ms, BODY.id) &&
         s.next_due_ms[BODY.id] === null
         ? s
         : null;
-    }, "scheduler wake clearing next_due_ms after PAUSED PATCH");
+    }, "scheduler wake clearing next_due_ms after PAUSED PATCH", WAKE_BUDGET_MS);
 
     const listed = (await automationsRequest(codexHome, home, "GET", "/api/automations")) as {
       machine: string;
