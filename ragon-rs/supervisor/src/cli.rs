@@ -621,6 +621,7 @@ fn supervise_engine(
     let mut airgap_read_at: Option<Instant> = None;
     let mut reported = (String::new(), true);
     let mut told_at = Instant::now();
+    let mut telemetry = crate::telemetry::Lifecycle::of_the_user();
     let mut engine_was_healthy = false;
     let mut canary: Option<std::sync::mpsc::Receiver<Result<Duration, String>>> = None;
     loop {
@@ -641,6 +642,7 @@ fn supervise_engine(
             sup.resume();
             let _ = req.done.send(swapped);
         }
+        telemetry.tick(Instant::now(), &say);
         let mut wait = sup.tick(Instant::now());
         for (start, id) in crate::sidecar_run::take_requests(&opts.state_dir) {
             let answer = if start { fleet.request_start(&id) } else { fleet.request_stop(&id) };
