@@ -85,6 +85,22 @@ def test_hf_refuses_a_weight_file_without_a_hash() -> None:
         HuggingFaceSource("r/m", get).manifest()
 
 
+def test_hf_accepts_an_index_of_the_pinned_checkpoint_size() -> None:
+    tensors, size = 147_661, 16_291_474  # the pinned revision's index
+    weights = {
+        f"model.layers.{n % 48}.t{n}": ("a" if n % 48 < 24 else "b") + ".safetensors"
+        for n in range(tensors)
+    }
+    index = json.dumps({"weight_map": weights}).encode().ljust(size)
+    assert len(index) == size
+
+    def get(url: str) -> Response:
+        return Response(index) if url.endswith(".index.json") else fake_get(url)
+
+    entries = {e.name: e for e in HuggingFaceSource("r/m", get).manifest()}
+    assert (entries["a.safetensors"].half, entries["b.safetensors"].half) == (0, 1)
+
+
 def test_hf_open_streams_the_bytes() -> None:
     assert b"".join(HuggingFaceSource("r/m", fake_get).open("a.safetensors")) == blob("a")
 
