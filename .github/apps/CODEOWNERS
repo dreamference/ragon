@@ -853,6 +853,7 @@
 /scripts/node_gate_probes/G12.sh             @dreamference/nodes
 /tests/test_sync_cli_lifecycle.py               @dreamference/quality
 /desktop/electron/e2e/admin-entry.e2e.ts         @dreamference/desktop
+/desktop/electron/e2e/mcp-real.e2e.ts            @dreamference/desktop
 /.github/workflows/tracker-reference.yml        @dreamference/release
 /tests/test_tracker_reference_workflow.py       @dreamference/release
 /tests/test_cloud_sandbox_linux_ready.py         @dreamference/quality
