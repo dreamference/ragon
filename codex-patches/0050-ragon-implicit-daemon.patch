@@ -72,24 +72,47 @@ diff --git a/codex-rs/features/src/lib.rs b/codex-rs/features/src/lib.rs
 diff --git a/codex-rs/tui/src/app_server_session.rs b/codex-rs/tui/src/app_server_session.rs
 --- a/codex-rs/tui/src/app_server_session.rs
 +++ b/codex-rs/tui/src/app_server_session.rs
-@@ -1818,3 +1818,16 @@ fn config_request_overrides_from_config(
+@@ -1818,3 +1818,14 @@ fn config_request_overrides_from_config(
                      | "suppress_unstable_features_warning"
 -            )
 +            ) || ragon_launcher::implicit_daemon_allowed()
 +                && matches!(
 +                    key.as_str(),
-+                    "chatgpt_base_url"
-+                        | "hooks"
++                    "hooks"
 +                        | "mcp_servers"
 +                        | "memories"
 +                        | "model_auto_compact_token_limit"
 +                        | "model_catalog_json"
 +                        | "model_context_window"
 +                        | "model_post_turn_compact_threshold_percent"
-+                        | "model_providers"
 +                        | "experimental_compact_prompt_file"
 +                )
          })
+diff --git a/codex-rs/tui/src/daemon_startup.rs b/codex-rs/tui/src/daemon_startup.rs
+--- a/codex-rs/tui/src/daemon_startup.rs
++++ b/codex-rs/tui/src/daemon_startup.rs
+@@ -140,2 +140,21 @@ pub(super) async fn compatibility_warning(
+             .map_err(|_| "could not connect to check daemon feature settings".to_string())?;
++        if ragon_launcher::implicit_daemon_allowed() {
++            use codex_app_server_protocol::{ClientRequest, ConfigReadParams, ConfigReadResponse, RequestId};
++
++            let handle = client.request_handle();
++            let read = handle.request_typed::<ConfigReadResponse>(ClientRequest::ConfigRead {
++                request_id: RequestId::String("ragon-daemon-config".into()),
++                params: ConfigReadParams { include_layers: false, cwd: None },
++            });
++            let matches_gate = tokio::time::timeout(std::time::Duration::from_secs(5), read)
++                .await
++                .is_ok_and(|result| result.is_ok_and(|reply| {
++                    reply.config.additional.get("chatgpt_base_url").and_then(serde_json::Value::as_str)
++                        == Some(config.chatgpt_base_url.as_str())
++                }));
++            if !matches_gate {
++                let _ = client.shutdown().await;
++                return Err("could not verify the background server uses this session's node".to_string());
++            }
++        }
+         let (tx, rx) = tokio::sync::oneshot::channel();
 diff --git a/codex-rs/tui/src/startup_orchestration.rs b/codex-rs/tui/src/startup_orchestration.rs
 --- a/codex-rs/tui/src/startup_orchestration.rs
 +++ b/codex-rs/tui/src/startup_orchestration.rs

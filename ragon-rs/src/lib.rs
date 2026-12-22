@@ -1192,6 +1192,8 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         && configured.level == airgapped::Level::Off
         && compat_mode.mode == compat::Mode::Off
         && !refine::enabled_now()
+        && std::env::var_os("RAGON_API_KEY").is_none()
+        && std::env::var_os("OPENAI_API_KEY").is_none()
         && adapter_flag.is_none()
         && ordinary_daemon_launch(command, &original, &codex_home);
     IMPLICIT_DAEMON.store(implicit_daemon, std::sync::atomic::Ordering::Relaxed);
