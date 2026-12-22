@@ -16,7 +16,7 @@ import shutil
 import time
 from pathlib import Path
 
-from dreamference.swe_bench import swe_bench_settings
+from dreamference.swe_bench import swe_bench_settings, swe_bench_text
 from dreamference.swe_bench.swe_bench_images import SweBenchImages
 
 
@@ -49,8 +49,8 @@ class SweBenchImageCache:
         for name in settings.image_cache_lists:
             path = Path(name).expanduser()
             try:
-                lines = path.read_text().splitlines()
-            except OSError:
+                lines = swe_bench_text.read_text(path).splitlines()
+            except (OSError, UnicodeDecodeError):
                 print(f"⚠️  Image cache: cannot read the task list {path}; its images are not kept.")  # noqa: T201 — CLI output
                 continue
             images |= {

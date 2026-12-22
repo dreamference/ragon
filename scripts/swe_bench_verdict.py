@@ -33,6 +33,11 @@ import sys
 from pathlib import Path
 from typing import Any, Final
 
+if str(Path(__file__).resolve().parent.parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from dreamference.swe_bench import swe_bench_text  # noqa: E402
+
 DEFAULT_MARGIN: Final[float] = 3.0
 DEFAULT_ALPHA: Final[float] = 0.05
 PER: Final[int] = 100
@@ -50,7 +55,7 @@ class VerdictError(Exception):
 def read_slice(path: Path) -> list[str]:
     """The slice's instance ids, in file order, without comments, blanks or repeats."""
     ids: list[str] = []
-    for line in path.read_text().splitlines():
+    for line in swe_bench_text.read_text(path).splitlines():
         line = line.split("#", 1)[0].strip()
         if line and line not in ids:
             ids.append(line)
@@ -74,7 +79,7 @@ def report_files(source: Path) -> list[Path]:
 def report_results(path: Path) -> dict[str, bool]:
     """One report's per-instance verdicts (`True` resolved)."""
     try:
-        data: Any = json.loads(path.read_text())
+        data: Any = json.loads(swe_bench_text.read_text(path))
     except (OSError, ValueError) as error:
         raise VerdictError(f"{path} is not readable JSON: {error}") from error
     if not isinstance(data, dict):

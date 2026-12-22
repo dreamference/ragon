@@ -252,6 +252,8 @@ class SweBenchShards:
                 f"# Mix: {cls.mix(shard, repos)}.",
                 f"# The whole list: {cls.mix(list(set(instance_ids)), repos)}.",
             ]
-            path.write_text("\n".join(lines) + "\n" + "".join(f"{i}\n" for i in shard))
+            path.write_text(
+                "\n".join(lines) + "\n" + "".join(f"{i}\n" for i in shard), encoding="utf-8"
+            )
             written.append(path)
         return written

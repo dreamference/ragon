@@ -125,6 +125,7 @@ from dreamference.night_shift.night_shift_chooser import (  # noqa: E402
     WEIGHT_FLOOR,
     NightShiftChooser,
 )
+from dreamference.swe_bench import swe_bench_text  # noqa: E402
 
 clip = NightShiftChooser.clip
 ratings = NightShiftChooser.ratings
@@ -152,7 +153,7 @@ class Task:
 def read_json(path: Path) -> Optional[Dict[str, Any]]:
     """Reads a JSON object; None when the file is missing or not an object."""
     try:
-        value = json.loads(path.read_text())
+        value = json.loads(swe_bench_text.read_text(path))
     except (OSError, ValueError):
         return None
     return value if isinstance(value, dict) else None

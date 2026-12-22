@@ -4,11 +4,14 @@ import importlib.util
 import json
 import locale
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from dreamference.swe_bench import swe_bench_text
+from dreamference.swe_bench.swe_bench_command import SweBenchCommand
 from dreamference.swe_bench.swe_bench_harness import SweBenchHarness
+from dreamference.swe_bench.swe_bench_image_cache import SweBenchImageCache
 from dreamference.swe_bench.swe_bench_run_store import SweBenchRunStore
 from dreamference.swe_bench.swe_bench_runner import SweBenchRunner
 
@@ -60,3 +63,30 @@ def test_task_list_with_a_non_ascii_comment(tmp_path, monkeypatch, encoding):
     assert SweBenchRunner.select("d", None, None, str(tasks)) == ["a__b-1"]
     assert _script("swe_bench_compare").read_task_file(tasks) == ["a__b-1"]
     assert _script("swe_bench_fresh").read_ids(tasks) == ["a__b-1"]
+
+
+def test_a_drawn_list_is_read_by_shard_and_every_other_list_reader(tmp_path, monkeypatch, encoding):
+    # U+00C1 in UTF-8 holds a byte that cp1252 does not define.
+    comment = f"# drawn for \u00c1 {PROMPT}\n"
+    ids = ["a__b-1", "a__b-2"]
+    tasks = tmp_path / "tasks.txt"
+    tasks.write_bytes((comment + "".join(f"{i}\n" for i in ids)).encode(encoding))
+    monkeypatch.setattr(
+        SweBenchHarness, "rows", lambda dataset: [{"instance_id": i, "repo": "a/b"} for i in ids]
+    )
+    out = tmp_path / "shards"
+    assert SweBenchCommand.shard(tasks, 2, out, "d", [tasks]) == 0
+    shards = sorted(out.iterdir())
+    assert sorted(i for path in shards for i in _script("swe_bench_slice").read_ids(path)) == ids
+    assert _script("swe_bench_slice").read_ids(tasks) == ids
+    assert _script("swe_bench_verdict").read_slice(tasks) == ids
+    settings = SimpleNamespace(image_cache_lists=[str(tasks)])
+    assert len(SweBenchImageCache.cached_images(settings)) == 2
+
+
+def test_run_records_are_read_by_the_verdict_and_the_chooser_test(tmp_path, encoding):
+    grading = tmp_path / "grading.json"
+    record = {"results": {"a__b-1": {"resolved": True, "note": PROMPT}}}
+    grading.write_bytes(json.dumps(record, ensure_ascii=False).encode(encoding))
+    assert _script("swe_bench_verdict").report_results(grading) == {"a__b-1": True}
+    assert _script("swe_bench_chooser_test").read_json(grading) == record
