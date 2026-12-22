@@ -252,7 +252,7 @@ def load_run(runs_dir: Path, name: str) -> LocalRun:
         The run.
     """
     d = runs_dir / name
-    manifest = json.loads((d / "manifest.json").read_text())
+    manifest = json.loads((d / "manifest.json").read_text(encoding="utf-8"))
     run = LocalRun(name, list(manifest["instances"]))
     run.config = {
         k: manifest.get(k)
