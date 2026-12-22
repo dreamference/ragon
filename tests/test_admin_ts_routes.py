@@ -48,6 +48,13 @@ def test_the_production_builder_emits_registered_wire_addresses_and_bodyless_del
     found = shutil.which("node")
     assert found is not None
     node = str(Path(found).resolve())
+    support = subprocess.run(
+        [node, "-e", "process.exit(typeof require('node:module').stripTypeScriptTypes === 'function' ? 0 : 1)"],
+        capture_output=True,
+        check=False,
+    )
+    if support.returncode != 0:
+        pytest.skip("Node lacks the built-in TypeScript stripper")
     driver = ROOT / "scripts/qa/web_browser_admin_rest_drive.mjs"
     out = subprocess.run(
         [node, str(driver), "--inspect-routes", str(ROOT)],
