@@ -170,9 +170,9 @@ async fn settle() {
     tokio::time::sleep(Duration::from_millis(250)).await;
 }
 
-/// Waits until `check` holds, up to five seconds.
+/// Waits until `check` holds, up to twenty seconds (a loaded build host is slow).
 async fn until(what: &str, mut check: impl FnMut() -> bool) {
-    for _ in 0..100 {
+    for _ in 0..400 {
         if check() {
             return;
         }
@@ -1098,14 +1098,17 @@ async fn a_pairing_under_an_unchanged_setup_still_binds_and_none_binds_without_a
 }
 
 /// A stand-in accounts service answering the pairing redemption with the status the test sets, in the
-/// accounts endpoint's real error envelope (`error.code`). Returns its gate URL and the status cell.
-async fn accounts_service(initial: u16) -> (String, Arc<std::sync::atomic::AtomicU16>) {
+/// accounts endpoint's real error envelope (`error.code`). Returns its gate URL, the status cell and
+/// the count of redemptions it answered.
+async fn accounts_service(initial: u16) -> (String, Arc<std::sync::atomic::AtomicU16>, Arc<std::sync::atomic::AtomicU16>) {
     use axum::{Router, extract::State, http::StatusCode, routing::post};
     use std::sync::atomic::{AtomicU16, Ordering};
     let status = Arc::new(AtomicU16::new(initial));
+    let answered = Arc::new(AtomicU16::new(0));
     let app = Router::new()
-        .route("/ragon/v1/bindings/redeem", post(|State(status): State<Arc<AtomicU16>>| async move {
+        .route("/ragon/v1/bindings/redeem", post(|State((status, answered)): State<(Arc<AtomicU16>, Arc<AtomicU16>)>| async move {
             let code = status.load(Ordering::SeqCst);
+            answered.fetch_add(1, Ordering::SeqCst);
             let body = match code {
                 200 => json!({ "id": "b1", "username": "member", "key": "sk-ragon-bound" }),
                 400 => json!({ "error": { "message": "That code is not valid.", "type": "invalid_request_error", "param": null, "code": "invalid_code" } }),
@@ -1113,24 +1116,24 @@ async fn accounts_service(initial: u16) -> (String, Arc<std::sync::atomic::Atomi
             };
             (StatusCode::from_u16(code).unwrap(), axum::Json(body))
         }))
-        .with_state(status.clone());
+        .with_state((status.clone(), answered.clone()));
     let socket = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let gate = format!("http://{}", socket.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
-    (gate, status)
+    (gate, status, answered)
 }
 
 #[tokio::test]
 async fn an_accounts_service_failure_never_costs_a_member_or_the_bridge_a_pairing_attempt() {
     use std::sync::atomic::Ordering;
     for (outage, tag) in [(401u16, "svc-rejected"), (503, "svc-down")] {
-        let (gate, status) = accounts_service(outage).await;
+        let (gate, status, answered) = accounts_service(outage).await;
         let rig = rig_with_primary(tag, &gate).await;
         // Far more tries than either budget (10 a member, 50 for the bridge): none may be charged.
         for n in 0..60 {
             rig.deliver(callback(&format!("req-{n}"), &format!("m{n}"), STRANGER, None, "ABC234"));
         }
-        settle().await;
+        until("every try reached the service", || answered.load(Ordering::SeqCst) == 60).await;
         status.store(200, Ordering::SeqCst);
         rig.deliver(callback("req-ok", "m-ok", STRANGER, None, "ABC234"));
         until("the pairing after the outage", || ragon_chat::bindings::Bindings::load(&rig.dir).get("wecom", STRANGER).is_some()).await;
@@ -1140,12 +1143,15 @@ async fn an_accounts_service_failure_never_costs_a_member_or_the_bridge_a_pairin
 #[tokio::test]
 async fn real_invalid_code_answers_still_exhaust_a_members_budget() {
     use std::sync::atomic::Ordering;
-    let (gate, status) = accounts_service(400).await;
+    let (gate, status, answered) = accounts_service(400).await;
     let rig = rig_with_primary("svc-invalid", &gate).await;
     for n in 0..12 {
         rig.deliver(callback(&format!("req-{n}"), &format!("m{n}"), STRANGER, None, "ZZZ999"));
     }
+    until("the member's ten tries", || answered.load(Ordering::SeqCst) == 10).await;
+    // The last answer still has to be counted by the handler; the two tries over the budget ask nothing.
     settle().await;
+    assert_eq!(answered.load(Ordering::SeqCst), 10, "the budget is ten");
     status.store(200, Ordering::SeqCst);
     rig.deliver(callback("req-ok", "m-ok", STRANGER, None, "ABC234"));
     settle().await;
