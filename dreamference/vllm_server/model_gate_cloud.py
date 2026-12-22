@@ -6,7 +6,9 @@ on a node (`place`), hands the node a job document (`launch`), and takes back th
 the node reports. Nothing here runs a prompt.
 
 Without `cloud.json` (`{"enabled": true}`) in the gate's state folder none of it applies: the
-routes keep answering with the 404 shape, exactly as before.
+routes keep answering with the 404 shape, exactly as before. The node operator's
+`[features] remote_sessions = true` (staged into the gate state folder at gate start) allows several
+attempts for a newly submitted task and shows them; each attempt is its own node job.
 
 Every refusal is closed:
 
@@ -18,6 +20,7 @@ Every refusal is closed:
 * sizes are capped (prompt, turns, diff) and over-size input is refused, not cut.
 """
 
+import asyncio
 import contextlib
 import hashlib
 import hmac
@@ -45,7 +48,6 @@ def bounded_text(value: str, limit: int) -> bool:
 
 CLOUD_FILE: Final[str] = "cloud.json"
 FEATURES_FILE: Final[str] = "features.json"
-MAX_SIBLINGS: Final[int] = 3
 STORE_DIR: Final[str] = "cloud-store"
 STATE_FILE: Final[str] = "cloud-state.json"
 NOTICES_FILE: Final[str] = "cloud-notices.json"
@@ -64,6 +66,9 @@ TURN_LIMIT: Final[int] = 256 * 1024
 TURNS_MAX: Final[int] = 200
 TASKS_PER_USER: Final[int] = 200
 ACTIVE_PER_USER: Final[int] = 4
+MAX_ATTEMPTS: Final[int] = 4
+PARENT_ID: Final[str] = "parent_id"
+ATTEMPT_PLACEMENT: Final[str] = "attempt_placement"
 STATE_LIMIT: Final[int] = 64 << 20
 CONFIG_LIMIT: Final[int] = 64 << 10
 CREATE_LIMIT: Final[int] = 1 << 20
@@ -343,51 +348,14 @@ class CloudTasks:
             return self.listing(user, state, query)
         if len(parts) == 2 and parts[0] == "tasks":  # noqa: PLR2004
             task = self.owned(user, state, parts[1])
-            return (HTTP_OK, self.details(task)) if task else self.not_found(route)
+            return (
+                (HTTP_OK, self.details(task, self.shown_siblings(state, task)))
+                if task
+                else self.not_found(route)
+            )
         if parts[0::2] == SIBLING_SHAPE and len(parts) == len(SIBLING_SHAPE) * 2 - 1:
-            task = self.owned(user, state, parts[1])
-            return self.sibling_turns(task, parts[3], route) if task else self.not_found(route)
+            return self.sibling_turns(user, state, parts[1], parts[3], route)
         return self.not_found(route)
-
-    def sibling_attempts(self, task: dict[str, Any]) -> list[dict[str, Any]]:
-        """Project the optional stored report slots for attempts two through four."""
-        reports = task.get("sibling_attempts")
-        if not isinstance(reports, list) or not reports or not self.remote_sessions_enabled():
-            return []
-        rows = []
-        for placement, report in enumerate(reports[:MAX_SIBLINGS], start=2):
-            checked = self.check_report(report)
-            if checked is None:
-                continue
-            status, turns, diff, error = checked
-            identifier = f"{task['id']}_a{placement}"
-            row = self.assistant_turn(identifier, status, turns, error)
-            row["attempt_placement"] = placement
-            if diff:
-                row["output_items"].append({"type": "pr", "output_diff": {"diff": diff}})
-            rows.append(row)
-        return rows
-
-    def sibling_turns(
-        self, task: dict[str, Any], turn_id: str, route: str
-    ) -> tuple[int, dict[str, Any]]:
-        """Read the other attempts of a turn within the already authenticated task."""
-        siblings = self.sibling_attempts(task)
-        if not siblings:
-            return HTTP_OK, {"sibling_turns": []}
-
-        base_id = task["id"] + "_a"
-        if turn_id == base_id:
-            return HTTP_OK, {"sibling_turns": siblings}
-        if not any(row["id"] == turn_id for row in siblings):
-            return self.not_found(route)
-        base = self.assistant_turn(base_id, task["status"], task["turns"], task["error"])
-        base["attempt_placement"] = 1
-        if task["diff"]:
-            base["output_items"].append({"type": "pr", "output_diff": {"diff": task["diff"]}})
-        return HTTP_OK, {
-            "sibling_turns": [base, *(row for row in siblings if row["id"] != turn_id)]
-        }
 
     @classmethod
     def owned(cls, user: str, state: dict[str, Any], identifier: str) -> dict[str, Any] | None:
@@ -397,13 +365,47 @@ class CloudTasks:
         task = state["tasks"].get(identifier)
         return task if isinstance(task, dict) and task.get("user") == user else None
 
+    @classmethod
+    def sibling_jobs(cls, state: dict[str, Any], task: dict[str, Any]) -> list[dict[str, Any]]:
+        """Look up a task's additional jobs in submission order."""
+        siblings = []
+        for identifier in task.get("sibling_job_ids", ()):
+            sibling = cls.owned(task["user"], state, identifier)
+            if sibling is not None and sibling.get(PARENT_ID) == task["id"]:
+                siblings.append(sibling)
+        return siblings
+
+    def shown_siblings(self, state: dict[str, Any], task: dict[str, Any]) -> list[dict[str, Any]]:
+        """The sibling jobs the read routes may show: none while the switch is off."""
+        return self.sibling_jobs(state, task) if self.remote_sessions_enabled() else []
+
+    def sibling_turns(
+        self, user: str, state: dict[str, Any], identifier: str, turn_id: str, route: str
+    ) -> tuple[int, dict[str, Any]]:
+        """Expose sibling results through the client's existing attempt-selection route."""
+        task = self.owned(user, state, identifier)
+        if task is None:
+            return self.not_found(route)
+        siblings = self.shown_siblings(state, task)
+        if not siblings:
+            return HTTP_OK, {"sibling_turns": []}
+        group = [task, *siblings]
+        if turn_id not in [job["id"] + "_a" for job in group]:
+            return self.not_found(route)
+        others = [job for job in group if job["id"] + "_a" != turn_id]
+        return HTTP_OK, {
+            "sibling_turns": [
+                self.assistant_turn(job, include_diff=True, placed=True) for job in others
+            ]
+        }
+
     def environments(
         self, user: str, state: dict[str, Any], rest: list[str], route: str
     ) -> tuple[int, dict[str, Any] | list[Any]]:
         """`/wham/environments` and `/wham/environments/by-repo/<provider>/<owner>/<repo>`."""
         counts: dict[str, int] = {}
         for task in state["tasks"].values():
-            if task.get("user") == user:
+            if task.get("user") == user and PARENT_ID not in task:
                 counts[task["environment_id"]] = counts.get(task["environment_id"], 0) + 1
         chosen = list(state["environments"].values())
         if rest[:1] == ["by-repo"] and len(rest) == 4:  # noqa: PLR2004
@@ -446,21 +448,56 @@ class CloudTasks:
         prompt = self.prompt_of(items)
         if not prompt.strip() or not bounded_text(prompt, PROMPT_LIMIT):
             return self.bad("The prompt is missing or too long.")
+        try:
+            attempts = self.attempt_count(document)
+        except ValueError as error:
+            return self.bad(str(error))
+        return self.admit(user, state, environment, branch, prompt, attempts)
+
+    def attempt_count(self, document: dict[str, Any]) -> int:
+        """Read the pinned client's metadata, defaulting to the legacy single job."""
+        if not self.remote_sessions_enabled():
+            return 1
+        metadata = document.get("metadata", {})
+        count = metadata.get("best_of_n", 1) if isinstance(metadata, dict) else None
+        if type(count) is not int or not 1 <= count <= MAX_ATTEMPTS:
+            raise ValueError(f"metadata.best_of_n must be an integer from 1 to {MAX_ATTEMPTS}.")
+        return count
+
+    def admit(
+        self,
+        user: str,
+        state: dict[str, Any],
+        environment: dict[str, Any],
+        branch: str,
+        prompt: str,
+        attempts: int,
+    ) -> tuple[int, dict[str, Any]]:
+        """Admit all requested jobs in one store write, subject to the existing job caps."""
         mine = [t for t in state["tasks"].values() if t.get("user") == user]
-        if sum(t["status"] in (PENDING, RUNNING) for t in mine) < ACTIVE_PER_USER:
-            mine = self.make_room(user, state)  # only a request that can be taken drops history
-        if (
-            len(mine) >= TASKS_PER_USER
-            or sum(t["status"] in (PENDING, RUNNING) for t in mine) >= ACTIVE_PER_USER
-        ):
+        active = sum(t["status"] in (PENDING, RUNNING) for t in mine)
+        if active + attempts > ACTIVE_PER_USER or not self.make_room(state, mine, attempts):
             return HTTP_TOO_MANY, {
                 "error": {"message": "Too many tasks.", "code": "too_many_tasks"}
             }
-        identifier = "task_" + secrets.token_hex(12)
+        jobs = [self.new_job(user, environment, branch, prompt) for _ in range(attempts)]
+        root = jobs[0]
+        if attempts > 1:
+            root["sibling_job_ids"] = [job["id"] for job in jobs[1:]]
+            root[ATTEMPT_PLACEMENT] = 0
+            for placement, job in enumerate(jobs[1:], 1):
+                job.update({PARENT_ID: root["id"], ATTEMPT_PLACEMENT: placement})
+        state["tasks"].update((job["id"], job) for job in jobs)
+        return self.stored(state, root["id"])
+
+    def new_job(
+        self, user: str, environment: dict[str, Any], branch: str, prompt: str
+    ) -> dict[str, Any]:
+        """Build a pending job with its own spool identity and report credential."""
         secret = secrets.token_urlsafe(32)
         now = self.clock()
-        state["tasks"][identifier] = {
-            "id": identifier,
+        return {
+            "id": "task_" + secrets.token_hex(12),
             "user": user,
             "environment_id": environment["id"],
             "environment_label": environment["label"],
@@ -475,9 +512,8 @@ class CloudTasks:
             "turns": [],
             "diff": "",
             "error": None,
-            "secret": secret,  # handed to the node once, then dropped by `placed`
+            "secret": secret,  # handed to the node once, then dropped by `settle`
         }
-        return self.stored(state, identifier)
 
     def stored(self, state: dict[str, Any], identifier: str) -> tuple[int, dict[str, Any]]:
         """The `create` answer once the new task is saved; 503 when the store cannot be written."""
@@ -490,21 +526,26 @@ class CloudTasks:
         return HTTP_OK, {"task": {"id": identifier}, "id": identifier}
 
     @classmethod
-    def make_room(cls, user: str, state: dict[str, Any]) -> list[dict[str, Any]]:
-        """The user's tasks after the oldest finished ones make way for a new one.
-
-        The cap counted finished tasks for ever, so after `TASKS_PER_USER` a user could never
-        create another. A task that is still pending or running is never dropped.
-        """
-        tasks = state["tasks"]
-        mine = [(k, t) for k, t in tasks.items() if t.get("user") == user]
-        finished = sorted(
-            (kt for kt in mine if kt[1].get("status") not in (PENDING, RUNNING)),
-            key=lambda kt: kt[1].get("created_at", 0),
+    def make_room(cls, state: dict[str, Any], mine: list[dict[str, Any]], attempts: int) -> bool:
+        """Make room by evicting oldest fully finished groups, keeping sibling results together."""
+        excess = len(mine) + attempts - TASKS_PER_USER
+        if excess <= 0:
+            return True
+        old_roots = sorted(
+            (job for job in mine if PARENT_ID not in job and job["status"] in FINAL),
+            key=lambda job: job.get("created_at", 0),
         )
-        for key, _ in finished[: max(0, len(mine) - TASKS_PER_USER + 1)]:
-            tasks.pop(key, None)
-        return [t for t in tasks.values() if t.get("user") == user]
+        evict: list[str] = []
+        for root in old_roots:
+            group = [root, *cls.sibling_jobs(state, root)]
+            if any(job["status"] not in FINAL for job in group):
+                continue
+            evict.extend(job["id"] for job in group)
+            if len(evict) >= excess:
+                for identifier in evict:
+                    state["tasks"].pop(identifier, None)
+                return True
+        return False
 
     @classmethod
     def prompt_of(cls, items: list[Any]) -> str:
@@ -535,18 +576,21 @@ class CloudTasks:
             (
                 t
                 for t in state["tasks"].values()
-                if t.get("user") == user and wanted in (None, "", t["environment_id"])
+                if t.get("user") == user
+                and PARENT_ID not in t
+                and wanted in (None, "", t["environment_id"])
             ),
             key=lambda t: -t["created_at"],
         )
         page = rows[start : start + limit]
         more = start + limit < len(rows)
         return HTTP_OK, {
-            "items": [self.list_item(t) for t in page],
+            "items": [self.list_item(t, self.shown_siblings(state, t)) for t in page],
             "cursor": str(start + limit) if more else None,
         }
 
-    def status_display(self, task: dict[str, Any]) -> dict[str, Any]:
+    @classmethod
+    def status_display(cls, task: dict[str, Any], siblings: list[dict[str, Any]]) -> dict[str, Any]:
         """The status block Codex's `cloud list` and `status` read."""
         added = sum(
             1
@@ -564,7 +608,7 @@ class CloudTasks:
             "latest_turn_status_display": {
                 "turn_status": task["status"],
                 "updated_at": task["updated_at"],
-                "sibling_turn_ids": [row["id"] for row in self.sibling_attempts(task)],
+                "sibling_turn_ids": [job["id"] + "_a" for job in siblings],
                 "diff_stats": {
                     "files_modified": files,
                     "lines_added": added,
@@ -573,7 +617,8 @@ class CloudTasks:
             },
         }
 
-    def list_item(self, task: dict[str, Any]) -> dict[str, Any]:
+    @classmethod
+    def list_item(cls, task: dict[str, Any], siblings: list[dict[str, Any]]) -> dict[str, Any]:
         """One task as `TaskListItem`."""
         return {
             "id": task["id"],
@@ -581,13 +626,14 @@ class CloudTasks:
             "has_generated_title": False,
             "created_at": task["created_at"],
             "updated_at": task["updated_at"],
-            "task_status_display": self.status_display(task),
+            "task_status_display": cls.status_display(task, siblings),
             "archived": False,
             "has_unread_turn": task["status"] in FINAL,
             "pull_requests": [],
         }
 
-    def details(self, task: dict[str, Any]) -> dict[str, Any]:
+    @classmethod
+    def details(cls, task: dict[str, Any], siblings: list[dict[str, Any]]) -> dict[str, Any]:
         """One task as `CodeTaskDetailsResponse`: the user turn, the assistant turn, the diff turn."""
         user_turn = {
             "id": task["id"] + "_u",
@@ -602,50 +648,52 @@ class CloudTasks:
             ],
             "output_items": [],
         }
-        assistant = self.assistant_turn(
-            task["id"] + "_a", task["status"], task["turns"], task["error"]
+        assistant = cls.assistant_turn(task, placed=bool(siblings))
+        assistant["sibling_turn_ids"] = [job["id"] + "_a" for job in siblings]
+        diff_turn = (
+            cls.assistant_turn(task, include_diff=True, placed=bool(siblings))
+            if task["diff"]
+            else None
         )
-        siblings = self.sibling_attempts(task)
-        if siblings:
-            assistant["attempt_placement"] = 1
-            assistant["sibling_turn_ids"] = [row["id"] for row in siblings]
-        diff_turn = dict(assistant, id=task["id"] + "_d")
-        if task["diff"]:
-            diff_turn["output_items"] = [
-                *assistant["output_items"],
-                {"type": "pr", "output_diff": {"diff": task["diff"]}},
-            ]
+        if diff_turn is not None:
+            diff_turn.update(id=task["id"] + "_d", sibling_turn_ids=assistant["sibling_turn_ids"])
         return {
             "current_user_turn": user_turn,
             "current_assistant_turn": assistant,
-            "current_diff_task_turn": diff_turn if task["diff"] else None,
+            "current_diff_task_turn": diff_turn,
         }
-
-    # -- the node job -----------------------------------------------------------------------
 
     @classmethod
     def assistant_turn(
-        cls, identifier: str, status: str, turns: list[dict[str, str]], error: str | None
+        cls, task: dict[str, Any], *, include_diff: bool = False, placed: bool = False
     ) -> dict[str, Any]:
-        """Serialize one attempt's assistant messages and status in the pinned wire shape."""
+        """Render an attempt in the existing assistant turn format."""
         assistant: dict[str, Any] = {
-            "id": identifier,
-            "turn_status": status,
+            "id": task["id"] + "_a",
+            "turn_status": task["status"],
             "sibling_turn_ids": [],
             "input_items": [],
             "output_items": [
                 {
                     "type": "message",
-                    "role": ASSISTANT,
+                    "role": "assistant",
                     "content": [{"content_type": "text", "text": turn["text"]}],
                 }
-                for turn in turns
+                for turn in task["turns"]
                 if turn.get("role") == ASSISTANT
             ],
         }
-        if error:
-            assistant["error"] = {"code": "node_job_failed", "message": error}
+        if placed and ATTEMPT_PLACEMENT in task:
+            assistant.update(
+                attempt_placement=task[ATTEMPT_PLACEMENT], created_at=task["created_at"]
+            )
+        if task["error"]:
+            assistant["error"] = {"code": "node_job_failed", "message": task["error"]}
+        if include_diff and task["diff"]:
+            assistant["output_items"].append({"type": "pr", "output_diff": {"diff": task["diff"]}})
         return assistant
+
+    # -- the node job -----------------------------------------------------------------------
 
     def running_nodes(self) -> set[str]:
         """The node ids currently holding an in-progress task (empty when off or unreadable)."""
@@ -748,7 +796,22 @@ class CloudTasks:
                 self.save(state)
 
     async def dispatch(self, user: str, identifier: str, place: Place, launch: Launch) -> bool:
-        """Place a pending task on a node and hand that node the job; False leaves it failed.
+        """Place each pending attempt independently, returning whether any node took one."""
+        state = self.load()
+        task = self.owned(user, state, identifier)
+        if task is None:
+            return False
+        siblings = self.sibling_jobs(state, task)
+        if not siblings:
+            return await self.dispatch_job(user, identifier, place, launch)
+        return any(
+            await asyncio.gather(
+                *(self.dispatch_job(user, job["id"], place, launch) for job in [task, *siblings])
+            )
+        )
+
+    async def dispatch_job(self, user: str, identifier: str, place: Place, launch: Launch) -> bool:
+        """Place one pending job; False leaves it failed or preserves an existing result.
 
         Args:
             user: The task's owner.

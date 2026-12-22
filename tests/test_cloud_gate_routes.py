@@ -152,19 +152,7 @@ def test_installed_cloud_diff_selects_attempt_without_touching_checkout(
             gate_state = c.nodes["P"]["state"]
             monkeypatch.setattr(model_gate, "GATE_DIR", gate_state)
             model_gate.ModelGate.write_feature_settings()
-            created = await create_task(c)
-            assert status(created) == 200
-            identifier = json.loads(body(created))["id"]
-            (job,) = spooled(c)
-            report = {**GOOD, "diff": diffs[0]}
-            done = await node_call(
-                c, "P", "POST", mgc.REPORT_PATH, report_doc(job, report), caller="S", key=KEY
-            )
-            assert status(done) == 200
-            store = CloudTasks(str(gate_state))
-            saved = store.load()
-            saved["tasks"][identifier]["sibling_attempts"] = [{**GOOD, "diff": diffs[1]}]
-            store.save(saved)
+            environment_id = environment(c)
             gate = f"http://{model_gate.ENGINE_BIND_ADDRESS}:{c.nodes['P']['port']}"
             env = {
                 "PATH": os.environ["PATH"],
@@ -173,20 +161,35 @@ def test_installed_cloud_diff_selects_attempt_without_touching_checkout(
                 "DREAMFERENCE_VLLM_HOST": gate,
                 "CODEX_CLOUD_TASKS_BASE_URL": gate + "/backend-api",
             }
-            for attempt, expected in enumerate(diffs, start=1):
+
+            async def cloud(*args):
                 proc = await asyncio.create_subprocess_exec(
                     binary,
                     "cloud",
-                    "diff",
-                    identifier,
-                    "--attempt",
-                    str(attempt),
+                    *args,
                     cwd=checkout,
                     env=env,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
                 )
                 stdout, stderr = await proc.communicate()
+                return proc, stdout, stderr
+
+            submit = ("exec", "--env", environment_id, "--attempts", "2", "--branch", "main")
+            proc, _, stderr = await cloud(*submit, "change one file")
+            assert proc.returncode == 0, stderr.decode()
+            await asyncio.gather(*c.nodes["P"]["gate"].cloud_jobs)
+            jobs = spooled(c)
+            assert len(jobs) == (2 if switched_on else 1)
+            tasks = CloudTasks(str(gate_state)).load()["tasks"]
+            jobs.sort(key=lambda job: tasks[job["task_id"]].get(mgc.ATTEMPT_PLACEMENT, 0))
+            identifier = jobs[0]["task_id"]
+            for job, diff in zip(jobs, diffs, strict=False):
+                report = report_doc(job, {**GOOD, "diff": diff})
+                done = await node_call(c, "P", "POST", mgc.REPORT_PATH, report, caller="S", key=KEY)
+                assert status(done) == 200
+            for attempt, expected in enumerate(diffs, start=1):
+                proc, stdout, stderr = await cloud("diff", identifier, "--attempt", str(attempt))
                 assert git("status", "--porcelain") == ""
                 if switched_on or attempt == 1:
                     assert proc.returncode == 0, stderr.decode()
@@ -769,3 +772,113 @@ def test_a_secondary_refuses_a_job_whose_prompt_is_over_the_byte_bound(tmp_path,
     assert not CloudTasks(str(tmp_path)).spool({**job, "task_id": "task_y"})
     kept = {f.stem for f in (tmp_path / mgc.SPOOL_DIR).iterdir()}
     assert kept == {"task_x"}  # the control job only: nothing was written for the hostile one
+
+
+def set_remote_sessions(state, enabled):
+    (state / mgc.FEATURES_FILE).write_text(
+        json.dumps({"remote_sessions": enabled}), encoding="utf-8"
+    )
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason=SPOOL_POSIX)
+def test_requested_attempts_finish_independently_under_one_cloud_task(tmp_path):
+    async def go():
+        async with cluster(tmp_path) as c:
+            turn_on(c, "P", "S")
+            set_remote_sessions(c.nodes["P"]["state"], True)
+            payload = {**CREATE, "new_task": {"environment_id": environment(c)}}
+            payload["metadata"] = {"best_of_n": 2}
+            path = "/backend-api/wham/tasks"
+            made = await user_call(c, "POST", path, doc=payload)
+            assert status(made) == 200
+            identifier = json.loads(body(made))["id"]
+            await asyncio.gather(*c.nodes["P"]["gate"].cloud_jobs)
+            main, sibling = sorted(spooled(c), key=lambda job: job["task_id"] != identifier)
+            assert main["task_id"] == identifier != sibling["task_id"]
+
+            async def get(url, bearer=ALICE):
+                result = await user_call(c, "GET", url, bearer)
+                assert status(result) == 200
+                return json.loads(body(result))
+
+            detail_url = f"{path}/{identifier}"
+            pending = (await get(detail_url))["current_assistant_turn"]
+            sibling_url = f"{detail_url}/turns/{pending['id']}/sibling_turns"
+            (other,) = (await get(sibling_url))["sibling_turns"]
+            assert pending["sibling_turn_ids"] == [other["id"]]
+            assert (pending["attempt_placement"], other["attempt_placement"]) == (0, 1)
+            assert pending["turn_status"] == other["turn_status"] == mgc.RUNNING
+            assert status(await user_call(c, "GET", sibling_url, BOB)) == 404
+
+            async def finish(job, result):
+                return await node_call(c, "P", "POST", mgc.REPORT_PATH, result, caller="S", key=KEY)
+
+            alternate = {**GOOD, "diff": DIFF.replace("+y", "+second")}
+            assert status(await finish(sibling, report_doc(sibling, alternate))) == 200
+            after_sibling = (await get(detail_url))["current_assistant_turn"]
+            assert after_sibling == pending
+            (completed_sibling,) = (await get(sibling_url))["sibling_turns"]
+            assert completed_sibling["id"] == other["id"]
+            assert completed_sibling["turn_status"] == mgc.COMPLETED
+            assert completed_sibling["output_items"][-1]["output_diff"]["diff"] == alternate["diff"]
+            assert status(await finish(main, report_doc(main, GOOD))) == 200
+
+            done = await get(detail_url)
+            assert done["current_assistant_turn"]["id"] == pending["id"]
+            assert done["current_assistant_turn"]["turn_status"] == mgc.COMPLETED
+            assert done["current_diff_task_turn"]["output_items"][-1]["output_diff"]["diff"] == DIFF
+            assert (await get(sibling_url))["sibling_turns"] == [completed_sibling]
+            (listed,) = (await get(f"{path}/list"))["items"]
+            assert listed["id"] == identifier
+            assert listed["task_status_display"]["latest_turn_status_display"][
+                "sibling_turn_ids"
+            ] == [other["id"]]
+
+    run(go())
+
+
+@pytest.mark.parametrize(
+    ("enabled", "metadata", "count"),
+    [
+        (True, {}, 1),
+        (True, {"best_of_n": 1}, 1),
+        (True, {"best_of_n": 2}, 2),
+        (True, {"best_of_n": 3}, 3),
+        (True, {"best_of_n": 4}, 4),
+        (True, {"best_of_n": 0}, 0),
+        (True, {"best_of_n": 5}, 0),
+        (True, {"best_of_n": True}, 0),
+        (True, {"best_of_n": "2"}, 0),
+        (None, {"best_of_n": 2}, 1),
+        (False, {"best_of_n": 2}, 1),
+    ],
+)
+def test_cloud_attempt_count_respects_switch_and_limits(tmp_path, enabled, metadata, count):
+    cloud = plain_cloud(tmp_path)
+    if enabled is not None:
+        set_remote_sessions(tmp_path, enabled)
+    env = cloud.add_environment("repo", REPO)
+    request = json.loads(task_body(env))
+    if metadata:
+        request["metadata"] = metadata
+    code, response = cloud.answer("alice", "POST", "wham/tasks", {}, json.dumps(request).encode())
+    assert code == (200 if count else 400)
+    assert len(cloud.load()["tasks"]) == count
+    if count == 1:
+        path = f"wham/tasks/{response['id']}"
+        _, details = cloud.answer("alice", "GET", path, {}, b"")
+        assert details["current_assistant_turn"]["sibling_turn_ids"] == []
+
+
+def test_cloud_attempt_admission_never_saves_a_partial_group(tmp_path):
+    cloud = plain_cloud(tmp_path)
+    env = cloud.add_environment("repo", REPO)
+    first, _ = cloud.create("alice", cloud.load(), task_body(env))
+    assert first == 200
+    before = cloud.load()
+    set_remote_sessions(tmp_path, True)
+    request = json.loads(task_body(env))
+    request["metadata"] = {"best_of_n": 4}
+    code, _ = cloud.create("alice", cloud.load(), json.dumps(request).encode())
+    assert code == mgc.HTTP_TOO_MANY
+    assert cloud.load() == before

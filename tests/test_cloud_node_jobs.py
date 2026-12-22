@@ -413,6 +413,19 @@ def test_a_task_runs_as_a_node_job_and_list_status_and_diff_read_it(tmp_path):
     assert [e["id"] for e in by_repo] == [env]
 
 
+def assert_group_hidden_once_off(tasks, config, path, sibling_path):
+    """Turning the switch off later hides a stored group without dropping it."""
+    from dreamference.vllm_server import model_gate
+
+    config.unlink()
+    model_gate.ModelGate.write_feature_settings()
+    _, hidden = tasks.answer("alice", "GET", path, {}, b"")
+    assert hidden["current_assistant_turn"]["sibling_turn_ids"] == []
+    assert "attempt_placement" not in hidden["current_assistant_turn"]
+    assert tasks.answer("alice", "GET", sibling_path, {}, b"") == (200, {"sibling_turns": []})
+    assert len(tasks.load()["tasks"]) == 2
+
+
 @pytest.mark.parametrize("enabled", [True, False], ids=["on", "off"])
 def test_cloud_sibling_attempts_follow_remote_sessions_switch(tmp_path, monkeypatch, enabled):
     from dreamference.vllm_server import model_gate
@@ -424,21 +437,20 @@ def test_cloud_sibling_attempts_follow_remote_sessions_switch(tmp_path, monkeypa
     config.write_text(f"[features]\nremote_sessions = {str(enabled).lower()}\n", encoding="utf-8")
     model_gate.ModelGate.write_feature_settings()
     env = tasks.add_environment("acme", REPO)
-    _, created = tasks.answer("alice", "POST", "wham/tasks", {}, create_body(env))
+    request = json.loads(create_body(env))
+    request["metadata"] = {"best_of_n": 2}
+    _, created = tasks.answer("alice", "POST", "wham/tasks", {}, json.dumps(request).encode())
     task_id = created["id"]
     saved = tasks.load()
-    task = saved["tasks"][task_id]
-    task.update(
-        status="completed",
-        turns=[{"role": "assistant", "text": "first result"}],
-        sibling_attempts=[
-            {"status": "completed", "turns": [{"role": "assistant", "text": "second result"}]}
-        ],
-    )
+    jobs = [saved["tasks"][task_id]]
+    jobs += [saved["tasks"][i] for i in jobs[0].get("sibling_job_ids", [])]
+    assert len(jobs) == (2 if enabled else 1)
+    for job, text in zip(jobs, ("first result", "second result"), strict=False):
+        job.update(status="completed", turns=[{"role": "assistant", "text": text}])
     tasks.save(saved)
 
     path = f"wham/tasks/{task_id}"
-    base_id, sibling_id = f"{task_id}_a", f"{task_id}_a2"
+    base_id, sibling_id = f"{task_id}_a", f"{jobs[-1]['id']}_a"
     expected_ids = [sibling_id] if enabled else []
     _, listing = tasks.answer("alice", "GET", "wham/tasks/list", {}, b"")
     display = listing["items"][0]["task_status_display"]["latest_turn_status_display"]
@@ -457,8 +469,8 @@ def test_cloud_sibling_attempts_follow_remote_sessions_switch(tmp_path, monkeypa
     assert tasks.answer("bob", "GET", sibling_path, {}, b"")[0] == 404
     if enabled:
         (sibling,) = payload["sibling_turns"]
-        assert base["attempt_placement"] == 1
-        assert sibling["attempt_placement"] == 2
+        assert base["attempt_placement"] == 0
+        assert sibling["attempt_placement"] == 1
         assert sibling["turn_status"] == "completed"
         assert sibling["output_items"][0]["content"][0]["text"] == "second result"
         reverse = f"api/codex/tasks/{task_id}/turns/{sibling_id}/sibling_turns"
@@ -469,7 +481,9 @@ def test_cloud_sibling_attempts_follow_remote_sessions_switch(tmp_path, monkeypa
         assert (
             tasks.answer("alice", "GET", f"{path}/turns/unknown/sibling_turns", {}, b"")[0] == 404
         )
+        assert_group_hidden_once_off(tasks, config, path, sibling_path)
     else:
+        assert "attempt_placement" not in base
         config.unlink()
         model_gate.ModelGate.write_feature_settings()
         assert tasks.answer("alice", "GET", sibling_path, {}, b"") == (200, {"sibling_turns": []})
