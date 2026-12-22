@@ -8,7 +8,7 @@ use crate::release_signature::testing::{key_line, sign};
 use ed25519_dalek::SigningKey;
 use flate2::{Compression, write::GzEncoder};
 use std::io::{Read, Write};
-use std::net::TcpListener;
+use std::net::{Ipv4Addr, TcpListener};
 
 const OLD: &str = "0.9.10";
 const CANDIDATE: &str = "0.9.11-rc.1";
@@ -50,7 +50,7 @@ fn serve(tag: &str, prerelease: bool, signer: &SigningKey, tamper: bool) -> Serv
     assets.push((release_signature::SUMS_ASSET.into(), sums.into_bytes()));
     assets.push((release_signature::SIGNATURE_ASSET.into(), signature.into_bytes()));
 
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let document = serde_json::json!({
         "tag_name": tag,
