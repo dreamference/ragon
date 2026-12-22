@@ -1528,12 +1528,14 @@ def test_primary_serves_only_staged_desktop_distribution_assets(live, monkeypatc
             urllib.request.urlopen(f"{base}/{filename}", timeout=5)
         assert refused.value.code == 404
     placement.write_text(
-        json.dumps({
-            "role": "secondary",
-            "node_id": "P",
-            "key": "ab" * 24,
-            "primary": {"node_id": "other", "host": "peer", "port": 1, "ca_file": "ca"},
-        }),
+        json.dumps(
+            {
+                "role": "secondary",
+                "node_id": "P",
+                "key": "ab" * 24,
+                "primary": {"node_id": "other", "host": "peer", "port": 1, "ca_file": "ca"},
+            }
+        ),
         encoding="utf-8",
     )
     with pytest.raises(urllib.error.HTTPError) as secondary:
