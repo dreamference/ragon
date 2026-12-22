@@ -514,6 +514,16 @@ async fn a_binding_key_opens_the_bridges_own_calls_and_a_person_s_credential_doe
 #[tokio::test]
 async fn a_binding_key_opens_the_four_checkout_routes_of_push_and_merge_and_no_other() {
     let (server, _dir) = server_for("binding-repos").await;
+    // Keep the forge service ready so these requests reach checkout lookup.
+    let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let forge_url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let forge = axum::Router::new().route("/api/v1/version", axum::routing::get(|| async { StatusCode::OK }));
+        axum::serve(listener, forge).await.unwrap();
+    });
+    let config = Config { forge_url: Some(forge_url), ..server.config.clone() };
+    ragon_web_server::auth::write_private(&config.state_dir.join(ragon_web_server::chat_repos::TOKEN_FILE), "fixture\n").unwrap();
+    let server = Server::new(config).unwrap();
     let send = |method: &str, path: &str, auth: &str, forged: bool| {
         let mut builder = req(method, path).header(header::AUTHORIZATION, auth);
         if method != "GET" {
@@ -522,19 +532,26 @@ async fn a_binding_key_opens_the_four_checkout_routes_of_push_and_merge_and_no_o
         if forged {
             builder = builder.header("x-ragon-binding-caller", "guess");
         }
-        let body = if method == "GET" { Body::empty() } else { Body::from(json!({ "thread": "0123456789ab", "confirm": "x" }).to_string()) };
+        let body = if method == "GET" { Body::empty() } else { Body::from(json!({ "thread": "01234567", "confirm": "x" }).to_string()) };
         builder.body(body).unwrap()
     };
     // Each route answers its own status to the binding key: the handler ran (no checkout is open on
     // this node, so the checkout is null or the thread unknown), not just "not 401/403".
     for (method, path, expected) in [
         ("GET", "/api/repos/current?bridge=telegram&chat=1", StatusCode::OK),
-        ("GET", "/api/repos/state?thread=0123456789ab&intent=push", StatusCode::NOT_FOUND),
+        ("GET", "/api/repos/state?thread=01234567&intent=push", StatusCode::NOT_FOUND),
         ("POST", "/api/repos/push", StatusCode::NOT_FOUND),
         ("POST", "/api/repos/merge", StatusCode::NOT_FOUND),
     ] {
         let (status, body) = call(&server, send(method, path, "Bearer sk-ragon-bk1", false)).await;
         assert_eq!(status, expected, "{method} {path} with the binding key: {body}");
+        let response: Value = serde_json::from_str(&body).unwrap();
+        let expected_body = if expected == StatusCode::NOT_FOUND {
+            json!({ "error": "no such checkout thread" })
+        } else {
+            json!({ "repo": null, "topic_repo_names": [], "checkout": null })
+        };
+        assert_eq!(response, expected_body, "{method} {path}");
         for other in ["Bearer at1", "Bearer sk-ragon-own"] {
             let (status, _) = call(&server, send(method, path, other, true)).await;
             assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {path} with {other}");
