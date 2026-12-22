@@ -73,14 +73,14 @@ def test_set_switch_unknown_or_non_bool(tmp_path):
     assert not path.exists()
 
 
-def test_set_switch_on_off_round_trip(tmp_path):
+@pytest.mark.parametrize("name", [DIFFUSION_SIDECAR, "ask_context_at_tail"])
+def test_set_switch_on_off_round_trip(tmp_path, name):
     path = tmp_path / "config.toml"
-    assert LabsRegistry.set_switch(DIFFUSION_SIDECAR, True, path) == ENGLISH["on"]
-    [sw] = LabsRegistry.list_switches(path)["switches"]
-    assert sw["on"] is True
-    assert LabsRegistry.set_switch(DIFFUSION_SIDECAR, False, path) == ENGLISH["off"]
-    [sw] = LabsRegistry.list_switches(path)["switches"]
-    assert sw["on"] is False
+    for on, expected in [(True, "on"), (False, "off")]:
+        assert LabsRegistry.set_switch(name, on, path) == ENGLISH[expected]
+        states = {s["name"]: s["on"] for s in LabsRegistry.list_switches(path)["switches"]}
+        assert states[name] is on
+        assert all(state is False for key, state in states.items() if key != name)
 
 
 def test_set_switch_keeps_other_tables(tmp_path):
