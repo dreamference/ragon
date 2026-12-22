@@ -21,7 +21,7 @@ from pathlib import Path
 
 import pytest
 
-from dreamference.audit.egress_audit import EXEC, PASS, TRACED_SYSCALLS, TUI, EgressAudit
+from dreamference.audit.egress_audit import PASS, TRACED_SYSCALLS, TUI, EgressAudit
 from dreamference.audit.strace_parser import StraceParser
 
 BINARY = os.environ.get("RAGON_E2E_RAGON", "")
