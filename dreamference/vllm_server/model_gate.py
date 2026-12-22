@@ -71,7 +71,10 @@ CONTROL_SOURCES: Final[tuple[Path, ...]] = tuple(
 )
 PAUSE_SOURCE: Final[Path] = Path(__file__).with_name("model_gate_pause.py")
 # Exec-server registration and rendezvous (V23), copied too.
-EXEC_REGISTRY_SOURCE: Final[Path] = Path(__file__).with_name("model_gate_exec_registry.py")
+EXEC_REGISTRY_SOURCES: Final[tuple[Path, ...]] = tuple(
+    Path(__file__).with_name(f"model_gate_exec_{part}.py")
+    for part in ("harness", "entry", "registry")
+)
 # Cloud tasks as node jobs (§7.5 of the remote-sessions spec), copied too.
 CLOUD_SOURCE: Final[Path] = Path(__file__).with_name("model_gate_cloud.py")
 
@@ -279,7 +282,7 @@ class ModelGate:
             *CONTROL_SOURCES,
             PAUSE_SOURCE,
             CLOUD_SOURCE,
-            EXEC_REGISTRY_SOURCE,
+            *EXEC_REGISTRY_SOURCES,
         ):
             shutil.copyfile(source, GATE_DIR / source.name)
         cls.stage_tls()
