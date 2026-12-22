@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { ProjectDialog } from "./ProjectDialog";
+import { ProjectDialog, giveFolder } from "./ProjectDialog";
 import type { Project } from "./protocol/v2/Project";
 import type { RpcClient } from "./rpc";
 
@@ -225,5 +225,33 @@ describe("ProjectDialog", () => {
     act(() => button("Close").click());
     act(() => field("Name").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
     expect(props.onClose).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe("giveFolder", () => {
+  const bare: Project = { ...SAMPLE, roots: [] };
+  const client = () => ({ request }) as unknown as RpcClient;
+
+  it("gives a project with no folder the one Ragon makes, and keeps its metadata", async () => {
+    folders.create.mockResolvedValueOnce("/srv/ragon-projects/ann/alpha");
+    await expect(giveFolder(client(), bare)).resolves.toBe("/srv/ragon-projects/ann/alpha");
+    expect(folders.create.mock.calls).toEqual([["Alpha"]]);
+    expect(request).toHaveBeenCalledWith("project/update", { projectId: "p1", roots: [{ path: "/srv/ragon-projects/ann/alpha" }], metadata: { "ragon.instructions": "Be brief" } });
+  });
+
+  it("takes the next number when the name's folder is there already, and passes on any other refusal", async () => {
+    folders.create.mockRejectedValueOnce(new folders.ProjectFolderError("You already have a project called Alpha.", "taken"));
+    await giveFolder(client(), bare);
+    expect(folders.create.mock.calls).toEqual([["Alpha"], ["Alpha 2"]]);
+    request.mockClear();
+    folders.create.mockRejectedValueOnce(new folders.ProjectFolderError("Give the project a name with at least one letter or digit.", "no-name"));
+    await expect(giveFolder(client(), bare)).rejects.toThrow("at least one letter");
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("takes the empty folder back when the project could not be changed", async () => {
+    request.mockRejectedValueOnce(new Error("boom"));
+    await expect(giveFolder(client(), bare)).rejects.toThrow("boom");
+    expect(folders.remove).toHaveBeenCalledWith("/srv/ragon-projects/ann/delta");
   });
 });
