@@ -11,7 +11,9 @@ table against keymap.json, §2.3's slash commands against composer.ts, and the p
 """
 
 import json
+import os
 import re
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -96,6 +98,49 @@ def test_the_inventory_is_the_pinned_codexs():
     exports = DesktopProtocolTypes.exports()
     for kind in KINDS:
         assert methods_in(exports[f"{kind}.ts"]) == methods_in(PROTOCOL_DIR / f"{kind}.ts"), kind
+
+
+@pytest.mark.installed_binary
+def test_the_inventory_and_protocol_types_match_the_built_ragon(tmp_path: Path) -> None:
+    """Compares the committed types and inventory methods against `ragon app-server generate-ts`."""
+    binary = (
+        os.environ.get("RAGON_BIN")
+        or os.environ.get("RAGON_T9_BINARY")
+        or os.environ.get("RAGON_E2E_RAGON")
+        or ""
+    )
+    if not binary or not Path(binary).is_file() or not os.access(binary, os.X_OK):
+        message = "needs RAGON_BIN (a built ragon binary)"
+        if os.environ.get("RAGON_RELEASE_GATE") == "1":
+            pytest.fail(f"RAGON_RELEASE_GATE=1 but {message}")
+        pytest.skip(message)
+
+    drift = subprocess.run(
+        ["bash", str(REPO / "scripts" / "ci" / "desktop_protocol_drift.sh"), binary],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert drift.returncode == 0, f"{drift.stdout}\n{drift.stderr}"
+
+    generated = tmp_path / "generated"
+    codex_home = tmp_path / "home" / ".ragon"
+    generated.mkdir()
+    codex_home.mkdir(parents=True)
+    subprocess.run(
+        [binary, "app-server", "generate-ts", "--experimental", "--out", str(generated)],
+        env={
+            **os.environ,
+            "HOME": str(codex_home.parent),
+            "CODEX_HOME": str(codex_home),
+            "DREAMFERENCE_VLLM_HOST": "http://127.0.0.1:9",
+            "RAGON_UPSTREAM_TESTS": "1",
+        },
+        capture_output=True,
+        check=True,
+    )
+    for kind in KINDS:
+        assert methods_in(generated / f"{kind}.ts") == methods_in(PROTOCOL_DIR / f"{kind}.ts"), kind
 
 
 def expand(token: str) -> list[str]:
