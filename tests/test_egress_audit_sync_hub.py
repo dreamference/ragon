@@ -39,7 +39,7 @@ def test_the_hub_is_read_for_the_published_thread_and_the_held_exec_session(
         "#!/bin/sh\n"
         'case "$1 $2" in\n'
         "  'web serve') mkdir -p \"$CODEX_HOME/web\"; echo '{}' > \"$CODEX_HOME/web/server.json\"; exec sleep 30 ;;\n"
-        "  'web pair') echo 'Pairing code: 1234 5678' ;;\n"
+        "  'web pair') echo 'type this code: 1234 5678' ;;\n"
         f'  \'sync agent\') hub="$(dirname "$HOME")/node/.ragon/sync/hub/rollouts"; mkdir -p "$hub";{publish} ;;\n'
         "esac\nexit 0\n",
         encoding="utf-8",

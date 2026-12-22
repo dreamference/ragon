@@ -46,7 +46,7 @@ SYNC_SESSION: Final[str] = "sync"
 # `ragon exec` session, which must not.
 THREAD_ID: Final[str] = "01501d9e-35a4-7942-99ae-c3151dc1a0d1"
 EXEC_ID: Final[str] = "01501d9e-35a4-7942-99ae-c3151dc1e8ec"
-PAIRING_CODE: Final[re.Pattern[str]] = re.compile(r"Pairing code: (\d{4}) (\d{4})")
+PAIRING_CODE: Final[re.Pattern[str]] = re.compile(r"type this code: (\d{4}) (\d{4})")
 
 
 @functools.cache
