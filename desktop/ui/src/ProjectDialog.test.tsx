@@ -7,6 +7,11 @@ import { ProjectDialog } from "./ProjectDialog";
 import type { Project } from "./protocol/v2/Project";
 import type { RpcClient } from "./rpc";
 
+const knowledge = vi.hoisted(() => ({
+  available: vi.fn(() => true),
+  list: vi.fn(async (_id: string): Promise<{ name: string; path: string; size: number }[]> => []),
+  remove: vi.fn(async (_id: string, _name: string): Promise<{ name: string; path: string; size: number }[]> => []),
+}));
 const folders = vi.hoisted(() => {
   class ProjectFolderError extends Error {
     constructor(message: string, readonly code: string) {
@@ -22,6 +27,7 @@ const folders = vi.hoisted(() => {
   };
 });
 vi.mock("./bridge", () => ({
+  knowledge,
   ProjectFolderError: folders.ProjectFolderError,
   projectFolders: { inDesktop: () => false, create: folders.create, remove: folders.remove, own: folders.own, write: folders.write },
 }));
@@ -189,6 +195,28 @@ describe("ProjectDialog", () => {
     await act(async () => undefined);
     expect(folders.own).toHaveBeenLastCalledWith("/srv/ragon-projects/ann/alpha");
     expect(host.querySelector(".project-context")).toBeTruthy();
+  });
+
+  it("lists an edited project's knowledge files and removes one", async () => {
+    const file = (name: string) => ({ name, path: `/data/${name}`, size: 12 });
+    knowledge.list.mockResolvedValueOnce([file("style.md"), file("terms.md")]);
+    knowledge.remove.mockResolvedValueOnce([file("terms.md")]);
+    renderDialog({ project: SAMPLE });
+    await act(async () => undefined);
+    const names = () => Array.from(host.querySelectorAll('[aria-label="Knowledge files"] li'), (each) => each.textContent);
+    expect(knowledge.list).toHaveBeenCalledWith("p1");
+    expect(names()).toEqual(["style.md", "terms.md"]);
+    await act(async () => button("Remove style.md").click());
+    expect(knowledge.remove).toHaveBeenCalledWith("p1", "style.md");
+    expect(names()).toEqual(["terms.md"]);
+  });
+
+  it("asks for no knowledge files where the page has none to offer", async () => {
+    knowledge.available.mockReturnValueOnce(false);
+    renderDialog({ project: SAMPLE });
+    await act(async () => undefined);
+    expect(knowledge.list).not.toHaveBeenCalled();
+    expect(host.querySelector('[aria-label="Knowledge files"]')).toBeNull();
   });
 
   it("closes from Cancel, Close and Escape", () => {

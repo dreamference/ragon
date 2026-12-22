@@ -1922,6 +1922,7 @@
   "app.projectText.instructions": "নির্দেশনা",
   "app.projectText.context": "প্রসঙ্গ",
   "app.projectText.addFiles": "ফাইল যোগ করুন",
+  "app.projectText.knowledge": "জ্ঞান ফাইল",
   "app.projectText.drop": "ফাইল বা ফোল্ডার এখানে ছেড়ে দিন, বা নিজে যোগ করুন",
   "app.projectText.create": "প্রজেক্ট তৈরি করুন",
   "app.projectText.needsName": "প্রজেক্টের একটি নাম দিন।",

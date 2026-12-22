@@ -1922,6 +1922,7 @@
   "app.projectText.instructions": "Talimatlar",
   "app.projectText.context": "Bağlam",
   "app.projectText.addFiles": "Dosya ekle",
+  "app.projectText.knowledge": "Bilgi dosyaları",
   "app.projectText.drop": "Dosyaları veya klasörleri buraya bırakın ya da elle ekleyin",
   "app.projectText.create": "Proje oluştur",
   "app.projectText.needsName": "Projeye bir ad verin.",
