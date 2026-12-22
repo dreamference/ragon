@@ -443,8 +443,9 @@ pub async fn answer(model: &dyn Model, reference: &Reference, catalogue: &AdminC
         if chosen.is_some() { "second" } else { "first" },
     );
     chosen.unwrap_or_else(|| {
-        // A first reply that lacks an input and asks for none is no use without the question.
-        if !lacks_an_input(&first) || first.body.get("clarify").is_some() {
+        // A first reply that lacks an input and asks for none is no use without the question; the answer to a
+        // plain question is.
+        if !lacks_an_input(&first) || first.body.get("clarify").is_some() || expected_kind(question) == Some("answer") {
             return (first, kept);
         }
         let asks = asking_for(reference, &first, &proposed_action(&first_raw), &needs(&first));
@@ -796,7 +797,7 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{} wrong\n{}", wrong.len(), wrong.join("\n"));
-        assert!(rows >= 50 && ["one", "bool", "int", "name", "pick", "list"].iter().all(|kind| kinds.contains(kind)), "{rows} {kinds:?}");
+        assert!(rows >= 50 && ["text", "one", "int", "bool", "name", "pick", "list", "duration", "time", "settings"].iter().all(|kind| kinds.contains(kind)), "{rows} {kinds:?}");
     }
 
     /// A flag as an administrator says it.
@@ -838,6 +839,20 @@ mod tests {
         let first = object("I can propose node.user.add.", &[], Value::Null);
         let reply = after(&accounts("Who is an admin here?"), &[], &first, invitation(json!({ "role": "admin", "expires": "24h" })));
         assert!(reply.proposal.is_none() && reply.body.get("clarify").is_none(), "{}", reply.body);
+    }
+
+    #[test]
+    fn the_answer_to_a_plain_question_survives_an_incomplete_proposal_beside_it() {
+        let first = object("No, team-Beta has no such user.", &[], json!({ "action": "node.user.remove", "node": "node-a", "inputs": {} }));
+        let model = Script::new(vec![Ok(&first), Err(ModelError::Busy)]);
+        let (reply, _) = run(&model, &accounts("Is there a user zeta in team-Beta?"), Settings::default());
+        assert_eq!((model.calls(), reply.body["summary"].as_str(), reply.body.get("clarify")), (2, Some("No, team-Beta has no such user."), None));
+    }
+
+    #[test]
+    fn a_missing_role_is_asked_for_on_the_first_reply() {
+        let bare = object("Review it.", &[], invitation(json!({ "expires": "24h" })));
+        still_asks(&checked(Reference::installed(), &catalogue(), &accounts("Create an invitation for 24 hours."), &bare), json!(["role"]), "user or admin");
     }
 
     #[test]
