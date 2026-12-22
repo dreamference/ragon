@@ -295,7 +295,7 @@ def night_release_model(tmp_path, night_release_binary):
     make_server = runpy.run_path(str(stub))["make_server"]
     with make_server(
         0,
-        command="readlink /proc/self/ns/mnt > sandbox-namespace.txt",
+        command="readlink /proc/self/ns/mnt | tee sandbox-namespace.txt",
         record=requests,
         metrics=True,
     ) as server:
