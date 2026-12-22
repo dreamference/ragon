@@ -16,22 +16,32 @@ export function remoteSessionsEnabled(home: string | null): boolean {
 
 type WatchPower = (changed: (external: boolean) => void) => () => void;
 
-/** Linux has no Electron AC events. Only a system supply that reports itself online counts. */
+/**
+ * Linux has no Electron AC events. Plugged in means a system supply that reports itself online, or no
+ * battery of the system at all: a desktop computer lists nothing here, or only ports and peripherals.
+ */
 export function linuxOnExternalPower(root = "/sys/class/power_supply"): boolean {
+  let names: string[];
   try {
-    return fs.readdirSync(root).some((name) => {
-      const read = (file: string) => fs.readFileSync(path.join(root, name, file), "utf8").trim();
-      try {
-        if (!/^(Mains|USB(?:_C|_PD|_PD_DRP)?|Wireless)$/.test(read("type"))) return false;
-        const scope = path.join(root, name, "scope");
-        return (!fs.existsSync(scope) || read("scope") !== "Device") && read("online") === "1";
-      } catch {
-        return false;
-      }
-    });
-  } catch {
-    return false;
+    names = fs.readdirSync(root);
+  } catch (error) {
+    // A kernel without the folder knows no battery either; one that cannot be read tells nothing.
+    return (error as NodeJS.ErrnoException).code === "ENOENT";
   }
+  let battery = false;
+  for (const name of names) {
+    const read = (file: string) => fs.readFileSync(path.join(root, name, file), "utf8").trim();
+    try {
+      if (fs.existsSync(path.join(root, name, "scope")) && read("scope") === "Device") continue;
+      const type = read("type");
+      if (type === "Battery") battery = true;
+      else if (/^(Mains|USB(?:_C|_PD|_PD_DRP)?|Wireless)$/.test(type) && read("online") === "1") return true;
+    } catch {
+      // It may be the battery: without a supply that is online, the power is unknown.
+      battery = true;
+    }
+  }
+  return !battery;
 }
 
 export const watchExternalPower: WatchPower = (changed) => {
