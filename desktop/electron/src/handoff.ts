@@ -1,13 +1,15 @@
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import zlib from "node:zlib";
 import { parse } from "smol-toml";
 import { git } from "./git";
 
 const MAX_FILE = 64 * 1024 * 1024;
 const OID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
-const ROLLOUT_NAME = /^rollout-[0-9T-]+-[0-9a-f-]{36}\.jsonl$/;
+// rollout-<time>-<thread id>[_<rollout id>].jsonl[.zst]; a reverted thread has its own rollout id.
+const ROLLOUT_NAME = /^rollout-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-([0-9a-f-]{36})(?:_([0-9a-f-]{36}))?\.jsonl(?:\.zst)?$/;
 
 type Request = (method: string, params: unknown) => Promise<unknown>;
 type Project = { root: string; repository: string; folder: string };
@@ -20,7 +22,6 @@ type Transfer = {
   stash: string | null;
   bundle: string | null;
   rollout: string;
-  rolloutName: string;
 };
 
 export async function enabled(home: string | null): Promise<boolean> {
@@ -131,16 +132,90 @@ async function stopAndRead(request: Request, threadId: string, source: Project):
   return thread;
 }
 
-async function rollout(home: string, thread: Thread): Promise<{ rollout: string; rolloutName: string }> {
+type Meta = {
+  type: "session_meta";
+  ordinal?: number;
+  payload: Record<string, unknown> & { history_base?: { thread_id: string; end_byte_offset: number } | null };
+};
+
+/** The complete lines of a rollout, decompressed; `end` cuts it at a fork's inherited prefix. */
+async function lines(file: string, end?: number): Promise<{ meta: Meta; records: string[] }> {
+  let data = await readFile(file);
+  if (file.endsWith(".zst")) data = zlib.zstdDecompressSync(data, { maxOutputLength: MAX_FILE });
+  if (end !== undefined && data.length < end) throw new Error("Part of the chat's earlier history is missing.");
+  const all = data.subarray(0, end).toString("utf8").split("\n").slice(0, -1).filter((line) => line.trim());
+  const meta = JSON.parse(all[0] ?? "null") as Meta | null;
+  if (meta?.type !== "session_meta") throw new Error("The chat history has no session information.");
+  return { meta, records: all.slice(1) };
+}
+
+async function findRollout(home: string, rolloutId: string): Promise<string> {
+  for (const folder of ["sessions", "archived_sessions"]) {
+    const root = path.join(home, folder);
+    for (const entry of await fs.readdir(root, { recursive: true }).catch(() => [] as string[])) {
+      const match = ROLLOUT_NAME.exec(path.basename(entry));
+      if (match && (match[2] ?? match[1]) === rolloutId) return path.join(root, entry);
+    }
+  }
+  throw new Error("Part of the chat's earlier history is missing.");
+}
+
+/**
+ * The chat's history as one self-contained rollout. A paginated fork (every chat imported or forked here)
+ * keeps only its own records and points at a prefix of its parent's file, which no other computer has.
+ */
+async function rollout(home: string, thread: Thread): Promise<string> {
   const sessions = await fs.realpath(path.join(home, "sessions"));
-  const file = await fs.realpath(thread.path!);
+  const file = await fs.realpath(thread.path!).catch(() => fs.realpath(thread.path! + ".zst"));
   const relative = path.relative(sessions, file);
-  const name = path.basename(file);
   if (!relative || relative.startsWith(".." + path.sep) || relative === ".." ||
-      path.isAbsolute(relative) || !ROLLOUT_NAME.test(name) || !name.endsWith("-" + thread.id + ".jsonl")) {
+      path.isAbsolute(relative) || ROLLOUT_NAME.exec(path.basename(file))?.[1] !== thread.id) {
     throw new Error("The chat history is outside the local sessions folder.");
   }
-  return { rollout: (await readFile(file)).toString("base64"), rolloutName: name };
+  const leaf = await lines(file);
+  const { meta } = leaf;
+  let records = leaf.records;
+  const seen = new Set<string>();
+  for (let base = meta.payload.history_base; base;) {
+    if (seen.has(base.thread_id)) throw new Error("The chat's earlier history refers to itself.");
+    seen.add(base.thread_id);
+    const parent = await lines(await findRollout(home, base.thread_id), base.end_byte_offset);
+    records = [...parent.records, ...records];
+    base = parent.meta.payload.history_base;
+  }
+  delete meta.payload.history_base;
+  delete meta.payload.forked_from_id;
+  delete meta.payload.forked_from_ordinal_exclusive;
+  delete meta.payload.subagent_history_start_ordinal;
+  // Paginated records are numbered; the merged file is numbered again from its single first line.
+  if (meta.ordinal !== undefined) meta.ordinal = 0;
+  const numbered = records.map((line, index) =>
+    line.replace(/^(\{"timestamp":"[^"]*","ordinal":)\d+/, (_, head: string) => head + (index + 1)));
+  const history = [JSON.stringify(meta), ...numbered].join("\n") + "\n";
+  if (Buffer.byteLength(history) > MAX_FILE) throw new Error("This handoff is larger than 64 MB.");
+  return Buffer.from(history).toString("base64");
+}
+
+/** Put a transferred history among this computer's sessions, as a chat of its own in `cwd`. */
+async function install(home: string, encoded: string, cwd: string): Promise<{ id: string; file: string }> {
+  const text = Buffer.from(encoded, "base64").toString("utf8");
+  const first = text.indexOf("\n");
+  const meta = JSON.parse(text.slice(0, first)) as Meta | null;
+  if (first < 0 || meta?.type !== "session_meta" || meta.payload.history_base) {
+    throw new Error("This is not a supported Ragon handoff file.");
+  }
+  // A new id: this computer may still hold the chat this history came from, archived.
+  const id = randomUUID();
+  const time = new Date().toISOString().slice(0, 19).replace(/:/g, "-");
+  meta.payload.id = id;
+  meta.payload.session_id = id;
+  meta.payload.cwd = cwd;
+  if (meta.payload.runtime_workspace_roots) meta.payload.runtime_workspace_roots = [cwd];
+  const folder = path.join(home, "sessions", time.slice(0, 4), time.slice(5, 7), time.slice(8, 10));
+  await fs.mkdir(folder, { recursive: true });
+  const file = path.join(folder, "rollout-" + time + "-" + id + ".jsonl");
+  await fs.writeFile(file, JSON.stringify(meta) + text.slice(first), { mode: 0o600, flag: "wx" });
+  return { id, file };
 }
 
 async function makeBundle(root: string, head: string, name: string | null, stash: string | null, file: string): Promise<string | null> {
@@ -196,7 +271,7 @@ export async function send(home: string, request: Request, threadId: string, cwd
     }
     const bundle = await makeBundle(root, head, name, stash, path.join(temp, "project.bundle"));
     await atomicSave(file, { version: 1, repository: source.repository, folder: source.folder,
-      head, branch: name, stash, bundle, ...history });
+      head, branch: name, stash, bundle, rollout: history });
   } catch (error) {
     if (stash && stash !== before) {
       try {
@@ -224,8 +299,7 @@ function parseTransfer(data: Buffer): Transfer {
       typeof value.head !== "string" || !OID.test(value.head) ||
       (value.branch !== null && typeof value.branch !== "string") ||
       (value.stash !== null && (typeof value.stash !== "string" || !OID.test(value.stash) || !value.bundle)) ||
-      (value.bundle !== null && typeof value.bundle !== "string") || typeof value.rollout !== "string" ||
-      typeof value.rolloutName !== "string" || !ROLLOUT_NAME.test(value.rolloutName)) {
+      (value.bundle !== null && typeof value.bundle !== "string") || typeof value.rollout !== "string") {
     throw new Error("This is not a supported Ragon handoff file.");
   }
   return value;
@@ -277,6 +351,7 @@ export async function receive(home: string, request: Request, cwd: string, file:
   let switched = false;
   let updated = false;
   let applying = false;
+  let installed: string | null = null;
   let untracked: string[] = [];
   try {
     if (transfer.bundle) {
@@ -288,8 +363,6 @@ export async function receive(home: string, request: Request, cwd: string, file:
     if (nextBefore) await git(root, ["merge-base", "--is-ancestor", nextBefore, transfer.head]);
     if (transfer.stash && await commit(root, transfer.stash + "^1") !== transfer.head) throw new Error("The saved changes do not match the handoff commit.");
     untracked = await checkIgnored(root, previous, transfer);
-    const historyPath = path.join(temp, transfer.rolloutName);
-    await fs.writeFile(historyPath, Buffer.from(transfer.rollout, "base64"), { mode: 0o600 });
     if (await status(root) || await commit(root, "HEAD") !== previous || await branch(root) !== previousBranch) {
       throw new Error("The destination checkout changed while preparing the handoff.");
     }
@@ -311,12 +384,15 @@ export async function receive(home: string, request: Request, cwd: string, file:
       applying = true;
       await git(root, ["stash", "apply", "--index", transfer.stash]);
     }
-    const opened = await result<{ thread: { id: string } }>(request, "thread/fork", {
-      threadId: "", path: historyPath, cwd, runtimeWorkspaceRoots: [cwd],
-      approvalPolicy: "on-request", sandbox: "workspace-write", deferGoalContinuation: true,
+    const history = await install(home, transfer.rollout, cwd);
+    installed = history.file;
+    const opened = await result<{ thread: { id: string } }>(request, "thread/resume", {
+      threadId: history.id, cwd, runtimeWorkspaceRoots: [cwd],
+      approvalPolicy: "on-request", sandbox: "workspace-write", excludeTurns: true,
     });
     return opened.thread.id;
   } catch (error) {
+    if (installed) await fs.rm(installed, { force: true });
     if (switched) {
       try {
         if (applying) {
