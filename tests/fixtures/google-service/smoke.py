@@ -54,7 +54,7 @@ def wait_for_service(url: str) -> None:
 
 
 def gmail(url: str, *args: str) -> Any:
-    """Run the actual console script using the fixture's dynamically published HTTP origin."""
+    """Run the actual console script using the fixture's private HTTP origin."""
     admin = Path(sys.executable).with_name("ragon-admin")
     result = subprocess.run(
         [sys.executable, "-c", CLI, url, str(admin), "gmail", *args, "--json"],
@@ -165,10 +165,14 @@ def run_smoke(home: Path) -> None:
         cleanup.callback(google_service.GoogleService.stop)
         try:
             assert google_service.GoogleService.start(), google_service.GoogleService.problem
-            binding = docker("port", service, "8000/tcp")
-            host, _, _ = binding.rpartition(":")
-            assert ipaddress.ip_address(host).is_loopback, binding
-            url = f"http://{binding}"
+            # Docker internal bridges allow the host to reach the container directly.
+            # Some daemon configurations omit published ports on internal networks.
+            networks = json.loads(
+                docker("inspect", "--format", "{{json .NetworkSettings.Networks}}", service)
+            )
+            assert set(networks) == {network}, "Google container left the isolated fixture network"
+            address = ipaddress.IPv4Address(networks[network]["IPAddress"])
+            url = f"http://{address}:8000"
             wait_for_service(url)
             verify_mailbox(url, GMAIL_SCOPE)
         except Exception:
