@@ -1,12 +1,16 @@
 """The real advisor engine, Hugging Face source and ssh probe, driven through injected seams."""
 
+import contextlib
 import hashlib
+import http.client
 import io
 import json
 import os
+import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -106,16 +110,26 @@ def test_hf_open_streams_the_bytes() -> None:
     assert b"".join(HuggingFaceSource("r/m", fake_get).open("a.safetensors")) == blob("a")
 
 
-class Spawner:
-    """Starts a real sleeping process so pid handling is real."""
+LISTEN = """
+import socket, sys, time
+endpoint = socket.create_server(("localhost", int(sys.argv[1])))
+time.sleep(60)
+"""
 
-    def __init__(self) -> None:
+
+class Spawner:
+    """Starts a real process so pid handling is real; it listens where the command says, or never."""
+
+    def __init__(self, listens: bool = True) -> None:
+        self.listens = listens
         self.argvs: list[list[str]] = []
         self.procs: list[subprocess.Popen] = []
 
     def __call__(self, argv: list[str], log: Path) -> int:
         self.argvs.append(argv)
-        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        port = argv[argv.index("--port" if "--port" in argv else "--listen") + 1]
+        code = LISTEN if self.listens else "import time; time.sleep(60)"
+        proc = subprocess.Popen([sys.executable, "-c", code, port])
         self.procs.append(proc)
         return proc.pid
 
@@ -168,7 +182,9 @@ def test_engine_refuses_without_link_files_or_peer(tmp_path: Path, root: Path) -
 def test_engine_lifecycle_survives_a_new_object(root: Path) -> None:
     spawn = Spawner()
     try:
-        ProcessAdvisorEngine(root, lambda: "h", spawn=spawn).load(Path("/m"), 1)
+        first = ProcessAdvisorEngine(root, lambda: "h", spawn=spawn)
+        first.link_port = _free_port()
+        first.load(Path("/m"), 1)
         again = ProcessAdvisorEngine(root, lambda: "h")  # a later command: only the pid file
         assert not again.healthy()
         again.unload()
@@ -180,9 +196,12 @@ def test_engine_lifecycle_survives_a_new_object(root: Path) -> None:
 
 
 def test_engine_reports_a_dead_start(root: Path) -> None:
-    engine = ProcessAdvisorEngine(root, lambda: "h", spawn=lambda a, p: 1, alive=lambda pid: False)
-    with pytest.raises(RuntimeError, match="stopped at start"):
+    stage = _stage(root / "stage", "import sys\nsys.exit('refused: 12 GB of memory is free')")
+    engine = ProcessAdvisorEngine(root, lambda: "h", binary=str(stage))
+    (root / "engine.log").write_text("a line of an earlier start\n")
+    with pytest.raises(RuntimeError, match="stopped at start: refused: 12 GB of memory is free"):
         engine.load(Path("/m"), 1)
+    assert not (root / "engine.pid").exists()
 
 
 def test_fresh_pair_remove_and_setup_again_keeps_the_model(tmp_path: Path) -> None:
@@ -201,6 +220,7 @@ def test_fresh_pair_remove_and_setup_again_keeps_the_model(tmp_path: Path) -> No
     source = HuggingFaceSource("r/m", fake_get)
     spawn = Spawner()
     engine = ProcessAdvisorEngine(root, lambda: "h", binary=sys.executable, spawn=spawn)
+    engine.link_port = _free_port()
     lines: list[str] = []
     service = AdvisorService(
         AdvisorEnv(
@@ -216,7 +236,7 @@ def test_fresh_pair_remove_and_setup_again_keeps_the_model(tmp_path: Path) -> No
     )
     try:
         assert service.setup(1, "peer") == 0, lines
-        assert service.status() == 1
+        assert service.status() == 0
         assert AdvisorState.read(root).peer == "peer"
         assert service.remove() == 0
         assert service.status() == 3
@@ -225,7 +245,7 @@ def test_fresh_pair_remove_and_setup_again_keeps_the_model(tmp_path: Path) -> No
         lines.clear()
         assert service.setup(1, "peer") == 0, lines
         assert any("already here" in line for line in lines)
-        assert service.status() == 1
+        assert service.status() == 0
     finally:
         engine.unload()
         spawn.reap()
@@ -398,6 +418,7 @@ def test_setup_from_a_normally_paired_state_supplies_the_engine_its_link_files(
     source = HuggingFaceSource("r/m", fake_get)
     spawn = Spawner()
     engine = ProcessAdvisorEngine(root, lambda: PEER_HOST, binary=sys.executable, spawn=spawn)
+    engine.port = _free_port()
     env = AdvisorEnv(
         root, engine, source, Host(), Probe(), keys, ModelStore.manifest_digest(source.manifest())
     )
@@ -540,6 +561,7 @@ def test_unpair_after_setup_stops_only_the_stage_for_that_peer(
     source = HuggingFaceSource("r/m", fake_get)
     spawn = Spawner()
     engine = ProcessAdvisorEngine(root, lambda: None, binary=sys.executable, spawn=spawn)
+    engine.link_port = _free_port()
     env = AdvisorEnv(
         root,
         engine,
@@ -633,13 +655,21 @@ def test_the_real_start_identity_tells_a_live_process_from_a_reused_number() -> 
 
 
 def test_a_running_process_without_the_http_path_is_not_healthy(root: Path) -> None:
-    """A live process that serves nothing on the endpoint (the old, process-only liveness) is not healthy."""
-    spawn = Spawner()
+    """A live process that serves nothing on the endpoint is not healthy, and no start succeeds with it."""
+    silent = _own_process_engine(root, 0)
+    silent.port = _free_port()
+    assert not silent.healthy()
+    (root / "engine.pid").unlink()  # it names this test
+    spawn = Spawner(listens=False)
     engine = ProcessAdvisorEngine(root, lambda: "h", binary=sys.executable, spawn=spawn)
     engine.port = _free_port()
+    engine.start_wait_s = 1.0
     try:
-        engine.load(Path("/m"), 0)
+        with pytest.raises(RuntimeError, match=f"did not listen on port {engine.port}"):
+            engine.load(Path("/m"), 0)
         assert spawn.argvs[0][1:3] == ["-m", "dreamference.advisor.http_server"]
+        assert spawn.procs[0].wait(timeout=5) != 0  # stopped, not left behind
+        assert not (root / "engine.pid").exists()
         assert not engine.healthy()
         assert engine.endpoint() == (f"http://127.0.0.1:{engine.port}", "")
     finally:
@@ -660,6 +690,12 @@ prompts = json.loads(open(a[a.index("--prompts") + 1]).readline())
 assert prompts["messages"][-1]["content"] == "hi", prompts
 open(a[a.index("--out") + 1], "a").write(json.dumps({{"ids": [1, 2]}}) + "\\n")
 """
+
+
+def _stage(path: Path, code: str) -> Path:
+    path.write_text(f"#!{sys.executable}\n{code}\n")
+    path.chmod(0o755)
+    return path
 
 
 def _tokenizer_json(path: Path) -> None:
@@ -759,8 +795,6 @@ def test_combined_setup_serves_http_end_to_end(tmp_path: Path) -> None:
 
 
 def test_the_front_refuses_bad_requests_and_reports_stage_failures(tmp_path: Path) -> None:
-    import threading
-
     from dreamference.advisor.advisor_http_server import AdvisorHttpServer
     from dreamference.advisor.stage_generator import StageGenerator
 
@@ -789,6 +823,227 @@ def test_the_front_refuses_bad_requests_and_reports_stage_failures(tmp_path: Pat
     finally:
         server.httpd.shutdown()
         server.httpd.server_close()
+
+
+# ---- setup and remove around the real front ---------------------------------------------------
+
+ANSWERING = """
+import os, pathlib, signal, sys, time
+if {stubborn}:
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+started = pathlib.Path(sys.argv[0]).parent / "answering"
+started.with_suffix(".tmp").write_text(str(os.getpid()))
+started.with_suffix(".tmp").rename(started)
+time.sleep(60)
+"""
+
+
+class Desktop:
+    """A box that boots into its desktop."""
+
+    def __init__(self) -> None:
+        self.target = "graphical.target"
+
+    def default_target(self) -> str:
+        return self.target
+
+    def set_default_target(self, target: str) -> None:
+        self.target = target
+
+
+class GoodLink:
+    def measure(self, peer: str) -> LinkReading:
+        return LinkReading(1.0, 9000.0)
+
+
+class Box:
+    """One half-0 box: the real service, engine and front; the stage program and the peer are fixtures."""
+
+    def __init__(self, folder: Path, stage: str) -> None:
+        self.root = folder / "advisor"
+        self.peer = socket.create_server(("localhost", 0))
+        self.peer_address: str | None = "localhost"
+        self.engine = ProcessAdvisorEngine(
+            self.root, lambda: self.peer_address, binary=str(_stage(folder / "stage", stage))
+        )
+        self.engine.port, self.engine.link_port = _free_port(), self.peer.getsockname()[1]
+        self.host, self.keys, self.lines = Desktop(), Keys(folder), []
+        source = HuggingFaceSource("r/m", fake_get)
+        pin = ModelStore.manifest_digest(source.manifest())
+        env = AdvisorEnv(self.root, self.engine, source, self.host, GoodLink(), self.keys, pin)
+        self.service = AdvisorService(env, self.lines.append)
+
+    def files(self) -> dict[str, bytes]:
+        """What a setup records: every file but the model, the log, the lock and the pid."""
+        kept = {"engine.log", "link.lock", "engine.pid"}
+        return {p.name: p.read_bytes() for p in self.root.glob("*.*") if p.name not in kept}
+
+
+@pytest.fixture
+def box(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Makes a `Box`; whatever it still runs at the end is killed."""
+    # The front is started as `python -m`: it finds the package from the checkout.
+    monkeypatch.setenv("PYTHONPATH", str(Path(__file__).resolve().parent.parent))
+    (tmp_path / "scratch").mkdir()
+    monkeypatch.setenv("TMPDIR", str(tmp_path / "scratch"))
+    made: list[Box] = []
+
+    def make(stage: str = "") -> Box:
+        made.append(Box(tmp_path, stage))
+        return made[-1]
+
+    yield make
+    for one in made:
+        one.peer.close()
+        one.engine.unload()
+    for command in Path("/proc").glob("[0-9]*/cmdline"):
+        with contextlib.suppress(OSError):
+            if os.fsencode(tmp_path / "stage") in command.read_bytes().split(b"\0"):
+                os.kill(int(command.parent.name), signal.SIGKILL)
+
+
+def _start_an_answer(box: Box, folder: Path) -> int:
+    """Asks the front a question; returns the pid of the stage program once it computes the answer."""
+    deadline = time.monotonic() + 30
+    while True:  # a front that listens late is another test's fault
+        with contextlib.suppress(OSError):
+            socket.create_connection(("127.0.0.1", box.engine.port), 1).close()
+            break
+        assert time.monotonic() < deadline, "the front does not listen"
+        time.sleep(0.05)
+
+    def ask() -> None:
+        with contextlib.suppress(OSError, http.client.HTTPException, ValueError):
+            _chat(f"http://127.0.0.1:{box.engine.port}")
+
+    threading.Thread(target=ask, daemon=True).start()
+    deadline = time.monotonic() + 30
+    while not (folder / "answering").exists():
+        assert time.monotonic() < deadline, "the stage program was not started"
+        time.sleep(0.05)
+    return int((folder / "answering").read_text())
+
+
+@pytest.mark.parametrize("stubborn", [False, True])
+@pytest.mark.parametrize("way", ["remove", "unpair", "replace", "remove after the front died"])
+def test_an_answer_being_computed_is_stopped_before_the_command_returns(
+    box, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, way: str, stubborn: bool
+) -> None:
+    from dreamference.advisor import process_engine
+    from dreamference.advisor.link_authorization import LinkAuthorization
+
+    if stubborn:  # a stage program that ignores the polite stop
+        monkeypatch.setattr(process_engine, "STOP_WAIT_S", 0.5, raising=False)
+    one = box(ANSWERING.format(stubborn=stubborn))
+    assert one.service.setup(0, "peer") == 0, one.lines
+    stage = _start_an_answer(one, tmp_path)
+    front = one.engine._pid()
+    assert front and one.engine._pid_alive(stage)
+    if way == "unpair":
+        LinkAuthorization.revoke(one.root)
+    elif way == "replace":
+        assert one.service.setup(0, "peer") == 0, one.lines
+    else:
+        if way != "remove":
+            os.kill(front, signal.SIGKILL)
+            os.waitpid(front, 0)
+        assert one.service.remove() == 0
+    assert not one.engine._pid_alive(stage), "the model is still in memory"
+    assert not one.engine._pid_alive(front)
+    assert one.service.status() == (0 if way == "replace" else 3)
+    if way == "remove":
+        assert not list((tmp_path / "scratch").iterdir())  # the question is not left on disk
+
+
+def test_a_process_that_only_reuses_the_group_number_is_left_alone(root: Path) -> None:
+    other = subprocess.Popen(
+        ["sh", "-c", f"{sys.executable} -c 'import time; time.sleep(60)' & echo $!"],
+        stdout=subprocess.PIPE,
+        start_new_session=True,
+    )
+    assert other.stdout is not None
+    member = int(other.stdout.readline())
+    other.wait()
+    try:
+        (root / "engine.pid").write_text(f"{other.pid} 123")
+        ProcessAdvisorEngine(root, lambda: None).unload()
+        assert ProcessAdvisorEngine._pid_alive(member)
+    finally:
+        os.kill(member, signal.SIGKILL)
+
+
+def test_an_engine_that_cannot_be_stopped_is_reported_and_stays_recorded(
+    box, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dreamference.advisor import process_engine
+
+    one = box()
+    assert one.service.setup(0, "peer") == 0, one.lines
+    monkeypatch.setattr(process_engine, "STOP_WAIT_S", 0.2, raising=False)
+    monkeypatch.setattr(process_engine, "KILL_WAIT_S", 0.2, raising=False)
+    with monkeypatch.context() as stuck:
+        stuck.setattr(os, "kill", lambda pid, number: None)
+        with pytest.raises(RuntimeError, match="does not stop"):
+            one.service.remove()
+        assert AdvisorState.read(one.root).installed and (one.root / "engine.pid").exists()
+    monkeypatch.setattr(process_engine, "STOP_WAIT_S", 10.0)
+    assert one.service.remove() == 0
+
+
+def test_setup_fails_when_its_front_cannot_listen(box) -> None:
+    one = box()
+    with socket.create_server(("127.0.0.1", 0)) as taken:
+        one.engine.port = taken.getsockname()[1]
+        assert one.service.setup(0, "peer") == 1
+        assert any("Address already in use" in line for line in one.lines), one.lines
+        assert not any("is set up" in line for line in one.lines)
+        assert not AdvisorState.read(one.root).installed
+        assert one.service.status() == 3
+    assert one.engine._pid() is None
+
+
+def test_setup_needs_only_its_own_front_not_the_peers_half(box) -> None:
+    one = box()
+    one.peer.close()  # the other box is set up later
+    assert one.service.setup(0, "peer") == 0, one.lines
+    assert one.service.status() == 1  # at once: the front listens, the other half does not
+
+
+def test_a_failed_setup_on_a_fresh_box_puts_everything_back(box) -> None:
+    one = box()
+    one.peer_address = None  # the peer went away after the link was measured
+    assert one.service.setup(0, "peer") == 1
+    assert one.host.target == "graphical.target"
+    assert one.files() == {}
+    assert any("not on the network" in line for line in one.lines)
+    assert one.service.status() == 3
+    one.peer_address = "localhost"
+    assert one.service.setup(0, "peer") == 0, one.lines
+    assert one.host.target == "multi-user.target"
+
+
+def test_a_failed_second_setup_brings_the_first_one_back(box) -> None:
+    one = box()
+    assert one.service.setup(0, "peer") == 0, one.lines
+    before, front = one.files(), one.engine._pid()
+    assert set(before) == {"state.json", "link.key", "link.peers", "link.bind"}
+    one.keys.peer_public = lambda peer: "ssh-ed25519 AAAAother"
+    load, calls = one.engine.load, []
+
+    def fail_once(model_dir: Path, half: int) -> None:
+        calls.append(half)
+        if len(calls) == 1:
+            one.engine.unload()
+            raise RuntimeError("refused")
+        load(model_dir, half)
+
+    one.engine.load = fail_once
+    assert one.service.setup(1, "other") == 1
+    assert calls == [1, 0]
+    assert one.files() == before
+    assert one.host.target == "multi-user.target"
+    assert one.service.status() == 0, one.lines
+    assert one.engine._pid() not in (None, front)
 
 
 def test_the_pinned_digest_is_the_digest_of_the_recorded_release_manifest() -> None:
