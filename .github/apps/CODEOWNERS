@@ -1286,3 +1286,4 @@
 /desktop/ui/src/browserFirstRun.ts               @dreamference/desktop
 /desktop/ui/src/browserFirstRun.test.ts          @dreamference/desktop
 /ragon-rs/src/browser_first_run.rs                @dreamference/agent
+/desktop/ui/src/ComposerView.test.tsx              @dreamference/desktop
