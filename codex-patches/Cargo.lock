@@ -13004,6 +13004,8 @@ dependencies = [
  "futures",
  "libc",
  "md-5 0.10.6",
+ "png",
+ "qrcodegen",
  "ragon-airgapped",
  "ragon-node-locator",
  "ragon-web-server",
