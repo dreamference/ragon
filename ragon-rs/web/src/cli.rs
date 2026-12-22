@@ -108,18 +108,10 @@ fn executable_runner_beside(ragon: &Path) -> Option<PathBuf> {
 /// Whether this machine is an advertised node that shares its web UI
 /// (`~/.config/dreamference/node-advertise.json`, written by `ragon-admin node enable`).
 pub fn advertised_web(home: &Path) -> bool {
-    let Some(value) = node_advertisement(home) else { return false };
+    let path = home.join(".config/dreamference/node-advertise.json");
+    let Ok(text) = std::fs::read_to_string(path) else { return false };
+    let Ok(value) = serde_json::from_str::<Value>(&text) else { return false };
     value.get("advertise") == Some(&Value::Bool(true)) && value.get("web") != Some(&Value::Bool(false))
-}
-
-fn node_advertisement(home: &Path) -> Option<Value> {
-    let text = std::fs::read_to_string(home.join(".config/dreamference/node-advertise.json")).ok()?;
-    serde_json::from_str(&text).ok()
-}
-
-/// Whether this node requires HTTPS for LAN web connections and generates HTTPS primary links.
-pub fn lan_https_enabled(home: &Path) -> bool {
-    node_advertisement(home).and_then(|value| value.get("web_lan_https").and_then(Value::as_bool)) == Some(true)
 }
 
 /// Why `--lan` is refused on a machine that is not an advertised node, and what to do. Windows has
@@ -925,10 +917,10 @@ pub fn sign_in_addresses(forward_wanted: bool, forward_started: bool, accounts_a
     }
 }
 
-/// Whether `serve` makes the node's CA and certificate itself: on a Windows node serving the LAN,
-/// where no gate makes them; a Linux node's come from `ragon-admin`, a Mac's from nobody yet.
-pub fn makes_own_certificate(windows: bool, lan: bool) -> bool {
-    windows && lan
+/// Whether `serve` makes and renews the node's CA and certificate itself: on a Windows or Mac node
+/// serving the LAN, where no gate makes them; a Linux node's come from `ragon-admin`.
+pub fn makes_own_certificate(no_gate: bool, lan: bool) -> bool {
+    no_gate && lan
 }
 
 /// Where the app-server child's stderr is kept: `app-server.log` in the state folder, or, under a
@@ -938,17 +930,17 @@ pub fn app_server_log(state: &Path, supervised: bool) -> PathBuf {
     if supervised { PathBuf::new() } else { state.join("app-server.log") }
 }
 
-/// The server's TLS and its listeners, in that order. With `own_certificate` (a Windows node
-/// serving the LAN, Q67) the node's certificate must be made or renewed AND load, or nothing
-/// listens: an old leaf that still loads after a failed renewal (expired, or for names the node no
-/// longer has) would pass the supervisor's TCP check while every validating client refuses it.
-/// Otherwise (loopback, Linux and Mac nodes) a certificate is used when one loads, plain HTTP when
-/// none does, as before.
+/// The server's TLS and its listeners, in that order. A server for the LAN takes passwords over
+/// HTTPS only, so without a usable certificate nothing listens. With `own_certificate` (a Windows or
+/// Mac node, Q67) it must be made or renewed AND load: an old leaf that still loads after a failed
+/// renewal (expired, or for names the node no longer has) would pass the supervisor's TCP check
+/// while every validating client refuses it. A Linux node with no CA yet (no `server start` so far)
+/// gets one here, which the gate keeps. On loopback a certificate is used when one loads, plain
+/// HTTP when none does, as before.
 pub async fn open_listeners(
     port: u16,
     lan: bool,
     own_certificate: bool,
-    require_lan_https: bool,
     tls_dir: &Path,
     label: &str,
     names: &[String],
@@ -963,10 +955,18 @@ pub async fn open_listeners(
             Err(err) => return Err(format!("Not serving the LAN: this node serves it over HTTPS only, and its certificate in {} is not usable ({err}).", tls_dir.display())),
         }
     } else {
+        if lan && !tls_dir.join(crate::node_tls::CA_CERT).exists() && !tls_dir.join(crate::node_tls::CA_KEY).exists() {
+            crate::node_tls::ensure(tls_dir, label, names).map_err(|err| {
+                format!("Not serving the LAN: this node serves it over HTTPS only, and its certificate in {} could not be made ({err}).", tls_dir.display())
+            })?;
+        }
         match crate::tls::load(tls_dir) {
+            Ok(None) if lan => {
+                return Err(format!("Not serving the LAN: this node serves it over HTTPS only, and {} holds no certificate. `ragon-admin server start` makes it.", tls_dir.display()));
+            }
             Ok(tls) => tls,
-            Err(err) if require_lan_https => {
-                return Err(format!("The node's certificate could not be read ({err}); LAN web access requires HTTPS."));
+            Err(err) if lan => {
+                return Err(format!("Not serving the LAN: this node serves it over HTTPS only, and its certificate in {} is not usable ({err}).", tls_dir.display()));
             }
             Err(err) => {
                 eprintln!("The node's certificate could not be read ({err}); serving plain HTTP only.");
@@ -974,7 +974,6 @@ pub async fn open_listeners(
             }
         }
     };
-    crate::tls::check_lan_https(require_lan_https, tls.as_ref()).map_err(|err| err.to_string())?;
     let listeners = bind(port, lan).await.map_err(|err| format!("Could not listen on port {port}: {err}"))?;
     Ok((listeners, tls))
 }
@@ -1099,16 +1098,6 @@ fn https_urls(port: u16, lan: bool) -> Vec<String> {
         .collect()
 }
 
-fn web_urls(port: u16, lan_names: &[String], https_urls: &[String], require_lan_https: bool) -> Vec<String> {
-    let mut urls = vec![format!("http://127.0.0.1:{port}/")];
-    if require_lan_https {
-        urls.extend(https_urls.iter().cloned());
-    } else {
-        urls.extend(lan_names.iter().map(|name| format!("http://{name}:{port}/")));
-    }
-    urls
-}
-
 async fn serve_command(args: &[String], environment: &Environment, runner_gate: RunnerGate) -> i32 {
     // Listening for a stop from the start: a request that comes while the server starts ends it
     // cleanly too, never by the console's default handler.
@@ -1196,10 +1185,8 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
     let tls_dir = environment.home.join(crate::tls::TLS_DIR);
     let label = node_label();
     let names = crate::node_tls::names(&label, overlay_name(&environment.home).as_deref());
-    let require_lan_https = lan && lan_https_enabled(&environment.home);
-    let (listeners, tls) = match open_listeners(
-        port, lan, makes_own_certificate(cfg!(windows), lan), require_lan_https, &tls_dir, &label, &names,
-    ).await {
+    let own_certificate = makes_own_certificate(cfg!(any(windows, target_os = "macos")), lan);
+    let (listeners, tls) = match open_listeners(port, lan, own_certificate, &tls_dir, &label, &names).await {
         Ok(opened) => opened,
         Err(why) => {
             eprintln!("{why}");
@@ -1210,7 +1197,10 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
         server.set_node_ca_dir(tls_dir.clone());
     }
     let https_urls = if tls.is_some() { https_urls(port, lan) } else { Vec::new() };
-    let urls = web_urls(port, &config.lan_names, &https_urls, require_lan_https);
+    // Other machines are given HTTPS links only.
+    let urls: Vec<String> = std::iter::once(format!("http://127.0.0.1:{port}/"))
+        .chain(https_urls.iter().filter(|_| lan).cloned())
+        .collect();
     let _ = auth::write_private(
         &server_file(&state),
         &json!({ "pid": std::process::id(), "port": port, "lan": lan, "urls": urls, "https_urls": https_urls }).to_string(),
@@ -1294,8 +1284,8 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
         );
     }
     let result = match secondary {
-        Some(primary) => crate::primary_only::serve(listeners, tls, require_lan_https, primary, Some(server), shutdown).await,
-        None => server::serve_with_lan_https(server, listeners, tls, require_lan_https, shutdown).await,
+        Some(primary) => crate::primary_only::serve(listeners, tls, lan, primary, Some(server), shutdown).await,
+        None => server::serve_with_lan_https(server, listeners, tls, lan, shutdown).await,
     };
     let mut unrecorded = false;
     if let Some(running) = public {
@@ -1976,6 +1966,105 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
+    /// One request on `stream`, returning the whole response text ("" when the server says nothing).
+    async fn answer<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(mut stream: S, request: String) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let _ = stream.write_all(request.as_bytes()).await;
+        let mut response = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(20), stream.read_to_end(&mut response)).await;
+        String::from_utf8_lossy(&response).into_owned()
+    }
+
+    fn request(method: &str, path: &str, authority: &str, extra: &str) -> String {
+        let body = r#"{"username":"fixture","password":"fixture-password","new_password":"fixture-password-2"}"#;
+        format!(
+            "{method} {path} HTTP/1.1\r\nHost: {authority}\r\nOrigin: https://{authority}\r\nContent-Type: application/json\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    /// Part of the refusal a cleartext connection from another machine gets (tls.rs).
+    const HTTPS_ONLY: &str = "over HTTPS only";
+
+    /// The shipped entry point with a node's existing settings, no new key: what another machine
+    /// sends in cleartext reaches no sign-in, HTTPS does, and loopback keeps plain HTTP.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_lan_server_with_existing_settings_takes_passwords_over_https_only() {
+        use rustls::pki_types::pem::PemObject;
+        // A connection from this machine to its own LAN address has a non-loopback peer.
+        let Some(lan) = lan_names().into_iter().find_map(|name| name.parse::<std::net::Ipv4Addr>().ok()) else {
+            eprintln!("skipped: this machine has no LAN IPv4 address");
+            return;
+        };
+        let home = scratch("lan-https-shipped");
+        let settings = home.join(".config/dreamference/node-advertise.json");
+        std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        std::fs::write(&settings, r#"{"advertise":true}"#).unwrap();
+        let environment = Environment {
+            codex_home: home.join(".ragon"),
+            home: home.clone(),
+            ragon: PathBuf::from("/nonexistent/ragon"),
+            child_env: Vec::new(),
+        };
+        let file = server_file(&environment.state_dir());
+        let tls_dir = home.join(crate::tls::TLS_DIR);
+        let port = free_port().await;
+        let args = ["serve".to_string(), "--lan".to_string(), "--port".to_string(), port.to_string()];
+        let serve = run_cli(&args, environment);
+        let checks = async {
+            while !file.exists() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            let record: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+            for url in record["urls"].as_array().unwrap() {
+                let url = url.as_str().unwrap();
+                assert!(url.starts_with("https://") || url.starts_with("http://127.0.0.1:"), "a cleartext LAN link: {url}");
+            }
+            let remote = SocketAddr::from((lan, port));
+            let far = remote.to_string();
+            for (method, path, extra) in [
+                ("POST", "/api/auth/login", ""),
+                ("GET", "/signin", ""),
+                ("POST", "/oauth/token", ""),
+                ("GET", "/api/sync/status", "Cookie: ragon_session=fixture\r\n"),
+            ] {
+                let tcp = tokio::net::TcpStream::connect(remote).await.unwrap();
+                let response = answer(tcp, request(method, path, &far, extra)).await;
+                assert!(response.starts_with("HTTP/1.1 403") && response.contains(HTTPS_ONLY), "{method} {path}: {response}");
+            }
+            // A sync agent's own routes carry its secret, never a password: they stay as they were.
+            let tcp = tokio::net::TcpStream::connect(remote).await.unwrap();
+            let response = answer(tcp, request("GET", "/api/sync/status", &far, "")).await;
+            assert!(response.starts_with("HTTP/1.1 ") && !response.contains(HTTPS_ONLY), "{response}");
+
+            let near = format!("127.0.0.1:{port}");
+            let tcp = tokio::net::TcpStream::connect(&near).await.unwrap();
+            let response = answer(tcp, request("GET", "/signin", &near, "")).await;
+            assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+
+            let mut roots = rustls::RootCertStore::empty();
+            roots.add(rustls::pki_types::CertificateDer::from_pem_file(tls_dir.join(crate::node_tls::CA_CERT)).unwrap()).unwrap();
+            let client = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_root_certificates(roots)
+                .with_no_client_auth();
+            let tcp = tokio::net::TcpStream::connect(remote).await.unwrap();
+            let tls = tokio_rustls::TlsConnector::from(std::sync::Arc::new(client))
+                .connect("localhost".try_into().unwrap(), tcp)
+                .await
+                .unwrap();
+            let response = answer(tls, request("POST", "/api/auth/login", &far, "")).await;
+            assert!(response.starts_with("HTTP/1.1 ") && !response.contains(HTTPS_ONLY), "{response}");
+        };
+        tokio::select! {
+            code = serve => panic!("the server stopped with {code}"),
+            () = checks => {}
+            () = tokio::time::sleep(Duration::from_secs(90)) => panic!("the server did not answer"),
+        }
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
     #[cfg(target_os = "linux")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn serve_keeps_management_available_and_retains_due_runs_until_runner_is_executable() {
@@ -2441,34 +2530,21 @@ for line in sys.stdin:
     }
 
     #[tokio::test]
-    async fn lan_https_requires_a_certificate_before_binding() {
+    async fn a_lan_server_needs_a_usable_certificate_before_binding() {
         let dir = scratch("lan-https-certificate");
-        let secure = open_listeners(0, true, false, true, &dir, "fixture", &[]).await;
-        assert!(secure.is_err_and(|reason| reason.contains("requires a usable TLS certificate")));
-        let (listeners, tls) = open_listeners(0, true, false, false, &dir, "fixture", &[]).await.unwrap();
-        assert!(!listeners.is_empty() && tls.is_none());
+        let names = crate::node_tls::names("fixture", None);
+        // No CA yet: one is made, and the listener has TLS.
+        let (listeners, tls) = open_listeners(0, true, false, &dir, "fixture", &names).await.expect("provisioned");
+        assert!(!listeners.is_empty() && tls.is_some());
+        drop(listeners);
+        // The CA is kept, so a missing or broken server certificate stops the start.
+        std::fs::remove_file(dir.join(crate::node_tls::SERVER_CERT)).unwrap();
+        let refused = open_listeners(0, true, false, &dir, "fixture", &names).await;
+        assert!(refused.is_err_and(|why| why.contains("holds no certificate")));
+        std::fs::write(dir.join(crate::node_tls::SERVER_CERT), "-----BEGIN CERTIFICATE-----\nnot base64\n").unwrap();
+        let refused = open_listeners(0, true, false, &dir, "fixture", &names).await;
+        assert!(refused.is_err_and(|why| why.contains("HTTPS only")));
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn lan_https_is_default_off_and_publishes_only_https_lan_links_when_on() {
-        let home = scratch("lan-https-urls");
-        let path = home.join(".config/dreamference/node-advertise.json");
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let names = ["fixture.local".into()];
-        let https = ["https://fixture.local:3100/".into()];
-        for (settings, enabled, expected) in [
-            ("{}", false, "http://fixture.local:3100/"),
-            (r#"{"web_lan_https":false}"#, false, "http://fixture.local:3100/"),
-            (r#"{"web_lan_https":"true"}"#, false, "http://fixture.local:3100/"),
-            (r#"{"web_lan_https":true}"#, true, "https://fixture.local:3100/"),
-        ] {
-            std::fs::write(&path, settings).unwrap();
-            let switch = lan_https_enabled(&home);
-            assert_eq!(switch, enabled, "{settings}");
-            assert_eq!(web_urls(3100, &names, &https, switch), ["http://127.0.0.1:3100/", expected]);
-        }
-        let _ = std::fs::remove_dir_all(&home);
     }
 
     /// rel11-rv3-x-webui finding 3: a renewal that fails leaves an old leaf that still loads; a
@@ -2478,7 +2554,7 @@ for line in sys.stdin:
         let dir = scratch("renewal");
         let names = crate::node_tls::names("node-w3", None);
         // Positive control: made and loaded, the LAN listener opens with TLS.
-        let (listeners, tls) = open_listeners(0, true, true, false, &dir, "node-w3", &names).await.expect("a good certificate serves");
+        let (listeners, tls) = open_listeners(0, true, true, &dir, "node-w3", &names).await.expect("a good certificate serves");
         assert!(tls.is_some() && !listeners.is_empty());
         drop(listeners);
         // The CA becomes unreadable (marker only; its key still valid): renewal fails.
@@ -2487,7 +2563,7 @@ for line in sys.stdin:
         assert!(matches!(crate::tls::load(&dir), Ok(Some(_))), "the old leaf still loads, as before this fix");
         for attempt in 0..8 {
             let port = free_port().await;
-            let refused = open_listeners(port, true, true, false, &dir, "node-w3", &names).await;
+            let refused = open_listeners(port, true, true, &dir, "node-w3", &names).await;
             assert!(refused.as_ref().is_err_and(|why| why.contains("HTTPS only") && why.contains("could not be made or renewed")), "{:?}", refused.as_ref().err());
             match tokio::net::TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], port))).await {
                 Ok(probe) => {
@@ -2499,7 +2575,7 @@ for line in sys.stdin:
             }
         }
         // Loopback and Linux and Mac nodes (no own certificate) keep their old rule: what loads.
-        let (listeners, tls) = open_listeners(0, false, false, false, &dir, "node-w3", &names).await.unwrap();
+        let (listeners, tls) = open_listeners(0, false, false, &dir, "node-w3", &names).await.unwrap();
         assert!(tls.is_some() && !listeners.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }

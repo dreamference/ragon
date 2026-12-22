@@ -109,14 +109,15 @@ pub async fn run_cli(args: &[String]) -> i32 {
 /// The primary's web UI, found now by one browse for its node id: the address comes from the
 /// primary's own advertisement, never from a stored one (owner 2026-12-20). `None` when it does not
 /// answer or shares no web UI.
-fn find_primary_page(node_id: &str, require_lan_https: bool) -> Option<ragon_web_server::primary_only::PrimaryPage> {
+fn find_primary_page(node_id: &str) -> Option<ragon_web_server::primary_only::PrimaryPage> {
     use node::Browser;
     let wanted = node::Node { node: node_id.to_string(), ..node::Node::default() };
-    primary_page_in(&node::MdnsBrowser.browse(Some(&wanted)), node_id, require_lan_https)
+    primary_page_in(&node::MdnsBrowser.browse(Some(&wanted)), node_id)
 }
 
-/// The page of the advert whose id is `node_id`; any other id is ignored.
-pub fn primary_page_in(adverts: &[node::Advert], node_id: &str, require_lan_https: bool) -> Option<ragon_web_server::primary_only::PrimaryPage> {
+/// The page of the advert whose id is `node_id`; any other id is ignored. HTTPS, by the host name
+/// the primary's certificate covers: a primary takes no password in cleartext.
+pub fn primary_page_in(adverts: &[node::Advert], node_id: &str) -> Option<ragon_web_server::primary_only::PrimaryPage> {
     if node_id.is_empty() {
         return None;
     }
@@ -124,9 +125,6 @@ pub fn primary_page_in(adverts: &[node::Advert], node_id: &str, require_lan_http
         .iter()
         .filter(|advert| advert.node.node == node_id)
         .find_map(|advert| {
-            if !require_lan_https {
-                return advert.node.web_url();
-            }
             let port = advert.node.web_port?;
             let label = advert.hostname.strip_suffix(".local")?;
             if label.is_empty() || label.len() > 63 || label.starts_with('-') || label.ends_with('-')
@@ -160,10 +158,7 @@ async fn run_in(args: &[String], codex_home: PathBuf, home: PathBuf) -> i32 {
     // The desk environment first on the `PATH` of a thread that works in a desk folder (desk_path.rs).
     ragon_web_server::desk_path::set_source(ragon_desk::shell_path::for_thread);
     // On a secondary the page is the primary's, found by its node id at each request (primary_only.rs).
-    let require_lan_https = ragon_web_server::cli::lan_https_enabled(&home);
-    ragon_web_server::primary_only::set_finder(std::sync::Arc::new(move |id| {
-        find_primary_page(id, require_lan_https)
-    }));
+    ragon_web_server::primary_only::set_finder(std::sync::Arc::new(find_primary_page));
     let environment = ragon_web_server::Environment { codex_home, home, ragon, child_env: child_env() };
     ragon_web_server::run_cli_with_runner_gate(args, environment, gate).await
 }
@@ -232,7 +227,7 @@ mod tests {
     }
 
     #[test]
-    fn lan_https_primary_links_use_the_certificate_hostname_or_are_unavailable() {
+    fn primary_links_are_https_on_the_certificate_hostname_or_unavailable() {
         let primary = "fixture-primary";
         let mut advert = node::Advert {
             node: node::Node {
@@ -244,14 +239,11 @@ mod tests {
             hostname: "fixture-node.local".into(),
             ..Default::default()
         };
-        let page = |advert: &node::Advert, enabled| {
-            primary_page_in(std::slice::from_ref(advert), primary, enabled).map(|page| page.url)
-        };
-        assert_eq!(page(&advert, false).as_deref(), Some("http://fixture-address.example:3100"));
-        assert_eq!(page(&advert, true).as_deref(), Some("https://fixture-node.local:3100"));
+        let page = |advert: &node::Advert| primary_page_in(std::slice::from_ref(advert), primary).map(|page| page.url);
+        assert_eq!(page(&advert).as_deref(), Some("https://fixture-node.local:3100"));
         for invalid in ["", "other.example", "other.local/path.local", "name@host.local"] {
             advert.hostname = invalid.into();
-            assert_eq!(page(&advert, true), None, "{invalid}");
+            assert_eq!(page(&advert), None, "{invalid}");
         }
     }
 
@@ -263,14 +255,17 @@ mod tests {
             let mut records = vec![("proto".to_string(), "1".to_string()), ("node".to_string(), id.to_string())];
             records.extend(web.map(|port| ("web".to_string(), port.to_string())));
             let addresses: Vec<std::net::IpAddr> = ["192.168.50.105".parse().unwrap()].to_vec();
-            node::advert_from(&format!("{id}._ragon-node._tcp.local."), 8000, &addresses, &records).unwrap()
+            let mut advert = node::advert_from(&format!("{id}._ragon-node._tcp.local."), 8000, &addresses, &records).unwrap();
+            // The browser fills this from the SRV record.
+            advert.hostname = "primary.local".into();
+            advert
         };
         let primary = "7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001";
         let other = "0d7a54f6-58a4-4b0c-9a7e-7c1e0c7ab002";
-        let found = primary_page_in(&[advert(other, Some("3100")), advert(primary, Some("3100"))], primary, false);
-        assert_eq!(found.map(|page| page.url).as_deref(), Some("http://192.168.50.105:3100"));
-        assert_eq!(primary_page_in(&[advert(other, Some("3100"))], primary, false), None);
-        assert_eq!(primary_page_in(&[advert(primary, None)], primary, false), None);
-        assert_eq!(primary_page_in(&[advert(primary, Some("3100"))], "", false), None);
+        let found = primary_page_in(&[advert(other, Some("3100")), advert(primary, Some("3100"))], primary);
+        assert_eq!(found.map(|page| page.url).as_deref(), Some("https://primary.local:3100"));
+        assert_eq!(primary_page_in(&[advert(other, Some("3100"))], primary), None);
+        assert_eq!(primary_page_in(&[advert(primary, None)], primary), None);
+        assert_eq!(primary_page_in(&[advert(primary, Some("3100"))], ""), None);
     }
 }

@@ -4,7 +4,8 @@
 //! `~/.local/share/dreamference/tls` (the gate's `ModelGateTls`); the gate on port 8000 and this
 //! server serve the same certificate. One port serves both: the first byte of a connection tells a
 //! TLS ClientHello (0x16, a handshake record) from plain HTTP, which stays served in 0.9.9 as on the
-//! gate unless the web LAN HTTPS switch is on. Protected LAN listeners require a certificate.
+//! gate, except by a `ragon web` that serves the LAN: it needs the certificate, and another machine's
+//! cleartext request reaches nothing but the sync hub's routes ([`https_only`]).
 
 use std::io;
 use std::net::SocketAddr;
@@ -16,6 +17,13 @@ use std::time::Duration;
 
 use axum::extract::ConnectInfo;
 use axum::extract::Request;
+use axum::http::HeaderMap;
+use axum::http::StatusCode;
+use axum::http::header::CONNECTION;
+use axum::http::header::COOKIE;
+use axum::middleware::Next;
+use axum::response::IntoResponse;
+use axum::response::Response;
 use axum::serve::{IncomingStream, Listener};
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
@@ -65,6 +73,31 @@ pub(crate) fn check_lan_https(require_lan_https: bool, config: Option<&Arc<rustl
         return Err(io::Error::new(io::ErrorKind::NotFound, "LAN web access requires a usable TLS certificate"));
     }
     Ok(())
+}
+
+/// What a refused cleartext request is told.
+pub(crate) const HTTPS_ONLY: &str = "This node serves other machines over HTTPS only: open its https:// address.";
+
+/// Whether a request may be served on a LAN server. TLS and loopback may ask anything. Another
+/// machine's cleartext request may reach only the sync hub, whose agent sends its own secret or a
+/// pairing code: never a password, and never a browser's cookie.
+fn lan_request_allowed(peer: &Peer, path: &str, headers: &HeaderMap) -> bool {
+    peer.tls
+        // The accepted socket's address, never Host, Origin or forwarded headers.
+        || peer.address.ip().to_canonical().is_loopback()
+        || (path.starts_with("/api/sync/") && !headers.contains_key(COOKIE))
+}
+
+/// The layer of a LAN server's router that refuses the rest, before any handler reads it.
+pub(crate) async fn https_only(request: Request, next: Next) -> Response {
+    let allowed = request
+        .extensions()
+        .get::<ConnectInfo<Peer>>()
+        .is_some_and(|ConnectInfo(peer)| lan_request_allowed(peer, request.uri().path(), request.headers()));
+    if allowed {
+        return next.run(request).await;
+    }
+    (StatusCode::FORBIDDEN, [(CONNECTION, "close")], HTTPS_ONLY).into_response()
 }
 
 /// A connection the server reads: plain HTTP or HTTPS.
@@ -117,14 +150,6 @@ pub struct SniffingListener {
 
 impl SniffingListener {
     pub fn new(listener: TcpListener, config: Arc<rustls::ServerConfig>) -> io::Result<Self> {
-        Self::with_lan_https(listener, config, false)
-    }
-
-    pub(crate) fn with_lan_https(
-        listener: TcpListener,
-        config: Arc<rustls::ServerConfig>,
-        require_lan_https: bool,
-    ) -> io::Result<Self> {
         let local = listener.local_addr()?;
         let acceptor = TlsAcceptor::from(config);
         let (sorted, ready) = mpsc::channel(BACKLOG);
@@ -143,7 +168,7 @@ impl SniffingListener {
                 }
                 let (sorted, acceptor) = (sorted.clone(), acceptor.clone());
                 tokio::spawn(async move {
-                    if let Some(io) = sort(stream, &acceptor, peer, require_lan_https).await {
+                    if let Some(io) = sort(stream, &acceptor).await {
                         let _ = sorted.send((io, peer)).await;
                     }
                 });
@@ -160,20 +185,14 @@ impl Drop for SniffingListener {
 }
 
 /// The connection as plain HTTP or after its handshake; None if it closed, stayed silent or failed.
-async fn sort(
-    stream: TcpStream,
-    acceptor: &TlsAcceptor,
-    peer: SocketAddr,
-    require_lan_https: bool,
-) -> Option<Io> {
+async fn sort(stream: TcpStream, acceptor: &TlsAcceptor) -> Option<Io> {
     let mut first = [0u8; 1];
     match tokio::time::timeout(SNIFF_TIMEOUT, stream.peek(&mut first)).await {
         Ok(Ok(1..)) => {}
         _ => return None,
     }
     if first[0] != HANDSHAKE_RECORD {
-        // Use the accepted socket's peer, never Host, Origin or forwarded headers.
-        return (!require_lan_https || peer.ip().to_canonical().is_loopback()).then_some(Io::Plain(stream));
+        return Some(Io::Plain(stream));
     }
     match tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(stream)).await {
         Ok(Ok(tls)) => Some(Io::Tls(Box::new(tls))),
@@ -280,56 +299,24 @@ pub async fn peer_as_socket_addr(mut request: Request) -> Request {
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn lan_https_keeps_password_requests_off_plain_lan_connections() {
-        use tokio::io::AsyncWriteExt;
-
-        let leaf = rcgen::generate_simple_self_signed(vec!["fixture.local".into()]).unwrap();
-        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-        let server = rustls::ServerConfig::builder_with_provider(provider.clone())
-            .with_safe_default_protocol_versions().unwrap()
-            .with_no_client_auth()
-            .with_single_cert(
-                vec![leaf.cert.der().clone()],
-                PrivateKeyDer::Pkcs8(leaf.signing_key.serialize_der().into()),
-            ).unwrap();
-        let acceptor = TlsAcceptor::from(Arc::new(server));
-        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
-        // Keep every real socket on loopback. Supply a fixture LAN peer to the classifier.
-        let lan_peer = SocketAddr::from(([192, 0, 2, 1], 12345));
-        let mapped_lan_peer = SocketAddr::from((std::net::Ipv4Addr::new(192, 0, 2, 1).to_ipv6_mapped(), 12345));
-        let mapped_loopback = SocketAddr::from((std::net::Ipv4Addr::LOCALHOST.to_ipv6_mapped(), 12345));
-        for (require_lan_https, peer, allows_plain) in [
-            (false, lan_peer, true),
-            (true, lan_peer, false),
-            (true, mapped_lan_peer, false),
-            (true, mapped_loopback, true),
-        ] {
-            for path in ["/", "/api/auth/login", "/ragon/v1/account/token", "/oauth/token"] {
-                let mut client = TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
-                let (stream, _) = listener.accept().await.unwrap();
-                let request = format!("POST {path} HTTP/1.1\r\nHost: fixture.local\r\nX-Forwarded-Proto: https\r\n\r\n");
-                client.write_all(request.as_bytes()).await.unwrap();
-                let io = sort(stream, &acceptor, peer, require_lan_https).await;
-                assert_eq!(matches!(io, Some(Io::Plain(_))), allows_plain, "{path} from {peer}");
+    #[test]
+    fn another_machines_cleartext_reaches_only_the_sync_hub() {
+        let peer = |ip: std::net::IpAddr, tls| Peer { address: SocketAddr::new(ip, 12345), interface: None, tls };
+        let lan = std::net::Ipv4Addr::new(192, 0, 2, 1);
+        let far = peer(lan.into(), false);
+        let mapped = peer(lan.to_ipv6_mapped().into(), false);
+        let (plain, mut browser) = (HeaderMap::new(), HeaderMap::new());
+        browser.insert(COOKIE, "ragon_session=fixture".parse().unwrap());
+        for path in ["/", "/api/auth/login", "/oauth/token", "/ragon/v1/account/token", "/forge/", "/ws", "/api/automations", "/api/sync"] {
+            for who in [&far, &mapped] {
+                assert!(!lan_request_allowed(who, path, &plain), "{path}");
             }
+            assert!(lan_request_allowed(&peer(lan.into(), true), path, &browser), "{path} over TLS");
+            assert!(lan_request_allowed(&peer(std::net::Ipv4Addr::LOCALHOST.into(), false), path, &browser), "{path} on loopback");
+            assert!(lan_request_allowed(&peer(std::net::Ipv4Addr::LOCALHOST.to_ipv6_mapped().into(), false), path, &browser));
         }
-
-        let mut roots = rustls::RootCertStore::empty();
-        roots.add(leaf.cert.der().clone()).unwrap();
-        let client = rustls::ClientConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions().unwrap()
-            .with_root_certificates(roots)
-            .with_no_client_auth();
-        let connector = tokio_rustls::TlsConnector::from(Arc::new(client));
-        let tcp = TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
-        let (stream, _) = listener.accept().await.unwrap();
-        let (accepted, connected) = tokio::join!(
-            sort(stream, &acceptor, lan_peer, true),
-            connector.connect("fixture.local".try_into().unwrap(), tcp),
-        );
-        assert!(connected.is_ok());
-        assert!(matches!(accepted, Some(Io::Tls(_))));
+        assert!(lan_request_allowed(&far, "/api/sync/status", &plain));
+        assert!(!lan_request_allowed(&far, "/api/sync/status", &browser));
     }
 
     #[test]

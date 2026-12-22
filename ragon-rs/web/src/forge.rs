@@ -572,7 +572,7 @@ pub fn project_admin_link(
             Some(port) if port.as_u64() == Some(u64::from(web_port)) => {}
             Some(_) => return refuse(fields, "unavailable"),
         }
-        format!("http://{label}.local:{web_port}{PREFIX}/")
+        format!("https://{label}.local:{web_port}{PREFIX}/")
     };
     if url.contains(['@', '?', '#']) || !url.ends_with("/forge/") {
         return refuse(fields, "unavailable");
@@ -701,7 +701,7 @@ mod tests {
             false,
             AdminLinkContext::Desktop { host: "127.0.0.1:3100" },
         );
-        assert_eq!(member_fields["adminUrl"], json!("http://attic.local:3100/forge/"));
+        assert_eq!(member_fields["adminUrl"], json!("https://attic.local:3100/forge/"));
 
         // Host mismatch or webShared=false refuses as unavailable.
         member_fields.insert("host".into(), json!("spoofed-host"));

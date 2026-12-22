@@ -32,6 +32,19 @@ On the node, `ragon-admin node enable` installs an Avahi service file (root once
 
 `node enable` also sets up the node's forge (Forgejo; `--no-forge` skips it): the first node is the forge of record, the others mirrors ([forge.md](forge.md)).
 
+### LAN web HTTPS
+
+`ragon web --lan` takes other machines over HTTPS only; there is no switch. A Linux node uses the
+certificate `ragon-admin server start` makes (`ragon web` makes the CA and certificate itself when
+there is none yet); a Windows or Mac node makes and renews its own. Without a usable certificate the
+LAN server does not start and says why. Install the primary's CA in the browser's trust store from a
+trusted copy before signing in.
+
+A cleartext request from another machine gets a 403 that says to use `https://`, except on the sync
+hub's routes (`/api/sync/`, without a browser cookie), which `ragon sync` agents call with their own
+secret. Local tools still use HTTP over loopback. Secondaries link to the primary by the DNS name in
+its mDNS service record.
+
 ## Pairing and jobs, over SSH
 
 **Managing and using a second node goes over SSH, never an open port** (`node/node_pairing.py`, `node_serve.py`, `node_remote.py`, `node_job.py`, `node_job_sender.py`). `node add` has the other node authorise a key for one forced command, `ragon-admin node serve-job`, which refuses anything but its operations (info, status, start, stop, `set-model <matrix key>`, unpair, `model-receive` and `adapter-receive` for `sync-model`, the two git services for `jobs/<name>.git`, the job requests, and the Night Shift, forge and smart-plug ones, `night-*`, `forge-*` and `power-*`) and carries each out with that node's own `ragon-admin`.

@@ -1913,7 +1913,7 @@ async fn forge_status_projects_selected_node_link_and_refuses_unauthorized_or_un
     member_desktop.origin = Some("app://-");
     let (status, member_body) = send(&env, &member_desktop).await;
     assert_eq!(status, StatusCode::OK, "{member_body}");
-    assert_eq!(json_of(&member_body)["result"]["fields"]["adminUrl"], json!("http://attic.local:3100/forge/"));
+    assert_eq!(json_of(&member_body)["result"]["fields"]["adminUrl"], json!("https://attic.local:3100/forge/"));
 
     // Scoped admin API key gets status metadata without an interactive Forge link.
     let key_req = Spec::post("run", run_body(N2, "forge.status", json!({}), 3)).as_token("rgn-forge-key");

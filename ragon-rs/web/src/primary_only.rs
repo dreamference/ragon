@@ -241,10 +241,12 @@ pub async fn serve(
                 tasks.push(tokio::spawn(async move { axum::serve(listener, app).with_graceful_shutdown(stopped).await }));
             }
             Some(config) => {
-                let listener = crate::tls::SniffingListener::with_lan_https(listener, config.clone(), require_lan_https)?;
-                let app = app
-                    .layer(axum::middleware::map_request(crate::tls::peer_as_socket_addr))
-                    .into_make_service_with_connect_info::<crate::tls::Peer>();
+                let listener = crate::tls::SniffingListener::new(listener, config.clone())?;
+                let mut app = app.layer(axum::middleware::map_request(crate::tls::peer_as_socket_addr));
+                if require_lan_https {
+                    app = app.layer(axum::middleware::from_fn(crate::tls::https_only));
+                }
+                let app = app.into_make_service_with_connect_info::<crate::tls::Peer>();
                 tasks.push(tokio::spawn(async move { axum::serve(listener, app).with_graceful_shutdown(stopped).await }));
             }
         }
