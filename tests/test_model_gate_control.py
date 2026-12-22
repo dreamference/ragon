@@ -520,9 +520,13 @@ def test_disabling_the_desktop_disconnects_a_paired_device_and_a_stopped_host_re
         device = control.hosts.claim(signed_in_device, pair)
         status, _, client = await attach(port, "tok-device", paired_client=device["client_token"])
         assert status == 101
+        unclaimed = control.hosts.pair(record, {"manual_code": True})
         await host.close()
         await host.tasks[0]
         assert await recv(client) is None
         assert (await attach(port, "tok-device", paired_client=device["client_token"]))[0] == 403
+        assert (
+            await http(port, "POST", control_module.relay.CLAIM_PATH, "tok-device", body=unclaimed)
+        )[0] == 404
 
     run(body, desktop=True)
