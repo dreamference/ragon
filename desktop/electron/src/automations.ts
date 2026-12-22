@@ -1255,7 +1255,8 @@ function redeemCode(port: number, certificate: string, code: string): Promise<{ 
  * is there and gives none.
  */
 async function signInLocalWeb(codexHome: string, { port, certificate }: WebEndpoint): Promise<AppSession | null> {
-  if (!certificate || !fs.existsSync(path.join(codexHome, "web", "token"))) {
+  if (!fs.existsSync(path.join(codexHome, "web", "token"))) return null;
+  if (!certificate) {
     if (await listenerAbsent(port)) return null;
     throw new LocalWebRefused(WEB_IDENTITY_ERROR);
   }
