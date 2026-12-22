@@ -1387,6 +1387,8 @@ CONTAINER_UID = 1000
 SSHD_CONTAINER_ENV = "RAGON_SSHD_CONTAINER_TESTS"
 REQUIRE_SSHD_CONTAINER_ENV = "RAGON_REQUIRE_SSHD_CONTAINER"
 DOCKER_TIMEOUT_S = 30
+# First on the container's PATH. Only the `node push` tests put programs there.
+PUSH_TOOLS = f"/home/{CONTAINER_USER}/push-tools"
 SSH_TIMEOUT_S = 20
 SSH_TRANSPORT_EXIT = 255
 
@@ -1532,6 +1534,7 @@ def _build_sshd_rootfs(host_key_dir, password_hash: str) -> bytes:
         "AuthorizedKeysFile .ssh/authorized_keys\n"
         "StrictModes yes\n"
         "PermitEmptyPasswords no\n"
+        f"SetEnv PATH={PUSH_TOOLS}:/usr/local/bin:/usr/bin:/bin\n"
         "LogLevel VERBOSE\n"
     ).encode()
     with tarfile.open(fileobj=buf, mode="w") as archive:
@@ -2580,3 +2583,317 @@ def test_paired_key_check_fails_when_forced_command_restriction_is_dropped(
         _assert_paired_key_refuses_shell(record, container)
     with pytest.raises(AssertionError, match="paired key did not run serve-job info"):
         _assert_paired_key_runs_only_serve_job(record, container)
+
+
+# -- node push against the real sshd -------------------------------------------------------------------
+
+PUSH_CLI_TIMEOUT_S = 120
+CONTAINER_HOME = f"/home/{CONTAINER_USER}"
+# `curl` fetches this in place of the release's install.sh. It notes its arguments, can be held
+# half way, and leaves what the real installer leaves: the node's command and its id.
+STAND_IN_INSTALLER = f"""#!/bin/sh
+set -eu
+cd {CONTAINER_HOME}
+printf '%s\\n' "$*" >> installs
+if test -e hold-install; then
+    touch install-held
+    while test -e hold-install; do sleep 0.1; done
+fi
+cp push-tools/ragon-admin .local/bin/ragon-admin
+cp push-tools/ragon-admin .local/share/dreamference/venv/bin/ragon-admin
+printf '%s\\n' {NODE} > .config/dreamference/node-id
+"""
+STAND_IN_CURL = f"""#!/bin/sh
+set -eu
+while test "$#" -gt 1; do
+    if test "$1" = -o; then target=$2; fi
+    shift
+done
+printf '%s\\n' "$1" >> {CONTAINER_HOME}/downloads
+cp {PUSH_TOOLS}/install.sh "$target"
+"""
+# The real ragon-admin, except that the locked key's operations can be held.
+STAND_IN_ADMIN = f"""#!/bin/sh
+if test "${{2:-}}" = serve-job && test -e {CONTAINER_HOME}/hold-verify; then
+    touch {CONTAINER_HOME}/verify-held
+    while test -e {CONTAINER_HOME}/hold-verify; do sleep 0.1; done
+fi
+exec {PUSH_TOOLS}/ragon-admin-real "$@"
+"""
+
+
+def _in_container(container: str, script: str, *, check: bool = True, text: str | None = None):
+    result = subprocess.run(
+        [
+            *("docker", "exec", "-i", "-u", CONTAINER_USER, "-w", CONTAINER_HOME, container),
+            *("sh", "-ceu", script),
+        ],
+        input=text or "",
+        capture_output=True,
+        text=True,
+        timeout=DOCKER_TIMEOUT_S,
+        check=False,
+    )
+    assert not check or result.returncode == 0, f"{script!r} failed: {result.stderr!r}"
+    return result
+
+
+def _sshd_log(container: str) -> str:
+    logs = subprocess.run(
+        ["docker", "logs", container], capture_output=True, text=True, timeout=15, check=True
+    )
+    return logs.stdout + logs.stderr
+
+
+def _read_terminal(terminal: int) -> str | None:
+    """What a terminal shows within a moment, or None once its last process has left."""
+    import select
+
+    if not select.select([terminal], [], [], 0.2)[0]:
+        return ""
+    try:
+        return os.read(terminal, 4096).decode(errors="replace") or None
+    except OSError:  # Linux answers EIO.
+        return None
+
+
+class PushTerminal:
+    """Runs the real `ragon-admin node push` on a terminal of its own, as an operator does."""
+
+    def __init__(self, sshd, tmp_path, monkeypatch):
+        import shlex
+        import shutil
+
+        self.sshd = sshd
+        self.container = sshd["container"]
+        self.prompts = 0
+        # Every ssh call of the push leaves its arguments and environment here.
+        self.ssh_calls = tmp_path / "ssh-calls"
+        recorder = tmp_path / "ssh-recorder"
+        recorder.mkdir()
+        (recorder / "ssh").write_text(
+            f"#!/bin/sh\n{{ printf '%s\\n' \"$@\"; env; }} >> {shlex.quote(str(self.ssh_calls))}\n"
+            f'exec {shlex.quote(shutil.which("ssh"))} "$@"\n'
+        )
+        (recorder / "ssh").chmod(0o755)
+        monkeypatch.setenv("PATH", f"{recorder}{os.pathsep}{os.environ['PATH']}")
+
+    def push(self, *extra, password=None, interrupt_once=None):
+        """Return the exit code and what the terminal showed."""
+        import pty
+        import time
+
+        ours, theirs = pty.openpty()
+        proc = subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                # A session leader that opens a terminal gets it as its controlling terminal,
+                # the only place OpenSSH reads a password from.
+                "import os; os.close(os.open(os.ttyname(0), os.O_RDWR)); "
+                "from dreamference.cli import main; raise SystemExit(main())",
+                *("node", "push", "127.0.0.1", "--user", CONTAINER_USER),
+                *("--ssh-port", str(self.sshd["port"]), *extra),
+            ],
+            stdin=theirs,
+            stdout=theirs,
+            stderr=theirs,
+            start_new_session=True,
+            env={**os.environ, "PYTHONPATH": str(REPO_ROOT)},
+        )
+        os.close(theirs)
+        shown, asked = "", 0
+        deadline = time.monotonic() + PUSH_CLI_TIMEOUT_S
+        try:
+            while (chunk := _read_terminal(ours)) is not None:
+                assert time.monotonic() < deadline, f"node push did not end: {shown!r}"
+                shown += chunk
+                if shown.lower().count("password:") > asked:
+                    asked += 1
+                    assert password is not None, f"unexpected password prompt: {shown!r}"
+                    os.write(ours, f"{password}\n".encode())
+                if interrupt_once and self.file_exists(interrupt_once):
+                    interrupt_once = None
+                    os.write(ours, b"\x03")
+            code = proc.wait(timeout=10)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=10)
+            os.close(ours)
+        self.prompts += asked
+        assert interrupt_once is None, f"never reached {interrupt_once}: {shown!r}"
+        return code, shown
+
+    def file_exists(self, name: str) -> bool:
+        return _in_container(self.container, f"test -e {name}", check=False).returncode == 0
+
+    def read(self, name: str) -> str:
+        return _in_container(self.container, f"if test -e {name}; then cat {name}; fi").stdout
+
+
+@pytest.fixture
+def push_terminal(real_sshd_container, tmp_path, monkeypatch):
+    """A configured primary, and a reachable Linux machine that has no Ragon yet."""
+    from dreamference.node.node_settings import NodeSettings
+
+    container = real_sshd_container["container"]
+    _in_container(
+        container,
+        "mkdir push-tools; mv .local/bin/ragon-admin push-tools/ragon-admin-real; "
+        "rm .local/share/dreamference/venv/bin/ragon-admin .config/dreamference/node-id",
+    )
+    for name, script in (
+        ("curl", STAND_IN_CURL),
+        ("install.sh", STAND_IN_INSTALLER),
+        ("ragon-admin", STAND_IN_ADMIN),
+        ("sudo", "#!/bin/sh\nexit 0\n"),
+    ):
+        _in_container(
+            container, f"cat > push-tools/{name}; chmod 755 push-tools/{name}", text=script
+        )
+    # Read by the push's own process, which resolves it from this test's home.
+    config = Path.home() / ".config" / "dreamference" / "config.toml"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text("[features]\nnode_pairing_v2 = true\n")
+    NodeIdentity.path().write_text(PUSH_PRIMARY + "\n")
+    NodeSettings.set_self_primary()
+    host_key = (tmp_path / "sshd-host" / "host_key.pub").read_text().split()
+    known = Path.home() / ".ssh" / "known_hosts"
+    known.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    known.write_text(f"[127.0.0.1]:{real_sshd_container['port']} {' '.join(host_key[:2])}\n")
+    return PushTerminal(real_sshd_container, tmp_path, monkeypatch)
+
+
+def _assert_pushed(terminal: PushTerminal) -> None:
+    """One pairing on each side, and a key that opens nothing but Ragon's own operations."""
+    [record] = NodePairing.paired()
+    assert record["node"] == NODE and record["paired_by_push"] is True
+    _assert_paired_key_runs_only_serve_job(record, terminal.container)
+    locked = [
+        line
+        for line in terminal.read(".ssh/authorized_keys").splitlines()
+        if "node serve-job --key " in line
+    ]
+    assert len(locked) == 1 and "restrict,no-pty,no-port-forwarding" in locked[0]
+    settings = json.loads(terminal.read(".config/dreamference/node-advertise.json"))
+    assert settings["primary"] == PUSH_PRIMARY
+
+
+def _assert_nothing_paired(terminal: PushTerminal) -> None:
+    assert NodePairing.paired() == []
+    assert not NodePairing.known_hosts().exists()
+    for path in (".ssh/authorized_keys", ".config/dreamference/node-advertise.json"):
+        assert terminal.read(path) == "", path
+
+
+def _assert_pushes_again_through_the_locked_key(terminal: PushTerminal) -> None:
+    """A second push needs no login of the operator and installs nothing."""
+    prompts, installs = terminal.prompts, terminal.read("installs")
+    code, shown = terminal.push()
+    assert code == 0 and "already paired through the locked key" in shown, shown
+    assert terminal.prompts == prompts and terminal.read("installs") == installs
+
+
+@pytest.mark.sshd_container
+@pytest.mark.loopback_ssh
+def test_node_push_with_a_one_time_password_against_real_sshd(push_terminal):
+    password = push_terminal.sshd["password"]
+    code, shown = push_terminal.push(password=password)
+    assert code == 0, f"{shown}\n{_sshd_log(push_terminal.container)}"
+    assert push_terminal.prompts == 1
+    assert _sshd_log(push_terminal.container).count("Accepted password for ") == 1
+    assert push_terminal.read("installs") == "--role node --no-advertise --no-app --no-model\n"
+    assert push_terminal.read("downloads") == (
+        "https://github.com/dreamference/ragon/releases/latest/download/install.sh\n"
+    )
+    _assert_pushed(push_terminal)
+    _assert_pushes_again_through_the_locked_key(push_terminal)
+
+    # The password is on no screen, in no argument or environment, and in no file of either side.
+    assert password not in shown
+    calls = push_terminal.ssh_calls.read_text()
+    assert "PreferredAuthentications=keyboard-interactive,password" in calls
+    assert password not in calls
+    kept = [path for path in Path.home().rglob("*") if path.is_file()]
+    assert NodePairing.record_path(NODE) in kept
+    assert not [path for path in kept if password.encode() in path.read_bytes()]
+    found = _in_container(
+        push_terminal.container, "grep -rlF -f - . || test $? = 1", text=password + "\n"
+    )
+    assert found.stdout == ""
+    assert password not in _sshd_log(push_terminal.container)
+
+
+@pytest.mark.sshd_container
+@pytest.mark.loopback_ssh
+def test_node_push_with_an_existing_key_against_real_sshd(push_terminal, tmp_path):
+    identity = tmp_path / "operator-key"
+    subprocess.run(
+        ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "operator", "-f", str(identity)],
+        timeout=15,
+        check=True,
+    )
+    public = identity.with_suffix(".pub").read_text()
+
+    # Not enrolled yet: refused without falling back to a password prompt.
+    code, shown = push_terminal.push("--identity", str(identity))
+    assert code == 1 and "SSH login failed" in shown, shown
+    _assert_nothing_paired(push_terminal)
+
+    _in_container(
+        push_terminal.container,
+        "umask 077; mkdir -p .ssh; cat > .ssh/authorized_keys",
+        text=public,
+    )
+    code, shown = push_terminal.push("--identity", str(identity))
+    assert code == 0, f"{shown}\n{_sshd_log(push_terminal.container)}"
+    assert push_terminal.prompts == 0
+    assert " password for " not in _sshd_log(push_terminal.container)
+    _assert_pushed(push_terminal)
+    # The operator's own key stays as it was.
+    assert public.strip() in push_terminal.read(".ssh/authorized_keys").splitlines()
+    _assert_pushes_again_through_the_locked_key(push_terminal)
+
+
+@pytest.mark.sshd_container
+@pytest.mark.loopback_ssh
+def test_node_push_interrupted_during_the_install_against_real_sshd(push_terminal):
+    password = push_terminal.sshd["password"]
+    _in_container(push_terminal.container, "touch hold-install")
+    code, shown = push_terminal.push(password=password, interrupt_once="install-held")
+    assert code == 1 and "Node push interrupted. Run it again to resume." in shown, shown
+    _assert_nothing_paired(push_terminal)
+
+    # The installer goes on without the operator, so a retry must not start a second one.
+    code, shown = push_terminal.push(password=password)
+    assert code == 1 and "Node installation failed or is still running." in shown, shown
+    _assert_nothing_paired(push_terminal)
+    assert len(push_terminal.read("installs").splitlines()) == 1
+
+    _in_container(
+        push_terminal.container,
+        "rm hold-install; flock -w 20 .local/state/dreamference/node-push.lock true",
+    )
+    code, shown = push_terminal.push(password=password)
+    assert code == 0, f"{shown}\n{_sshd_log(push_terminal.container)}"
+    _assert_pushed(push_terminal)
+
+
+@pytest.mark.sshd_container
+@pytest.mark.loopback_ssh
+def test_node_push_interrupted_during_the_key_check_against_real_sshd(push_terminal):
+    password = push_terminal.sshd["password"]
+    _in_container(push_terminal.container, "touch hold-verify")
+    code, shown = push_terminal.push(password=password, interrupt_once="verify-held")
+    assert code == 1 and "Node push interrupted. Run it again to resume." in shown, shown
+    # The key was already on the secondary when the check was cut off. It is taken back.
+    assert "SSH cleanup could not be confirmed" not in shown
+    _assert_nothing_paired(push_terminal)
+
+    _in_container(push_terminal.container, "rm hold-verify")
+    code, shown = push_terminal.push(password=password)
+    assert code == 0, f"{shown}\n{_sshd_log(push_terminal.container)}"
+    # The finished install is kept: only the pairing runs again.
+    assert len(push_terminal.read("installs").splitlines()) == 1
+    _assert_pushed(push_terminal)
