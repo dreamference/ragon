@@ -1,6 +1,5 @@
 """The node's public-page settings file: parsing limits, ownership checks and the restart grant."""
 
-import os
 import sys
 
 import pytest
@@ -85,7 +84,7 @@ def test_a_group_writable_file_is_an_error(settings):
 def test_a_symlink_is_an_error(settings, tmp_path):
     target = tmp_path / "elsewhere.toml"
     target.write_text("enabled = false\n")
-    os.symlink(target, settings.path)
+    settings.path.symlink_to(target)
     with pytest.raises(PublicRouteError, match="link"):
         settings.read()
 
