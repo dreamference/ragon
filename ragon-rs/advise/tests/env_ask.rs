@@ -46,17 +46,16 @@ fn from_process_reads_each_variable_and_ignores_empty_or_unparsable_ones() {
     assert_eq!(Env::from_process().home, PathBuf::from("/c/advisor"));
     set("RAGON_ADVISOR_HOME", "/a");
     assert_eq!(Env::from_process().home, PathBuf::from("/a"));
-    // Node, token, CA, pairing (only the exact "1"), level words (anything else is auto).
+    // Node, token, level words (anything else is auto). CA and pairing are never taken from the
+    // environment: the launcher derives them from its record of the paired node.
     set("RAGON_ADVISOR_URL", "http://127.0.0.1:1");
     set("RAGON_ADVISOR_TOKEN", "tok");
     set("RAGON_ADVISOR_CA", "/ca.pem");
-    set("RAGON_ADVISOR_PAIRED", "yes");
+    set("RAGON_ADVISOR_PAIRED", "1");
     let env = Env::from_process();
     assert_eq!((env.url.as_deref(), env.token.as_deref()), (Some("http://127.0.0.1:1"), Some("tok")));
-    assert_eq!(env.ca_file, Some(PathBuf::from("/ca.pem")));
+    assert_eq!(env.ca_file, None);
     assert!(!env.paired);
-    set("RAGON_ADVISOR_PAIRED", "1");
-    assert!(Env::from_process().paired);
     for (word, level) in [("off", Level::Off), ("verdict", Level::Verdict), ("auto", Level::Auto), ("OFF", Level::Auto), ("", Level::Auto)] {
         set("RAGON_ADVISOR_LEVEL", word);
         assert_eq!(Env::from_process().level, level, "level word {word:?}");
