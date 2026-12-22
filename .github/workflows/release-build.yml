@@ -677,6 +677,22 @@ jobs:
           cache-dependency-path: setup.py
       - name: Install ragon-admin
         run: pip install -e .
+      - name: Locate pinned file index assets
+        id: docs-assets
+        run: |
+          python - <<'PY' >> "$GITHUB_OUTPUT"
+          from dreamference.runner.docs_index_setup import DOCS_LIB_DIR, DOCS_MODEL_DIR
+
+          print(f"lib-dir={DOCS_LIB_DIR}")
+          print(f"model-dir={DOCS_MODEL_DIR}")
+          PY
+      - name: Cache pinned file index assets
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ${{ steps.docs-assets.outputs.lib-dir }}
+            ${{ steps.docs-assets.outputs.model-dir }}
+          key: docs-assets-${{ runner.arch }}-${{ hashFiles('dreamference/runner/docs_index_setup.py') }}
       # Only the registry is cached: Codex's target directory runs to many gigabytes, past what the
       # Actions cache holds. rustup fetches the toolchain codex-rs/rust-toolchain.toml pins.
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -788,10 +804,14 @@ jobs:
         working-directory: ragon-web-rs
         run: ~/.cargo/bin/cargo test --release --locked
       # Use the pinned, checksum-verified PDFium from Build ragon. That build can succeed
-      # even if the runtime download fails, so verify the install stamp before testing.
+      # even if the runtime download fails, so verify the install stamp before testing. The
+      # model-backed retrieval cases use the release build's pinned model.
       - name: Test the local file index
         working-directory: ragon-docs-rs
+        env:
+          RAGON_DOCS_MODEL_DIR: ${{ steps.docs-assets.outputs.model-dir }}
         run: |
+          test -s "$RAGON_DOCS_MODEL_DIR/model.onnx"
           RAGON_DOCS_LIB_DIR="$(python - <<'PY'
           import platform
           from pathlib import Path
