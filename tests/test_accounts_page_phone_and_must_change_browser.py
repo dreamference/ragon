@@ -133,3 +133,12 @@ def test_the_signin_page_makes_a_reset_account_choose_a_new_password(stack):
     assert store.verify_password("bystander", NEW_PASSWORD)
     assert not store.verify_password("bystander", one_time)
     assert not store.user_by_name("bystander")["must_change"]
+
+
+def test_the_account_page_lets_a_reset_account_replace_its_one_time_password(stack):
+    store = stack["store"]
+    one_time = store.reset_password("bystander")
+    result = drive(stack, "account-must-change", USER="bystander", PASSWORD=one_time)
+    assert result["newPasswordOffered"], f"dead end: the page only said {result['status']!r}"
+    assert store.verify_password("bystander", NEW_PASSWORD)
+    assert not store.user_by_name("bystander")["must_change"]
