@@ -81,7 +81,7 @@ A masked message keeps a count (`masked = 2`) shown in Settings, so the person s
 
 ### 6.2 What it writes so it stays forgotten
 
-A **tombstone** file beside the database: for each removal, the rollout key `(session id, line index)` when the row came from a rollout, and a salted SHA-256 of the masked text (a per-account random salt, 0600). It holds no text. Back-fill (§8) and a backup restore (§7) consult it, so a forgotten message is not imported again and not resurrected. Delete all writes a `floor` timestamp instead: no back-fill of anything before it.
+A **tombstone** file beside the database: for each removal, the rollout key `(session id, line index)` when the row came from a rollout, and a salted SHA-256 of the masked text (a per-account random salt, 0600). It holds no text. Delete all writes a `floor` timestamp instead: nothing older is imported or restored. Back-fill (§8) and a restore (§7) apply both, so on a node that still has the file a forgotten message is not imported again; what survives the loss of that node is stated in §6.4. The salt is kept in the file's header, so each file is enough on its own to match (records from different files are each matched with their own salt).
 
 ### 6.3 What it does not touch unless asked
 
@@ -89,7 +89,9 @@ The session transcripts (`~/.ragon/sessions/**/rollout-*.jsonl`) hold the same w
 
 ### 6.4 Backups
 
-Stated to the person in the confirmation: *"Gone from Ragon now. Copies in earlier backups disappear when those backups expire (N days); restoring a backup removes it again."* The tombstone file travels in every backup and is applied after any restore, which is what makes "restoring removes it again" true. **Purge older backups now** is an explicit second action (owner question 5), not the default.
+Stated to the person in the confirmation: *"Gone from Ragon on this machine now. Earlier backups still hold a copy until they expire (N days). Restoring one removes it again only if this machine's deletion record, or a backup made after now, is still there. If both are lost, the old copy comes back."*
+
+The deletion record is `forgotten.keys`: the live file, and the copy inside every backup made after the Forget. A backup made **before** a Forget cannot know about it, and nothing else is promised to hold it: this spec adds no off-node deletion ledger. A restore therefore applies the **union** of every record it can reach (the live root's, the snapshot's own and those of all other retained backup sets of the same account), not only the snapshot's. **Purge older backups now** removes the backups made before the Forget, which closes the gap for those copies; it is an explicit second action (owner question 5), not the default.
 
 ## 7. Storage, backup and recovery
 
@@ -99,7 +101,11 @@ Stated to the person in the confirmation: *"Gone from Ragon now. Copies in earli
 
 **Size.** Text: a few MB a year. Vectors: float32, 768-d, 3 KB a message: about 110 MB a year at 100 messages a day (design figure), so brute-force cosine over all rows is the search (about 100,000 × 768 multiply-adds, tens of milliseconds on four cores) and no approximate index is built below 500,000 rows. Int8 vector quantisation is the first lever if size matters, taken only after the trial shows no loss of hit rate.
 
-**Backup.** `<account root>/words/` is added to the node's nightly backup of the account root, copied with SQLite's online backup (`.backup`), never by copying a live file. `forgotten.keys` is copied last. **Recovery:** restore the directory, run `ragon words verify` (integrity check, re-apply tombstones, re-embed rows without vectors), then back-fill only from rollouts newer than the restore (§8). Because the rollouts are also backed up, a lost words database is rebuilt for the interactive sessions by back-fill: the store is repairable, and only the channel tag, paste mark and edit chain of old rows are lost by that route.
+**Backup.** `<account root>/words/` is added to the node's nightly backup of the account root, copied with SQLite's online backup (`.backup`), never by copying a live file. The copy is named `words.db.backup`, a name no reader opens, and `forgotten.keys` is copied last.
+
+**Recovery.** Putting the directory back by hand makes nothing queryable. Only `ragon words restore` does: it works on a private copy, merges every deletion record it can reach (§6.4), deletes the matching rows, vectors and index entries and everything older than the newest `floor`, checks integrity, and only then renames the copy to `words.db`. A failure at any step leaves no `words.db`, so search, export and recall see nothing. If it finds no record newer than the snapshot, it says so, names the snapshot's date ("words forgotten after this date will return") and waits for the person to confirm. Rows without vectors are re-embedded afterwards. `ragon words verify` checks a live store (integrity, tombstones, missing vectors).
+
+Because the rollouts are also backed up, a lost words database can be rebuilt for the interactive sessions by back-fill (§8), under the same merged record and the same warning; only the channel tag, paste mark and edit chain of old rows are lost by that route.
 
 ## 8. Migration: back-fill from existing sessions
 
@@ -173,7 +179,7 @@ Settings › Memories (DESKTOP_PARITY §2.14) gets a section **Things you typed*
 
 ## 12. What recall may not do
 
-It never writes to the history, the rollout or the words store; never runs on a tool step; never injects across accounts (the account is the root, §7); never injects from a thread whose `memory_mode` is disabled, nor into one; never injects a snippet the person has forgotten (§6, enforced by deleting rows, not by filtering); never runs for an unattended caller; and fails open: any error means the request goes out as if recall did not exist.
+It never writes to the history, the rollout or the words store; never runs on a tool step; never injects across accounts (the account is the root, §7); never injects from a thread whose `memory_mode` is disabled, nor into one; never injects a snippet the person has forgotten (§6, enforced by deleting rows, not by filtering; a restore that has lost the deletion record is the one exception, §6.4); never runs for an unattended caller; and fails open: any error means the request goes out as if recall did not exist.
 
 ## 13. Switches and defaults
 
@@ -193,7 +199,7 @@ Precedence as for the other switches: the variable, then the config key, then th
 1. Masking: a table of 40 strings (each token shape, key=value forms, cue-word passwords, Luhn numbers, a long hex run, benign look-alikes such as a git sha in prose) go through the write path; the stored text equals the expected masked text, and nothing unmasked reaches the database file (grep the file bytes).
 2. Kinds: typed, paste (cut marker, 6 KB + 2 KB), voice, attachment reference, edit chain, chat deletion; the ranking weight of pastes.
 3. Account isolation: two roots, the same message in both, a query in one never sees the other; no API takes an account name.
-4. Forget: after Forget the text is absent from the database, the journal and the lexical tables (byte search of the files), `secure_delete` is on, tombstone consulted by back-fill and by a restore of an older backup.
+4. Forget: after Forget the text is absent from the database, the journal and the lexical tables (byte search of the files), `secure_delete` is on, the tombstone is consulted by back-fill. Restore: take a snapshot, Forget a row, then restore the snapshot on a **fresh root** given only what §6.4 guarantees. (a) With a later backup's `forgotten.keys` among the inputs, the row and its back-fill from the snapshot's rollouts stay gone, and it is at no point queryable (checked also with the restore killed midway). (b) With the pre-Forget snapshot alone, the restore warns with the snapshot's date and changes nothing without confirmation; once confirmed the row returns, as the confirmation text said it would. (c) A hand-copied backup directory yields no queryable rows.
 5. Recall off: with the switch off, the bytes of the request are **identical** to a build without the feature (a golden-request test); with it on and nothing over threshold, also identical.
 6. Hook: the block is appended after the latest user item only; absent from the second request of the turn; never in the history or rollout; identical on a retry; skipped on tool steps, compaction requests and unattended sources.
 7. Back-fill: a fixture of rollouts (interactive, exec, wrapped context, a forgotten line, a second run) produces exactly the expected rows, once; run against a sample of this node's own sessions it imports no `exec` prompt and no wrapper text.
