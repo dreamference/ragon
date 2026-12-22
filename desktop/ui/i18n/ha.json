@@ -1944,5 +1944,7 @@
   "app.projectText.files": "{count, plural, one {fayil #} other {fayiloli #}}",
   "app.projectText.tooLarge": "{name} ya fi MB {limit} girma, don haka ba a ƙara shi ba.",
   "app.projectText.tooMany": "Za a iya ƙara fayiloli {max} kawai a lokaci ɗaya.",
-  "app.projectText.notAdded": "An ƙirƙiri shirin, amma ba a ƙara {count, plural, one {fayil #} other {fayiloli #}} ba."
+  "app.projectText.notAdded": "An ƙirƙiri shirin, amma ba a ƙara {count, plural, one {fayil #} other {fayiloli #}} ba.",
+  "admin.shell.en.serverResidentSessions": "Zuwarawa da ke cikin memori",
+  "admin.shell.en.serverActiveRequests": "Buƙatun da ake aiki a kai"
 }

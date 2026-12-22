@@ -1944,5 +1944,7 @@
   "app.projectText.files": "{count, plural, one {# Datei} other {# Dateien}}",
   "app.projectText.tooLarge": "{name} ist größer als {limit} MB und wurde nicht hinzugefügt.",
   "app.projectText.tooMany": "Es können höchstens {max} Dateien auf einmal hinzugefügt werden.",
-  "app.projectText.notAdded": "Das Projekt wurde erstellt, aber {count, plural, one {# Datei wurde} other {# Dateien wurden}} nicht hinzugefügt."
+  "app.projectText.notAdded": "Das Projekt wurde erstellt, aber {count, plural, one {# Datei wurde} other {# Dateien wurden}} nicht hinzugefügt.",
+  "admin.shell.en.serverResidentSessions": "Sitzungen im Speicher",
+  "admin.shell.en.serverActiveRequests": "Aktive Anfragen"
 }

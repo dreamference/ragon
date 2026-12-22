@@ -1944,5 +1944,7 @@
   "app.projectText.files": "{count, plural, one {# ఫైల్} other {# ఫైళ్లు}}",
   "app.projectText.tooLarge": "{name} {limit} MB కంటే పెద్దది, కాబట్టి జోడించలేదు.",
   "app.projectText.tooMany": "ఒకేసారి గరిష్ఠంగా {max} ఫైళ్లు జోడించవచ్చు.",
-  "app.projectText.notAdded": "ప్రాజెక్ట్ సృష్టించబడింది, కానీ {count, plural, one {# ఫైల్ జోడించబడలేదు} other {# ఫైళ్లు జోడించబడలేదు}}."
+  "app.projectText.notAdded": "ప్రాజెక్ట్ సృష్టించబడింది, కానీ {count, plural, one {# ఫైల్ జోడించబడలేదు} other {# ఫైళ్లు జోడించబడలేదు}}.",
+  "admin.shell.en.serverResidentSessions": "మెమొరీలో ఉన్న సెషన్లు",
+  "admin.shell.en.serverActiveRequests": "చురుకైన అభ్యర్థనలు"
 }

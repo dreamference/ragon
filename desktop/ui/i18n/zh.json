@@ -1944,5 +1944,7 @@
   "app.projectText.files": "{count, plural, other {# 个文件}}",
   "app.projectText.tooLarge": "{name} 超过 {limit} MB，未添加。",
   "app.projectText.tooMany": "一次最多可添加 {max} 个文件。",
-  "app.projectText.notAdded": "项目已创建，但有 {count, plural, other {# 个文件}}未添加。"
+  "app.projectText.notAdded": "项目已创建，但有 {count, plural, other {# 个文件}}未添加。",
+  "admin.shell.en.serverResidentSessions": "内存中的会话",
+  "admin.shell.en.serverActiveRequests": "活动请求"
 }
