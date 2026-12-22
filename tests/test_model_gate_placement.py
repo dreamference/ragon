@@ -29,7 +29,6 @@ from test_model_gate_session_ws import (
 )
 
 from dreamference.accounts.accounts_secondary import AccountsSecondary
-from dreamference.vllm_server import model_gate_control as control_routes
 from dreamference.vllm_server import model_gate_placement as mgp
 from dreamference.vllm_server import model_gate_relay as relay
 from dreamference.vllm_server.model_gate_service import ModelGateService
@@ -1573,6 +1572,9 @@ def test_a_call_stamped_in_seconds_by_an_older_node_verifies_once(tmp_path):
 CONTROLLER = "test-controller-bearer"
 OTHER_CONTROLLER = "test-other-controller-bearer"
 OWNER = relay.RelayAccount("stable-owner", "alice")
+RELAY_CLAIM_PATH = "/ragon/v1/relay/claim"
+RELAY_HOSTS_PATH = "/ragon/v1/relay/hosts"
+RELAY_REVOKE_PATH = "/ragon/v1/relay/revoke"
 
 
 @contextlib.asynccontextmanager
@@ -1645,9 +1647,9 @@ def test_relay_claim_list_revoke_respect_the_primarys_switch(tmp_path, monkeypat
                 code = "ab_CD" * 6 + "_z"
                 pairing.setattr(relay.secrets, "token_urlsafe", lambda _size: code)
                 assert control.hosts.pair(record, {})["pairing_code"] == code
-            claim = control_routes.RELAY_CLAIM_PATH
-            listing = control_routes.RELAY_HOSTS_PATH
-            revoke = control_routes.RELAY_REVOKE_PATH
+            claim = RELAY_CLAIM_PATH
+            listing = RELAY_HOSTS_PATH
+            revoke = RELAY_REVOKE_PATH
             server = {"server_id": record.server_id}
 
             assert (await relay_account(c, "GET", listing, dest="S"))[0] == 404
@@ -1699,7 +1701,7 @@ def test_paired_controller_placement_uses_the_switch(tmp_path, monkeypatch, orig
                 claimed = await relay_account(
                     c,
                     "POST",
-                    control_routes.RELAY_CLAIM_PATH,
+                    RELAY_CLAIM_PATH,
                     {"code": pairing["manual_pairing_code"]},
                 )
                 assert claimed[0] == 200
