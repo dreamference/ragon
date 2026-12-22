@@ -75,14 +75,22 @@ def main() -> None:
             item = None
             if command and not has_call_output(request):
                 item = shell_call(request, command)
+            events = [{"type": "response.created", "response": {"id": "resp-1"}}]
             if item is None:
                 item = {"type": "message", "role": "assistant", "id": "msg-1",
                         "content": [{"type": "output_text", "text": "pong"}]}
-            body = sse([
-                {"type": "response.created", "response": {"id": "resp-1"}},
+                # Stream the delta as well as the completed item: `ragon web ask` reads
+                # `item/agentMessage/delta`, which the app-server emits from `output_text.delta`.
+                events.extend([
+                    {"type": "response.output_item.added",
+                     "item": {"type": "message", "role": "assistant", "id": "msg-1", "content": []}},
+                    {"type": "response.output_text.delta", "item_id": "msg-1", "delta": "pong"},
+                ])
+            events.extend([
                 {"type": "response.output_item.done", "item": item},
                 {"type": "response.completed", "response": {"id": "resp-1", "usage": USAGE}},
             ])
+            body = sse(events)
             self.reply(200, body, "text/event-stream")
 
         def reply(self, status: int, body: bytes, content_type: str) -> None:

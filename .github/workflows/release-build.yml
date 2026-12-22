@@ -49,6 +49,10 @@ on:
         description: "Runner for the ragon build; its architecture names the assets"
         type: string
         default: ubuntu-24.04-arm
+      audit_egress:
+        description: "After the ragon build, trace `ragon-admin audit egress --tui` and `--web` under strace against a loopback model, and a negative control that must fail (scripts/ci_egress_audit.sh)"
+        type: boolean
+        default: false
       build_windows:
         description: "Build the Windows client and desktop installer (windows.yml)"
         type: boolean
@@ -508,6 +512,18 @@ jobs:
           test -x "$RAGON_E2E_RAGON"
           python -m pytest -q tests/test_sync_cli_lifecycle.py
           ragon-admin audit egress --sync
+      # Off by default; the nightly dry run turns it on. The audit traces the build just installed,
+      # with a stand-in model on loopback, and fails the job when an external connect is injected
+      # and the audit does not report it (the script's negative control). bubblewrap is the Linux
+      # command sandbox; Ubuntu 24.04 blocks unprivileged user namespaces by default.
+      - name: Egress audit (TUI and web, under strace)
+        if: ${{ inputs.audit_egress }}
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends bubblewrap strace
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          pip install pexpect pyte
+          scripts/ci_egress_audit.sh
       # Their own tests run the two binaries against a local stand-in for SearXNG and for web
       # pages; the build above has installed the toolchain they need.
       - name: Test the web commands

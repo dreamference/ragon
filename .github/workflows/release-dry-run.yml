@@ -98,6 +98,8 @@ jobs:
       build_desk: true
       test_release_notes: true
       build_ide_extension: true
+      # The egress audit of the fresh ragon, TUI and web, under strace (tracker #108).
+      audit_egress: true
       sign: false
       # Scheduled and pushed runs have no inputs: the variable decides.
       windows_x64_runner: ${{ inputs.windows_x64_runner || 'box' }}
