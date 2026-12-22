@@ -1225,21 +1225,25 @@ class EgressAudit:
 
     @classmethod
     def _node_line(cls, target: "Target") -> str:
-        """The line for one node; an address off the local network is named as not allowed."""
+        """The line for one node: allowed at a local address, unchecked by name, else not allowed."""
         from dreamference.vllm_server.model_gate_placement import is_local_address
 
         where = f"node {target.node_id} at {target.host}:{target.port}"
-        allowed = (
-            f"Session placement enabled: the gate dials {where} over TLS under that node's CA, at "
-            "a local network or overlay address only, outside this trace. Removing "
-            "`placement.json` from the gate's state folder turns it off."
-        )
-        try:
-            ipaddress.ip_address(target.host)
-        except ValueError:
-            return allowed  # a name: the gate checks what it resolves to at each dial
+        removal = "Removing `placement.json` from the gate's state folder turns it off."
         if is_local_address(target.host):
-            return allowed
+            return (
+                f"Session placement enabled: the gate dials {where}, a local network or overlay "
+                f"address, over TLS under that node's CA, outside this trace. {removal}"
+            )
+        try:
+            ipaddress.ip_address(target.host.split("%", 1)[0])
+        except ValueError:
+            return (
+                f"Session placement enabled: the gate dials {where} over TLS under that node's CA, "
+                "outside this trace. This is a name, and this audit did not look it up: it is an "
+                "allowed exception only while it resolves to local network or overlay addresses, "
+                f"which the gate checks at each dial, refusing any other. {removal}"
+            )
         return (
             f"Session placement names {where}, which is NOT on the local network or the overlay: "
             "this is not an allowed exception, and the gate refuses to dial it."
