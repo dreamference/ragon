@@ -85,6 +85,12 @@ jobs:
       - name: Old tool outputs are masked and dropped (tracker 738)
         continue-on-error: true
         run: RAGON_RELEASE_GATE=1 python -m pytest tests/test_ragon_old_outputs_built.py -q -rs
+      # c-term, tracker #723: /night typed in the built ragon queues a task a later session lists.
+      - name: /night typed in the built ragon (tracker 723)
+        continue-on-error: true
+        run: |
+          pip install pexpect pyte
+          RAGON_RELEASE_GATE=1 python -m pytest tests/test_ragon_night_slash.py -q -rs
       # b-desk-03, tracker #45: desk check renders real office files with LibreOffice.
       - name: b-desk-03 desk check with real tools (tracker 45)
         continue-on-error: true
