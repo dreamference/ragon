@@ -84,6 +84,30 @@ describe("the forwarder checks in the main process", () => {
     });
   });
 
+  it("uses the pinned primary for the pairing queue and sends only the request ID to approve", async () => {
+    const { seen, forwarder } = recorder();
+    const id = "a".repeat(32);
+    await forwarder.forward({ type: "admin/pairingRequests" });
+    await forwarder.forward({ type: "admin/pairingApprove", id });
+    expect(seen).toHaveLength(2);
+    expect(seen[0]).toMatchObject({
+      url: "https://primary.example:3100/api/admin/pairingRequests", method: "GET", ca: CA, body: null,
+    });
+    expect(seen[1]).toMatchObject({
+      url: "https://primary.example:3100/api/admin/pairingApprove", method: "POST", ca: CA,
+      body: JSON.stringify({ id }), headers: { Origin: "app://-", Authorization: `Bearer ${TARGET.token}` },
+    });
+    await expect(forwarder.forward({ type: "admin/pairingApprove", id, code: "ABCD" })).rejects.toBeInstanceOf(AdminRefusal);
+    expect(seen).toHaveLength(2);
+  });
+
+  it("passes the Admin gate's plain-text pairing denial to the renderer as a status", async () => {
+    const { forwarder } = recorder(404, "Not found.\n");
+    await expect(forwarder.forward({ type: "admin/pairingRequests" })).resolves.toEqual({ status: 404, body: null });
+    await expect(forwarder.forward({ type: "admin/pairingApprove", id: "a".repeat(32) }))
+      .resolves.toEqual({ status: 404, body: null });
+  });
+
   it("sends a GET message's fields in the query", async () => {
     const { seen, forwarder } = recorder();
     await forwarder.forward({ type: "admin/audit", days: 7 });

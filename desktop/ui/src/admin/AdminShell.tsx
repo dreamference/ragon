@@ -182,7 +182,7 @@ export function AdminPage({
   return <><h1>{heading}</h1>
     {area === "dashboard" ? <>
       {node.id === transport.primary && session.accounts && canAdmin(session) && transport.pairing &&
-        <PairingPanel key={session.user} api={transport.pairing} />}
+        <PairingPanel key={JSON.stringify([node.id, session.user])} api={transport.pairing} />}
       <DashboardPage {...{ node, session, transport, openJob, phone }} openArea={openArea ?? (() => {})} />
     </>
     : area === "jobs" ? <JobsPage key={node.id} {...{ node, session, transport, openJob }} />
