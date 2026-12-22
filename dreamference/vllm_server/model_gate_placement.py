@@ -116,13 +116,14 @@ STAMP_PER_S: Final[int] = 1000
 SEEN_PER_CALLER: Final[int] = 1024
 NODE_NAME: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,63}")
 IPV6_SOCKADDR_LEN: Final[int] = 4
+ZONE_MARK: Final[str] = "%"
 OVERLAY_RANGE: Final[ipaddress.IPv4Network] = ipaddress.IPv4Network("100.64.0.0/10")
 
 
 def is_local_address(text: str) -> bool:
     """True for a loopback, private, link-local or overlay address (an IPv6 zone is ignored)."""
     try:
-        ip = ipaddress.ip_address(text.split("%", 1)[0])
+        ip = ipaddress.ip_address(text.split(ZONE_MARK, 1)[0])
     except ValueError:
         return False
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
@@ -164,13 +165,14 @@ class Target:
             self.host, self.port, type=socket.SOCK_STREAM
         )
         addresses: list[str] = []
-        for *_, sockaddr in found:
+        for entry in found:
+            sockaddr: tuple[Any, ...] = entry[4]
             address = str(sockaddr[0])
             if not is_local_address(address):
                 raise OSError(f"node {self.node_id} is not on the local network or the overlay")
             scope = sockaddr[3] if len(sockaddr) == IPV6_SOCKADDR_LEN else 0
-            if scope and "%" not in address:
-                address = f"{address}%{scope}"
+            if scope and ZONE_MARK not in address:
+                address = f"{address}{ZONE_MARK}{scope}"
             if address not in addresses:
                 addresses.append(address)
         return addresses

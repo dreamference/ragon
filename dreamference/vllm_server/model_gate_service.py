@@ -2320,10 +2320,7 @@ class ModelGateService:
             return None
         held: list[asyncio.StreamWriter] = []
         try:
-            if target is None:
-                connect = self._connect_local_app_server()
-            else:
-                connect = target.open(HEAD_LIMIT)
+            connect = target.open(HEAD_LIMIT) if target else self._connect_local_app_server()
             upstream_reader, upstream_writer = await asyncio.wait_for(
                 connect, UPSTREAM_CONNECT_TIMEOUT_S
             )
