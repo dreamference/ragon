@@ -7,13 +7,28 @@ the node's checks come before anything is placed, the state table matches the Ru
 record install.ps1 writes is the one `ragon update` (ragon-rs/src/node_update.rs) reads.
 """
 
+import json
+import os
 import re
+import shutil
+import subprocess
 from pathlib import Path
+from typing import Any
+
+import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 INSTALL = (ROOT / "install.ps1").read_text(encoding="utf-8")
 NODE_UPDATE = (ROOT / "ragon-rs" / "src" / "node_update.rs").read_text(encoding="utf-8")
 LOCATOR = ROOT / "ragon-rs" / "node-locator" / "src" / "lib.rs"
+PROOF_HARNESS = ROOT / "tests" / "windows" / "node-proof.ps1"
+
+
+def _find_pwsh() -> str | None:
+    env_pwsh = os.environ.get("RAGON_TEST_PWSH")
+    if env_pwsh and Path(env_pwsh).is_file():
+        return env_pwsh
+    return shutil.which("pwsh")
 
 
 def test_install_ps1_stays_ascii_for_windows_powershell_5_1() -> None:
@@ -214,3 +229,161 @@ def test_the_night_shift_task_is_registered_before_the_start_and_removed_before_
     assert 'const TIMER: &str = "scheduled-task";' in queue
     for owned in ("Ragon-Night-Shift", "Ragon Night Shift"):
         assert owned in timer and owned in INSTALL
+
+
+def test_the_release_artifact_proof_harness_stays_ascii_and_powershell_5_1_compatible() -> None:
+    text = PROOF_HARNESS.read_text(encoding="utf-8")
+    assert text.isascii()
+    for line in text.splitlines():
+        code = line.split(" #", 1)[0].rstrip()
+        if not code.strip() or code.lstrip().startswith("#"):
+            continue
+        assert "??" not in code and "?." not in code, code
+        assert "&&" not in code and "||" not in code, code
+        assert "-Parallel" not in code, code
+        if re.search(r"Invoke-(WebRequest|RestMethod)\b", code, re.IGNORECASE):
+            assert "-UseBasicParsing" in code, code
+
+
+def test_failed_install_over_kept_state_removes_newly_created_node_id_and_web_home() -> None:
+    install = INSTALL[INSTALL.index("function Install-RagonNode(") :]
+    install = install[: install.index("function Uninstall-RagonNode(")]
+    assert "$NewNodeId = -not (Test-Path -LiteralPath $Paths.NodeId)" in install
+    assert "$NewWebHome = -not (Test-Path -LiteralPath $WebHome)" in install
+    caught = install[install.index("} catch {") :]
+    assert "if ($NewNodeId -and (Test-Path -LiteralPath $Paths.NodeId))" in caught
+    assert (
+        "if ($NewWebHome -and (Test-Path -LiteralPath $WebHome)) { Remove-NodeTree $WebHome }"
+        in caught
+    )
+
+
+def _run_proof_harness(tmp_path: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
+    pwsh = _find_pwsh()
+    assert pwsh is not None
+    env = dict(
+        os.environ,
+        USERPROFILE=str(tmp_path / "profile"),
+        DOTNET_SYSTEM_GLOBALIZATION_INVARIANT="1",
+    )
+    (tmp_path / "profile").mkdir(parents=True, exist_ok=True)
+    return subprocess.run(
+        [pwsh, "-NoProfile", "-File", str(PROOF_HARNESS), *args],
+        capture_output=True,
+        text=True,
+        timeout=180,
+        env=env,
+    )
+
+
+@pytest.mark.skipif(_find_pwsh() is None, reason="pwsh is not installed")
+def test_release_artifact_proof_harness_fixture_and_negative_contract(tmp_path: Path) -> None:
+    record_file = tmp_path / "proof-bundle.json"
+    done = _run_proof_harness(tmp_path, ["-Mode", "fixture", "-RecordPath", str(record_file)])
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert record_file.is_file()
+
+    bundle: dict[str, Any] = json.loads(record_file.read_text(encoding="utf-8"))
+    assert bundle["artifacts"]["signature_verified"] is True
+    assert bundle["install"]["service_health"]["http_status"] == 200
+    assert bundle["install"]["wsl_import"]["imported"] is True
+    assert bundle["install"]["wsl_import"]["wsl_version"] == 2
+    assert bundle["induced_failure"]["exit_code"] != 0
+    assert bundle["induced_failure"]["pre_inventory"] == bundle["induced_failure"]["post_inventory"]
+
+    graded = _run_proof_harness(tmp_path, ["-Mode", "grade", "-RecordPath", str(record_file)])
+    assert graded.returncode == 0, graded.stdout + graded.stderr
+
+    def assert_grade_rejects(name: str, mutator: Any, expected: str) -> None:
+        broken = json.loads(record_file.read_text(encoding="utf-8"))
+        mutator(broken)
+        broken_path = tmp_path / f"broken-{name}.json"
+        broken_path.write_text(json.dumps(broken), encoding="utf-8")
+        res = _run_proof_harness(tmp_path, ["-Mode", "grade", "-RecordPath", str(broken_path)])
+        assert res.returncode != 0, f"{name} unexpectedly passed: {res.stdout}"
+        assert expected in (res.stdout + res.stderr), (name, res.stdout, res.stderr)
+
+    assert_grade_rejects(
+        "missing-health",
+        lambda b: b["install"].pop("service_health"),
+        "missing 'install.service_health'",
+    )
+    assert_grade_rejects(
+        "skipped-health",
+        lambda b: b["install"]["service_health"].update({"skipped": True}),
+        "service_health check was skipped",
+    )
+    assert_grade_rejects(
+        "non200-health",
+        lambda b: b["install"]["service_health"].update({"http_status": 503}),
+        "HTTP probe must return 200",
+    )
+    assert_grade_rejects(
+        "empty-health-body",
+        lambda b: b["install"]["service_health"].update({"http_body": "{}"}),
+        "no model entry",
+    )
+    assert_grade_rejects(
+        "wrong-health-artifact",
+        lambda b: b["install"]["service_health"].update({"engine_artifact_sha256": "0" * 64}),
+        "engine_artifact_sha256",
+    )
+    assert_grade_rejects(
+        "missing-wsl",
+        lambda b: b["install"].pop("wsl_import"),
+        "missing 'install.wsl_import'",
+    )
+    assert_grade_rejects(
+        "skipped-wsl",
+        lambda b: b["install"]["wsl_import"].update({"skipped": True}),
+        "wsl_import check was skipped",
+    )
+    assert_grade_rejects(
+        "unimported-wsl",
+        lambda b: b["install"]["wsl_import"].update({"imported": False}),
+        "wsl_import.imported must be true",
+    )
+    assert_grade_rejects(
+        "wrong-wsl-tarball",
+        lambda b: b["install"]["wsl_import"].update(
+            {"tarball_sha256": "f" * 64, "exec_output": "ragon-wsl-ok:" + ("f" * 64)}
+        ),
+        "tarball_sha256",
+    )
+    assert_grade_rejects(
+        "skipped-failure",
+        lambda b: b["induced_failure"].update({"skipped": True}),
+        "induced_failure check was skipped",
+    )
+    assert_grade_rejects(
+        "missing-post-inventory",
+        lambda b: b["induced_failure"].pop("post_inventory"),
+        "post-failure inventory is missing",
+    )
+    assert_grade_rejects(
+        "service-drift",
+        lambda b: b["induced_failure"]["post_inventory"].update({"service_present": True}),
+        "inventory drift on 'service_present'",
+    )
+    assert_grade_rejects(
+        "lost-user-data",
+        lambda b: b["induced_failure"]["post_inventory"]["preserved_files"].pop(
+            "programdata/models/kept-weights.bin"
+        ),
+        "pre-existing file missing after failure",
+    )
+    assert_grade_rejects(
+        "leftover-node-id",
+        lambda b: b["induced_failure"]["post_inventory"]["preserved_files"].update(
+            {"programdata/node-id": "1" * 64}
+        ),
+        "leftover file remained after failed install",
+    )
+
+
+@pytest.mark.skipif(_find_pwsh() is None, reason="pwsh is not installed")
+def test_release_artifact_proof_harness_self_checks_pass(tmp_path: Path) -> None:
+    done = _run_proof_harness(tmp_path, ["-Mode", "checks"])
+    assert done.returncode == 0, done.stdout + done.stderr
+    res = re.search(r"(\d+) of (\d+) proof-harness checks passed", done.stdout)
+    assert res is not None and int(res.group(1)) == int(res.group(2)) > 0

@@ -411,11 +411,14 @@ try {
     Uninstall-RagonNode $PO $Tools $Hooks "" $true | Out-Null
     Reset-Log
 
-    # --- a failed install over kept data leaves that data ---
-    $env:FAKE_RAGON_EXIT = "5"
-    Throws "the install fails" { Install-RagonNode $PF "v0.9.10" $Binaries $Zip $Tools $Hooks @() @() "" 8000 1 (Expect $Zip) } "failed \(5\)"
-    Remove-Item Env:\FAKE_RAGON_EXIT
+    # --- a failed install over kept data leaves that data and leaves no new node-id or web advert ---
+    $LateSshdFail = Join-Path $Temp "sshd-late-fail.cmd"
+    Set-Content -Path $LateSshdFail -Encoding ASCII -Value @("@echo off", "echo sshd %* >> `"%RAGON_FAKE_LOG%`"", "exit /b 255")
+    $ToolsLateFail = $Tools.Clone(); $ToolsLateFail.Sshd = $LateSshdFail
+    Throws "a late failure over kept data fails after node-id and web advert were written" { Install-RagonNode $PF "v0.9.10" $Binaries $Zip $ToolsLateFail $Hooks @() @() $Sshd 8000 1 (Expect $Zip) } "sshd -t rejected it"
     Check "the state folder it did not make, and the weights in it, are kept" (Test-Path (Join-Path $PF.Models "planted.bin")) $true
+    Check "no newly written node-id remains in the kept state folder" (Test-Path $PF.NodeId) $false
+    Check "no newly created web home remains in the kept state folder" (Test-Path (Join-Path $PF.State "web")) $false
     Check "the program folder is gone" (Test-Path $PF.Root) $false
     Uninstall-RagonNode $PF $Tools $Hooks "" $true | Out-Null
     Reset-Log
@@ -541,6 +544,11 @@ try {
     Throws "a failing icacls is reported" { Install-RagonNode $P5 "v0.9.10" $Binaries $Zip $Tools $Hooks @() @() "" 8000 1 (Expect $Zip) } "icacls"
     Check "and leaves nothing behind either" (Test-Path $P5.Root) $false
     Remove-Item Env:\FAKE_ICACLS_EXIT
+
+    # --- TG99-1 release-artifact proof harness checks (real HTTP health, WSL2 import, induced-failure inventory) ---
+    . (Join-Path $PSScriptRoot "node-proof.ps1")
+    $ProofFailures = Invoke-NodeProofChecks (Resolve-Path $Script).Path (Join-Path $PSScriptRoot "..\fixtures\fit-win\amd395-64") "0.9.12"
+    Check "release-artifact proof harness fixture and negative-record checks pass" $ProofFailures 0
 } finally {
     Remove-Item Env:\RAGON_FAKE_LOG -ErrorAction SilentlyContinue
     Remove-Item -Recurse -Force -Path $Temp -ErrorAction SilentlyContinue
