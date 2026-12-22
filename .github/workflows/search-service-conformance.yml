@@ -32,6 +32,8 @@ jobs:
         run: mv ragon-rs/Cargo.toml ragon-rs/Cargo.toml.launcher
       - name: Build the fixture server
         run: cargo build --locked --manifest-path ragon-rs/search-service/Cargo.toml --example conformance_server
+      - name: Check the search listener default
+        run: cargo test --locked --manifest-path ragon-rs/search-service/Cargo.toml --lib search_listens_on_loopback_by_default
       - name: Conformance cases against the built service
         run: |
           pip install -e ".[dev]" pytest "psutil>=6"
