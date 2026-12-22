@@ -183,14 +183,19 @@ if preview and not os.environ.get("FAKE_SKIP_PREVIEW"):
         f'{{pid}} connect(9, {{{{sa_family=AF_INET, sin_port=htons({{parsed_preview.port}}), '
         f'sin_addr=inet_addr("127.0.0.1")}}}}, 16) = 0'
     )
+    # The audit page's frames run too: srcdoc ones are text in the page, one is a document of its own.
+    if '"/frame"' in html:
+        html += urllib.request.urlopen(preview.rstrip("/") + "/frame", timeout=5).read().decode("utf-8")
+    html = html.replace("127.0.0.1:PORT", parsed_preview.netloc)
     # Strip JS comments (without touching `http://`) so commented-out URLs never fire.
     uncommented = re.sub(r"/\\*[\\s\\S]*?\\*/", "", html)
     uncommented = re.sub(r"(?m)^\\s*//.*$", "", uncommented)
     for match in re.finditer(r'fetch\\(\\s*(["\\\'])([^"\\\'\\n]+)\\1', uncommented):
         target = match.group(2)
-        if target == "/seen":
-            if not os.environ.get("FAKE_SKIP_SEEN"):
-                urllib.request.urlopen(preview.rstrip("/") + "/seen", timeout=5).read()
+        path = urllib.parse.urlparse(target).path
+        if path.startswith("/seen"):
+            if path not in os.environ.get("FAKE_SKIP_SEEN", "").split():
+                urllib.request.urlopen(preview.rstrip("/") + path, timeout=5).read()
             continue
         url = urllib.parse.urlparse(target)
         host = url.hostname or ""
@@ -315,7 +320,7 @@ def test_fetch_control_rejects_pre_exec_wrapper_traffic_before_the_app_starts(
         # App produces control request (judge exits 1), but exits non-zero (`replied` is False).
         ("FAKE_APP_EXIT", "1"),
         # App produces control request (judge exits 1), but preview `/seen` never ran.
-        ("FAKE_SKIP_SEEN", "1"),
+        ("FAKE_SKIP_SEEN", "/seen"),
         # App produces control request (judge exits 1), but `ragon` never started.
         ("FAKE_SKIP_RAGON", "1"),
         # App produces control request (judge exits 1), but `ragon` never reached the model server.
@@ -344,7 +349,9 @@ def test_fetch_control_rejects_unrelated_findings_and_incomplete_sessions(
         ("FAKE_EXTRA_EXTERNAL", "1"),
         ("FAKE_UNRELATED_DNS", "1"),
         ("FAKE_APP_EXIT", "1"),
-        ("FAKE_SKIP_SEEN", "1"),
+        ("FAKE_SKIP_SEEN", "/seen"),
+        # One of the page's frames never ran, so the clean trace proves nothing about it.
+        ("FAKE_SKIP_SEEN", "/seen-sandbox"),
         ("FAKE_SKIP_RAGON", "1"),
         ("FAKE_SKIP_MODEL_CONNECT", "1"),
     ],
