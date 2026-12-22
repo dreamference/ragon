@@ -366,8 +366,6 @@ class ModelGateService:
             admitting=lambda: self.state(state_dir)["state"] != STATE_CLOSED,
             model_up=self.model_is_served,
         )
-        # Held while a body is read for a node older than 0.9.12: one at a time, 16 MB at most.
-        self.older_call = asyncio.Lock()
         self.control = gate_control.ModelGateControl(
             accounts, self.auth.fetch, self.respond, self.log
         )
@@ -2574,8 +2572,7 @@ class ModelGateService:
         """The calling node and its body; None refuses the call.
 
         TLS, the length and the caller's signature are checked on the head, so nothing of the
-        body is read for a caller that is not one of this node's own. The one exception is a node
-        known to be older than 0.9.12 (`read_older_body`).
+        body is read for a caller that is not one of this node's own.
         """
         method, route, headers = request
         reporting = route == gate_cloud.REPORT_PATH
@@ -2587,40 +2584,12 @@ class ModelGateService:
             return None
         signed = self.placement.verify_head(config, (method, route), dict(headers))
         if signed is None:
-            return await self.read_older_body(reader, request, config, limit)
+            return None
         caller, digest = signed
         body = await self.read_capped_body(reader, headers, limit)
         if body is None or hashlib.sha256(body).hexdigest() != digest:
             return None
         return caller, body
-
-    async def read_older_body(
-        self,
-        reader: asyncio.StreamReader,
-        request: tuple[str, str, list[tuple[bytes, bytes]]],
-        config: "Config",
-        limit: int,
-    ) -> tuple[str, bytes] | None:
-        """`read_signed_body` for a node older than 0.9.12, whose MAC needs the whole body.
-
-        Read before the caller is proven, so only while the named node is known to be older, one
-        body at a time for the whole gate, and no longer than such a node waits for its answer.
-        """
-        method, route, headers = request
-        values = dict(headers)
-        if not self.placement.looks_older(values, self.placement.clock()):
-            return None
-        try:
-            async with asyncio.timeout(gate_placement.CALL_TIMEOUT_S), self.older_call:
-                if not await self.placement.older_caller(config, values):
-                    return None
-                body = await self.read_capped_body(reader, headers, limit)
-                if body is None:
-                    return None
-                caller = self.placement.verify_call(config, (method, route, body), values)
-        except TimeoutError:
-            return None
-        return None if caller is None else (caller, body)
 
     async def answer_cloud_route(
         self,
@@ -2634,8 +2603,8 @@ class ModelGateService:
         Node calls only: cloud on, the right role (a primary takes reports and never jobs, a
         secondary takes jobs and never reports), TLS, and the caller's signature must hold (a
         secondary accepts only its primary, the primary only its registered secondaries). The
-        signature is checked before the body is read (an older node: `read_older_body`). Any other
-        state answers 404 as if the route did not exist.
+        signature is checked before the body is read. Any other state answers 404 as if the route
+        did not exist.
         """
         method, path, headers = request
         route = path.split("?", 1)[0]
