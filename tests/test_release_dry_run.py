@@ -218,7 +218,7 @@ def test_account_browser_check_uses_only_the_current_release_build_artifact() ->
     assert checkout["uses"].startswith("actions/checkout@")
     assert checkout["with"]["persist-credentials"] is False
     assert require_id["env"] == {"ARTIFACT_ID": "${{ inputs.artifact_id }}"}
-    assert '^[1-9][0-9]*$' in require_id["run"]
+    assert "^[1-9][0-9]*$" in require_id["run"]
     assert download["uses"].startswith("actions/download-artifact@")
     assert download["with"] == {
         "artifact-ids": "${{ inputs.artifact_id }}",
