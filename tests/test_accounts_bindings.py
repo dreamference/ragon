@@ -23,6 +23,8 @@ from dreamference.accounts import (
     AccountsStore,
 )
 from dreamference.accounts.accounts_service import AccountsService
+from dreamference.config.config_path_resolver import ConfigPathResolver
+from dreamference.config.labs_registry import SIGNAL_PAIRING_PASSWORD, LabsRegistry
 
 NODE = "0f8e1c52-aaaa-bbbb-cccc-123456789abc"
 
@@ -64,6 +66,87 @@ def pair(oauth, alice, service, kind="telegram", identity="42"):
         service,
         {"code": made["code"], "chat_kind": kind, "chat_identity": identity},
     )
+
+
+def test_signal_pairing_password_is_off_by_default(oauth, store, world):
+    alice = store.user_by_name("alice")
+    session = oauth.new_session(alice, "ragon-cli", "test")["access_token"]
+    methods = call(oauth, "GET", "/ragon/v1/users/me/sign-in-methods", session)[2]
+    assert SIGNAL_PAIRING_PASSWORD not in methods
+
+    status, _, answer = call(oauth, "POST", "/ragon/v1/bindings", world[0], {"chat_kind": "signal"})
+    assert status == 200 and answer["code"]
+
+
+@pytest.mark.parametrize(
+    ("password_fields", "expected_status", "expected_error"),
+    [
+        ({}, 400, "password_required"),
+        ({"password": ""}, 400, "password_required"),
+        ({"password": True}, 400, "password_required"),
+        ({"password": "pw-bob-1", "username": "bob"}, 403, "invalid_password"),
+        ({"password": "pw-alice-1"}, 200, None),
+    ],
+)
+def test_signal_pairing_primary_checks_the_signed_in_accounts_password(
+    oauth, store, world, password_fields, expected_status, expected_error
+):
+    LabsRegistry.set_switch(SIGNAL_PAIRING_PASSWORD, True, ConfigPathResolver.user_path())
+    alice = store.user_by_name("alice")
+    session = oauth.new_session(alice, "ragon-cli", "test")["access_token"]
+    methods = call(oauth, "GET", "/ragon/v1/users/me/sign-in-methods", session)[2]
+    assert methods[SIGNAL_PAIRING_PASSWORD] is True
+
+    fields = {"chat_kind": "signal", **password_fields}
+    status, _, answer = call(oauth, "POST", "/ragon/v1/bindings", session, fields)
+    assert status == expected_status
+    if expected_error is not None:
+        assert answer["error"]["code"] == expected_error
+        assert "code" not in answer
+        assert store.db.execute("SELECT COUNT(*) FROM pairing_codes").fetchone()[0] == 0
+    else:
+        redeemed = call(
+            oauth,
+            "POST",
+            "/ragon/v1/bindings/redeem",
+            world[2],
+            {"code": answer["code"], "chat_kind": "signal", "chat_identity": "+15550001"},
+        )
+        assert redeemed[0] == 200
+        assert redeemed[2]["username"] == "alice"
+
+
+def test_signal_pairing_rejects_keys_without_affecting_other_chat_kinds(oauth, world):
+    LabsRegistry.set_switch(SIGNAL_PAIRING_PASSWORD, True, ConfigPathResolver.user_path())
+    for key in (world[0], world[2]):
+        status, _, answer = call(
+            oauth,
+            "POST",
+            "/ragon/v1/bindings",
+            key,
+            {"chat_kind": "signal", "password": "pw-alice-1"},
+        )
+        assert status == 403
+        assert "code" not in answer
+
+    status, _, answer = call(
+        oauth, "POST", "/ragon/v1/bindings", world[0], {"chat_kind": "telegram"}
+    )
+    assert status == 200 and answer["code"]
+
+
+def test_signal_pairing_reuses_the_password_attempt_limit(oauth, store, world):
+    LabsRegistry.set_switch(SIGNAL_PAIRING_PASSWORD, True, ConfigPathResolver.user_path())
+    alice = store.user_by_name("alice")
+    session = oauth.new_session(alice, "ragon-cli", "test")["access_token"]
+    fields = {"chat_kind": "signal", "password": "incorrect"}
+    for _ in range(5):
+        assert call(oauth, "POST", "/ragon/v1/bindings", session, fields)[0] == 403
+    fields["password"] = "pw-alice-1"
+    status, _, answer = call(oauth, "POST", "/ragon/v1/bindings", session, fields)
+    assert status == 429
+    assert answer["error"]["code"] == "step_up_locked"
+    assert "code" not in answer
 
 
 def test_bindings_a_code_binds_one_chat_and_the_bridge_key_works(oauth, world):
