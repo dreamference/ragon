@@ -185,11 +185,11 @@ pub struct BrowserReport {
 /// Which browser the next session gets.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Selection {
-    /// `own` (the user's browser) or `clean`.
+    /// `own` (the user's browser), `clean`, or `none` while the air gap is on.
     pub kind: &'static str,
     /// The user's browser chosen, when `kind` is `own`.
     pub browser: Option<String>,
-    /// Why the clean browser, when it was not asked for or was forced.
+    /// Why the clean browser or none, when it was not asked for or was forced.
     pub reason: Option<String>,
     /// The one line the session shows when it falls back, when it does.
     pub notice: Option<String>,
@@ -400,7 +400,8 @@ pub fn build(inputs: &Inputs) -> Report {
         .or_else(|| browsers.first());
 
     let selection = if inputs.airgapped {
-        clean_selection("airgapped", true)
+        // `choose_runtime` starts no browser at all then, the clean one included.
+        off_selection()
     } else if setting == BrowserSetting::Clean {
         clean_selection("browser = \"clean\" in policy.toml", false)
     } else if mode == "node" {
@@ -426,6 +427,15 @@ pub fn build(inputs: &Inputs) -> Report {
         inspect_page: hint.map(|browser| browser.inspect_page.clone()),
         clean_executable: inputs.clean_executable.clone(),
         attach_test: inputs.attach_test.clone(),
+    }
+}
+
+fn off_selection() -> Selection {
+    Selection {
+        kind: "none",
+        browser: None,
+        reason: Some("airgapped".to_owned()),
+        notice: Some("no browser: it is off while airgapped mode is on".to_owned()),
     }
 }
 
@@ -924,16 +934,19 @@ mod tests {
     }
 
     #[test]
-    fn airgapped_forces_the_clean_browser_and_wins_over_the_other_reasons() {
+    fn airgapped_means_no_browser_and_wins_over_the_other_reasons() {
         let fixture = Fixture::new();
         fixture.profile(".config/google-chrome", Some(true), Some(PORT_FILE), Some("146.0.1.1"));
         let mut inputs = fixture.inputs(Os::Linux);
         inputs.airgapped = true;
         inputs.user_setting = BrowserSetting::Clean;
         let report = build(&inputs);
+        assert_eq!(report.selection.kind, "none");
         assert_eq!(report.selection.reason.as_deref(), Some("airgapped"));
-        assert!(report.selection.notice.as_deref().unwrap().contains("airgapped;"));
-        assert!(report.to_text().contains("/airgapped: on"));
+        let text = report.to_text();
+        assert!(text.contains("/airgapped: on"));
+        assert!(text.contains("next session: no browser: it is off while airgapped mode is on"));
+        assert!(!text.contains("its own clean browser"));
     }
 
     #[test]
