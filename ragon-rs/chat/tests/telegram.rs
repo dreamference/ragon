@@ -1835,6 +1835,10 @@ async fn real_app_server_command_approval_declined_stays_unrun_and_approved_runs
                 return Some(candidate);
             }
         }
+        // A release-gate run (`RAGON_RELEASE_GATE=1`) must have one: fail, never report ok unrun.
+        let gate = std::env::var("RAGON_RELEASE_GATE").is_ok_and(|v| v == "1");
+        assert!(!gate, "RAGON_RELEASE_GATE=1 but there is no built ragon beside the tests and no RAGON_TEST_BIN: this test would run nothing");
+        eprintln!("skipped: no built ragon beside the tests and no RAGON_TEST_BIN");
         None
     }
 
@@ -2041,7 +2045,6 @@ async fn real_app_server_command_approval_declined_stays_unrun_and_approved_runs
     // The release build names the ragon it built (RAGON_TEST_BIN); a tree that only builds the
     // bridge crates has none beside its tests.
     let Some(ragon_bin) = real_ragon_binary() else {
-        eprintln!("skipped: no built ragon beside the tests and no RAGON_TEST_BIN");
         return;
     };
     let model_state = Arc::new(Mutex::new(ModelFixture::default()));
