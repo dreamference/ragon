@@ -606,6 +606,8 @@ def test_the_patches_stay_small():
     assert sizes.pop("0055-ragon-shared-realtime.patch") <= 5_699
     # 0056 tells ragon-rs/src/turn_trace.rs when a traced turn starts and ends (1,337 bytes).
     assert sizes.pop("0056-turn-trace.patch") <= 1_337
+    # 0054 keeps a cloud attempt's number when an earlier attempt has no patch; half of it is its test.
+    assert sizes.pop("0054-cloud-attempt-numbers.patch") <= 2_978
     assert sum(sizes.values()) - sign_in_growth < 132_500
 
 
