@@ -18,13 +18,19 @@ import stat
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
-from dreamference.node.node_pairing import NODE_ID, NodePairing
+from dreamference.node.node_pairing import (
+    LOCAL_ONLY_GUIDANCE,
+    NODE_ID,
+    UNPAIR_CONFIRMED,
+    NodePairing,
+)
 from dreamference.node.service_key import KEY_NAME
 
 if TYPE_CHECKING:
     from dreamference.accounts.accounts_store import AccountsStore
 
 WIPE_OPERATION: Final[str] = "wipe"
+WIPE_CONFIRMED: Final[str] = "wipe_confirmed"
 OWNER_PAIRING: Final[str] = "automation-owner-pairing"
 MAX_OWNER_PAIRING_BYTES: Final[int] = 32 * 1024
 OWNER_PAIRING_SUFFIX: Final[str] = ".json"
@@ -42,7 +48,10 @@ DATA_FOLDERS: Final[tuple[str, ...]] = (
 CERTIFICATE_SUFFIXES: Final[tuple[str, ...]] = (".crt", ".key", ".csr")
 MESSAGES: Final[dict[str, str]] = {
     "node.remove.unknown": "No paired node named {name}.",
-    "node.remove.wipe_failed": "{name} did not confirm the wipe; nothing was removed, try again.",
+    "node.remove.wipe_failed": (
+        "{name} did not confirm the wipe; the local pairing was kept. "
+        "Check whether the wipe completed on the secondary before retrying."
+    ),
     "node.remove.detached": "{name} is detached and keeps its model.",
     "node.remove.no_token": (
         "{name} was paired before wipes needed a token; pair it again to wipe it. Nothing was changed."
@@ -57,7 +66,9 @@ class NodeRemove:
     """Detaches a paired node, optionally wiping its Ragon data."""
 
     @classmethod
-    def remove(cls, name: str, store: "AccountsStore", wipe: bool = False) -> dict[str, Any]:
+    def remove(
+        cls, name: str, store: "AccountsStore", wipe: bool = False, *, local_only: bool = False
+    ) -> dict[str, Any]:
         """Removes a paired node and revokes its keys and certificates.
 
         The order is the safe one: the wipe (it needs the pairing), then the credentials on the
@@ -67,6 +78,7 @@ class NodeRemove:
             name: The paired node.
             store: The primary's account store (required: a removal that cannot revoke fails).
             wipe: Also delete the node's Ragon data (detach and wipe).
+            local_only: Finish cleanup on the primary without contacting the secondary.
 
         Returns:
             dict[str, Any]: `removed` (the pairing was removed), `wiped` (the node confirmed the
@@ -78,6 +90,8 @@ class NodeRemove:
         # Here, not at the top: `dreamference.accounts` needs argon2, which a client lacks.
         from dreamference.accounts.accounts_error import AccountsError
 
+        if wipe and local_only:
+            return cls.answer(False, False, [], [], "Choose either wipe or local-only cleanup.")
         record = NodePairing.find(name, browse=False)
         if record is None:
             return cls.answer(
@@ -88,20 +102,13 @@ class NodeRemove:
             return cls.answer(
                 False, False, [], ["node-id"], MESSAGES["node.remove.failed"].format(name=label)
             )
-        wiped = False
-        if wipe:
-            token = str(record.get("wipe_token") or "")
-            if not token:
-                return cls.answer(
-                    False, False, [], [], MESSAGES["node.remove.no_token"].format(name=label)
-                )
-            # Under the pairing key, so before it goes; the node drops its own key line on success.
-            # The token goes on standard input: an argument list is readable in /proc (spec §10.5).
-            wiped = NodePairing.run(record, WIPE_OPERATION, input_text=token + "\n").returncode == 0
-            if not wiped:
-                return cls.answer(
-                    False, False, [], [], MESSAGES["node.remove.wipe_failed"].format(name=label)
-                )
+        if (
+            wipe
+            and record.get(WIPE_CONFIRMED) is not True
+            and (failure := cls._confirm_wipe(record, label))
+        ):
+            return failure
+        wiped = record.get(WIPE_CONFIRMED) is True
         revoked: list[str] = []
         failed: list[str] = []
         for kind, step in (
@@ -119,7 +126,31 @@ class NodeRemove:
             return cls.answer(
                 False, wiped, revoked, failed, MESSAGES["node.remove.failed"].format(name=label)
             )
-        return cls.finish(record, label, wiped, revoked)
+        return cls.finish(record, label, wiped, revoked, local_only=local_only)
+
+    @classmethod
+    def _confirm_wipe(cls, record: dict[str, Any], label: str) -> dict[str, Any] | None:
+        token = str(record.get("wipe_token") or "")
+        if not token:
+            return cls.answer(
+                False, False, [], [], MESSAGES["node.remove.no_token"].format(name=label)
+            )
+        # The token travels on stdin. The secondary drops the pairing key before wiping.
+        if NodePairing.run(record, WIPE_OPERATION, input_text=token + "\n").returncode != 0:
+            message = MESSAGES["node.remove.wipe_failed"].format(name=label)
+            return cls.answer(False, False, [], [], f"{message} {LOCAL_ONLY_GUIDANCE}")
+        record[WIPE_CONFIRMED] = True
+        try:
+            NodePairing._save(record)
+        except OSError:
+            return cls.answer(
+                False,
+                True,
+                [],
+                ["pairing"],
+                f"Could not save the wipe confirmation for {label}. {LOCAL_ONLY_GUIDANCE}",
+            )
+        return None
 
     @classmethod
     def remove_owner_pairings(cls, node_id: str) -> bool:
@@ -163,18 +194,25 @@ class NodeRemove:
 
     @classmethod
     def finish(
-        cls, record: dict[str, Any], label: str, wiped: bool, revoked: list[str]
+        cls,
+        record: dict[str, Any],
+        label: str,
+        wiped: bool,
+        revoked: list[str],
+        *,
+        local_only: bool,
     ) -> dict[str, Any]:
         """Reports partial cleanup and keeps the pairing available until revocation completes."""
+        unconfirmed = local_only and not wiped and record.get(UNPAIR_CONFIRMED) is not True
         try:
-            warning = NodePairing.forget(record, ask_node=not wiped)
+            warning = NodePairing.forget(record, ask_node=not (wiped or local_only))
         except OSError:
             return cls.answer(
                 False,
                 wiped,
                 revoked,
                 ["pairing"],
-                f"Could not finish local cleanup for {label}; retry removal.",
+                f"Could not finish local cleanup for {label}; retry removal. {LOCAL_ONLY_GUIDANCE}",
             )
         if warning:
             result = cls.answer(False, wiped, revoked, ["node-key"], warning)
@@ -183,9 +221,13 @@ class NodeRemove:
         message = MESSAGES["node.remove.wiped" if wiped else "node.remove.detached"].format(
             name=label
         )
-        revoked = ["pairing", "host-key", *revoked]
+        revoked = ["host-key", *revoked]
+        if unconfirmed:
+            message = f"{label} was detached on this primary. Remote key removal is unconfirmed."
+        else:
+            revoked.insert(0, "pairing")
         result = cls.answer(True, wiped, revoked, [], message)
-        result["unconfirmed"] = []
+        result["unconfirmed"] = ["node-key"] if unconfirmed else []
         # Registration rechecks the fleet pairing after saving. Sweep once after forget as well
         # to remove a registration that completed between the initial sweep and forget.
         try:
