@@ -1,5 +1,11 @@
 //! Release-binary proof. Set RAGON_DIRECT_EXECUTOR_PROOF to the built Ragon executable.
 
+#[macro_use]
+extern crate ragon_test_home_macros;
+#[cfg(test)]
+#[path = "../test_home.rs"]
+mod launcher_test_home;
+
 use std::net::Ipv4Addr;
 use std::path::Path;
 use std::path::PathBuf;
@@ -88,7 +94,7 @@ fn release_binary() -> Result<PathBuf> {
         .context("set RAGON_DIRECT_EXECUTOR_PROOF to the built Ragon executable")
 }
 
-#[tokio::test]
+#[test]
 #[ignore = "requires a built release executable"]
 async fn direct_executor_reads_from_registered_environment_when_enabled() -> Result<()> {
     let binary = release_binary()?;
@@ -214,7 +220,7 @@ async fn forward_frames(
     }
 }
 
-#[tokio::test]
+#[test]
 #[ignore = "requires a built release executable"]
 async fn direct_executor_never_registers_when_disabled() -> Result<()> {
     let binary = release_binary()?;
