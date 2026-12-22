@@ -208,7 +208,7 @@ async fn handle(State(strict): State<Strict>, method: Method, uri: Uri, headers:
     let line = format!("{method} {}", percent(uri.path()));
     match check(&method, &uri, &headers, &body) {
         Ok(value) => {
-            strict.ok.lock().unwrap().push(line);
+            strict.ok.lock().unwrap().push(line.clone());
             let query_text = percent(uri.query().unwrap_or_default());
             strict.reqs.lock().unwrap().push(Req {
                 method: method.to_string(),
@@ -337,7 +337,7 @@ async fn every_request_the_adapter_builds_is_accepted_by_the_strict_homeserver()
     assert_eq!(formatted["msgtype"], "m.text");
     assert_eq!(formatted["body"], "**Yes**");
     assert_eq!(formatted["format"], "org.matrix.custom.html");
-    assert!(formatted["formatted_body"].as_str().is_some_and(|h| h.contains("<strong>Yes</strong>")), "{formatted}");
+    assert!(formatted["formatted_body"].as_str().is_some_and(|h| h.contains("<b>Yes</b>")), "{formatted}");
     let file = &sends[1].body;
     assert_eq!(file["msgtype"], "m.file");
     assert_eq!(file["url"], "mxc://node.tail.ts.net/up1", "the file message carries the uploaded URI");
@@ -423,7 +423,10 @@ async fn an_unbound_sender_pairs_through_the_primary_and_gets_a_notice() {
     const BOB: &str = "@bob:node.tail.ts.net";
     const ROOM: &str = "!bob:node.tail.ts.net";
     let (strict, root) = strict_server().await;
-    let dir = setup("pair", &root);
+    // The chat folder sits in `<home>/.ragon/chat`; the service key lives under `<home>/.config`.
+    let home = setup("pair", &root);
+    let dir = home.join(".ragon/chat");
+    std::fs::create_dir_all(&dir).unwrap();
     let config = json!({ "homeserver": root, "server_name": "node.tail.ts.net", "user_id": BOT, "access_token": "bot-token", "allowed": [OWNER, BOB] });
     write_private(&MatrixConfig::path(&dir), &config.to_string()).unwrap();
     // The loopback primary: K7Q2XM redeems to "ada" once; the service key is the bearer.
@@ -449,7 +452,8 @@ async fn an_unbound_sender_pairs_through_the_primary_and_gets_a_notice() {
     let gate = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     ragon_chat::bindings::write_primary(&dir, &gate, "node-one", None).unwrap();
-    write_private(&dir.join("service-key"), "sk-ragon-service\n").unwrap();
+    std::fs::create_dir_all(home.join(".config/dreamference")).unwrap();
+    write_private(&home.join(".config/dreamference/service-key"), "sk-ragon-service\n").unwrap();
     let body = json!({ "rooms": { "join": { ROOM: {
         "summary": { "m.joined_member_count": 2 },
         "timeline": { "events": [{ "type": "m.room.message", "sender": BOB, "event_id": "$m", "content": { "msgtype": "m.text", "body": "/pair K7Q2XM" } }] },
@@ -472,7 +476,7 @@ async fn an_unbound_sender_pairs_through_the_primary_and_gets_a_notice() {
     }
     std::fs::remove_file(MatrixConfig::path(&dir)).unwrap();
     tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
-    assert!(done, "the pairing never completed");
+    assert!(done, "the pairing never completed: ok={:?} refused={:?} redeemed={:?}", strict.ok.lock().unwrap(), strict.refused.lock().unwrap(), redeemed.lock().unwrap());
     assert!(inbound.try_recv().is_err(), "the pairing text never reaches the hub");
     assert!(strict.refused.lock().unwrap().is_empty(), "refused: {:?}", strict.refused.lock().unwrap());
     // The redeem request: bearer, code, kind and the sender's identity.
