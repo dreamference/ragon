@@ -28,7 +28,7 @@ def parsed_flags() -> set[str]:
     _, start, dispatch = source.partition("std::string a = argv[i];")
     loop, end, _ = dispatch.partition('"unknown argument "')
     assert start and end, "Cannot identify ragon-serve's argv dispatch at the image pin"
-    conditions = re.findall(r'\bif\s*\(\s*(a\s*==[^)]*)\)', loop)
+    conditions = re.findall(r"\bif\s*\(\s*(a\s*==[^)]*)\)", loop)
     return set(re.findall(r'\ba\s*==\s*"(--[\w-]+)"', " ".join(conditions)))
 
 
