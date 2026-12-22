@@ -62,6 +62,7 @@ pub mod compat_mcp;
 pub mod compat_permissions;
 pub mod compat_memory;
 pub mod compat_keys;
+pub mod compat_plugins;
 pub mod compat_print;
 pub mod compat_tui;
 pub mod compaction;
@@ -1147,7 +1148,12 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     let docs_block = docs_index::start_and_prompt_block(docs_index::enabled(config_file()));
     // Skills other agents installed are linked in, and the glossary of their tool names joins the
     // prompt when one is offered (specs/DREAMFERENCE_RAGON_SKILLS.md §3, §5).
-    let glossary = skills::start(&codex_home, interactive, model.max_model_len).to_string();
+    // With `[features].claude_takeover`, the repository is the session's (`-C`), here and for `/name`.
+    let takeover_dir = claude_takeover.then(|| code_index::session_dir(&user_args));
+    let glossary = skills::start(&codex_home, interactive, model.max_model_len, takeover_dir.as_deref()).to_string();
+    if let Some(dir) = takeover_dir {
+        compat_keys::take_over(dir);
+    }
     // Old tool outputs may be moved out of the request to saved copies (mask.rs); the prompt says
     // how to read them back.
     let masking = mask::enabled_now();

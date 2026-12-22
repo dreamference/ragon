@@ -405,7 +405,7 @@ fn doctor_lines(resolved: &Resolved) -> Vec<String> {
     lines.push(String::new());
     lines.extend(memory_lines(&dir, codex_home.as_deref(), takeover_enabled(resolved)));
     lines.push(String::new());
-    lines.extend(hooks_and_agents_lines(&dir, codex_home.as_deref()));
+    lines.extend(hooks_and_agents_lines(&dir, codex_home.as_deref(), takeover_enabled(resolved)));
     lines.push(String::new());
     lines.push("Not built yet: the discrete tool roster (specs/DREAMFERENCE_RAGON_CLAUDE.md §12)."
         .to_string());
@@ -452,8 +452,9 @@ pub(crate) fn takeover_hook_notes(dir: &Path, codex_home: &Path) -> Vec<String> 
     notes
 }
 
-/// The hooks and agents part of `ragon compat doctor`.
-fn hooks_and_agents_lines(dir: &Path, codex_home: Option<&Path>) -> Vec<String> {
+/// The hooks and agents part of `ragon compat doctor`. `takeover` adds Claude Code's plugins,
+/// which only a session with `[features] claude_takeover` reads.
+fn hooks_and_agents_lines(dir: &Path, codex_home: Option<&Path>, takeover: bool) -> Vec<String> {
     let root = crate::compat_tui::project_root(dir);
     let home = ragon_node_locator::home_dir();
     let trusted = codex_home.is_some_and(|home| ragon_skills::catalog::is_trusted(home, &root));
@@ -478,7 +479,18 @@ fn hooks_and_agents_lines(dir: &Path, codex_home: Option<&Path>) -> Vec<String> 
         lines.push(format!("  {}{} ({})", agent.name, if agent.read_only { ", read-only" } else { "" }, agent.source.display()));
     }
     lines.extend(notes.iter().map(|note| format!("  ⚠️  {note}")));
-    let commands = crate::compat_commands::discover(&root, home.as_deref(), trusted);
+    let managed = Path::new(crate::compat_hooks::MANAGED_SETTINGS);
+    let commands = if takeover {
+        let plugins = home.as_deref().map(|home| crate::compat_plugins::discover(&root, home, trusted, managed)).unwrap_or_default();
+        lines.push(format!("Plugins: {} of Claude Code's, switched on and on disk{}", plugins.plugins.len(), if plugins.plugins.is_empty() { "." } else { ":" }));
+        for plugin in &plugins.plugins {
+            lines.push(format!("  {}: {} skill(s), {} command(s) ({})", plugin.name, plugin.skills.len(), plugin.commands.len(), plugin.root.display()));
+        }
+        lines.extend(plugins.notes.iter().map(|note| format!("  ⚠️  {note}")));
+        crate::compat_commands::discover_takeover(&root, home.as_deref(), trusted, managed)
+    } else {
+        crate::compat_commands::discover(&root, home.as_deref(), trusted)
+    };
     lines.push(format!("Commands: {} from .claude/commands and the Claude Code skills, typed as /name{}", commands.len(), if commands.is_empty() { "." } else { ":" }));
     for command in commands.values() {
         let shadowed = crate::compat_commands::CODEX_COMMANDS.contains(&command.name.as_str());
