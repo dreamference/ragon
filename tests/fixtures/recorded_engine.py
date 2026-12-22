@@ -84,6 +84,7 @@ class RecordedEngineHandler(BaseHTTPRequestHandler):
         self.server.seen.append((self.path, dict(self.headers), None))
         if self.path.split("?")[0] == "/v1/models":
             entry = {"id": MODEL, "object": "model", "created": 1767225600, "max_model_len": WINDOW}
+            entry["owned_by"] = self.server.owner
             self.reply(200, {"object": "list", "data": [entry]})
         elif self.path == "/model_info" and self.server.vision is not None:
             info = {"model_path": MODEL, "has_image_understanding": self.server.vision}
@@ -94,18 +95,63 @@ class RecordedEngineHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"null")
         self.server.seen.append((self.path, dict(self.headers), body))
+        if self.path == "/v1/responses" and self.server.responses is not None:
+            self.answer_response(body)
+            return
         if self.path != "/v1/chat/completions":
             self.reply(404, {"error": {"message": "no route"}})
             return
-        status, answer = self.server.queued.pop(0) if self.server.queued else (200, completion())
+        if self.server.chat is not None:
+            status, answer = 200, self.server.chat(body)
+        else:
+            status, answer = (
+                self.server.queued.pop(0) if self.server.queued else (200, completion())
+            )
         if status == 0:  # An engine still at work: it answers only once the client is gone.
             self.server.left.set() if self.connection.recv(1) == b"" else None
             self.close_connection = True
             return
-        if status == 200 and body and body.get("stream"):
+        if status == 200 and isinstance(body, dict) and body.get("stream"):
             self.stream(answer if isinstance(answer, list) else chunks({"content": REPLY}))
             return
         self.reply(status, answer)
+
+    def answer_response(self, body):
+        """A Responses answer: `server.responses(body)` gives its output items."""
+        items = self.server.responses(body)
+        answer = {
+            "id": "resp_1",
+            "object": "response",
+            "created_at": 1,
+            "status": "completed",
+            "model": MODEL,
+            "output": items,
+            "parallel_tool_calls": True,
+            "tool_choice": "auto",
+            "tools": [],
+            "usage": {
+                "input_tokens": 12,
+                "input_tokens_details": {"cached_tokens": 8},
+                "output_tokens": 3,
+                "output_tokens_details": {"reasoning_tokens": 0},
+                "total_tokens": 15,
+            },
+        }
+        if not body.get("stream"):
+            self.reply(200, answer)
+            return
+        events = [{"type": "response.created", "response": {**answer, "output": []}}]
+        for index, item in enumerate(items):
+            at = {"output_index": index, "item_id": item["id"], "content_index": 0}
+            events.append({"type": "response.output_item.added", **at, "item": item})
+            for part in item.get("content") or []:
+                events.append({"type": "response.output_text.delta", **at, "delta": part["text"]})
+            events.append({"type": "response.output_item.done", **at, "item": item})
+        events.append({"type": "response.completed", "response": answer})
+        self.stream(
+            f"event: {event['type']}\ndata: {json.dumps({**event, 'sequence_number': number})}\n\n".encode()
+            for number, event in enumerate(events)
+        )
 
     def stream(self, parts):
         """Plays a stream: a dict is an event, bytes go out as they are, a number is a pause.
@@ -145,6 +191,9 @@ class RecordedEngine:
         self.server.vision = (
             True  # False: a model without images; None: an engine that does not say
         )
+        self.server.owner = "ragon-engine"
+        self.server.responses = None  # (body) -> output items, for a test of /v1/responses
+        self.server.chat = None  # (body) -> chunks, in place of the queue
         self.server.left = threading.Event()
         self.server.stopping = threading.Event()
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)

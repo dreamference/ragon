@@ -39,6 +39,8 @@ it was sent. `/readyz` and `/healthz` answer as Codex's listener does: 200 with 
 import argparse
 import asyncio
 import contextlib
+import contextvars
+import functools
 import hashlib
 import importlib
 import ipaddress
@@ -48,6 +50,7 @@ import re
 import sys
 import time
 import urllib.parse
+import uuid
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
@@ -133,6 +136,10 @@ METHOD_GET: Final[str] = "GET"
 METHOD_HEAD: Final[str] = "HEAD"
 METHOD_OPTIONS: Final[str] = "OPTIONS"
 RESPONSES_PATH: Final[str] = "/v1/responses"
+# What the OpenAI adapter made of the request this connection carries (one task a connection).
+OPENAI_PLAN: Final[contextvars.ContextVar[Any]] = contextvars.ContextVar(
+    "openai_plan", default=None
+)
 CLAUDE_PATHS: Final[tuple[str, ...]] = ("/v1/messages", "/v1/models")
 STATE_CLOSED: Final[str] = "closed"
 KEY_PAUSED_UNTIL: Final[str] = "paused_until"
@@ -384,6 +391,7 @@ class ModelGateService:
         self.cloud_jobs: set[asyncio.Future[Any]] = set()
         self.claude: Any = None  # the Claude routes, loaded on their first request
         self.ids: list[str] = []
+        self.listed: Any = None  # the model list the ids came from
         self.ids_at = 0.0
 
     # -- the rules -----------------------------------------------------------------------------
@@ -1279,7 +1287,7 @@ class ModelGateService:
                 asyncio.ensure_future(client_side()),
                 asyncio.ensure_future(
                     self.pipe_response(
-                        upstream_reader,
+                        self.openai_reader(upstream_reader),
                         writer,
                         forward[2],
                         tap,
@@ -1463,6 +1471,44 @@ class ModelGateService:
             return importlib.import_module("dreamference.vllm_server.model_gate_claude_route")
         except ImportError:
             return importlib.import_module("model_gate_claude_route")
+
+    def openai(self) -> Any:  # noqa: ANN401 - the module, loaded only while the switch is on
+        """The OpenAI routes' adapter while `[features] openai_api_gaps` is on; else None."""
+        node = self.read_json(Path(self.state_dir) / NODE_FILE) or {}
+        if node.get("openai_api_gaps") is not True:
+            return None
+        try:
+            return importlib.import_module("dreamference.vllm_server.model_gate_openai")
+        except ImportError:
+            return importlib.import_module("model_gate_openai")
+
+    async def openai_body(self, path: str, body: bytes) -> bytes:
+        """Leaves out or maps what the node lacks of an OpenAI request, and keeps the notes.
+
+        Args:
+            path: The request's path.
+            body: Its body.
+
+        Returns:
+            bytes: The body to go on with; the same one while the switch is off.
+        """
+        module = self.openai()
+        if module is None:
+            return body
+        await self.served_ids()  # so that the list is known
+        plan = module.ModelGateOpenai.plan(path, body, self.listed)
+        if plan is None:
+            return body
+        OPENAI_PLAN.set(plan)
+        return json.dumps(plan.record).encode("utf-8")
+
+    def openai_reader(self, source: asyncio.StreamReader) -> Any:  # noqa: ANN401 - a reader's two calls
+        """The engine's answer; through the adapter for a client that sent `functions`."""
+        plan = OPENAI_PLAN.get()
+        if plan is None or not plan.functions:
+            return source
+        pieces = self.load_claude().ModelGateClaudeRoute(self).pieces
+        return self.openai().OpenaiFunctionAnswer(source, functools.partial(pieces, tap=None))
 
     @classmethod
     def load_router(cls) -> Any:  # noqa: ANN401 - the module, loaded only for a primary that asks for the router
@@ -2401,6 +2447,11 @@ class ModelGateService:
             extra += GateCompat.limit_headers()
         if method in READ_METHODS and route == METRICS_PATH:
             extra += self.model_identity_header()
+        plan = OPENAI_PLAN.get()
+        if plan is not None:
+            extra += plan.notes.header()
+            if route != RESPONSES_PATH:  # the Responses headers above have one
+                extra.append(("x-request-id", str(uuid.uuid4())))
         return extra
 
     def model_identity_header(self) -> list[tuple[str, str]]:
@@ -2914,21 +2965,7 @@ class ModelGateService:
             gate answered the request itself.
         """
         method, path, head = request
-        if path in gate_adapters.REFUSED_PATHS:
-            self.log(f"refused {method} {path}: only the gate loads adapters")
-            if framing[0] in (FRAMING_LENGTH, FRAMING_CHUNKED):
-                # Unread request bytes make Windows reset the socket and drop the 403 (WinError 10053).
-                await self.drain_refused_body(reader, REFUSED_BODY_DRAIN_BYTES)
-            await self.respond(
-                writer,
-                FORBIDDEN,
-                "Forbidden",
-                GateAdapters.refusal(
-                    FORBIDDEN,
-                    "adapter_loading_refused",
-                    "Adapters are loaded by the node's model gate only.",
-                )[1],
-            )
+        if await self.refuse_route(reader, writer, (method, path), framing):
             return None
         listing = self.adapters.listing()
         # `/v1/responses` bodies are read for the loop guard (`model_gate_guard.py`) even without
@@ -2956,6 +2993,44 @@ class ModelGateService:
             await self.respond(writer, refusal[0], "Refused", refusal[1])
             return None
         return self.rewrite_head(head, key, len(sent)), sent, replacement
+
+    async def refuse_route(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        request: tuple[str, str],
+        framing: tuple[str, int],
+    ) -> bool:
+        """Refuses a path that is the gate's own to call, or that a node does not have.
+
+        Args:
+            reader: The client.
+            writer: The client, for the answer.
+            request: Its method and path.
+            framing: `framing()`'s answer.
+
+        Returns:
+            bool: True when the request was answered here.
+        """
+        method, path = request
+        if path in gate_adapters.REFUSED_PATHS:
+            self.log(f"refused {method} {path}: only the gate loads adapters")
+            status, reason = FORBIDDEN, "Forbidden"
+            body = GateAdapters.refusal(
+                FORBIDDEN,
+                "adapter_loading_refused",
+                "Adapters are loaded by the node's model gate only.",
+            )[1]
+        else:
+            module = self.openai() if path.startswith("/v1/") else None
+            if module is None or not module.ModelGateOpenai.unserved(path):
+                return False
+            status, reason, body = HTTP_NOT_FOUND, "Not Found", GateCompat.unknown_url(path)
+        if framing[0] in (FRAMING_LENGTH, FRAMING_CHUNKED):
+            # Unread request bytes make Windows reset the socket and drop the 403 (WinError 10053).
+            await self.drain_refused_body(reader, REFUSED_BODY_DRAIN_BYTES)
+        await self.respond(writer, status, reason, body)
+        return True
 
     async def respond_models(
         self,
@@ -3000,7 +3075,8 @@ class ModelGateService:
         if status != HTTP_OK_FLOOR:
             return []
         try:
-            self.ids = GateCompat.served_ids(json.loads(body))
+            self.listed = json.loads(body)
+            self.ids = GateCompat.served_ids(self.listed)
         except ValueError:
             return []
         self.ids_at = now
@@ -3079,6 +3155,7 @@ class ModelGateService:
             request_body, note = GateGuard.rewrite(request_body)
             if note:
                 self.log(note)
+        request_body = await self.openai_body(path, request_body)
         request_body, note = GateCompat.sanitize(path, request_body)
         if note:
             self.log(note)
