@@ -20,6 +20,6 @@ export function auditVerdict(facts: AuditFacts): { code: number; problems: strin
   if (!facts.serverStarted) problems.push("the bundled ragon app-server did not start");
   if (facts.serverExit !== null) problems.push(`the bundled ragon app-server exited with status ${facts.serverExit}`);
   for (const problem of facts.pageProblems) problems.push(problem);
-  if (facts.pageProblems.length === 0 && !facts.handshakeDone) problems.push("the window never completed the app-server handshake: its page did not mount");
+  if (facts.pageProblems.length === 0 && !facts.handshakeDone) problems.push("the window never completed the app-server handshake: the bundled ragon app-server had not answered it when the audit ended (it answers only once its model server does)");
   return { code: problems.length === 0 ? 0 : 1, problems };
 }
