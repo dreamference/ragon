@@ -2856,6 +2856,14 @@ def test_node_push_with_an_existing_key_on_a_real_sshd_leaves_only_the_locked_ke
         check=True,
     )
     public_key = identity.with_suffix(".pub").read_text()
+    # A key the node does not know is refused: no password is asked for in its place.
+    run = push_primary("--identity", str(identity))
+    assert run.finish() != 0, run.screen
+    assert "password:" not in run.screen and "Paired with" not in run.screen
+    assert _sshd_accepted(container, "publickey") == 0
+    assert _in_container(container, 'test ! -e "$HOME/.ssh/authorized_keys"').returncode == 0
+    assert not list(NodePairing.nodes_dir().glob("*.json"))
+
     enrolled = _in_container(
         container,
         'umask 077; mkdir -p "$HOME/.ssh" && cat > "$HOME/.ssh/authorized_keys"',
