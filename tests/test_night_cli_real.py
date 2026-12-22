@@ -124,7 +124,7 @@ def test_rust_probe_requirement(tmp_path: Path, release_gate: bool, missing_file
         env["RAGON_NIGHT_CLI_PROBE"] = str(tmp_path / "night_cli_probe")
     target = (
         f"{Path(__file__).resolve()}::"
-        "test_night_every_cli_add_list_drop_round_trips_through_rust_automation_store[rust]"
+        "test_rust_automation_store_fails_on_broken_keys_in_automation_or_sidecar_toml"
     )
     result = subprocess.run(
         [sys.executable, "-m", "pytest", "-q", "-rs", "-p", "no:cacheprovider", target],
