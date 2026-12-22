@@ -1003,19 +1003,11 @@ impl DocumentUrls {
     /// A form destination the browser cannot be shown to reach: the gate refuses it.
     const UNRESOLVED: &str = "about:invalid";
 
-    /// Read a DevTools document node. An `about:` frame document (`srcdoc`, blank) has no
-    /// address to send to, so its parent's stands in; the browser reports its inherited base.
-    fn read(node: &Value, parent: Option<&Self>) -> Self {
+    /// Read the document URL and the base URL separately, including for embedded documents.
+    fn read(node: &Value) -> Self {
         let parse = |key: &str| node[key].as_str().and_then(|url| Url::parse(url).ok());
-        let url = parse("documentURL");
-        let url = match parent {
-            Some(parent) if url.as_ref().is_some_and(|url| url.scheme() == "about") => {
-                parent.url.clone()
-            }
-            _ => url,
-        };
         Self {
-            url,
+            url: parse("documentURL"),
             base: parse("baseURL"),
         }
     }
@@ -1951,7 +1943,7 @@ fn inspect_active_page(
             )
         })?;
 
-    let mut document = DocumentUrls::read(root, None);
+    let mut document = DocumentUrls::read(root);
     if document.url.is_none() {
         document.url = Url::parse(session.active_url()?).ok();
     }
@@ -1978,7 +1970,7 @@ fn inspect_active_page(
             )?;
             if let Some(node) = described.get("node").filter(|v| v.is_object()) {
                 // Which document holds this node is unknown, so nothing relative resolves in it.
-                builder.document = Rc::new(DocumentUrls::read(node, None));
+                builder.document = Rc::new(DocumentUrls::read(node));
                 builder.walk_scope(node);
             }
         }
@@ -2198,7 +2190,7 @@ impl<'a> InspectionBuilder<'a> {
             }
         }
         if let Some(content_doc) = node.get("contentDocument").filter(|v| v.is_object()) {
-            let inner = Rc::new(DocumentUrls::read(content_doc, Some(&self.document)));
+            let inner = Rc::new(DocumentUrls::read(content_doc));
             let outer = std::mem::replace(&mut self.document, inner);
             self.walk_scope(content_doc);
             self.document = outer;
@@ -7466,7 +7458,7 @@ mod tests {
                 &[],
                 "https://archive.example/base/save",
             ),
-            // The reverse, and an empty action, which ignores `<base>`: nothing is carried over.
+            // A relative action can also resolve back to the page's own site.
             (
                 json!({
                     "documentURL": "https://archive.example/embed/page",
@@ -7481,9 +7473,9 @@ mod tests {
                     "documentURL": "about:srcdoc",
                     "baseURL": "https://archive.example/base/",
                 }),
-                &[post],
+                &[("action", "save"), post],
                 &[],
-                page,
+                "https://archive.example/base/save",
             ),
         ];
         for (urls, form_attrs, save_attrs, target) in cases {
@@ -7570,6 +7562,55 @@ mod tests {
                 calls(&recorded, "Input.dispatchMouseEvent").is_empty(),
                 enabled
             );
+        }
+    }
+
+    #[test]
+    fn browser_user_rules_refuse_empty_actions_in_about_documents() {
+        let page = "https://notes.example/edit";
+        let post = ("method", "post");
+        for document_url in ["about:srcdoc", "about:blank"] {
+            for form_attrs in [&[post][..], &[("action", ""), post][..]] {
+                for enabled in [false, true] {
+                    let (rd, ad, state, recorded, _dir, channel, _turn) =
+                        mutation_fixture_with_rules(page, &[], true, &[], enabled);
+                    move_form_to_frame(
+                        state.lock().unwrap().current_page.as_mut().unwrap(),
+                        json!({"documentURL": document_url, "baseURL": page}),
+                        form_attrs,
+                        &[],
+                    );
+                    let save = ref_of(&rd, &ad, &channel, "button \"Save\"");
+                    let (result, prompts) = call_with_answers(
+                        &rd,
+                        &ad,
+                        &channel,
+                        "turn-1",
+                        "browser_click",
+                        json!({"ref": save, "element": "Save"}),
+                        |_| "once",
+                    );
+                    assert_eq!(
+                        result["result"]["isError"], enabled,
+                        "{document_url} {form_attrs:?}: {result}"
+                    );
+                    if enabled {
+                        assert!(prompts.is_empty(), "{prompts:?}");
+                        assert!(
+                            result.to_string().contains("not an allowed web address"),
+                            "{result}"
+                        );
+                    } else {
+                        assert_eq!(prompts.len(), 1, "{prompts:?}");
+                        assert!(prompts[0].contains(page), "{prompts:?}");
+                    }
+                    assert_eq!(
+                        calls(&recorded, "Input.dispatchMouseEvent").is_empty(),
+                        enabled
+                    );
+                    assert!(calls(&recorded, "Fetch.continueRequest").is_empty());
+                }
+            }
         }
     }
 
