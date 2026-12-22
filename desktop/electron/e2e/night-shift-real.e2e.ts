@@ -26,7 +26,7 @@ test("a chat queues a real Night Shift task and shows and applies its result", a
   }
 
   const gitEnv = { GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_TEMPLATE_DIR: "" };
-  const { page, home, close } = await open({
+  const { app, page, home, close } = await open({
     nightLauncher: launcher,
     env: gitEnv,
     prepare: (home) => {
@@ -57,7 +57,7 @@ test("a chat queues a real Night Shift task and shows and applies its result", a
     const codexHome = path.join(home, ".ragon");
     const tasks = path.join(codexHome, "night", "tasks");
     const thread = "Review the example";
-    await startWork(page, home, thread);
+    await startWork(app, page, home, thread);
     await expect(page.locator(".item.agent")).toHaveCount(1, { timeout: 15_000 });
     const turn = received(home).find((line) => line.method === "turn/start");
     expect(turn?.params?.threadId).toBeTruthy();
