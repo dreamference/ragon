@@ -8,7 +8,7 @@ import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { RpcClient } from "../../ui/src/rpc";
 import type { ServerNotification } from "../../ui/src/protocol/ServerNotification";
-import { SshProject } from "./ssh-project";
+import { SshProject, sshProjectTarget } from "./ssh-project";
 
 const folders: string[] = [];
 const folder = async (parent = os.tmpdir()) => {
@@ -26,6 +26,15 @@ it("keeps SSH execution disabled even if the project explicitly requests it", as
   for (const config of ["", "[features]\nremote_sessions = false\n"]) {
     await fs.writeFile(path.join(home, "config.toml"), config);
     await expect(project.open("unused-ssh", "fixture", "/project")).rejects.toThrow("SSH projects are disabled");
+  }
+});
+
+it("takes every alias OpenSSH does, never an option", () => {
+  for (const host of ["fixture", "_fixture", "gb10.lan", "a_b-c"]) {
+    expect(sshProjectTarget(host, "/project")).toEqual({ host, cwd: "/project" });
+  }
+  for (const host of ["-oProxyCommand=x", ".hidden", "user@host", "a b", ""]) {
+    expect(() => sshProjectTarget(host, "/project")).toThrow("Enter a host name");
   }
 });
 
