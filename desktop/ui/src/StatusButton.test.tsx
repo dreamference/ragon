@@ -166,6 +166,7 @@ describe("0.9.12 status switches", () => {
     const tip = host.querySelector(".context-ring")!.getAttribute("title")!;
     expect(tip).toContain("Images 1,500");
     expect(tip).toContain("Draft 210");
+    expect(tip.includes("Draft, images and effort reserve are estimates.")).toBe(enabled);
     if (enabled) {
       expect(menu.textContent).toContain("Next prompt estimate");
       expect(menu.textContent).toContain(`${n(1950)} of ${n(8192)} tokens (history 240 + draft 210 + images ${n(1500)} + effort reserve 0)`);

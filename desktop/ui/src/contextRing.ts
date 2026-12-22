@@ -4,6 +4,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { withPastes } from "./composer";
+import { NEXT_PROMPT_IN_STATUS } from "./releaseSwitches";
 import type { ThreadTokenUsage } from "./protocol/v2/ThreadTokenUsage";
 
 /** The pause after the last keystroke before the draft is recounted. */
@@ -58,6 +59,7 @@ export function ringTooltip(count: ContextCount): string {
   return [
     `Context: ${n(count.used)} of ${n(count.limit)} tokens (${count.percent}%)`,
     `History ${n(count.history)}`, `Draft ${n(count.draft)}`, `Images ${n(count.images)}`, `Effort reserve ${n(count.effort)}`,
+    ...(NEXT_PROMPT_IN_STATUS ? ["Draft, images and effort reserve are estimates."] : []),
   ].join("\n");
 }
 
