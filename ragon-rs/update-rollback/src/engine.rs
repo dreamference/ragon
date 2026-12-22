@@ -1,0 +1,567 @@
+use crate::files::{self, Change, Launch, Manifest};
+use crate::record::{Generation, Operation, Record, State, check_id};
+use crate::{Host, Layout, Result};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub(crate) const OFF: &str = "Update rollback is off ([features] update_rollback), so no previous version is kept. Nothing was changed.";
+pub(crate) const NOT_SET_UP: &str = "Update rollback is not set up on this machine, and this version cannot set it up yet. Nothing was changed.";
+
+/// Runs updates and rollbacks of one installation.
+pub struct Engine<'a, H: Host> {
+    pub layout: &'a Layout,
+    pub host: &'a mut H,
+    /// `[features] update_rollback`.
+    pub enabled: bool,
+}
+
+/// A new version, unpacked in `source`.
+pub struct Update<'a> {
+    pub id: &'a str,
+    pub version: &'a str,
+    pub source: &'a Path,
+    pub launch: Launch,
+    pub stores: BTreeMap<String, Vec<String>>,
+    /// Files outside the generations that the new version changes.
+    pub changes: Vec<Change>,
+    pub asked_by: &'a str,
+}
+
+/// What a rollback would do.
+#[derive(Clone, Debug)]
+pub struct Plan {
+    pub installed: Generation,
+    pub previous: Generation,
+    pub services: Vec<String>,
+    pub model_loads: bool,
+    pub needs_administrator: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// Nothing was unfinished.
+    Nothing,
+    /// The target is installed.
+    Done,
+    /// The version that was installed before is installed again, for this reason.
+    Returned(String),
+    /// The target is installed although it failed its check: the version before it was no better.
+    Unhealthy(String),
+}
+
+impl<H: Host> Engine<'_, H> {
+    /// Install a new version. Without a record the caller runs today's update instead.
+    pub fn update(&mut self, update: &Update) -> Result<Outcome> {
+        let _locks = self.lock()?;
+        let mut record = self.stable()?;
+        self.clean_up(&mut record);
+        check_id(update.id)?;
+        if self.layout.generation(update.id).exists() {
+            return Err(format!(
+                "the generation {} exists already; nothing was changed",
+                update.id
+            ));
+        }
+        files::manifest(self.layout, &record.installed)?;
+        let paths: Vec<PathBuf> = update
+            .changes
+            .iter()
+            .map(|change| change.path.clone())
+            .collect();
+        self.guard_space(files::tree_bytes(update.source)?, &paths, true)?;
+        self.host.guards()?;
+
+        let target = Generation {
+            id: update.id.into(),
+            version: update.version.into(),
+            manifest: String::new(),
+        };
+        self.claim(&mut record, Operation::Update, target, update.asked_by)?;
+        match self.prepare_update(&record, update, &paths) {
+            Ok(target) => record.target = Some(target),
+            Err(why) => return Err(self.abandon(record, &why)),
+        }
+        self.transact(record, Some(&update.changes))
+    }
+
+    fn prepare_update(
+        &self,
+        record: &Record,
+        update: &Update,
+        paths: &[PathBuf],
+    ) -> Result<Generation> {
+        files::preallocate(&self.layout.reserve(), self.layout.reserve_bytes)?;
+        files::save(&self.layout.saved(&record.installed.id), paths)?;
+        let target = files::build(
+            self.layout,
+            update.id,
+            update.version,
+            update.source,
+            &update.launch,
+            &update.stores,
+        )?;
+        self.check(&target)?;
+        Ok(target)
+    }
+
+    /// What a rollback would do, or why none is possible. Changes nothing.
+    pub fn plan(&self) -> Result<Plan> {
+        if !self.enabled {
+            return Err(OFF.into());
+        }
+        let record = self.stable()?;
+        let Some(previous) = record.previous else {
+            return Err(format!(
+                "There is no previous version to go back to: version {} is the only one kept. Nothing was changed.",
+                record.installed.version
+            ));
+        };
+        let manifest = self.check(&previous)?;
+        files::manifest(self.layout, &record.installed)?;
+        self.guard_space(
+            0,
+            &files::saved_paths(&self.layout.saved(&previous.id))?,
+            false,
+        )?;
+        self.host.guards()?;
+        Ok(Plan {
+            installed: record.installed,
+            previous,
+            services: self.host.services(),
+            model_loads: self.host.model_loads(&manifest.launch),
+            needs_administrator: self.host.needs_administrator(),
+        })
+    }
+
+    /// Go back one version, if both versions are still those of the confirmed `plan`.
+    pub fn rollback(&mut self, plan: &Plan, asked_by: &str) -> Result<Outcome> {
+        let _locks = self.lock()?;
+        let now = self.plan()?;
+        if (&now.installed, &now.previous) != (&plan.installed, &plan.previous) {
+            return Err(
+                "the installed version changed since the question; nothing was changed".into(),
+            );
+        }
+        let mut record = self.stable()?;
+        self.clean_up(&mut record);
+        record.was_healthy = self.host.healthy();
+        self.claim(
+            &mut record,
+            Operation::Rollback,
+            now.previous.clone(),
+            asked_by,
+        )?;
+        let prepared = files::preallocate(&self.layout.reserve(), self.layout.reserve_bytes)
+            .and_then(|()| files::saved_paths(&self.layout.saved(&now.previous.id)))
+            .and_then(|paths| files::save(&self.layout.saved(&now.installed.id), &paths));
+        if let Err(why) = prepared {
+            return Err(self.abandon(record, &why));
+        }
+        self.transact(record, None)
+    }
+
+    /// Finish or reverse what was interrupted.
+    pub fn resume(&mut self) -> Result<Outcome> {
+        let _locks = self.lock()?;
+        let mut record = match Record::read(self.layout) {
+            Ok(record) => record.ok_or(NOT_SET_UP)?,
+            Err(why) => {
+                self.host.alert(&why);
+                return Err(why);
+            }
+        };
+        let interrupted = "it was interrupted";
+        match record.state {
+            State::Stable => {
+                self.host.open();
+                self.clean_up(&mut record);
+                Ok(Outcome::Nothing)
+            }
+            State::Repair => Err(format!("the installation needs repair: {}", record.result)),
+            State::Claimed => {
+                let why = self.abandon(record, interrupted);
+                // Unless the record says so, the claim is still there.
+                self.stable()
+                    .map(|_| Outcome::Returned(interrupted.into()))
+                    .map_err(|_| why)
+            }
+            State::Held | State::Checking => {
+                if record.returning || record.operation == Some(Operation::Update) {
+                    return self.go_back(record, interrupted);
+                }
+                let target = target(&record);
+                if let Err(why) = self.check(&target) {
+                    return self.go_back(record, &why);
+                }
+                if record.retries == 0 {
+                    record.retries = 1;
+                    return self.transact(record, None);
+                }
+                let why = "it was interrupted twice";
+                if record.was_healthy {
+                    return self.go_back(record, why);
+                }
+                self.stay(record, why)
+            }
+        }
+    }
+
+    /// The transaction from HELD on (§7). `changes` belong to an update; a rollback restores the
+    /// copies saved for its target.
+    fn transact(&mut self, mut record: Record, changes: Option<&[Change]>) -> Result<Outcome> {
+        let target = target(&record);
+        record.state = State::Held;
+        self.write(&record)?;
+        if let Err(why) = self.host.hold() {
+            self.host.open();
+            return Err(self.abandon(record, &why));
+        }
+        // The stores are compared again now that nothing writes to them.
+        let stopped = self.host.stop().and_then(|()| self.check_stores(&target));
+        let manifest = match stopped {
+            Ok(manifest) => manifest,
+            Err(why) => return self.go_back(record, &why),
+        };
+        let reserve = self.layout.reserve();
+        let moved = match changes {
+            Some(changes) => changes
+                .iter()
+                .try_for_each(|change| files::with_room(&reserve, || files::apply(change))),
+            None => files::with_room(&reserve, || files::restore(&self.layout.saved(&target.id))),
+        };
+        if let Err(error) = moved {
+            let why = format!("a file outside the versions could not be written: {error}");
+            // An update still has every old copy to return to; a rollback has failed its restore (§3).
+            return if changes.is_some() {
+                self.go_back(record, &why)
+            } else {
+                self.repair(record, &why)
+            };
+        }
+        record.state = State::Checking;
+        self.write(&record)?;
+        match self.try_start(&target, &manifest) {
+            Ok(()) => self.commit(record, None),
+            Err(why) if record.operation == Some(Operation::Rollback) && !record.was_healthy => {
+                self.commit(record, Some(why))
+            }
+            Err(why) => self.go_back(record, &why),
+        }
+    }
+
+    fn try_start(&mut self, generation: &Generation, manifest: &Manifest) -> Result<()> {
+        self.host
+            .start(&self.layout.generation(&generation.id), &manifest.launch)?;
+        if self.host.healthy() {
+            Ok(())
+        } else {
+            Err(format!(
+                "version {} failed its health check",
+                generation.version
+            ))
+        }
+    }
+
+    fn commit(&mut self, mut record: Record, unhealthy: Option<String>) -> Result<Outcome> {
+        let new = target(&record);
+        let old = std::mem::replace(&mut record.installed, new);
+        let before = record.previous.take();
+        if record.operation == Some(Operation::Update) {
+            record
+                .leftovers
+                .extend(before.map(|generation| generation.id));
+            if self.enabled {
+                record.previous = Some(old);
+            } else {
+                record.leftovers.push(old.id);
+            }
+        } else {
+            record.leftovers.push(old.id);
+        }
+        record.activated = seconds();
+        record.result = if unhealthy.is_some() {
+            "unhealthy"
+        } else {
+            "done"
+        }
+        .into();
+        settle(&mut record);
+        self.write(&record)?;
+        self.host.open();
+        if let Some(why) = &unhealthy {
+            self.host.alert(&format!(
+                "version {} stays installed, but {why}",
+                record.installed.version
+            ));
+        }
+        self.clean_up(&mut record);
+        Ok(unhealthy.map_or(Outcome::Done, Outcome::Unhealthy))
+    }
+
+    /// Start the version that was installed before, with its files outside the generations.
+    fn go_back(&mut self, mut record: Record, why: &str) -> Result<Outcome> {
+        record.returning = true;
+        record.state = State::Held;
+        self.write(&record)?;
+        if let Err(error) = self.host.stop() {
+            return self.repair(
+                record,
+                &format!("{why}; then the services did not stop: {error}"),
+            );
+        }
+        let saved = self.layout.saved(&record.installed.id);
+        if let Err(error) = files::with_room(&self.layout.reserve(), || files::restore(&saved)) {
+            return self.repair(
+                record,
+                &format!("{why}; then a saved file could not be restored: {error}"),
+            );
+        }
+        let manifest = match files::manifest(self.layout, &record.installed) {
+            Ok(manifest) => manifest,
+            Err(error) => return self.repair(record, &format!("{why}; then {error}")),
+        };
+        let started = self.try_start(&record.installed.clone(), &manifest);
+        if record.operation == Some(Operation::Update) {
+            record.leftovers.push(target(&record).id);
+        }
+        record.result = format!("returned: {why}");
+        settle(&mut record);
+        self.write(&record)?;
+        self.host.open();
+        if let Err(error) = started {
+            self.host
+                .alert(&format!("went back because {why}, but {error}"));
+        }
+        self.clean_up(&mut record);
+        Ok(Outcome::Returned(why.into()))
+    }
+
+    /// An interrupted rollback from a version that was already broken ends on its target.
+    fn stay(&mut self, record: Record, why: &str) -> Result<Outcome> {
+        let target = target(&record);
+        if let Err(error) = self.host.stop() {
+            return self.repair(
+                record,
+                &format!("{why}; then the services did not stop: {error}"),
+            );
+        }
+        let saved = self.layout.saved(&target.id);
+        if let Err(error) = files::with_room(&self.layout.reserve(), || files::restore(&saved)) {
+            return self.repair(
+                record,
+                &format!("{why}; then a saved file could not be restored: {error}"),
+            );
+        }
+        let manifest = files::manifest(self.layout, &target)?;
+        let failed = self.try_start(&target, &manifest).err();
+        self.commit(record, failed)
+    }
+
+    /// Nothing was stopped or changed yet: drop the target. Returns the message.
+    fn abandon(&mut self, mut record: Record, why: &str) -> String {
+        if record.operation == Some(Operation::Update) {
+            record.leftovers.push(target(&record).id);
+        }
+        record.result = format!("not started: {why}");
+        settle(&mut record);
+        match self.write(&record) {
+            Ok(()) => self.clean_up(&mut record),
+            Err(error) => return format!("{why}; then {error}"),
+        }
+        format!(
+            "{why}. Version {} stays installed.",
+            record.installed.version
+        )
+    }
+
+    fn repair(&mut self, mut record: Record, why: &str) -> Result<Outcome> {
+        record.result = why.into();
+        settle(&mut record);
+        record.state = State::Repair;
+        self.host
+            .alert(&format!("the installation needs repair: {why}"));
+        self.write(&record)?;
+        Err(format!(
+            "the installation needs repair, and nothing was started: {why}"
+        ))
+    }
+
+    fn claim(
+        &mut self,
+        record: &mut Record,
+        operation: Operation,
+        target: Generation,
+        asked_by: &str,
+    ) -> Result<()> {
+        let now = seconds();
+        record.state = State::Claimed;
+        record.operation = Some(operation);
+        record.target = Some(target);
+        record.operation_id = format!("{now}-{}", std::process::id());
+        record.asked_by = asked_by.into();
+        record.retries = 0;
+        record.returning = false;
+        record.result.clear();
+        self.write(record)
+    }
+
+    fn write(&mut self, record: &Record) -> Result<()> {
+        let bytes = serde_json::to_vec_pretty(record).map_err(|error| error.to_string())?;
+        let path = self.layout.record();
+        files::with_room(&self.layout.reserve(), || {
+            self.host.write_record(&path, &bytes)
+        })
+        .map_err(|error| {
+            format!(
+                "the update record {} could not be written: {error}",
+                path.display()
+            )
+        })
+    }
+
+    /// Best effort: what cannot be deleted stays listed and is tried again by the next operation.
+    fn clean_up(&mut self, record: &mut Record) {
+        let _ = std::fs::remove_file(self.layout.reserve());
+        let kept = |id: &str| {
+            record.installed.id == id || record.previous.as_ref().is_some_and(|old| old.id == id)
+        };
+        let saved = std::fs::read_dir(self.layout.state.join("saved"));
+        for folder in saved.into_iter().flatten().flatten() {
+            let previous = record
+                .previous
+                .as_ref()
+                .is_some_and(|old| folder.file_name() == old.id.as_str());
+            if !previous {
+                let _ = files::remove_tree(&folder.path());
+            }
+        }
+        let before = record.leftovers.len();
+        let left: Vec<String> = record
+            .leftovers
+            .iter()
+            .filter(|id| !kept(id) && files::remove_tree(&self.layout.generation(id)).is_err())
+            .cloned()
+            .collect();
+        record.leftovers = left;
+        if record.leftovers.len() != before {
+            let _ = self.write(record);
+        }
+    }
+
+    fn lock(&self) -> Result<[files::Lock; 2]> {
+        // Never adopted: no folder to lock in, and nothing to protect.
+        if Record::read(self.layout).is_ok_and(|record| record.is_none()) {
+            return Err(if self.enabled { NOT_SET_UP } else { OFF }.into());
+        }
+        Ok([
+            files::lock(&self.layout.lock())?,
+            files::lock(&self.layout.install_lock)?,
+        ])
+    }
+
+    fn stable(&self) -> Result<Record> {
+        let record = Record::read(self.layout)?.ok_or(NOT_SET_UP)?;
+        match record.state {
+            State::Stable => Ok(record),
+            State::Repair => Err(format!("the installation needs repair: {}", record.result)),
+            _ => Err("an update or rollback is unfinished; run ragon-rescue --resume".into()),
+        }
+    }
+
+    /// Seal, hashes, data, images and models of a target.
+    fn check(&self, target: &Generation) -> Result<Manifest> {
+        let manifest = files::verify(self.layout, target)?;
+        for (name, id) in &manifest.launch.images {
+            if !self.host.image_present(id) {
+                return Err(format!(
+                    "the image {name} ({id}) of version {} is not on this machine",
+                    target.version
+                ));
+            }
+        }
+        manifest
+            .launch
+            .models
+            .iter()
+            .try_for_each(files::check_snapshot)?;
+        self.check_stores(target)?;
+        Ok(manifest)
+    }
+
+    fn check_stores(&self, target: &Generation) -> Result<Manifest> {
+        let manifest = files::manifest(self.layout, target)?;
+        for (name, format) in self.host.stores()? {
+            match manifest.stores.get(&name) {
+                None => {
+                    return Err(format!(
+                        "version {} does not know the store {name}",
+                        target.version
+                    ));
+                }
+                Some(formats) if !formats.contains(&format) => {
+                    return Err(format!(
+                        "version {} cannot read {name} in the format {format}",
+                        target.version
+                    ));
+                }
+                Some(_) => {}
+            }
+        }
+        Ok(manifest)
+    }
+
+    /// §4: every volume the operation writes to has room for the new generation, the saved copies
+    /// and the preallocated part.
+    fn guard_space(&self, generation: u64, changed: &[PathBuf], builds: bool) -> Result<()> {
+        let copies: u64 = changed
+            .iter()
+            .filter_map(|path| std::fs::metadata(path).ok())
+            .map(|data| data.len().next_multiple_of(4096))
+            .sum();
+        let needed = generation + copies + self.layout.reserve_bytes;
+        let mut volumes = vec![self.layout.state.as_path()];
+        volumes.extend(builds.then_some(self.layout.generations.as_path()));
+        volumes.extend(changed.iter().filter_map(|path| path.parent()));
+        for path in volumes {
+            let (name, free) = self.host.free_space(path).map_err(|error| {
+                format!(
+                    "the free space of {} cannot be read: {error}",
+                    path.display()
+                )
+            })?;
+            if free < needed {
+                return Err(format!(
+                    "Not enough room on {name}: {} needed, {} free. Nothing was changed.",
+                    megabytes(needed.div_ceil(1_000_000)),
+                    megabytes(free / 1_000_000)
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn megabytes(count: u64) -> String {
+    format!("{count} MB")
+}
+
+fn target(record: &Record) -> Generation {
+    record
+        .target
+        .clone()
+        .expect("Record::read and claim give every unfinished operation a target")
+}
+
+fn settle(record: &mut Record) {
+    record.state = State::Stable;
+    record.operation = None;
+    record.target = None;
+    record.returning = false;
+}
+
+fn seconds() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |time| time.as_secs())
+}
