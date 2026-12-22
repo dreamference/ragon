@@ -109,6 +109,20 @@ esac
                     block, rf'{re.escape(url)}", using: \w+\n\s+sha256 "{self.digests[name]}"'
                 )
 
+    def test_formula_marks_the_keg_as_managed(self):
+        result = self.publish()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        formula = base64.b64decode(self.read_payload()["content"]).decode()
+        self.assertIn('(libexec/".ragon-homebrew-managed").write', formula)
+        self.assertNotIn('[ "${1-}" = update ]', formula)
+
+    def test_formula_supplies_the_keg_code_index_as_a_default(self):
+        result = self.publish()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        formula = base64.b64decode(self.read_payload()["content"]).decode()
+        self.assertIn('if [ -z "${RAGON_CODE_BIN+x}" ]; then', formula)
+        self.assertIn('export RAGON_CODE_BIN=#{(libexec/"ragon-code").to_s.shellescape}', formula)
+
     def test_update_supplies_the_existing_formula_blob(self):
         self.env["TREE"] = '{"tree": [{"path": "Formula/ragon.rb", "sha": "old-blob"}]}'
         result = self.publish()

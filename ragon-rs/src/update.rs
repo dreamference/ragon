@@ -640,8 +640,18 @@ fn installed_app(install_dir: &Path) -> Option<(PathBuf, AppRecord)> {
     Some((file, record))
 }
 
-/// Runs `ragon update`.
+fn ensure_self_update_allowed(install_dir: &Path) -> anyhow::Result<()> {
+    if install_dir.join(".ragon-homebrew-managed").is_file() {
+        bail!("Update this installation with brew upgrade dreamference/tap/ragon.");
+    }
+    Ok(())
+}
+
+/// Runs `ragon update` after the CLI has parsed the subcommand.
 pub async fn run() -> anyhow::Result<()> {
+    // The marker is beside the real executable, even when it was launched through a symlink.
+    let (install_dir, _) = resolve_launcher_exe()?;
+    ensure_self_update_allowed(&install_dir)?;
     update_release().await?;
     // An already-current release must also retry a deferred or failed migration.
     #[cfg(target_os = "linux")]
@@ -2100,6 +2110,16 @@ pub fn sweep_old_in(dir: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn homebrew_owns_updates_only_when_its_marker_is_present() {
+        let keg = tempfile::tempdir().unwrap();
+        assert!(ensure_self_update_allowed(keg.path()).is_ok());
+
+        std::fs::write(keg.path().join(".ragon-homebrew-managed"), b"").unwrap();
+        let err = ensure_self_update_allowed(keg.path()).unwrap_err();
+        assert!(err.to_string().contains("brew upgrade dreamference/tap/ragon"));
+    }
 
     #[test]
     fn the_plugin_mirror_is_staged_beside_the_install_folder_and_moved_into_place() {
