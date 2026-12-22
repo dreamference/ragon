@@ -2,9 +2,9 @@ name: Pinned engine host tests
 
 on:
   push:
-    paths: [ragon-engine, .gitmodules, .github/workflows/engine-ctest.yml, scripts/engine_host_ctest.sh]
+    paths: [ragon-engine, dreamference/hardware/model_matrix_registry.py, .gitmodules, .github/workflows/engine-ctest.yml, scripts/engine_host_ctest.sh]
   pull_request:
-    paths: [ragon-engine, .gitmodules, .github/workflows/engine-ctest.yml, scripts/engine_host_ctest.sh]
+    paths: [ragon-engine, dreamference/hardware/model_matrix_registry.py, .gitmodules, .github/workflows/engine-ctest.yml, scripts/engine_host_ctest.sh]
   workflow_dispatch:
 
 permissions:
@@ -28,3 +28,12 @@ jobs:
           sudo apt-get install -y --no-install-recommends cuda-nvcc-13-0 cuda-cudart-dev-13-0 cuda-nvtx-13-0 cuda-driver-dev-13-0 libnvjpeg-dev-13-0 nlohmann-json3-dev libicu-dev libpcre2-dev libpng-dev libwebp-dev libjpeg-dev ninja-build
       - name: Build and run the pinned host tests
         run: bash scripts/engine_host_ctest.sh ragon-engine "$RUNNER_TEMP/engine-check"
+      - name: Test the shipped image revision when it differs from the submodule
+        run: |
+          image_commit=$(python3 -c 'from dreamference.hardware.model_matrix_registry import QWEN38_RAGON_ENGINE_COMMIT; print(QWEN38_RAGON_ENGINE_COMMIT)')
+          [[ "$image_commit" =~ ^[0-9a-f]{40}$ ]]
+          if [[ "$image_commit" != "$(git -C ragon-engine rev-parse HEAD)" ]]; then
+            git -C ragon-engine fetch --depth 1 origin "$image_commit"
+            git -C ragon-engine checkout --detach "$image_commit"
+            bash scripts/engine_host_ctest.sh ragon-engine "$RUNNER_TEMP/image-check"
+          fi
