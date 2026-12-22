@@ -128,4 +128,8 @@ describe("the look", () => {
     expect(rules).toMatch(/\.work:has\(> \.page\) > \.thread-pane > :not\(\.bar\):not\(\.toasts\) \{ display: none; \}/);
     expect(rules).toMatch(/\.thread-pane > \.bar \{[^}]*grid-row: 1;/);
   });
+  it("sizes the answers' files dialog only: the header's Files button shares its class", () => {
+    expect(rules).toMatch(/\.dialog\.ask-files \{[^}]*width: min\(640px/);
+    expect(rules).not.toMatch(/(^|[}\n,])\s*\.ask-files\s*[{,]/);
+  });
 });
