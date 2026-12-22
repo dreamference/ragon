@@ -269,7 +269,7 @@ def test_windows_stage_index_describes_values_and_scales(tmp_path, monkeypatch):
     ],
 )
 def test_windows_pack_check_rejects_a_malformed_scale(tmp_path, monkeypatch, name, value):
-    from safetensors.torch import load_file, save_file
+    from safetensors.torch import load, save_file
 
     config(tmp_path, monkeypatch)
     checkpoint(tmp_path / "checkpoint")
@@ -279,7 +279,8 @@ def test_windows_pack_check_rejects_a_malformed_scale(tmp_path, monkeypatch, nam
     pack.check(1)
     index = json.loads((destination / "stage-1.index.json").read_bytes())
     shard = destination / index["tensors"][name]["file"]
-    tensors = load_file(shard)
+    # Read, not mapped: the test writes this file again.
+    tensors = load(shard.read_bytes())
     tensors[name].view(-1)[0] = value
     save_file(tensors, shard)
     with pytest.raises(ValueError, match="malformed scale"):
