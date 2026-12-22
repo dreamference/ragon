@@ -27,6 +27,7 @@ import os
 import ssl
 import subprocess
 import threading
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -218,6 +219,7 @@ class Primary:
         oauth.control_watch = AccountsControlWatch(oauth, audit=audit)
         oauth.routes.update(oauth.control_watch.routes())
         self.tokens = {}
+        self.owner_token_set = {}
         for who, password in (
             ("admin", "admin-pass-1"),
             ("owner", "owner-pass-2"),
@@ -232,6 +234,8 @@ class Primary:
             )
             assert status == 200
             self.tokens[who] = tokens["access_token"]
+            if who == "owner":
+                self.owner_token_set = tokens
         self.httpd = AccountsService.server(oauth, port=0)
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
 
@@ -681,10 +685,15 @@ def paired_client_environment(home, primary):
                 "active": "test-primary",
                 "entries": {
                     "test-primary": {
+                        "auth_mode": "chatgpt",
                         "tokens": {
-                            "access_token": primary.tokens["owner"],
+                            **{
+                                key: primary.owner_token_set[key]
+                                for key in ("id_token", "access_token", "refresh_token")
+                            },
                             "account_id": primary.ids["owner"],
-                        }
+                        },
+                        "last_refresh": datetime.now(UTC).isoformat(),
                     }
                 },
             }
@@ -714,7 +723,7 @@ async def revoke_paired_host(relay, host, server_id):
     status, _, writer = await host.upgrade()
     writer.close()
     await writer.wait_closed()
-    assert status in (401, 403, 404)  # The revoked device cannot link again.
+    assert status == 404  # The device no longer has a registered host.
 
 
 async def prove_paired_host(binary, tmp_path, enabled):
@@ -782,8 +791,8 @@ def test_installed_remote_session_pairs_and_revokes_a_host(tmp_path, enabled):
     binary = os.environ.get("RAGON_BIN")
     if os.environ.get("RAGON_REQUIRE_PAIRED_SESSION") == "1":
         assert binary and Path(binary).is_file()
+    elif not binary or not Path(binary).is_file():
+        pytest.skip("set RAGON_BIN to the installed release client")
     else:
-        if not binary or not Path(binary).is_file():
-            pytest.skip("set RAGON_BIN to the installed release client")
         pytest.importorskip("pexpect")
     asyncio.run(asyncio.wait_for(prove_paired_host(binary, tmp_path, enabled), 90))
