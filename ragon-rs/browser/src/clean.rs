@@ -1034,42 +1034,109 @@ IFS= read -r -d '' request <&3
         .unwrap();
 
         fs::write(&config, "[features]\nbrowser_airgap_layers = true\n").unwrap();
-        for mode in [Mode::Headless, Mode::Headed] {
+        for (mode, reused) in [
+            (Mode::Headless, false),
+            (Mode::Headed, true),
+            (Mode::Headless, true),
+        ] {
             launch(mode);
             let args = fs::read_to_string(&captured_args).unwrap();
-            for arg in [
+            // Spelled out here, not read from the launcher's list, so that a dropped or
+            // changed switch fails.
+            let mut expected = vec![
                 "--disable-background-networking",
                 "--disable-component-update",
-                "--disable-crashpad-for-testing",
-                "--disable-variations-seed-fetch",
-                "--metrics-recording-only",
+                "--disable-features=AimEnabled,AutofillServerCommunication,NetworkTimeServiceQuerying,MediaRouter,Translate,OptimizationHints,DialMediaRouteProvider,InterestFeedContentSuggestions,CertificateTransparencyComponentUpdater,DnsOverHttps,AsyncDns",
                 "--blink-settings=dnsPrefetchingEnabled=false",
+                "--translate-script-url=about:blank",
+                "--metrics-recording-only",
+                "--disable-field-trial-config",
+                "--disable-variations-seed-fetch",
+                "--disable-domain-reliability",
+                "--disable-client-side-phishing-detection",
+                "--safebrowsing-disable-auto-update",
+                "--no-pings",
+                "--disable-sync",
                 "--disable-quic",
                 "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
-            ] {
-                assert!(args.lines().any(|actual| actual == arg), "{arg} missing");
+                "--disable-crashpad-for-testing",
+            ];
+            if mode == Mode::Headless {
+                expected.push("--headless");
             }
-            assert_eq!(
-                args.lines().any(|arg| arg == "--headless"),
-                mode == Mode::Headless
-            );
-            assert_eq!(captured_preferences()["translate"]["enabled"], false);
+            let added: Vec<_> = args
+                .lines()
+                .filter(|arg| !default_args.lines().any(|default| default == *arg))
+                .collect();
+            assert_eq!(added, expected);
+            assert!(default_args.lines().all(|arg| args.lines().any(|a| a == arg)));
 
-            let local_state: Value =
+            let mut preferences = json!({
+                "credentials_enable_service": false,
+                "credentials_enable_autosignin": false,
+                "profile": {"password_manager_enabled": false},
+                "autofill": {"profile_enabled": false, "credit_card_enabled": false},
+                "translate": {"enabled": false},
+                "signin": {"allowed": false, "allowed_on_next_startup": false},
+                "session": {"restore_on_startup": 5},
+                "pinned_tabs": [],
+                "net": {"network_prediction_options": 2},
+            });
+            let mut local_state = json!({
+                "dns_over_https": {"mode": "off"},
+                "variations_restrictions_by_policy": 2,
+                "variations_compressed_seed": "",
+                "variations_safe_compressed_seed": "",
+                "was": {"restarted": false},
+                "user_experience_metrics": {"reporting_enabled": false},
+            });
+            if reused {
+                // Settings the launcher does not own survive.
+                preferences["profile"]["name"] = "Agent".into();
+                preferences["session"]["startup_urls"] = json!(["https://example.test/"]);
+                local_state["was"]["kept"] = true.into();
+            }
+            assert_eq!(captured_preferences(), preferences);
+
+            let captured: Value =
                 serde_json::from_slice(&fs::read(scratch.0.join("chromium-local-state")).unwrap())
                     .unwrap();
-            assert_eq!(local_state["variations_restrictions_by_policy"], 2);
-            assert_eq!(local_state["variations_compressed_seed"], "");
-            assert_eq!(local_state["variations_safe_compressed_seed"], "");
-            assert_eq!(local_state["dns_over_https"]["mode"], "off");
+            assert_eq!(captured, local_state);
 
-            // Seed the next launch with persisted opt-ins, regular and safe variations, and consent.
+            // The next launch reuses a profile with every setting turned on, as Chromium or a
+            // person could leave it: session restore, pinned tabs, metrics and stored seeds.
             fs::write(
                 suppressed_profile.join("Default/Preferences"),
-                r#"{"translate":{"enabled":true}}"#,
+                json!({
+                    "credentials_enable_service": true,
+                    "credentials_enable_autosignin": true,
+                    "profile": {"password_manager_enabled": true, "name": "Agent"},
+                    "autofill": {"profile_enabled": true, "credit_card_enabled": true},
+                    "translate": {"enabled": true},
+                    "signin": {"allowed": true, "allowed_on_next_startup": true},
+                    "session": {
+                        "restore_on_startup": 1,
+                        "startup_urls": ["https://example.test/"],
+                    },
+                    "pinned_tabs": [{"url": "https://example.test/"}],
+                    "net": {"network_prediction_options": 0},
+                })
+                .to_string(),
             )
             .unwrap();
-            fs::write(suppressed_profile.join("Local State"), r#"{"variations_compressed_seed":"regular","variations_safe_compressed_seed":"safe"}"#).unwrap();
+            fs::write(
+                suppressed_profile.join("Local State"),
+                json!({
+                    "dns_over_https": {"mode": "secure"},
+                    "variations_restrictions_by_policy": 0,
+                    "variations_compressed_seed": "regular",
+                    "variations_safe_compressed_seed": "safe",
+                    "was": {"restarted": true, "kept": true},
+                    "user_experience_metrics": {"reporting_enabled": true},
+                })
+                .to_string(),
+            )
+            .unwrap();
             fs::write(suppressed_profile.join("Consent To Send Stats"), "").unwrap();
         }
 
