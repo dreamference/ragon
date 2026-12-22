@@ -106,6 +106,9 @@ nav:
           - How to contribute: community/contributing.md
   - Terminal agent:
       - Overview: terminal/overview.md
+      - Control:
+          - Permissions and sandbox: terminal/permissions.md
+          - Hooks: terminal/hooks.md
       - Use:
           - Commands and flags: terminal/commands.md
           - Memories: terminal/memories.md
