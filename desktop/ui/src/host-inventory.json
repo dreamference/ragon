@@ -319,6 +319,9 @@
   "recall/prune": {
    "ide": "none"
   },
+  "remote-sessions": {
+   "ide": "none"
+  },
   "recall/write": {
    "ide": "none"
   },
