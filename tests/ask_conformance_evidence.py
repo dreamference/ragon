@@ -107,6 +107,11 @@ def _items(get: Callable[[str], Any], path: str) -> list[dict[str, Any]]:
             return found
 
 
+def reference_ids(get: Callable[[str], Any]) -> set[str]:
+    """Read the complete Ask reference from the install under test."""
+    return {item["id"] for item in _items(get, "/assistant/reference")}
+
+
 def _named(items: list[dict[str, Any]], key: str, facts: tuple[str, ...]) -> dict[str, Any]:
     return {str(item[key]): {name: item.get(name) for name in facts} for item in items}
 

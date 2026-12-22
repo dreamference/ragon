@@ -13,6 +13,7 @@ import sys
 import threading
 from pathlib import Path
 from typing import ClassVar
+from urllib.error import HTTPError
 
 import ask_conformance_evidence as evidence
 import pytest
@@ -1068,3 +1069,44 @@ def test_a_node_that_changes_mode_during_the_run_ends_it_without_that_row(
     with pytest.raises(RUN["ModeMismatchError"]):
         rows.extend(run.rows())
     assert not rows and len(driven) == driven_first
+
+
+@pytest.mark.parametrize(
+    ("target", "refusal"),
+    [
+        ("absent", None),
+        ("legacy", None),
+        ("present", "setup not staged: the install under test registers the Models control"),
+        ("denied", "setup not staged: the install's reference could not be read"),
+        ("missing_page", "setup not staged: the install's reference could not be read"),
+    ],
+)
+def test_row_34_checks_the_target_install_reference(tmp_path, monkeypatch, target, refusal):
+    run, _ = make_run(tmp_path, monkeypatch)
+    picker = "main-model.set.modelName"
+    published = Path(__file__).parent / "data/ask_conformance/reference_ids.json"
+    assert picker in json.loads(published.read_text(encoding="utf-8"))["controls"]
+    get = run.get
+
+    def read(path):
+        match path:
+            case "/assistant/reference":
+                if target in {"legacy", "denied"}:
+                    raise HTTPError(path, 404 if target == "legacy" else 403, "", None, None)
+                return {
+                    "items": [{"id": "main-model.set"}],
+                    "nextPageToken": "next" if target != "absent" else None,
+                }
+            case "/assistant/reference?pageToken=next":
+                if target == "missing_page":
+                    raise HTTPError(path, 404, "", None, None)
+                return {"items": [{"id": picker}], "nextPageToken": None}
+            case _:
+                return get(path)
+
+    driven = []
+    monkeypatch.setattr(run, "get", read)
+    monkeypatch.setattr(run, "attempt", lambda command: driven.append(command["id"]) or {})
+    result = run.row(CASES["34"], "plain")
+    assert result.get("driver_error") == refusal
+    assert driven == (["34"] if refusal is None else [])

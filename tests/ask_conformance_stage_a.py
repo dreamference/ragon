@@ -25,6 +25,7 @@ PROBE_TIMEOUT = "probe_timeout_second"
 # The Models control is the product's, not the node's: once the reference carries it, every
 # node has it; until then `plan` names the gap.
 MODELS = "models_control"
+MODELS_ABSENT = "models_control_absent"
 # A real second node, which the rig makes (ask_conformance_node.py --member-admin), answers its
 # status read with the failed backup this part records in its home.
 BACKUP_FAILED = "backup_failed_second"
@@ -35,7 +36,7 @@ MADE = frozenset({FORGE_OFF, FORGE_ON, PROBE_TIMEOUT, MODELS, BACKUP_FAILED})
 
 REFERENCE_IDS = Path(__file__).resolve().parent / "data" / "ask_conformance" / "reference_ids.json"
 # The Models page's control the row navigates to (bindings.json: models.model-name).
-MODELS_CONTROL = "main-model.set."
+MODELS_CONTROL = "main-model.set.modelName"
 NO_MEMBER = (
     "backup_failed_second needs a second node that answers its status read: the rig made none "
     "(rebuild the node with ask_conformance_node.py --member-admin)"
@@ -63,7 +64,7 @@ ENABLED = "enabled"
 def _models_control() -> bool:
     """Whether the published reference ids carry the Models page's model control."""
     ids = json.loads(REFERENCE_IDS.read_text(encoding="utf-8"))
-    return any(str(control).startswith(MODELS_CONTROL) for control in ids["controls"])
+    return MODELS_CONTROL in ids["controls"]
 
 
 def gaps(case: dict[str, Any]) -> str | None:

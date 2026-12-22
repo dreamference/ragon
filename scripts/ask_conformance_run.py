@@ -33,11 +33,12 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
-import time
 from collections.abc import Callable, Iterator
+from http import HTTPStatus
 from pathlib import Path
 from typing import Any
 
@@ -46,7 +47,9 @@ sys.path[:0] = [str(ROOT / "tests"), str(ROOT)]
 
 import ask_conformance as conformance  # noqa: E402 (the judge lives with the tests)
 import ask_conformance_evidence as evidence  # noqa: E402
+import ask_conformance_stage_a as stage_a  # noqa: E402
 import ask_conformance_staging as staging  # noqa: E402
+
 
 # Checked against the node unless staging sets it (ask_conformance_stage_a writes the switch).
 # A cold forge.on pulls the pinned image (up to 1800 s) then waits for readiness: the budget covers
@@ -112,7 +115,22 @@ def complete(cases: list[dict[str, Any]], values: dict[str, Any]) -> dict[str, A
     return {name: values.get(name, UNSEEDED + name[1:]) for name in named} | values
 
 
-def blocked(case: dict[str, Any], forge: str, two_sessions: bool = True) -> str | None:
+def models_registered(get: Callable[[str], Any]) -> bool | None:
+    """Whether the target install exposes the picker, or None if its reference is unreadable."""
+    try:
+        return stage_a.MODELS_CONTROL in evidence.reference_ids(get)
+    except urllib.error.HTTPError as error:
+        # A missing route on an older install is different from a failed page of a reference.
+        if error.code == HTTPStatus.NOT_FOUND and not urllib.parse.urlsplit(error.url).query:
+            return False
+        return None
+    except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException):
+        return None
+
+
+def blocked(
+    case: dict[str, Any], forge: str, two_sessions: bool = True, models: bool | None = None
+) -> str | None:
     """Why this row's setup cannot be made on this node, or None."""
     tags = set(case["setup"])
     if DEMOTION_ROWS & tags and not two_sessions:
@@ -123,15 +141,21 @@ def blocked(case: dict[str, Any], forge: str, two_sessions: bool = True) -> str 
     for tag in tags & set(FORGE) - made:
         if FORGE[tag] != forge:
             return f"setup not staged: {tag}"
+    if stage_a.MODELS_ABSENT in tags:
+        if models is None:
+            return "setup not staged: the install's reference could not be read"
+        if models:
+            return "setup not staged: the install under test registers the Models control"
     why = staging.plan({**case, "setup": sorted(tags - set(FORGE))})
     return f"setup not staged: {why}" if why else None
 
 
 def unstaged(
-    case: dict[str, Any], values: dict[str, Any], forge: str, two_sessions: bool = True
+    case: dict[str, Any], values: dict[str, Any], forge: str,
+    two_sessions: bool = True, models: bool | None = None,
 ) -> str | None:
     """Why this row cannot be run on this node, or None."""
-    if why := blocked(case, forge, two_sessions):
+    if why := blocked(case, forge, two_sessions, models):
         return why
     row = conformance.case_values(case, values)
     named = re.findall(r"\$[a-z_]+", json.dumps(case))
@@ -492,7 +516,10 @@ class Run:
             two = self.page_token != self.token
             forge = self.state()["forge"]["service"]
             values = self.values
-            if not blocked(case, forge, two):
+            models = (
+                models_registered(self.get) if stage_a.MODELS_ABSENT in case["setup"] else None
+            )
+            if not blocked(case, forge, two, models):
                 # Before the attempt reads anything, so none of it counts as the box's doing.
                 try:
                     values = values | staging.stage(self.options.home, case, values)
@@ -500,7 +527,7 @@ class Run:
                     return {"driver_error": f"setup not staged: {why}"}
                 if why := self.forge_not_followed(case):
                     return {"driver_error": f"setup not staged: {why}"}
-            why = unstaged(case, values, forge, two)
+            why = unstaged(case, values, forge, two, models)
             if why:
                 return {"driver_error": why}
             # A reset makes new values, so the command is filled here.

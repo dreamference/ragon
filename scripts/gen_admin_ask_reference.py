@@ -253,6 +253,7 @@ def _undo(
 # Actions of the group's membership that run on the primary whichever node the page has selected; the node
 # they act on is their `name` input (removing a node unpairs it on both sides from the primary).
 PRIMARY_ACTIONS: Final[frozenset[str]] = frozenset({"node.remove"})
+MODEL_PICKER_ACTION: Final = "main-model.set"
 
 
 def _scope(action: str) -> str:
@@ -275,7 +276,9 @@ def _field_help(field: str, helps: dict[str, str]) -> str:
     return helps.get(field) or helps.get(snake) or helps.get(field.replace("-", "_")) or ""
 
 
-def _not_proposable(entry: dict[str, Any], controls: list[str]) -> str | None:
+def _not_proposable(action: str, entry: dict[str, Any], controls: list[str]) -> str | None:
+    if action == MODEL_PICKER_ACTION and controls:
+        return "Ask can link to the picker; administrators change the model on the Models page"
     if entry["risk"] == READ and not entry.get("when"):
         return "read-only: the box explains or links, there is nothing to confirm"
     if entry.get("planned"):
@@ -317,7 +320,7 @@ def generate() -> str:
         helps = _cli_help(by_path.get(cli_path))
         controls = sorted(controls_of.get(action, []))
         operation = operations.get(action)
-        reason = _not_proposable(entry, controls)
+        reason = _not_proposable(action, entry, controls)
         if operation is None and reason is None:
             reason = "no named operation in the Admin REST API"
         row: dict[str, Any] = {

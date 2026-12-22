@@ -31,24 +31,17 @@ def test_every_name_a_case_uses_is_bound_and_no_binding_is_left_over():
     assert used == set(BOUND)
 
 
-# The box lands on a control. This one names none in this reference: the Models page has no control
-# (row 33 cannot pass until it registers one). The Keys page registers its own control now.
-NO_CONTROL = {"models.model-name": "actions"}
-
-
-def test_every_binding_is_one_control_of_the_reference_but_the_two_it_lacks():
+def test_every_binding_is_one_control_of_the_reference():
     ids = reference()
     for name, bound in BOUND.items():
-        kind = NO_CONTROL.get(name, "controls")
-        assert ids[kind].count(bound) == 1, f"{name}: {bound} is not one of the {kind}"
-        if name in NO_CONTROL:
-            assert bound not in ids["controls"], f"{name} has a control now: bind to it"
+        assert ids["controls"].count(bound) == 1, f"{name}: {bound} is not one of the controls"
     assert len(set(BOUND.values())) == len(BOUND)
 
 
 def test_the_loaded_cases_carry_reference_ids():
     named = {case["id"]: case["expect"] for case in load_cases()}
     assert named["17"]["target"] == "node.user.invite.role"
+    assert named["33"]["target"] == "main-model.set.modelName"
     assert named["05"]["evidence"] == ["fact.dashboard.memory"]
 
 

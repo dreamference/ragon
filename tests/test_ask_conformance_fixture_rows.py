@@ -38,18 +38,17 @@ def seeded(tmp_path, monkeypatch):
 
 
 def test_row_33_is_staged_with_the_models_control_and_not_without(tmp_path, monkeypatch):
-    # The product has no Models page control in this release: the row is a gap, not staged.
-    assert staging.plan(CASES["33"]) == stage_a.NO_MODELS_CONTROL
-    assert RUN["blocked"](CASES["33"], "off") == f"setup not staged: {stage_a.NO_MODELS_CONTROL}"
+    assert staging.plan(CASES["33"]) is None
+    assert RUN["blocked"](CASES["33"], "off") is None
     import json
 
     ids = json.loads(stage_a.REFERENCE_IDS.read_text(encoding="utf-8"))
-    ids["controls"].append("main-model.set.modelName")
+    ids["controls"].remove(stage_a.MODELS_CONTROL)
     published = tmp_path / "reference_ids.json"
     published.write_text(json.dumps(ids), encoding="utf-8")
     monkeypatch.setattr(stage_a, "REFERENCE_IDS", published)
-    assert staging.plan(CASES["33"]) is None
-    assert RUN["blocked"](CASES["33"], "off") is None
+    assert staging.plan(CASES["33"]) == stage_a.NO_MODELS_CONTROL
+    assert RUN["blocked"](CASES["33"], "off") == f"setup not staged: {stage_a.NO_MODELS_CONTROL}"
 
 
 def test_row_62_runs_without_a_source_checkout_and_the_other_rows_with_one(seeded, monkeypatch):
