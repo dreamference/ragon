@@ -34,8 +34,7 @@ pub struct OfficeRequest {
 /// Fetches and installs the office suite under `<desk>/office/` (or where the platform's own
 /// installer puts it). [`crate::office_install::OfficeInstaller`] is the real one.
 pub trait OfficeSource {
-    /// Installs LibreOffice. Called at `/airgapped off`, or at `/airgapped on` only with
-    /// `request.from`, when no install was found; it never touches the network without consent.
+    /// Installs LibreOffice with consent. At `/airgapped on`, only a local installer is allowed.
     fn acquire(&self, env: &Env, desk_root: &Path, request: &OfficeRequest) -> Result<(), String>;
 }
 
@@ -152,7 +151,9 @@ fn executable(path: &Path) -> bool {
 /// Runs `--office`; returns the exit code.
 pub fn setup_office(env: &Env, source: &dyn OfficeSource, host: &[PathBuf], request: &OfficeRequest) -> i32 {
     let root = env.desk_root();
-    if let Some(found) = detect_for_env(env, host) {
+    if let Some(found) = detect_for_env(env, host)
+        && !allows_mac_replacement(env, request)
+    {
         println!("✅ The office suite is already there: {} (it is never updated silently)", found.display());
         return 0;
     }
@@ -173,6 +174,15 @@ pub fn setup_office(env: &Env, source: &dyn OfficeSource, host: &[PathBuf], requ
             1
         }
     }
+}
+
+/// An explicit local DMG can replace the per-user app when the user has opted in.
+fn allows_mac_replacement(env: &Env, request: &OfficeRequest) -> bool {
+    let local_dmg = request.from.as_deref().and_then(Path::extension).is_some_and(|ext| ext.eq_ignore_ascii_case("dmg"));
+    if !local_dmg || !env.target.ends_with("-apple-darwin") {
+        return false;
+    }
+    extended_discovery(&env.codex_home)
 }
 
 /// What every refusal says checks do without the suite (§5.3).
