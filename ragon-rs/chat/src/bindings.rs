@@ -902,6 +902,51 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn a_pairing_code_is_six_characters_of_the_unambiguous_alphabet() {
+        assert!(looks_like_code("ABC234"));
+        assert!(looks_like_code("  ABC234\n"));
+        assert!(!looks_like_code("ABC23"));
+        assert!(!looks_like_code("ABC2345"));
+        assert!(!looks_like_code("abc234"));
+        for bad in ["ABCDE0", "ABCDE1", "ABCDEI", "ABCDEL", "ABCDEO"] {
+            assert!(!looks_like_code(bad), "{bad}");
+        }
+        assert!(!looks_like_code("ÅBC234"));
+        assert!(!looks_like_code(""));
+    }
+
+    #[test]
+    fn the_home_and_node_name_come_from_the_chat_folder() {
+        assert_eq!(home_of(Path::new("/h/u/.ragon/chat")), PathBuf::from("/h/u"));
+        assert_eq!(home_of(Path::new("chat")), PathBuf::new());
+        let dir = dir();
+        assert_eq!(node_name(&dir), "this node");
+        std::fs::write(dir.join("primary.json"), "not json").unwrap();
+        assert_eq!(node_name(&dir), "this node");
+        std::fs::write(dir.join("primary.json"), r#"{"node": 5}"#).unwrap();
+        assert_eq!(node_name(&dir), "this node");
+        std::fs::write(dir.join("primary.json"), r#"{"node": "studio"}"#).unwrap();
+        assert_eq!(node_name(&dir), "studio");
+    }
+
+    #[test]
+    fn chats_and_identities_are_listed_per_key_and_per_kind() {
+        let mut bindings = Bindings::default();
+        let b = |user: &str, key: &str, chat: &str| Binding { username: user.into(), key: key.into(), chat: chat.into() };
+        bindings.bind("telegram", "1", b("ada", "k1", "telegram:1"));
+        bindings.bind("matrix", "@a:x", b("ada", "k1", "matrix:!r"));
+        bindings.bind("telegram", "2", b("bob", "k2", "telegram:2"));
+        let mut chats = bindings.chats_of_key("k1");
+        chats.sort();
+        assert_eq!(chats, vec!["matrix:!r".to_string(), "telegram:1".to_string()]);
+        assert!(bindings.chats_of_key("none").is_empty());
+        let mut ids = bindings.identities("telegram");
+        ids.sort();
+        assert_eq!(ids, vec!["1".to_string(), "2".to_string()]);
+        assert_eq!(bindings.identities("tele"), Vec::<String>::new());
+    }
+
     #[cfg(unix)]
     #[test]
     fn the_strict_read_refuses_a_symlinked_or_oversize_bindings_file() {
@@ -913,6 +958,59 @@ mod tests {
         std::fs::remove_file(path(&dir)).unwrap();
         std::fs::write(path(&dir), vec![b' '; MAX_BINDINGS + 1]).unwrap();
         assert!(Bindings::try_load(&dir).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_stale_writer_replaces_the_complete_binding_for_the_id_it_changed() {
+        let dir = dir();
+        let mut seed = Bindings::default();
+        seed.bind("telegram", "1", bound("telegram:1"));
+        seed.bind("telegram", "2", bound("telegram:2"));
+        seed.save(&dir).unwrap();
+        let mut first = Bindings::try_load(&dir).unwrap();
+        let mut stale = Bindings::try_load(&dir).unwrap();
+        let first_conflict = Binding {
+            username: "test-first".into(),
+            key: "fixture-first".into(),
+            chat: "telegram:11".into(),
+        };
+        let first_only = Binding {
+            username: "test-first-only".into(),
+            key: "fixture-first-only".into(),
+            chat: "telegram:22".into(),
+        };
+        let winner = Binding {
+            username: "test-stale".into(),
+            key: "fixture-stale".into(),
+            chat: "telegram:33".into(),
+        };
+
+        first.bind("telegram", "1", first_conflict);
+        first.bind("telegram", "2", first_only.clone());
+        first.save(&dir).unwrap();
+        stale.bind("telegram", "1", winner.clone());
+        stale.save(&dir).unwrap();
+
+        let merged = Bindings::try_load(&dir).unwrap();
+        assert_eq!(merged.get("telegram", "1"), Some(&winner));
+        assert_eq!(merged.get("telegram", "2"), Some(&first_only));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_default_bindings_set_saves_as_the_whole_truth() {
+        let dir = dir();
+        let mut seed = Bindings::default();
+        seed.bind("telegram", "1", bound("telegram:1"));
+        seed.save(&dir).unwrap();
+        // No loaded snapshot: the set replaces the file instead of merging.
+        let mut fresh = Bindings::default();
+        fresh.bind("matrix", "9", bound("matrix:9"));
+        fresh.save(&dir).unwrap();
+        let read = Bindings::try_load(&dir).unwrap();
+        assert_eq!(read.len(), 1);
+        assert!(read.get("matrix", "9").is_some());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

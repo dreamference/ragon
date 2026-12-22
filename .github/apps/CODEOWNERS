@@ -193,6 +193,7 @@
 /scripts/audit_model_server.py                @dreamference/release
 /scripts/package_ragon.sh                   @dreamference/release
 /scripts/build_desk_bundle.py                @dreamference/release
+/.github/workflows/messengers-e2e.yml        @dreamference/release @dreamference/messengers
 /.github/workflows/amd-linux-platform.yml        @dreamference/release
 /.github/workflows/searxng-docker.yml             @dreamference/release
 /tests/integration/searxng-docker.sh             @dreamference/release
@@ -792,6 +793,7 @@
 /.github/workflows/release.yml                  @dreamference/release @dreamference/security
 /.github/workflows/release-build.yml            @dreamference/release @dreamference/security
 /tests/test_linux_node_update.py                @dreamference/release
+/tests/test_release_build_bridge_approval_gate.py       @dreamference/quality
 /tests/test_release_build_desk_sandbox_gate.py          @dreamference/quality
 /.github/workflows/desk-bundles.yml             @dreamference/release @dreamference/security
 /.github/workflows/ide-extension.yml            @dreamference/release @dreamference/security
