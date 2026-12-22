@@ -30,6 +30,7 @@ from dreamference.accounts.accounts_source import (
     NODE_KEY_HEADER,
     AccountsSource,
 )
+from dreamference.node.join_transport import PAIRING_PATH
 from dreamference.node.service_key import ServiceKey
 
 CACHE_TTL_S: Final[float] = 60.0
@@ -290,6 +291,8 @@ class AccountsSecondary:
     @classmethod
     def forwarded(cls, route: str) -> bool:
         """True for a route a secondary hands to its primary."""
+        if route == PAIRING_PATH or route.startswith(PAIRING_PATH + "/"):
+            return False
         return route in FORWARDED_EXACT or any(
             route == prefix or route.startswith(prefix + "/") for prefix in FORWARDED_PREFIXES
         )
