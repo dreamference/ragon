@@ -298,7 +298,9 @@ def test_rpath_dependencies_resolve_inside_the_bundle(tmp_path):
         met.check_dependency("x", "@rpath/libnone.dylib", ext, rp, root)
     (tmp_path / "outside.dylib").touch()
     with pytest.raises(SystemExit, match="outside the tarball"):
-        met.check_dependency("x", "@rpath/outside.dylib", ext, ["@loader_path/../../../../../.."], root)
+        met.check_dependency(
+            "x", "@rpath/outside.dylib", ext, ["@loader_path/../../../../../.."], root
+        )
     with pytest.raises(SystemExit, match="still loads"):
         met.check_dependency("x", "/opt/homebrew/lib/libz.dylib", ext, rp, root)
 
