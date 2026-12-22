@@ -114,24 +114,32 @@ pub fn proxy_client(family: u8, body: &[u8]) -> Result<SocketAddr, ProxyError> {
     Ok(addr)
 }
 
-/// The private route TLV on both public backend connections.
-pub const ROUTE_TLV: u8 = 0xe0;
+/// The route TLV on both public backend connections: the PROXY header's unique id, which HAProxy sends since 2.2.
+pub const ROUTE_TLV: u8 = 0x05;
+
+/// The custom TLV of a relay box set up before that; only HAProxy 2.9 and newer can send it.
+pub const ROUTE_TLV_BEFORE: u8 = 0xe0;
 
 /// Parse every TLV and accept exactly one route tag.
 pub fn proxy_route_tag(family: u8, body: &[u8]) -> Option<&[u8]> {
     let address_len = match family { 0x11 => 12, 0x21 => 36, _ => return None };
     let mut rest = body.get(address_len..)?;
-    let mut tag = None;
+    let (mut tag, mut before) = (None, None);
     while !rest.is_empty() {
         let (head, tail) = rest.split_at_checked(3)?;
         let len = usize::from(u16::from_be_bytes([head[1], head[2]]));
         let (value, tail) = tail.split_at_checked(len)?;
-        if head[0] == ROUTE_TLV && tag.replace(value).is_some() {
+        let held = match head[0] {
+            ROUTE_TLV => tag.replace(value),
+            ROUTE_TLV_BEFORE => before.replace(value),
+            _ => None,
+        };
+        if held.is_some() {
             return None;
         }
         rest = tail;
     }
-    tag
+    before.or(tag)
 }
 
 /// Equality of two byte strings without an early exit on the first difference.

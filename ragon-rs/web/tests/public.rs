@@ -313,10 +313,21 @@ async fn only_the_authenticated_tunnel_reaches_the_handler() {
     let mut duplicate = good.clone();
     duplicate.extend_from_slice(&good[28..]);
     duplicate[15] = (duplicate.len() - 16) as u8;
-    for header in [wrong, missing, duplicate] {
+    let mut other = good.clone();
+    other[28] = 0xe1;
+    for header in [wrong, missing, duplicate, other] {
         assert!(ask(&f, run.port, Some(header), &get_request("/who", NAME, "")).await.is_none());
     }
-    assert!(ask(&f, run.port, Some(good), &get_request("/who", NAME, "")).await.is_some());
+    // A relay box set up before the unique id was used sends the same secret as the custom TLV.
+    assert_eq!(good[28], public::ROUTE_TLV);
+    let mut before = good.clone();
+    before[28] = public::ROUTE_TLV_BEFORE;
+    let mut wrong_before = before.clone();
+    *wrong_before.last_mut().unwrap() ^= 1;
+    assert!(ask(&f, run.port, Some(wrong_before), &get_request("/who", NAME, "")).await.is_none());
+    for header in [before, good] {
+        assert!(ask(&f, run.port, Some(header), &get_request("/who", NAME, "")).await.is_some());
+    }
     run.stop().await;
 }
 
