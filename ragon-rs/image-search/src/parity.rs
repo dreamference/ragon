@@ -57,6 +57,22 @@ pub fn measure(dir: &Path, embedder: &OnnxEmbedder) -> Result<(Vec<(String, f64)
     Ok((rows, mean))
 }
 
+/// The model and parity directories for [`tests::the_native_top_10_overlaps_the_linux_one_by_90_percent`].
+/// A release-gate run (`release_gate = true`, i.e. `RAGON_RELEASE_GATE=1`) must have both: fail,
+/// never report `ok` unrun.
+#[cfg(test)]
+fn parity_dirs(
+    model_dir: Option<String>,
+    parity_dir: Option<String>,
+    release_gate: bool,
+) -> Result<Option<(String, String)>, &'static str> {
+    match (model_dir.filter(|d| !d.is_empty()), parity_dir.filter(|d| !d.is_empty())) {
+        (Some(model), Some(set)) => Ok(Some((model, set))),
+        _ if release_gate => Err("RAGON_RELEASE_GATE=1 but RAGON_SIGLIP_TEST_MODEL_DIR / RAGON_IMAGE_PARITY_DIR is unset"),
+        _ => Ok(None),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -67,13 +83,30 @@ mod tests {
         assert_eq!(top(&[0.1, 0.9, 0.5, 0.9], 3), vec![1, 3, 2]);
     }
 
+    #[test]
+    fn release_gate_fails_when_model_or_parity_dir_is_unset() {
+        const ERR: &str = "RAGON_RELEASE_GATE=1 but RAGON_SIGLIP_TEST_MODEL_DIR / RAGON_IMAGE_PARITY_DIR is unset";
+        assert_eq!(parity_dirs(None, None, true), Err(ERR));
+        assert_eq!(parity_dirs(Some("/tmp/model".into()), None, true), Err(ERR));
+        assert_eq!(parity_dirs(None, Some("/tmp/parity".into()), true), Err(ERR));
+        assert_eq!(parity_dirs(Some(String::new()), Some("/tmp/parity".into()), true), Err(ERR));
+        assert_eq!(parity_dirs(None, None, false), Ok(None));
+        assert_eq!(
+            parity_dirs(Some("/tmp/model".into()), Some("/tmp/parity".into()), true),
+            Ok(Some(("/tmp/model".into(), "/tmp/parity".into())))
+        );
+    }
+
     /// The bar itself, with the model (`RAGON_SIGLIP_TEST_MODEL_DIR`) and the recorded set
     /// (`RAGON_IMAGE_PARITY_DIR`); `RAGON_IMAGE_PARITY_GPU=1` measures DirectML instead of the CPU.
     #[test]
     fn the_native_top_10_overlaps_the_linux_one_by_90_percent() {
-        let (Ok(model), Ok(set)) = (std::env::var("RAGON_SIGLIP_TEST_MODEL_DIR"), std::env::var("RAGON_IMAGE_PARITY_DIR")) else {
-            // A release-gate run (RAGON_RELEASE_GATE=1) must have both: fail, never report ok unrun.
-            assert!(std::env::var("RAGON_RELEASE_GATE").map_or(true, |v| v != "1"), "RAGON_RELEASE_GATE=1 but RAGON_SIGLIP_TEST_MODEL_DIR / RAGON_IMAGE_PARITY_DIR is unset");
+        let Some((model, set)) = parity_dirs(
+            std::env::var("RAGON_SIGLIP_TEST_MODEL_DIR").ok(),
+            std::env::var("RAGON_IMAGE_PARITY_DIR").ok(),
+            std::env::var("RAGON_RELEASE_GATE").is_ok_and(|v| v == "1"),
+        )
+        .unwrap_or_else(|msg| panic!("{msg}")) else {
             return;
         };
         let gpu = std::env::var("RAGON_IMAGE_PARITY_GPU").is_ok_and(|v| v == "1");
