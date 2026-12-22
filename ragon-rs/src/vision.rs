@@ -51,10 +51,67 @@ pub fn current_input_modalities() -> Option<serde_json::Value> {
     input_modalities(*IMAGE_INPUT.lock().unwrap_or_else(|p| p.into_inner()))
 }
 
+/// This process's answer: Some(false) when the server said it takes no images.
+pub fn current_image_input() -> Option<bool> {
+    *IMAGE_INPUT.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// Marks a `view_image = false` the launcher wrote, so a later start against a server with
+/// vision can take it back and a user's own `false` stays.
+pub const VIEW_IMAGE_MARK: &str = "# set by the launcher: the served model takes no images";
+
+/// Switches Codex's image-viewing tool in `[features]` by the server's answer. Codex builds the
+/// tool from `features.view_image` alone, so `input_modalities` in the catalog is not enough.
+/// Off (marked) when the server says no image input; a mark left by an earlier start is removed
+/// when the server now has vision or does not say; the user's own value is never touched.
+pub fn apply_view_image(features: &mut toml_edit::Table, answer: Option<bool>) {
+    let ours = features
+        .key("view_image")
+        .and_then(|k| k.leaf_decor().prefix())
+        .and_then(|p| p.as_str())
+        .is_some_and(|p| p.contains(VIEW_IMAGE_MARK));
+    if answer == Some(false) {
+        if !features.contains_key("view_image") || ours {
+            features.insert("view_image", toml_edit::value(false));
+            if let Some(mut key) = features.key_mut("view_image") {
+                key.leaf_decor_mut().set_prefix(format!("{VIEW_IMAGE_MARK}\n"));
+            }
+        }
+    } else if ours {
+        features.remove("view_image");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn features_after(existing: &str, answer: Option<bool>) -> (toml_edit::DocumentMut, Option<bool>) {
+        let mut doc: toml_edit::DocumentMut = existing.parse().unwrap();
+        let features = doc.entry("features").or_insert(toml_edit::table()).as_table_mut().unwrap();
+        apply_view_image(features, answer);
+        let got = doc["features"].get("view_image").and_then(toml_edit::Item::as_bool);
+        (doc, got)
+    }
+
+    #[test]
+    fn the_image_tool_goes_off_only_when_the_server_has_no_vision() {
+        assert_eq!(features_after("", Some(false)).1, Some(false));
+        assert_eq!(features_after("", Some(true)).1, None);
+        assert_eq!(features_after("", None).1, None);
+    }
+
+    #[test]
+    fn a_mark_from_an_earlier_start_is_taken_back_but_the_users_own_value_stays() {
+        let (doc, _) = features_after("", Some(false));
+        let text = doc.to_string();
+        assert!(text.contains(VIEW_IMAGE_MARK), "{text}");
+        assert_eq!(features_after(&text, Some(true)).1, None);
+        assert_eq!(features_after(&text, Some(false)).1, Some(false));
+        assert_eq!(features_after("[features]\nview_image = false\n", Some(true)).1, Some(false));
+        assert_eq!(features_after("[features]\nview_image = true\n", Some(false)).1, Some(true));
+    }
 
     #[test]
     fn the_servers_own_answer_decides_and_silence_says_nothing() {
