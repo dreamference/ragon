@@ -1342,7 +1342,16 @@ pub fn discord_options(text: &str) -> discord::Options {
         home_server: chat_text(text, "discord_home_server").filter(|id| discord::is_snowflake(id)),
         accounts: defaults.accounts,
         test_peer: discord_test_peer(text),
+        groups: discord_groups(text),
     }
+}
+
+/// Whether the bot serves server channels: `[chat] discord_groups = true`, and only while
+/// `[features] messenger_groups` is on. Groups on another messenger never keep it in a server.
+fn discord_groups(text: &str) -> bool {
+    let Ok(table) = text.parse::<toml::Table>() else { return false };
+    let on = |section: &str, key: &str| table.get(section).and_then(|part| part.get(key)).and_then(toml::Value::as_bool) == Some(true);
+    on("features", "messenger_groups") && on("chat", "discord_groups")
 }
 
 /// `[chat] discord_test_peer` (the test bot's id) and `discord_test_channel`: both, or no test peer.
