@@ -4914,7 +4914,10 @@ const MULTI_NODE_FIRST: &str = "Wipe this node, then remove this group.";
 
 async fn replay_advisor_multi(words: &str, acting: bool) -> (Value, bool) {
     let (model, seen) = local_model(r#"{ "answer": "", "ask": "Which action should I prepare first?" }"#).await;
-    let env = env_with_model("ask-advisor-multi", true, &[], Some(model)).await;
+    // The three tests run side by side and a scratch directory is removed by whoever takes or
+    // drops its tag, so every replay has a tag of its own.
+    let tag = format!("ask-multi-{acting}-{}", words.bytes().map(u64::from).fold(0u64, |hash, byte| hash.wrapping_mul(31).wrapping_add(byte)));
+    let env = env_with_model(&tag, true, &[], Some(model)).await;
     env.server.admin.set_parts(move |parts| parts.ask_acting = acting);
     with_lists(&env);
     let mut body = ask_row("group", "eng");
