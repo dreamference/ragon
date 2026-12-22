@@ -287,7 +287,11 @@ def test_the_sidecar_runtime_is_produced_before_the_packer_runs():
 
 
 def test_the_engine_build_comment_sits_beside_the_engine_build():
-    lines = (Path(__file__).resolve().parent.parent / ".github/workflows/mac-engine.yml").read_text().splitlines()
-    build = next(i for i, l in enumerate(lines) if "name: Build and pack the engine" in l)
+    lines = (
+        (Path(__file__).resolve().parent.parent / ".github/workflows/mac-engine.yml")
+        .read_text()
+        .splitlines()
+    )
+    build = next(i for i, line in enumerate(lines) if "name: Build and pack the engine" in line)
     assert lines[build - 1].lstrip().startswith("#")
     assert "Builds the Metal ragon-serve" in "\n".join(lines[build - 3 : build])

@@ -509,7 +509,10 @@ def test_install_hands_the_log_and_data_folders_to_the_role_account(tmp_path):
         owner="_ragon",
         chown=lambda fd: owned.append(os.fstat(fd).st_ino),
     )
-    expected = {p.stat().st_ino for p in (tmp_path / "log", tmp_path / "data/speech", tmp_path / "data/images")}
+    expected = {
+        p.stat().st_ino
+        for p in (tmp_path / "log", tmp_path / "data/speech", tmp_path / "data/images")
+    }
     # images-data is provisioned by _prepare_images; the search folder stays installer-owned.
     assert expected <= set(owned)
     assert (tmp_path / "data/searxng").stat().st_ino not in owned
