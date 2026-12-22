@@ -69,6 +69,8 @@ MAC_HEADER: Final[bytes] = b"ragon-node-mac"
 # The body's SHA-256, which the MAC already covers: with it the MAC can be checked before the body.
 DIGEST_HEADER: Final[bytes] = b"ragon-node-digest"
 DIGEST_RE: Final[re.Pattern[str]] = re.compile(r"[0-9a-f]{64}")
+# In a node's status: it sends `DIGEST_HEADER` on its calls (0.9.12 and later).
+SIGNED_DIGEST_KEY: Final[str] = "signed_digest"
 ATTACHED: Final[str] = "attached"
 LENGTH_HEADER: Final[bytes] = b"content-length"
 PEER_LIMIT: Final[int] = 128
@@ -423,6 +425,8 @@ class GatePlacement:
         self.used: dict[str, float] = {}
         self.last: dict[str, str] | None = None
         self.reports: dict[str, tuple[float, dict[str, Any] | None]] = {}
+        # Per caller, whether its last verified call carried `DIGEST_HEADER`.
+        self.digests: dict[str, bool] = {}
         # One-shot choices: account -> (expiry, node id or AUTO). Used by the account's next place.
         self.choices: dict[str, tuple[float, str]] = {}
 
@@ -707,6 +711,7 @@ class GatePlacement:
             "admitting": admitting is not False,
             "memory_available_mb": memory,
             "model_up": document.get("model_up", True) is not False,
+            SIGNED_DIGEST_KEY: document.get(SIGNED_DIGEST_KEY) is True,
         }
 
     @classmethod
@@ -1187,14 +1192,45 @@ class GatePlacement:
         """The calling node's id and the digest it signed, from the head alone; None refuses.
 
         For a route with a large body: the caller is known before a byte of the body is read, and
-        the body is then good only when its SHA-256 is the digest returned here. A call without
-        the digest (a node older than 0.9.12) is refused.
+        the body is then good only when its SHA-256 is the digest returned here. None too for a
+        call without the digest (a node older than 0.9.12; see `older_caller`).
         """
         digest = values.get(DIGEST_HEADER, b"").decode("latin-1")
         if DIGEST_RE.fullmatch(digest) is None:
             return None
         caller = self.verify_signed(config, (*request, digest), values)
         return None if caller is None else (caller, digest)
+
+    @classmethod
+    def looks_older(cls, values: dict[bytes, bytes], now: float) -> bool:
+        """True for a well-formed, fresh head of a node older than 0.9.12: signed, no digest."""
+        stamp = values.get(TIME_HEADER, b"")
+        return (
+            DIGEST_HEADER not in values
+            and DIGEST_RE.fullmatch(values.get(MAC_HEADER, b"").decode("latin-1")) is not None
+            and stamp.isdigit()
+            and len(stamp) <= STAMP_DIGITS
+            and NodeCall.in_skew(int(stamp), now)
+        )
+
+    async def older_caller(self, config: Config, values: dict[bytes, bytes]) -> bool:
+        """True when a call without the digest names a node known to be older than 0.9.12.
+
+        Keeps cloud tasks working while the nodes are updated one after the other. The head proves
+        nothing here, so the caller must be known as older from a verified exchange: the primary
+        asks the node its status over the pinned certificate, and a secondary goes by its
+        primary's last verified call (the primary asks for the status before it sends a job). An
+        updated node is never accepted this way, so this ends with each node's own update.
+        """
+        caller = values.get(NODE_HEADER, b"").decode("latin-1")
+        if not self.looks_older(values, self.clock()):
+            return False
+        if config.role != PRIMARY:
+            known = config.primary is not None and caller == config.primary.node_id
+            return known and self.digests.get(caller) is False
+        peer = config.peers.get(caller)
+        report = await self.report(config, peer) if peer is not None else None
+        return report is not None and report[SIGNED_DIGEST_KEY] is False
 
     def verify_signed(
         self, config: Config, request: tuple[str, str, str], values: dict[bytes, bytes]
@@ -1220,6 +1256,7 @@ class GatePlacement:
         if mac in self.seen or mine >= SEEN_PER_CALLER or len(self.seen) >= TABLE_LIMIT:
             return None
         self.seen[mac] = (now + 2 * CALL_SKEW_S, caller)
+        self.digests[caller] = DIGEST_HEADER in values
         return caller
 
     def status_document(self, config: Config, model_up: bool = True) -> dict[str, Any]:
@@ -1229,6 +1266,7 @@ class GatePlacement:
             "capacity": config.capacity,
             "admitting": self.admits_now(model_up),
             "model_up": model_up,
+            SIGNED_DIGEST_KEY: True,
         }
         memory = self.memory_available_mb()
         if memory is not None:

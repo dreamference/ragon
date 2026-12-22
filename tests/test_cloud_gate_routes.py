@@ -18,6 +18,7 @@ import pytest
 from test_model_gate_placement import ALICE, BOB, KEY, OTHER_KEY, cluster, node_call, run
 from test_model_gate_session_ws import body, status
 
+from dreamference.remote.cloud_job_consumer import default_report_sender
 from dreamference.vllm_server import model_gate_cloud as mgc
 from dreamference.vllm_server import model_gate_placement as mgp
 from dreamference.vllm_server.model_gate_cloud import CloudTasks
@@ -806,3 +807,157 @@ def test_a_report_at_the_size_limit_from_the_placed_node_is_still_read_whole(tmp
             return await node_call(c, "P", "POST", mgc.REPORT_PATH, caller="S", raw=raw)
 
     assert status(run(go())) == 200
+
+
+# -- nodes of two versions, while they are updated one after the other -----------------------------
+
+
+def make_older(c, monkeypatch, *names):
+    """Makes these nodes speak as before 0.9.12: no digest sent, none named, none looked at."""
+    real = mgp.NodeCall.headers
+
+    def headers(key, caller, *rest):
+        sent = real(key, caller, *rest)
+        return [(n, v) for n, v in sent if n != DIGEST] if caller in names else sent
+
+    monkeypatch.setattr(mgp.NodeCall, "headers", staticmethod(headers))
+    for name in names:
+        gate = c.nodes[name]["gate"]
+
+        def status_document(*args, gate=gate, real=gate.placement.status_document, **more):
+            document = real(*args, **more)
+            document.pop(mgp.SIGNED_DIGEST_KEY, None)
+            return document
+
+        async def read_signed_body(reader, writer, request, config, gate=gate):
+            method, route, sent = request
+            reporting = route == mgc.REPORT_PATH
+            limit = mgc.REPORT_BODY_LIMIT if reporting else mgc.JOB_BODY_LIMIT
+            data = await gate.read_capped_body(reader, sent, limit)
+            if data is None or writer.get_extra_info("ssl_object") is None:
+                return None
+            caller = gate.placement.verify_call(config, (method, route, data), dict(sent))
+            return None if caller is None else (caller, data)
+
+        monkeypatch.setattr(gate.placement, "status_document", status_document)
+        monkeypatch.setattr(gate, "read_signed_body", read_signed_body)
+
+
+def older_head(caller, path, data, key=KEY, now=None):
+    signed = mgp.NodeCall.headers(key, caller, "POST", path, data, now or time.time())
+    sent = [(n.encode(), v.encode()) for n, v in signed if n != DIGEST]
+    return [*sent, (b"content-length", str(len(data)).encode())]
+
+
+class Tls:
+    def get_extra_info(self, name):
+        return object() if name == "ssl_object" else None
+
+
+async def read_at(gate, path, headers, sent=b"", ended=True):
+    """What the gate takes of this call, and whether it left the body unread."""
+    reader = asyncio.StreamReader()
+    reader.feed_data(sent)
+    if ended:
+        reader.feed_eof()
+    config = gate.placement.config()
+    taken = await gate.read_signed_body(reader, Tls(), ("POST", path, headers), config)
+    return taken, bool(reader._buffer)
+
+
+@pytest.mark.parametrize(
+    "older", ["", "P", "S", "PS"], ids=["none", "primary", "secondary", "both"]
+)
+@pytest.mark.skipif(sys.platform == "win32", reason=SPOOL_POSIX)
+def test_a_job_and_its_report_pass_between_nodes_of_two_versions(tmp_path, monkeypatch, older):
+    async def go():
+        async with cluster(tmp_path) as c:
+            turn_on(c, "P", "S")
+            make_older(c, monkeypatch, *older)
+            await create_task(c)
+            (job,) = spooled(c)
+            c.nodes["P"]["gate"].placement.reports.clear()  # the report comes long after the job
+            state = c.nodes["S"]["state"]
+            sent = await asyncio.to_thread(default_report_sender, state, report_doc(job))
+            (task,) = CloudTasks(str(c.nodes["P"]["state"])).load()["tasks"].values()
+            return sent, task["status"]
+
+    assert run(go()) == (200, "completed")
+
+
+@pytest.mark.parametrize("to", ["P", "S"])
+def test_only_a_node_known_to_be_older_may_call_without_the_digest(tmp_path, monkeypatch, to):
+    path, caller = (mgc.REPORT_PATH, "S") if to == "P" else (mgc.JOB_PATH, "P")
+
+    async def go():
+        async with cluster(tmp_path) as c:
+            turn_on(c, "P", "S")
+            gate = c.nodes[to]["gate"]
+
+            async def ask_status():
+                c.nodes["P"]["gate"].placement.reports.clear()
+                primary = c.nodes["P"]["gate"].placement
+                await primary.views(primary.config())
+
+            async def call(data=b"{}", **how):
+                return await read_at(gate, path, older_head(caller, path, data, **how), b"{}")
+
+            # Updated on both sides, and for the secondary also a primary it never heard from.
+            seen = [await call()]
+            await ask_status()
+            seen.append(await call())
+            with monkeypatch.context() as patch:
+                make_older(c, patch, caller)
+                await ask_status()
+                patch.setattr(gate, "read_signed_body", type(gate).read_signed_body.__get__(gate))
+                seen.append(await call())
+                refused = [
+                    await call(key=OTHER_KEY),
+                    await call(b"[]"),
+                    await call(now=time.time() - 120),
+                ]
+                stranger = older_head("Z", path, b"{}")
+                refused.append(await read_at(gate, path, stranger, b"{}"))
+            await ask_status()  # the node was updated
+            seen.append(await call())
+            return seen, refused
+
+    seen, refused = run(go())
+    assert seen == [(None, True), (None, True), ((caller, b"{}"), False), (None, True)]
+    # A wrong key or another body shows only once the body is there; the rest is refused unread.
+    assert refused == [(None, False), (None, False), (None, True), (None, True)]
+
+
+def test_one_older_body_is_read_at_a_time_and_not_for_longer_than_its_sender_waits(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(mgp, "CALL_TIMEOUT_S", 0.5)
+    active, most = [], []
+
+    async def go():
+        async with cluster(tmp_path) as c:
+            gate = c.nodes["S"]["gate"]
+            gate.placement.digests["P"] = False
+            real = gate.read_capped_body
+
+            async def watched(*args):
+                active.append(1)
+                most.append(len(active))
+                try:
+                    return await real(*args)
+                finally:
+                    active.pop()
+
+            monkeypatch.setattr(gate, "read_capped_body", watched)
+            heads = [older_head("P", mgc.JOB_PATH, b"x" * n) for n in range(1, 6)]
+            began = time.monotonic()
+            stuck = await asyncio.gather(
+                *(read_at(gate, mgc.JOB_PATH, head, ended=False) for head in heads)
+            )
+            took = time.monotonic() - began
+            good, _ = await read_at(gate, mgc.JOB_PATH, older_head("P", mgc.JOB_PATH, b"{}"), b"{}")
+            return stuck, took, good
+
+    stuck, took, good = run(go())
+    assert stuck == [(None, False)] * 5 and took < 3
+    assert set(most) == {1} and good == ("P", b"{}")
