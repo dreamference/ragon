@@ -181,7 +181,7 @@ On a computer signed in to your primary, a bare `--remote` sends the session to 
 ragon --remote                  # the session runs on the primary
 ```
 
-Before the session starts, one line says where it goes. The connection trusts only the primary's pinned certificate and
+The connection trusts only the certificates your computer stored for the primary when you signed in, and
 uses your signed-in account, so there is nothing to paste. An explicit address after `--remote` goes
 to Codex unchanged, without your account's token.
 
