@@ -34,14 +34,16 @@ On the node, `ragon-admin node enable` installs an Avahi service file (root once
 
 ### LAN web HTTPS
 
-The `web_lan_https` switch in `node-advertise.json` defaults to off. Set it to the JSON boolean `true`
-on the primary and on each secondary, then restart their web services. The LAN listener requires
-the node's server certificate and key. The certificate must cover the node's advertised DNS name.
-Install the primary's CA in the browser's trust store from a trusted copy before signing in.
+Advertised web services require HTTPS for LAN connections. Open the HTTPS address listed by the
+service and install the node's CA in the browser's trust store from a trusted copy before signing
+in. A cleartext LAN connection closes without a response. Local tools can still use HTTP over
+loopback.
 
-With the switch on, the web service lists HTTPS LAN addresses and secondaries link to the primary
-using the DNS name in its mDNS service record. A cleartext LAN connection closes without a response,
-so open the HTTPS address directly. Local tools can still use HTTP over loopback.
+Windows nodes provision their web certificate. On other nodes the certificate and key must already
+be in the node's TLS directory and the certificate must cover a LAN DNS name. If the certificate
+cannot be used, the LAN service reports the problem before binding. Start the web service without
+`--lan` for local access while the certificate is repaired. A secondary links to the primary after
+verifying its HTTPS sign-in page with the paired primary's CA.
 
 ## Pairing and jobs, over SSH
 
