@@ -107,17 +107,25 @@ nav:
       - Overview: terminal/overview.md
       - Use:
           - Commands and flags: terminal/commands.md
+          - Run from a script or CI: terminal/scripts.md
+          - Configuration: terminal/configuration.md
+          - Web search: terminal/web-search.md
+          - Code search: terminal/code-search.md
           - Memories: terminal/memories.md
           - Review pull requests with GitHub Actions: terminal/github-actions-review.md
       - Contribute and troubleshoot:
           - Troubleshooting: terminal/troubleshooting.md
   - Apps:
       - Overview: apps/overview.md
+      - Ask: apps/ask.md
       - Web UI: apps/web.md
       - Admin mode: apps/admin.md
       - Desktop app:
           - Install: apps/desktop/install.md
           - Use: apps/desktop/use.md
+          - Review code changes: apps/desktop/review.md
+          - Work with documents: apps/desktop/desk.md
+          - Use a browser: apps/desktop/browser.md
       - VS Code extension: ide.md
       - Phone messengers:
           - Overview: apps/messengers/overview.md

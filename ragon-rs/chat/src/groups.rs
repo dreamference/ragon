@@ -64,6 +64,8 @@ pub struct Groups {
 }
 
 const MAX_STORE_BYTES: usize = 1 << 20;
+// Bound unknown-group notices so they cannot fill the owner's policy store.
+const TOLD_MAX: usize = 256;
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -173,13 +175,16 @@ impl Groups {
         if bytes.len() > MAX_STORE_BYTES {
             return Err(invalid_store());
         }
-        let groups: Groups = serde_json::from_slice(&bytes).map_err(|_| invalid_store())?;
+        let mut groups: Groups = serde_json::from_slice(&bytes).map_err(|_| invalid_store())?;
         if groups.allowed.iter().any(|(chat, group)| {
             !valid_chat(chat) || !valid_name(&group.name) || group.members.iter().any(|id| !valid_id(id))
         }) || groups.told.iter().any(|chat| !valid_chat(chat) || groups.allowed.contains_key(chat))
             || groups.pending.as_ref().is_some_and(|record| !record.valid())
         {
             return Err(invalid_store());
+        }
+        while groups.told.len() > TOLD_MAX {
+            groups.told.pop_last();
         }
         Ok(groups)
     }
@@ -299,7 +304,7 @@ impl Groups {
 
     /// Notes that an unknown group was told the owner's step; true the first time only (GR-1).
     pub fn mark_told(&mut self, chat: &str) -> bool {
-        valid_chat(chat) && !self.is_allowed(chat) && self.told.insert(chat.to_string())
+        self.told.len() < TOLD_MAX && valid_chat(chat) && !self.is_allowed(chat) && self.told.insert(chat.to_string())
     }
 }
 
@@ -437,6 +442,34 @@ mod tests {
         assert!(log.contains("@u:node") && !log.contains("Room"));
         assert!(!Groups::load(&dir).is_allowed("matrix:!a"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unknown_group_notices_stop_writing_after_the_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        for n in 0..TOLD_MAX {
+            assert!(Groups::tell_unknown(dir, &format!("matrix:!room{n}")));
+        }
+        let before = std::fs::read(path(dir)).unwrap();
+        for n in TOLD_MAX..TOLD_MAX + 3 {
+            assert!(!Groups::tell_unknown(dir, &format!("matrix:!room{n}")));
+        }
+        assert_eq!(std::fs::read(path(dir)).unwrap(), before);
+        assert!(Groups::apply(dir, &Change::Allow { chat: "matrix:!room0", name: "Room" }).unwrap());
+        assert!(Groups::tell_unknown(dir, "matrix:!another"));
+    }
+
+    #[test]
+    fn an_older_group_store_trims_excess_notices_on_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let mut old = Groups::default();
+        old.told.extend((0..TOLD_MAX + 3).map(|n| format!("matrix:!room{n}")));
+        old.save(dir).unwrap();
+        assert_eq!(Groups::load(dir).told.len(), TOLD_MAX);
+        assert!(Groups::apply(dir, &Change::Allow { chat: "matrix:!new", name: "Room" }).unwrap());
+        assert!(Groups::load(dir).is_allowed("matrix:!new"));
     }
 
     #[test]

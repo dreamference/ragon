@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { ApprovalStrip, approvalStripRows, scrollApprovalIntoView } from "./ApprovalStrip";
 import { commandChoices, FILE_CHOICES, phoneChoices, prefixLabel } from "./approvals";
+import { DEFAULT_PREFS, sanitize } from "./prefs";
 
 const labels = (params: unknown, airgappedOn = false) => commandChoices(params, airgappedOn).map((choice) => choice.label);
 
@@ -30,6 +31,34 @@ describe("a command's approval", () => {
   it("offers only what the server lists when it lists the decisions", () => {
     const params = { proposedExecpolicyAmendment: ["rm"], availableDecisions: ["accept", { acceptWithExecpolicyAmendment: { execpolicy_amendment: ["npm", "run"] } }, "cancel"] };
     expect(labels(params)).toEqual(["Allow once", "Always allow npm run …", "Stop the turn"]);
+    expect(labels({ availableDecisions: ["accept"] })).toEqual(["Allow once"]);
+  });
+
+  it("keeps the shell-prompt Deny switched off by default", () => {
+    expect(DEFAULT_PREFS.shellApprovalDeny).toBe(false);
+    expect(sanitize({}).shellApprovalDeny).toBe(false);
+    expect(sanitize({ shellApprovalDeny: "yes" }).shellApprovalDeny).toBe(false);
+    for (const approvalId of [undefined, null]) {
+      const params = { command: "touch x", approvalId, availableDecisions: ["accept", "cancel"] };
+      expect(labels(params)).toEqual(["Allow once", "Stop the turn"]);
+      expect(commandChoices(params, false, DEFAULT_PREFS.shellApprovalDeny).map((choice) => choice.decision)).toEqual(["accept", "cancel"]);
+    }
+  });
+
+  it("with the switch on, offers Deny on the ordinary shell prompt, whose default list is accept and cancel", () => {
+    expect(sanitize({ shellApprovalDeny: true }).shellApprovalDeny).toBe(true);
+    for (const approvalId of [undefined, null]) {
+      const choices = commandChoices({ command: "touch x", approvalId, availableDecisions: ["accept", "cancel"] }, false, true);
+      expect(choices.map((choice) => choice.label)).toEqual(["Deny", "Allow once", "Stop the turn"]);
+      expect(choices[0].decision).toBe("decline");
+    }
+    expect(commandChoices({ availableDecisions: ["accept"] }, false, true).map((choice) => choice.label)).toEqual(["Allow once"]);
+  });
+
+  it("treats an explicit list as authoritative with the switch on: no Deny for a prompt that carries an approvalId (write_stdin, execve)", () => {
+    const on = (params: unknown) => commandChoices(params, false, true).map((choice) => choice.label);
+    expect(on({ command: "write_stdin", approvalId: "ap-1", availableDecisions: ["accept", "cancel"] })).toEqual(["Allow once", "Stop the turn"]);
+    expect(on({ approvalId: "ap-2", availableDecisions: ["accept", "decline", "cancel"] })).toEqual(["Deny", "Allow once", "Stop the turn"]);
   });
 
   it("quotes a word with a space and shortens a long prefix", () => {

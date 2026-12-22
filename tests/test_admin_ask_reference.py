@@ -244,6 +244,13 @@ def test_only_presented_writes_can_be_proposed(reference):
             assert action["notProposable"], action["id"]
 
 
+def test_admin_key_mint_links_to_the_primary_keys_page_without_a_proposal(reference):
+    mint = next(action for action in reference["actions"] if action["id"] == "admin.key.mint")
+    assert mint["scope"] == "primary"
+    assert mint["pages"] == ["keys"]
+    assert mint["proposable"] is False
+
+
 def test_the_reference_carries_no_secret_shaped_value(reference):
     text = REFERENCE.read_text(encoding="utf-8")
     for shape in SECRET_SHAPES:

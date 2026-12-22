@@ -156,7 +156,7 @@ def slice_table(slice_record: dict) -> list[str]:
     """One slice's section: its heading, run table and spread statement."""
     tasks = slice_record["tasks"]
     lines = [
-        f"## {slice_record['name']} ({tasks} tasks, `{slice_record['list']}`)",
+        f"## {slice_record['name']} ({tasks} tasks)",
         "",
         "| Date | Run | Build / engine | Recipe | Resolved | Timeouts | Gross flips vs previous |",
         "| --- | --- | --- | --- | --- | --- | --- |",
@@ -212,8 +212,13 @@ def render(document: dict) -> str:
         "",
         f"# {title}",
         "",
-        "Every published SWE-bench number, with its history and its spread, on one page: one table "
-        "per slice, every run on it in date order, and the spread between the runs.",
+        "See how Ragon performed across repeated runs of the same SWE-bench Verified task sets.",
+        "",
+        "Compare **Resolved** within one table. Each table uses a different set of tasks. "
+        "The last column counts tasks whose result changed since the preceding run, "
+        "including both newly solved and newly missed tasks.",
+        "",
+        "For release comparisons, see [Benchmarks](benchmarks.md).",
         "",
     ]
     for slice_record in document["slices"]:

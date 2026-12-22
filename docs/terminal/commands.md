@@ -1,47 +1,56 @@
 # Commands and flags
 
-The everyday commands and flags:
+Find the command to start, resume or review a Ragon session and check which options your installation supports.
 
-| Command or flag | What it does |
+```bash
+ragon --help
+ragon exec --help
+```
+
+## Work in a repository
+
+| Command | Use it to |
 |---|---|
-| `ragon exec`, `ragon review` | Run non-interactively, or review changes. `ragon exec` reads more input from standard input when it is not a terminal, so a script, a cron job or another program that starts it must close stdin (`< /dev/null`) or the run waits for input that never comes |
-| `ragon resume`, `ragon fork` | Continue or branch a saved session |
-| `ragon apply` | Apply the agent's last diff with `git apply` |
-| `-c key=value`, `-p profile` | Override configuration, pick a profile |
-| `-a on-request`, `-s workspace-write` | Approval policy and sandbox policy |
-| `-m model`, `-C dir`, `-i file`, `--search`, `--worktree` | Pick a model, set the working folder, attach an image, allow web search, work in a worktree |
-| `ragon login`, `ragon logout` | Sign in to or out of your local Ragon primary node ([Accounts](../nodes/accounts.md)) |
-| `ragon threads list`, `ragon threads show <id>` | Search and read your own account's earlier Ask and messenger threads (read-only) |
-| `ragon mcp`, `ragon plugin`, `ragon sandbox`, `ragon completion` | MCP servers, plugins, sandbox, shell completion |
-| `ragon agents`, `ragon queue`, `ragon archive`, `ragon unarchive`, `ragon delete` | Browse sessions, queue a message for one, archive or delete one |
-| `ragon app`, `ragon update`, `ragon uninstall`, `ragon doctor` | Open the desktop app, update, remove the install, diagnose it |
-| `ragon skill`, `ragon prompt`, `ragon worktree` | Skills (`list`, `show`, `add`, `remove`, `search`, `enable`, `disable`, `source`, `adopt`), named system prompts (`list`, `show`, `use`), worktree mode (`status`, `on`, `off`, `list`, `apply`, `discard`) |
-| `ragon automations` | Manage and serve scheduled `RRULE` automations (`Night Shift` runs as the `night` kind) |
-| `ragon desk check`, `ragon desk undo` | Visual page check and workspace snapshot undo for offline `.docx`/`.xlsx`/`.pptx`/PDF work ([Your documents](../extend/documents.md)) |
-| `ragon ide install` | Install the `dreamference.ragon` VS Code extension ([Ragon in VS Code](../ide.md)) |
-| `ragon browser serve`, `ragon browser clear` | Controlled headless browser MCP server started by `ragon` (disabled at `/airgapped on`), and clearing its browser profile |
-| `ragon server start|stop|status`, `ragon audit egress` | Windows and Mac node model-server supervisor controls (on Linux use `ragon-admin server start`), and the loopback egress audit, which `ragon audit egress` runs on Windows only (elsewhere use `ragon-admin audit egress`) ([Nodes](../nodes/overview.md)) |
+| `ragon` | Start an interactive session in the current folder. |
+| `ragon resume`, `ragon fork` | Continue a saved session or start a separate conversation from it. |
+| `ragon exec`, `ragon review` | Run a task or review changes without opening the interactive interface. See [Run from a script or CI](scripts.md). |
+| `ragon apply` | Apply the agent's last diff with Git. |
+| `ragon agents`, `ragon queue`, `ragon archive`, `ragon unarchive`, `ragon delete` | Browse sessions, queue a message, or manage saved sessions. |
+| `ragon worktree` | Use `status`, `on`, `off`, `list`, `apply` or `discard` to manage separate worktrees. |
 
-### `ragon server` on a Windows or Mac node
+Use `ragon worktree on` before starting a new interactive session in a Git repository. The worktree starts from the latest commit. Commit any changes the agent needs before you start. In the session, `/worktree status` shows pending changes and `/worktree apply` brings them back into your original checkout for review.
 
-`ragon server <start|stop|status|run|install|uninstall>` takes these options (the same text `ragon server` prints when a command is wrong):
+## Choose where and how a task runs
 
-| Option | What it does |
+| Option | What it sets |
 |---|---|
-| `--name N` | The service name (letters, digits, `_` and `-`) |
-| `--state-dir D` | The folder with `status.txt`, `engine.log` and the `stop` file |
-| `--host H`, `--port P` | Where the model server listens |
-| `--wait S`, `--start-timeout S` | Waits in seconds (a number) |
-| `--account A` | The account name to use for the service |
-| `--service` | `run` as the Windows service starts it |
-| `--jobs-dir D` | Also run the node's jobs from this folder (not on macOS) |
-| `--advertise NODE_ID` | Advertise this node on the local network while `run` supervises |
-| `--launchd daemon\|agent` | macOS: install as a LaunchDaemon or a LaunchAgent |
-| `--sidecars-dir D` | The folder of installed sidecar descriptors, which `run` starts and watches |
+| `-C <directory>` | Working directory. |
+| `-i <file>` | An image to attach. |
+| `-c <key=value>`, `-p <profile>` | A setting for one run or a saved configuration profile. |
+| `-a on-request`, `-s workspace-write` | Approval policy and filesystem sandbox. |
+| `--worktree` | Start an interactive session in a Git worktree. |
 
-`ragon server job <submit|list|status|logs|fetched|cancel|exec|runner|prune>` manages the node's jobs (`--jobs-dir D` picks the folder; `ragon server job --help` lists the rest). `ragon server sidecar <start|stop> <id> [--state-dir D]` starts or stops one installed sidecar. `ragon server sidecar firewall [--name N] [--state-dir D] [--sidecars-dir D]` (administrator) makes the firewall rules for the sidecars' `lan` ports afresh after a port changed in the settings. `ragon server sidecar prepare [--name N] [--state-dir D] [--sidecars-dir D]` (administrator, installed service) is the step `ragon update` runs before a new tree's sidecars start.
+## Commands inside an interactive session
 
-Example: `ragon server status --state-dir D` prints `key: value` lines and exits 0 when the server is healthy, 3 when not.
+| Command | What it shows or changes |
+|---|---|
+| `/permissions` | The session's permission mode. |
+| `/airgapped` | The network setting and what it covers. |
+| `/usage` | Session token use and context use. |
+| `/memories` | Memory controls. |
 
-Configuration and saved sessions live in `~/.ragon` (or `$CODEX_HOME`). If another tool left
-sessions in `~/.codex`, the first run copies them and your settings across, never a cloud sign-in.
+## Accounts, tools and installation
+
+| Command | Use it to |
+|---|---|
+| `ragon login`, `ragon logout` | Sign in to or out of your primary node. See [Accounts](../nodes/accounts.md). |
+| `ragon threads list`, `ragon threads show <id>` | Find and read your account's past Ask and messenger threads. |
+| `ragon mcp`, `ragon plugin`, `ragon sandbox`, `ragon completion` | Manage MCP servers or plugins, use the sandbox, or print shell completions. |
+| `ragon skill`, `ragon prompt` | Manage [skills](../extend/skills.md) or choose a saved system prompt. |
+| `ragon automations` | Manage scheduled tasks. |
+| `ragon ide install` | Install the bundled extension. See [Ragon in VS Code](../ide.md). |
+| `ragon app`, `ragon update`, `ragon uninstall`, `ragon doctor` | Open the desktop app, update, remove a supported client install, or check your setup. |
+| `ragon server start`, `ragon server stop`, `ragon server status` | Manage the model server on a Windows or Mac node. For Linux, use [`ragon-admin server`](../reference/admin.md#ragon-admin-server). |
+| `ragon audit egress` | Check network activity for a local Windows session. On Linux, see [`ragon-admin audit egress`](../reference/admin.md#ragon-admin-audit-egress). |
+
+On Linux and macOS, `ragon browser clear` clears the local profile for the terminal browser tool. See [Web and browser tools](web-search.md).

@@ -523,6 +523,8 @@ def test_the_patches_stay_small():
     sizes = {Path(p).name: Path(p).stat().st_size for p in CodexBrandedBuilder.patches()}
     sign_in_growth = max(0, sizes["0042-ragon-account-signin-rpc.patch"] - 33_677)
     assert sign_in_growth <= 832
+    # BU25 adds only a terminal history hook. Its implementation and tests are in ragon-rs.
+    assert sizes.pop("0050-browser-history.patch", 0) <= 857
     assert sum(sizes.values()) - sign_in_growth < 132_500
 
 

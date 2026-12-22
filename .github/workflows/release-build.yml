@@ -151,8 +151,8 @@ jobs:
       # tunnel's reverse forward, bwrap runs a node job.
       - name: Install the programs the remote tests run
         if: ${{ inputs.run_tests }}
-        run: sudo apt-get install -y -q haproxy bubblewrap openssh-server
-      # No GPU or Docker needed: every hardware and subprocess call in the suite is mocked.
+        run: sudo apt-get install -y -q haproxy bubblewrap openssh-server dbus-daemon
+      # The Night Shift regression uses the runner's Docker for an isolated user systemd.
       # `-n auto --dist worksteal`: one pytest-xdist worker per core (the `dev` extra pins it), idle workers take queued tests from busy ones.
       # makensis builds desktop/electron/windows/installer.nsi in tests/test_windows_installer.py
       # (test_makensis_builds_the_installer), so a broken installer script fails the release's tests.
@@ -164,6 +164,10 @@ jobs:
         env:
           RAGON_REQUIRE_HAPROXY: "1"
           RAGON_TEST_MAKENSIS: makensis
+          RAGON_NIGHT_SYSTEMD_CONTAINER_TESTS: "1"
+          RAGON_REQUIRE_NIGHT_SYSTEMD_CONTAINER: "1"
+          RAGON_SSHD_CONTAINER_TESTS: "1"
+          RAGON_REQUIRE_SSHD_CONTAINER: "1"
         run: python -m pytest tests/ -q -n auto --dist worksteal
 
   release-note-row:
@@ -424,10 +428,20 @@ jobs:
           app_dir=$(ls -d out/Ragon-linux-* | head -1)
           test -x "$app_dir/Ragon" && test -x "$app_dir/resources/ragon" || { echo "no packaged app with a bundled ragon in out/"; exit 1; }
           "$app_dir/install-sandbox-profile.sh"
-          RAGON_REAL_E2E=1 xvfb-run -a npx playwright test -c e2e/playwright.config.ts 'real-.*\.e2e\.ts$' 2>&1 | tee e2e-real.log
+          RAGON_REAL_E2E=1 xvfb-run -a npx playwright test -c e2e/playwright.config.ts 'real-(?!gate-approval\.).*\.e2e\.ts$' 2>&1 | tee e2e-real.log
+          # The approval specs have their own step and count, below.
           # A skip or a missing spec is a spec that guarded nothing.
           grep -Eq '^ +11 passed([[:space:]]|$)' e2e-real.log || { echo "the packaged-app specs did not all pass"; exit 1; }
           if grep -Eq '^ +[0-9]+ (skipped|failed)' e2e-real.log; then echo "packaged-app specs skipped or failed"; exit 1; fi
+      # Tracker #292: shellApprovalDeny is off by default. Run both switch states, the actual
+      # Deny and Allow once replies, and the Read only check with the same package and sandbox.
+      - name: Packaged command approval gate (shellApprovalDeny)
+        working-directory: desktop/electron
+        shell: bash -eo pipefail {0}
+        run: |
+          RAGON_REAL_E2E=1 xvfb-run -a npx playwright test -c e2e/playwright.config.ts real-gate-approval 2>&1 | tee e2e-real-approval.log
+          grep -Eq '^ +3 passed' e2e-real-approval.log || { echo "the packaged approval specs did not all pass"; exit 1; }
+          if grep -Eq '^ +[0-9]+ (skipped|failed)' e2e-real-approval.log; then echo "packaged approval specs skipped or failed"; exit 1; fi
       - name: Admin and Ask browser suites
         working-directory: desktop/ui
         run: |
