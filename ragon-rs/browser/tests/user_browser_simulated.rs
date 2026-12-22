@@ -88,6 +88,10 @@ fn each_recorder_assertion_fails_on_a_log_that_breaks_its_rule() {
     assert_eq!(assert_only_allowlisted_methods(&clean), Ok(()));
     assert_eq!(assert_never_attached_to_user_tabs(&clean, &user), Ok(()));
 
+    request(&clean, 6, "Fetch.disable", json!({}), Some("s1"));
+    let error = assert_only_allowlisted_methods(&clean).unwrap_err();
+    assert!(error.contains("Fetch.disable"), "{error}");
+
     // Each forbidden method, on the browser connection or inside a session, is named.
     for (method, session) in [
         ("Target.getTargets", None),

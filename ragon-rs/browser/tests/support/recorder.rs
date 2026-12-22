@@ -39,7 +39,6 @@ pub const SESSION_METHODS: &[&str] = &[
     "Log.enable",
     "Network.enable",
     "Fetch.enable",
-    "Fetch.disable",
     "Fetch.continueRequest",
     "Fetch.continueResponse",
     "Fetch.failRequest",
