@@ -14,6 +14,7 @@ import threading
 import time
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 from node_gate_provenance import install_proving_writer
@@ -25,6 +26,8 @@ pytestmark = pytest.mark.skipif(
 REPO = Path(__file__).resolve().parent.parent
 GATE = REPO / "scripts" / "mac_node_gate.sh"
 TWIN = REPO / "scripts" / "mac_node_gate_client.sh"
+UPDATE_TESTS = REPO / "scripts" / "mac_update_tests.sh"
+MAC_NODE_UPDATE = REPO / "ragon-rs" / "src" / "mac_node_update.rs"
 ENGINE_CHECKS = {"G4", "G5", "G6", "G7", "G8", "G15", "G19", "G20"}
 ALL_CHECKS = [f"G{n}" for n in range(1, 21)]
 ROW = re.compile(r"^\| (G\d+) \| (\w+) \| (.*) \|$", re.MULTILINE)
@@ -168,8 +171,8 @@ def _twin(tmp_path: Path, *args: str) -> subprocess.CompletedProcess[str]:
 
 
 def test_scripts_parse_and_avoid_bash4() -> None:
-    """Both scripts parse and keep to macOS's /bin/bash 3.2."""
-    for script in (GATE, TWIN):
+    """The scripts parse and keep to macOS's /bin/bash 3.2."""
+    for script in (GATE, TWIN, UPDATE_TESTS):
         subprocess.run(["bash", "-n", str(script)], check=True)
         text = "\n".join(
             row
@@ -621,6 +624,57 @@ def test_client_g3_pairs_with_the_ragon_cli_not_ragon_admin(tmp_path: Path) -> N
     assert "node pair failed" in proc.stdout
 
 
+def _administrator(
+    tmp_path: Path,
+    *,
+    sudo: str = "asks",
+    groups: str = "staff admin",
+    uid: int = 501,
+    terminal: bool = True,
+    test_bin: str = "passes",
+) -> dict[str, str]:
+    """Stand-ins for the account that starts the gate, its sudo and the launcher's test binary.
+
+    `sudo`: "asks" gives the rights only where it may prompt, "saved" also gives them to
+    `sudo -k -n` (a NOPASSWD rule, how the 0.9.11 pass got them), "denied" never gives them.
+    `test_bin`: "passes", "fails", or "empty" (a filter that matches no test, exit 0).
+    """
+    folder = tmp_path / "administrator"
+    folder.mkdir(parents=True, exist_ok=True)
+    bodies = {
+        "ID": (
+            f'user={uid}; [ -z "$2" ] || user=501; [ -z "$FAKE_ROOT" ] || user=0\n'
+            f'case "$1" in -u) echo "$user";; -Gn) echo "{groups}";; esac'
+        ),
+        # `sudo -u NAME sudo ...` steps back to the administrator; the inner call decides.
+        "SUDO": (
+            f'echo "sudo $*" >> "{tmp_path / "sudo_calls"}"\n'
+            'if [ "$1" = -u ]; then shift 2; exec "$@"; fi\n'
+            "prompt=yes\n"
+            'while :; do case "$1" in -k) shift;; -n) prompt=no; shift;; -p) shift 2;; *) break;; esac; done\n'
+            f'case "{sudo}-$prompt" in asks-yes|saved-*) FAKE_ROOT=1 exec "$@";; esac\n'
+            'echo "sudo: gate-admin: a password is required" >&2; exit 1'
+        ),
+        "G18_TEST_BIN": (
+            f'mode={test_bin}; [ -n "$FAKE_ROOT" ] || mode=fails; n=0\n'
+            'for name in "$@"; do case "$name" in --*) continue;; esac\n'
+            'case "$mode" in\n'
+            'passes) n=$((n + 1)); echo "test mac_node_update::tests::$name ... ok";;\n'
+            'fails) echo "test mac_node_update::tests::$name ... FAILED";;\n'
+            "esac; done\n"
+            '[ "$mode" != fails ] || { echo "test result: FAILED. 0 passed; 2 failed"; exit 101; }\n'
+            'echo "test result: ok. $n passed; 0 failed; 0 ignored"'
+        ),
+    }
+    env = {"TTY_DEV": "/dev/null" if terminal else str(folder / "no-terminal")}
+    for name, body in bodies.items():
+        stub = folder / name.lower()
+        stub.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+        stub.chmod(0o755)
+        env[name] = str(stub)
+    return env
+
+
 def _g18(
     tmp_path: Path,
     stand_in: str,
@@ -628,11 +682,13 @@ def _g18(
     moves: bool = True,
     fail_cmd: str | None = "echo 'rolled back to 0.9.11'; exit 1",
     listener_exe: str | None = None,
+    administrator: dict[str, str] | None = None,
 ) -> tuple[str, str]:
     """Run G18 against stubs that stand for the node.
 
     An update that moves the link, the node's ragon and
-    the listener, and `G18_FAIL_CMD`, the release that fails.
+    the listener, and `G18_FAIL_CMD`, the release that fails. `administrator` is who runs the
+    update tests; by default one who gives the rights at the terminal.
     """
     tmp_path.mkdir(parents=True, exist_ok=True)
     prefix = (tmp_path / "prefix").resolve()
@@ -671,6 +727,7 @@ def _g18(
         ENGINE_LINK=str(link),
         NODE_RAGON=str(ragon),
     )
+    env.update(_administrator(tmp_path) if administrator is None else administrator)
     if fail_cmd is not None:
         env["G18_FAIL_CMD"] = fail_cmd.replace("LINK", str(link))
     _, rows, _ = _gate(tmp_path, "--stage", "preview", "--engine-url", stand_in, env_extra=env)
@@ -722,3 +779,116 @@ def test_real_run_g18_fails_a_failing_release_that_was_accepted_or_did_not_roll_
         tmp_path / "c", stand_in, fail_cmd='ln -sfn engine-0.9.12 "LINK"; echo rolled back; exit 1'
     )
     assert status == "fail" and "engine link is engine-0.9.12" in detail, detail
+
+
+def test_real_run_g18_records_how_the_administrator_rights_were_obtained(
+    tmp_path: Path, stand_in: str
+) -> None:
+    """A run counts when the administrator gives the rights in it, and the row says so."""
+    status, detail = _g18(tmp_path, stand_in)
+    assert status == "pass", detail
+    assert "update_tests=2 passed as root" in detail
+    assert re.search(r"test_bin_sha256=\w+", detail), detail
+    assert (
+        "administrator_rights=given at the terminal in this run by an administrator (uid 501"
+        in detail
+    )
+    # First asked without a prompt, to rule a saved permission out, then at the terminal; both
+    # without the cached credentials.
+    asked = (tmp_path / "sudo_calls").read_text(encoding="utf-8").splitlines()
+    assert len(asked) == 2, asked
+    assert asked[0].startswith("sudo -k -n ") and asked[1].startswith("sudo -k -p "), asked
+
+
+def test_real_run_g18_refuses_the_0_9_11_run_with_a_saved_permission(
+    tmp_path: Path, stand_in: str
+) -> None:
+    """The 0.9.11 pass, replayed: both tests pass as root, through a permission saved in sudoers."""
+    status, detail = _g18(tmp_path, stand_in, administrator=_administrator(tmp_path, sudo="saved"))
+    assert status == "fail", detail
+    assert "does not count" in detail and "saved permission" in detail
+    # Refused before the node is touched, and the terminal is never asked.
+    assert not (tmp_path / "updated").exists()
+    assert "-p" not in (tmp_path / "sudo_calls").read_text(encoding="utf-8").split()
+
+
+@pytest.mark.parametrize(
+    ("administrator", "reason"),
+    [
+        ({"groups": "staff"}, "not an administrator of this Mac"),
+        ({"groups": "staff administrators _lpadmin"}, "not an administrator of this Mac"),
+        ({"uid": 0}, "a root shell does not say which administrator"),
+        ({"terminal": False}, "no terminal is attached"),
+        ({"sudo": "denied"}, "rights were not given at the terminal"),
+    ],
+)
+def test_real_run_g18_does_not_count_a_run_without_a_real_administrator(
+    tmp_path: Path,
+    stand_in: str,
+    monkeypatch: pytest.MonkeyPatch,
+    administrator: dict[str, Any],
+    reason: str,
+) -> None:
+    monkeypatch.delenv("SUDO_USER", raising=False)
+    status, detail = _g18(
+        tmp_path, stand_in, administrator=_administrator(tmp_path, **administrator)
+    )
+    assert status == "fail", detail
+    assert "does not count" in detail and reason in detail
+    assert "gate-admin" not in detail
+    assert not (tmp_path / "updated").exists()
+
+
+def test_real_run_g18_as_root_asks_the_administrator_who_started_it(
+    tmp_path: Path, stand_in: str
+) -> None:
+    """Root's own sudo never asks, so the runner steps back to the administrator's account."""
+    for sudo, expected in (("asks", "pass"), ("saved", "fail")):
+        run = tmp_path / sudo
+        administrator = _administrator(run, sudo=sudo, uid=0) | {"SUDO_USER": "gate-admin"}
+        status, detail = _g18(run, stand_in, administrator=administrator)
+        assert status == expected, (sudo, detail)
+        assert "gate-admin" not in detail
+        calls = (run / "sudo_calls").read_text(encoding="utf-8")
+        assert calls.startswith("sudo -u gate-admin "), calls
+
+
+@pytest.mark.parametrize(
+    ("test_bin", "reason"),
+    [("fails", "the update tests failed (exit 101)"), ("empty", "did not run and pass")],
+)
+def test_real_run_g18_fails_update_tests_that_failed_or_never_ran(
+    tmp_path: Path, stand_in: str, test_bin: str, reason: str
+) -> None:
+    status, detail = _g18(
+        tmp_path, stand_in, administrator=_administrator(tmp_path, test_bin=test_bin)
+    )
+    assert status == "fail" and reason in detail, detail
+
+
+def test_real_run_g18_fails_without_the_update_test_binary(tmp_path: Path, stand_in: str) -> None:
+    administrator = _administrator(tmp_path) | {"G18_TEST_BIN": ""}
+    status, detail = _g18(tmp_path, stand_in, administrator=administrator)
+    assert status == "fail" and "G18_TEST_BIN is not set" in detail, detail
+
+
+def test_dry_run_lists_the_update_tests_and_asks_for_no_rights(
+    tmp_path: Path, stand_in: str
+) -> None:
+    _, rows, text = _gate(
+        tmp_path, "--dry-run", "--engine-url", stand_in, env_extra=_administrator(tmp_path)
+    )
+    assert rows["G18"][0] == "dry"
+    assert "mac_update_tests.sh --test-bin" in text
+    assert not (tmp_path / "sudo_calls").exists()
+
+
+def test_the_update_tests_the_runner_names_exist() -> None:
+    """A renamed Rust test would leave the runner filtering for nothing."""
+    names = re.findall(
+        r'^TEST_[A-Z]+="(\w+)"$', UPDATE_TESTS.read_text(encoding="utf-8"), re.MULTILINE
+    )
+    source = MAC_NODE_UPDATE.read_text(encoding="utf-8")
+    assert len(names) == 2
+    for name in names:
+        assert f"#[test]\n    fn {name}()" in source, name
