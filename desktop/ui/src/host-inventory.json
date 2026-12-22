@@ -154,6 +154,15 @@
   "mcp/signout": {
    "ide": "none"
   },
+  "handoff/enabled": {
+   "ide": "none"
+  },
+  "handoff/receive": {
+   "ide": "none"
+  },
+  "handoff/send": {
+   "ide": "none"
+  },
   "mcpb/install": {
    "ide": "none"
   },

@@ -373,6 +373,12 @@ export const worktrees = {
   branches: (root: string) => send<{ current: string | null; branches: string[] }>({ type: "git/branches", root }),
 };
 
+export const chatHandoff = {
+  enabled: () => send<boolean>({ type: "handoff/enabled" }).catch(() => false),
+  send: (thread: string, cwd: string) => send<boolean>({ type: "handoff/send", thread, cwd }),
+  receive: () => send<string | null>({ type: "handoff/receive" }),
+};
+
 export interface EnvironmentAction {
   name: string;
   icon: string;
