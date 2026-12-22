@@ -125,6 +125,7 @@ pub mod uninstall;
 pub mod mac_node_update;
 pub mod node_update;
 pub mod update;
+mod update_rollback;
 
 /// For the Codex patches that print a version (`update::shown_version`).
 pub use update::shown_version;
@@ -496,6 +497,14 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         && user_args[index] == "uninstall"
     {
         std::process::exit(uninstall::run_cli(&user_args[index + 1..]));
+    }
+    // `update --rollback` is not offered yet; every other `update` is Codex's (update_rollback.rs).
+    if let Some(index) = subcommand
+        && user_args[index] == "update"
+        && let Some(reason) = update_rollback::refusal(&user_args[index + 1..])
+    {
+        eprintln!("{reason}");
+        std::process::exit(1);
     }
     // `admin-exec` is the native Admin runner on Windows and macOS nodes (ADMIN_REST_API).
     if let Some(index) = subcommand
