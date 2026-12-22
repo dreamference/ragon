@@ -5,7 +5,7 @@ answers. Add members by their messenger user ID so a display-name change cannot 
 
 | Messenger | How the group reaches Ragon |
 | --- | --- |
-| [Signal](signal.md#groups-through-your-own-account) | Someone mentions your linked account. Read what linking lets the bridge see before allowing a group. |
+| [Signal](signal.md#signal-groups) | Someone mentions your linked account. Read what linking lets the bridge see before allowing a group. |
 | [Telegram](telegram.md) | Someone mentions the bot or replies to one of its messages. Keep the bot's privacy mode on. |
 | [Discord](discord.md) | Someone mentions the bot in a server channel you allow. |
 | [Matrix](matrix.md) | Use rooms on the node's homeserver. |
