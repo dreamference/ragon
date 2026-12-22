@@ -3,6 +3,7 @@
 import pytest
 
 from dreamference.config.labs_registry import (
+    AUTHENTICATE_PRIMARY_PAGE,
     DIFFUSION_SIDECAR,
     ENGLISH,
     SWITCHES,
@@ -15,8 +16,10 @@ from dreamference.config.labs_switch import LabsSwitch
 def test_registry_constants():
     assert TABLE == "labs"
     assert DIFFUSION_SIDECAR == "diffusion_sidecar"
-    assert len(SWITCHES) == 1
-    switch = SWITCHES[0]
+    assert AUTHENTICATE_PRIMARY_PAGE == "authenticate_primary_page"
+    switches = {switch.name: switch for switch in SWITCHES}
+    assert set(switches) == {AUTHENTICATE_PRIMARY_PAGE, DIFFUSION_SIDECAR}
+    switch = switches[DIFFUSION_SIDECAR]
     assert isinstance(switch, LabsSwitch)
     assert switch.name == DIFFUSION_SIDECAR
     assert "diffusion" in switch.effect
@@ -52,12 +55,14 @@ def test_enabled_bad_file(tmp_path):
 def test_list_switches(tmp_path):
     path = tmp_path / "config.toml"
     out = LabsRegistry.list_switches(path)
-    [sw] = out["switches"]
-    assert sw == {
-        "name": DIFFUSION_SIDECAR,
-        "on": False,
-        "effect": SWITCHES[0].effect,
-        "rollback": SWITCHES[0].rollback,
+    assert {switch["name"]: switch for switch in out["switches"]} == {
+        switch.name: {
+            "name": switch.name,
+            "on": False,
+            "effect": switch.effect,
+            "rollback": switch.rollback,
+        }
+        for switch in SWITCHES
     }
 
 
@@ -70,14 +75,20 @@ def test_set_switch_unknown_or_non_bool(tmp_path):
     assert not path.exists()
 
 
-def test_set_switch_on_off_round_trip(tmp_path):
+@pytest.mark.parametrize("name", [DIFFUSION_SIDECAR, AUTHENTICATE_PRIMARY_PAGE])
+def test_set_switch_on_off_round_trip(tmp_path, name):
     path = tmp_path / "config.toml"
-    assert LabsRegistry.set_switch(DIFFUSION_SIDECAR, True, path) == ENGLISH["on"]
-    [sw] = LabsRegistry.list_switches(path)["switches"]
-    assert sw["on"] is True
-    assert LabsRegistry.set_switch(DIFFUSION_SIDECAR, False, path) == ENGLISH["off"]
-    [sw] = LabsRegistry.list_switches(path)["switches"]
-    assert sw["on"] is False
+    assert LabsRegistry.enabled(name, path) is False
+    assert LabsRegistry.set_switch(name, True, path) == ENGLISH["on"]
+    states = {
+        switch["name"]: switch["on"] for switch in LabsRegistry.list_switches(path)["switches"]
+    }
+    assert states[name] is True
+    assert LabsRegistry.set_switch(name, False, path) == ENGLISH["off"]
+    states = {
+        switch["name"]: switch["on"] for switch in LabsRegistry.list_switches(path)["switches"]
+    }
+    assert states[name] is False
 
 
 def test_set_switch_keeps_other_tables(tmp_path):
