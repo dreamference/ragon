@@ -750,6 +750,10 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/forge", any(forge_proxy))
         .route("/forge/", any(forge_proxy))
         .route("/forge/{*path}", any(forge_proxy).layer(DefaultBodyLimit::disable()))
+        .route("/phone", get(phone_page))
+        .route("/phone.js", get(phone_js))
+        .route("/api/phone/route", get(phone_route))
+        .route("/api/phone/cloud-task", post(phone_cloud_task))
         .route("/login", get(login))
         .route("/signin", get(signin_page))
         .route("/signin.js", get(signin_js))
@@ -1089,6 +1093,74 @@ async fn asset(headers: HeaderMap, axum::extract::Path(path): axum::extract::Pat
 
 async fn bridge_js() -> Response {
     (StatusCode::OK, [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], assets::BRIDGE_JS).into_response()
+}
+
+/// The phone page's checks, run in the handler as well as in `guard`: the credential on every
+/// route, the internet route only when switched on, a watch device never changing anything.
+fn phone_check(server: &Server, path: &str, headers: &HeaderMap, from_public: bool, changes: bool) -> Result<crate::phone::Route, Response> {
+    let route = if from_public {
+        crate::phone::Route::Internet
+    } else {
+        let overlay = server.public_host(header_str(headers, header::HOST));
+        crate::phone::route_of(
+            crate::phone::host_of(headers),
+            overlay,
+            server.through_proxy(headers) && !overlay,
+        )
+    };
+    let signed_in = server.authenticated(path, headers) && !server.machine_credential_only(headers);
+    let internet = crate::phone::internet_on(&server.config.state_dir);
+    crate::phone::decide(route, signed_in, server.watch_device(headers), internet, changes).map_err(|refusal| {
+        secured(json_response(StatusCode::from_u16(refusal.status()).unwrap_or(StatusCode::FORBIDDEN), json!({ "error": refusal.sentence() })))
+    })?;
+    Ok(route)
+}
+
+async fn phone_page(State(server): State<Arc<Server>>, headers: HeaderMap, from_public: Option<axum::Extension<crate::public::FromPublic>>) -> Response {
+    match phone_check(&server, "/phone", &headers, from_public.is_some(), false) {
+        Ok(_) => html(StatusCode::OK, crate::phone::PHONE_HTML),
+        Err(refused) => refused,
+    }
+}
+
+async fn phone_js(State(server): State<Arc<Server>>, headers: HeaderMap, from_public: Option<axum::Extension<crate::public::FromPublic>>) -> Response {
+    match phone_check(&server, "/phone.js", &headers, from_public.is_some(), false) {
+        Ok(_) => (StatusCode::OK, [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], crate::phone::PHONE_JS).into_response(),
+        Err(refused) => refused,
+    }
+}
+
+async fn phone_route(State(server): State<Arc<Server>>, headers: HeaderMap, from_public: Option<axum::Extension<crate::public::FromPublic>>) -> Response {
+    match phone_check(&server, "/api/phone/route", &headers, from_public.is_some(), false) {
+        Ok(route) => json_response(StatusCode::OK, json!({ "route": route.name(), "risk": crate::phone::risk_for(route) })),
+        Err(refused) => refused,
+    }
+}
+
+/// A cloud task from the phone: the primary's create call (`/backend-api/wham/tasks`, §7.5),
+/// made on loopback with the page's own fields only; the page's credential is not passed on.
+async fn phone_cloud_task(State(server): State<Arc<Server>>, headers: HeaderMap, from_public: Option<axum::Extension<crate::public::FromPublic>>, body: axum::body::Body) -> Response {
+    if let Err(refused) = phone_check(&server, "/api/phone/cloud-task", &headers, from_public.is_some(), true) {
+        return refused;
+    }
+    let fail = |status: StatusCode, why: &str| json_response(status, json!({ "error": why }));
+    let Some(authority) = crate::phone::primary_address(&server.config.state_dir) else {
+        return fail(StatusCode::SERVICE_UNAVAILABLE, "No primary is set for cloud tasks on this node.");
+    };
+    let Ok(body) = axum::body::to_bytes(body, crate::phone::PROMPT_MAX + 1024).await else {
+        return fail(StatusCode::PAYLOAD_TOO_LARGE, "Too large.");
+    };
+    let Ok(input) = serde_json::from_slice::<serde_json::Value>(&body) else {
+        return fail(StatusCode::BAD_REQUEST, "Not JSON.");
+    };
+    let payload = match crate::phone::cloud_task_body(&input) {
+        Ok(payload) => payload,
+        Err(why) => return fail(StatusCode::BAD_REQUEST, why),
+    };
+    match crate::phone::post_to_primary(&authority, &payload).await {
+        Ok((status, answer)) => json_response(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY), answer),
+        Err(why) => fail(StatusCode::BAD_GATEWAY, &why),
+    }
 }
 
 async fn pair_css() -> Response {
@@ -2413,6 +2485,47 @@ mod tests {
     }
 
     use super::*;
+
+    #[tokio::test]
+    async fn phone_route_uses_the_public_front_marker() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = Server::new(Config::for_test(dir.path(), dir.path().join("home"), 3100)).unwrap();
+        let mut headers = HeaderMap::new();
+        let owner = format!("{}={}", auth::SESSION_COOKIE, server.new_session_with(false));
+        headers.insert(header::COOKIE, HeaderValue::from_str(&owner).unwrap());
+        let local = phone_route(State(server.clone()), headers.clone(), None).await;
+        assert_eq!(local.status(), StatusCode::OK);
+
+        let from_public = || Some(axum::Extension(crate::public::FromPublic));
+        let closed = phone_route(State(server.clone()), headers.clone(), from_public()).await;
+        assert_eq!(closed.status(), StatusCode::FORBIDDEN);
+        std::fs::write(server.config.state_dir.join(crate::phone::INTERNET_MARKER), "").unwrap();
+        let open = phone_route(State(server), headers, from_public()).await;
+        assert_eq!(open.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(open.into_body(), 1024).await.unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+            json!({"route": "internet", "risk": crate::phone::RISK_SENTENCE})
+        );
+    }
+
+    #[tokio::test]
+    async fn phone_routes_require_a_browser_credential() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = Server::new(Config::for_test(dir.path(), dir.path().join("home"), 3100)).unwrap();
+        let bridge = format!("{}={}", auth::SESSION_COOKIE, server.new_session_with(true));
+        let mut headers = HeaderMap::new();
+        headers.insert(header::COOKIE, HeaderValue::from_str(&bridge).unwrap());
+        let responses = [
+            phone_page(State(server.clone()), headers.clone(), None).await,
+            phone_js(State(server.clone()), headers.clone(), None).await,
+            phone_route(State(server.clone()), headers.clone(), None).await,
+            phone_cloud_task(State(server), headers, None, axum::body::Body::empty()).await,
+        ];
+        for response in responses {
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        }
+    }
 
     #[test]
     fn file_names_are_made_safe() {
