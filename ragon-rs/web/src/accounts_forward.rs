@@ -24,11 +24,14 @@ use tokio::io::AsyncReadExt;
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpListener;
 use tokio::net::TcpStream;
+use tokio::sync::Semaphore;
 
 pub use crate::web_login::ACCOUNTS_ADDR;
 
 /// The largest request head taken; the accounts service's own body limit is 64 KiB.
 const MAX_HEAD: usize = 16 * 1024;
+const MAX_CONNECTIONS: usize = 64;
+const HEAD_TIMEOUT: Duration = Duration::from_secs(5);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const EXCHANGE_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -278,8 +281,17 @@ async fn read_head(stream: &mut TcpStream) -> Option<(String, Vec<u8>)> {
 }
 
 /// One connection: a single request forwarded, the primary's answer copied back, then closed.
-async fn forward(mut client: TcpStream, upstream: Arc<Upstream>, tls: Arc<rustls::ClientConfig>) {
-    let Some((received, early)) = read_head(&mut client).await else { return };
+async fn forward(
+    mut client: TcpStream,
+    upstream: Arc<Upstream>,
+    tls: Arc<rustls::ClientConfig>,
+    head_timeout: Duration,
+) {
+    let Ok(Some((received, early))) =
+        tokio::time::timeout(head_timeout, read_head(&mut client)).await
+    else {
+        return;
+    };
     let Some((method, path, head)) = rewrite_head(&received, &upstream.host, upstream.port) else {
         let _ = client.write_all(answer(400, "Bad Request", "bad request").as_bytes()).await;
         return;
@@ -329,13 +341,36 @@ async fn forward(mut client: TcpStream, upstream: Arc<Upstream>, tls: Arc<rustls
 /// Serves the forwarder on `listener` until the process ends, trusting what `tls` trusts (made by
 /// [`tls_config`] from the pinned CA before the caller reports sign-in as on).
 pub async fn serve(listener: TcpListener, upstream: Upstream, tls: Arc<rustls::ClientConfig>) {
+    serve_with_limits(
+        listener,
+        upstream,
+        tls,
+        Arc::new(Semaphore::new(MAX_CONNECTIONS)),
+        HEAD_TIMEOUT,
+    )
+    .await;
+}
+
+async fn serve_with_limits(
+    listener: TcpListener,
+    upstream: Upstream,
+    tls: Arc<rustls::ClientConfig>,
+    connections: Arc<Semaphore>,
+    head_timeout: Duration,
+) {
     let upstream = Arc::new(upstream);
     loop {
         let Ok((client, peer)) = listener.accept().await else { continue };
         if !peer.ip().is_loopback() {
             continue;
         }
-        tokio::spawn(forward(client, upstream.clone(), tls.clone()));
+        // Close excess sockets here so they never start a task or wait for a permit.
+        let Ok(permit) = connections.clone().try_acquire_owned() else { continue };
+        let (upstream, tls) = (upstream.clone(), tls.clone());
+        tokio::spawn(async move {
+            let _permit = permit;
+            forward(client, upstream, tls, head_timeout).await;
+        });
     }
 }
 
@@ -486,6 +521,63 @@ mod tests {
     fn only_a_windows_node_serving_the_lan_holds_the_accounts_port() {
         assert!(wanted(true, true));
         assert!(!wanted(true, false) && !wanted(false, true) && !wanted(false, false));
+    }
+
+    async fn start_local_forwarder(
+        connections: Arc<Semaphore>,
+        head_timeout: Duration,
+    ) -> std::net::SocketAddr {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let upstream = Upstream {
+            node_id: "fixture".into(),
+            host: "localhost".into(),
+            port: 0,
+            ca_pem: String::new(),
+        };
+        let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(rustls::RootCertStore::empty())
+        .with_no_client_auth();
+        tokio::spawn(serve_with_limits(
+            listener,
+            upstream,
+            Arc::new(tls),
+            connections,
+            head_timeout,
+        ));
+        addr
+    }
+
+    #[tokio::test]
+    async fn an_idle_connection_closes_at_the_header_deadline() {
+        let addr = start_local_forwarder(Arc::new(Semaphore::new(1)), Duration::from_millis(30)).await;
+        let mut client = TcpStream::connect(addr).await.unwrap();
+        let read = tokio::time::timeout(Duration::from_secs(2), client.read(&mut [0])).await;
+        assert_eq!(read.expect("header deadline did not close the socket").unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_connection_is_closed_at_capacity_and_the_next_one_can_be_served() {
+        let connections = Arc::new(Semaphore::new(1));
+        let occupied = connections.clone().try_acquire_owned().unwrap();
+        let addr = start_local_forwarder(connections, HEAD_TIMEOUT).await;
+        let mut rejected = TcpStream::connect(addr).await.unwrap();
+        let read = tokio::time::timeout(Duration::from_secs(2), rejected.read(&mut [0])).await;
+        assert_eq!(read.expect("no capacity but the socket stayed open").unwrap(), 0);
+
+        drop(occupied);
+        let mut client = TcpStream::connect(addr).await.unwrap();
+        client.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n").await.unwrap();
+        let mut response = String::new();
+        tokio::time::timeout(Duration::from_secs(2), client.read_to_string(&mut response))
+            .await
+            .expect("a connection within capacity did not get a response")
+            .unwrap();
+        assert!(response.starts_with("HTTP/1.1 404 "), "{response}");
     }
 
     /// End to end on loopback: a stand-in primary with a node CA of its own answers over TLS; the
