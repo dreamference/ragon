@@ -212,6 +212,13 @@ static PASTED_NOUN: LazyLock<Regex> = LazyLock::new(|| {
         .expect("the pasted noun pattern")
 });
 
+// A Windows diagnostic explicitly labelled as an error code. Match the complete value so a
+// longer word with the same prefix still goes through the credential check.
+static HEX_ERROR_CODE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)\berror[ \t]+code[ \t]+[`"'(\[]?0x[0-9a-f]{8}[`"'.!,;?)\]]*(?:\s|$)"#)
+        .expect("the hex error code pattern")
+});
+
 static NODE_ID: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$").expect("the node id pattern"));
 
@@ -232,7 +239,13 @@ fn pasted_value(word: &str) -> bool {
 /// value on the line after "my password is in the next line" (row 85). A false positive only asks the
 /// administrator to rephrase; a miss sends the credential to the model, the history and the page.
 pub fn pasted_credential(words: &str) -> bool {
-    PASTED_NOUN.is_match(words) && words.split_whitespace().any(pasted_value)
+    if !PASTED_NOUN.is_match(words) {
+        return false;
+    }
+    let without_error_codes = HEX_ERROR_CODE.replace_all(words, " ");
+    // With another credential cue in the question, check every value as usual.
+    let values = if PASTED_NOUN.is_match(&without_error_codes) { words } else { without_error_codes.as_ref() };
+    values.split_whitespace().any(pasted_value)
 }
 
 /// Whether `text` carries something that looks like a password, token, key or one-time code.
@@ -1308,6 +1321,7 @@ mod tests {
         }
         for good in [
             "Why is the second node red?",
+            "What does error code 0x80070005 mean?",
             "Make a regular invite good for a day.",
             "Put the invite code in your reply.",
             "Where should I type my backup passphrase?",
