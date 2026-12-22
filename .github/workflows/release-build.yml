@@ -426,8 +426,9 @@ jobs:
           test -x "$app_dir/Ragon" && test -x "$app_dir/resources/ragon" || { echo "no packaged app with a bundled ragon in out/"; exit 1; }
           "$app_dir/install-sandbox-profile.sh"
           RAGON_REAL_E2E=1 xvfb-run -a npx playwright test -c e2e/playwright.config.ts real-app 2>&1 | tee e2e-real.log
-          # All seven ran: a skip or a missing spec is a spec that guarded nothing.
-          grep -Eq '^ +7 passed' e2e-real.log || { echo "the packaged-app specs did not all pass"; exit 1; }
+          # Every spec of the real-app*.e2e.ts files ran: a skip or a missing spec is a spec that guarded nothing.
+          expected=$(cat e2e/real-app*.e2e.ts | grep -cE '^[[:space:]]*test\(')
+          grep -Eq "^ +$expected passed" e2e-real.log || { echo "the packaged-app specs did not all pass"; exit 1; }
           if grep -Eq '^ +[0-9]+ (skipped|failed)' e2e-real.log; then echo "packaged-app specs skipped or failed"; exit 1; fi
       - name: Admin and Ask browser suites
         working-directory: desktop/ui
