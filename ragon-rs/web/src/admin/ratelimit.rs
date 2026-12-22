@@ -142,4 +142,62 @@ mod tests {
         let d = Limits::default();
         assert_eq!((d.reads.per_minute, d.reads.burst, d.writes.per_minute, d.writes.burst), (600, 100, 30, 5));
     }
+
+    #[test]
+    fn a_wait_counts_whole_seconds_until_the_next_token() {
+        let mut l = small();
+        assert!(l.take("w", true, 0).is_ok());
+        assert_eq!(l.take("w", true, 4), Err(6));
+        assert_eq!(l.take("w", true, 9), Err(1));
+        assert!(l.take("w", true, 10).is_ok());
+    }
+
+    #[test]
+    fn a_refill_never_passes_the_burst() {
+        let mut l = small();
+        assert!((0..3).all(|_| l.take("k", false, 0).is_ok()));
+        assert!((0..3).all(|_| l.take("k", false, 10_000).is_ok()));
+        assert!(l.take("k", false, 10_000).is_err());
+        l.refund("k", false, 10_000);
+        l.refund("k", false, 10_000);
+        l.refund("k", false, 10_000);
+        l.refund("k", false, 10_000);
+        assert!((0..3).all(|_| l.take("k", false, 10_000).is_ok()));
+        assert!(l.take("k", false, 10_000).is_err());
+    }
+
+    #[test]
+    fn a_refund_for_an_unknown_credential_or_the_other_kind_changes_nothing() {
+        let mut l = small();
+        l.refund("ghost", true, 0);
+        assert!(l.buckets.is_empty());
+        assert!(l.take("k", true, 0).is_ok());
+        l.refund("k", false, 0);
+        assert_eq!(l.take("k", true, 0), Err(10));
+    }
+
+    #[test]
+    fn new_limits_start_every_bucket_over() {
+        let mut l = small();
+        assert!(l.take("k", true, 0).is_ok());
+        assert!(l.take("k", true, 0).is_err());
+        l.set_limits(Limits { reads: Bucket { per_minute: 60, burst: 3 }, writes: Bucket { per_minute: 6, burst: 2 } });
+        assert!(l.buckets.is_empty());
+        assert!(l.take("k", true, 0).is_ok());
+        assert!(l.take("k", true, 0).is_ok());
+        assert!(l.take("k", true, 0).is_err());
+    }
+
+    #[test]
+    fn a_full_map_drops_idle_buckets_first_and_keeps_the_live_ones() {
+        let mut l = small();
+        for n in 0..MAX_BUCKETS {
+            assert!(l.take(&format!("old{n}"), false, 0).is_ok());
+        }
+        assert!(l.take("live", false, IDLE_SECONDS - 1).is_ok());
+        assert!(l.take("late", false, IDLE_SECONDS + 5).is_ok());
+        assert!(!l.buckets.contains_key(&("old0".to_string(), false)));
+        assert!(l.buckets.contains_key(&("live".to_string(), false)));
+        assert!(l.buckets.len() < MAX_BUCKETS);
+    }
 }
