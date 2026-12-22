@@ -11,7 +11,6 @@ import json
 import os
 import plistlib
 import secrets
-import shutil
 import stat
 import subprocess
 import sys
@@ -352,7 +351,8 @@ class MacSidecars:
         """Writes and bootstraps the named daemons (needs root).
 
         With `owner` (the role account the daemons run as) the log folder and the speech and image
-        data folders are handed to it (never the search folder: it holds installer-owned settings): launchd opens the log file as that account, and a root-owned
+        data folders are handed to it (never the search folder: it holds installer-owned
+        settings): launchd opens the log file as that account, and a root-owned
         folder ends in exit 78 before the daemon starts.
 
         All plists are rendered first, so a bad layout or cap installs nothing.
