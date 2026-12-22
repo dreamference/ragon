@@ -1459,3 +1459,5 @@ div.item.tool.browser-card { display: flex; flex-direction: column; align-items:
 .browser-approval-fields { margin: 6px 0 0; font-size: 12px; white-space: pre-wrap; word-break: break-word; }
 .browser-safe-default { font-weight: 600; border-color: var(--line-strong); }
 
+
+.advisor-answer-text { white-space: pre-wrap; overflow-wrap: anywhere; }

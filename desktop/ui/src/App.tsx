@@ -32,6 +32,7 @@ import { renderMarkdown } from "./markdown";
 import { APPEARANCE_TOKENS, DEFAULT_PREFS, appearanceFor, loadPrefs, savePrefs, type Prefs, type WorktreeLink } from "./prefs";
 import { theme, useShownTheme } from "./theme";
 import { RpcClient, type ParamsOf } from "./rpc";
+import { AdvisorAnswers } from "./AdvisorAnswers";
 import type { FuzzyFileSearchResult } from "./protocol/FuzzyFileSearchResult";
 import type { ServerNotification } from "./protocol/ServerNotification";
 import type { ServerRequest } from "./protocol/ServerRequest";
@@ -152,7 +153,7 @@ import { elicitationAnswer, shownElicitation } from "./elicitation";
 import { ACROSS_REPOS_KEY, carry, cleanupPool, cleanupVictims, defaultCheckout, projectFolder, protectedOwners, repoRoot, turnCwd, worktreeSettings, type WorktreeSettings } from "./worktrees";
 import { clicked, deleteQuestion, forgetThreads, NO_CHOICE, present, type Choice } from "./selection";
 import { SelectionBar } from "./SelectionBar";
-import { commitMessage, dropQueued, forkAt, forkThread, listQueue, movedQueue, reorderQueued, sendMessage, steerQueued, takeBack, updateQueued, type Listen } from "./turns";
+import { commitMessage, dropQueued, forkAt, forkThread, interruptTurn, listQueue, movedQueue, reorderQueued, sendMessage, steerQueued, takeBack, updateQueued, type Listen } from "./turns";
 
 /** When a thread that came back from a pause is read again: the router answers once its held input is delivered. */
 const REREAD_DELAYS_MS = [1000, 3000, 8000, 20000];
@@ -720,6 +721,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   // The bridge's events, then the server; once, for the life of the window.
   const connected = useRef(false);
   useEffect(() => {
+    client.onAdvisorProgress = (progress) => dispatch({ type: "advisorProgress", progress });
     client.onNotification = (notification) => {
       // A terminal's output goes to its tab, not to the store.
       if (hub.deliver(notification)) return;
@@ -1621,7 +1623,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
 
   const stop = () => {
     if (!selected?.activeTurnId || !composerHere) return;
-    client.request("turn/interrupt", { threadId: selected.thread.id, turnId: selected.activeTurnId }).catch(notice);
+    interruptTurn(client, dispatch, selected.thread.id, selected.activeTurnId).catch(notice);
   };
 
   const setName = async (threadId: string, name: string) => {
@@ -3726,7 +3728,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           <SubagentsPanel agents={subagents(state, selected.thread.id)} working={(id) => isWorking(state, id)}
             onOpen={(id) => void openThread(id)} onStop={(id) => {
               const active = state.threads[id]?.activeTurnId;
-              if (active) client.request("turn/interrupt", { threadId: id, turnId: active }).catch(notice);
+              if (active) interruptTurn(client, dispatch, id, active).catch(notice);
               else notice("Open the subagent to stop it: this window has not seen its turn start.");
             }} onClose={() => setAgentsHidden(true)} />
         ) : null}
@@ -4214,6 +4216,7 @@ function Turn(props: { turn: TurnView; plain?: boolean; last: boolean; onRevert:
           item.id === firstMessage && props.versions ? <VersionSwitch key={`${item.id}-versions`} versions={props.versions} onVersion={props.onVersion} /> : null,
         ];
       })}
+      <AdvisorAnswers entries={turn.advisor} />
       {turn.status === "inProgress" ? <span className="typing" aria-hidden="true"><i /><i /><i /></span> : null}
       {!props.plain && turn.checklist && turn.status !== "inProgress" ? <TurnChecklist checklist={turn.checklist} /> : null}
       {turn.error ? <div className="turn-error">{turnErrorText(turn.error.message)}</div> : null}
