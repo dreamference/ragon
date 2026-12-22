@@ -46,6 +46,13 @@ fn codex_like() -> Command {
         .arg(Arg::new("prompt"))
         .subcommand(session("resume"))
         .subcommand(session("fork"))
+        .subcommand(Command::new("agents").args(remote()))
+        .subcommand(
+            Command::new("login")
+                .arg(Arg::new("device-auth").long("device-auth").action(ArgAction::SetTrue))
+                .arg(Arg::new("issuer").long("experimental_issuer")),
+        )
+        .subcommand(Command::new("logout"))
         .subcommand(Command::new("exec").arg(Arg::new("prompt")));
     command.build();
     command
@@ -93,15 +100,16 @@ async fn server(gate: bool) -> (SocketAddr, Seen) {
 }
 
 /// Dials what Codex would for `args`: the subcommand's remote options before the root's, field by
-/// field, and the token of the variable they name in the upgrade request.
-async fn dial_as_codex(args: Vec<OsString>) {
-    let matches = codex_like().try_get_matches_from(args).expect("Codex accepts the line it is handed");
+/// field, and the token of the variable they name in the upgrade request. A line its grammar
+/// refuses is an error and dials nothing.
+async fn dial_as_codex(args: Vec<OsString>) -> Result<(), String> {
+    let matches = codex_like().try_get_matches_from(args).map_err(|error| format!("Codex refuses the line: {error}"))?;
     let sub = matches.subcommand().map(|(_, sub)| sub);
     let option = |id: &str| {
         let of = |matches: &ArgMatches| matches.try_get_one::<String>(id).ok().flatten().cloned();
         sub.and_then(of).or_else(|| of(&matches))
     };
-    let Some(address) = option("remote") else { return };
+    let Some(address) = option("remote") else { return Ok(()) };
     let host = address.trim_start_matches("ws://").trim_end_matches('/').to_string();
     let bearer = option("remote_auth_token_env")
         .and_then(|name| std::env::var(name).ok())
@@ -112,6 +120,7 @@ async fn dial_as_codex(args: Vec<OsString>) {
     stream.write_all(head.as_bytes()).await.unwrap();
     let mut answer = Vec::new();
     let _ = tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut answer)).await;
+    Ok(())
 }
 
 /// The launcher's start with `words`, signed in to `gate` with [`TOKEN`], then Codex's dial.
@@ -126,8 +135,7 @@ async fn start(gate: SocketAddr, words: &[&str]) -> Result<(), String> {
     }
     let args = std::iter::once("ragon").chain(words.iter().copied()).map(OsString::from).collect();
     let args = ragon_launcher::prepare_args(&codex_like(), args).await.map_err(|error| error.to_string())?;
-    dial_as_codex(args).await;
-    Ok(())
+    dial_as_codex(args).await
 }
 
 fn with_token(seen: &Seen) -> usize {
@@ -165,6 +173,7 @@ async fn two_remotes_are_refused_before_the_token_goes_anywhere() {
         // Bare at the root, an address after the subcommand: the token's way out.
         &["--remote", "-m", "m", "resume", "--remote", &address][..],
         &["--remote", "-m", "m", "fork", &joined, "abc"],
+        &["--remote", "-m", "m", "agents", "--remote", &address],
         &["--remote", "--node", "resume", "resume", "--last", "--remote", &address],
         &["--remote", "--node", "web", "resume", "--last", "--remote", &address],
         // An address at the root, bare after the subcommand.
@@ -196,4 +205,24 @@ async fn two_remotes_are_refused_before_the_token_goes_anywhere() {
         }
     }
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+}
+
+/// `login` and `logout` are read by the launcher: a `--remote` after them is not a session's. What
+/// they hand to Codex has no `--remote` from before the command, Codex refuses the one after it,
+/// and the token goes to neither.
+#[test]
+async fn a_remote_after_login_or_logout_gets_no_token() {
+    let (gate, _) = server(true).await;
+    let (other, at_other) = server(false).await;
+    let address = format!("ws://{other}/");
+    for line in [
+        &["--remote", "-m", "m", "login", "--device-auth", "--remote", &address][..],
+        &["--remote", &address, "login", "--device-auth", "--remote", &address],
+        &["--remote", "-m", "m", "logout", "--remote", &address],
+    ] {
+        let refusal = start(gate, line).await.unwrap_err();
+        assert!(refusal.starts_with("Codex refuses the line") && refusal.contains("'--remote'"), "{line:?}: {refusal}");
+        assert!(std::env::var_os(ragon_launcher::remote_default::TOKEN_ENV).is_none(), "{line:?}");
+        assert!(at_other.lock().unwrap().is_empty(), "{line:?}");
+    }
 }

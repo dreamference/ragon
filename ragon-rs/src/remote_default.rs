@@ -58,6 +58,12 @@ const TOKEN_FLAG: &str = "--remote-auth-token-env";
 
 const NODE_FLAG: &str = "--node";
 
+/// Commands Codex has too, but whose words the launcher reads itself (`prepare_args`, in lib.rs).
+/// They return or exit before [`fill`], and what `login` and `logout` hand to Codex leaves out the
+/// words before the command, so none of them sends the account's token to a `--remote` address.
+/// `doctor` is not one of them: it goes on to Codex.
+const READ_BY_THE_LAUNCHER: &[&str] = &["login", "logout", "sessions", "app"];
+
 /// A bare `--remote` found in the user's arguments.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Bare {
@@ -87,9 +93,9 @@ fn count_remotes(words: &[String]) -> usize {
 ///
 /// The line is parsed by Codex's own definitions, so the words of a command that `ragon mcp add`
 /// or `ragon sandbox` runs do not count. A line Codex's grammar refuses is refused here too when it
-/// has two: that it cannot be read is no reason to go on to the account's token. Ragon's own
-/// commands that Codex does not have read their own words, and nothing counts after `--` or beside
-/// `--help`.
+/// has two: that it cannot be read is no reason to go on to the account's token. The
+/// commands the launcher reads itself have their own options (`login --username <name>`), so only
+/// the words before them count. Nothing counts after `--` or beside `--help`.
 pub fn refuse_two(command: &Command, args: &[OsString]) -> Result<(), String> {
     // Ragon's own flags are not in Codex's grammar: `--watch` goes here, `--node` below.
     let (args, _) = crate::relay_forward::without_watch_flag(args.to_vec());
@@ -115,8 +121,8 @@ pub fn refuse_two(command: &Command, args: &[OsString]) -> Result<(), String> {
     }
     words.extend(given[end..].iter().cloned());
     if let Some(first) = crate::first_positional(command, &words)
-        && crate::LAUNCHER_SUBCOMMANDS.contains(&words[first].as_str())
-        && command.find_subcommand(&words[first]).is_none()
+        && (READ_BY_THE_LAUNCHER.contains(&words[first].as_str())
+            || (crate::LAUNCHER_SUBCOMMANDS.contains(&words[first].as_str()) && command.find_subcommand(&words[first]).is_none()))
     {
         return if count_remotes(&words[..first]) < 2 { Ok(()) } else { Err(TWO_REMOTES.into()) };
     }
@@ -442,8 +448,11 @@ mod tests {
             .arg(Arg::new("remote").long("remote"))
             .arg(Arg::new("prompt"))
             .subcommand(Command::new("resume").arg(Arg::new("remote").long("remote")).arg(Arg::new("session")))
+            .subcommand(Command::new("agents").arg(Arg::new("remote").long("remote")))
             .subcommand(Command::new("exec").arg(Arg::new("prompt")))
             .subcommand(Command::new("login"))
+            .subcommand(Command::new("logout"))
+            .subcommand(Command::new("doctor"))
             .subcommand(Command::new("sandbox").arg(trailing()))
             .subcommand(Command::new("mcp").subcommand(Command::new("add").arg(Arg::new("name")).arg(trailing())));
         command.build();
@@ -471,8 +480,10 @@ mod tests {
             &["--remote", "wss://o:1/", "--watch", "web", "resume", "--remote", "wss://p:1/"],
             // Both before one of Ragon's own commands.
             &["--remote", "wss://o:1/", "--remote", "-m", "x", "web"],
-            // A command Ragon handles first and Codex has too.
-            &["--remote", "-m", "x", "login", "--remote", "wss://o:1/"],
+            &["--remote", "wss://o:1/", "--remote", "-m", "x", "login"],
+            &["--remote", "-m", "x", "agents", "--remote", "wss://o:1/"],
+            // A command Ragon adds a line to and Codex runs.
+            &["--remote", "-m", "x", "doctor", "--remote", "wss://o:1/"],
             // Codex's grammar refuses the line anyway.
             &["--remote", "-m", "x", "exec", "--remote", "wss://o:1/"],
             &["--remote", "--unknown", "resume", "--remote", "wss://o:1/"],
@@ -490,6 +501,15 @@ mod tests {
             &["mcp", "add", "srv", "npx", "--remote", "a", "--remote", "b"],
             &["sandbox", "app", "--remote", "--remote=b"],
             &["web", "--remote", "a", "--remote", "b"],
+            // The word after `--username` is the name, whatever it looks like.
+            &["--remote=wss://o:1/", "login", "--username", "--remote=demo", "--password-stdin"],
+            &["--remote=wss://o:1/", "login", "--username=--remote=demo", "--password-stdin"],
+            &["--remote", "wss://o:1/", "login", "--username", "--remote=demo", "--create"],
+            // Read by the launcher, which refuses the word itself or hands it to Codex without the
+            // first one: the token goes to neither.
+            &["--remote", "-m", "x", "login", "--remote", "wss://o:1/"],
+            &["--remote", "-m", "x", "logout", "--remote", "wss://o:1/"],
+            &["--remote", "-m", "x", "sessions", "--remote", "wss://o:1/"],
             &["--remote", "--", "--remote", "wss://o:1/"],
             &["--remote", "wss://o:1/", "--", "--remote"],
             &["--remote", "wss://o:1/", "--remote", "--help"],
