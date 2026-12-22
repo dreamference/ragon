@@ -40,7 +40,7 @@ from dreamference.night_shift.night_shift_queue import NightShiftQueue
 
 REPO_ROOT: Final[Path] = Path(CHECKOUT).resolve()
 CONTAINER_USER: Final[str] = "tester"
-CONTAINER_HOME: Final[str] = "/home/tester"
+CONTAINER_HOME: Final[str] = "/home/user"
 DOCKER_TIMEOUT_S: Final[int] = 30
 EXEC_TIMEOUT_S: Final[int] = 30
 TIMER_FIRE_TIMEOUT_S: Final[float] = 40.0
@@ -280,9 +280,9 @@ def _build_systemd_rootfs(
         ):
             _tar_add_dir(tf, folder, mode=mode)
         _tar_add_dir(tf, f"run/user/{uid}", mode=0o700, uid=uid, gid=gid)
-        _tar_add_dir(tf, "home/tester", mode=0o755, uid=uid, gid=gid)
-        _tar_add_dir(tf, "home/tester/.local", mode=0o755, uid=uid, gid=gid)
-        _tar_add_dir(tf, "home/tester/.local/bin", mode=0o755, uid=uid, gid=gid)
+        _tar_add_dir(tf, "home/user", mode=0o755, uid=uid, gid=gid)
+        _tar_add_dir(tf, "home/user/.local", mode=0o755, uid=uid, gid=gid)
+        _tar_add_dir(tf, "home/user/.local/bin", mode=0o755, uid=uid, gid=gid)
         passwd = (
             f"root:x:0:0:root:/root:/bin/sh\n"
             f"{CONTAINER_USER}:x:{uid}:{gid}:{CONTAINER_USER}:{CONTAINER_HOME}:/bin/sh\n"
@@ -319,7 +319,7 @@ def _build_systemd_rootfs(
         )
         _tar_add_bytes(
             tf,
-            "home/tester/.local/bin/ragon-admin",
+            "home/user/.local/bin/ragon-admin",
             admin_script.encode(),
             mode=0o755,
             uid=uid,
