@@ -69,9 +69,20 @@ class AccountsUnlocks:
         ).fetchone()
         return 0 if row is None else max(0, int(row["until"] - time.time() + 0.999))
 
-    def record(self, name: str) -> None:
+    def clear_shared(self, name: str) -> None:
+        """Removes both stored password limits as part of the caller's transaction."""
+        self.store.db.execute(
+            "DELETE FROM browser_password_attempts WHERE account = ?", (name.lower(),)
+        )
+        self.store.db.execute(
+            "DELETE FROM browser_password_failures WHERE account = ?", (name.lower(),)
+        )
+
+    def record(self, name: str, *, shared_throttle: bool = False) -> None:
         """Records that an operator cleared the account's sign-in lock."""
         with self.store.db:
+            if shared_throttle:
+                self.clear_shared(name)
             self.store.db.execute(
                 "DELETE FROM lock_notes WHERE username_lower = ?", (name.lower(),)
             )
