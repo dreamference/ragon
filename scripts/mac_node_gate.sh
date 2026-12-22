@@ -396,10 +396,32 @@ g18_snapshot() {
   g_want="$(engine_dir_real)/bin/ragon-serve"
 }
 
+# The update tests that need root, in a true administrator session: sets g18_tests, or records the
+# failure and returns 1. The runner asks for the rights itself; nothing handed in stands for them.
+g18_admin_tests() {
+  local out="$work/G18.admin.log" rights tests sum why code
+  g18_tests=""
+  if [ -z "${G18_TEST_BIN:-}" ]; then record G18 fail "G18_TEST_BIN is not set: the Mac update tests need the launcher's test binary and an administrator at the terminal"; return 1; fi
+  "$here/mac_update_tests.sh" --test-bin "$G18_TEST_BIN" > "$out" 2>&1; code=$?
+  if [ "$code" -ne 0 ]; then
+    why="$(sed -n 's/^refused=//p; s/^failed=//p' "$out" | tail -n 1)"
+    if [ "$code" -eq 3 ]; then why="the Mac update run does not count: ${why:-no reason given}"; fi
+    record G18 fail "${why:-the Mac update tests did not run (exit $code)}"; return 1
+  fi
+  rights="$(sed -n 's/^rights=//p' "$out" | tail -n 1)"
+  tests="$(sed -n 's/^tests=//p' "$out" | tail -n 1)"
+  sum="$(sed -n 's/^test_bin_sha256=//p' "$out" | tail -n 1)"
+  if [ -z "$rights" ] || [ -z "$tests" ]; then record G18 fail "the Mac update run does not count: it does not say how the administrator rights were obtained"; return 1; fi
+  g18_tests=" update_tests=$tests test_bin_sha256=$sum administrator_rights=$rights"
+}
+
 check_G18() {
-  # `ragon update` over the running node, then a release that really fails (G18_FAIL_CMD).
-  if [ "$dry_run" -eq 1 ]; then planned G18 "$RAGON update"; planned G18 "${G18_FAIL_CMD:-<G18_FAIL_CMD: an update to a release whose engine does not serve>}"; record G18 dry "ragon update, then a failing release, listed; each step checks the engine link, the node's ragon, and the process listening on the port"; return; fi
+  # The update tests as a real administrator (G18_TEST_BIN), then `ragon update` over the running
+  # node, then a release that really fails (G18_FAIL_CMD).
+  if [ "$dry_run" -eq 1 ]; then planned G18 "$here/mac_update_tests.sh --test-bin ${G18_TEST_BIN:-<G18_TEST_BIN: the launcher test binary>} (an administrator gives the rights at the terminal)"; planned G18 "$RAGON update"; planned G18 "${G18_FAIL_CMD:-<G18_FAIL_CMD: an update to a release whose engine does not serve>}"; record G18 dry "ragon update, then a failing release, listed; each step checks the engine link, the node's ragon, and the process listening on the port"; return; fi
   if [ -z "${G18_FAIL_CMD:-}" ]; then record G18 fail "G18_FAIL_CMD is not set: the rollback needs a real failing release, not a flag"; return; fi
+  local g18_tests
+  g18_admin_tests || return
   local g_link g_sum g_pid g_exe g_want
   local b_link b_sum b_pid
   g18_snapshot; b_link="$g_link"; b_sum="$g_sum"; b_pid="$g_pid"
@@ -424,7 +446,7 @@ check_G18() {
   models_ok || { record G18 fail "no /v1/models after the rollback"; return; }
   if [ -z "$g_pid" ] || [ "$g_exe" != "$g_want" ]; then record G18 fail "after the rollback the listener runs ${g_exe:-nothing}, not $g_want"; return; fi
   local bad="" good=""
-  good=" engine=$b_link->$a_link pid=$b_pid->$a_pid rollback=ok"
+  good=" engine=$b_link->$a_link pid=$b_pid->$a_pid rollback=ok$g18_tests"
   conclude G18
 }
 
