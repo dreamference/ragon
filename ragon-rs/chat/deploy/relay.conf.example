@@ -1,0 +1,12 @@
+# The whole configuration surface of the relay. There is no setting that logs, traces or dumps a
+# request, and an unknown key stops the service from starting.
+domain = "relay.example.org"
+# Replace <bind-address> with the interface address that receives relay traffic.
+public_listen = <bind-address>:8443
+tunnel_listen = <bind-address>:8444
+cert = /etc/ragon-kakao-relay/cert.pem
+key = /etc/ragon-kakao-relay/key.pem
+state = /var/lib/ragon-kakao-relay/names.json
+
+[features]
+messenger_groups = false

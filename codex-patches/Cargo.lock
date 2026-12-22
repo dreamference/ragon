@@ -13004,6 +13004,8 @@ dependencies = [
  "futures",
  "libc",
  "md-5 0.10.6",
+ "png",
+ "qrcodegen",
  "ragon-airgapped",
  "ragon-node-locator",
  "ragon-web-server",
@@ -13017,6 +13019,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-tungstenite",
+ "toml 0.9.11+spec-1.1.0",
  "windows-sys 0.52.0",
 ]
 

@@ -10,7 +10,9 @@ import hashlib
 import re
 import secrets
 import time
+import tomllib
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any, Final
 
 from dreamference.accounts.accounts_error import AccountsError
@@ -21,7 +23,16 @@ CODE_LENGTH: Final[int] = 6
 CODE_LIFETIME_S: Final[int] = 3600
 # No 0/O or 1/I/L: a code is read off a screen and typed on a phone.
 CODE_ALPHABET: Final[str] = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
-CHAT_KINDS: Final[tuple[str, ...]] = ("signal", "telegram", "discord", "matrix", "kakao", "wechat")
+WECOM_KIND: Final[str] = "wecom"
+CHAT_KINDS: Final[tuple[str, ...]] = (
+    "signal",
+    "telegram",
+    "discord",
+    "matrix",
+    "kakao",
+    "wechat",
+    WECOM_KIND,
+)
 MAX_IDENTITY: Final[int] = 256
 KEY_PREFIX: Final[str] = "bridge-"
 SEPARATORS: Final[str] = " -"
@@ -80,9 +91,25 @@ class AccountsBindings:
     @classmethod
     def check_kind(cls, kind: object) -> str:
         """Returns a valid chat kind or raises."""
+        if kind == WECOM_KIND and not cls._wecom_pairing_enabled():
+            raise AccountsError("WeCom pairing is disabled.")
         if not isinstance(kind, str) or kind not in CHAT_KINDS:
             raise AccountsError("The chat kind must be one of " + ", ".join(CHAT_KINDS) + ".")
         return kind
+
+    @staticmethod
+    def _wecom_pairing_enabled() -> bool:
+        """Read the primary owner's messenger switch and fail closed."""
+        config = Path.home() / ".config" / "dreamference" / "config.toml"
+        try:
+            with config.open("rb") as stream:
+                text = stream.read(1024 * 1024 + 1)
+            if len(text) > 1024 * 1024:
+                return False
+            features = tomllib.loads(text.decode()).get("features")
+        except (OSError, ValueError):
+            return False
+        return isinstance(features, dict) and features.get("messenger_groups") is True
 
     @classmethod
     def normalize(cls, code: str) -> str:

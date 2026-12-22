@@ -28,6 +28,26 @@ Setup pages: [KakaoTalk](kakaotalk.md) and [WeChat](wechat.md). Looking for WeCh
 of Telegram's Bot API and of Discord's API and Gateway, not yet against the real services. Signal has been used with a real account and
 is not a preview.
 
+## WeCom and the shared KakaoTalk relay
+
+These integrations require `messenger_groups` in the node's user configuration at
+`~/.config/dreamference/config.toml`. It defaults to off.
+
+```toml
+[features]
+messenger_groups = true
+```
+
+- For WeCom, run `ragon chat wecom setup` and then `ragon chat start`. Tencent can read the bot's
+  messages. To add a group, use `ragon chat wecom group allow <chatid>` and name each permitted
+  member with `ragon chat wecom group name <chatid> <userid>`.
+- To use the shared KakaoTalk relay, run `ragon chat kakao relay on` before
+  `ragon chat kakao setup`. The shared relay reads messages and replies while forwarding them.
+  A configured private hooks listener takes precedence.
+
+After changing the switch, restart the bridge. Use `ragon chat wecom off` or
+`ragon chat kakao relay off` to remove the corresponding setup.
+
 ## Updated from 0.9.9.2: re-issue the bridge keys {#bridge-keys-from-0992}
 
 This applies only to a node updated from 0.9.9.2 that has a Signal or Telegram bridge bound to an account. The accounts service of 0.9.10.1 and later accepts a bridge's binding key only if it was minted by that version, so a key minted by 0.9.9.2 is refused: the bridge shows `webConnected` false or a 401 in its log, and your phone gets no answer. Nodes that were never on 0.9.9.2 are not affected.
