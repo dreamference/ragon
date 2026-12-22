@@ -8,6 +8,7 @@ carries a password, a token or a key, and a sign-in failure never says which hal
 
 import base64
 import binascii
+import contextlib
 import json
 import re
 import urllib.parse
@@ -83,6 +84,7 @@ from dreamference.accounts.accounts_store import (
 )
 from dreamference.accounts.accounts_unlocks import AccountsUnlocks
 from dreamference.accounts.accounts_usage import AccountsUsage
+from dreamference.accounts.groups import GROUPS_FILE, AccountsGroups
 from dreamference.accounts.refresh_rotation import RefreshRotation
 from dreamference.node.join_transport import (
     PAIRING_APPROVE_PATH,
@@ -824,6 +826,10 @@ class AccountsOauth:
         claims = None if credential.startswith(KEY_PREFIX) else self.signer.verify(credential)
         if claims is not None and str(claims.get("aud", "")).startswith(CLIENT_ID_PREFIX):
             info.update(self.forgejo_claims(user))
+        if headers.get(":query") == "include=placement_group":
+            groups = AccountsGroups(self.store.path.with_name(GROUPS_FILE))
+            with contextlib.suppress(AccountsError, OSError):
+                info["placement_group"] = groups.group_of(user["username"])
         return 200, {}, info
 
     def forgejo_claims(self, user: dict[str, Any]) -> dict[str, Any]:

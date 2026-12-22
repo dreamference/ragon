@@ -52,6 +52,7 @@ import time
 import urllib.parse
 import uuid
 from collections.abc import Awaitable, Callable
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
@@ -2518,7 +2519,7 @@ class ModelGateService:
         outcome = (
             self.auth.refusal(UNAUTHORIZED, gate_auth.SIGN_IN_BODY)
             if bearer is None
-            else await self.auth.check_credential(bearer, headers)
+            else await self.auth.check_credential(bearer, headers, placement_group=method == POST)
         )
         if outcome["verdict"] != gate_auth.SERVE:
             await self.respond(
@@ -2545,7 +2546,7 @@ class ModelGateService:
         self.log(f"cloud {method} /backend-api/{tail} user={user} -> {status}")
         identifier = document.get("id") if isinstance(document, dict) else None
         if method == POST and status == HTTP_OK_FLOOR and isinstance(identifier, str):
-            self.start_cloud_job(user, identifier)
+            self.start_cloud_job(user, identifier, outcome.get("placement_group"))
         await self.respond(
             writer,
             status,
@@ -2555,12 +2556,13 @@ class ModelGateService:
             head_only=method == METHOD_HEAD,
         )
 
-    def start_cloud_job(self, user: str, identifier: str) -> None:
+    def start_cloud_job(self, user: str, identifier: str, group: str | None) -> None:
         """Place the new task and hand it to a node, off the request (the answer does not wait)."""
 
         async def run() -> None:
             try:
-                await self.cloud.dispatch(user, identifier, self.cloud_place, self.cloud_launch)
+                place = partial(self.cloud_place, group=group)
+                await self.cloud.dispatch(user, identifier, place, self.cloud_launch)
             except (OSError, ValueError) as error:
                 self.log(f"cloud dispatch of {identifier} failed: {type(error).__name__}")
 
@@ -2581,7 +2583,7 @@ class ModelGateService:
                 away.add(node_id)
         self.cloud.sync_away(away)
 
-    async def cloud_place(self, user: str) -> str | None:
+    async def cloud_place(self, user: str, *, group: str | None = None) -> str | None:
         """A secondary that is up for a task; None when this gate is no primary or none can take it.
 
         Never the primary itself: a job runs on a node the primary reports to by a signed call, and
@@ -2590,7 +2592,13 @@ class ModelGateService:
         config = self.placement.config()
         if not self.cloud.enabled() or config is None or config.role != gate_placement.PRIMARY:
             return None
-        views = [view for view in await self.placement.views(config) if not view.primary]
+        groups = [group] if group else []
+        views = [
+            view
+            for view in await self.placement.views(config)
+            if not view.primary
+            and self.placement.node_allows_user(config, view.node_id, user, groups)
+        ]
         chosen = gate_placement.Rule.choose(self.placement.last_table().get(user), views)
         return chosen[0].node_id if chosen is not None else None
 
