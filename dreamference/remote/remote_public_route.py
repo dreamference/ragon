@@ -79,11 +79,12 @@ MAX_PORT: Final[int] = 0xFFFF
 # What the setup notice says about the box's log (PW-48).
 LOG_DAYS: Final[int] = 7
 
-# Both public relay listeners draw from the same per-source connection allowance.
+# Both listeners share one allowance per source, including control and hooks on 443.
+# Tracking already counts the incoming connection, so reject only above the cap.
 _SOURCE_TABLE: Final[str] = "per_source"
 _SOURCE_LIMITS: Final[tuple[str, ...]] = (
     f"    tcp-request connection track-sc0 src table {_SOURCE_TABLE}",
-    "    tcp-request connection reject if { sc0_conn_cur ge 50 }",
+    "    tcp-request connection reject if { sc0_conn_cur gt 50 }",
     "    tcp-request connection reject if { sc0_conn_rate gt 100 }",
 )
 
