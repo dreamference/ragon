@@ -2730,6 +2730,7 @@ class AdminRunner:
             engine = items.get("engine_counters", {}).get("values", {})
             fields.update(
                 sessions=engine.get("sessions_resident"),
+                running=engine.get("num_running_reqs"),
                 queue=engine.get("num_queue_reqs"),
                 mem_available_bytes=items.get("mem_available", {}).get("values", {}).get("bytes"),
             )

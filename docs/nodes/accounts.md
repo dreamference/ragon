@@ -1,19 +1,25 @@
 # Accounts and signing in
 
-Every Ragon node asks you to sign in before it answers. One node of your network, the **primary**,
-keeps the accounts; every other node, a **secondary**, asks the primary. You sign in once per
-machine and `ragon` remembers it.
+Each person gets their own account, so your node answers only people you let in. You sign in once per machine.
+
+The first time, run `ragon` in a terminal on the node and create the account it asks for. That account is the admin. On other computers, run `ragon` and sign in, or `ragon login`.
+
+If you have several nodes, one, the **primary**, keeps the accounts, and every other node, a **secondary**, asks it.
 
 The primary is also the only node that serves the [web UI](../apps/web.md#several-nodes-the-page-is-on-the-primary):
 a secondary's web address sends your browser on to the primary's page.
 
 ## First sign-in
 
-On a node that has no account yet, `ragon` opens the "Create an account" form directly; see
-[The first account on a node](#the-first-account-on-a-node). On a node that already runs and has just
-gained accounts through an upgrade, a one-line note comes first: it says that Ragon uses accounts, that
-your repositories and settings are unchanged and that phones need to pair again. Enter continues to the
-sign-in screen, which has four choices:
+- **Setting up the node's first account:** Run `ragon` in a terminal on that node. It opens the
+  "Create an account" form directly. If you connect from another computer before the first account
+  exists, Ragon tells you where to create it. See [The first account on a node](#the-first-account-on-a-node).
+- **Connecting to a node that already has accounts:** On a fresh installation, Ragon opens the
+  sign-in screen directly. If you used Ragon on this computer before accounts were added, you may
+  first see an upgrade note. Your repositories and settings stay as they were, and phones need to
+  pair again. Press Enter to open the sign-in screen.
+
+The sign-in screen has four choices:
 
 | Choice | Use it when |
 |---|---|
@@ -28,17 +34,14 @@ still has an empty password from an older version cannot sign in with it any mor
 on any surface, asks for a new password first, as after an admin reset. There is no email address and no
 display name. The first account created on a primary is its admin and the screen says so.
 
-If the node cannot reach its primary, the screen says so and offers `r` to retry. There is no
-start without an account.
+If the node cannot reach its primary, the screen says so and offers `r` to retry.
 
 ### The first account on a node
 
 A node that has no account yet, which is every new node on its first start,
 asks for one the first time you run `ragon` in a terminal **on that node**. The screen opens at
 "Create an account": a name, a password and the password again (an empty password is refused). That account is the node's admin. The node becomes the primary of your
-network, you are signed in, and `ragon` starts as usual. The same screen says that phones need to
-pair again: the upgrade dropped every old phone pairing (a backup is kept). Pair each phone with
-`ragon chat pair telegram`, `discord` or `matrix`, or `ragon signal setup`.
+network, you are signed in, and `ragon` starts as usual. Pair phones with `ragon chat pair telegram`, `discord` or `matrix`, or `ragon signal setup`.
 
 `ragon-admin node user add <name>` on the node makes the first account too.
 

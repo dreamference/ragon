@@ -25,7 +25,8 @@ def forwarded(user: str, request: bytes, credentialed: bool | None = None) -> li
         return False
 
     async def authenticate(*args):
-        return user, (user not in ("", "-") if credentialed is None else credentialed)
+        validated = user not in ("", "-") if credentialed is None else credentialed
+        return user, f"id-{user}" if validated else None
 
     async def adapter_request(reader, writer, req, framing):
         seen.append(req[2])
@@ -61,8 +62,7 @@ def test_one_caller_keeps_two_repository_scopes_distinct_and_stable():
 
 def test_an_unauthenticated_request_is_unchanged():
     request = head("client-scope")
-    assert ModelGateService.scope_head(request, "-", False) == request
-    assert ModelGateService.scope_head(request, "", False) == request
+    assert ModelGateService.scope_head(request, None) == request
     assert forwarded("-", request) == [b"X-Ragon-Share-Scope: client-scope"]
 
 

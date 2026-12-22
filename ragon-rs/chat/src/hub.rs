@@ -195,6 +195,8 @@ pub struct HubConfig {
     /// A draft is resent at least this often while a turn runs (Telegram keeps one 30 s).
     pub draft_refresh: Duration,
     pub max_threads: usize,
+    /// Whether this bridge accepts group messages and stops.
+    pub messenger_groups: bool,
     /// How often the air-gap level is read (and the chat settings, when `reload_settings`).
     pub airgap_interval: Duration,
     /// The `[chat]` settings of the user's configuration (`ragon_web_server::chat_settings`).
@@ -223,6 +225,7 @@ impl HubConfig {
             draft_interval: Duration::from_millis(1000),
             draft_refresh: Duration::from_secs(20),
             max_threads: 10,
+            messenger_groups: false,
             airgap_interval: Duration::from_secs(60),
             settings: ChatSettings::default(),
             settings_file: None,
@@ -950,12 +953,15 @@ impl Hub {
             }
             Inbound::Stop { chat } => self.stop(&chat).await,
             Inbound::Answer { chat, approval, choice } => self.answer(&chat, &approval, choice),
-            Inbound::GroupStop { chat, sender } => {
+            Inbound::GroupStop { chat, sender } if self.config.messenger_groups => {
                 if Groups::load(&self.config.dir).is_allowed(&chat) && self.group_role(&chat, &sender) == Role::Member {
                     self.stop(&chat).await;
                 }
             }
-            Inbound::Group { chat, sender, tagged, text } => self.group_message(&chat, &sender, tagged, &text).await,
+            Inbound::Group { chat, sender, tagged, text } if self.config.messenger_groups => {
+                self.group_message(&chat, &sender, tagged, &text).await;
+            }
+            Inbound::Group { .. } | Inbound::GroupStop { .. } => {}
         }
     }
 

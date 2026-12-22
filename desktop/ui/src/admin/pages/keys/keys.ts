@@ -118,12 +118,17 @@ export interface MockKeysState {
   adminKeysUnavailable?: boolean;
 }
 
+export const ADMIN_KEY_MINT = "admin.key.mint";
+export const ADMIN_KEY_SCOPES = ["read", "operate", "admin"] as const;
+export type AdminKeyScope = typeof ADMIN_KEY_SCOPES[number];
+
 const KEYS_ACTION_IDS = new Set([
   "cert.list",
   "cert.renew",
   "cert.revoke",
   "admin.key.list",
   "admin.key.revoke",
+  ADMIN_KEY_MINT,
 ]);
 
 export function isKeysActionId(actionId: string): boolean {
@@ -160,6 +165,21 @@ export const keysActions: Action[] = [
   },
 ];
 
+export const adminKeyMintAction: Action = {
+  id: ADMIN_KEY_MINT,
+  area: "keys",
+  get label() { return keysText.mintLabel; },
+  risk: "danger",
+  inputs: {
+    name: { get label() { return keysText.adminKeyField; }, kind: "name" },
+    scope: { get label() { return keysText.mintScope; }, kind: [...ADMIN_KEY_SCOPES] },
+    actions: { get label() { return keysText.mintActions; }, kind: "list:action" },
+    expires: { get label() { return keysText.mintExpiry; }, kind: "duration:90d" },
+  },
+  effect: (node, inputs) => keysText.mintEffect(String(inputs.name ?? ""), node),
+  command: () => "",
+};
+
 export const mockKeysStopAction: Action = {
   id: "node.user.stop",
   area: "keys",
@@ -194,6 +214,11 @@ export function registerKeysHelp(target: {
   lazyHelp(target.actionHelp, "admin.key.list", () => keysText.adminKeyListHelp);
   lazyHelp(target.actionHelp, "admin.key.revoke", () => keysText.adminKeyRevokeHelp);
   lazyHelp(target.fieldHelp, "admin.key.revoke.key", () => keysText.adminKeyFieldHelp);
+  lazyHelp(target.actionHelp, ADMIN_KEY_MINT, () => keysText.mintHelp);
+  lazyHelp(target.fieldHelp, `${ADMIN_KEY_MINT}.name`, () => keysText.mintNameHelp);
+  lazyHelp(target.fieldHelp, `${ADMIN_KEY_MINT}.scope`, () => keysText.mintScopeHelp);
+  lazyHelp(target.fieldHelp, `${ADMIN_KEY_MINT}.actions`, () => keysText.mintActionsHelp);
+  lazyHelp(target.fieldHelp, `${ADMIN_KEY_MINT}.expires`, () => keysText.mintExpiresHelp);
   lazyHelp(target.actionHelp, "node.user.stop", () => keysText.userStopHelp);
   lazyHelp(target.fieldHelp, "node.user.stop.name", () => keysText.userStopNameHelp);
   lazyHelp(target.fieldHelp, "node.user.stop.device", () => keysText.userStopDeviceHelp);

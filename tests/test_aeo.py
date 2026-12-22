@@ -14,17 +14,9 @@ REPO: Final[Path] = Path(__file__).resolve().parent.parent
 README: Final[Path] = REPO / "README.md"
 LISTINGS: Final[Path] = REPO / "docs" / "listings.json"
 
-# D3: the one definition sentence, identical everywhere (site, README, docs, …).
+# D3: the one definition sentence, identical everywhere (site, README, docs, ...).
 DEFINITION: Final[str] = (
-    "Ragon is an OpenAI Codex fork that runs entirely on a desk-side "
-    "NVIDIA DGX Spark (or a compatible machine), with no cloud."
-)
-
-# The README names every node platform in its first sentence (sdc2-readme); the sentence above stays
-# the one of the site and the docs.
-README_DEFINITION: Final[str] = (
-    "Ragon is a coding agent that runs entirely on your own hardware "
-    "(an NVIDIA DGX Spark, an AMD Ryzen AI Max PC or an Apple silicon Mac), with no cloud."
+    "An open-source Codex fork that runs entirely on your DGX Spark, Apple silicon Mac or AMD Ryzen AI Max PC."
 )
 
 # aeo-12: page, front matter title and h1, from the table of §5.1.
@@ -48,8 +40,8 @@ def test_readme_definition():
         for line in lines
         if line.strip() and not line.strip().startswith(("<", "![", "|", "#"))
     )
-    assert first_para == README_DEFINITION, (
-        f"README first paragraph is:\n  {first_para!r}\nexpected:\n  {README_DEFINITION!r}"
+    assert first_para == DEFINITION, (
+        f"README first paragraph is:\n  {first_para!r}\nexpected:\n  {DEFINITION!r}"
     )
 
 
@@ -60,6 +52,7 @@ def test_docs_home():
     text = (REPO / "docs" / "index.md").read_text(encoding="utf-8")
     front, body = text.split("---\n", 2)[1:]
     assert "title: What is Ragon?" in front
+    assert f"description: {DEFINITION}" in front
     first_para = next(
         line.strip()
         for line in body.splitlines()

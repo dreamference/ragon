@@ -1,6 +1,6 @@
 site_name: Ragon
 site_url: https://ragon.dreamference.ai/docs/
-site_description: Ragon is an OpenAI Codex fork that runs entirely on a desk-side NVIDIA DGX Spark (or a compatible machine), with no cloud.
+site_description: An open-source Codex fork that runs entirely on your DGX Spark, Apple silicon Mac or AMD Ryzen AI Max PC.
 copyright: Ragon by Dreamference · licensed AGPL-3.0-or-later · <a href="/en/privacy/">Ragon sends nothing</a>
 
 theme:
@@ -107,16 +107,25 @@ nav:
       - Overview: terminal/overview.md
       - Use:
           - Commands and flags: terminal/commands.md
+          - Run from a script or CI: terminal/scripts.md
+          - Configuration: terminal/configuration.md
+          - Web search: terminal/web-search.md
+          - Code search: terminal/code-search.md
           - Memories: terminal/memories.md
+          - Review pull requests with GitHub Actions: terminal/github-actions-review.md
       - Contribute and troubleshoot:
           - Troubleshooting: terminal/troubleshooting.md
   - Apps:
       - Overview: apps/overview.md
+      - Ask: apps/ask.md
       - Web UI: apps/web.md
       - Admin mode: apps/admin.md
       - Desktop app:
           - Install: apps/desktop/install.md
           - Use: apps/desktop/use.md
+          - Review code changes: apps/desktop/review.md
+          - Work with documents: apps/desktop/desk.md
+          - Use a browser: apps/desktop/browser.md
       - VS Code extension: ide.md
       - Phone messengers:
           - Overview: apps/messengers/overview.md
@@ -131,11 +140,13 @@ nav:
       - Overview: nodes/overview.md
       - Connect from another computer: nodes/connect.md
       - Accounts: nodes/accounts.md
+      - Air gap: nodes/air-gap.md
       - Enterprise sign-in: nodes/enterprise-sign-in.md
       - Away from home: nodes/remote.md
       - Sessions on other nodes: nodes/remote-sessions.md
       - Monitoring: nodes/monitoring.md
       - Apple silicon Mac: nodes/mac.md
+      - Mac node speed: nodes/mac-speed.md
       - Windows on AMD Ryzen AI Max: nodes/windows.md
       - Sidecars on every node: nodes/sidecars.md
       - Windows node sidecars: nodes/windows-sidecars.md
@@ -155,7 +166,11 @@ nav:
           - Benchmarks: reference/benchmarks.md
           - Run the benchmarks yourself: run-benchmarks.md
           - SWE-bench history: reference/swe-bench-history.md
+      - Releases and versions: releases/index.md
       - Compare:
+          - Overview: compare/overview.md
+          - Claude Code: compare/claude-code.md
+          - Codex: compare/codex.md
           - Ollama: compare/ollama.md
 
 markdown_extensions:

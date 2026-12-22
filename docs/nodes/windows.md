@@ -1,6 +1,13 @@
 # Windows on AMD Ryzen AI Max
 
-Ragon serves the default 27B model directly on Windows 11 x64 machines powered by an **AMD Ryzen AI Max+ 395** processor and its integrated **Radeon 8060S** graphics (`gfx1151`), without WSL2 or Docker.
+Run the model on your own Windows 11 PC with an **AMD Ryzen AI Max+ 395** (Radeon 8060S graphics, 64 GB or more), without WSL2 or Docker.
+
+In an **elevated PowerShell** window:
+
+```powershell
+irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 -OutFile install.ps1
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Role node
+```
 
 ## Supported hardware and system
 
@@ -12,51 +19,32 @@ Ragon serves the default 27B model directly on Windows 11 x64 machines powered b
 | Smart App Control | Off while the Windows release binary is unsigned |
 | 32 GiB machines | Client-only; starting `ragon-serve.exe` on a 32 GiB host is refused in plain words naming the installed memory, the host reserve and what the model needs |
 
-Run the pre-install hardware check in PowerShell before downloading the model ([Will it run on your machine?](../get-started/will-it-run.md)):
+## Check the machine first
 
 ```powershell
 irm https://github.com/dreamference/ragon/releases/latest/download/fit.ps1 -OutFile fit.ps1
 powershell -ExecutionPolicy Bypass -File .\fit.ps1
 ```
 
-## Install and service layout
+[Will it run on your machine?](../get-started/will-it-run.md) explains the answer.
 
-Run the installer with `-Role node` in an **elevated PowerShell** window:
+## What the installer sets up
 
-```powershell
-irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 -OutFile install.ps1
-powershell -ExecutionPolicy Bypass -File .\install.ps1 -Role node
-```
+- **Model server (`ragon-serve.exe`)**: runs directly on the Radeon GPU.
+- **A Windows service (`ragon-node`)**: starts the model server with Windows and restarts it if memory runs short.
+- **Terminal agent, web UI and desktop app**: `ragon`, `ragon web`, `ragon-app`, `ragon server start|stop|status` and `ragon audit egress` (checks what reaches the network) are installed for your Windows account.
 
-What `-Role node` sets up:
+## What works
 
-- **Native HIP model server (`ragon-serve.exe`)**: runs natively on the Radeon 8060S GPU over AMD HIP with paged KV cache and speculative decoding. Single-session starts (`--sessions 1`) omit unused side-prefill scratch, saving `1.2 GB` of idle memory.
-- **Windows node service (`ragon-node`)**: supervised by `ragon-supervisor` so the model server starts automatically with Windows and recovers cleanly after pressure.
-- **Terminal agent, web UI and desktop app**: `ragon`, `ragon web`, `ragon-app`, `ragon server start|stop|status` and `ragon audit egress` (Winsock loopback verification) are installed for your Windows account.
-
-## Capabilities
-
-- **Text and coding agent turns**: serves the default `qwen3.8-27b-nvfp4-dflash2` model to local terminals, the desktop app, VS Code and LAN clients.
-- **Structured output**: JSON schema and constrained output are built into `ragon-serve.exe` (`28/28` CTest pass including grammar and structured suites).
-- **Image input**: refused with an HTTP 400 error (`"images are not supported on the HIP backend"`); text and structured requests are unaffected.
-
-## Measured figures
-
-> Measured 6 December 2026.
-
-| Metric | Measured on Windows 11 (`gfx1151`) |
-| --- | --- |
-| Model load time | **6.00 s** |
-| Idle memory at 32K context (after single-session trim) | **24.74 GiB** with drafter (`22.14 GiB` without drafter) |
-| Resident memory after 32K prompt | **27.76 GiB** on pre-trim W2 build (`26.48 GiB` single-rep check after trim) |
-| Resident memory after 100K prompt | **42.84 GiB** on pre-trim W2 build |
-| Post-pressure memory recovery | Within the 2 % recovery bar |
+- **Coding agent**: the default model serves your terminal, the desktop app, VS Code and computers on your network.
+- **Structured output**: JSON schema and constrained output.
+- **Images**: not supported; an image request gets an HTTP 400 error.
 
 ## Troubleshooting {#troubleshooting}
 
 ### `ragon-serve.exe` refuses to start on a 32 GiB machine
 
-Hosts with 32 GiB cannot hold Windows 11, the 27B weights and an active KV cache safely. `ragon-serve.exe` exits with status `3` and prints one plain sentence naming the installed memory, the host reserve and what the model needs. Install without `-Role node` to use the machine as a client connected to another node.
+32 GiB is too little for Windows and the model. `ragon-serve.exe` exits with status `3` and prints one plain sentence naming the installed memory, the host reserve and what the model needs. Install without `-Role node` to use the machine as a client connected to another node.
 
 ### Smart App Control blocks the installer or `ragon-serve.exe`
 

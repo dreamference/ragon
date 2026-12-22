@@ -5,10 +5,12 @@ import contextlib
 import json
 import os
 import tempfile
-from collections.abc import Iterator
+import uuid
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Final, TextIO
 
+from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 
@@ -48,10 +50,17 @@ class NodeAdminRuntime:
         primary = NodeIdentity.read()
         if not primary or primary == member:
             return key
-        der = cls.signer().public.public_bytes(
+        return f"{key.strip()} {PIN_COMMENT}:{primary}:{member}:{cls._encoded_signer()}"
+
+    @classmethod
+    def _encoded_signer(cls) -> str:
+        key = cls.signer().public
+        if not isinstance(key, rsa.RSAPublicKey) or key.key_size < KEY_BITS:
+            raise ValueError("Invalid Admin pairing key.")
+        der = key.public_bytes(
             serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
         )
-        return f"{key.strip()} {PIN_COMMENT}:{primary}:{member}:{base64.b64encode(der).decode()}"
+        return base64.b64encode(der).decode("ascii")
 
     @staticmethod
     def pin_bytes(primary: str, pem: bytes) -> bytes:
@@ -117,15 +126,7 @@ class NodeAdminRuntime:
             return None
         invalid = "Could not pin the primary Admin signing key."
         try:
-            _, primary, target, encoded = comment.split(":", 3)
-            if not NODE_ID.fullmatch(primary) or primary == target or target != member:
-                return invalid
-            public = serialization.load_der_public_key(base64.b64decode(encoded, validate=True))
-            if not isinstance(public, rsa.RSAPublicKey) or public.key_size < KEY_BITS:
-                raise ValueError(invalid)
-            pem = public.public_bytes(
-                serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
-            )
+            primary, pem = cls.decode_pairing_pin(comment, member)
             with cls.pin_lock() as path:
                 conflict = cls.pairing_conflict(primary, path)
                 if conflict is not None:
@@ -133,6 +134,114 @@ class NodeAdminRuntime:
                 return None if cls.keep_pin(path, primary, pem) else invalid
         except (OSError, ValueError):
             return invalid
+
+    @staticmethod
+    def decode_pairing_pin(comment: str, member: str | None) -> tuple[str, bytes]:
+        """Decodes and checks that the primary's Admin pin is intended for this member."""
+        prefix, primary, target, encoded = comment.split(":", 3)
+        if (
+            prefix != PIN_COMMENT
+            or not NODE_ID.fullmatch(primary)
+            or primary == target
+            or target != member
+        ):
+            raise ValueError("Invalid Admin pairing pin.")
+        key = serialization.load_der_public_key(base64.b64decode(encoded, validate=True))
+        if not isinstance(key, rsa.RSAPublicKey) or key.key_size < KEY_BITS:
+            raise ValueError("Invalid Admin pairing key.")
+        pem = key.public_bytes(
+            serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+        )
+        return primary, pem
+
+    @classmethod
+    def prepare_push(cls, primary: str) -> Callable[[str], str]:
+        """Initializes and validates public trust before bootstrap, then binds it to a member."""
+        from dreamference.vllm_server.model_gate_tls import CA_CERT, ModelGateTls
+
+        if NodeIdentity.read() != primary or primary != str(uuid.UUID(primary)):
+            raise ValueError("Invalid Admin primary id.")
+        key = cls._encoded_signer()
+        ca = (ModelGateTls.ensure() / CA_CERT).read_bytes()
+        if not cls._is_ca(ca):
+            raise ValueError("Invalid primary CA.")
+        ca_text = ca.decode("ascii")
+
+        def payload(member: str) -> str:
+            pin = f"{PIN_COMMENT}:{primary}:{member}:{key}"
+            return json.dumps({"pin": pin, "ca": ca_text}) + "\n"
+
+        return payload
+
+    @staticmethod
+    def _is_ca(pem: bytes) -> bool:
+        try:
+            cert = x509.load_pem_x509_certificate(pem)
+            return cert.extensions.get_extension_for_class(x509.BasicConstraints).value.ca
+        except (ValueError, x509.ExtensionNotFound):
+            return False
+
+    @classmethod
+    def push_follow(cls, source: TextIO, *, check_only: bool = False) -> bool:
+        """Checks or installs the primary trust delivered over the bootstrap SSH login."""
+        try:
+            data = json.loads(source.read(REQUEST_LIMIT))
+            if not isinstance(data, dict) or not all(
+                isinstance(data.get(field), str) for field in ("pin", "ca")
+            ):
+                return False
+            primary, pem = cls.decode_pairing_pin(data["pin"], NodeIdentity.read())
+            if primary != str(uuid.UUID(primary)):
+                return False
+            ca = data["ca"].encode("ascii")
+            if not cls._is_ca(ca):
+                return False
+            with cls.pin_lock() as pin:
+                return cls._follow_push_trust(primary, pem, ca, pin, check_only=check_only)
+        except (OSError, ValueError):
+            return False
+
+    @classmethod
+    def _follow_push_trust(
+        cls, primary: str, pem: bytes, ca: bytes, pin: Path, *, check_only: bool
+    ) -> bool:
+        from dreamference.accounts.accounts_migrate import AccountsMigrate
+        from dreamference.accounts.accounts_secondary import AccountsSecondary
+        from dreamference.vllm_server.model_gate_tls import ModelGateTls
+
+        if cls.pairing_conflict(primary, pin) or not (
+            NodeSettings.primary_unchosen() or NodeSettings.pinned_primary() == primary
+        ):
+            return False
+        ca_path = AccountsSecondary.ca_path(primary)
+        previous_ca = ca_path.read_bytes() if ca_path.is_file() else None
+        if previous_ca is not None and previous_ca.strip() != ca.strip():
+            return False
+        if pin.is_file() and cls.read_pin(pin)[1] != pem:
+            return False
+        if check_only:
+            return True
+
+        # The role is committed last. Restore local pins if any step before then fails.
+        settings = NodeSettings.path()
+        paths = (pin, ca_path, settings)
+        before = {path: path.read_bytes() if path.is_file() else None for path in paths}
+        try:
+            if not cls.keep_pin(pin, primary, pem):
+                return False
+            if previous_ca is None:
+                ca_path.parent.mkdir(parents=True, exist_ok=True)
+                ModelGateTls.write_private(ca_path, ca)
+            NodeSettings.set_pinned_primary(primary)
+            AccountsMigrate.follow_role()
+        except BaseException:
+            for path, contents in before.items():
+                if contents is None:
+                    path.unlink(missing_ok=True)
+                else:
+                    ModelGateTls.write_private(path, contents)
+            raise
+        return True
 
     @classmethod
     def pairing_conflict(cls, primary: str, path: Path) -> str | None:

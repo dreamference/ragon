@@ -1,6 +1,8 @@
 # Enterprise sign-in
 
-Enterprise sign-in lets the people of one company sign in to Ragon with the company's own OpenID Connect provider. The primary node keeps the accounts, the provider settings and the links between a Ragon account and a provider identity. This page is for the administrator who sets it up and for the security team that reviews it.
+Your people sign in to Ragon with the company account they already have (any OpenID Connect provider, such as Keycloak, Entra ID or Okta), and leaving the company ends their access.
+
+It takes five steps in **Admin → Accounts → Enterprise sign-in**, below. The primary node keeps the accounts, the provider settings and the links between a Ragon account and a provider identity. This page is for the administrator who sets it up and for the security team that reviews it.
 
 There is one provider per primary. It is off after an install or an upgrade, and every account, key, pairing and session keeps working on its original path until you change the mode.
 
