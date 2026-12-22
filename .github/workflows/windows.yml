@@ -531,7 +531,7 @@ jobs:
           New-Item -ItemType Directory -Force $workspace | Out-Null
           $env:DREAMFERENCE_VLLM_HOST = "http://127.0.0.1:8796"
           $stub = Join-Path $env:GITHUB_WORKSPACE ".github\scripts\stub_model_server.py"
-          $server = Start-Process -PassThru -NoNewWindow python -ArgumentList "`"$stub`"", "8796", '"Set-Content -LiteralPath hook-probe.txt -Value tool-ran"'
+          $server = Start-Process -PassThru -NoNewWindow python -ArgumentList "`"$stub`"", "8796", "--shell-call", '"Set-Content -LiteralPath hook-probe.txt -Value tool-ran"'
           try {
             Start-Sleep -Seconds 3
             Set-Location $workspace
