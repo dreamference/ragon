@@ -1871,14 +1871,22 @@ class AdminJobs:
         with (
             cls._directory_fd(cls.jobs_dir()) as store,
             cls._directory_fd(name, dir_fd=store) as directory,
-            os.fdopen(os.open(LOG_FILE, flags, dir_fd=directory), "rb") as stream,
         ):
-            info = os.fstat(stream.fileno())
-            if not stat.S_ISREG(info.st_mode):
-                raise ValueError("invalid job log")
-            return os.pread(stream.fileno(), limit, max(0, info.st_size - limit)).decode(
-                "utf-8", "replace"
+            descriptor = (
+                os.open(directory / LOG_FILE, flags)
+                if isinstance(directory, Path)
+                else os.open(LOG_FILE, flags, dir_fd=directory)
             )
+            with os.fdopen(descriptor, "rb") as stream:
+                return cls._tail_of(stream.fileno(), limit)
+
+    @staticmethod
+    def _tail_of(descriptor: int, limit: int) -> str:
+        """The last limit bytes of an open log, refused unless it is a regular file."""
+        info = os.fstat(descriptor)
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError("invalid job log")
+        return os.pread(descriptor, limit, max(0, info.st_size - limit)).decode("utf-8", "replace")
 
     @classmethod
     def read_log(cls, job_id: str, offset: int = 0) -> tuple[str, int]:
