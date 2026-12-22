@@ -55,12 +55,14 @@ fn a_sandboxed_shell_finds_the_desk_python_first_in_a_desk_folder_only() {
         return;
     }
     let root = tempfile::tempdir().unwrap();
-    let home = root.path().join("home");
+    // macOS: the temporary folder is /var/..., a link to /private/var/..., and python prints the real path.
+    let base = root.path().canonicalize().unwrap();
+    let home = base.join("home");
     fs::create_dir_all(home.join("desk/bin")).unwrap();
     let desk_python = home.join("desk/bin/python3");
     symlink(&system, &desk_python).unwrap();
-    let desk_folder = root.path().join("budget");
-    let code_folder = root.path().join("app");
+    let desk_folder = base.join("budget");
+    let code_folder = base.join("app");
     fs::create_dir_all(&desk_folder).unwrap();
     fs::create_dir_all(&code_folder).unwrap();
     fs::write(code_folder.join("Cargo.toml"), b"").unwrap();
