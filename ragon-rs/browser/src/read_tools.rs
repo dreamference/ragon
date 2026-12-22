@@ -1,7 +1,7 @@
 //! Reading, navigation, tab, screenshot, console, and close tools (`BU8`, spec §§4.2–4.3, 5.4, 8.1, 10).
 
 use crate::choice::{LazyBrowserRuntime, Seams, Situation};
-use crate::clean::{CleanBrowser, Mode, open_browser_home, owned_dir};
+use crate::clean::{CleanBrowser, KillSwitch, Mode, open_browser_home, owned_dir};
 use crate::devtools::DevToolsPipe;
 use crate::elicit::NEEDS_APPROVAL_MESSAGE;
 use crate::mcp::{Call, ToolOutput};
@@ -197,6 +197,11 @@ pub fn clamp_wait_duration(seconds: Option<f64>) -> io::Result<Duration> {
 
 /// Seam for `BU16` (`P2.2` origin access with lifetimes and `sites.toml` persistence).
 pub trait NavigationGate: Send + Sync {
+    /// Whether the air gap is on for this conversation: every browser tool is then refused.
+    fn airgapped(&self, _thread_id: Option<&str>) -> bool {
+        false
+    }
+
     fn check_navigation<W: Write>(
         &self,
         target: &ValidatedUrl,
@@ -268,6 +273,10 @@ impl ConfigNavigationGate {
 }
 
 impl NavigationGate for ConfigNavigationGate {
+    fn airgapped(&self, thread_id: Option<&str>) -> bool {
+        self.origin_gate.airgapped(thread_id)
+    }
+
     fn check_navigation<W: Write>(
         &self,
         target: &ValidatedUrl,
@@ -606,6 +615,8 @@ pub struct BrowserSession {
     popups: Vec<(String, String)>,
     /// Set while [`BrowserSession::close_all`] runs: a pop-up is closed unresumed, never adopted.
     closing: bool,
+    /// Kills the clean browser this session started, without the session lock.
+    pub(crate) kill: KillSwitch,
 }
 
 /// One allowed download waiting for its body to be saved.
@@ -655,11 +666,16 @@ pub fn denied_permissions() -> Vec<Value> {
 
 impl BrowserSession {
     pub fn new_clean() -> Self {
-        Self::with_launcher(|codex_home| {
+        let kill = KillSwitch::default();
+        let launch_kill = kill.clone();
+        let mut session = Self::with_launcher(move |codex_home| {
             let executable = resolve_clean_browser_executable(codex_home)?;
             let mode = default_clean_mode();
-            CleanBrowser::launch(&executable, codex_home, mode).map(BrowserRuntime::Clean)
-        })
+            CleanBrowser::launch_with(&executable, codex_home, mode, &launch_kill)
+                .map(BrowserRuntime::Clean)
+        });
+        session.kill = kill;
+        session
     }
 
     pub fn with_launcher(
@@ -684,6 +700,7 @@ impl BrowserSession {
             choice_notice: None,
             popups: Vec::new(),
             closing: false,
+            kill: KillSwitch::default(),
             carry: crate::carry::CarryHandle::default(),
         }
     }
@@ -739,6 +756,15 @@ impl BrowserSession {
         }
     }
 
+    /// Ends the browser, or the agent's own window in the user's, because of the air gap.
+    fn close_for_airgap(&mut self) {
+        if self.runtime.is_some() {
+            let _ = self.close_all();
+            self.runtime = None;
+            self.hardened = false;
+        }
+    }
+
     pub fn with_runtime(runtime: BrowserRuntime) -> Self {
         Self {
             runtime: Some(runtime),
@@ -763,6 +789,7 @@ impl BrowserSession {
             choice_notice: None,
             popups: Vec::new(),
             closing: false,
+            kill: KillSwitch::default(),
             carry: crate::carry::CarryHandle::default(),
         }
     }
@@ -2666,7 +2693,7 @@ impl Drop for BrowserSession {
 }
 
 /// The live browser choice: the session's turn channel and screen, `/airgapped`, `policy.toml`.
-fn real_choice(codex_home: &Path, requirements: &Path) -> LazyBrowserRuntime {
+fn real_choice(codex_home: &Path, requirements: &Path, kill: &KillSwitch) -> LazyBrowserRuntime {
     let home = codex_home.to_path_buf();
     let requirements = requirements.to_path_buf();
     let user_home = ragon_airgapped::home_dir().unwrap_or_else(|| home.clone());
@@ -2677,8 +2704,33 @@ fn real_choice(codex_home: &Path, requirements: &Path) -> LazyBrowserRuntime {
                 crate::origins::resolve_airgap_level(thread_id) == ragon_airgapped::Level::On;
             Situation::from_env(|name| std::env::var_os(name), airgapped, setting)
         },
-        Seams::real(&user_home),
+        Seams::real(&user_home, kill),
     )
+}
+
+/// The answer to every browser tool while the air gap is on.
+pub const AIRGAPPED_REFUSAL: &str =
+    "the browser is off while airgapped mode is on; any browser the agent had open was closed";
+
+/// The same, while the browser that was open is not yet known to be gone.
+pub const AIRGAPPED_CLOSING: &str =
+    "the browser is off while airgapped mode is on; the browser the agent had open is still being closed";
+
+/// How often a running browser is checked against the air gap, which is switched elsewhere.
+pub(crate) const AIRGAP_POLL: Duration = Duration::from_millis(200);
+
+/// Closes the browser when the air gap is switched on between two tool calls, or during one.
+/// Ends when the dispatcher is dropped.
+pub(crate) fn watch_airgap<G: NavigationGate + 'static>(
+    dispatcher: std::sync::Weak<BrowserDispatcher<G>>,
+) {
+    std::thread::spawn(move || {
+        while let Some(dispatcher) = dispatcher.upgrade() {
+            dispatcher.enforce_airgap();
+            drop(dispatcher);
+            std::thread::sleep(AIRGAP_POLL);
+        }
+    });
 }
 
 /// Thread-safe dispatcher wiring the ten `BU8` tools into `mcp::serve` and leaving a clean
@@ -2688,6 +2740,10 @@ pub struct BrowserDispatcher<G: NavigationGate = ConfigNavigationGate> {
     session: Mutex<BrowserSession>,
     gate: G,
     shot_counters: Mutex<HashMap<String, u64>>,
+    /// Every conversation that called a browser tool: they all share the one browser.
+    threads: Mutex<HashSet<Option<String>>>,
+    /// The session's clean browser, reachable while a call holds the session.
+    kill: KillSwitch,
     poll_interval: Duration,
     /// Test hook: runs once, with the session lock, right after a read handler returned and its
     /// lock was released: where a concurrent call can move the active tab.
@@ -2703,17 +2759,11 @@ impl BrowserDispatcher<ConfigNavigationGate> {
 
     pub fn new(codex_home: PathBuf, requirements_file: PathBuf) -> Self {
         let requirements = requirements_file.clone();
-        let choice = real_choice(&codex_home, &requirements);
+        let kill = KillSwitch::default();
+        let mut session = BrowserSession::with_choice(real_choice(&codex_home, &requirements, &kill));
+        session.kill = kill;
         let gate = ConfigNavigationGate::new(codex_home.clone(), requirements_file);
-        Self {
-            codex_home,
-            session: Mutex::new(BrowserSession::with_choice(choice)),
-            gate,
-            shot_counters: Mutex::new(HashMap::new()),
-            #[cfg(test)]
-            after_read_handler: Mutex::new(None),
-            poll_interval: DEFAULT_POLL_INTERVAL,
-        }
+        Self::with_session_and_gate(codex_home, session, gate)
     }
 }
 
@@ -2721,9 +2771,11 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
     pub fn with_session_and_gate(codex_home: PathBuf, session: BrowserSession, gate: G) -> Self {
         Self {
             codex_home,
+            kill: session.kill.clone(),
             session: Mutex::new(session),
             gate,
             shot_counters: Mutex::new(HashMap::new()),
+            threads: Mutex::new(HashSet::new()),
             #[cfg(test)]
             after_read_handler: Mutex::new(None),
             poll_interval: DEFAULT_POLL_INTERVAL,
@@ -2754,6 +2806,12 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
         arguments: &Value,
         call: &Call<'_, W>,
     ) -> Option<ToolOutput> {
+        // Refused here, in front of both the read and the acting tools.
+        if name.starts_with("browser_")
+            && let Some(refusal) = self.refuse_airgapped(call)
+        {
+            return Some(refusal);
+        }
         let output = match name {
             "browser_open" => Some(self.handle_open(arguments, call)),
             "browser_back" => Some(self.handle_back(call)),
@@ -2784,6 +2842,53 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
         if let Ok(mut session) = self.session.lock() {
             session.observe_call(call.scope().thread_id.as_deref());
         }
+    }
+
+    /// The browser's pages load whatever they name (images, scripts, sockets), which no
+    /// address check sees, so under the air gap there is no browser at all.
+    fn refuse_airgapped<W: Write>(&self, call: &Call<'_, W>) -> Option<ToolOutput> {
+        if let Ok(mut threads) = self.threads.lock() {
+            threads.insert(call.scope().thread_id.clone());
+        }
+        self.airgap_refusal()
+    }
+
+    /// The refusal, once the browser was ended, if the air gap is on.
+    pub(crate) fn airgap_refusal(&self) -> Option<ToolOutput> {
+        self.enforce_airgap().then(|| {
+            ToolOutput::error(if self.kill.holds_browser() {
+                AIRGAPPED_CLOSING
+            } else {
+                AIRGAPPED_REFUSAL
+            })
+        })
+    }
+
+    /// Ends the browser if the air gap is on for a conversation that used it, and says whether
+    /// it is. The clean browser is killed at once, even while it starts or loads a page, and
+    /// none starts again before the air gap is off; the session is tidied as soon as no call
+    /// holds it. Repeated by [`watch_airgap`], so a kill that failed is tried again.
+    pub fn enforce_airgap(&self) -> bool {
+        // Held throughout, so an older answer cannot release what a newer one engaged.
+        let on = match self.threads.lock() {
+            Ok(threads) => {
+                let on = threads.iter().any(|thread| self.gate.airgapped(thread.as_deref()));
+                if on {
+                    self.kill.engage();
+                } else {
+                    self.kill.release();
+                }
+                on
+            }
+            Err(_) => {
+                self.kill.engage();
+                true
+            }
+        };
+        if on && let Ok(mut session) = self.session.try_lock() {
+            session.close_for_airgap();
+        }
+        on
     }
 
     fn check_active<W: Write>(&self, call: &Call<'_, W>) -> Result<(), ToolOutput> {
@@ -7498,7 +7603,8 @@ mod tests {
         drop(client_write);
         srv.join().unwrap();
 
-        // 4. `/airgapped on` refuses even pre-allowed internet origins while still permitting loopback.
+        // 4. `/airgapped on` refuses every call: pre-allowed internet origins, and loopback too,
+        // since a loopback page can load from anywhere.
         airgapped.store(true, Ordering::SeqCst);
         let airgap_blocked = call_mcp_sync(
             Arc::clone(&dispatcher),
@@ -7524,7 +7630,8 @@ mod tests {
             "browser_open",
             json!({"url": "http://127.0.0.1:8080/shop"}),
         );
-        assert_eq!(airgap_loopback["isError"], false);
+        assert_eq!(airgap_loopback["isError"], true);
+        assert_eq!(airgap_loopback["content"][0]["text"], AIRGAPPED_REFUSAL);
     }
 
     #[test]
