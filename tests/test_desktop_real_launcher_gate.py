@@ -58,3 +58,14 @@ def test_every_desktop_npm_test_step_sets_the_launcher_and_the_gate():
             env = step.get("env", {})
             assert str(env.get("RAGON_RELEASE_GATE")) == "1", (workflow, name)
             assert "resources/ragon" in env.get("RAGON_BIN", ""), (workflow, name)
+
+
+def test_the_desktop_job_runs_first_account_and_sign_out_against_a_real_node():
+    """account-gate.real.test.ts skips without its Python, so the job must hand it one."""
+    steps = yaml.safe_load((WORKFLOWS / "release-build.yml").read_text())["jobs"]["desktop"]["steps"]
+    at = [i for i, s in enumerate(steps) if "src/account-gate.real.test.ts" in s.get("run", "")]
+    assert len(at) == 1
+    run = steps[at[0]]["run"]
+    assert "RAGON_REAL_GATE_PYTHON=" in run
+    assert "RAGON_REAL_BIN=" in run
+    assert any(s.get("run") == "pip install -e ." for s in steps[: at[0]])
