@@ -50,6 +50,8 @@ LOCALHOST: Final[str] = "localhost"
 
 # The judge's sampling, as measured: Qwen3.8's recommended settings and room for its thinking.
 JUDGE_MAX_TOKENS: Final[int] = 16384
+# Includes the JSON envelope and any reasoning sent separately by the server.
+MAX_JUDGE_REPLY_BYTES: Final[int] = 1024 * 1024
 JUDGE_TEMPERATURE: Final[float] = 0.6
 JUDGE_TOP_P: Final[float] = 0.95
 JUDGE_TIMEOUT_S: Final[float] = 900.0
@@ -353,7 +355,10 @@ class NightShiftChooser:
             if credential:
                 req.add_unredirected_header("Authorization", f"Bearer {credential}")
             with opener.open(req, timeout=timeout) as response:
-                return json.loads(response.read())
+                raw = response.read(MAX_JUDGE_REPLY_BYTES + 1)
+            if len(raw) > MAX_JUDGE_REPLY_BYTES:
+                raise ValueError("model reply exceeds the judge byte limit")
+            return json.loads(raw)
 
         def compare(a: ChooserCandidate, b: ChooserCandidate) -> tuple[float, float] | None:
             record: dict[str, Any] = {"a": a.id, "b": b.id}
