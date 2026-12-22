@@ -899,6 +899,7 @@ PROBE: Final[str] = (
 
 PEER_SERVER: Final[str] = (
     "import socket,sys\n"
+    "banner=sys.argv[2].encode('utf-8')+b'\\n' if len(sys.argv)>2 else None\n"
     "srv=socket.socket()\n"
     "srv.bind((sys.argv[1],0))\n"
     "srv.listen(16)\n"
@@ -907,9 +908,16 @@ PEER_SERVER: Final[str] = (
     "held=[]\n"
     "while True:\n"
     "    conn,_=srv.accept()\n"
-    "    held.append(conn)\n"
-    "    if len(held)>32:\n"
-    "        held.pop(0).close()\n"
+    "    if banner is not None:\n"
+    "        try:\n"
+    "            conn.sendall(banner)\n"
+    "        except OSError:\n"
+    "            pass\n"
+    "        conn.close()\n"
+    "    else:\n"
+    "        held.append(conn)\n"
+    "        if len(held)>32:\n"
+    "            held.pop(0).close()\n"
 )
 
 FAKE_CLOUD_TASK: Final[str] = (
@@ -1032,28 +1040,59 @@ def _netns_names() -> set[str]:
     }
 
 
-def _link_names() -> set[str]:
+def _link_ifindices() -> dict[str, int]:
     out = subprocess.run(
         ["ip", "-j", "link", "show"], capture_output=True, text=True, check=True
     ).stdout
     rows = json.loads(out) if out.strip() else []
     return {
-        row["ifname"]
+        row["ifname"]: row["ifindex"]
         for row in rows
-        if isinstance(row, dict) and isinstance(row.get("ifname"), str)
+        if isinstance(row, dict)
+        and isinstance(row.get("ifname"), str)
+        and type(row.get("ifindex")) is int
     }
 
 
-def _nft_tables() -> set[tuple[str, str]]:
+def _link_names() -> set[str]:
+    return set(_link_ifindices())
+
+
+def _nft_table_handles() -> dict[tuple[str, str], int]:
     out = subprocess.run(
-        ["nft", "-j", "list", "tables"], capture_output=True, text=True, check=True
+        ["nft", "-j", "-a", "list", "tables"], capture_output=True, text=True, check=True
     ).stdout
     data = json.loads(out) if out.strip() else {}
     return {
-        (row["table"]["family"], row["table"]["name"])
+        (row["table"]["family"], row["table"]["name"]): row["table"]["handle"]
         for row in data.get("nftables", [])
-        if isinstance(row, dict) and isinstance(row.get("table"), dict)
+        if isinstance(row, dict)
+        and isinstance(row.get("table"), dict)
+        and isinstance(row["table"].get("family"), str)
+        and isinstance(row["table"].get("name"), str)
+        and type(row["table"].get("handle")) is int
     }
+
+
+def _assert_owned_task_slot_released(
+    expected_netns: str,
+    slot: int,
+    owned_ifindex: int,
+    owned_table_handle: int,
+) -> None:
+    """Assert our task's namespace, veth ifindex and nft table handle are gone.
+
+    Comparing kernel identities (`ifindex` and nft table `handle`) instead of bare slot-derived
+    names (`rth<slot>`, `ragon_task_<slot>`) prevents false failures when a concurrent worker
+    acquires the same slot number right after `TaskEgress.drop` releases the table, while still
+    failing if our own veth or table leaked.
+    """
+    assert expected_netns not in _netns_names()
+    host_dev, task_dev = TaskEgress.devices(slot)
+    links = _link_ifindices()
+    assert task_dev not in links
+    assert links.get(host_dev) != owned_ifindex
+    assert _nft_table_handles().get(("ip", f"ragon_task_{slot}")) != owned_table_handle
 
 
 def _host_ipv4_networks() -> list[ipaddress.IPv4Network]:
@@ -1139,80 +1178,133 @@ def _peer_forward_passthrough(host_veth: str) -> Iterator[None]:
                 handles.append((family, table, chain, int(handle)))
         yield
     finally:
-        touched: set[tuple[str, str, str]] = set()
+        owned_handles: dict[tuple[str, str, str], set[int]] = {}
         for family, table, chain, handle in reversed(handles):
-            touched.add((family, table, chain))
+            owned_handles.setdefault((family, table, chain), set()).add(handle)
             subprocess.run(
                 ["nft", "delete", "rule", family, table, chain, "handle", str(handle)],
                 check=False,
                 capture_output=True,
             )
-        for family, table, chain in touched:
+        for (family, table, chain), expected_gone in owned_handles.items():
             after = subprocess.run(
-                ["nft", "list", "chain", family, table, chain],
+                ["nft", "-j", "-a", "list", "chain", family, table, chain],
                 capture_output=True,
                 text=True,
                 check=True,
             ).stdout
-            assert host_veth not in after
+            live_handles = {
+                row["rule"]["handle"]
+                for row in json.loads(after).get("nftables", [])
+                if isinstance(row, dict)
+                and isinstance(row.get("rule"), dict)
+                and type(row["rule"].get("handle")) is int
+            }
+            assert not (live_handles & expected_gone)
 
 
 @contextlib.contextmanager
-def _routed_peer() -> Iterator[tuple[str, int, int, str, int]]:
-    """Create a disposable routed peer namespace + veth and verify unfenced reachability first."""
+def _routed_peer(
+    fail_after_link_step: int | None = None,
+) -> Iterator[tuple[str, int, str, int, int]]:
+    """Create a disposable routed peer namespace + veth and verify unfenced reachability first.
+
+    Returns `(peer_addr, gate_port, host_addr, other_port, routed_port)` so `TaskEgress` points at
+    the routed `peer_addr:gate_port` endpoint (exercising production FORWARD allow + primary-only
+    masquerade), while `host_addr:other_port` exercises host INPUT denial and
+    `peer_addr:routed_port` exercises routed FORWARD denial.
+    """
     peer_ns, host_veth, peer_veth, host_addr, peer_addr = _claim_peer_slot()
-    peer_proc: subprocess.Popen[str] | None = None
+    gate_proc: subprocess.Popen[str] | None = None
+    routed_proc: subprocess.Popen[str] | None = None
+    owned_peer_ifindex: int | None = None
+    cleanup_err: BaseException | None = None
     try:
-        for argv in (
-            ["ip", "link", "add", host_veth, "type", "veth", "peer", "name", peer_veth],
-            ["ip", "link", "set", peer_veth, "netns", peer_ns],
-            ["ip", "addr", "add", f"{host_addr}/30", "dev", host_veth],
-            ["sysctl", "-q", "-w", f"net.ipv6.conf.{host_veth}.disable_ipv6=1"],
-            ["ip", "link", "set", host_veth, "up"],
-            [
-                "ip",
-                "netns",
-                "exec",
-                peer_ns,
-                "ip",
-                "addr",
-                "add",
-                f"{peer_addr}/30",
-                "dev",
-                peer_veth,
-            ],
-            ["ip", "netns", "exec", peer_ns, "ip", "link", "set", "lo", "up"],
-            ["ip", "netns", "exec", peer_ns, "ip", "link", "set", peer_veth, "up"],
-            ["ip", "netns", "exec", peer_ns, "ip", "route", "add", "default", "via", host_addr],
+        for index, argv in enumerate(
+            (
+                ["ip", "link", "add", host_veth, "type", "veth", "peer", "name", peer_veth],
+                ["ip", "link", "set", peer_veth, "netns", peer_ns],
+                ["ip", "addr", "add", f"{host_addr}/30", "dev", host_veth],
+                ["sysctl", "-q", "-w", f"net.ipv6.conf.{host_veth}.disable_ipv6=1"],
+                ["ip", "link", "set", host_veth, "up"],
+                [
+                    "ip",
+                    "netns",
+                    "exec",
+                    peer_ns,
+                    "ip",
+                    "addr",
+                    "add",
+                    f"{peer_addr}/30",
+                    "dev",
+                    peer_veth,
+                ],
+                ["ip", "netns", "exec", peer_ns, "ip", "link", "set", "lo", "up"],
+                ["ip", "netns", "exec", peer_ns, "ip", "link", "set", peer_veth, "up"],
+                ["ip", "netns", "exec", peer_ns, "ip", "route", "add", "default", "via", host_addr],
+            )
         ):
             subprocess.run(argv, check=True, capture_output=True, text=True)
+            if index == 0:
+                owned_peer_ifindex = _link_ifindices()[host_veth]
+            if fail_after_link_step == index:
+                raise RuntimeError(f"injected-peer-setup-error-{index}")
         with (
             _peer_forward_passthrough(host_veth),
-            _tcp_listener(host_addr, b"gate\n") as gate_port,
             _tcp_listener(host_addr, b"other\n") as other_port,
         ):
-            peer_proc = subprocess.Popen(
+            gate_proc = subprocess.Popen(
+                [
+                    "ip",
+                    "netns",
+                    "exec",
+                    peer_ns,
+                    sys.executable,
+                    "-c",
+                    PEER_SERVER,
+                    peer_addr,
+                    "gate",
+                ],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            routed_proc = subprocess.Popen(
                 ["ip", "netns", "exec", peer_ns, sys.executable, "-c", PEER_SERVER, peer_addr],
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
             )
-            assert peer_proc.stdout is not None
-            peer_port = int(peer_proc.stdout.readline().strip())
+            assert gate_proc.stdout is not None and routed_proc.stdout is not None
+            gate_port = int(gate_proc.stdout.readline().strip())
+            routed_port = int(routed_proc.stdout.readline().strip())
+            assert gate_port != routed_port
             # Unfenced host control: all three endpoints must answer before testing the fence.
-            assert _run_probe(None, host_addr, gate_port, "gate") == (0, "gate")
+            assert _run_probe(None, peer_addr, gate_port, "gate") == (0, "gate")
             assert _run_probe(None, host_addr, other_port) == (0, "")
-            assert _run_probe(None, peer_addr, peer_port) == (0, "")
-            yield host_addr, gate_port, other_port, peer_addr, peer_port
+            assert _run_probe(None, peer_addr, routed_port) == (0, "")
+            yield peer_addr, gate_port, host_addr, other_port, routed_port
+    except BaseException as exc:
+        cleanup_err = exc
+        raise
     finally:
-        if peer_proc is not None:
-            peer_proc.kill()
-            peer_proc.wait(timeout=5)
+        for proc in (gate_proc, routed_proc):
+            if proc is not None:
+                proc.kill()
+                proc.wait(timeout=5)
         subprocess.run(["ip", "link", "delete", host_veth], capture_output=True, check=False)
         subprocess.run(["ip", "netns", "delete", peer_ns], capture_output=True, check=False)
-    assert peer_ns not in _netns_names()
-    links = _link_names()
-    assert host_veth not in links and peer_veth not in links
+        try:
+            assert peer_ns not in _netns_names()
+            links = _link_ifindices()
+            assert peer_veth not in links
+            if owned_peer_ifindex is not None:
+                assert links.get(host_veth) != owned_peer_ifindex
+            else:
+                assert host_veth not in links
+        except BaseException:
+            if cleanup_err is None:
+                raise
 
 
 def _local_git_fixture(root: Path) -> Path:
@@ -1232,62 +1324,103 @@ def _local_git_fixture(root: Path) -> Path:
     return repo
 
 
+def _delete_forward_gate_allow(slot: int, gate_addr: str, gate_port: int) -> None:
+    """Delete only the primary-gate `accept` rule from `ragon_task_<slot>` chain `forward`."""
+    table_name = f"ragon_task_{slot}"
+    shown = subprocess.run(
+        ["nft", "-a", "list", "chain", "ip", table_name, "forward"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    target_handles = [
+        line.rsplit("handle ", 1)[1].strip()
+        for line in shown.splitlines()
+        if f"ip daddr {gate_addr}" in line
+        and f"tcp dport {gate_port}" in line
+        and "accept" in line
+        and "handle " in line
+    ]
+    assert len(target_handles) == 1, shown
+    subprocess.run(
+        ["nft", "delete", "rule", "ip", table_name, "forward", "handle", target_handles[0]],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+
+def _clone_fixture_repo(
+    fixture_repo: Path, cwd: str, env: dict[str, str], timeout: float
+) -> Result:
+    cloned = subprocess.run(
+        [
+            "git",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "clone",
+            "--quiet",
+            "--branch",
+            "main",
+            str(fixture_repo),
+            ".",
+        ],
+        cwd=cwd,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        check=False,
+    )
+    return Result(cloned.returncode, cloned.stdout, cloned.stderr)
+
+
 def _run_fenced_node_job(
     tmp_path: Path,
-    endpoints: tuple[str, int, int, str, int],
-    tamper: Callable[[str, int], None] | None = None,
+    endpoints: tuple[str, int, str, int, int],
+    tamper: Callable[[str, int], object] | None = None,
+    after_drop: Callable[[int], None] | None = None,
+    fail_in_runner: bool = False,
 ) -> tuple[Outcome, dict[str, list[object]]]:
     """Execute one real `NodeJob.run` + `Isolation` + `Sandbox` + `TaskEgress` lifecycle."""
-    host_addr, gate_port, other_port, peer_addr, peer_port = endpoints
+    gate_addr, gate_port, host_addr, other_port, routed_port = endpoints
     fixture_repo = _local_git_fixture(tmp_path)
     task_script = tmp_path / "fake_ragon_task.py"
     task_script.write_text(FAKE_CLOUD_TASK, encoding="utf-8")
     task_id = f"fence296_{os.getpid()}_{secrets.token_hex(4)}"
     expected_netns = f"ragon-task-{task_id}"
-    api_base = f"http://{host_addr}:{gate_port}/v1"
+    api_base = f"http://{gate_addr}:{gate_port}/v1"
     jobs_root = tmp_path / f"jobs_{task_id}"
-    egress = TaskEgress(host_addr, gate_port)
-    isolation = Isolation(str(jobs_root), egress.make, egress.drop)
-    sandbox = Sandbox(
-        "linux",
-        {"RAGON_API_BASE": api_base, "AWS_TOKEN": "host-secret"},
-        which=lambda tool: shutil.which("ip") if tool == "podman" else shutil.which(tool),
-    )
-    observed_slots: list[int] = []
+    egress = TaskEgress(gate_addr, gate_port)
+    observed: list[tuple[int, int, int]] = []
     tampered = False
+
+    def drop_and_hook(netns_name: str) -> None:
+        egress.drop(netns_name)
+        if after_drop is not None and observed:
+            after_drop(observed[0][0])
 
     def runner(argv, *, cwd, env, stdin, timeout) -> Result:
         nonlocal tampered
         assert stat.S_IMODE(Path(cwd).stat().st_mode) == 0o700
         assert stat.S_IMODE(Path(env["HOME"]).stat().st_mode) == 0o700
-        assert "AWS_TOKEN" not in env
-        assert env.get("RAGON_API_BASE") == api_base
+        assert "AWS_TOKEN" not in env and env.get("RAGON_API_BASE") == api_base
         if argv[0] != "podman":
             assert "clone" in argv
-            cloned = subprocess.run(
-                [
-                    "git",
-                    "-c",
-                    "core.hooksPath=/dev/null",
-                    "clone",
-                    "--quiet",
-                    "--branch",
-                    "main",
-                    str(fixture_repo),
-                    ".",
-                ],
-                cwd=cwd,
-                env=env,
-                capture_output=True,
-                text=True,
-                timeout=timeout,
-                check=False,
-            )
-            return Result(cloned.returncode, cloned.stdout, cloned.stderr)
+            return _clone_fixture_repo(fixture_repo, cwd, env, timeout)
         assert f"--network=ns:/run/netns/{expected_netns}" in argv
         slot = egress.slots[expected_netns]
-        if not observed_slots:
-            observed_slots.append(slot)
+        if not observed:
+            host_dev, _ = TaskEgress.devices(slot)
+            observed.append(
+                (
+                    slot,
+                    _link_ifindices()[host_dev],
+                    _nft_table_handles()[("ip", f"ragon_task_{slot}")],
+                )
+            )
+        if fail_in_runner:
+            raise RuntimeError("injected-runner-crash")
         if tamper is not None and not tampered:
             tampered = True
             tamper(expected_netns, slot)
@@ -1306,9 +1439,15 @@ def _run_fenced_node_job(
         )
         return Result(ran.returncode, ran.stdout, ran.stderr)
 
+    isolation = Isolation(str(jobs_root), egress.make, drop_and_hook)
+    sandbox = Sandbox(
+        "linux",
+        {"RAGON_API_BASE": api_base, "AWS_TOKEN": "host-secret"},
+        which=lambda tool: shutil.which("ip") if tool == "podman" else shutil.which(tool),
+    )
     sent: list[dict[str, object]] = []
     prompt = json.dumps(
-        {"non_gate": [host_addr, other_port], "routed": [peer_addr, peer_port]}, sort_keys=True
+        {"non_gate": [host_addr, other_port], "routed": [gate_addr, routed_port]}, sort_keys=True
     )
     outcome = NodeJob(isolation, sandbox, runner).run(
         job(
@@ -1316,21 +1455,13 @@ def _run_fenced_node_job(
             setup_script="test -f README.md && ip link show lo >/dev/null",
             prompt=prompt,
         ),
-        lambda doc: sent.append(doc) is None,
+        lambda doc: sent.append(doc) is not False,  # type: ignore[func-returns-value]
     )
     assert sent == [outcome.document()]
-    assert not (jobs_root / task_id).exists()
-    assert isolation.live == {}
-    assert egress.slots == {}
-    assert len(observed_slots) == 1
-    slot = observed_slots[0]
-    host_dev, task_dev = TaskEgress.devices(slot)
-    assert expected_netns not in _netns_names()
-    links = _link_names()
-    assert host_dev not in links and task_dev not in links
-    assert ("ip", f"ragon_task_{slot}") not in _nft_tables()
-    seen = json.loads(outcome.turns[-1]["text"])
-    return outcome, seen
+    assert not (jobs_root / task_id).exists() and not isolation.live and not egress.slots
+    assert len(observed) == 1
+    _assert_owned_task_slot_released(expected_netns, *observed[0])
+    return outcome, (json.loads(outcome.turns[-1]["text"]) if outcome.turns else {})
 
 
 def test_netns_fence_opt_in_skips_by_default_and_fails_closed_when_gated(tmp_path: Path) -> None:
@@ -1409,11 +1540,19 @@ def test_task_runs_under_the_real_netns_fence(tmp_path: Path) -> None:
 def test_the_fence_probe_fails_when_the_fence_is_not_applied(tmp_path: Path) -> None:
     _require_netns_fence()
     with _routed_peer() as endpoints:
-        # 1. Both inside rules and host table flushed: BOTH non-gate (input) and routed (forward)
-        #    must individually connect (exit 0), and NodeJob.run must fail closed and clean up.
+        gate_addr, gate_port, _, _, _ = endpoints
+
+        # 1. Both inside rules and host table flushed (with postrouting NAT kept so routed
+        #    private-source replies return): BOTH non-gate (input) and routed (forward) must
+        #    individually connect (exit 0), and NodeJob.run must fail closed and clean up.
         def flush_both(netns: str, slot: int) -> None:
             subprocess.run(["ip", "netns", "exec", netns, "nft", "flush", "ruleset"], check=True)
-            subprocess.run(["nft", "flush", "table", "ip", f"ragon_task_{slot}"], check=True)
+            subprocess.run(
+                ["nft", "flush", "chain", "ip", f"ragon_task_{slot}", "input"], check=True
+            )
+            subprocess.run(
+                ["nft", "flush", "chain", "ip", f"ragon_task_{slot}", "forward"], check=True
+            )
 
         unfenced_outcome, unfenced_seen = _run_fenced_node_job(tmp_path, endpoints, flush_both)
         assert unfenced_outcome.status == "failed"
@@ -1445,3 +1584,79 @@ def test_the_fence_probe_fails_when_the_fence_is_not_applied(tmp_path: Path) -> 
         )
         assert forward_outcome.status == "failed"
         assert forward_seen == {"gate": [0, "gate"], "non-gate": [3, ""], "routed": [0, ""]}
+
+        # 4. Omitting the routed primary-gate FORWARD allow rule breaks gate reachability (exit 3)
+        #    and fails the task while both non-gate and routed denials stay closed.
+        def drop_routed_gate_allow(_netns: str, slot: int) -> None:
+            _delete_forward_gate_allow(slot, gate_addr, gate_port)
+
+        no_gate_outcome, no_gate_seen = _run_fenced_node_job(
+            tmp_path, endpoints, drop_routed_gate_allow
+        )
+        assert no_gate_outcome.status == "failed"
+        assert no_gate_outcome.error == "ragon exec failed."
+        assert no_gate_seen == {"gate": [3, ""], "non-gate": [3, ""], "routed": [3, ""]}
+
+
+def test_netns_fence_teardown_is_ownership_safe_on_slot_reuse_and_peer_errors(
+    tmp_path: Path,
+) -> None:
+    _require_netns_fence()
+    # 1. Deterministic slot-reuse check: a second worker claims the exact same slot number inside
+    #    the `drop` window before Worker A runs its post-run teardown assertions; Worker A verifies
+    #    its own ifindex and nft table handle are gone without false-failing on Worker B's slot,
+    #    and catches a genuine leak if its own handle/ifindex remain.
+    with _routed_peer() as endpoints:
+        gate_addr, gate_port, _, _, _ = endpoints
+        reused_egress = TaskEgress(gate_addr, gate_port)
+        reused_name = f"ragon-task-reuse296_{os.getpid()}_{secrets.token_hex(4)}"
+        reused_slots: list[int] = []
+
+        def claim_reused_slot(released_slot: int) -> None:
+            assert reused_egress.make(reused_name) is True
+            reused_slots.append(reused_egress.slots[reused_name])
+            assert reused_egress.slots[reused_name] == released_slot
+
+        try:
+            outcome, seen = _run_fenced_node_job(tmp_path, endpoints, after_drop=claim_reused_slot)
+            assert outcome.status == "completed"
+            assert seen == {"gate": [0, "gate"], "non-gate": [3, ""], "routed": [3, ""]}
+            assert len(reused_slots) == 1
+            active_slot = reused_slots[0]
+            active_host_dev, _ = TaskEgress.devices(active_slot)
+            active_ifindex = _link_ifindices()[active_host_dev]
+            active_handle = _nft_table_handles()[("ip", f"ragon_task_{active_slot}")]
+            # Negative control for ownership check: if our own handle/ifindex were still present,
+            # `_assert_owned_task_slot_released` fails even when `reused_name` is already ignored.
+            with pytest.raises(AssertionError):
+                _assert_owned_task_slot_released(
+                    "ragon-task-already-gone", active_slot, active_ifindex, active_handle
+                )
+        finally:
+            reused_egress.drop(reused_name)
+        _assert_owned_task_slot_released(reused_name, active_slot, active_ifindex, active_handle)
+
+        # Runner crash during task execution also fails closed and releases task slot + folders.
+        crash_outcome, crash_seen = _run_fenced_node_job(tmp_path, endpoints, fail_in_runner=True)
+        assert crash_outcome.status == "failed"
+        assert crash_seen == {}
+
+    # 2. Peer fixture error-path check: raising either mid-setup or inside `_routed_peer()` body
+    #    still cleans up and verifies absence of `ragon-peer-*` namespaces, `rph*`/`rpc*` veths,
+    #    and forward rules.
+    before_ns = {name for name in _netns_names() if name.startswith("ragon-peer-")}
+    before_links = {name for name in _link_names() if name.startswith(("rph", "rpc"))}
+    with (
+        pytest.raises(RuntimeError, match="injected-peer-setup-error-2"),
+        _routed_peer(fail_after_link_step=2),
+    ):
+        pytest.fail("_routed_peer should have raised during setup")
+    captured_peer: list[tuple[str, int, str, int, int]] = []
+    with pytest.raises(RuntimeError, match="boom-in-peer-body"), _routed_peer() as err_endpoints:
+        captured_peer.append(err_endpoints)
+        raise RuntimeError("boom-in-peer-body")
+    assert len(captured_peer) == 1
+    after_ns = {name for name in _netns_names() if name.startswith("ragon-peer-")}
+    after_links = {name for name in _link_names() if name.startswith(("rph", "rpc"))}
+    assert after_ns - before_ns == set()
+    assert after_links - before_links == set()
