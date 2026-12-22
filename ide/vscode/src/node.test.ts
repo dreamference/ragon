@@ -20,7 +20,7 @@ import {
   notInstalled,
 } from "./node";
 import { MAX_PENDING, STATE_LIMIT } from "./policy";
-import { STRINGS } from "./strings";
+import { STRINGS, stringsFor } from "./strings";
 
 const files = (...present: string[]) => (candidate: string) => present.includes(candidate);
 
@@ -631,4 +631,11 @@ describe("AppServer (Requester + PolicyFilter)", () => {
     expect(stderrLines).toEqual(["post-exit-flushed"]);
     expect(delivered).toHaveLength(0);
   });
+});
+
+it("the finder's refusals follow the language handed to it", () => {
+  expect(notInstalled(undefined, "linux", "de").message).toBe(stringsFor("de").notInstalled);
+  expect(notInstalled("rel/ragon", "linux", "de").message).toBe(`${stringsFor("de").executableMustBeAbsolute}: rel/ragon`);
+  expect(notInstalled("/gone/ragon", "linux", "de").message).toBe(`${stringsFor("de").executableNotRunnable}: /gone/ragon`);
+  expect(stringsFor("de").executableNotRunnable).not.toBe(STRINGS.executableNotRunnable);
 });

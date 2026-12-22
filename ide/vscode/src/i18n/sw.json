@@ -1,0 +1,14 @@
+{
+  "panelTitle": "Ragon",
+  "viewContainerTitle": "Ragon",
+  "openInTabTitle": "Ragon: fungua kwenye kichupo cha kihariri",
+  "tabTitle": "Ragon",
+  "emptyBundle": "Ragon inapakia.",
+  "notInstalled": "Ragon haijasakinishwa kwenye kifaa hiki",
+  "noAskThreads": "Fungua Ask katika programu ya Ragon ili kuanza mazungumzo ya Ask.",
+  "noPrompt": "Kidokezo {name} hakikuweza kuandaliwa.",
+  "unsupportedMessage": "Paneli ya Ragon haiwezi kutuma {type}.",
+  "description": "Andika msimbo katika kihariri chako pamoja na Ragon, mshirika wa programu anayeendesha kazi kwenye kifaa chako.",
+  "containerNoRagon": "Ragon haijasakinishwa katika kontena hii. Isakinishe hapa kwa amri iliyo hapa chini, kisha upakie dirisha upya.",
+  "copyInstallCommand": "Nakili amri ya usakinishaji"
+}

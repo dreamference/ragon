@@ -23,7 +23,7 @@ import { devContainersEnabled, offerInstall, placement } from "./container";
 import { FAILED, PolicyFilter, isRefusal } from "./policy";
 import { startContextSocket, type IpcEditorApi } from "./ipc";
 import { extensionReleaseVersion, sessionCompatibility, versionCheckEnabled } from "./session";
-import { STRINGS } from "./strings";
+import { NATIVE_STRINGS, STRINGS, stringsFor } from "./strings";
 import { MEDIA_DIR, PRELOAD_FILE, SCRIPT_FILE, STYLE_FILE, webviewHtml } from "./webview";
 
 export const VIEW_ID = "ragon.panel";
@@ -91,7 +91,7 @@ function fill(webview: vscode.Webview, extensionUri: vscode.Uri, enableScripts =
   const script = webview.asWebviewUri(vscode.Uri.joinPath(media, SCRIPT_FILE)).toString();
   const style = webview.asWebviewUri(vscode.Uri.joinPath(media, STYLE_FILE)).toString();
   const preload = webview.asWebviewUri(vscode.Uri.joinPath(media, PRELOAD_FILE)).toString();
-  webview.html = webviewHtml(webview.cspSource, script, style, enableScripts ? preload : undefined);
+  webview.html = webviewHtml(webview.cspSource, script, style, vscode.env.language, enableScripts ? preload : undefined);
 }
 
 /** Attaches one panel or editor-tab window: its `AppServer`, `PolicyFilter`, `AccountGate`, and `watchAuth`. */
@@ -282,7 +282,7 @@ function attachSurface(
           if (disposed) throw new Error("the panel is closed");
           const setting = executableSetting();
           const found = locateRagon({ setting, env, platform });
-          if (!found) throw new Error(notInstalled(setting, platform).message);
+          if (!found) throw new Error(notInstalled(setting, platform, locale()).message);
           if (!versionCheckEnabled(env)) return startServer(found);
           if (starting) return starting.done;
           const attempt = { cancelled: false, done: Promise.resolve<unknown>(undefined) };
@@ -307,7 +307,7 @@ function attachSurface(
           ensureAuthWatch();
           const setting = executableSetting();
           const found = locateRagon({ setting, env, platform });
-          if (!found) return { level: "off", source: notInstalled(setting, platform).message };
+          if (!found) return { level: "off", source: notInstalled(setting, platform, locale()).message };
           return checkAirgapped(found.path, typeof message.thread === "string" ? message.thread : null, env, workspaceFolder());
         }
         case "work/airgapped-default": {
@@ -317,7 +317,7 @@ function attachSurface(
           ensureAuthWatch();
           const setting = executableSetting();
           const found = locateRagon({ setting, env, platform });
-          if (!found) throw new Error(notInstalled(setting, platform).message);
+          if (!found) throw new Error(notInstalled(setting, platform, locale()).message);
           return updateAirgappedDefault(found.path, message.level, env);
         }
         case "work/send": {
@@ -330,7 +330,7 @@ function attachSurface(
         }
         default: {
           const label = /^[A-Za-z0-9/_-]{1,64}$/.test(message.type) ? message.type : "that message";
-          throw new Error(`the Ragon panel does not send ${label}`);
+          throw new Error(stringsFor(locale()).unsupportedMessage.replace("{type}", () => label));
         }
       }
     }
@@ -398,18 +398,18 @@ export function activate(context: vscode.ExtensionContext, options: ExtensionOpt
       vscode.commands.registerCommand(UNDO_TURN_COMMAND, async () => {
         const choices = [...documents.sessions].flatMap((session) => {
           const turn = session.undoChoice();
-          return turn ? [{ label: STRINGS.nativeUndoTurn(turn.id), session, turn }] : [];
+          return turn ? [{ label: NATIVE_STRINGS.nativeUndoTurn(turn.id), session, turn }] : [];
         });
         if (!choices.length) {
-          await vscode.window.showInformationMessage(STRINGS.nativeUndoUnavailable);
+          await vscode.window.showInformationMessage(NATIVE_STRINGS.nativeUndoUnavailable);
           return;
         }
         const picked = choices.length === 1 ? choices[0] : await vscode.window.showQuickPick(choices);
         if (!picked) return;
         const confirmed = await vscode.window.showWarningMessage(
-          STRINGS.nativeUndoTurn(picked.turn.id), { modal: true, detail: STRINGS.nativeUndoDetail }, STRINGS.nativeUndoConfirm,
+          NATIVE_STRINGS.nativeUndoTurn(picked.turn.id), { modal: true, detail: NATIVE_STRINGS.nativeUndoDetail }, NATIVE_STRINGS.nativeUndoConfirm,
         );
-        if (confirmed === STRINGS.nativeUndoConfirm && documents.sessions.has(picked.session)) {
+        if (confirmed === NATIVE_STRINGS.nativeUndoConfirm && documents.sessions.has(picked.session)) {
           await picked.session.undo(picked.turn);
         }
       }),
@@ -436,8 +436,8 @@ export function activate(context: vscode.ExtensionContext, options: ExtensionOpt
         offer: (message, action) => vscode.window.showInformationMessage(message, action),
         copy: (text) => vscode.env.clipboard.writeText(text),
       },
-      STRINGS.containerNoRagon,
-      STRINGS.copyInstallCommand,
+      stringsFor(options.locale?.() ?? vscode.env?.language).containerNoRagon,
+      stringsFor(options.locale?.() ?? vscode.env?.language).copyInstallCommand,
     );
   }
   // The packaged manifest carries the release's version (scripts/package.sh).
@@ -464,7 +464,7 @@ export function activate(context: vscode.ExtensionContext, options: ExtensionOpt
     webviewOptions: { retainContextWhenHidden: true },
   });
   const commandRegistration = vscode.commands.registerCommand(OPEN_TAB_COMMAND, () => {
-    const panel = vscode.window.createWebviewPanel(TAB_VIEW_TYPE, STRINGS.tabTitle, vscode.ViewColumn.Beside, {
+    const panel = vscode.window.createWebviewPanel(TAB_VIEW_TYPE, stringsFor(options.locale?.() ?? vscode.env?.language).tabTitle, vscode.ViewColumn.Beside, {
       enableScripts: true,
       retainContextWhenHidden: true,
     });

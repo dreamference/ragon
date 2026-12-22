@@ -1,0 +1,14 @@
+{
+  "panelTitle": "Ragon",
+  "viewContainerTitle": "Ragon",
+  "openInTabTitle": "Ragon: abrir em uma aba do editor",
+  "tabTitle": "Ragon",
+  "emptyBundle": "O Ragon está carregando.",
+  "notInstalled": "O Ragon não está instalado neste dispositivo",
+  "noAskThreads": "Abra Ask no aplicativo Ragon para iniciar uma conversa no Ask.",
+  "noPrompt": "Não foi possível preparar o prompt {name}.",
+  "unsupportedMessage": "O painel do Ragon não pode enviar {type}.",
+  "description": "Programe no seu editor com o Ragon, seu parceiro local de programação.",
+  "containerNoRagon": "O Ragon não está instalado neste contêiner. Instale-o aqui com o comando abaixo e recarregue a janela.",
+  "copyInstallCommand": "Copiar o comando de instalação"
+}
