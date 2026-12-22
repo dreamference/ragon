@@ -1090,6 +1090,13 @@ fn question_for(action: &str, missing: &[String]) -> Option<String> {
     if action == "node.user.invite" && lacks("role") {
         return Some("Which role should the invitation give: user or admin?".to_string());
     }
+    if lacks("validate") {
+        match action {
+            "swe-bench.setup" => return Some("For benchmark setup, should validation be on or off?".to_string()),
+            "swe-bench.build-images" => return Some("For the benchmark image build, should validation be on or off?".to_string()),
+            _ => {}
+        }
+    }
     let guards: Vec<&str> = benchmark_safeguards(action).iter().filter_map(|(name, label)| lacks(name).then_some(*label)).collect();
     (!guards.is_empty()).then(|| format!("Which safeguards should be on or off? State a setting for each: {}.", guards.join(", ")))
 }
@@ -1105,25 +1112,27 @@ fn named_safeguard(words: &str, label: &str) -> Option<bool> {
                 && !request.split_whitespace().any(|word| matches!(word, "not" | "don't" | "without" | "except" | "note")) => settings,
             _ => clause,
         };
-        let clause = clause.strip_prefix("with ").unwrap_or(clause);
-        let value = match clause.strip_prefix(label).map(str::trim) {
-            Some("on" | "enabled" | "=true") => true,
-            Some("off" | "disabled" | "=false") => false,
-            _ => {
-                let Some(verb) = clause.strip_suffix(label) else { continue };
-                match verb.trim_end() {
-                    "enable" | "enable the" => true,
-                    "disable" | "disable the" => false,
-                    _ => continue,
-                }
-            }
-        };
+        let Some(value) = safeguard_setting(clause, label) else { continue };
         if setting.is_some_and(|earlier| earlier != value) {
             return None;
         }
         setting = Some(value);
     }
     setting
+}
+
+/// Read one lower-case setting, without interpreting a command as a direct answer.
+fn safeguard_setting(clause: &str, label: &str) -> Option<bool> {
+    let clause = clause.strip_prefix("with ").unwrap_or(clause);
+    match clause.strip_prefix(label).map(str::trim) {
+        Some("on" | "enabled" | "=true") => Some(true),
+        Some("off" | "disabled" | "=false") => Some(false),
+        _ => match clause.strip_suffix(label)?.trim_end() {
+            "enable" | "enable the" => Some(true),
+            "disable" | "disable the" => Some(false),
+            _ => None,
+        },
+    }
 }
 
 /// Accept a duration in the invite request itself. A duration in another clause or in a note is ambiguous.
