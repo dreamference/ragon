@@ -1071,3 +1071,5 @@
 /ragon-rs/chat/tests/matrix_contract.rs            @dreamference/messengers
 /tests/test_remote_revoke_wire.py              @dreamference/quality
 /docs/extend/mcp-and-plugins.md                    @dreamference/docs
+/tests/test_model_gate_claude.py                 @dreamference/nodes @dreamference/models
+/tests/fixtures/recorded_engine.py               @dreamference/nodes @dreamference/models

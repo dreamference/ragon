@@ -1,0 +1,957 @@
+"""Claude's Messages API on the model gate (specs/DREAMFERENCE_RAGON_CLAUDE_API.md §2, §3).
+
+Copied beside `model_gate_service.py` into the gate's container and loaded by it only while
+`[features] claude_api` is on, so it uses the standard library only. Everything here is a pure
+function of its arguments; the gate does the reading, the sign-in and the call to the engine:
+
+- a Messages request becomes a `/v1/chat/completions` request (`to_chat`), what the node cannot do
+  being left out and named in the `ragon-compat` header (`ClaudeNotes`);
+- the engine's answer becomes a message (`message`), its error an error of the API (`engine_error`);
+- the model list and one model in the API's shape (`model_page`, `model_info`).
+"""
+
+import json
+import re
+import secrets
+import time
+from collections.abc import Iterable, Iterator
+from typing import Any, Final
+
+MESSAGES_PATH: Final[str] = "/v1/messages"
+MODELS_PATH: Final[str] = "/v1/models"
+READ_METHODS: Final[tuple[str, ...]] = ("GET", "HEAD")
+VERSION_HEADER: Final[bytes] = b"anthropic-version"
+KEY_HEADER: Final[bytes] = b"x-api-key"
+VERSION_2023: Final[str] = "2023-06-01"
+VERSION_2026: Final[str] = "2026-10-21"
+VERSIONS: Final[tuple[str, ...]] = (VERSION_2023, VERSION_2026)
+# The API's own limit on a request's body.
+BODY_LIMIT: Final[int] = 32 << 20
+# How long a client waits before it asks again while the engine starts.
+RETRY_AFTER_S: Final[str] = "30"
+
+INVALID: Final[str] = "invalid_request_error"
+AUTHENTICATION: Final[str] = "authentication_error"
+PERMISSION: Final[str] = "permission_error"
+NOT_FOUND: Final[str] = "not_found_error"
+TOO_LARGE: Final[str] = "request_too_large"
+API: Final[str] = "api_error"
+OVERLOADED: Final[str] = "overloaded_error"
+# Each error type's HTTP status (CL-29).
+STATUS: Final[dict[str, int]] = {
+    INVALID: 400,
+    AUTHENTICATION: 401,
+    PERMISSION: 403,
+    NOT_FOUND: 404,
+    TOO_LARGE: 413,
+    API: 500,
+    OVERLOADED: 529,
+}
+
+# The model names a Claude client sends that are no name of this node (CL-15).
+CLAUDE_PREFIX: Final[str] = "claude-"
+CLAUDE_SHORT_NAMES: Final[tuple[str, ...]] = ("fable", "haiku", "mythos", "opus", "sonnet")
+
+# The suffix a Claude client puts on a name to ask for the longer context.
+LONG_CONTEXT: Final[str] = "[1m]"
+ADAPTER_MARKS: Final[str] = "+:"
+
+ROLE_USER: Final[str] = "user"
+ROLE_ASSISTANT: Final[str] = "assistant"
+ROLE_SYSTEM: Final[str] = "system"
+ROLES: Final[tuple[str, ...]] = (ROLE_USER, ROLE_ASSISTANT, ROLE_SYSTEM)
+TEXT: Final[str] = "text"
+IMAGE: Final[str] = "image"
+DOCUMENT: Final[str] = "document"
+SEARCH_RESULT: Final[str] = "search_result"
+TOOL_USE: Final[str] = "tool_use"
+TOOL_RESULT: Final[str] = "tool_result"
+CACHE_CONTROL: Final[str] = "cache_control"
+CITATIONS: Final[str] = "citations"
+CONTENT: Final[str] = "content"
+TOP_K: Final[str] = "top_k"
+SCHEMA_OBJECT: Final[str] = "object"
+CUSTOM_TOOL: Final[str] = "custom"
+BASE64: Final[str] = "base64"
+JSON_SCHEMA: Final[str] = "json_schema"
+PDF_TYPE: Final[str] = "application/pdf"
+UNREAD_DOCUMENT: Final[str] = "[This document could not be read on this node.]"
+
+# The request's fields the adapter reads. Any other is ignored and named (C0.7).
+READ_FIELDS: Final[frozenset[str]] = frozenset(
+    {
+        "max_tokens",
+        "messages",
+        "model",
+        "output_config",
+        "stop_sequences",
+        "stream",
+        "system",
+        "temperature",
+        "tool_choice",
+        "tools",
+        "top_k",
+        "top_p",
+    }
+)
+SAMPLING: Final[dict[str, tuple[float, float]]] = {
+    "temperature": (0.0, 1.0),
+    "top_p": (0.0, 1.0),
+    "top_k": (0.0, float("inf")),
+}
+FORMAT: Final[str] = "format"
+TOOL_NAME: Final[re.Pattern[str]] = re.compile(r"[a-zA-Z0-9_-]{1,128}")
+CHOICE_TOOL: Final[str] = "tool"
+CHOICES: Final[dict[str, str]] = {"auto": "auto", "any": "required", "none": "none"}
+
+FINISH_LENGTH: Final[str] = "length"
+FINISH_STOP: Final[str] = "stop"
+# The engines' sentences for a prompt that does not fit: the window, then the prompt's tokens.
+OVERFLOW_WINDOW_FIRST: Final[re.Pattern[str]] = re.compile(
+    r"maximum context length is (\d+) tokens\..*?(\d+) input tokens", re.DOTALL
+)
+OVERFLOW_PROMPT_FIRST: Final[re.Pattern[str]] = re.compile(
+    r"input \((\d+) tokens\) is longer than the model's context length \((\d+) tokens\)"
+)
+OVERFLOW_TOTAL: Final[re.Pattern[str]] = re.compile(
+    r"maximum context length of (\d+) tokens.*?: (\d+) tokens from the input messages "
+    r"and \d+ tokens for the completion",
+    re.DOTALL,
+)
+
+# An engine that gave no answer, or whose server says it is not up.
+NOT_UP: Final[tuple[int, ...]] = (0, 502, 503)
+
+COMPAT_HEADER: Final[str] = "ragon-compat"
+SERVED_MODEL_HEADER: Final[str] = "ragon-served-model"
+REQUEST_ID_HEADER: Final[str] = "request-id"
+# A name taken from the request is put in an answer header only when it is one of these.
+COMPAT_NAME: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9_.-]{1,64}")
+COMPAT_OTHER: Final[str] = "other"
+COMPAT_MOST: Final[int] = 40
+
+DEFAULT_PAGE: Final[int] = 20
+LARGEST_PAGE: Final[int] = 1000
+LIFECYCLES: Final[tuple[str, ...]] = ("active", "deprecated", "retired")
+EPOCH: Final[str] = "1970-01-01T00:00:00Z"
+
+
+class ClaudeError(Exception):
+    """A request the API refuses, with the error's type and sentence."""
+
+    def __init__(self, kind: str, message: str) -> None:
+        """Set up the error.
+
+        Args:
+            kind: The API's error type, a key of `STATUS`.
+            message: What the person reads.
+        """
+        super().__init__(message)
+        self.kind = kind
+        self.message = message
+
+
+class ClaudeNotes:
+    """What of a request was ignored or mapped, for the `ragon-compat` header (C0.7)."""
+
+    def __init__(self) -> None:
+        """Start with nothing noted."""
+        self.names: dict[str, list[str]] = {"ignored": [], "mapped": []}
+
+    def ignore(self, name: str) -> None:
+        """Notes a field, block, tool or beta name that has no effect on the answer."""
+        self.add("ignored", name)
+
+    def map(self, name: str) -> None:
+        """Notes a name that has its effect through a mapping."""
+        self.add("mapped", name)
+
+    def add(self, verb: str, name: str) -> None:
+        """Keeps a name once; one unfit for a header, or past the limit, counts as `other`."""
+        kept = self.names[verb]
+        if COMPAT_NAME.fullmatch(name) is None or len(kept) >= COMPAT_MOST:
+            name = COMPAT_OTHER
+        if name not in kept:
+            kept.append(name)
+
+    def header(self) -> list[tuple[str, str]]:
+        """The `ragon-compat` header; none when nothing was ignored or mapped."""
+        parts = [f"{verb}={','.join(names)}" for verb, names in self.names.items() if names]
+        return [(COMPAT_HEADER, "; ".join(parts))] if parts else []
+
+
+class ModelGateClaude:
+    """The Messages adapter; classmethods only."""
+
+    # -- which requests ------------------------------------------------------------------------
+
+    @classmethod
+    def applies(cls, method: str, path: str, headers: list[tuple[bytes, bytes]]) -> bool:
+        """Whether a request is a Claude client's: a Messages route, or its model list (CL-17)."""
+        if path == MESSAGES_PATH or path.startswith(MESSAGES_PATH + "/"):
+            return True
+        return (
+            method in READ_METHODS
+            and (path == MODELS_PATH or path.startswith(MODELS_PATH + "/"))
+            and any(name in (VERSION_HEADER, KEY_HEADER) for name, _ in headers)
+        )
+
+    @classmethod
+    def version(cls, headers: list[tuple[bytes, bytes]]) -> str:
+        """The API version asked for; a missing header is read as `2023-06-01` (§7.1)."""
+        version = dict(headers).get(VERSION_HEADER, b"").decode("latin-1").strip()
+        if version and version not in VERSIONS:
+            raise ClaudeError(INVALID, "anthropic-version: this version is not a known one")
+        return version or VERSION_2023
+
+    @classmethod
+    def request_id(cls) -> str:
+        """A new request id."""
+        return f"req_{secrets.token_hex(12)}"
+
+    @classmethod
+    def error_body(cls, error: ClaudeError, request_id: str) -> dict[str, Any]:
+        """An error's body in the API's shape (CL-29)."""
+        return {
+            "type": "error",
+            "error": {"type": error.kind, "message": error.message},
+            "request_id": request_id,
+        }
+
+    # -- the request ---------------------------------------------------------------------------
+
+    @classmethod
+    def read(cls, body: bytes) -> dict[str, Any]:
+        """The request's JSON object."""
+        try:
+            record = json.loads(body)
+        except (ValueError, RecursionError):
+            raise ClaudeError(INVALID, "The request body is not valid JSON.") from None
+        if not isinstance(record, dict):
+            raise ClaudeError(INVALID, "The request body must be a JSON object.")
+        return record
+
+    @classmethod
+    def pdf_sources(cls, record: dict[str, Any]) -> list[dict[str, Any]]:
+        """The base64 PDF sources anywhere in a request, for the gate to turn into text (CL-49)."""
+        found = []
+        pending: list[Any] = [record.get("messages")]
+        while pending:
+            item = pending.pop()
+            if isinstance(item, list):
+                pending.extend(reversed(item))
+                continue
+            if not isinstance(item, dict):
+                continue
+            pending.append(item.get("content"))
+            source = item.get("source")
+            if item.get("type") != DOCUMENT or not isinstance(source, dict):
+                continue
+            pending.append(source.get("content"))
+            if source.get("type") == BASE64 and source.get("media_type") == PDF_TYPE:
+                found.append(source)
+        return found
+
+    @classmethod
+    def to_chat(
+        cls, record: dict[str, Any], version: str, served: dict[str, str], notes: ClaudeNotes
+    ) -> dict[str, Any]:
+        """The engine's chat request for a Messages request.
+
+        Args:
+            record: The request, its PDF sources already turned into text sources.
+            version: The API version it is validated under.
+            served: The served id each name of the node stands for, the default model first.
+            notes: Takes what is ignored or mapped.
+
+        Returns:
+            dict[str, Any]: The body for `/v1/chat/completions`.
+
+        Raises:
+            ClaudeError: For a request the API refuses.
+        """
+        for name in record:
+            if name not in READ_FIELDS:
+                notes.ignore(name)
+        stream = record.get("stream")
+        if stream is not None and not isinstance(stream, bool):
+            raise ClaudeError(INVALID, "stream: Input should be a valid boolean")
+        if stream:
+            raise ClaudeError(INVALID, "stream: this node does not stream Messages answers yet")
+        chat: dict[str, Any] = {
+            "model": cls.model(record, served, notes),
+            "max_tokens": cls.max_tokens(record),
+            "messages": cls.system(record.get("system"), notes)
+            + cls.turns(record.get("messages"), version, notes),
+            "stream": False,
+        }
+        if chat["messages"][-1]["role"] == ROLE_ASSISTANT:
+            # The API continues a trailing assistant turn; an engine without the switch starts a new one.
+            chat["continue_final_message"] = True
+            notes.map("prefill")
+        chat |= cls.sampling(record, version)
+        chat |= cls.output_format(record.get("output_config"), notes)
+        return chat | cls.tools(record, notes)
+
+    @classmethod
+    def model(cls, record: dict[str, Any], served: dict[str, str], notes: ClaudeNotes) -> str:
+        """The served id for the model asked for (§3.4)."""
+        name = record.get("model")
+        if not isinstance(name, str) or not name:
+            raise ClaudeError(INVALID, "model: Field required")
+        target = cls.served_model(name, served)
+        if target is None:
+            raise ClaudeError(NOT_FOUND, f"model: {name}")
+        if target != name:
+            notes.map("model")
+        return target
+
+    @classmethod
+    def served_model(cls, name: str, served: dict[str, str]) -> str | None:
+        """The served id a name stands for (§3.4); None for an unknown name.
+
+        A name with an adapter's separator goes on as it is: the adapter rules decide on it.
+        """
+        if name in served:
+            return served[name]
+        plain = name.removesuffix(LONG_CONTEXT)
+        if served and (plain.startswith(CLAUDE_PREFIX) or plain in CLAUDE_SHORT_NAMES):
+            return next(iter(served.values()))
+        return name if any(mark in name for mark in ADAPTER_MARKS) else None
+
+    @classmethod
+    def max_tokens(cls, record: dict[str, Any]) -> int:
+        """The required output limit."""
+        value = record.get("max_tokens")
+        if value is None:
+            raise ClaudeError(INVALID, "max_tokens: Field required")
+        if type(value) is not int:
+            raise ClaudeError(INVALID, "max_tokens: Input should be a valid integer")
+        if value < 1:
+            raise ClaudeError(INVALID, "max_tokens: Input should be greater than or equal to 1")
+        return value
+
+    @classmethod
+    def sampling(cls, record: dict[str, Any], version: str) -> dict[str, Any]:
+        """The sampling fields and stop sequences, checked under the version (§7.1)."""
+        out: dict[str, Any] = {}
+        for name, (low, high) in SAMPLING.items():
+            value = record.get(name)
+            if value is None:
+                continue
+            if version == VERSION_2026:
+                raise ClaudeError(INVALID, f"{name}: not supported in version {VERSION_2026}")
+            kinds = (int,) if name == TOP_K else (int, float)
+            if type(value) not in kinds or not low <= value <= high:
+                raise ClaudeError(INVALID, f"{name}: Input should be a number in the valid range")
+            out[name] = value
+        stops = record.get("stop_sequences")
+        if stops is None:
+            return out
+        if not isinstance(stops, list) or not all(isinstance(stop, str) for stop in stops):
+            raise ClaudeError(INVALID, "stop_sequences: Input should be a list of strings")
+        if not all(stop.strip() for stop in stops):
+            raise ClaudeError(
+                INVALID, "stop_sequences: each stop sequence must contain non-whitespace"
+            )
+        return out | ({"stop": stops} if stops else {})
+
+    @classmethod
+    def output_format(cls, config: object, notes: ClaudeNotes) -> dict[str, Any]:
+        """The engine's structured output for `output_config.format`; its other fields are named."""
+        if config is None:
+            return {}
+        if not isinstance(config, dict):
+            raise ClaudeError(INVALID, "output_config: Input should be an object")
+        for name in config:
+            if name != FORMAT:
+                notes.ignore(f"output_config.{name}")
+        wanted = config.get(FORMAT)
+        if wanted is None:
+            return {}
+        if (
+            not isinstance(wanted, dict)
+            or wanted.get("type") != JSON_SCHEMA
+            or not isinstance(wanted.get("schema"), dict)
+        ):
+            raise ClaudeError(INVALID, "output_config.format: expected a json_schema with a schema")
+        notes.map("output_config.format")
+        schema = {"name": "output", "schema": wanted["schema"], "strict": True}
+        return {"response_format": {"type": JSON_SCHEMA, JSON_SCHEMA: schema}}
+
+    # -- tools ---------------------------------------------------------------------------------
+
+    @classmethod
+    def tools(cls, record: dict[str, Any], notes: ClaudeNotes) -> dict[str, Any]:
+        """The client's own tools as functions, and the choice among them (CL-22 to CL-24)."""
+        tools = record.get("tools")
+        choice = record.get("tool_choice")
+        if tools is not None and not isinstance(tools, list):
+            raise ClaudeError(INVALID, "tools: Input should be a valid list")
+        if not tools:
+            if choice is not None:
+                raise ClaudeError(
+                    INVALID, "tool_choice: may only be specified while providing tools"
+                )
+            return {}
+        functions = []
+        for index, tool in enumerate(tools):
+            if not isinstance(tool, dict):
+                raise ClaudeError(INVALID, f"tools.{index}: Input should be an object")
+            if CACHE_CONTROL in tool:
+                notes.ignore(CACHE_CONTROL)
+            kind = tool.get("type")
+            if kind in (None, CUSTOM_TOOL):
+                functions.append(cls.function(index, tool))
+            else:
+                notes.ignore(str(kind))
+        names = [entry["function"]["name"] for entry in functions]
+        if len(set(names)) != len(names):
+            raise ClaudeError(INVALID, "tools: Tool names must be unique.")
+        chosen = cls.tool_choice(choice, names)
+        return {"tools": functions, **chosen} if functions else {}
+
+    @classmethod
+    def function(cls, index: int, tool: dict[str, Any]) -> dict[str, Any]:
+        """One tool definition as the engine's function, its schema unchanged."""
+        name = tool.get("name")
+        if not isinstance(name, str) or TOOL_NAME.fullmatch(name) is None:
+            raise ClaudeError(
+                INVALID, f"tools.{index}.name: String should match pattern '{TOOL_NAME.pattern}'"
+            )
+        schema = tool.get("input_schema")
+        if not isinstance(schema, dict) or schema.get("type") != SCHEMA_OBJECT:
+            raise ClaudeError(
+                INVALID, f"tools.{index}.input_schema: expected a JSON schema of type object"
+            )
+        function: dict[str, Any] = {"name": name, "parameters": schema}
+        if isinstance(tool.get("description"), str):
+            function["description"] = tool["description"]
+        if isinstance(tool.get("strict"), bool):
+            function["strict"] = tool["strict"]
+        return {"type": "function", "function": function}
+
+    @classmethod
+    def tool_choice(cls, choice: object, names: list[str]) -> dict[str, Any]:
+        """The engine's `tool_choice` and `parallel_tool_calls` (CL-23, CL-24)."""
+        if choice is None:
+            return {"tool_choice": "auto", "parallel_tool_calls": True}
+        if not isinstance(choice, dict):
+            raise ClaudeError(INVALID, "tool_choice: Input should be an object")
+        kind = choice.get("type")
+        parallel = {"parallel_tool_calls": choice.get("disable_parallel_tool_use") is not True}
+        if kind == CHOICE_TOOL:
+            name = choice.get("name")
+            if name not in names:
+                raise ClaudeError(INVALID, "tool_choice.name: no tool of this name is provided")
+            return {"tool_choice": {"type": "function", "function": {"name": name}}, **parallel}
+        if not isinstance(kind, str) or kind not in CHOICES:
+            raise ClaudeError(INVALID, "tool_choice.type: expected auto, any, tool or none")
+        return {"tool_choice": CHOICES[kind], **parallel}
+
+    # -- messages ------------------------------------------------------------------------------
+
+    @classmethod
+    def system(cls, system: object, notes: ClaudeNotes) -> list[dict[str, Any]]:
+        """The system prompt as the first message: a string, or text blocks joined by blank lines."""
+        if system is None:
+            return []
+        if isinstance(system, list) and any(
+            not isinstance(block, dict) or block.get("type") != TEXT for block in system
+        ):
+            raise ClaudeError(INVALID, "system: expected a string or text blocks")
+        text = "\n\n".join(cls.texts(cls.blocks(system, "system"), "system", notes))
+        return [{"role": ROLE_SYSTEM, "content": text}] if text else []
+
+    @classmethod
+    def blocks(cls, content: object, where: str) -> list[dict[str, Any]]:
+        """A content value as blocks: a string is one text block."""
+        if isinstance(content, str):
+            return [{"type": TEXT, "text": content}] if content else []
+        if not isinstance(content, list):
+            raise ClaudeError(INVALID, f"{where}: expected a string or a list of blocks")
+        for index, block in enumerate(content):
+            if not isinstance(block, dict) or not isinstance(block.get("type"), str):
+                raise ClaudeError(INVALID, f"{where}.{index}.type: Field required")
+        return content
+
+    @classmethod
+    def turns(cls, messages: object, version: str, notes: ClaudeNotes) -> list[dict[str, Any]]:
+        """The conversation as the engine's messages (CL-6)."""
+        if messages is None:
+            raise ClaudeError(INVALID, "messages: Field required")
+        if not isinstance(messages, list) or not messages:
+            raise ClaudeError(INVALID, "messages: at least one message is required")
+        merged = cls.merged(messages)
+        out: list[dict[str, Any]] = []
+        calls: list[str] = []
+        for role, blocks, where in merged:
+            if role == ROLE_USER:
+                cls.check_user(blocks, where, version)
+                out += cls.user_turn(blocks, where, calls, notes)
+                calls = []
+                continue
+            if role == ROLE_SYSTEM:
+                out += cls.system(blocks, notes)
+                continue
+            cls.check_answered(calls, [], where)
+            turn = cls.assistant_turn(blocks, where, version, notes)
+            calls = [call["id"] for call in turn.get("tool_calls", ())]
+            if turn["content"] or calls:
+                out.append(turn)
+        cls.check_answered(calls, [], "messages")
+        if not any(message["role"] != ROLE_SYSTEM for message in out):
+            raise ClaudeError(INVALID, "messages: the conversation has no content")
+        last = out[-1]
+        if last["role"] == ROLE_ASSISTANT and last["content"] != last["content"].rstrip():
+            raise ClaudeError(
+                INVALID, "messages: final assistant content cannot end with trailing whitespace"
+            )
+        return out
+
+    @classmethod
+    def merged(cls, messages: list[Any]) -> list[tuple[str, list[dict[str, Any]], str]]:
+        """Each turn's role, blocks and place, neighbouring turns of one role joined as the API does."""
+        out: list[tuple[str, list[dict[str, Any]], str]] = []
+        for index, message in enumerate(messages):
+            where = f"messages.{index}"
+            if not isinstance(message, dict):
+                raise ClaudeError(INVALID, f"{where}: Input should be an object")
+            role = message.get("role")
+            if role not in ROLES:
+                raise ClaudeError(INVALID, f"{where}.role: expected user, assistant or system")
+            blocks = cls.blocks(message.get("content"), f"{where}.content")
+            if not blocks and index < len(messages) - 1:
+                raise ClaudeError(INVALID, f"{where}: all messages must have non-empty content")
+            if out and out[-1][0] == role:
+                out[-1][1].extend(blocks)
+            else:
+                out.append((str(role), list(blocks), where))
+        return out
+
+    @classmethod
+    def check_user(cls, blocks: list[dict[str, Any]], where: str, version: str) -> None:
+        """Refuses the citations the current version refuses in a user turn."""
+        if version != VERSION_2026:
+            return
+        for block in blocks:
+            cited = block.get(CITATIONS)
+            if isinstance(cited, dict):
+                cited = cited.get("enabled")
+            if cited and block["type"] in (TEXT, SEARCH_RESULT):
+                raise ClaudeError(
+                    INVALID,
+                    f"{where}.content: citations on a {block['type']} block are not supported "
+                    f"in version {VERSION_2026}",
+                )
+
+    @classmethod
+    def check_answered(cls, calls: list[str], answered: list[str], where: str) -> None:
+        """Refuses a turn that leaves a tool call without its result, or answers one never made."""
+        missing = [call for call in calls if call not in answered]
+        if missing:
+            raise ClaudeError(
+                INVALID,
+                f"{where}: `tool_use` ids were found without `tool_result` blocks immediately "
+                f"after: {', '.join(missing)}",
+            )
+        unknown = [call for call in answered if call not in calls]
+        if unknown:
+            raise ClaudeError(
+                INVALID,
+                f"{where}: unexpected `tool_use_id` found in `tool_result` blocks: "
+                f"{', '.join(unknown)}",
+            )
+
+    @classmethod
+    def user_turn(
+        cls, blocks: list[dict[str, Any]], where: str, calls: list[str], notes: ClaudeNotes
+    ) -> list[dict[str, Any]]:
+        """A user turn: its tool results as tool messages, then the rest as one user message."""
+        out: list[dict[str, Any]] = []
+        for block in blocks:
+            if block["type"] == TOOL_RESULT:
+                out.append(cls.tool_message(block, where, notes))
+        cls.check_answered(calls, [message["tool_call_id"] for message in out], where)
+        rest = [block for block in blocks if block["type"] != TOOL_RESULT]
+        text = "\n\n".join(cls.texts(rest, where, notes))
+        return [*out, {"role": ROLE_USER, "content": text}] if text else out
+
+    @classmethod
+    def tool_message(cls, block: dict[str, Any], where: str, notes: ClaudeNotes) -> dict[str, Any]:
+        """A tool result as the engine's tool message; a failed one says so in its text (CL-25)."""
+        call = block.get("tool_use_id")
+        if not isinstance(call, str):
+            raise ClaudeError(INVALID, f"{where}.content.tool_result.tool_use_id: Field required")
+        if CACHE_CONTROL in block:
+            notes.ignore(CACHE_CONTROL)
+        content = block.get("content")
+        inner = [] if content is None else cls.blocks(content, f"{where}.content.tool_result")
+        text = "\n\n".join(cls.texts(inner, where, notes))
+        if block.get("is_error") is True:
+            text = f"Error: {text}" if text else "Error"
+        return {"role": "tool", "tool_call_id": call, "content": text}
+
+    @classmethod
+    def assistant_turn(
+        cls, blocks: list[dict[str, Any]], where: str, version: str, notes: ClaudeNotes
+    ) -> dict[str, Any]:
+        """An assistant turn: its text, and its tool calls with their ids kept."""
+        calls = []
+        rest = []
+        for block in blocks:
+            if block["type"] == TOOL_USE:
+                calls.append(cls.tool_call(block, where, notes))
+            elif block["type"] == DOCUMENT and version == VERSION_2026:
+                raise ClaudeError(
+                    INVALID, f"{where}.content: a document block is not supported in this turn"
+                )
+            else:
+                rest.append(block)
+        turn: dict[str, Any] = {
+            "role": ROLE_ASSISTANT,
+            "content": "".join(cls.texts(rest, where, notes)),
+        }
+        if calls:
+            turn["tool_calls"] = calls
+        return turn
+
+    @classmethod
+    def tool_call(cls, block: dict[str, Any], where: str, notes: ClaudeNotes) -> dict[str, Any]:
+        """A `tool_use` block as the engine's tool call."""
+        call, name, given = block.get("id"), block.get("name"), block.get("input")
+        if not isinstance(call, str) or not isinstance(name, str) or not isinstance(given, dict):
+            raise ClaudeError(
+                INVALID, f"{where}.content.tool_use: id, name and an input object are required"
+            )
+        if CACHE_CONTROL in block:
+            notes.ignore(CACHE_CONTROL)
+        arguments = json.dumps(given, ensure_ascii=False)
+        return {
+            "id": call,
+            "type": "function",
+            "function": {"name": name, "arguments": arguments},
+        }
+
+    @classmethod
+    def texts(
+        cls, blocks: Iterable[dict[str, Any]], where: str, notes: ClaudeNotes
+    ) -> Iterator[str]:
+        """The text of each block that has one; a block the node cannot use is named instead."""
+        for block in blocks:
+            for name in (CACHE_CONTROL, CITATIONS):
+                if block.get(name):
+                    notes.ignore(name)
+            kind = block["type"]
+            if kind == TEXT:
+                yield cls.text(block, where)
+            elif kind == DOCUMENT:
+                yield cls.document(block, where, notes)
+            elif kind == SEARCH_RESULT:
+                notes.map(SEARCH_RESULT)
+                yield cls.search_result(block, where, notes)
+            elif kind == IMAGE:
+                # Never dropped (CL-20): an answer that did not see the picture would mislead.
+                raise ClaudeError(
+                    INVALID, f"{where}.content: this node does not take images on this route yet"
+                )
+            else:
+                notes.ignore(kind)
+
+    @classmethod
+    def text(cls, block: dict[str, Any], where: str) -> str:
+        """A text block's text."""
+        text = block.get("text")
+        if not isinstance(text, str):
+            raise ClaudeError(INVALID, f"{where}.content.text.text: Field required")
+        if not text:
+            raise ClaudeError(INVALID, f"{where}: text content blocks must be non-empty")
+        return text
+
+    @classmethod
+    def document(cls, block: dict[str, Any], where: str, notes: ClaudeNotes) -> str:
+        """A document's text for the model (CL-49); an unread one is named and said to the model."""
+        source = block.get("source")
+        if not isinstance(source, dict):
+            raise ClaudeError(INVALID, f"{where}.content.document.source: Field required")
+        if block.get("context"):
+            notes.ignore("context")
+        kind = source.get("type")
+        if kind == TEXT and isinstance(source.get("data"), str):
+            text = source["data"]
+        elif kind == CONTENT:
+            inner = cls.blocks(source.get("content"), f"{where}.content.document.source")
+            text = "\n\n".join(cls.texts(inner, where, notes))
+        elif kind in (BASE64, "url", "file"):
+            notes.ignore(DOCUMENT)
+            text = UNREAD_DOCUMENT
+        else:
+            raise ClaudeError(INVALID, f"{where}.content.document.source: not a known source")
+        if text != UNREAD_DOCUMENT:
+            notes.map(DOCUMENT)
+        title = block.get("title")
+        heading = f"<title>{title}</title>\n" if isinstance(title, str) and title else ""
+        return f"<document>\n{heading}{text}\n</document>"
+
+    @classmethod
+    def search_result(cls, block: dict[str, Any], where: str, notes: ClaudeNotes) -> str:
+        """A client's own search result as text: its source, title and content."""
+        source, title = block.get("source"), block.get("title")
+        if not isinstance(source, str) or not isinstance(title, str):
+            raise ClaudeError(INVALID, f"{where}.content.search_result: source and title required")
+        inner = cls.blocks(block.get("content"), f"{where}.content.search_result.content")
+        text = "\n\n".join(cls.texts(inner, where, notes))
+        return (
+            f"<search_result>\n<source>{source}</source>\n<title>{title}</title>\n"
+            f"{text}\n</search_result>"
+        )
+
+    # -- the answer ----------------------------------------------------------------------------
+
+    @classmethod
+    def message(cls, answer: dict[str, Any], chat: dict[str, Any], model: str) -> dict[str, Any]:
+        """The engine's chat completion as a message (CL-11).
+
+        Args:
+            answer: The engine's answer.
+            chat: The request `to_chat` made, for its limit and stop sequences.
+            model: The id of the model that answered (CL-15).
+
+        Returns:
+            dict[str, Any]: The message.
+
+        Raises:
+            ClaudeError: When the engine's answer cannot be read.
+        """
+        choices = answer.get("choices")
+        choice = choices[0] if isinstance(choices, list) and choices else None
+        spoken = choice.get("message") if isinstance(choice, dict) else None
+        if not isinstance(choice, dict) or not isinstance(spoken, dict):
+            raise ClaudeError(API, "The model server sent an answer the node cannot read.")
+        usage = answer.get("usage")
+        counts = cls.usage(usage if isinstance(usage, dict) else {})
+        cut = choice.get("finish_reason") == FINISH_LENGTH
+        content: list[dict[str, Any]] = []
+        if isinstance(spoken.get("content"), str) and spoken["content"]:
+            content.append({"type": TEXT, "text": spoken["content"], "citations": None})
+        content += cls.tool_uses(spoken.get("tool_calls"), cut)
+        reason, sequence = cls.stop(choice, chat, counts["output_tokens"], content)
+        return {
+            "id": f"msg_{secrets.token_hex(12)}",
+            "type": "message",
+            "role": ROLE_ASSISTANT,
+            "model": model,
+            "content": content,
+            "stop_reason": reason,
+            "stop_sequence": sequence,
+            "stop_details": None,
+            "container": None,
+            "usage": counts,
+        }
+
+    @classmethod
+    def tool_uses(cls, calls: object, cut: bool) -> list[dict[str, Any]]:
+        """The engine's tool calls as `tool_use` blocks; one cut off by the limit is left out."""
+        out = []
+        for call in calls if isinstance(calls, list) else []:
+            function = call.get("function") if isinstance(call, dict) else None
+            try:
+                given = json.loads(function["arguments"] or "{}")  # type: ignore[index]
+                name = function["name"]  # type: ignore[index]
+            except (KeyError, TypeError, ValueError, RecursionError):
+                given = name = None
+            if isinstance(given, dict) and isinstance(name, str):
+                identifier = f"toolu_{secrets.token_hex(12)}"
+                out.append({"type": TOOL_USE, "id": identifier, "name": name, "input": given})
+            elif not cut:
+                raise ClaudeError(API, "The model made a tool call the node cannot read.")
+        return out
+
+    @classmethod
+    def stop(
+        cls,
+        choice: dict[str, Any],
+        chat: dict[str, Any],
+        output_tokens: int,
+        content: list[dict[str, Any]],
+    ) -> tuple[str, str | None]:
+        """The stop reason and the stop sequence that matched (CL-12).
+
+        An engine that does not say which sequence matched gives `end_turn` for it.
+        """
+        if choice.get("finish_reason") == FINISH_LENGTH:
+            reached = output_tokens >= chat["max_tokens"]
+            return ("max_tokens" if reached else "model_context_window_exceeded"), None
+        if any(block["type"] == TOOL_USE for block in content):
+            return TOOL_USE, None
+        if choice.get("finish_reason") == FINISH_STOP:
+            for name in ("matched_stop", "stop_reason"):
+                if choice.get(name) in chat.get("stop", ()):
+                    return "stop_sequence", choice[name]
+        return "end_turn", None
+
+    @classmethod
+    def usage(cls, usage: dict[str, Any]) -> dict[str, Any]:
+        """The token counts as the API counts them (CL-13): the cached prefix is not input."""
+
+        def count(record: object, name: str) -> int:
+            value = record.get(name) if isinstance(record, dict) else None
+            return value if type(value) is int and value > 0 else 0
+
+        prompt = count(usage, "prompt_tokens")
+        cached = min(prompt, count(usage.get("prompt_tokens_details"), "cached_tokens"))
+        output = count(usage, "completion_tokens")
+        thought = count(usage.get("completion_tokens_details"), "reasoning_tokens")
+        return {
+            "input_tokens": prompt - cached,
+            "cache_creation_input_tokens": 0,
+            "cache_read_input_tokens": cached,
+            "cache_creation": {"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 0},
+            "output_tokens": output,
+            "output_tokens_details": {"thinking_tokens": min(output, thought)},
+            "server_tool_use": None,
+            "service_tier": "standard",
+        }
+
+    @classmethod
+    def error_text(cls, body: bytes) -> str:
+        """The sentence in an engine's error body; empty when it has none."""
+        try:
+            record = json.loads(body)
+        except (ValueError, RecursionError):
+            return ""
+        if not isinstance(record, dict):
+            return ""
+        nested = record.get("error")
+        text = (nested if isinstance(nested, dict) else record).get("message")
+        return text if isinstance(text, str) else ""
+
+    @classmethod
+    def room_left(cls, status: int, body: bytes) -> int | None:
+        """The output that still fits, from an engine that refuses a larger `max_tokens` (§3.1)."""
+        found = OVERFLOW_TOTAL.search(cls.error_text(body))
+        if status != STATUS[INVALID] or found is None:
+            return None
+        room = int(found[1]) - int(found[2])
+        return room if room > 0 else None
+
+    @classmethod
+    def engine_error(cls, status: int, body: bytes) -> ClaudeError:
+        """The API's error for an engine's refusal; a prompt that does not fit in its own words."""
+        text = cls.error_text(body)
+        if status in NOT_UP:
+            return ClaudeError(OVERLOADED, "The model server is starting or not answering.")
+        if status == STATUS[NOT_FOUND]:
+            return ClaudeError(NOT_FOUND, text or "The model is not served.")
+        if not STATUS[INVALID] <= status < STATUS[API]:
+            return ClaudeError(API, "The model server failed to answer.")
+        if found := OVERFLOW_PROMPT_FIRST.search(text):
+            return cls.too_long(found[1], found[2])
+        if found := OVERFLOW_WINDOW_FIRST.search(text) or OVERFLOW_TOTAL.search(text):
+            return cls.too_long(found[2], found[1])
+        return ClaudeError(INVALID, text or "The model server refused the request.")
+
+    @classmethod
+    def too_long(cls, prompt: str, window: str) -> ClaudeError:
+        """The API's error for a prompt that does not fit; clients compact on these words (CL-12)."""
+        return ClaudeError(INVALID, f"prompt is too long: {prompt} tokens > {window} maximum")
+
+    # -- the model list ------------------------------------------------------------------------
+
+    @classmethod
+    def model_info(cls, name: str, entry: dict[str, Any], pdf: bool) -> dict[str, Any]:
+        """One model in the API's shape, with the node's own limits and features (CL-17).
+
+        Args:
+            name: The id to answer under.
+            entry: The engine's entry of the model that serves it.
+            pdf: Whether the node can read a PDF.
+
+        Returns:
+            dict[str, Any]: The model.
+        """
+        window = entry.get("max_model_len")
+        window = window if type(window) is int and window > 0 else None
+        created = entry.get("created")
+        stamp = EPOCH
+        if type(created) is int and 0 < created < 1 << 32:
+            stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(created))
+        no = {"supported": False}
+        efforts = ("low", "medium", "high", "xhigh", "max")
+        thinking = ("adaptive", "between_tools", "disabled", "enabled")
+        return {
+            "type": "model",
+            "id": name,
+            "display_name": str(entry.get("id") or name),
+            "created_at": stamp,
+            "lifecycle": LIFECYCLES[0],
+            "line": None,
+            "deprecated_at": None,
+            "retires_at": None,
+            "max_input_tokens": window,
+            "max_tokens": window,
+            "capabilities": {
+                "async_tools": no,
+                "batch": no,
+                "citations": no,
+                "code_execution": no,
+                "context_management": no,
+                "effort": no | dict.fromkeys(efforts, no),
+                "image_input": no,
+                "pdf_input": {"supported": pdf},
+                "server_tools": no | {"code_execution": no, "web_search": no},
+                "structured_outputs": {"supported": True},
+                "thinking": no | {"types": dict.fromkeys(thinking, no)},
+            },
+        }
+
+    @classmethod
+    def model_page(
+        cls, models: list[dict[str, Any]], query: dict[str, list[str]]
+    ) -> dict[str, Any]:
+        """A page of the model list (CL-18).
+
+        Args:
+            models: Every model, in the API's shape.
+            query: The request's query, as `urllib.parse.parse_qs` reads it.
+
+        Returns:
+            dict[str, Any]: `data`, `has_more`, `first_id` and `last_id`.
+
+        Raises:
+            ClaudeError: For a query the API refuses.
+        """
+        limit = cls.page_limit(query)
+        asked = [stage for name in ("lifecycle", "lifecycle[]") for stage in query.get(name, [])]
+        stages = {part for stage in asked for part in stage.split(",")} or set(LIFECYCLES[:2])
+        if not stages <= set(LIFECYCLES):
+            raise ClaudeError(INVALID, "lifecycle: expected active, deprecated or retired")
+        rows = [model for model in models if model["lifecycle"] in stages]
+        after, before = query.get("after_id"), query.get("before_id")
+        if after and before:
+            raise ClaudeError(INVALID, "Only one of after_id and before_id may be given.")
+        place = [model["id"] for model in rows]
+        cursor = (after or before or [""])[-1]
+        if cursor and cursor not in place:
+            raise ClaudeError(INVALID, "The page's cursor names no model of the list.")
+        if before:
+            rows = rows[: place.index(cursor)]
+            page = rows[-limit:]
+        else:
+            rows = rows[place.index(cursor) + 1 :] if after else rows
+            page = rows[:limit]
+        return {
+            "data": page,
+            "has_more": len(rows) > len(page),
+            "first_id": page[0]["id"] if page else None,
+            "last_id": page[-1]["id"] if page else None,
+        }
+
+    @classmethod
+    def page_limit(cls, query: dict[str, list[str]]) -> int:
+        """The page size asked for."""
+        text = query.get("limit", [str(DEFAULT_PAGE)])[-1]
+        limit = int(text) if text.isascii() and text.isdigit() else 0
+        if not 1 <= limit <= LARGEST_PAGE:
+            raise ClaudeError(INVALID, f"limit: expected a number from 1 to {LARGEST_PAGE}")
+        return limit
