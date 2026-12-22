@@ -12,6 +12,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import { FAILED as DESKTOP_FAILED } from "../../../desktop/electron/src/api";
 import type { PromptSource, WorkspaceSandbox } from "../../../desktop/shared/policy";
 import { automationsEnabledByRequirements, requirementsFiles } from "../../../desktop/electron/src/ask";
+import { registered } from "../test/mocks/vscode";
 import { EditorPrompts, FAILED, MAX_PLACES, POLICY, PolicyFilter, TEXT, isRefusal, promptToCompose, type FromPanel } from "./policy";
 
 const WEB = path.join(__dirname, "..", "..", "..", "ragon-rs", "web");
@@ -304,13 +305,13 @@ it("stops remembering thread folders at the bound, and still follows the threads
 
 it("returns the editor-language refusal when a named prompt is unavailable", () => {
   const request = { id: 8, method: "thread/start", params: { prompt: "high-swe" } };
-  const previous = editorEnv.language;
+  const previous = registered.language;
   try {
-    editorEnv.language = "fr-CA";
+    registered.language = "fr-CA";
     expect(new PolicyFilter().fromPanel(request, editor(false))).toEqual({
       refuse: { [FAILED]: "Impossible de préparer l’invite high-swe." },
     });
   } finally {
-    editorEnv.language = previous;
+    registered.language = previous;
   }
 });

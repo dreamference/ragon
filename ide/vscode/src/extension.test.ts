@@ -20,7 +20,7 @@ import {
 import { INSTALL_COMMAND } from "./container";
 import { HOST_ID_PREFIX } from "./node";
 import { ContextSocket } from "./ipc";
-import { NATIVE_STRINGS, STRINGS } from "./strings";
+import { NATIVE_STRINGS, STRINGS, stringsFor } from "./strings";
 import { contentSecurityPolicy } from "./webview";
 
 const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
@@ -137,7 +137,7 @@ test("the manifest's titles are the strings module's, through package.nls.json",
   expect(manifest.displayName).toBe(STRINGS.panelTitle);
 });
 
-test("the editor tab and the page follow the editor's language", () => {
+test("the editor tab, the page and the panel's refusals follow the editor's language", async () => {
   registered.language = "de";
   activate(context);
   (registered.commands.get(OPEN_TAB_COMMAND) as () => void)();
@@ -149,6 +149,8 @@ test("the editor tab and the page follow the editor's language", () => {
   registered.language = "ar";
   (registered.views[0].provider as { resolveWebviewView(v: unknown): void }).resolveWebviewView(view);
   expect(view.webview.html).toContain('<html lang="ar" dir="rtl">');
+  view.webview.receive({ ragonRequest: 1, message: { type: "made/up" } });
+  await vi.waitFor(() => expect(view.webview.posted).toContainEqual({ ragonReply: 1, error: stringsFor("ar").unsupportedMessage.replace("{type}", "made/up") }));
 });
 
 /** Connects the real `media/preload.js` bridge inside a VM context to a `FakeWebview`. */

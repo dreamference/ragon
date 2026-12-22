@@ -78,7 +78,7 @@ describe("the panel's account messages (vectors/account.json)", () => {
         expect(requests, testCase.name).toEqual([]);
         expect(runs, testCase.name).toEqual([]);
         if (testCase.accept) {
-          expect(answer, testCase.name).toEqual({ [FAILED]: `the Ragon panel does not send ${String(message.type)}` });
+          expect(answer, testCase.name).toEqual({ [FAILED]: `Das Ragon-Panel kann ${String(message.type)} nicht senden.` });
         }
         const carried = message && typeof message === "object" && !Array.isArray(message) ? message : {};
         for (const key of ["username", "password", "confirm"]) {
