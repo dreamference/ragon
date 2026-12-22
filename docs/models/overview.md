@@ -42,7 +42,7 @@ you can switch to SGLang instead (see [Going back to SGLang](#going-back-to-sgla
 
 What it gives you:
 
-- **Ten conversations at once** on a DGX Spark, each up to the model's 262,144-token window. They
+- **Ten conversations at once** on a DGX Spark, each up to 196,608 tokens of context. They
   share one pool of memory, so a request that needs more than is free waits instead of failing.
 - **Cheap branching**: a copy of a conversation reuses what the server has already read.
 - **Fair turns**: a long prompt being read does not stall the other answers.
