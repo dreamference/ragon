@@ -75,7 +75,7 @@ def test_night_add_queues_a_task_that_night_then_lists(
     added = _typed(workspace, codex_home, f"/night add {TASK}", "Queued ")
     assert "Place in the queue: 1 of 1 for this repository." in added
 
-    records = [json.loads(p.read_text()) for p in codex_home.glob("night/**/*.json")]
+    records = [json.loads(p.read_text(encoding="utf-8")) for p in codex_home.glob("night/**/*.json")]
     queued = [r for r in records if r.get("task") == TASK]
     assert [r["status"] for r in queued] == ["queued"], records
 
