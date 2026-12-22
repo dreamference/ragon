@@ -27,6 +27,15 @@ toml = { workspace = true }
 # https to a paired node, trusting only that node's pinned CA (AD1 F2); the same client the launcher uses.
 reqwest = { workspace = true, features = ["blocking", "rustls-tls-native-roots"] }
 
+# Windows: the adapter kind and the route of an advisor address (src/lan.rs); the launcher's release.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.52", features = [
+    "Win32_Foundation",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinSock",
+] }
+
 # The real-channel test (tests/tls.rs): a TLS server whose certificate a generated CA signed.
 [dev-dependencies]
 rcgen = { version = "0.13", default-features = false, features = ["ring", "pem"] }
