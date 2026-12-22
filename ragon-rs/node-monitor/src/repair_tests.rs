@@ -563,12 +563,30 @@ fn a_node_that_is_not_the_primary_reports_and_repairs_nothing() {
     }
     assert_eq!(fake.restarts(), 0);
     assert_eq!(told(dir.path()), []);
+    let shown = item(dir.path(), "repair:web", fake.now.get()).unwrap();
     assert_eq!(
-        item(dir.path(), "repair:web", fake.now.get())
-            .unwrap()
-            .state,
-        State::Down
+        (shown.state, shown.detail.as_str()),
+        (State::Down, "failed, no repair started")
     );
+}
+
+/// The rounds of a node with nothing to time leave its disk alone.
+#[test]
+fn a_quiet_or_a_given_up_node_writes_nothing() {
+    for dead_ones in [&[][..], &[ServiceKey::Web][..]] {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = Fake::new(dead_ones);
+        monitor(&fake, dir.path(), 1200, true);
+        let file = dir.path().join(LEDGER_FILE);
+        let written = || {
+            let modified = std::fs::metadata(&file).unwrap().modified().unwrap();
+            (std::fs::read(&file).unwrap(), modified)
+        };
+        let before = written();
+        monitor(&fake, dir.path(), 1200, true);
+        assert_eq!(written(), before);
+        assert_eq!(fake.restarts(), 3 * dead_ones.len());
+    }
 }
 
 const ENV: &str = "env -u DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR=/run/user/1000 systemctl --user";

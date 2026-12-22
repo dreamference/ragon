@@ -275,6 +275,8 @@ impl Incident {
             )
         } else if let Some(reason) = &self.unrepairable {
             (State::Down, format!("failed, not restarted: {reason}"))
+        } else if self.owner.is_none() {
+            (State::Down, "failed, no repair started".to_owned())
         } else {
             (
                 State::Down,
@@ -321,8 +323,16 @@ impl Record {
             for incident in self.open.values_mut() {
                 incident.restamp(now);
             }
+            self.last_at = now;
         }
-        self.last_at = now;
+    }
+
+    /// Whether a wait, a lease or a recovery is being timed. Otherwise the time is not kept, so
+    /// that a quiet node writes nothing.
+    fn timing(&self, now: i64) -> bool {
+        self.open.values().any(|incident| {
+            incident.passing.is_some() || now < incident.due.max(incident.lease_until)
+        })
     }
 
     fn note(&mut self, target: &Target, state: &UnitState, now: i64) {
@@ -430,7 +440,10 @@ impl Drop for Locked<'_> {
 
 impl Locked<'_> {
     /// Returns once the change survives a loss of power.
-    fn save(&mut self) -> io::Result<()> {
+    fn save(&mut self, now: i64) -> io::Result<()> {
+        if self.record.timing(now) {
+            self.record.last_at = now;
+        }
         if self.record == self.stored {
             return Ok(());
         }
@@ -540,7 +553,7 @@ impl Ledger {
             ServiceKey::parse(name).is_some()
                 || incident.ended.is_some_and(|(at, _)| now - at <= RECOVERY_S)
         });
-        ledger.save()?;
+        ledger.save(now)?;
         Ok(ledger.record.clone())
     }
 
@@ -584,7 +597,7 @@ impl Ledger {
         let state = manager.state(service);
         ledger.record.clock(now);
         ledger.record.note(&target, &state, now);
-        ledger.save()?;
+        ledger.save(now)?;
         let (UnitState::Failed { .. }, Some(incident)) = (&state, ledger.record.open.get_mut(name))
         else {
             return Ok(Reply::NotDead(state));
@@ -611,7 +624,7 @@ impl Ledger {
         incident.lease_until = now + LEASE_S;
         if now < incident.due {
             let until = incident.due;
-            ledger.save()?;
+            ledger.save(now)?;
             return Ok(Reply::Waiting { until });
         }
 
@@ -623,7 +636,7 @@ impl Ledger {
             outcome: Outcome::Lost,
         });
         incident.due = now + incident.wait();
-        ledger.save()?;
+        ledger.save(now)?;
 
         let asked = manager.restart(service);
         let state = manager.state(service);
@@ -640,7 +653,7 @@ impl Ledger {
             incident.lease_until = now + LEASE_S;
         }
         ledger.record.note(&target, &state, now);
-        ledger.save()?;
+        ledger.save(now)?;
         Ok(Reply::Attempted {
             attempt: index + 1,
             outcome,
