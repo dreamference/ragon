@@ -71,10 +71,11 @@ export function browserMentioned(text: string): boolean {
  * a chat that is already open cannot gain it); off (an administrator's policy or a start-up flag
  * holds it off, and nothing here may change that). Ask never has it.
  */
-export type BrowserUse = "on" | "switchable" | "later" | "off";
+export type BrowserUse = "on" | "switchable" | "later" | "off" | "needs-folder";
 
 /** The state of the chip for the chat in front (`null`: a new one): see [`BrowserUse`]. */
-export function browserState(on: boolean, switchable: boolean, thread: string | null, enabledChats: ReadonlySet<string>): BrowserUse {
+export function browserState(on: boolean, switchable: boolean, thread: string | null, enabledChats: ReadonlySet<string>, sendsAsAsk = false): BrowserUse {
+  if (sendsAsAsk) return "needs-folder";
   if (on || (thread !== null && enabledChats.has(thread))) return "on";
   if (!switchable) return "off";
   return thread === null ? "switchable" : "later";
@@ -83,6 +84,8 @@ export function browserState(on: boolean, switchable: boolean, thread: string | 
 /** The line under a message that names the browser: what the mention does here, in plain words. */
 export function browserChipText(state: BrowserUse): string {
   switch (state) {
+    case "needs-folder":
+      return "Choose a folder for this Work chat to use @Browser.";
     case "on":
       return "Browser use is on for this chat: Ragon can work in a browser window of its own.";
     case "switchable":
