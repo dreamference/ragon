@@ -1,7 +1,8 @@
 """The node's own sandbox for a cloud task on macOS and Windows (RS-1, RS-7).
 
 Linux nodes use a container (`cloud_task_sandbox`). macOS runs the task under a Seatbelt profile
-generated per task; Windows runs it under Ragon's unelevated Windows sandbox. Both fail closed: a
+generated per task; Windows runs it under Ragon's unelevated Windows sandbox. Both are refused until
+proven (the flags below), and both fail closed: a
 platform without a sandbox, a missing tool or a path that cannot be passed safely is an error, never
 a command run without its sandbox.
 """
@@ -43,6 +44,9 @@ RAGON_NAME: Final[str] = "ragon"
 # Flipped only in a commit that carries the recorded Windows network-denial proof (a box row); a
 # caller's `verified=True` alone never enables the Windows sandbox.
 WINDOWS_NETWORK_DENIAL_PROVEN: Final[bool] = False
+# Flipped only in a commit that carries a passing macOS proof of the profile: what a task cannot
+# read, write or reach, including its own two folders being moved between steps.
+MACOS_SANDBOX_PROVEN: Final[bool] = False
 WINDOWS_ENV: Final[tuple[str, ...]] = ("SystemRoot", "ComSpec", "PATHEXT")
 SEATBELT: Final[str] = (
     """(version 1)
@@ -158,6 +162,12 @@ def check_host_tool(platform: str, ragon: str) -> None:
         valid = ragon == RAGON_NAME or (posix.is_absolute() and bool(posix.name))
     if not valid:
         raise SandboxUnavailableError("The configured task tool is not a local executable path.")
+
+
+def check_mac_sandbox() -> None:
+    """Refuse a macOS task while its sandbox has no passing proof."""
+    if not MACOS_SANDBOX_PROVEN:
+        raise SandboxUnavailableError("The macOS sandbox is not proven yet.")
 
 
 def check_windows_sandbox(ragon: str, profile: str, verified: bool) -> None:
