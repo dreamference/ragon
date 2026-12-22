@@ -32,6 +32,17 @@ On the node, `ragon-admin node enable` installs an Avahi service file (root once
 
 `node enable` also sets up the node's forge (Forgejo; `--no-forge` skips it): the first node is the forge of record, the others mirrors ([forge.md](forge.md)).
 
+### LAN web HTTPS
+
+The `web_lan_https` switch in `node-advertise.json` defaults to off. Set it to the JSON boolean `true`
+on the primary and on each secondary, then restart their web services. The LAN listener requires
+the node's server certificate and key. The certificate must cover the node's advertised DNS name.
+Install the primary's CA in the browser's trust store from a trusted copy before signing in.
+
+With the switch on, the web service lists HTTPS LAN addresses and secondaries link to the primary
+using the DNS name in its mDNS service record. A cleartext LAN connection closes without a response,
+so open the HTTPS address directly. Local tools can still use HTTP over loopback.
+
 ## Pairing and jobs, over SSH
 
 **Managing and using a second node goes over SSH, never an open port** (`node/node_pairing.py`, `node_serve.py`, `node_remote.py`, `node_job.py`, `node_job_sender.py`). `node add` has the other node authorise a key for one forced command, `ragon-admin node serve-job`, which refuses anything but its operations (info, status, start, stop, `set-model <matrix key>`, unpair, `model-receive` and `adapter-receive` for `sync-model`, the two git services for `jobs/<name>.git`, the job requests, and the Night Shift, forge and smart-plug ones, `night-*`, `forge-*` and `power-*`) and carries each out with that node's own `ragon-admin`.
