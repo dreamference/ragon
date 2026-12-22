@@ -61,6 +61,13 @@ jobs:
           sudo apt-get install -y --no-install-recommends bubblewrap
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           python -m pytest tests/test_node_run_through_serve_job.py -q -rs
+      # Trackers 721 and 739: a session against a scripted loopback model (/airgapped, the digest).
+      # It needs the user namespaces the step above allows.
+      - name: built ragon against a stand-in model (trackers 721, 739)
+        continue-on-error: true
+        run: |
+          pip install pexpect pyte
+          RAGON_STAND_IN_BIN="$RAGON_BIN" python -m pytest tests/test_ragon_session_with_stand_in.py -q -rs
       # b-file-05, the copy-paste commands in the docs parse on the built launcher.
       - name: b-file-05 docs commands run on the built ragon
         continue-on-error: true
