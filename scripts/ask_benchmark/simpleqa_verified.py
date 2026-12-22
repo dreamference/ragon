@@ -89,8 +89,16 @@ def pick(rows: list[dict], limit: int | None) -> list[tuple[int, dict]]:
     return random.Random(0).sample(indexed, limit) if limit else indexed
 
 
+class AskError(Exception):
+    """`ragon web ask` exited with an error: there is no answer to grade, so the question is retried."""
+
+
 def ask(question: str, port: int, limit_s: int) -> tuple[str, float]:
-    """One question through the Ask route; returns (answer text, seconds)."""
+    """One question through the Ask route; returns (answer text, seconds).
+
+    Raises:
+        AskError: the command exited nonzero (no server, a refused connection).
+    """
     start = time.time()
     done = subprocess.run(
         ["ragon", "web", "ask", "--port", str(port), question],
@@ -99,6 +107,8 @@ def ask(question: str, port: int, limit_s: int) -> tuple[str, float]:
         timeout=limit_s,
         check=False,
     )
+    if done.returncode != 0:
+        raise AskError(f"exit {done.returncode}: {done.stderr.strip()[-200:]}")
     return done.stdout.strip(), time.time() - start
 
 
@@ -252,6 +262,49 @@ def agreement(out: Path) -> str:
     )
 
 
+def import_worker_grades(folder: Path, source: Path) -> None:
+    """Store the worker's grades once they are one A, B or C for each exported (column, id).
+
+    Raises:
+        SystemExit: a record is missing, repeated, outside the sample or has another label;
+            the grades already stored are left as they were.
+    """
+    sample = {(r["column"], r["id"]) for r in load(folder / "agree-prompts.jsonl")}
+    records = load(source)
+    graded = [(r.get("column"), r.get("id")) for r in records]
+    repeated = len(graded) - len(set(graded))
+    outside = len(set(graded) - sample)
+    missing = len(sample - set(graded))
+    labels = sum(1 for r in records if r.get("letter") not in LETTERS)
+    if repeated or outside or missing or labels:
+        raise SystemExit(
+            f"worker grades refused: {missing} missing, {repeated} repeated, "
+            f"{outside} not in the sample, {labels} not A, B or C"
+        )
+    (folder / "agree-worker.jsonl").write_text(source.read_text())
+
+
+def record_settings(out: Path, column: str, hashes: dict, settings: dict) -> None:
+    """Keep each column's settings in manifest.json, refusing a resume that changes them.
+
+    Raises:
+        SystemExit: the folder's results were made from another question set, or this column's
+            with other settings or none recorded; nothing is changed.
+    """
+    path = out / "manifest.json"
+    manifest = json.loads(path.read_text()) if path.exists() else {"hashes": hashes, "columns": {}}
+    previous = manifest.get("columns", {}).get(column)
+    if manifest.get("hashes") != hashes:
+        raise SystemExit(f"{out} holds another question set or grader prompt: use a new --out")
+    if done_ids(out / f"results-{column}.jsonl") and previous != settings:
+        raise SystemExit(
+            f"the {column} results in {out} were made with {previous}, not {settings}: "
+            "resume with the same settings or use a new --out"
+        )
+    manifest.setdefault("columns", {})[column] = settings
+    path.write_text(json.dumps(manifest, indent=1))
+
+
 def run(args: argparse.Namespace) -> int:
     """Ask, grade and record every picked question; resumable."""
     out = Path(args.out)
@@ -264,17 +317,10 @@ def run(args: argparse.Namespace) -> int:
             f"column {args.column} needs /airgapped {'off' if args.column == WEB else 'on'}; it is {level}"
         )
     results = out / f"results-{args.column}.jsonl"
-    (out / "manifest.json").write_text(
-        json.dumps(
-            {
-                "hashes": hashes,
-                "limit": args.limit,
-                "airgapped": level,
-            },
-            indent=1,
-        )
-    )
+    settings = {"limit": args.limit, "airgapped": level, "ask_limit": args.ask_limit}
+    record_settings(out, args.column, hashes, settings)
     seen = done_ids(results)
+    failed = 0
     for number, row in pick(rows, args.limit):
         if number in seen:
             continue
@@ -282,6 +328,10 @@ def run(args: argparse.Namespace) -> int:
             answer, seconds = ask(row["problem"], args.port, args.ask_limit)
         except subprocess.TimeoutExpired:
             answer, seconds = "", float(args.ask_limit)
+        except AskError as error:
+            failed += 1
+            sys.stderr.write(f"question {number} not recorded, ask failed: {error}\n")
+            continue
         record = {
             "id": number,
             "answer": answer,
@@ -293,7 +343,9 @@ def run(args: argparse.Namespace) -> int:
         with results.open("a") as handle:
             handle.write(json.dumps(record) + "\n")
     sys.stdout.write(table(out) + "\n" + agreement(out) + "\n")
-    return 0
+    if failed:
+        sys.stderr.write(f"{failed} questions failed and are not recorded: run again to retry\n")
+    return 1 if failed else 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -347,7 +399,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.agree_import:
         folder, source = Path(args.agree_import[0]), Path(args.agree_import[1])
-        (folder / "agree-worker.jsonl").write_text(source.read_text())
+        import_worker_grades(folder, source)
         sys.stdout.write(agreement(folder) + "\n")
         return 0
     if args.summary:

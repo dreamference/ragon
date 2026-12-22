@@ -15,7 +15,7 @@ SimpleQA Verified (Google DeepMind and Google Research, arXiv 2509.07968): the c
     - `--column airgapped` (needs `/airgapped on`): no web search; the nearest to the official protocol, comparable with the published table, labelled "no web search".
     - `--column web` (needs `/airgapped off`): the product as used; **not comparable with the published scores**, reported beside the first as "Ask with web search". Answers that name the benchmark's hosts are flagged `leak`; answers that cite a golden URL are flagged `cites_golden` (normal when search works, reported as a count).
 - **Route**: every question goes through `ragon web ask` (a thread on a running `ragon web`, the route a browser tab uses), not a bare completion. Sampling is the product's, not temperature 0; grading is at temperature 0. `--limit N` draws a reproducible subset (`random.Random(0)`) for a smoke test: not the benchmark's rule, never a reported score.
-- Resumable: results append to `results-<column>.jsonl`; a rerun skips the question ids already there. `--summary DIR` prints the table.
+- Resumable: results append to `results-<column>.jsonl`; a rerun skips the question ids already there. A question whose `ragon web ask` exits with an error is not recorded: the run exits 1 and a rerun asks it again (a timeout stays a recorded empty answer). `manifest.json` keeps each column's settings, and a resume with another `--limit` or `--ask-limit` is refused. `--agree-import` takes exactly one A, B or C for each exported answer. `--summary DIR` prints the table.
 
 ## Published scores to compare with (the paper, no tools, F1 / accuracy given attempted)
 
