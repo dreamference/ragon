@@ -1,7 +1,7 @@
 name: CLA
 
 # Every pull request author must sign CLA.md once; signatures are recorded on the `cla-signatures`
-# branch of this repository. Dreamference's own account is exempt.
+# branch of this repository. Dreamference's own account and its team bots are exempt.
 on:
   issue_comment:
     types: [created]
@@ -29,4 +29,4 @@ jobs:
           path-to-signatures: signatures/version1/cla.json
           path-to-document: https://github.com/dreamference/ragon/blob/main/CLA.md
           branch: cla-signatures
-          allowlist: dgxcoder,dependabot[bot],github-actions[bot]
+          allowlist: dgxcoder,dependabot[bot],github-actions[bot],dreamference-*[bot]
