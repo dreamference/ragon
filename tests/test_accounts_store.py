@@ -5,6 +5,7 @@ import json
 import secrets
 import sqlite3
 import stat
+import time
 
 import pytest
 
@@ -328,3 +329,12 @@ def test_the_internet_machine_name_is_the_one_the_node_sends():
 
     rust = Path(__file__).resolve().parents[1] / "ragon-rs/web/src/public_front.rs"
     assert f'pub const PUBLIC_MACHINE: &str = "{PUBLIC_WEB_MACHINE}";' in rust.read_text()
+
+
+def test_keys_minted_in_one_clock_tick_are_listed_in_mint_order(tmp_path, monkeypatch):
+    store = AccountsStore(tmp_path / "ticks.db", primary_name="box", audit_sink=lambda _l: None)
+    monkeypatch.setattr(time, "time", lambda: 1_000_000.0)
+    user = store.create_user("alice", secrets.token_urlsafe(12))
+    for name in ("zulu", "alpha", "mike"):
+        store.mint_key("alice", name)
+    assert [key["name"] for key in store.keys(user["user_id"])] == ["zulu", "alpha", "mike"]
