@@ -1077,7 +1077,7 @@ fn action_dashboard_summary(home: &Path) -> Value {
             "watts": null,
             "disk": { "freeGb": free_bytes / 1_000_000_000, "totalGb": total_bytes / 1_000_000_000 },
             "lastBackup": { "state": "none", "when": null, "detail": "" },
-            "bridges": { "signal": false, "telegram": false, "discord": false, "matrix": false },
+            "bridges": { "signal": false, "telegram": crate::telegram_app::supervised_running(home), "discord": false, "matrix": false },
             "tags": node_tags,
             "fleetTags": fleet_tags,
             "history": [],
@@ -2827,6 +2827,42 @@ mod tests {
             assert_eq!(settings["accounts"]["other"].as_bool(), Some(true));
         }
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn native_dashboard_reports_configured_supervised_telegram() {
+        const NODE_FIXTURE: &str = "RAGON_TEST_DASHBOARD_TELEGRAM_NODE";
+        if let Some(node) = std::env::var_os(NODE_FIXTURE).map(PathBuf::from) {
+            let home = node.join("user");
+            let state_path = node.join(crate::node_sidecars::STATE_FILE);
+            let request = json!({"action": "dashboard.summary", "inputs": {}});
+            let status = || run_one(&home, &request)["fields"]["bridges"]["telegram"].clone();
+            assert_eq!(status(), false);
+            std::fs::write(&state_path, r#"[{"id":"bridge-telegram","state":"running","port":3192}]"#).unwrap();
+            assert_eq!(status(), false);
+            let secret = node.join("secrets/telegram-bot-token");
+            std::fs::write(&secret, "9:fixture").unwrap();
+            assert_eq!(status(), true);
+            std::fs::remove_file(secret).unwrap();
+            assert_eq!(status(), false);
+            return;
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("node")).unwrap();
+        std::fs::create_dir(dir.path().join("user")).unwrap();
+        std::fs::create_dir(dir.path().join("secrets")).unwrap();
+        let test = format!("{}::native_dashboard_reports_configured_supervised_telegram",
+            module_path!().split_once("::").unwrap().1);
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &test])
+            .env(NODE_FIXTURE, dir.path())
+            .env(crate::node_sidecars::NODE_DIR_VAR, dir.path())
+            .env("CODEX_HOME", dir.path().join("other-profile"))
+            .output()
+            .unwrap();
+        assert!(output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "{}", String::from_utf8_lossy(&output.stdout));
     }
 
     #[test]
