@@ -149,11 +149,12 @@ def _takes_args(synopsis: str) -> bool:
     return re.search(r"<[A-Za-z_.|-]+>|\[[A-Z_.]{2,}\]|\b[A-Z]{3,}\b", synopsis) is not None
 
 
-def _alternatives(synopsis: str, prefix: list[str]) -> dict[str, str]:
+def _alternatives(synopsis: str, prefix: list[str]) -> dict[str, list[str]]:
     """The synopsis split into its alternatives, keyed by the word each starts with, prefix cut.
 
     A family usage ("ragon web start [--lan] | stop | open [--no-browser | --print-url]") lists
-    every subcommand on one line, separated by `|` outside brackets, or on its own line.
+    every subcommand on one line, separated by `|` outside brackets, or on its own line. A word can
+    start several ("telegram serve [--port <port>] | telegram setup").
     """
     parts: list[str] = []
     for line in synopsis.splitlines():
@@ -167,7 +168,7 @@ def _alternatives(synopsis: str, prefix: list[str]) -> dict[str, str]:
             else:
                 current += ch
         parts.append(current)
-    found: dict[str, str] = {}
+    found: dict[str, list[str]] = {}
     for part in parts:
         part = re.sub(r"^[^\w\[]*(usage:)?\s*(ragon(-docs)?\s+)?", "", part.strip(), flags=re.I)
         for word in prefix:
@@ -177,8 +178,8 @@ def _alternatives(synopsis: str, prefix: list[str]) -> dict[str, str]:
         if opened and part.endswith("]" * opened):
             part = part[opened:-opened]
         key = re.match(r"[a-z][a-z-]*", part)
-        if key and key.group(0) not in found:
-            found[key.group(0)] = part
+        if key:
+            found.setdefault(key.group(0), []).append(part)
     return found
 
 
@@ -217,7 +218,8 @@ def _usage_gaps(binary: str, path: list[str], argv: list[str]) -> list[str]:
         word = path[depth]
         shown = f"ragon {' '.join(path[:depth])}"
         if word in alternatives or word in listed:
-            scope = alternatives.get(word, "")
+            named = alternatives.get(word, [])
+            scope = " ".join(named)
             child_help = usage(binary, path[: depth + 1]) or ""
             deeper = _synopsis(child_help)
             if deeper and deeper != syn:
@@ -225,11 +227,13 @@ def _usage_gaps(binary: str, path: list[str], argv: list[str]) -> list[str]:
                 syn, depth, listed = deeper, depth + 1, _listed(text)
                 scope = f"{syn} {_options(text, 'Options:')}"
                 continue
-            if word in alternatives:
-                gaps += [
-                    f"the usage for `{shown} {word}` {g}"
-                    for g in _extra_gaps(_tail(scope), path[depth + 1 :])
-                ]
+            if named:
+                rest = path[depth + 1 :]
+                extra = [_extra_gaps(_tail(one), rest) for one in named]
+                gaps += [f"the usage for `{shown} {word}` {g}" for g in min(extra, key=len)]
+                # The flags are those of the alternatives the words fit, not of their neighbours.
+                fits = [one for one, bad in zip(named, extra, strict=True) if not bad]
+                scope = " ".join(fits or named)
             elif depth + 1 < len(path):
                 return [f"the usage for `{shown} {word}` has no `{path[depth + 1]}` command"]
             scope += " " + _options(child_help or text, f"{word.capitalize()} options:")
@@ -239,7 +243,7 @@ def _usage_gaps(binary: str, path: list[str], argv: list[str]) -> list[str]:
         if _takes_args(syn):
             # A placeholder positional (`[TARGET]`, `<COMMAND>`): the word is its argument.
             break
-        scope = next(iter(alternatives.values()), syn)
+        scope = next(iter(alternatives.values()), [syn])[0]
         tail = (
             _tail(scope)
             if alternatives
@@ -414,6 +418,24 @@ def test_options_after_a_blank_line_are_read(monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setattr(sys.modules[__name__], "usage", lambda _binary, _words: help_text)
     commands = [("a.md", 1, ["resume", "--last"]), ("a.md", 2, ["resume", "--not-a-flag"])]
     assert [item.split(":")[1] for item in refusals("ragon", commands)] == ["2"]
+
+
+def test_a_word_can_start_several_alternatives(monkeypatch: pytest.MonkeyPatch) -> None:
+    """As `ragon chat telegram --help` answers: every messenger's commands, spelled out in one line."""
+    chat = (
+        "Usage: ragon chat start | stop | telegram serve [--port <port>] | telegram setup"
+        " | telegram remove <id> | kakao setup"
+    )
+    monkeypatch.setattr(sys.modules[__name__], "usage", lambda _binary, _words: chat)
+    commands = [
+        ("a.md", 1, ["chat", "telegram", "setup"]),
+        ("a.md", 2, ["chat", "telegram", "serve", "--port", "1"]),
+        ("a.md", 3, ["chat", "telegram", "setup", "--port", "1"]),
+        ("a.md", 4, ["chat", "telegram", "nonexistent"]),
+        ("a.md", 5, ["chat", "kakao", "serve"]),
+        ("a.md", 6, ["chat", "telegram", "remove", "7"]),
+    ]
+    assert [item.split(":")[1] for item in refusals("ragon", commands)] == ["3", "4", "5"]
 
 
 def test_remote_help_lists_commands_after_prose(monkeypatch: pytest.MonkeyPatch) -> None:
