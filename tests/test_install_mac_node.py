@@ -196,7 +196,7 @@ def serve_model(home, drafter=b"drafter-weights", head=b"sparse-head-bytes", tar
     return {"RAGON_HF_ENDPOINT": "http://fake-hub", "RAGON_MAC_ASSETS": assets}
 
 
-def dry_run(tmp_path, release_server, **env):
+def dry_run(tmp_path, release_server, installer=None, **env):
     # A dry run never reaches the network: the server is a stand-in that must stay unasked.
     server = release_server(mac_release())
     env = prepare(tmp_path, **env)
@@ -209,6 +209,7 @@ def dry_run(tmp_path, release_server, **env):
         uname_s="Darwin",
         uname_m="arm64",
         env_extra=env,
+        installer=installer,
     )
 
 
@@ -251,16 +252,15 @@ def test_a_mac_node_installs_without_a_preview_variable(tmp_path, release_server
 @pytest.mark.parametrize(
     ("env", "reason"),
     [
+        ({"FAKE_CHIP": "Apple M1", "FAKE_MEM_GB": "64"}, "needs an Apple M5 or later chip"),
+        ({"FAKE_CHIP": "Apple M2 Ultra", "FAKE_MEM_GB": "192"}, "needs an Apple M5 or later chip"),
+        ({"FAKE_CHIP": "Apple M3 Ultra", "FAKE_MEM_GB": "192"}, "needs an Apple M5 or later chip"),
+        ({"FAKE_CHIP": "Apple M4", "FAKE_MEM_GB": "64"}, "needs an Apple M5 or later chip"),
+        ({"FAKE_CHIP": "Apple M4 Pro", "FAKE_MEM_GB": "64"}, "needs an Apple M5 or later chip"),
         (
-            {"FAKE_CHIP": "Apple M3", "FAKE_MEM_GB": "16"},
-            "older Apple silicon needs at least 48 GB",
+            {"FAKE_CHIP": "Apple M4 Max", "FAKE_MEM_GB": "128", "RAGON_MAC_MODE": "older"},
+            "needs an Apple M5 or later chip",
         ),
-        (
-            {"FAKE_CHIP": "Apple M3 Ultra", "FAKE_MEM_GB": "32"},
-            "older Apple silicon needs at least 48 GB",
-        ),
-        ({"FAKE_CHIP": "Apple M1", "FAKE_MEM_GB": "64"}, "needs an Apple M3 or later chip"),
-        ({"FAKE_CHIP": "Apple M2 Ultra", "FAKE_MEM_GB": "192"}, "needs an Apple M3 or later chip"),
         ({"FAKE_CHIP": "Intel(R) Core(TM) i9"}, "the chip is unknown"),
         ({"FAKE_CHIP": "Apple"}, "the chip is unknown"),
         ({"FAKE_ARM": "0"}, "not Apple silicon"),
@@ -282,16 +282,42 @@ def test_a_mac_that_cannot_be_a_node_is_refused_before_any_change(
     assert not (tmp_path / "sudo.log").exists() and not (tmp_path / ".local").exists()
 
 
-def test_older_apple_silicon_with_enough_memory_is_admitted_as_slower(tmp_path, release_server):
-    result = dry_run(tmp_path, release_server, FAKE_CHIP="Apple M3 Ultra", FAKE_MEM_GB="192")
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert "✅ Apple M3 Ultra (supported, slower" in result.stdout
-    assert "M3 and M4 with enough memory: supported, slower (expected, not proven)" in result.stdout
-    assert "❌" not in result.stdout
+@pytest.fixture
+def older_chips_admitted(tmp_path):
+    """The installer with its minimum chip lowered to an M3.
+
+    It reaches the older-Mac mode's code, which this release keeps but uses on no chip: its engine
+    does not start on an M4 or older.
+    """
+    signed = Path(base.KEYS["installer"]).read_text(encoding="utf-8")
+    text, changed = re.subn(r"^MAC_MIN_CHIP=5\b", "MAC_MIN_CHIP=3", signed, flags=re.M)
+    assert changed == 1
+    installer = tmp_path / "install-older-chips.sh"
+    installer.write_text(text, encoding="utf-8")
+    return installer
+
+
+def test_the_older_mac_code_still_checks_the_memory_floor(
+    tmp_path, release_server, older_chips_admitted
+):
+    def run(gb):
+        return dry_run(
+            tmp_path,
+            release_server,
+            installer=older_chips_admitted,
+            FAKE_CHIP="Apple M3 Ultra",
+            FAKE_MEM_GB=gb,
+        )
+
+    enough, small = run("192"), run("32")
+    assert enough.returncode == 0, enough.stdout + enough.stderr
+    assert "✅ Apple M3 Ultra (supported, slower" in enough.stdout and "❌" not in enough.stdout
+    assert small.returncode == 1
+    assert "older Apple silicon needs at least 48 GB" in small.stdout
 
 
 def test_older_apple_silicon_installs_in_the_release_mode_and_says_the_slower_mode(
-    tmp_path, release_server
+    tmp_path, release_server, older_chips_admitted
 ):
     # The release's mode for older chips is one line of install.sh, one of the modes it takes.
     script = (REPO_ROOT / "install.sh").read_text()
@@ -301,6 +327,7 @@ def test_older_apple_silicon_installs_in_the_release_mode_and_says_the_slower_mo
     standard = dry_run(
         tmp_path,
         release_server,
+        installer=older_chips_admitted,
         FAKE_CHIP="Apple M3 Ultra",
         FAKE_MEM_GB="192",
         RAGON_MAC_MODE="standard",
@@ -309,6 +336,7 @@ def test_older_apple_silicon_installs_in_the_release_mode_and_says_the_slower_mo
     slower = dry_run(
         tmp_path,
         release_server,
+        installer=older_chips_admitted,
         FAKE_CHIP="Apple M3 Ultra",
         FAKE_MEM_GB="192",
         RAGON_MAC_MODE="slower",
@@ -323,6 +351,7 @@ def test_older_apple_silicon_installs_in_the_release_mode_and_says_the_slower_mo
     older_run = dry_run(
         tmp_path,
         release_server,
+        installer=older_chips_admitted,
         FAKE_CHIP="Apple M3 Ultra",
         FAKE_MEM_GB="192",
         RAGON_MAC_MODE="older",
@@ -337,13 +366,20 @@ def test_older_apple_silicon_installs_in_the_release_mode_and_says_the_slower_mo
         not in older_run.stdout.split("Older-Mac mode")[1].split("\n")[0]
     )
     # The class decides: an older chip with no variable gets the cap, an M5 does not.
-    default = dry_run(tmp_path, release_server, FAKE_CHIP="Apple M3 Ultra", FAKE_MEM_GB="192")
+    default = dry_run(
+        tmp_path,
+        release_server,
+        installer=older_chips_admitted,
+        FAKE_CHIP="Apple M3 Ultra",
+        FAKE_MEM_GB="192",
+    )
     assert "limited to 64K tokens of context (older)" in default.stdout, default.stdout
     m5 = dry_run(tmp_path, release_server, FAKE_CHIP="Apple M5 Max", FAKE_MEM_GB="192")
     assert "Older-Mac mode" not in m5.stdout
     bad = dry_run(
         tmp_path,
         release_server,
+        installer=older_chips_admitted,
         FAKE_CHIP="Apple M3 Ultra",
         FAKE_MEM_GB="192",
         RAGON_MAC_MODE="fast",
@@ -365,12 +401,15 @@ def test_older_apple_silicon_installs_in_the_release_mode_and_says_the_slower_mo
         ("slower-fp8", "env RAGON_MAC_MODE=slower RAGON_METAL_PROJ=fp8 {ragon} server install"),
     ],
 )
-def test_the_mode_reaches_the_service_through_sudo(tmp_path, release_server, mode, line):
+def test_the_mode_reaches_the_service_through_sudo(
+    tmp_path, release_server, older_chips_admitted, mode, line
+):
     # sudo passes no environment, so the mode goes on `ragon server install`'s own line.
     result = installed(
         tmp_path,
         release_server,
         "--no-model",
+        installer=older_chips_admitted,
         FAKE_CHIP="Apple M3 Ultra",
         FAKE_MEM_GB="192",
         RAGON_MAC_MODE=mode,
@@ -447,7 +486,7 @@ def test_dry_run_is_for_a_mac_node_only(tmp_path, release_server):
     assert result.returncode == 1 and "Nothing was installed." in result.stderr
 
 
-def installed(tmp_path, release_server, *args, release=None, **env):
+def installed(tmp_path, release_server, *args, release=None, installer=None, **env):
     release = release if release is not None else mac_release()
     env = prepare(tmp_path, **env)
     return run_install(
@@ -460,6 +499,7 @@ def installed(tmp_path, release_server, *args, release=None, **env):
         uname_s="Darwin",
         uname_m="arm64",
         env_extra=env,
+        installer=installer,
     )
 
 
@@ -629,6 +669,8 @@ def test_the_constants_equal_the_recipes_the_fit_table_and_the_registry():
     family = next(f for f in table["families"] if f["id"] == "apple-silicon")
     assert family["min_os"] == value("MAC_MIN_MACOS")
     assert family["min_memory_gb"] == int(value("MAC_SLOWER_MIN_GB"))
+    # The fit check calls an older chip a node only when the installer admits one.
+    assert family["engine"] is (int(value("MAC_MIN_CHIP")) < int(value("MAC_FULL_SPEED_CHIP")))
 
     from dreamference.hardware import model_matrix_registry as registry
 

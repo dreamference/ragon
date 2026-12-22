@@ -374,6 +374,25 @@ def test_an_entry_node_on_older_silicon_does_not_claim_the_full_speed(tmp_path):
     assert "the same speed per conversation as the 128 GB model" not in got["text"]
 
 
+@_POSIX_FIT_SH
+def test_the_shipped_table_calls_an_m4_and_older_mac_a_client(tmp_path):
+    """The release's own table (not the fixture's, which keeps the slower tier's code covered)."""
+    chips = {"M1": "client", "M2 Ultra": "client", "M3 Max": "client", "M4": "client"}
+    chips |= {"M4 Pro": "client", "M5": "full", "M5 Pro": "full"}
+    for chip, tier in chips.items():
+        work = tmp_path / chip.replace(" ", "-")
+        shutil.copytree(FIXTURES / "m5max-128-macos26", work)
+        (work / "cpu_brand").write_text(f"Apple {chip}\n", encoding="utf-8")
+        env = {"PATH": "/usr/bin:/bin", "RAGON_FIT_FIXTURES": str(work), "HOME": str(tmp_path)}
+        done = subprocess.run(
+            ["sh", str(SCRIPT), "--json"], capture_output=True, text=True, env=env, check=True
+        )
+        got = json.loads(done.stdout)
+        assert got["tier"] == tier, chip
+        if tier == "client":
+            assert got["reason_key"] == "fc.client_chip_generation", chip
+
+
 def test_later_chip_generations_are_full_speed_like_the_installer(tmp_path):
     for i, chip in enumerate(("Apple M6 Max", "Apple M12 Max")):
         got = _variant("m5max-128-macos26", tmp_path / f"c{i}", cpu_brand=chip + "\n")

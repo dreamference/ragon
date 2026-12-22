@@ -953,7 +953,7 @@ def test_a_mac_that_fails_the_node_checks_is_refused_before_the_release_is_asked
     server = release_server(binaries(target="aarch64-apple-darwin", node_fit=True))
     result = run_install(tmp_path, server, "--role", "node", uname_s="Darwin", uname_m="arm64")
     assert result.returncode == 1
-    assert "older Apple silicon needs at least 48 GB" in result.stdout + result.stderr
+    assert "a Mac node needs an Apple M5 or later chip" in result.stdout + result.stderr
     assert "Nothing was installed." in result.stderr
     assert server.requested_assets() == []
 
