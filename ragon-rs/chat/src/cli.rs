@@ -755,15 +755,19 @@ async fn kakao_consent(dir: &Path, endpoint: Option<&crate::relay_client::Endpoi
 
 async fn kakao_relay_off(dir: &Path) -> i32 {
     match crate::relay_client::off(dir, &None).await {
-        None => {
+        Err(err) => {
+            eprintln!("The shared relay could not be turned off: {err}");
+            1
+        }
+        Ok(None) => {
             println!("The shared relay is already off.");
             0
         }
-        Some(true) => {
+        Ok(Some(true)) => {
             println!("The shared relay is off and its name is freed.");
             0
         }
-        Some(false) => {
+        Ok(Some(false)) => {
             println!("The shared relay is off on this node. The relay could not be reached, so it frees the name itself after 30 days without a request.");
             0
         }
@@ -1214,7 +1218,7 @@ impl<W: std::io::Write> TerminalIo<W> {
     }
 }
 
-impl<W: std::io::Write> wechat_ilink::SetupIo for TerminalIo<W> {
+impl<W: std::io::Write + Send> wechat_ilink::SetupIo for TerminalIo<W> {
     fn say(&mut self, text: &str) {
         println!("{text}");
     }
@@ -1228,6 +1232,10 @@ impl<W: std::io::Write> wechat_ilink::SetupIo for TerminalIo<W> {
         match ragon_web_server::qr::terminal(content) {
             Some(code) => { let _ = writeln!(self.out, "{code}"); }
             None => { let _ = writeln!(self.out, "(The code is too long to draw here.)"); }
+        }
+        // The address is the login itself: it is printed only when there is no private picture to open.
+        if self.qr.is_none() {
+            let _ = writeln!(self.out, "If it does not scan, open this address on the phone: {content}");
         }
     }
 }
@@ -2419,6 +2427,7 @@ approval_timeout_s = 81
         let mut off = TerminalIo::new(Vec::new(), false);
         wechat_ilink::SetupIo::show_qr(&mut off, content);
         assert!(off.qr.is_none());
+        assert!(String::from_utf8_lossy(&off.out).contains(content), "without the picture the address is the fallback");
 
         let path = {
             let mut on = TerminalIo::new(Vec::new(), true);
