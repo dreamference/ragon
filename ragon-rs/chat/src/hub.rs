@@ -2478,6 +2478,12 @@ impl Hub {
                     .and_then(Value::as_array)
                     .map(|options| options.iter().filter_map(|o| o.get("label").and_then(Value::as_str).map(str::to_string)).collect())
                     .unwrap_or_default();
+                if labels.is_empty() && adapter_of(&chat) == "discord" {
+                    // Discord cannot collect a typed approval response.
+                    self.agent_for(&chat).respond(id, json!({ "answers": {} }));
+                    self.notice(&chat, "Ragon asked a question that needs a typed answer; answer it at a computer.");
+                    return;
+                }
                 if labels.is_empty() {
                     text.push_str("\n(Reply with your answer.)");
                     (text, vec!["Decline".to_string()], vec![Reply::Decline], true)
