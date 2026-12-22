@@ -1735,10 +1735,13 @@ mod tests {
         for case in cases {
             let argv: Vec<String> = case["argv"].as_array().unwrap().iter().map(|w| w.as_str().unwrap().to_string()).collect();
             let (command, rest) = (argv[0].as_str(), &argv[1..]);
-            assert_eq!(unexpected_argument(command, rest), None, "{argv:?}");
+            assert!(validate_arguments(command, rest).is_ok(), "{argv:?}");
             let mut probe = rest.to_vec();
             probe.push("--no-such-flag".to_string());
-            assert!(unexpected_argument(command, &probe).is_some(), "`{command}` is not a command of `ragon signal`");
+            assert!(
+                matches!(validate_arguments(command, &probe), Err(ArgumentError::Invalid(_))),
+                "`{command}` is not a command of `ragon signal`"
+            );
         }
     }
 
