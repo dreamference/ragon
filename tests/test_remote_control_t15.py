@@ -22,6 +22,7 @@ the real-binary proof is the box run on two nodes. No model, no network beyond l
 import asyncio
 import base64
 import contextlib
+import importlib.util
 import json
 import os
 import ssl
@@ -32,6 +33,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+import yaml
 from remote_conform import MockModel, environment
 from test_model_gate_session_ws import AppServer
 
@@ -793,14 +795,59 @@ async def prove_paired_host(binary, tmp_path, enabled):
         await model.stop()
 
 
+def installed_client():
+    """`RAGON_BIN` when the paired-session cases can run.
+
+    Otherwise a skip, or a failure when RAGON_REQUIRE_PAIRED_SESSION asks for them (the release build).
+    """
+    binary = os.environ.get("RAGON_BIN")
+    if not binary or not Path(binary).is_file():
+        message = "RAGON_BIN names no installed ragon client"
+    elif importlib.util.find_spec("pexpect") is None:
+        message = "pexpect is not installed: it drives the client's terminal"
+    else:
+        return binary
+    if os.environ.get("RAGON_REQUIRE_PAIRED_SESSION") == "1":
+        pytest.fail(message)
+    pytest.skip(message)
+
+
 @pytest.mark.installed_binary
 @pytest.mark.parametrize("enabled", [True, False], ids=["on", "default-off"])
 def test_installed_remote_session_pairs_and_revokes_a_host(tmp_path, enabled):
-    binary = os.environ.get("RAGON_BIN")
-    if os.environ.get("RAGON_REQUIRE_PAIRED_SESSION") == "1":
-        assert binary and Path(binary).is_file()
-    elif not binary or not Path(binary).is_file():
-        pytest.skip("set RAGON_BIN to the installed release client")
-    else:
-        pytest.importorskip("pexpect")
-    asyncio.run(asyncio.wait_for(prove_paired_host(binary, tmp_path, enabled), 90))
+    asyncio.run(asyncio.wait_for(prove_paired_host(installed_client(), tmp_path, enabled), 90))
+
+
+@pytest.mark.parametrize("missing", ["binary", "pexpect"])
+@pytest.mark.parametrize("required", [True, False], ids=["required", "optional"])
+def test_a_missing_paired_session_tool_fails_the_release_and_skips_elsewhere(
+    tmp_path, monkeypatch, missing, required
+):
+    binary = tmp_path / "ragon"
+    if missing == "pexpect":
+        binary.touch()
+    monkeypatch.setattr(
+        importlib.util, "find_spec", lambda name: None if name == missing else object()
+    )
+    monkeypatch.setenv("RAGON_BIN", str(binary))
+    monkeypatch.setenv("RAGON_REQUIRE_PAIRED_SESSION", "1" if required else "")
+    outcome = pytest.fail.Exception if required else pytest.skip.Exception
+    with pytest.raises(outcome, match="pexpect" if missing == "pexpect" else "RAGON_BIN"):
+        installed_client()
+
+
+def test_the_release_build_requires_the_paired_session_cases():
+    """Tracker #868: the release step ran this file with both paired-session cases skipped."""
+    workflow = Path(__file__).resolve().parent.parent / ".github/workflows/release-build.yml"
+    (step,) = [
+        step
+        for job in yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"].values()
+        for step in job.get("steps", [])
+        if "tests/test_remote_control_t15.py" in step.get("run", "")
+    ]
+    assert step["env"]["RAGON_REQUIRE_PAIRED_SESSION"] == "1"
+    assert step["env"]["RAGON_REQUIRE_RELAY_FORWARD"] == "1"
+    install = next(line for line in step["run"].splitlines() if line.startswith("pip install"))
+    assert "pexpect" in install.split()
+    assert 'export RAGON_BIN="$bin/ragon"' in step["run"]
+    assert not step.get("continue-on-error")
