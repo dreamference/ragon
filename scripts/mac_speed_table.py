@@ -12,7 +12,7 @@ A chip's rows are merged from its files in order: the first file with a number f
 it; a row taken from a later file is marked with a dagger and its build named. Rival cells come from
 the chip's ``SPLASH_SOURCES`` file when present. Output, rewritten in place between marker lines:
 
-- the ``<!-- mac-speed:begin -->`` .. ``<!-- mac-speed:end -->`` table in ``docs/nodes/mac.md``;
+- the ``<!-- mac-speed:begin -->`` .. ``<!-- mac-speed:end -->`` table in ``docs/nodes/mac-speed.md``;
 - ``docs/speed-mac.json``, the machine-readable benchmark data.
 
 Usage: ``python3 scripts/mac_speed_table.py [--check] DIR_OR_FILES...``. Standard library only.
@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Any, Final
 
 ROOT: Final[Path] = Path(__file__).resolve().parent.parent
-TARGETS: Final[tuple[Path, ...]] = (ROOT / "docs/nodes/mac.md",)
+TARGETS: Final[tuple[Path, ...]] = (ROOT / "docs/nodes/mac-speed.md",)
 SPEED_JSON: Final[Path] = ROOT / "docs/speed-mac.json"
 BEGIN: Final[str] = "<!-- mac-speed:begin -->"
 END: Final[str] = "<!-- mac-speed:end -->"

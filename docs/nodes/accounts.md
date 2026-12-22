@@ -1,8 +1,10 @@
 # Accounts and signing in
 
-Every Ragon node asks you to sign in before it answers. One node of your network, the **primary**,
-keeps the accounts; every other node, a **secondary**, asks the primary. You sign in once per
-machine and `ragon` remembers it.
+Each person gets their own account, so your node answers only people you let in. You sign in once per machine.
+
+The first time, run `ragon` in a terminal on the node and create the account it asks for. That account is the admin. On other computers, run `ragon` and sign in, or `ragon login`.
+
+If you have several nodes, one, the **primary**, keeps the accounts, and every other node, a **secondary**, asks it.
 
 The primary is also the only node that serves the [web UI](../apps/web.md#several-nodes-the-page-is-on-the-primary):
 a secondary's web address sends your browser on to the primary's page.
@@ -39,9 +41,7 @@ If the node cannot reach its primary, the screen says so and offers `r` to retry
 A node that has no account yet, which is every new node on its first start,
 asks for one the first time you run `ragon` in a terminal **on that node**. The screen opens at
 "Create an account": a name, a password and the password again (an empty password is refused). That account is the node's admin. The node becomes the primary of your
-network, you are signed in, and `ragon` starts as usual. The same screen says that phones need to
-pair again: the upgrade dropped every old phone pairing (a backup is kept). Pair each phone with
-`ragon chat pair telegram`, `discord` or `matrix`, or `ragon signal setup`.
+network, you are signed in, and `ragon` starts as usual. Pair phones with `ragon chat pair telegram`, `discord` or `matrix`, or `ragon signal setup`.
 
 `ragon-admin node user add <name>` on the node makes the first account too.
 
