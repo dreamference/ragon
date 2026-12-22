@@ -42,6 +42,11 @@ from dreamference.vllm_server.model_gate_tls import ModelGateTls
 # Where the gate's state lives on the host; mounted read-only into its container.
 GATE_DIR: Final[Path] = Path("~/.local/state/dreamference/model-gate").expanduser()
 CONTAINER_STATE_DIR: Final[str] = "/ragon-gate"
+# The desktop installers the primary's operator staged: named by this variable for `server start`,
+# and read by the service from its own copy of it, which names the mount.
+DESKTOP_DISTRIBUTION_ENV: Final[str] = "RAGON_DESKTOP_DISTRIBUTION"
+CONTAINER_DESKTOP_DIR: Final[str] = "/ragon-desktop"
+MOUNT_SEPARATOR: Final[str] = ":"
 SERVICE_SOURCE: Final[Path] = Path(__file__).with_name("model_gate_service.py")
 SERVICE_COPY: Final[str] = "model_gate_service.py"
 # The adapter rules the service imports, copied beside it.
@@ -215,6 +220,7 @@ class ModelGate:
             *AdapterServing.gate_mounts(),
             *cls.runtime_mounts(),
             *cls.cloud_mounts(),
+            *cls.desktop_mounts(),
             "--entrypoint",
             "python3",
             docker_image,
@@ -271,6 +277,33 @@ class ModelGate:
                 return []
             mounts.extend(["-v", f"{host_dir}:{CONTAINER_STATE_DIR}/{sub}:rw"])
         return mounts
+
+    @classmethod
+    def desktop_mounts(cls) -> list[str]:
+        """The staged desktop installers, read-only, and the variable that names them to the service.
+
+        Both or neither: a variable without its mount would name a folder the container lacks.
+
+        Returns:
+            list[str]: Volume and environment flags, or empty when no usable folder is named.
+        """
+        value = os.environ.get(DESKTOP_DISTRIBUTION_ENV, "")
+        if not value:
+            return []
+        source = Path(value)
+        # Docker splits `-v` at colons, and makes a missing source an empty folder of root's.
+        if not source.is_absolute() or MOUNT_SEPARATOR in value or not source.is_dir():
+            print(  # noqa: T201 - console output of server start
+                f"⚠️  {DESKTOP_DISTRIBUTION_ENV} must name an existing folder by its absolute path,"
+                " without a colon; this node will not serve the desktop installers"
+            )
+            return []
+        return [
+            "-v",
+            f"{source}:{CONTAINER_DESKTOP_DIR}:ro",
+            "-e",
+            f"{DESKTOP_DISTRIBUTION_ENV}={CONTAINER_DESKTOP_DIR}",
+        ]
 
     @classmethod
     def start(cls, port: int, docker_image: str) -> bool:
