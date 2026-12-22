@@ -79,10 +79,17 @@ pub fn enter(text: &str) -> Option<Enter> {
     if let Some(lines) = crate::worktree::enter(text) {
         return Some(Enter::Say(lines));
     }
-    if !on() {
-        return None;
+    let dir = || std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    if on() {
+        return enter_in_mode(text, &dir());
     }
-    enter_in_mode(text, &std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
+    static TAKEOVER: OnceLock<bool> = OnceLock::new();
+    if text.trim_start().starts_with('/')
+        && *TAKEOVER.get_or_init(|| crate::compat::resolve().is_ok_and(|mode| crate::compat::takeover_enabled(&mode)))
+    {
+        return crate::compat_commands::expand_prompt(text, &dir()).map(Enter::Run);
+    }
+    None
 }
 
 /// [`enter`] for a session in the mode, working in `dir`.
