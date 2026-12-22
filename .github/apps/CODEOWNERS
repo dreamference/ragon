@@ -1378,6 +1378,7 @@
 /tests/fixtures/picture_web.py                   @dreamference/nodes @dreamference/models
 /tests/test_model_gate_claude_thinking.py        @dreamference/nodes @dreamference/models
 /tests/test_model_gate_claude_access.py          @dreamference/nodes @dreamference/models
+/tests/test_model_gate_claude_web.py             @dreamference/nodes @dreamference/models
 /tests/test_model_gate_openai.py                 @dreamference/nodes @dreamference/models
 /tests/test_gate_client_smokes.py                @dreamference/nodes @dreamference/models
 /tests/client_smokes/                            @dreamference/nodes @dreamference/models
