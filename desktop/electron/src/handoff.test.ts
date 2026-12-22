@@ -147,7 +147,7 @@ describe("cross-computer chat handoff", () => {
     await send(source.home, source.request, source.id(), subA, file);
     const head = run(b, "rev-parse", "HEAD");
     await expect(receive(destination.home, destination.request, path.join(b, "other"), file)).rejects.toThrow("same project subfolder");
-    run(b, "remote", "set-url", "origin", "https://git.example.invalid/another/project");
+    run(b, "remote", "set-url", "origin", path.join(root, "different-origin"));
     await expect(receive(destination.home, destination.request, subB, file)).rejects.toThrow("same repository");
     expect(destination.calls).toEqual([]);
     expect(run(b, "rev-parse", "HEAD")).toBe(head);
