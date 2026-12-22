@@ -23,9 +23,9 @@ import http.client
 import http.server
 import json
 import os
-import shutil
 import socket
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -45,6 +45,11 @@ from dreamference.node.node_settings import NodeSettings
 from dreamference.vllm_server.model_gate_service import PAUSE_FILE
 from tests.conftest import write_python_standin
 from tests.fake_docker import FakeDocker
+
+pytestmark = pytest.mark.skipif(
+    sys.platform != "linux",
+    reason="The running Forge fixture uses a Linux Docker CLI stand-in with a POSIX shebang",
+)
 
 REPO_ROOT: Final[Path] = Path(__file__).resolve().parent.parent
 FIXTURE: Final[Path] = REPO_ROOT / "desktop/ui/src/admin/pages/contract.fixture.json"
@@ -93,14 +98,6 @@ REPOSITORIES_PAYLOAD: Final[dict[str, Any]] = {
         },
     ]
 }
-
-
-def _find_ragon() -> str | None:
-    for var in ("RAGON_BIN", "RAGON_E2E_RAGON", "RAGON_CONFORM_RAGON"):
-        configured = os.environ.get(var, "").strip()
-        if configured:
-            return configured if Path(configured).is_file() else None
-    return shutil.which("ragon")
 
 
 def _free_port() -> int:
@@ -469,7 +466,7 @@ def _collect_live_web_contract(
     _write_primary_advertise(home)
 
     forge_server, forge_port = _start_forgejo_api_server()
-    _write_hermetic_ragon_admin(
+    admin_bin = _write_hermetic_ragon_admin(
         home,
         fake_docker_dir=docker_dir,
         fake_airgapped=fake_ragon_airgapped,
@@ -496,6 +493,7 @@ def _collect_live_web_contract(
         "USERPROFILE": str(home),
         "CODEX_HOME": str(codex_home),
         "DREAMFERENCE_VLLM_HOST": "http://127.0.0.1:9",
+        "RAGON_ADMIN_BIN": str(admin_bin),
     }
     web_proc = subprocess.Popen(
         [
@@ -617,16 +615,25 @@ def test_live_ragon_web_produces_the_shared_admin_ui_contract_fixture(
     fake_ragon_airgapped: str,
 ) -> None:
     """End-to-end producer check: real `ragon web serve` + `AccountsService` + `ragon-admin admin-exec`."""
-    ragon_bin = _find_ragon()
-    if ragon_bin is None:
+    configured = os.environ.get("RAGON_BIN", "").strip()
+    if not configured:
         if (
             os.environ.get("RAGON_RELEASE_GATE") == "1"
             or os.environ.get("RAGON_REGEN_CONTRACT") == "1"
         ):
             pytest.fail("RAGON_BIN is required for live ragon web contract verification")
-        pytest.skip("no built ragon binary on PATH or RAGON_BIN")
+        pytest.skip("set RAGON_BIN to run the live ragon web contract test")
 
-    live = _collect_live_web_contract(tmp_path, monkeypatch, fake_ragon_airgapped, ragon_bin)
+    ragon_bin = Path(configured).resolve()
+    if not ragon_bin.is_file() or not os.access(ragon_bin, os.X_OK):
+        pytest.fail("RAGON_BIN must point to an executable ragon launcher")
+
+    # A caller's override must never mask the helper generated from this checkout.
+    inherited_admin = write_python_standin(
+        tmp_path, "inherited-ragon-admin", "raise SystemExit('unexpected inherited admin helper')"
+    )
+    monkeypatch.setenv("RAGON_ADMIN_BIN", str(inherited_admin))
+    live = _collect_live_web_contract(tmp_path, monkeypatch, fake_ragon_airgapped, str(ragon_bin))
     assert live["forge.status"]["adminUrl"] == f"http://127.0.0.1:{FIXED_WEB_PORT}/forge/"
     assert live["web"]["v1/forge.status"]["adminLink"] is None
     assert live["web"]["v1/forge.status"]["linkUnavailableReason"] == "unauthorized"
