@@ -376,6 +376,17 @@ jobs:
       # fetches what it loads (PDFium, ONNX Runtime, its model), pinned; none of that is packaged.
       - name: Build ragon
         run: ragon-admin codex build --force
+      - name: Test model load stops the code index
+        if: ${{ inputs.run_tests }}
+        run: |
+          if ! command -v bwrap >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y bubblewrap
+          fi
+          python -m pip install pytest
+          bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
+          RAGON_TEST_CODE_BINARY="$bin/ragon-code" python -m pytest -q \
+            tests/test_code_index.py::test_model_load_stops_a_running_code_index
       # Their own tests run the two binaries against a local stand-in for SearXNG and for web
       # pages; the build above has installed the toolchain they need.
       - name: Test the web commands
