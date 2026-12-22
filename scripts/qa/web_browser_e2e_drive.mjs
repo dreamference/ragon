@@ -2,8 +2,8 @@
 // The page half of the browser end-to-end run (ragon-rs/web/tests/browser_e2e.rs): a real
 // Chromium opens the shipped pages of a real `ragon web` server that talks to a real accounts
 // service, submits their forms and checks what the accounts service and the server then hold.
-// Nothing here answers for the product: every judgment reads the accounts service itself (a
-// token grant, a refresh, a device grant) or asks the Rust test for the server's own state.
+// The Forge scenario exercises the shipped proxy and browser guard against a scripted upstream.
+// Other judgments read the accounts service or ask the Rust test for the server's own state.
 //
 //   stdin  first line: {url, accounts, modules, codes: [one-time login codes], ann, cat}
 //          then one line per answer to a probe.
@@ -75,6 +75,25 @@ async function signInUi(page, who, password) {
 const RETRY_WAIT_MS = 1500;
 
 const scenarios = {
+  async forge() {
+    await probe("serve:ann");
+    const context = await browser.newContext({ baseURL: cfg.url });
+    try {
+      const page = await context.newPage();
+      page.setDefaultTimeout(T);
+      await signInUi(page, cfg.ann.name, cfg.ann.password);
+      await page.goto("/forge/user/oauth2/ragon");
+      await page.getByRole("link", { name: "Allow", exact: true }).click();
+      await page.waitForURL(new URL("/forge/", cfg.url).href);
+      await page.getByText("Fixture member dashboard", { exact: true }).waitFor();
+      await page.reload();
+      await page.getByText("Fixture member dashboard", { exact: true }).waitFor();
+      check("7 the Forge session survives the cross-site callback and reload", true);
+    } finally {
+      await context.close();
+    }
+  },
+
   // Row 54: the Account page's own form, a wrong then the right password.
   async account() {
     // A `/login` code gives a phone bridge's session, which opens no page of the UI: a person signs
