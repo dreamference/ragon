@@ -1922,6 +1922,7 @@
   "app.projectText.instructions": "Consignes",
   "app.projectText.context": "Contexte",
   "app.projectText.addFiles": "Ajouter des fichiers",
+  "app.projectText.knowledge": "Fichiers de connaissances",
   "app.projectText.drop": "Déposez des fichiers ou des dossiers, ou ajoutez-les manuellement",
   "app.projectText.create": "Créer le projet",
   "app.projectText.needsName": "Donnez un nom au projet.",

@@ -1922,6 +1922,7 @@
   "app.projectText.instructions": "说明",
   "app.projectText.context": "上下文",
   "app.projectText.addFiles": "添加文件",
+  "app.projectText.knowledge": "知识文件",
   "app.projectText.drop": "拖入文件或文件夹，或手动添加",
   "app.projectText.create": "创建项目",
   "app.projectText.needsName": "请给项目起个名字。",

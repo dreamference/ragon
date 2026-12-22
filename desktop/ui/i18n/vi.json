@@ -1922,6 +1922,7 @@
   "app.projectText.instructions": "Hướng dẫn",
   "app.projectText.context": "Ngữ cảnh",
   "app.projectText.addFiles": "Thêm tệp",
+  "app.projectText.knowledge": "Tệp kiến thức",
   "app.projectText.drop": "Thả tệp hoặc thư mục vào đây, hoặc thêm thủ công",
   "app.projectText.create": "Tạo dự án",
   "app.projectText.needsName": "Hãy đặt tên cho dự án.",
