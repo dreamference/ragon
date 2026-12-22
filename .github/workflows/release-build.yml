@@ -578,6 +578,7 @@ jobs:
           cd "$HOME/.cache/dreamference/ragon-codex/src/codex-rs"
           RAGON_BROWSER_E2E_ROOT="$GITHUB_WORKSPACE" \
           RAGON_BROWSER_E2E_MODULES="$GITHUB_WORKSPACE/desktop/electron" \
+          RAGON_WEB_UI_DIST="$GITHUB_WORKSPACE/desktop/ui/dist" \
           CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target" \
           CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \
             ~/.cargo/bin/cargo test --release -p ragon-web-server --test browser_e2e --test public_browser -- --ignored --nocapture
