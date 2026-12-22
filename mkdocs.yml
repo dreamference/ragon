@@ -120,6 +120,7 @@ nav:
       - VS Code extension: ide.md
       - Phone messengers:
           - Overview: apps/messengers/overview.md
+          - Groups: apps/messengers/groups.md
           - Signal: apps/messengers/signal.md
           - Matrix: apps/messengers/matrix.md
           - Telegram: apps/messengers/telegram.md
