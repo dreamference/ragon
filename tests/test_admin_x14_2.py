@@ -664,8 +664,9 @@ def test_windows_programdata_node_resolves_without_ragon_node_dir_when_codex_hom
     assert any("bridge-telegram" in line for line in EgressAudit.declared_exceptions())
 
 
-def test_fresh_supervisor_does_not_move_existing_discord_or_account_bindings(
-    chat_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("fresh", [True, False], ids=["before-setup", "after-telegram-setup"])
+def test_a_supervised_node_does_not_move_existing_discord_or_account_bindings(
+    chat_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fresh: bool
 ) -> None:
     from dreamference.accounts.accounts_rekey import AccountsRekey
     from dreamference.accounts.accounts_store import AccountsStore
@@ -677,10 +678,46 @@ def test_fresh_supervisor_does_not_move_existing_discord_or_account_bindings(
         encoding="utf-8",
     )
     (cdir / "bindings.json").write_text('{"bindings":{}}', encoding="utf-8")
-    monkeypatch.setenv("RAGON_NODE_DIR", str(tmp_path / "fresh-node"))
-    assert AccountsRekey(AccountsStore(tmp_path / "accounts")).chat_folder() == cdir
-    assert next(
-        item for item in _run("chat.status", {})["fields"]["items"] if item["id"] == "discord"
-    )["configured"]
+    node = tmp_path / "fresh-node"
+    monkeypatch.setenv("RAGON_NODE_DIR", str(node))
+    rekey = AccountsRekey(AccountsStore(tmp_path / "accounts"))
+    if not fresh:
+        monkeypatch.setattr(
+            AdminChatActions, "TELEGRAM_GET_ME", lambda _root, _tok: {"id": 9, "username": "bot"}
+        )
+        assert _run("chat.telegram.setup", {"botToken": "9:fixture"})["ok"]
+        assert (node / "bridge-telegram" / "telegram.json").is_file()
+    assert rekey.chat_folder("discord") == rekey.chat_folder("telegram") == cdir
+    items = {item["id"]: item for item in _run("chat.status", {})["fields"]["items"]}
+    assert items["discord"]["configured"]
+    assert items["telegram"]["configured"] is not fresh
     assert _run("chat.discord.off", {})["ok"]
     assert not (cdir / "discord.json").exists()
+    if not fresh:
+        # The bridge's own pairings are rekeyed where the bridge keeps them.
+        (node / "bridge-telegram" / "bindings.json").write_text('{"bindings":{}}', encoding="utf-8")
+        assert rekey.chat_folder("telegram") == node / "bridge-telegram"
+        assert rekey.chat_folder("discord") == cdir
+
+
+@pytest.mark.parametrize("mode", ["user", "supervised"])
+def test_telegram_setup_writes_the_files_the_mini_app_check_is_tested_with(
+    chat_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    """`ragon-rs/web/src/server.rs` feeds this fixture to `POST /api/telegram/check`."""
+    del chat_home
+    fixture = Path(__file__).parent / "fixtures" / "telegram_setup_files.json"
+    expected = json.loads(fixture.read_text(encoding="utf-8"))[mode]
+    if mode == "supervised":
+        monkeypatch.setenv("RAGON_NODE_DIR", str(tmp_path / "node"))
+    monkeypatch.setattr("dreamference.admin.chat_actions.time.time", lambda: 1)
+    monkeypatch.setattr(
+        AdminChatActions, "TELEGRAM_GET_ME", lambda _root, _tok: {"id": 9, "username": "bot"}
+    )
+    assert _run("chat.telegram.setup", {"botToken": "9:fixture"})["ok"]
+    written = {
+        path.relative_to(tmp_path).as_posix(): path.read_text(encoding="utf-8")
+        for path in tmp_path.rglob("*telegram*")
+        if path.is_file()
+    }
+    assert written == expected

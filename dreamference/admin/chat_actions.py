@@ -55,6 +55,7 @@ FULL_ACCESS_KEY: Final[str] = "full_access"
 
 ACCOUNTS_MARKER: Final[str] = "accounts"
 BRIDGE_TELEGRAM_DIR: Final[str] = "bridge-telegram"
+TELEGRAM_KIND: Final[str] = "telegram"
 WINDOWS_PREFIX: Final[str] = "win"
 DEFAULT_PROGRAM_DATA: Final[str] = r"C:\ProgramData"
 RAGON_NODE_SUBDIR: Final[str] = "Ragon"
@@ -120,13 +121,16 @@ class AdminChatActions:
 
     @classmethod
     def chat_dir(cls) -> Path:
-        """Resolve the existing shared chat directory."""
-        node_dir = (os.environ.get("RAGON_NODE_DIR") or "").strip()
-        if node_dir:
-            bridge_dir = Path(node_dir) / BRIDGE_TELEGRAM_DIR
-            if bridge_dir.is_dir():
-                return bridge_dir
+        """The user's chat folder, `<codex_home>/chat`; a supervised Telegram bridge never moves it."""
         return cls._codex_home() / "chat"
+
+    @classmethod
+    def bindings_dir(cls, kind: str) -> Path:
+        """The folder whose `bindings.json` holds a messenger's pairings."""
+        telegram_dir = cls._telegram_dir()
+        if kind == TELEGRAM_KIND and (telegram_dir / "bindings.json").is_file():
+            return telegram_dir
+        return cls.chat_dir()
 
     @classmethod
     def _telegram_dir(cls) -> Path:
