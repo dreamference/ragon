@@ -31,6 +31,7 @@ pub mod automations;
 pub mod chat_repos;
 pub mod chat_settings;
 pub mod desk_path;
+pub mod desk_phone;
 pub mod cli;
 pub mod devices;
 pub mod documents;

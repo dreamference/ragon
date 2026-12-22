@@ -57,6 +57,11 @@ pub struct ChatSettings {
     /// on another device finished, or an approval waits there. The same default as the report, for
     /// the same reason: a notice names the thread's title.
     pub sync_notices_to: Vec<String>,
+    /// Whether the primary opts into the desk features.
+    pub desk_work: bool,
+    /// The folder desk tasks started from a phone run in (DESK_WORK DK-7), chosen here on the
+    /// primary and never by a message. None: `/desk` is refused.
+    pub desk_folder: Option<String>,
 }
 
 impl Default for ChatSettings {
@@ -70,6 +75,8 @@ impl Default for ChatSettings {
             night_report_to: vec!["signal".to_string(), "matrix".to_string()],
             automation_report_to: vec!["signal".to_string(), "matrix".to_string()],
             sync_notices_to: vec!["signal".to_string(), "matrix".to_string()],
+            desk_work: false,
+            desk_folder: None,
         }
     }
 }
@@ -92,6 +99,7 @@ impl ChatSettings {
     pub fn from_toml(text: &str) -> ChatSettings {
         let mut settings = ChatSettings::default();
         let Ok(document) = toml::from_str::<toml::Table>(text) else { return settings };
+        settings.desk_work = ragon_apps::desk_work_enabled_in(&document);
         let Some(chat) = document.get("chat").and_then(toml::Value::as_table) else { return settings };
         if let Some(gap) = seconds(chat, "new_thread_after_hours", 3600.0) {
             settings.new_thread_after = gap;
@@ -122,12 +130,15 @@ impl ChatSettings {
         if let Some(to) = strings("sync_notices_to") {
             settings.sync_notices_to = to.into_iter().map(|m| m.to_ascii_lowercase()).collect();
         }
+        if let Some(folder) = chat.get("desk_folder").and_then(toml::Value::as_str).filter(|f| !f.trim().is_empty()) {
+            settings.desk_folder = Some(folder.to_string());
+        }
         settings
     }
 
     /// The user's settings, from `path` (`user_file()` in use).
     pub fn load_from(path: Option<&Path>) -> ChatSettings {
-        path.and_then(|path| std::fs::read_to_string(path).ok()).map(|text| ChatSettings::from_toml(&text)).unwrap_or_default()
+        path.and_then(|path| std::fs::read_to_string(path).ok()).map(|text| ChatSettings::from_toml(text.trim_start_matches('\u{feff}'))).unwrap_or_default()
     }
 
     /// The user's settings.
@@ -138,6 +149,7 @@ impl ChatSettings {
     /// As `/api/chat/settings` answers them: seconds, 0 for never.
     pub fn to_json(&self) -> Value {
         json!({
+            "deskWork": self.desk_work,
             "newThreadAfterSeconds": self.new_thread_after.map_or(0, |gap| gap.as_secs()),
             "answerSeconds": self.answer_budget.map_or(0, |budget| budget.as_secs()),
             "toolCalls": self.tool_calls.unwrap_or(0),
@@ -151,6 +163,7 @@ impl ChatSettings {
     /// From `/api/chat/settings`; a field that is missing (an older `ragon web`) is the default.
     pub fn from_json(value: &Value) -> ChatSettings {
         let mut settings = ChatSettings::default();
+        settings.desk_work = value["deskWork"].as_bool().unwrap_or(false);
         let duration = |key: &str| value.get(key).and_then(Value::as_u64).map(|n| (n > 0).then(|| Duration::from_secs(n)));
         if let Some(gap) = duration("newThreadAfterSeconds") {
             settings.new_thread_after = gap;

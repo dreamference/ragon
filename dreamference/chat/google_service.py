@@ -17,9 +17,12 @@ import os
 import pathlib
 import shutil
 import subprocess
+import tempfile
 from typing import ClassVar, Final
 
 from dreamference.chat.sidecar_network import SIDECAR_NETWORK, SidecarNetwork
+from dreamference.config.config_file_storage_manager import ConfigFileStorageManager
+from dreamference.config.config_path_resolver import ConfigPathResolver
 from dreamference.config.container_log_options import ContainerLogOptions
 from dreamference.config.host_mount_sources import HostMountSources
 
@@ -126,15 +129,38 @@ class GoogleService:
             temporary.unlink(missing_ok=True)
         return value
 
+    @staticmethod
+    def _stage_desk_work(folder: pathlib.Path, name: str, enabled_value: bytes) -> None:
+        """Project the user configuration into the mount without exposing the configuration."""
+        try:
+            config = ConfigFileStorageManager.parse_config_file(ConfigPathResolver.user_path())
+            features = config.get("features")
+            enabled = isinstance(features, dict) and features.get("desk_work") is True
+        except (OSError, ValueError):
+            enabled = False
+        flag = folder / name
+        if not enabled:
+            flag.unlink(missing_ok=True)
+            return
+        temporary: pathlib.Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(dir=folder, delete=False) as handle:
+                temporary = pathlib.Path(handle.name)
+                handle.write(enabled_value)
+            temporary.replace(flag)
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+
     @classmethod
     def stage(cls, directory: str) -> bool:
-        """Copies the service and its Drive/Calendar reader into the mounted folder.
+        """Copies the service, its reader and the desk switch into the mounted folder.
 
         Args:
             directory (str): The credentials folder mounted as the container's `/config`.
 
         Returns:
-            bool: True when both files are in place.
+            bool: True when the staged inputs are in place.
         """
         from dreamference.chat import gmail_search_service, google_workspace_reader
 
@@ -142,6 +168,9 @@ class GoogleService:
         cls.restaged = False
         try:
             folder.mkdir(mode=0o700, exist_ok=True, parents=True)
+            cls._stage_desk_work(
+                folder, gmail_search_service.DESK_WORK_FLAG, gmail_search_service.DESK_WORK_ON
+            )
             for source, name in (
                 (gmail_search_service.__file__, STAGED_SERVICE),
                 (google_workspace_reader.__file__, STAGED_READER),
