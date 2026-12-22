@@ -14,6 +14,7 @@ pub mod packet;
 pub mod resolve;
 pub mod rollout;
 pub mod schema;
+pub mod setup;
 pub mod store;
 pub mod stub;
 
