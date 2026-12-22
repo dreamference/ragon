@@ -921,6 +921,8 @@
 /dreamference/admin/result_adapters.py           @dreamference/security @dreamference/web
 /dreamference/admin/signal_server_actions.py     @dreamference/security @dreamference/web
 /tests/test_admin_x14_1.py                       @dreamference/security @dreamference/web
+/dreamference/admin/start_failure.py             @dreamference/security @dreamference/web
+/dreamference/admin/__init__.py                   @dreamference/security @dreamference/web
 /dreamference/admin/fleet.py                      @dreamference/security @dreamference/web
 /dreamference/admin/fleet_busy_error.py            @dreamference/security @dreamference/web
 /dreamference/admin/fleet_routes.json              @dreamference/security @dreamference/web
@@ -1242,7 +1244,6 @@
 /tests/test_hooks_certificate_journal.py @dreamference/nodes @dreamference/security
 /tests/test_remote_public_web_admin_branches.py @dreamference/nodes @dreamference/security
 /tests/test_cloud_store_write_failure.py @dreamference/models @dreamference/nodes
-/dreamference/admin/__init__.py                   @dreamference/security @dreamference/web
 /tests/test_remote_public_web_notice.py @dreamference/nodes @dreamference/security
 /tests/test_remote_public_web_timer.py @dreamference/nodes @dreamference/security
 /tests/test_remote_public_web_switch.py @dreamference/nodes @dreamference/security

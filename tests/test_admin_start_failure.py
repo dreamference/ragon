@@ -1,0 +1,510 @@
+"""The cause of a failed `server start`, as the Admin server page reads it (rival-study R3)."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import time
+from unittest import mock
+
+import pytest
+
+from dreamference.admin import start_failure
+from dreamference.admin.jobs import AdminJobs
+from dreamference.admin.runner import AdminRunner
+
+
+@pytest.mark.parametrize(
+    ("text", "cause"),
+    [
+        ("docker: Bind for 0.0.0.0:8000 failed: port is already allocated", "port"),
+        ("OSError: [Errno 98] Address already in use", "port"),
+        ("Not enough memory to start ragon-serve.\n   Missing: 3.20 GB", "memory"),
+        ("torch.OutOfMemoryError: CUDA out of memory.", "memory"),
+        ("CUDA error: all CUDA-capable devices are busy or unavailable", "gpu"),
+        ("the GPU lock is held by a benchmark", "gpu"),
+        ("model loaded", None),
+        ("", None),
+    ],
+)
+def test_the_cause_comes_from_the_start_output(text, cause):
+    assert start_failure.classify(text) == cause
+
+
+_ARGV = "docker run -d --oom-score-adj=800 --name dreamference-vllm-8000 image"
+
+
+@pytest.mark.parametrize(
+    "echo",
+    [
+        f"\U0001f680 Starting GB10 vLLM Server: {_ARGV}",
+        f"Command '{_ARGV.split()}' returned non-zero exit status 125.",
+        "unknown flag near --oom-score-adj=800",
+        "oom-score-adj=800 --name dreamference-vllm-8000 image",  # the tail cut the line
+    ],
+)
+def test_an_echoed_argument_is_no_cause(echo):
+    log = f"{echo}\ndocker: Error response from daemon: invalid mount config."
+    assert start_failure.classify(log) is None
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Out of memory: Killed process 4242 (python3)",
+        "the container was OOM-killed",
+        "kernel: oom-kill:constraint=CONSTRAINT_MEMCG",
+        "OOM",
+    ],
+)
+def test_a_real_oom_after_the_launch_line_is_still_memory(line):
+    log = f"\U0001f680 Starting GB10 vLLM Server: {_ARGV}\n{line}"
+    assert start_failure.classify(log) == "memory"
+
+
+def test_the_real_launch_line_names_no_cause():
+    from dreamference.hardware.model_matrix_registry import DEFAULT_MODEL_ALIAS
+    from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
+
+    with mock.patch.object(VLLMServerManager, "is_docker_available", return_value=True):
+        command = VLLMServerManager().build_launch_command(
+            model=DEFAULT_MODEL_ALIAS, engine="ragon"
+        )
+    assert any(part.startswith("--oom-score-adj=") for part in command)
+    log = f"\U0001f680 Starting GB10 vLLM Server: {' '.join(command)}\nexit status 1"
+    assert start_failure.classify(log) is None
+
+
+def test_only_the_tail_of_a_long_log_counts():
+    old = "port is already allocated\n" + "x" * (start_failure.TAIL_BYTES + 10)
+    assert start_failure.classify(old) is None
+
+
+@pytest.fixture
+def failed_start(monkeypatch, tmp_path):
+    from dreamference.node.node_advertiser import NodeAdvertiser
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv(start_failure.RECOVERY_ENV, "1")
+    monkeypatch.setattr(NodeAdvertiser, "model_port", lambda: 9123)
+    monkeypatch.setattr(
+        "dreamference.admin.start_failure.docker_events",
+        lambda argv, **kw: "",
+    )
+
+    def make(text, state="failed", inputs=None):
+        record = AdminJobs.create(
+            "11111111-1111-4111-8111-111111111111",
+            "server.start",
+            inputs or {},
+            {"id": "a", "username": "a"},
+        )
+        (AdminJobs.job_dir(record["id"]) / "log.txt").write_text(text)
+        record.update(state=state)
+        AdminJobs.write(record)
+        return record
+
+    return make
+
+
+def _logs():
+    return AdminRunner.run(
+        {"action": "server.logs", "inputs": {"lines": 10}}, platform="linux", airgapped=False
+    )["fields"]
+
+
+def test_server_logs_name_the_cause_of_the_newest_failed_start(failed_start):
+    failed_start("bind: address already in use\nsecret-looking-line")
+    fields = _logs()
+    assert fields["failure"] == "port"
+    assert "secret-looking-line" not in repr(fields)
+
+
+def test_start_recovery_is_off_by_default(failed_start, monkeypatch):
+    monkeypatch.delenv(start_failure.RECOVERY_ENV, raising=False)
+    failed_start("bind: address already in use")
+    assert _logs() == {"events": []}
+
+
+def test_start_recovery_can_be_switched_on(failed_start, monkeypatch):
+    monkeypatch.setenv(start_failure.RECOVERY_ENV, "1")
+    failed_start("bind: address already in use")
+    assert _logs()["failure"] == "port"
+
+
+def test_minimum_strix_session_refusal_has_no_retry(failed_start):
+    failed_start(
+        "Not enough GPU memory for one ragon-serve session.\n"
+        "   The graphics memory carve-out is too small for the weights, the drafter and\n"
+        "   a session of 32,768 tokens beside the engine's reserve."
+    )
+    assert _logs() == {"events": []}
+
+
+def test_a_start_that_did_not_fail_names_no_cause(failed_start):
+    failed_start("port is already allocated", state="done")
+    assert "failure" not in _logs()
+
+
+def test_an_unreadable_cause_stays_unnamed(failed_start):
+    failed_start("exit 1")
+    assert "failure" not in _logs()
+
+
+def _server_args(**more):
+    from dreamference.hardware.model_matrix_registry import DEFAULT_MODEL_ALIAS, QWEN38_RAGON_IMAGE
+    from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
+    from tests.test_ragon_serve_engine import split_at_image
+
+    # Building the command asks for a Docker daemon, which a macOS host need not have.
+    with mock.patch.object(VLLMServerManager, "is_docker_available", return_value=True):
+        command = VLLMServerManager().build_launch_command(
+            model=DEFAULT_MODEL_ALIAS, engine="ragon", **more
+        )
+    return split_at_image(command, QWEN38_RAGON_IMAGE)[1]
+
+
+def test_the_retry_without_a_drafter_leaves_the_drafter_out():
+    assert "--draft" in _server_args()
+    assert "--draft" not in _server_args(no_draft=True)
+
+
+def test_the_retry_with_a_smaller_context_passes_it_to_the_engine():
+    args = _server_args(max_model_len=8192)
+    assert args[args.index("--max-context") + 1] == "8192"
+
+
+def test_the_start_command_takes_both_retry_flags():
+    from dreamference.admin.runner import AdminRunner
+
+    text = AdminRunner.show_command(
+        "server.start", {"maxContext": 8192, "noDraft": True, "port": 9124}
+    )
+    assert "--max-context 8192" in text and "--no-draft" in text and "--port 9124" in text
+
+
+def test_a_bare_busy_device_message_is_not_a_gpu_cause():
+    assert start_failure.classify("open /dev/sda: device or resource busy") is None
+    assert start_failure.classify("cuda: open /dev/nvidia0: device or resource busy") == "gpu"
+
+
+def test_an_oom_event_never_names_the_cause(failed_start, monkeypatch):
+    record = failed_start("", inputs={"port": 9123})
+    (AdminJobs.job_dir(record["id"]) / "log.txt").unlink()
+    record.update(started="2023-11-14T22:13:20Z", ended="2023-11-14T22:14:20Z")
+    AdminJobs.write(record)
+
+    def events(argv, **kw):
+        # Inside the job's run, in whichever line format the probe asked for.
+        when = "1700000030 " if "{{.Time}}" in argv[-1] else ""
+        return f"{when}dreamference-vllm-9123 oom \n"
+
+    monkeypatch.setattr("dreamference.admin.start_failure.docker_events", events)
+    assert _logs() == {"events": ["oom"]}
+
+
+CAUSE_LOGS = {
+    "port": "port is already allocated",
+    "memory": "out of memory",
+    "gpu": "the GPU lock is held",
+}
+
+
+@pytest.mark.parametrize("cause", CAUSE_LOGS)
+@pytest.mark.parametrize("port", [None, True, False, "9555", 9555.0, 0, -1, 65536])
+def test_an_invalid_recorded_port_names_no_failure(failed_start, cause, port):
+    failed_start(CAUSE_LOGS[cause], inputs={"port": port})
+    assert "failure" not in _logs() and "failed_port" not in _logs()
+
+
+@pytest.mark.parametrize("cause", CAUSE_LOGS)
+@pytest.mark.parametrize(
+    ("inputs", "port"), [({}, 8000), ({"port": 1}, 1), ({"port": 65535}, 65535)]
+)
+def test_a_valid_or_omitted_recorded_port_is_reported(failed_start, cause, inputs, port):
+    failed_start(CAUSE_LOGS[cause], inputs=inputs)
+    fields = _logs()
+    assert (fields["failure"], fields["failed_port"]) == (cause, port)
+
+
+def test_server_logs_name_the_failed_attempts_port(failed_start):
+    failed_start("port is already allocated", inputs={"port": 9555})
+    assert _logs()["failed_port"] == 9555
+
+
+@pytest.mark.parametrize(
+    ("text", "cause"),
+    [
+        ("CUDA error: all CUDA-capable devices are busy or unavailable", "gpu"),
+        ("Not enough memory to start ragon-serve.", "memory"),
+    ],
+)
+def test_server_logs_name_gpu_and_memory_end_to_end(failed_start, text, cause):
+    failed_start(text)
+    assert _logs()["failure"] == cause
+
+
+def _stubbed_start(monkeypatch, **start):
+    downloads: dict = {}
+    monkeypatch.setattr(
+        "dreamference.hardware.download_recipe_companions",
+        lambda model, **kw: downloads.update(kw) or True,
+    )
+
+    from dreamference.hardware.model_matrix_registry import DEFAULT_MODEL_ALIAS
+    from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
+    from tests.test_ragon_serve_engine import _stub_start
+
+    mgr = VLLMServerManager()
+    _stub_start(monkeypatch, mgr, {})
+    seen: dict = {"downloads": downloads}
+
+    def plan(image, model, recipe):
+        seen["plan_recipe"] = recipe
+        return {"sessions": 3, "batch": 3, "max_context": 262144, "planned_bytes": 82_400_000_000}
+
+    def launch(**kwargs):
+        seen["launch"] = kwargs
+
+    monkeypatch.setattr(mgr, "ragon_serve_plan", plan)
+    monkeypatch.setattr(mgr, "build_launch_command", launch)
+    with pytest.raises(TypeError):  # the launch is stubbed to give no command
+        mgr.start_server(model=DEFAULT_MODEL_ALIAS, background=True, engine="ragon", **start)
+    return seen
+
+
+def test_start_server_sizes_and_launches_the_smaller_context_without_the_drafter(monkeypatch):
+    seen = _stubbed_start(monkeypatch, max_context=8192, no_draft=True)
+    assert seen["plan_recipe"]["max_model_len"] == 8192
+    assert "speculative_config" not in seen["plan_recipe"]
+    assert seen["launch"]["max_model_len"] == 8192 and seen["launch"]["no_draft"] is True
+    # Nothing the drafter reads is left to fetch, so the downloader is not asked at all.
+    assert seen["downloads"] == {}
+
+
+def test_start_server_without_the_retry_inputs_changes_nothing(monkeypatch):
+    seen = _stubbed_start(monkeypatch)
+    assert seen["plan_recipe"]["max_model_len"] != 8192
+    assert "speculative_config" in seen["plan_recipe"]
+    assert seen["launch"]["max_model_len"] is None and seen["launch"]["no_draft"] is False
+
+
+def test_failed_context_survives_an_unavailable_events_probe(failed_start, monkeypatch):
+    def offline(*args, **kwargs):
+        raise subprocess.TimeoutExpired("docker", 5)
+
+    failed_start("out of memory", inputs={"maxContext": 8192})
+    monkeypatch.setattr(start_failure, "docker_events", offline)
+    assert _logs() == {
+        "failure": "memory",
+        "failed_port": 8000,
+        "failed_context": 8192,
+        "min_context": 256,
+        "failed_settings": {"maxContext": 8192},
+    }
+
+
+def test_read_only_the_log_tail_at_the_descriptor(failed_start, monkeypatch):
+    limit = start_failure.TAIL_BYTES
+    text = "port is already allocated" + " " * limit + "out of memory"
+    failed_start(text)
+    reads = []
+    real_read = os.read
+
+    def track(fd, size):
+        offset = os.lseek(fd, 0, os.SEEK_CUR)
+        chunk = real_read(fd, size)
+        reads.append((len(chunk), offset))
+        return chunk
+
+    monkeypatch.setattr(os, "read", track)
+    assert _logs()["failure"] == "memory"
+    assert (limit, len(text) - limit) in reads
+    assert max(size for size, _ in reads) <= limit
+
+
+def test_skip_a_replaced_log(failed_start, tmp_path):
+    record = failed_start("")
+    log = AdminJobs.job_dir(record["id"]) / "log.txt"
+    target = tmp_path / "outside"
+    target.write_text("out of memory")
+    log.unlink()
+    log.symlink_to(target)
+    assert "failure" not in _logs()
+
+
+def test_default_start_uses_the_effective_engine_plan(failed_start):
+    failed_start(
+        "Not enough memory to start ragon-serve.\n"
+        "   Plan: 8 GB (ragon-serve's plan: 1 sessions x 8,192 tokens, batch 1)"
+    )
+    assert _logs()["failed_context"] == 8192
+
+
+def test_event_probe_discards_oversized_output():
+    command = [sys.executable, "-c", f"print('a' * {start_failure.TAIL_BYTES})"]
+    with pytest.raises(ValueError, match="exceeded"):
+        start_failure.docker_events(command, timeout=5)
+
+
+def test_a_platform_clamp_launches_the_context_the_check_sized(monkeypatch):
+    from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
+
+    def clamp(cls, recipe):
+        context = min(int(recipe.get("max_model_len") or 262144), 4096)
+        return {**recipe, "max_model_len": context}
+
+    monkeypatch.setattr(VLLMServerManager, "with_platform_plan", classmethod(clamp))
+    args = _server_args(max_model_len=8192)
+    assert args[args.index("--max-context") + 1] == "4096"
+
+
+def test_the_retry_without_a_drafter_leaves_its_sparse_head_out():
+    assert "--sparse-head-dir" in _server_args()
+    assert "--sparse-head-dir" not in _server_args(no_draft=True)
+
+
+def test_the_retry_without_a_drafter_downloads_none(monkeypatch):
+    from dreamference.hardware.model_downloader import ModelDownloader
+
+    fetched: list[str] = []
+    monkeypatch.setattr(
+        ModelDownloader,
+        "download_model",
+        classmethod(lambda cls, repo, **kw: fetched.append(repo) or True),
+    )
+    from dreamference.hardware.model_matrix_registry import (
+        DEFAULT_MODEL_ALIAS,
+        ModelMatrixRegistry,
+    )
+
+    recipe = ModelMatrixRegistry.without_drafter(
+        ModelMatrixRegistry.get_launch_overrides(DEFAULT_MODEL_ALIAS, "ragon")
+    )
+    assert ModelDownloader.download_companions(DEFAULT_MODEL_ALIAS, engine="ragon", recipe=recipe)
+    assert fetched == []
+    ModelDownloader.download_companions(DEFAULT_MODEL_ALIAS, engine="ragon")
+    assert fetched
+
+
+@pytest.mark.parametrize("vram_gb", [68.7, 37.0])
+def test_strix_sizing_keeps_the_whole_fixed_budget_without_a_drafter(monkeypatch, vram_gb):
+    from dreamference.hardware import gpu_platform
+    from dreamference.hardware.model_matrix_registry import (
+        DEFAULT_MODEL_ALIAS,
+        ModelMatrixRegistry,
+    )
+    from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
+
+    monkeypatch.setattr(
+        gpu_platform, "current_platform", lambda: gpu_platform.PLATFORM_STRIX_HALO_LINUX
+    )
+    monkeypatch.setattr(gpu_platform, "strix_usable_gpu_gb", lambda: vram_gb)
+    recipe = ModelMatrixRegistry.get_launch_overrides(DEFAULT_MODEL_ALIAS, "ragon")
+    plan = VLLMServerManager.platform_plan_of(recipe)
+    assert plan is not None
+    assert VLLMServerManager.platform_plan_of(ModelMatrixRegistry.without_drafter(recipe)) == plan
+
+
+@pytest.mark.parametrize(
+    "tail",
+    ["", "\nKernel 6.8 is below the floor.", "\nGPU memory still held by a dead process"],
+)
+def test_a_host_safety_refusal_is_no_cause(tail):
+    from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
+
+    said: list[str] = []
+    with (
+        mock.patch("dreamference.vllm_server.vllm_server_manager._say", said.append),
+        mock.patch.object(VLLMServerManager, "_swap_total_gb", return_value=0.0),
+        mock.patch.object(VLLMServerManager, "_sysctl_int", return_value=None),
+        pytest.raises(SystemExit),
+    ):
+        VLLMServerManager.check_host_safety()
+    refusal = "\n".join(said)
+    assert "Refusing to load" in refusal and "no OOM kill" in refusal
+    assert start_failure.classify(refusal + tail) is None
+    # The log's tail can lose the refusal's first line.
+    assert start_failure.classify(refusal.split("failed.", 1)[1]) is None
+
+
+def test_a_real_oom_without_a_refusal_is_still_memory():
+    assert start_failure.classify("Killed by the OOM killer: out of memory") == "memory"
+
+
+def _as_windows(monkeypatch):
+    """What Windows lacks: these flags, `os.pread`, and `select` on a pipe."""
+    for name in ("O_DIRECTORY", "O_NOFOLLOW", "O_NONBLOCK", "pread"):
+        monkeypatch.delattr(os, name, raising=False)
+
+    def sockets_only(*args):
+        raise OSError(10038, "not a socket")
+
+    monkeypatch.setattr("select.select", sockets_only)
+
+
+def test_windows_reads_the_failed_log(failed_start, monkeypatch):
+    failed_start("x" * start_failure.TAIL_BYTES + "\nport is already allocated")
+    _as_windows(monkeypatch)
+    assert _logs()["failure"] == "port"
+
+
+def test_windows_refuses_a_linked_log(failed_start, monkeypatch, tmp_path):
+    record = failed_start("")
+    log = AdminJobs.job_dir(record["id"]) / "log.txt"
+    target = tmp_path / "outside"
+    target.write_text("out of memory")
+    log.unlink()
+    log.symlink_to(target)
+    _as_windows(monkeypatch)
+    assert "failure" not in _logs()
+
+
+def test_the_event_probe_needs_no_select(monkeypatch):
+    _as_windows(monkeypatch)
+    command = [sys.executable, "-c", "print('one'); print('two')"]
+    assert start_failure.docker_events(command, timeout=20).split() == ["one", "two"]
+
+
+@pytest.mark.parametrize(
+    "script",
+    ["import time; time.sleep(30)", "import os, time; os.close(1); time.sleep(30)"],
+)
+def test_the_event_probe_keeps_its_time_limit(monkeypatch, script):
+    _as_windows(monkeypatch)
+    started = time.monotonic()
+    with pytest.raises((TimeoutError, subprocess.TimeoutExpired)):
+        start_failure.docker_events([sys.executable, "-c", script], timeout=1)
+    assert time.monotonic() - started < 10
+
+
+@pytest.mark.parametrize(
+    ("inputs", "settings"),
+    [
+        ({"port": 9000, "noDraft": False, "engine": None}, {}),
+        (
+            {"engine": "sglang", "maxContext": 8192, "noDraft": True, "noGate": True},
+            {"engine": "sglang", "maxContext": 8192, "noDraft": True, "noGate": True},
+        ),
+        ({"model": "other"}, None),
+        ({"apiKey": "<secret>"}, None),
+        ({"engine": "vllm"}, None),
+        ({"maxContext": True}, None),
+    ],
+)
+def test_server_logs_say_what_a_retry_must_repeat(failed_start, inputs, settings):
+    failed_start("out of memory", inputs=inputs)
+    assert _logs().get("failed_settings") == settings
+
+
+@pytest.mark.parametrize(("platform", "minimum"), [("strix", 32768), ("other", 256)])
+def test_server_logs_name_the_platforms_smallest_context(
+    failed_start, monkeypatch, platform, minimum
+):
+    from dreamference.hardware import gpu_platform
+
+    name = gpu_platform.PLATFORM_STRIX_HALO_LINUX if platform == "strix" else platform
+    monkeypatch.setattr(gpu_platform, "current_platform", lambda: name)
+    failed_start("out of memory")
+    assert _logs()["min_context"] == minimum
