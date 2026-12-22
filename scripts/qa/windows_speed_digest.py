@@ -11,7 +11,10 @@ never as a pass. A bar worse than the previous night by MORE than 5 % is flagged
 not (exact decimals, no float rounding). Reads stored files only. A missing file or a stored null leaves
 every bar UNMEASURED. Both the flat form above and the #313 record of scripts/decode_speed.py
 (``machine_id``, ``prompts_sha256``, bars ``ttft_long_s``, ``steady_tok_s``, ``concurrent_tok_s``
-as maps) are read; a map is compared on its largest key both nights share and the digest shows it.
+as maps) are read. The nightly input is the RAW #313 arm, not ``decode_speed.py --digest`` (its
+scalars drop the chosen rows): ``--prompt-tokens`` (default 32768) and ``--sessions`` (default 4)
+name the one row of each map, ``all`` for writing, read on BOTH nights and shown as ``[row N]``;
+a night without that row leaves the bar UNMEASURED.
 
 Usage: ``python3 scripts/qa/windows_speed_digest.py [--check] PREVIOUS.json CURRENT.json``;
 ``--check`` exits 1 when any bar is flagged. Standard library only.
@@ -69,17 +72,12 @@ def _mismatch(previous: dict[str, Any], current: dict[str, Any]) -> str | None:
     return None
 
 
-def _row_key(keys: set[str]) -> str:
-    """The row used from a #313 bar map: the largest numeric key (longest prompt, most sessions)."""
-    numeric = [k for k in keys if k.isdigit()]
-    return max(numeric, key=int) if numeric else sorted(keys)[0]
-
-
-def _pick(previous: dict[str, Any], current: dict[str, Any], bar: str):
+def _pick(previous: dict[str, Any], current: dict[str, Any], bar: str, select: dict[str, str]):
     """(old, new, row, reason): both numbers for a bar, from flat scalars or #313 bar maps.
 
     #313 maps (``ttft_long_s`` by prompt length, ``steady_tok_s`` as ``all``, ``concurrent_tok_s``
-    by session count) are compared on the largest key BOTH nights have.
+    by session count) are read at the ONE row ``select`` names for the bar, on both nights; a
+    night lacking that row leaves the bar UNMEASURED (no fallback to another row).
     """
     key = BARS[bar][3]
     values = []
@@ -90,16 +88,19 @@ def _pick(previous: dict[str, Any], current: dict[str, Any], bar: str):
     if isinstance(old, dict) or isinstance(new, dict):
         if not (isinstance(old, dict) and isinstance(new, dict)):
             return None, None, None, "bar shape differs between the reports"
-        common = {str(k) for k in old} & {str(k) for k in new}
-        if not common:
-            return None, None, None, "no row in common"
-        row = _row_key(common)
-        old, new = old.get(row), new.get(row)
+        row = select[bar]
+        absent = [n for n, m in (("previous", old), ("current", new)) if row not in map(str, m)]
+        if absent:
+            return None, None, row, f"row {row} missing in the {' and '.join(absent)} report"
+        old = next(v for k, v in old.items() if str(k) == row)
+        new = next(v for k, v in new.items() if str(k) == row)
         return _positive(old), _positive(new), row, None
     return _positive(old), _positive(new), None, None
 
 
-def compare(previous: object, current: object) -> list[dict[str, Any]]:
+def compare(
+    previous: object, current: object, prompt_tokens: str = "32768", sessions: str = "4"
+) -> list[dict[str, Any]]:
     """One row per bar: status ok|FLAG|UNMEASURED, change_percent (worse is positive), reason.
 
     A report that is not an object (a missing file, a stored null) leaves every bar UNMEASURED.
@@ -114,10 +115,11 @@ def compare(previous: object, current: object) -> list[dict[str, Any]]:
         previous, current = (r if isinstance(r, dict) else {} for r in (previous, current))
     else:
         mismatch = _mismatch(previous, current)
+    select = {"first_word_s": prompt_tokens, "writing_tps": "all", "sessions_tps": sessions}
     rows: list[dict[str, Any]] = []
     for key, (label, unit, higher_better, _) in BARS.items():
         row: dict[str, Any] = {"bar": key, "label": label, "unit": unit, "status": UNMEASURED}
-        old, new, which, why = _pick(previous, current, key)
+        old, new, which, why = _pick(previous, current, key, select)
         if unavailable:
             row["reason"] = "report unavailable: " + " and ".join(unavailable)
         elif mismatch:
@@ -146,10 +148,12 @@ def compare(previous: object, current: object) -> list[dict[str, Any]]:
     return rows
 
 
-def digest_line(previous: object, current: object) -> str:
+def digest_line(
+    previous: object, current: object, prompt_tokens: str = "32768", sessions: str = "4"
+) -> str:
     """The one nightly line: each bar with its change, or UNMEASURED and why."""
     parts = []
-    for row in compare(previous, current):
+    for row in compare(previous, current, prompt_tokens, sessions):
         if row["status"] == UNMEASURED:
             parts.append(f"{row['label']} UNMEASURED ({row['reason']})")
         else:
@@ -179,11 +183,14 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("previous", type=Path)
     parser.add_argument("current", type=Path)
+    parser.add_argument("--prompt-tokens", default="32768", help="long-prompt row of a #313 arm")
+    parser.add_argument("--sessions", default="4", help="session-count row of a #313 arm")
     parser.add_argument("--check", action="store_true", help="exit 1 when a bar is flagged")
     args = parser.parse_args(argv)
     previous, current = _load(args.previous), _load(args.current)
-    print(digest_line(previous, current))  # noqa: T201
-    flagged = any(r["status"] == FLAG for r in compare(previous, current))
+    print(digest_line(previous, current, args.prompt_tokens, args.sessions))  # noqa: T201
+    rows = compare(previous, current, args.prompt_tokens, args.sessions)
+    flagged = any(r["status"] == FLAG for r in rows)
     return 1 if (args.check and flagged) else 0
 
 
