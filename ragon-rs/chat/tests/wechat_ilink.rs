@@ -19,6 +19,7 @@ use axum::response::Response;
 use ragon_chat::agent::AgentCommand;
 use ragon_chat::agent::AgentHandle;
 use ragon_chat::bindings::Binding;
+use ragon_chat::bindings::Bindings;
 use ragon_chat::cli::Environment;
 use ragon_chat::cli::SupervisedDirs;
 use ragon_chat::cli::run_cli_supervised;
