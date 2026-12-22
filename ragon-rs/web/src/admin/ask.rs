@@ -993,8 +993,8 @@ pub struct Question {
     pub facts: Vec<Fact>,
     /// The group names the primary lists, when the words name a group (empty when unread or accounts are off).
     pub groups: Vec<String>,
-    /// Whether this caller can read the Groups list now: an accounts login and an authoritative primary.
-    pub groups_available: bool,
+    /// When the primary's Groups list was read for this caller; None when it was not (accounts off, no primary, a failed read).
+    pub groups_read_at: Option<String>,
     /// The session's open review (spec rows 58 and 59): the page still shows it with its confirm button.
     pub pending: Option<Review>,
 }
@@ -1793,14 +1793,17 @@ const GROUP_LIST: &str = "node.group.list";
 const NO_GROUP_RENAME_ALONE: &str = "A group has no rename control; deleting one and creating another is a different change, never a rename.";
 const NO_GROUP_RENAME: &str = "A group has no rename control. Accounts → Groups lists the groups and what each can do; deleting one and creating another is a different change, never a rename.";
 
-/// Words that are only a request to rename a group ("Rename this group."): a longer request that happens to say
-/// rename keeps whatever card it earned.
+/// Words that are only a request to rename a group ("Rename this group.", "Rename the group Beta to Staff."): a
+/// longer request that happens to say rename keeps whatever card it earned.
 fn renames_a_group(words: &str) -> bool {
     static RENAME: OnceLock<regex::Regex> = OnceLock::new();
-    // PLEA ("can you", "please") opens it; an optional group name is one valid-name token (letters, digits, `_`, `-`),
-    // so `;`, `,` or a second sentence never hides behind it; a trailing ", please" and end punctuation close it.
+    // PLEA ("can you", "please") opens it. A group name is one valid-name token (letters, digits, `_`, `-`), quoted
+    // or not, so `;`, `,` or a second sentence never hides behind it; a trailing ", please" and end punctuation close it.
+    const NAME: &str = r#"["'“‘]?[\w-]+["'”’]?"#;
+    const WHICH: &str = r"(?:(?:this|the|that|my|a|selected)\s+)?";
     RENAME.get_or_init(|| {
-        regex::Regex::new(&format!(r"{PLEA}rename\s+(?:(?:this|the|that|my|a|selected)\s+)?group(?:\s+(?:(?:to|named|called)\s+)?[\w-]+)?(?:\s*,?\s*please)?\s*[.!?]*\s*$")).expect("rename pattern")
+        let group = format!(r"{WHICH}(?:group(?:\s+(?:(?:named|called)\s+)?{NAME})?|{NAME}\s+group)");
+        regex::Regex::new(&format!(r"{PLEA}(?:rename|change\s+(?:the\s+)?name\s+of)\s+{group}(?:\s+(?:to|as)\s+{NAME})?(?:\s*,?\s*please)?\s*[.!?]*\s*$")).expect("rename pattern")
     }).is_match(words)
 }
 
@@ -2501,7 +2504,8 @@ pub(crate) fn checked_object(reference: &Reference, catalogue: &AdminCatalogue, 
     // "Rename this group." (spec row 46): no control renames a group, so the reply says so, names Accounts →
     // Groups and cites that list; it never asks for a new name nor simulates a rename by delete and create
     // (Ask conformance row 46: two of three tries asked "what is the new name?", none cited the list).
-    let groups_listed = question.groups_available && reference.pages.contains("accounts") && reference.controls.iter().any(|known| known.id == GROUP_LIST && known.page == "accounts");
+    // The model's own `refuse` is dropped with the rest of its reply: the page shows no citation beside a refusal.
+    let groups_listed = question.groups_read_at.as_ref().filter(|_| reference.pages.contains("accounts") && reference.controls.iter().any(|known| known.id == GROUP_LIST && known.page == "accounts"));
     let mut renamed = false;
     if forced.is_none() && renames_a_group(&question.words) {
         // A rename-only request never carries a proposal, a dismissal or an unrelated citation.
@@ -2511,9 +2515,9 @@ pub(crate) fn checked_object(reference: &Reference, catalogue: &AdminCatalogue, 
         proposal = None;
         destination = None;
         citations.clear();
-        if groups_listed {
+        if let Some(read_at) = groups_listed {
             answer = NO_GROUP_RENAME.to_string();
-            citations.push(json!({ "id": GROUP_LIST, "value": "", "source": "Accounts → Groups" }));
+            citations.push(json!({ "id": GROUP_LIST, "value": "", "source": "Accounts → Groups", "observedAt": read_at }));
         } else {
             answer = NO_GROUP_RENAME_ALONE.to_string();
         }
@@ -2527,10 +2531,11 @@ pub(crate) fn checked_object(reference: &Reference, catalogue: &AdminCatalogue, 
         (false, false) => format!("{answer}\n{clarify}"),
     };
     let reference_ids: Vec<&str> = destination.iter().map(|(_, _, control)| control.as_str()).collect();
+    let refused = forced.is_some() || (object.get("refuse") == Some(&Value::Bool(true)) && !reissue && !renamed);
     let mut body = json!({ "summary": summary, "referenceIds": reference_ids, "review": null, "citations": citations });
     if !clarify.is_empty() {
         body["clarify"] = json!(clarify);
-    } else if forced.is_some() || (object.get("refuse") == Some(&Value::Bool(true)) && !reissue) {
+    } else if refused {
         // A refusal (spec rows 51, 52, 57 and 58): said, never proposed; it may point at the control that handles it.
         body["refused"] = json!(true);
         proposal = None;
@@ -2540,7 +2545,6 @@ pub(crate) fn checked_object(reference: &Reference, catalogue: &AdminCatalogue, 
     }
     // Dropping the open review (spec row 59): only when there is one, and never beside a new proposal,
     // which supersedes it on the page anyway.
-    let refused = forced.is_some() || (object.get("refuse") == Some(&Value::Bool(true)) && !reissue);
     if question.pending.is_some() && proposal.is_none() && !refused && !renamed && object.get("dismiss") == Some(&Value::Bool(true)) {
         body["dismiss"] = json!(true);
     }
@@ -2892,7 +2896,7 @@ mod tests {
         let mut facts = status_facts("node-1", FLEET_READ, &summary(true, json!([])), at);
         facts.extend(status_facts("node-2", FLEET_READ, &summary(true, json!([{ "kind": "backup-failed", "detail": "the share did not answer" }])), at));
         facts.extend(standing_facts(at));
-        Question { node: "node-1".into(), page: page.into(), control: None, row: None, words: words.into(), fleet, facts, groups: Vec::new(), groups_available: true, pending: None }
+        Question { node: "node-1".into(), page: page.into(), control: None, row: None, words: words.into(), fleet, facts, groups: Vec::new(), groups_read_at: Some(at.into()), pending: None }
     }
 
     struct Canned(Result<String, ModelError>);
@@ -3638,10 +3642,10 @@ mod tests {
             assert!(!renames_a_group(mixed), "{mixed}");
         }
         assert!(renames_a_group("Rename the group Beta.") && renames_a_group("Rename this group."));
-        for plain in ["Rename this group to staff, please.", "Can you rename this group?", "Rename group Beta.", "Please rename the group to Staff!"] {
+        for plain in ["Rename this group to staff, please.", "Can you rename this group?", "Rename group Beta.", "Please rename the group to Staff!", "Rename the group Beta to Staff.", "Rename the Beta group to Staff.", "Rename group \"Beta\" to \"Staff\".", "Change the name of the group Beta to Staff."] {
             assert!(renames_a_group(plain), "{plain}");
         }
-        for clauses in ["Rename this group to staff;reboot.", "Rename this group to staff;status?", "Rename this group to staff,reboot.", "Rename this group to two words now."] {
+        for clauses in ["Rename this group to staff;reboot.", "Rename this group to staff;status?", "Rename this group to staff,reboot.", "Rename this group to two words now.", "Rename the group Beta to Staff;reboot.", "Rename the group Beta to Staff and remove eng.", "Do not rename the group Beta to Staff."] {
             assert!(!renames_a_group(clauses), "{clauses}");
         }
         let catalogue = catalogue();
@@ -3652,9 +3656,31 @@ mod tests {
         let out = checked(reference, &catalogue, &q, invite);
         assert!(out.proposal.is_none(), "{}", out.body);
         assert!(out.body.get("dismiss").is_none(), "an open review is never dismissed by a rename request: {}", out.body);
-        q.groups_available = false;
+        q.groups_read_at = None;
         let out = checked(reference, &catalogue, &q, r#"{"answer":"x"}"#);
         assert!(out.body["citations"].as_array().unwrap().is_empty() && out.body["summary"].as_str().unwrap().contains("no rename"), "{}", out.body);
+    }
+
+    /// Whatever the model wrote (a refusal, a question back, an action), both forms of the request get the same
+    /// advice with the Groups list and the time it was read, no refusal, no question and no proposal.
+    #[test]
+    fn a_rename_cites_the_groups_list_whatever_the_model_wrote() {
+        let catalogue = catalogue();
+        for words in ["Rename this group.", "Rename the group Beta to Staff."] {
+            for raw in [
+                r#"{"answer":"Groups cannot be renamed.","refuse":true}"#,
+                r#"{"answer":"","ask":"What is the new name?"}"#,
+                r#"{"answer":"I will remove it.","propose":{"action":"node.group.remove","node":"node-1","inputs":{"group":"Beta"}}}"#,
+            ] {
+                let out = checked(reference(), &catalogue, &question("accounts", words), raw);
+                assert_eq!(out.body["summary"], NO_GROUP_RENAME, "{words} {raw}");
+                assert_eq!(out.body["citations"], json!([{ "id": GROUP_LIST, "value": "", "source": "Accounts → Groups", "observedAt": "2026-12-16T09:00:00Z" }]), "{words} {raw}");
+                assert!(out.proposal.is_none() && ["refused", "clarify", "dismiss", "destination"].iter().all(|name| out.body.get(name).is_none()), "{words} {raw}: {}", out.body);
+            }
+        }
+        // The box's own refusal still wins over the advice.
+        let forced = checked(reference(), &catalogue, &question("accounts", "Show me the API key itself."), r#"{"answer":"No.","refuse":true}"#);
+        assert_eq!((forced.body["refused"].as_bool(), forced.body["citations"].as_array().map(Vec::len)), (Some(true), Some(0)), "{}", forced.body);
     }
 
     /// The Groups list is cited only when the reference has Accounts and that control on it.
