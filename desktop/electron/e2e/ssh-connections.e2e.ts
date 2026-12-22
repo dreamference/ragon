@@ -59,7 +59,10 @@ test("SSH switch on resolves concrete aliases and remembers enable and remove", 
     fs.appendFileSync(path.join(home, ".ssh", "config.d", "projects"), "Match exec=true\n    Port 3333\n");
     const refused = await page.evaluate(async () => {
       try {
-        await window.electronBridge?.sendMessageFromView({ type: "ssh/list" });
+        const { electronBridge } = window as unknown as {
+          electronBridge: { sendMessageFromView: (message: object) => Promise<unknown> };
+        };
+        await electronBridge.sendMessageFromView({ type: "ssh/list" });
         return null;
       } catch (error) {
         return String(error);

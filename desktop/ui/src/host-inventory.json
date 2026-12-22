@@ -322,6 +322,12 @@
   "recall/write": {
    "ide": "none"
   },
+  "ssh/list": {
+    "ide": "none"
+  },
+  "ssh/update": {
+    "ide": "none"
+  },
   "status/text": {
    "ide": "real"
   },

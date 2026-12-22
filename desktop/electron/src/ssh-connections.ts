@@ -74,7 +74,8 @@ async function snapshot(configDir: string, folder: string, userHome: string): Pr
       const keyword = directive[1].toLowerCase();
       if (keyword === "host") {
         for (const alias of words(directive[2])) {
-          if (ALIAS.test(alias)) aliases.add(alias.toLowerCase());
+          // OpenSSH matches Host patterns case-sensitively, so the written case is the alias.
+          if (ALIAS.test(alias)) aliases.add(alias);
         }
         if (aliases.size > MAX_ALIASES) throw new Error("SSH configuration has too many aliases.");
       } else if (keyword === "match" && words(directive[2]).some((arg) => /^!?exec(?:=|$)/i.test(arg))) {
@@ -138,12 +139,13 @@ export class SshConnections {
         throw error;
       });
       if (!source) return [];
-      const aliases = source.aliases.filter((alias) => choices[alias] !== "removed");
+      const chosen = (alias: string): unknown => (Object.hasOwn(choices, alias) ? choices[alias] : undefined);
+      const aliases = source.aliases.filter((alias) => chosen(alias) !== "removed");
       const connections: SshConnection[] = [];
       for (let start = 0; start < aliases.length; start += 8) {
         connections.push(...await Promise.all(aliases.slice(start, start + 8).map(async (alias) => ({
           alias,
-          enabled: choices[alias] === "enabled",
+          enabled: chosen(alias) === "enabled",
           endpoint: await resolve(source.root, alias),
         }))));
       }
@@ -158,6 +160,6 @@ export class SshConnections {
       throw new Error("Invalid SSH connection choice.");
     }
     const choices = this.prefs.read().sshConnections as Record<string, unknown>;
-    this.prefs.write({ sshConnections: { ...choices, [alias.toLowerCase()]: choice } });
+    this.prefs.write({ sshConnections: { ...choices, [alias]: choice } });
   }
 }
