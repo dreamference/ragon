@@ -219,6 +219,9 @@ jobs:
           Set-Location $env:RAGON_EXPORT
           cargo test --release -p ragon-launcher
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # `ragon server start|status|stop` and the restarts, the supervisor over its stand-in engine.
+          cargo test --release -p ragon-supervisor --test drills
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   # install.ps1, the air gap and the egress audit, from the build the ragon job uploaded, on GitHub's
   # runners: they need an administrator (the sandbox's accounts, the firewall rule, ETW), which the
