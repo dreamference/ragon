@@ -317,6 +317,51 @@ def test_soffice_missing_exit_and_message(desk):
     )
 
 
+@pytest.mark.parametrize(
+    ("platform", "layout"),
+    [
+        ("darwin", "desk/office/LibreOffice.app/Contents/MacOS/soffice"),
+        ("win32", "desk/office/program/soffice.exe"),
+        ("win32", "LocalAppData/Programs/LibreOffice/program/soffice.exe"),
+    ],
+)
+@pytest.mark.parametrize(
+    "config",
+    [
+        None,
+        "[features]\ndesk_office = false\n",
+        '[features]\ndesk_office = "true"\n',
+        "[features]\ndesk_office = true\n[",
+        "[features]\ndesk_office = true\n",
+    ],
+)
+def test_soffice_discovers_opt_in_layouts(desk, monkeypatch, platform, layout, config):
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+    namespace = runpy.run_path(str(desk.root / "bin" / "desk_tool.py"))
+    office_command = namespace["office_command"]
+    monkeypatch.setitem(office_command.__globals__, "WINDOWS", platform == "win32")
+    monkeypatch.setattr(sys, "platform", platform)
+    monkeypatch.setenv("HOME", desk.env["HOME"])
+    monkeypatch.setenv("PATH", str(desk.native))
+    monkeypatch.setenv("LOCALAPPDATA", str(desk.root.parent / "LocalAppData"))
+    monkeypatch.delenv("ProgramFiles", raising=False)
+    monkeypatch.delenv("ProgramFiles(x86)", raising=False)
+    is_file = Path.is_file
+    monkeypatch.setattr(
+        Path, "is_file", lambda path: not path.is_relative_to("/Applications") and is_file(path)
+    )
+
+    if config is not None:
+        (desk.root.parent / "config.toml").write_text(config, encoding="utf-8")
+    program = desk.root.parent / layout
+    program.mkdir(parents=True)
+    assert office_command() is None
+    program.rmdir()
+    _executable(program, "")
+    expected = program if config == "[features]\ndesk_office = true\n" else None
+    assert office_command() == expected
+
+
 def test_soffice_uses_private_profile_and_forwards_status(desk):
     desk.host_tool(
         "soffice",
