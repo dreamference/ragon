@@ -209,6 +209,12 @@ const skills = [
   { name: "night-shift", description: "Queue a task for tonight", path: "/skills/night-shift/SKILL.md", scope: "user", enabled: true, pluginId: null },
   { name: "slides", description: "Make a slide deck from notes", path: "/home/u/.ragon/skills/from-otheragent/slides/SKILL.md", scope: "user", enabled: true, pluginId: null },
 ];
+const remoteFixture = process.env.RAGON_STAND_IN_REMOTE_SESSIONS;
+const remoteStatus = () => ({
+  status: process.env.CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED !== "1" &&
+    fs.existsSync(remoteFixture + ".enabled") ? "connected" : "disabled",
+  serverName: "Desktop", installationId: "fixture-installation", environmentId: "env_fixture",
+});
 require("readline").createInterface({ input: process.stdin }).on("line", (line) => {
   fs.appendFileSync(log, line + "\\n");
   const m = JSON.parse(line);
@@ -216,6 +222,29 @@ require("readline").createInterface({ input: process.stdin }).on("line", (line) 
   const p = m.params || {};
   const answer = (result) => say({ id: m.id, result });
   switch (m.method) {
+    case "remoteControl/status/read": return answer(remoteStatus());
+    case "remoteControl/enable":
+      if (process.env.RAGON_DESKTOP_REMOTE !== "1") {
+        return say({ id: m.id, error: { code: -32600, message: "Desktop relay path is missing" } });
+      }
+      fs.writeFileSync(remoteFixture + ".enabled", "");
+      return answer(remoteStatus());
+    case "remoteControl/disable":
+      fs.rmSync(remoteFixture + ".enabled", { force: true });
+      return answer(remoteStatus());
+    case "remoteControl/pairing/start":
+      return answer({ manualPairingCode: "ABCD-EFGH", environmentId: "env_fixture", expiresAt: Math.floor(Date.now() / 1000) + 60 });
+    case "remoteControl/pairing/status":
+      return answer({ claimed: fs.existsSync(remoteFixture + ".paired") });
+    case "remoteControl/client/list":
+      return answer({ data: fs.existsSync(remoteFixture + ".paired")
+        ? [{ clientId: "cli_fixture", displayName: "Second device" }] : [], nextCursor: null });
+    case "remoteControl/client/revoke":
+      if (p.clientId !== "cli_fixture" || p.environmentId !== "env_fixture") {
+        return say({ id: m.id, error: { code: -32600, message: "Invalid device" } });
+      }
+      fs.rmSync(remoteFixture + ".paired", { force: true });
+      return answer({});
     case "account/ragon/signIn": {
       const fixture = ${JSON.stringify(path.join(home, "account-sign-in.json"))};
       if (!fs.existsSync(fixture)) return say({ id: m.id, error: { code: -32001, message: "No fixture account" } });

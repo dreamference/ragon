@@ -11,6 +11,7 @@ import { DesktopLanguageSetting, desktopLabel, useDesktopText } from "./i18n/des
 import type { AdminLocale } from "./i18n";
 import * as bridge from "./bridge";
 import { Icon } from "./icons";
+import { RemoteSessions } from "./RemoteSessions";
 import { chordOf, conflicts, keyLabel, KEYMAP, shortcutLabel, type KeyAction } from "./keymap";
 import { boardOn } from "./board";
 import { cleanAppearance, READABLE_FONT, type Appearance, type AppearanceColours, type Prefs } from "./prefs";
@@ -740,6 +741,7 @@ function ConnectionsPage({ notice, prefs, onChange }: SettingsProps) {
       {awakeAvailable ? <SwitchRow title="Keep computer awake"
         note="Keeps this computer available for remote connections while Ragon is running and plugged in."
         checked={prefs.keepRemoteAwake} onChange={(value) => onChange({ keepRemoteAwake: value })} /> : null}
+      <RemoteSessions />
       <NodePage notice={notice} />
       <StatusBlock kind="devices" title="Pairing and remote access" notice={notice}
         note="A phone or another computer signs in to this machine's web page by a pairing code, and each pairing can be revoked. A node somewhere else on the internet joins with a remote code."
