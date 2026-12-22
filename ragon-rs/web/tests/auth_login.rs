@@ -863,10 +863,8 @@ async fn handed_over_and_refreshed(tag: &str, times: u64) -> (Arc<Server>, Arc<R
 }
 
 /// The accounts service owns the reuse rule, so every browser refresh route sends it the token the
-/// browser presented, never the newer one the app-server's refreshes left in the session (only a
-/// browser whose last answer was withheld gets on with that one:
-/// `an_outage_of_the_account_check_withholds_the_token_and_signs_nobody_out`). Within the 30 seconds
-/// the spent token passes.
+/// browser presented, never the newer one the app-server's refreshes left in the session. Within
+/// the 30 seconds the spent token passes.
 #[tokio::test]
 async fn a_browsers_spent_token_passes_within_the_grace() {
     for (tag, uri, request) in refresh_routes("rt1") {
@@ -926,40 +924,34 @@ async fn a_token_the_browser_held_before_is_refused_on_every_route() {
 }
 
 /// While the account of a new token cannot be asked, no route tells the browser that token, and the
-/// session keeps it. The browser asks again with the token it has and gets on as soon as the check
-/// works: at once, later than the service's 30 seconds, and after the app-server renewed in between.
+/// session keeps it. The browser asks again with the token it has: within the service's 30 seconds it
+/// gets on as soon as the check works. Later the token goes out as it is and the service refuses it.
 #[tokio::test]
-async fn an_outage_of_the_account_check_withholds_the_token_and_signs_nobody_out() {
-    for (seconds, app_server_renews) in [(0, false), (31, false), (31, true)] {
+async fn an_outage_of_the_account_check_withholds_the_token_from_the_browser() {
+    for (seconds, passes) in [(15, true), (16, false)] {
         for (tag, uri, request) in refresh_routes("rt1") {
-            let said = format!("{uri} after {seconds} s, renewed between: {app_server_renews}");
-            let (server, rotation, _dir) = handed_over_and_refreshed(&format!("outage-{seconds}-{app_server_renews}-{tag}"), 0).await;
+            let said = format!("{uri}, {seconds} s between the tries");
+            let (server, rotation, _dir) = handed_over_and_refreshed(&format!("outage-{seconds}-{tag}"), 0).await;
             *rotation.profile.lock().unwrap() = (503, 7);
             for _ in 0..2 {
                 let (status, body) = call(&server, post_json(uri, None, request.clone())).await;
                 assert_eq!(status, StatusCode::BAD_GATEWAY, "{said}: {body}");
                 assert!(body.contains("accounts_unavailable"), "{said}: {body}");
-                assert!(!["access_token", "refresh_token", "at2", "at3", "rt2", "rt3"].iter().any(|t| body.contains(t)), "{said}: {body}");
+                assert!(!["access_token", "refresh_token", "at2", "rt2"].iter().any(|t| body.contains(t)), "{said}: {body}");
                 assert!(server.login.has_session(), "{said}");
                 rotation.now.fetch_add(seconds, Ordering::Relaxed);
             }
             *rotation.profile.lock().unwrap() = (200, 7);
-            if app_server_renews {
-                assert_eq!(server.login.refresh_answer(json!(1)).await["result"]["accessToken"], "at4", "{said}");
-                rotation.now.fetch_add(seconds, Ordering::Relaxed);
-            }
-            let (status, body) = call(&server, post_json(uri, None, request.clone())).await;
-            assert_eq!(status, StatusCode::OK, "{said}: {body}");
-            let new = if app_server_renews { 5 } else { 4 };
-            let set: Value = serde_json::from_str(&body).unwrap();
-            assert_eq!((set["access_token"].as_str(), set["refresh_token"].as_str()), (Some(format!("at{new}").as_str()), Some(format!("rt{new}").as_str())), "{said}");
-            // The browser has its token now: the session and the browser go on, and the spent one
-            // goes out as itself again.
-            assert_eq!(server.login.refresh_answer(json!(2)).await["result"]["accessToken"], format!("at{}", new + 1), "{said}");
-            rotation.now.fetch_add(31, Ordering::Relaxed);
             let (status, body) = call(&server, post_json(uri, None, request)).await;
-            assert_eq!(status, StatusCode::BAD_REQUEST, "{said}: {body}");
-            assert_eq!(rotation.sent().last().map(String::as_str), Some("rt1"), "{said}");
+            assert_eq!(rotation.sent(), ["rt1", "rt1", "rt1"], "{said}: the session's token went out for the browser's");
+            if passes {
+                assert_eq!(status, StatusCode::OK, "{said}: {body}");
+                assert!(body.contains("at2") && body.contains("rt2"), "{said}: {body}");
+                assert_eq!(server.login.refresh_answer(json!(1)).await["result"]["accessToken"], "at3", "{said}: the session goes on");
+            } else {
+                assert_eq!(status, StatusCode::BAD_REQUEST, "{said}: {body}");
+                assert!(!body.contains("access_token"), "{said}: {body}");
+            }
         }
     }
 }
