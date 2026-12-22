@@ -382,8 +382,10 @@ class ModelGateAuth:
         status, body = await self.fetch("/oauth/userinfo", bearer)
         user: dict[str, Any] | None = None
         if status == HTTP_OK and isinstance(body, dict):
-            name = body.get("preferred_username") or body.get("email") or body.get("name")
-            user = {"name": str(name or body.get("sub") or "?"), "claims": claims}
+            subject = body.get("sub")
+            if isinstance(subject, str) and subject.strip() and subject.isprintable():
+                name = body.get("preferred_username") or body.get("email") or body.get("name")
+                user = {"name": str(name or subject), "sub": subject, "claims": claims}
         elif status != HTTP_UNAUTHORIZED:
             raise OSError(f"accounts service answered {status}")
         if keep:
@@ -411,7 +413,7 @@ class ModelGateAuth:
 
         Returns:
             dict[str, Any]: `verdict` (`serve` or `refuse`), `user` (a name, `-` for none), and
-            for a refusal `body` and `status`.
+            `sub` for a validated credential, or `body` and `status` for a refusal.
         """
         if not self.gated(method, path):
             return {"verdict": SERVE, "user": None, "credentialed": False}
@@ -437,7 +439,7 @@ class ModelGateAuth:
         claims = user["claims"]
         if claims is not None and not self.headers_match(claims, headers):
             return self.refusal(401, INVALID_BODY)
-        return {"verdict": SERVE, "user": user["name"], "credentialed": True}
+        return {"verdict": SERVE, "user": user["name"], "sub": user["sub"], "credentialed": True}
 
     @classmethod
     def refusal(cls, status: int, body: dict[str, Any]) -> dict[str, Any]:

@@ -591,25 +591,22 @@ class ModelGateService:
         return method, path, headers
 
     @classmethod
-    def scope_head(cls, head: bytes, user: str, credentialed: bool = True) -> bytes:
+    def scope_head(cls, head: bytes, subject: str | None) -> bytes:
         """Binds the forwarded `X-Ragon-Share-Scope` to the authenticated caller.
 
         The client's value (which only separates one caller's repositories) is hashed together
         with the caller's identity, so two callers never share a scope whatever they send, and a
         header a caller forges cannot name another caller's scope. A request with no credential
-        (`user` is `-`, or empty for a route that is not checked) keeps the client's header as it
-        came. Neither the identity nor the client's value is logged.
+        keeps the client's header as it came. Neither the identity nor the client's value is logged.
 
         Args:
             head: The request line and headers, ending with an empty line.
-            user: The name `authenticate` answered with.
-            credentialed: Whether a credential was validated; decided from the check's outcome,
-                never from the name, because `-` is also a legal account name.
+            subject: The immutable userinfo subject, or None without a validated credential.
 
         Returns:
             bytes: The head with one scope header derived from the caller, or `head` unchanged.
         """
-        if not credentialed:
+        if subject is None:
             return head
         name = SHARE_SCOPE_HEADER.lower().encode("ascii")
         lines = head.split(b"\r\n")
@@ -620,7 +617,8 @@ class ModelGateService:
                 client = client or line.partition(b":")[2].strip()
             elif line:
                 kept.append(line)
-        material = b"\0".join([b"ragon-gate-scope", user.encode("utf-8", "replace"), client])
+        # Separate new subjects from name-based entries still cached on upgrade.
+        material = b"\0".join([b"ragon-gate-sub-scope", subject.encode("utf-8"), client])
         scope = hashlib.sha256(material).hexdigest()[:SCOPE_LEN]
         kept.append(f"{SHARE_SCOPE_HEADER}: {scope}".encode("ascii"))
         return b"\r\n".join([*kept, b"", b""])
@@ -2195,8 +2193,8 @@ class ModelGateService:
         )
         if answer is None:
             return None
-        user, credentialed = answer
-        head = self.scope_head(head, user, credentialed)
+        user, subject = answer
+        head = self.scope_head(head, subject)
         forward = await self.adapter_request(reader, writer, (method, path, head), framing)
         if forward is None:
             return None
@@ -2209,16 +2207,15 @@ class ModelGateService:
         request: tuple[str, str, str, bytes, list[tuple[bytes, bytes]]],
         framing: tuple[str, int],
         expects_continue: bool,
-    ) -> tuple[str, bool] | None:
+    ) -> tuple[str, str | None] | None:
         """Runs the credential check (§10); a refusal is answered here (401, body drained first).
 
         The check happens once, before the request goes on: a response already streaming is never
         cut when its credential is revoked later.
 
         Returns:
-            tuple[str, bool] | None: The user's name (`-` when the request had no credential, an
-            empty string for a route that is not checked) and whether a credential was validated,
-            or None when the request was answered here.
+            tuple | None: The display name and authenticated account subject. The subject is
+            None for open routes and requests without credentials. A refusal returns None.
         """
         method, path, peer_address, head, headers = request
         outcome = await self.auth.check(head, method, path, headers)
@@ -2247,7 +2244,7 @@ class ModelGateService:
             return None
         user = outcome["user"]
         if user is None:
-            return "", False
+            return "", None
         credentialed = bool(outcome.get("credentialed"))
         kind = self.auth.client_kind(headers)
         if not credentialed:
@@ -2258,7 +2255,7 @@ class ModelGateService:
             )
         else:
             self.log(f"request user={user} kind={kind} {method} {path}")
-        return str(user), credentialed
+        return str(user), outcome["sub"] if credentialed else None
 
     async def divert(
         self,
