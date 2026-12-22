@@ -53,7 +53,7 @@ mod bound_record {
     }
 
     fn installed(url: &str, ca: &str) -> Setup {
-        Setup { installed: true, url: url.into(), ca_file: ca.into(), paired: true }
+        Setup { installed: true, url: url.into(), ca_file: ca.into(), pair: Some("pair-1".into()) }
     }
 
     fn env() -> ragon_advise::Env {
@@ -91,14 +91,17 @@ mod bound_record {
         assert_eq!(current.url.as_deref(), Some(local.url.as_str()));
 
         let mut unverified = env();
-        let unverified_setup = Setup { paired: false, ..local };
+        let unverified_setup = Setup { pair: None, ..local };
         bind_record(&mut unverified, &unverified_setup, None, || panic!("an unverified setup does not browse"));
         assert!(!unverified.set_up && !unverified.paired && unverified.url.is_none());
     }
 
     fn install_loopback(dir: &Path, url: &str) {
+        install_with_peer(dir, url, b"ssh-ed25519 fixture peer key");
+    }
+
+    fn install_with_peer(dir: &Path, url: &str, peer_key: &[u8]) {
         let key = b"fixture local key";
-        let peer_key = b"ssh-ed25519 fixture peer key";
         std::fs::write(dir.join("link.key"), key).unwrap();
         std::fs::write(dir.join("link.peers"), peer_key).unwrap();
         let digest = setup::binding_digest("peer", url, "", b"", key, peer_key);
@@ -132,9 +135,43 @@ mod bound_record {
     #[test]
     fn status_names_the_advisor_set_up_on_this_box() {
         let local = installed("http://127.0.0.1:8730", "");
-        let text = status(&env(), &local, None, || panic!("the advisor of this box is not browsed for"));
-        assert!(text.contains("advisor node: this box") && text.contains("ragon-admin advisor setup"), "{text}");
-        assert!(text.contains("a session consults it"), "{text}");
+        for airgap in [false, true] {
+            let mut env = env();
+            env.airgap = airgap;
+            let text = status(&env, &local, None, || panic!("the advisor of this box is not browsed for"));
+            assert!(text.contains("advisor node: this box") && text.contains("ragon-admin advisor setup"), "{text}");
+            assert!(text.contains("a session consults it"), "{text}");
+        }
+    }
+
+    #[test]
+    fn status_without_a_setup_does_not_promise_that_a_session_consults_a_node() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut off = Env::new(dir.path());
+        off.set_up = false;
+        let found = || Discovery { paired: vec![PairedAdvisor { advert: advert("box-a", "box-a.test"), pin: PathBuf::from("/pins/box-a/ca.pem") }], unpaired: Vec::new() };
+        let text = status(&off, &Setup::default(), None, found);
+        assert!(text.contains("advisor node: box-a"), "{text}");
+        assert!(text.contains("a session does not consult it") && text.contains("ragon-admin advisor setup"), "{text}");
+        assert!(!text.contains("a session consults it"), "{text}");
+    }
+
+    #[test]
+    fn the_advise_child_rejects_another_peer_set_up_at_the_same_address() {
+        let dir = tempfile::tempdir().unwrap();
+        // SAFETY: this test runs in its own process and has no worker threads.
+        unsafe { std::env::set_var("RAGON_ADVISOR_STATE_DIR", dir.path()) };
+        let url = "http://127.0.0.1:8730";
+        install_loopback(dir.path(), url);
+        export_setup_env_for(Some("exec"));
+        assert!(Env::from_process().set_up);
+
+        install_with_peer(dir.path(), url, b"ssh-ed25519 another peer key");
+        export_setup_env_for(Some("advise"));
+        assert!(!Env::from_process().set_up, "the session was started under the earlier pairing");
+
+        export_setup_env_for(Some("exec"));
+        assert!(Env::from_process().set_up, "a new session takes the new pairing");
     }
 
     #[test]

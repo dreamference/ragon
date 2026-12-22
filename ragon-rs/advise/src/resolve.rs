@@ -151,12 +151,25 @@ pub fn status_with(resolved: Option<&Resolved>, level: Level, suggestion: Option
 
 /// The status without a look at the network, which air-gap `on` asks for: the node remembered from the
 /// last session, which was paired when it was remembered, and a line that says it was not looked for.
-pub fn status_unsearched(remembered: Option<&str>, level: Level) -> String {
+/// `set_up` is whether this box has a setup of its own, without which its hooks ask nobody.
+pub fn status_unsearched(remembered: Option<&str>, level: Level, set_up: bool) -> String {
     let resolved = remembered.map(|name| Resolved {
         peer: Peer { name: name.to_string(), url: String::new(), advisor: true },
         source: Source::Remembered,
     });
-    format!("{}\nairgapped is on: the local network was not searched for nodes", status(resolved.as_ref(), level))
+    let known = if set_up { status(resolved.as_ref(), level) } else { status_not_set_up(resolved.as_ref(), level, None) };
+    format!("{known}\nairgapped is on: the local network was not searched for nodes")
+}
+
+/// [`status_with`] for a box without a setup of its own: its hooks ask nobody, also when a node resolves.
+pub fn status_not_set_up(resolved: Option<&Resolved>, level: Level, suggestion: Option<&Peer>) -> String {
+    let Some(found) = resolved else { return status_with(None, level, suggestion) };
+    [
+        format!("advisor node: {} ({})", found.peer.name, found.source.label()),
+        format!("level: {} (moot: the advisor is not set up on this box)", level_name(level)),
+        "a session does not consult it; set it up with ragon-admin advisor setup".to_string(),
+    ]
+    .join("\n")
 }
 
 /// The one-line status message of a consult (section 3.1).

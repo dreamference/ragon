@@ -148,7 +148,7 @@ pub fn bind_record(env: &mut ragon_advise::Env, setup: &ragon_advise::setup::Set
     env.paired = false;
     env.ca_file = None;
     env.url = None;
-    env.set_up = env.set_up && setup.installed && setup.paired;
+    env.set_up = env.set_up && setup.installed && setup.pair.is_some();
     if !env.set_up {
         return;
     }
@@ -167,8 +167,9 @@ pub fn bind_record(env: &mut ragon_advise::Env, setup: &ragon_advise::setup::Set
     }
 }
 
-/// `ragon advise --status`: the resolved advisor node and the level. `RAGON_ADVISOR_NODE` is the
-/// user's `advisor.node`, which the launcher exports; the level is the one `Env` carries.
+/// `ragon advise --status`: the resolved advisor node, the level and whether a session here asks it.
+/// `RAGON_ADVISOR_NODE` is the user's `advisor.node`, which the launcher exports; the level is the
+/// one `Env` carries.
 ///
 /// The Advisor set up on this box comes first; it needs no look at the network. At air-gap `on` it
 /// never browses: a browse is multicast DNS, and the desktop app runs this command by itself for its
@@ -180,7 +181,7 @@ pub fn status(env: &ragon_advise::Env, setup: &ragon_advise::setup::Setup, confi
         return resolve::status(Some(&resolve::Resolved { peer, source: Source::Setup }), env.level);
     }
     if env.airgap {
-        return resolve::status_unsearched(resolve::recall(&env.home).as_deref(), env.level);
+        return resolve::status_unsearched(resolve::recall(&env.home).as_deref(), env.level, env.set_up);
     }
     let found = discover();
     let resolved = resolve_and_remember(&found, env, config).map(|(resolved, _)| resolved);
@@ -189,6 +190,10 @@ pub fn status(env: &ragon_advise::Env, setup: &ragon_advise::setup::Setup, confi
     } else {
         None
     };
+    // A node that resolves is only available: a hook asks the one this box's own setup recorded.
+    if !env.set_up {
+        return resolve::status_not_set_up(resolved.as_ref(), env.level, suggestion.as_ref());
+    }
     resolve::status_with(resolved.as_ref(), env.level, suggestion.as_ref())
 }
 
@@ -249,7 +254,7 @@ mod tests {
             installed: true,
             url: "https://two.invalid:9443".into(),
             ca_file: home.path().join("device-b.pem").to_string_lossy().into_owned(),
-            paired: true,
+            pair: Some("pair-1".into()),
         };
         bind_record(&mut env, &setup, None, || found);
 
