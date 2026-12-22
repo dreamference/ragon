@@ -323,21 +323,10 @@ impl Login {
         told
     }
 
-    /// The refresh token to send for a browser's refresh. Refresh tokens rotate on use: when the
-    /// app-server's refresh already moved the session past the token the browser holds, the
-    /// session's current one goes instead. Only the exact token the browser was last given is
-    /// replaced; any other (an old or stolen one) goes through as it is, so the accounts service
-    /// applies its reuse rule to it.
-    pub fn current_refresh(&self, presented: &str) -> String {
-        let held = self.handoff.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        match held.as_ref() {
-            Some(held) if held.browser_refresh == presented => held.refresh_token.clone(),
-            _ => presented.to_string(),
-        }
-    }
-
     /// Notes the refresh token a browser was just answered with (what it holds from now on), when
-    /// `presented` was the one it held.
+    /// `presented` was the one it held. A browser's refresh always goes to the accounts service
+    /// with the token the browser presented, never the session's newer one, so the service's reuse
+    /// rule holds for it: a spent token is good for 30 seconds only.
     pub fn browser_answered(&self, presented: &str, answer: &Value) {
         let Some(new) = answer.get("refresh_token").and_then(Value::as_str).filter(|t| !t.is_empty()) else { return };
         let mut held = self.handoff.lock().unwrap_or_else(std::sync::PoisonError::into_inner);

@@ -551,10 +551,9 @@ pub(super) async fn pre_admit(
                     "refresh_token is required.",
                 );
             };
-            let sent = server.login.current_refresh(refresh);
             let encoded = web_login::form_encode(&[
                 ("grant_type", "refresh_token"),
-                ("refresh_token", sent.as_str()),
+                ("refresh_token", refresh),
                 ("client_id", web_login::CLIENT_ID),
             ]);
             let ct = HeaderValue::from_static("application/x-www-form-urlencoded");
@@ -1003,7 +1002,7 @@ async fn account_surface(
                     presented = Some(rt.to_string());
                     web_login::form_encode(&[
                         ("grant_type", "refresh_token"),
-                        ("refresh_token", server.login.current_refresh(rt).as_str()),
+                        ("refresh_token", rt),
                         ("client_id", web_login::CLIENT_ID),
                     ])
                 }

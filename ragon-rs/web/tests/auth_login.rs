@@ -776,18 +776,6 @@ async fn signin_script_and_v1_access_routes_sign_in_refresh_attach_and_approve_d
     assert_eq!(serde_json::from_str::<Value>(&body_out).unwrap()["state"], "signed_out");
 }
 
-#[tokio::test]
-async fn a_browser_refresh_with_a_token_the_app_server_replaced_gets_the_successor() {
-    let (server, _dir) = server_for("browser-after-app-server").await;
-    let (status, _) = call(&server, post_json("/api/auth/session", Some("at1"), json!({ "refresh_token": "rt1" }))).await;
-    assert_eq!(status, StatusCode::OK);
-    // The app-server's refresh rotates rt1 to rt2; the browser still holds rt1.
-    assert_eq!(server.login.refresh_answer(json!(1)).await["result"]["accessToken"], "at2");
-    let (status, body) = call(&server, post_json("/api/auth/refresh", None, json!({ "refresh_token": "rt1" }))).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert!(body.contains("rt3"), "the browser is brought to the current token: {body}");
-}
-
 async fn handed_over_and_refreshed_twice(tag: &str) -> Arc<Server> {
     let (server, dir) = server_for(tag).await;
     std::mem::forget(dir);
@@ -798,33 +786,23 @@ async fn handed_over_and_refreshed_twice(tag: &str) -> Arc<Server> {
     server
 }
 
+/// The accounts service owns the reuse rule (a spent refresh token is good for 30 seconds, after
+/// that it ends the session): every browser refresh route sends it the token the browser presented,
+/// never the newer one the app-server's refreshes left in the session.
 #[tokio::test]
-async fn a_browser_that_missed_two_app_server_refreshes_is_brought_to_the_current_token() {
-    let server = handed_over_and_refreshed_twice("browser-after-two").await;
-    let (status, body) = call(&server, post_json("/api/auth/refresh", None, json!({ "refresh_token": "rt1" }))).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert!(body.contains("rt4"), "{body}");
-}
-
-#[tokio::test]
-async fn the_v1_refresh_routes_bring_the_browser_to_the_current_token_too() {
-    let server = handed_over_and_refreshed_twice("v1-after-two").await;
-    let (status, body) = call(&server, post_json("/api/admin/v1/access/refresh", None, json!({ "refresh_token": "rt1" }))).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert!(body.contains("rt4"), "{body}");
-}
-
-#[tokio::test]
-async fn a_token_the_browser_no_longer_holds_is_never_replaced_by_the_sessions() {
-    let server = handed_over_and_refreshed_twice("stolen-old").await;
-    // Not the token the browser holds (rt1): the accounts service sees it as it is.
-    let (status, _) = call(&server, post_json("/api/auth/refresh", None, json!({ "refresh_token": "rt0" }))).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    // The browser refreshes: rt1 is answered with rt4 and is the held token no longer.
-    let (status, _) = call(&server, post_json("/api/auth/refresh", None, json!({ "refresh_token": "rt1" }))).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(server.login.current_refresh("rt1"), "rt1", "a replay of the replaced token goes through unchanged");
-    assert_eq!(server.login.current_refresh("rt4"), "rt4");
+async fn a_browser_refresh_reaches_the_accounts_service_with_the_token_it_presented() {
+    let routes = [
+        ("spent-page", "/api/auth/refresh", json!({ "refresh_token": "rt1" })),
+        ("spent-access", "/api/admin/v1/access/refresh", json!({ "refresh_token": "rt1" })),
+        ("spent-account", "/api/admin/v1/account/token", json!({ "grant_type": "refresh_token", "refresh_token": "rt1" })),
+    ];
+    for (tag, uri, request) in routes {
+        let server = handed_over_and_refreshed_twice(tag).await;
+        let (status, body) = call(&server, post_json(uri, None, request)).await;
+        assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+        // The stand-in answers rt1 with rt2, and the session's own rt3 with rt4.
+        assert!(body.contains("rt2") && !body.contains("rt4"), "{uri}: the session's token went out for the browser's: {body}");
+    }
 }
 
 #[tokio::test]
