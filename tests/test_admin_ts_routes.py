@@ -48,8 +48,9 @@ def test_the_production_builder_emits_registered_wire_addresses_and_bodyless_del
     found = shutil.which("node")
     assert found is not None
     node = str(Path(found).resolve())
+    supports_typescript = "typeof require('node:module').stripTypeScriptTypes === 'function'"
     support = subprocess.run(
-        [node, "-e", "process.exit(typeof require('node:module').stripTypeScriptTypes === 'function' ? 0 : 1)"],
+        [node, "-e", f"process.exit({supports_typescript} ? 0 : 1)"],
         capture_output=True,
         check=False,
     )
