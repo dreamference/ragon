@@ -1538,6 +1538,18 @@ pub struct MdnsBrowser;
 
 impl Browser for MdnsBrowser {
     fn browse(&self, wanted: Option<&Node>) -> Vec<Advert> {
+        self.browse_inner(wanted, None)
+    }
+}
+
+impl MdnsBrowser {
+    /// Collect every web endpoint claiming this ID through the targeted browse deadline.
+    /// A DNS-SD answer alone cannot shorten the search for an authenticated primary.
+    pub(crate) fn primary_web_candidates(&self, node_id: &str) -> Vec<Advert> {
+        self.browse_inner(None, Some(node_id))
+    }
+
+    fn browse_inner(&self, wanted: Option<&Node>, primary_id: Option<&str>) -> Vec<Advert> {
         let Ok(daemon) = mdns_sd::ServiceDaemon::new() else {
             return Vec::new();
         };
@@ -1545,7 +1557,8 @@ impl Browser for MdnsBrowser {
             let _ = daemon.shutdown();
             return Vec::new();
         };
-        let deadline = Instant::now() + browse_timeout(wanted);
+        let timeout = if primary_id.is_some() { WANTED_TIMEOUT } else { browse_timeout(wanted) };
+        let deadline = Instant::now() + timeout;
         let mut settle: Option<Instant> = None;
         let mut found: Vec<Advert> = Vec::new();
         loop {
@@ -1572,7 +1585,13 @@ impl Browser for MdnsBrowser {
                         continue;
                     };
                     advert.dns_host = service.host;
-                    merge(&mut found, advert);
+                    if let Some(id) = primary_id {
+                        if advert.node.node == id && advert.node.web_port.is_some() {
+                            merge(&mut found, advert, true);
+                        }
+                        continue;
+                    }
+                    merge(&mut found, advert, false);
                     match after_answer(wanted, &found) {
                         Listen::Stop => break,
                         Listen::Settle => {
@@ -1707,8 +1726,13 @@ pub fn usable_addresses(addresses: &[IpAddr]) -> Vec<IpAddr> {
 /// arrive per interface and per address family, and one node must be one row, at its best address.
 /// One node is one instance name (its host name, on every interface) with one id: another name
 /// claiming the same id stays a row of its own, so that [`resolve`] sees two claimants.
-fn merge(found: &mut Vec<Advert>, advert: Advert) {
-    let same = |other: &Advert| other.node.name == advert.node.name && other.node.node == advert.node.node;
+fn merge(found: &mut Vec<Advert>, advert: Advert, preserve_web_endpoints: bool) {
+    let same = |other: &Advert| {
+        other.node.name == advert.node.name
+            && other.node.node == advert.node.node
+            && (!preserve_web_endpoints
+                || (other.dns_host.eq_ignore_ascii_case(&advert.dns_host) && other.node.web_port == advert.node.web_port))
+    };
     match found.iter_mut().find(|other| same(other)) {
         None => found.push(advert),
         Some(existing) => {
@@ -2435,13 +2459,36 @@ mod tests {
     #[test]
     fn one_node_seen_on_several_interfaces_is_one_row_with_its_best_address() {
         let mut found = Vec::new();
-        merge(&mut found, advert("spark-1", "1111", "fd00::2"));
-        merge(&mut found, advert("spark-1", "1111", "192.168.50.105"));
-        merge(&mut found, advert("spark-1", "1111", "fd00::2"));
-        merge(&mut found, advert("spark-2", "2222", "192.168.50.106"));
+        merge(&mut found, advert("spark-1", "1111", "fd00::2"), false);
+        merge(&mut found, advert("spark-1", "1111", "192.168.50.105"), false);
+        merge(&mut found, advert("spark-1", "1111", "fd00::2"), false);
+        merge(&mut found, advert("spark-2", "2222", "192.168.50.106"), false);
         assert_eq!(found.iter().map(|a| (a.node.name.as_str(), a.node.address.as_str())).collect::<Vec<_>>(),
                    vec![("spark-1", "192.168.50.105"), ("spark-2", "192.168.50.106")]);
         assert_eq!(found[0].addresses, vec!["192.168.50.105".to_string(), "fd00::2".to_string()]);
+    }
+
+    #[test]
+    fn primary_web_candidates_keep_distinct_names_and_ports() {
+        use std::net::Ipv4Addr;
+
+        let address = Ipv4Addr::new(192, 0, 2, 1).to_string();
+        let mut first = advert("fixture-primary", "fixture-id", &address);
+        first.dns_host = "fixture-primary.local.".into();
+        first.node.web_port = Some(3100);
+        let mut other_name = first.clone();
+        other_name.dns_host = "other-fixture.local.".into();
+        let mut other_port = first.clone();
+        other_port.node.web_port = Some(8000);
+        let mut another_address = first.clone();
+        another_address.addresses = vec![Ipv4Addr::new(192, 0, 2, 2).to_string()];
+
+        let mut found = Vec::new();
+        for candidate in [first, other_name, other_port, another_address] {
+            merge(&mut found, candidate, true);
+        }
+        assert_eq!(found.len(), 3);
+        assert_eq!(found[0].addresses.len(), 2);
     }
 
     #[test]
@@ -2450,8 +2497,8 @@ mod tests {
         // the same id is another machine. Merged into one row, `resolve` never saw two claimants
         // and followed whichever address sorted first, here the impostor's.
         let mut found = Vec::new();
-        merge(&mut found, advert("spark-1", "11111111-aaaa", "192.168.50.200"));
-        merge(&mut found, advert("impostor", "11111111-aaaa", "192.168.50.66"));
+        merge(&mut found, advert("spark-1", "11111111-aaaa", "192.168.50.200"), false);
+        merge(&mut found, advert("impostor", "11111111-aaaa", "192.168.50.66"), false);
         assert_eq!(found.len(), 2, "{found:?}");
         let inputs = Inputs { remembered: Some(spark1().node), ..Inputs::default() };
         assert!(matches!(resolve(&inputs, &Fixed::new(found)), Resolution::Choose { .. }));
