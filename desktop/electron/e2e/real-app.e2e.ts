@@ -147,6 +147,7 @@ test.describe("the app on its bundled ragon and a model of ours", () => {
     const edit = tab.getByRole("button", { name: "Edit", exact: true });
     const save = tab.getByRole("button", { name: "Save", exact: true });
     const draft = tab.getByRole("textbox", { name: "File contents" });
+    await expect(edit).toBeVisible();
     await edit.click();
     await draft.fill("saved in the app\n");
     await save.click();
@@ -185,6 +186,14 @@ test.describe("the app on its bundled ragon and a model of ours", () => {
     expect(fs.existsSync(missing)).toBe(false);
     expect(fs.readFileSync(outside, "utf8")).toBe("protected");
     expect(fs.readFileSync(gitFile, "utf8")).toBe("protected");
+
+    const outsideDir = path.join(dir, "..", "outside-folder");
+    const link = path.join(dir, "linked-folder");
+    fs.mkdirSync(outsideDir);
+    fs.writeFileSync(path.join(outsideDir, "data.txt"), "protected");
+    fs.symlinkSync(outsideDir, link, process.platform === "win32" ? "junction" : "dir");
+    await expect(saveThroughBridge(page, path.join(link, "data.txt"), "protected")).rejects.toThrow(/inside this task/);
+    expect(fs.readFileSync(path.join(outsideDir, "data.txt"), "utf8")).toBe("protected");
   });
 
   test("an Ask turn: the page reaches the real app-server, which asks the model and the answer comes back", async () => {
