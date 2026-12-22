@@ -40,6 +40,8 @@ struct RequirementsDocument {
 
 #[derive(Default, Deserialize)]
 struct Features {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    browser_airgap_layers: Option<bool>,
     browser_use: Option<bool>,
     browser_idle_close: Option<bool>,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -296,6 +298,13 @@ impl BrowserConfig {
                     != Some(false),
         }
     }
+}
+
+/// Reads the clean browser's opt-in startup setting from the Ragon home.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn browser_airgap_layers(codex_home: &Path) -> io::Result<bool> {
+    let user: UserDocument = read_document(&codex_home.join("config.toml"))?;
+    Ok(user.features.browser_airgap_layers.unwrap_or(false))
 }
 
 /// The other spelling of a domain origin: the host with its one trailing dot removed, or with
