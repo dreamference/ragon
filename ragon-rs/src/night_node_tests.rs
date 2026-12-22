@@ -472,6 +472,63 @@ fn on_windows_the_private_folders_stop_inheriting_the_job_accounts_read() {
 }
 
 #[test]
+fn the_same_task_sent_twice_before_the_service_imports_it_is_answered_and_a_changed_one_is_refused() {
+    let (places, base) = node("pending-twice");
+    let first = request(ID, &base, "Add a line to hello.txt");
+    assert_eq!(ask(&places, "night-submit", &encoded(&first)).0, 0);
+    // The service has not imported the drop: the retry finds the pending file, not a queue record.
+    assert!(places.inbox.join(format!("{ID}.submit.json")).exists());
+    let (code, reply) = ask(&places, "night-submit", &encoded(&first));
+    assert_eq!((code, reply["status"].clone(), night::text(&reply, "note")), (0, json!("queued"), "this node already holds it".to_string()), "{reply}");
+    // Another task text under the same id, or the same id from another sender, is refused.
+    let (code, reply) = ask(&places, "night-submit", &encoded(&request(ID, &base, "Something else")));
+    assert_eq!(code, 2);
+    assert!(night::text(&reply, "error").contains("already exists on this node"), "{reply}");
+    let mut other_sender = first.clone();
+    other_sender["sender"] = json!("another-node");
+    assert_eq!(ask(&places, "night-submit", &encoded(&other_sender)).0, 2);
+    // The pending file still holds the first request, and only it is imported.
+    assert_eq!(import(&places), [format!("{ID}: queued")]);
+    let task = night::read_task(&places.queue.join("tasks").join(format!("{ID}.json"))).expect("record");
+    assert_eq!(night::text(&task, "task"), "Add a line to hello.txt");
+}
+
+#[test]
+fn a_cancel_leaves_a_finished_task_as_it_is_and_the_submit_note_names_the_window() {
+    let (places, base) = node("terminal");
+    // A queued task whose drop is not imported yet is answered as queued by status and fetched.
+    ask(&places, "night-submit", &encoded(&request(ID, &base, "t")));
+    assert_eq!(ask(&places, "night-fetched", ID), (0, json!({"status": "queued"})));
+    assert!(places.inbox.join(format!("{ID}.fetched")).exists());
+    import(&places);
+    for status in ["done", "failed"] {
+        night::update_task(&places.queue, ID, |task| {
+            night::set_status(task, status, None);
+            Ok(())
+        })
+        .expect("update");
+        // Nothing to cancel: the status the sender reads stays what the task ended as.
+        assert_eq!(ask(&places, "night-cancel", ID), (0, json!({"status": status})), "{status}");
+    }
+    assert_eq!(cancelled("queued"), "cancelled");
+    assert_eq!(cancelled("interrupted"), "cancelled");
+    assert_eq!(cancelled("running"), "cancel-requested");
+
+    // The note on a submit says whether the node's night run takes it within a minute.
+    use chrono::TimeZone;
+    let at = |hour: u32| Local.with_ymd_and_hms(2026, 12, 14, hour, 0, 0).single().expect("local time");
+    let note = |places: &Places, id: &str, hour: u32| {
+        let (code, reply) = serve(places, "night-submit", &[encoded(&request(id, &base, "t"))], at(hour)).expect("served");
+        assert_eq!(code, 0, "{reply}");
+        night::text(&reply, "note")
+    };
+    assert_eq!(window(&places).2, "01:00-07:00");
+    assert!(note(&places, "20261214-1200-aaa", 12).contains("outside this node's window (01:00-07:00)"));
+    assert!(note(&places, "20261214-0300-bbb", 3).contains("starts it within a minute"));
+    assert_eq!(stamp(at(3)).len(), 25, "a second-precision RFC 3339 stamp with an offset");
+}
+
+#[test]
 fn a_request_is_read_with_or_without_base64_padding_and_url_safe_letters() {
     // A sender that strips the padding (or a shell that mangles `=`) must still be understood.
     let value = json!({"id": ID, "task": "??>>~~ é!"});
