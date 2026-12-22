@@ -106,6 +106,7 @@
   "admin.shell.en.startWithoutDrafterEffect": "Inicia el servidor de modelos en {node} sin el modelo borrador especulativo y con el resto de opciones tal como están configuradas. La generación es más lenta.",
   "admin.shell.en.startOtherPort": "Iniciar en el puerto {port}",
   "admin.shell.en.startOtherPortEffect": "Inicia el servidor de modelos en {node} en el puerto {port} en lugar del ocupado. Los clientes del puerto anterior deben apuntar al nuevo.",
+  "admin.shell.en.startRetryNoGate": "La puerta de enlace del modelo estará desactivada.",
   "admin.shell.en.serverControlsUnavailable": "Los trabajos de ciclo de vida del servidor no están disponibles en este nodo.",
   "admin.shell.en.serverUnsafe": "La comprobación de seguridad del equipo se negó a cargar el modelo.",
   "admin.shell.en.port": "Puerto del servidor",

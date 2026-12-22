@@ -106,6 +106,7 @@
   "admin.shell.en.startWithoutDrafterEffect": "بدء تشغيل خادم النماذج على {node} دون نموذج المسودة التخميني، وإبقاء خياراته الأخرى كما هي محددة. يصبح التوليد أبطأ.",
   "admin.shell.en.startOtherPort": "بدء التشغيل على المنفذ {port}",
   "admin.shell.en.startOtherPortEffect": "بدء تشغيل خادم النماذج على {node} على المنفذ {port} بدلًا من المنفذ المشغول. يجب توجيه عملاء المنفذ القديم إلى المنفذ الجديد.",
+  "admin.shell.en.startRetryNoGate": "ستكون بوابة النموذج معطّلة.",
   "admin.shell.en.serverControlsUnavailable": "مهام دورة حياة الخادم غير متوفرة على هذا العُقد.",
   "admin.shell.en.serverUnsafe": "رفض فحص سلامة المضيف تحميل النموذج.",
   "admin.shell.en.port": "منفذ الخادم",

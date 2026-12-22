@@ -279,6 +279,7 @@ export const en = localized({
   startWithoutDrafterEffect: (node: string) => msg("Start the model server on {node} without the speculative drafter, leaving its other options as configured. Generation is slower.", { node }),
   startOtherPort: (port: number) => msg("Start on port {port}", { port: String(port) }),
   startOtherPortEffect: (node: string, port: number) => msg("Start the model server on {node} on port {port} instead of the busy one. Clients of the old port must be pointed at the new one.", { node, port: String(port) }),
+  startRetryNoGate: "The model gate will be off.",
   serverControlsUnavailable: "Server lifecycle jobs are unavailable on this node.",
   serverUnsafe: "The host safety check refused to load the model.",
   port: "Server port", name: "Account", choose: "Choose a value", sampleAccount: "sample-account",

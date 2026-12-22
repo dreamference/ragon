@@ -106,6 +106,7 @@
   "admin.shell.en.startWithoutDrafterEffect": "{node} پر ماڈل سرور کو قیاسی ڈرافٹ ماڈل کے بغیر شروع کریں؛ باقی ترتیبات ویسی ہی رہیں گی۔ جواب بننے کی رفتار سست ہوگی۔",
   "admin.shell.en.startOtherPort": "پورٹ {port} پر شروع کریں",
   "admin.shell.en.startOtherPortEffect": "{node} پر ماڈل سرور کو مصروف پورٹ کے بجائے پورٹ {port} پر شروع کریں۔ پرانے پورٹ کے کلائنٹس کو نئے پورٹ پر منتقل کرنا ہوگا۔",
+  "admin.shell.en.startRetryNoGate": "ماڈل گیٹ بند رہے گا۔",
   "admin.shell.en.serverControlsUnavailable": "اس نوڈ پر سرور لائف سائیکل جوبز دستیاب نہیں ہیں۔",
   "admin.shell.en.serverUnsafe": "ہاسٹ سیفٹی چیک نے ماڈل لوڈ کرنے سے انکار کر دیا۔",
   "admin.shell.en.port": "سرور پورٹ",

@@ -106,6 +106,7 @@
   "admin.shell.en.startWithoutDrafterEffect": "{node} のモデルサーバーを、投機的デコード用のドラフトモデルなしで起動します。その他のオプションは設定どおりです。生成は遅くなります。",
   "admin.shell.en.startOtherPort": "ポート {port} で起動",
   "admin.shell.en.startOtherPortEffect": "{node} のモデルサーバーを、使用中のポートの代わりにポート {port} で起動します。以前のポートを使うクライアントは、新しいポートに変更する必要があります。",
+  "admin.shell.en.startRetryNoGate": "モデルゲートは無効になります。",
   "admin.shell.en.serverControlsUnavailable": "このノードではサーバーのライフサイクル操作を利用できません。",
   "admin.shell.en.serverUnsafe": "ホストの安全性チェックにより、モデルの読み込みが拒否されました。",
   "admin.shell.en.port": "サーバーのポート",

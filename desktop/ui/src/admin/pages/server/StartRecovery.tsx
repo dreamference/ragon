@@ -1,6 +1,6 @@
 import { ActionForm } from "../../ActionForm";
 import { en } from "../../english";
-import type { Action, AdminTransport, Inputs, NodeInfo, Request, Session } from "../../transport";
+import type { Action, AdminTransport, NodeInfo, Session } from "../../transport";
 import { remedies, type FailedStart, type StartFailure } from "./startFailure";
 
 /** After a failed start: the one-click retry for its cause, each a typed `server.start` through the usual confirm dialog. */
@@ -13,16 +13,10 @@ export function StartRecovery({ failure, attempt, start, node, session, transpor
   return <section aria-label={en.startRecovery}>
     <p role="status">{en.startFailureCause[failure]}</p>
     {offered.map(remedy => {
-      const add = (inputs: Inputs): Inputs => ({ ...inputs, ...remedy.inputs });
-      const withRemedy = (request: Request): Request => ({ ...request, inputs: add(request.inputs) });
-      const action: Action = { ...start, label: remedy.label, inputs: {},
-        effect: name => remedy.effect(name), command: inputs => start.command(add(inputs)) };
-      const retry: AdminTransport = {
-        ...transport,
-        run: (request, token) => transport.run(withRemedy(request), token),
-        stepUp: (request, proof) => transport.stepUp(withRemedy(request), proof),
-      };
-      return <ActionForm key={remedy.key} {...{ action, node, session, openJob }} transport={retry} unanchored />;
+      const action: Action = { ...start, label: remedy.label, inputs: {}, effect: remedy.effect };
+      // When refresh changes the retry, close its dialog and require confirmation of the new inputs.
+      const key = JSON.stringify([node.id, remedy.key, Object.entries(remedy.inputs).sort()]);
+      return <ActionForm key={key} {...{ action, node, session, transport, openJob }} fixedInputs={remedy.inputs} unanchored />;
     })}
   </section>;
 }

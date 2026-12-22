@@ -106,6 +106,7 @@
   "admin.shell.en.startWithoutDrafterEffect": "Startet den Modell-Server auf {node} ohne das spekulative Entwurfsmodell; die übrigen Optionen bleiben wie konfiguriert. Die Ausgabe ist langsamer.",
   "admin.shell.en.startOtherPort": "Auf Port {port} starten",
   "admin.shell.en.startOtherPortEffect": "Startet den Modell-Server auf {node} auf Port {port} statt auf dem belegten. Clients des alten Ports müssen auf den neuen umgestellt werden.",
+  "admin.shell.en.startRetryNoGate": "Das Modell-Gate wird deaktiviert sein.",
   "admin.shell.en.serverControlsUnavailable": "Server-Lebenszyklus-Aufträge sind auf diesem Knoten nicht verfügbar.",
   "admin.shell.en.serverUnsafe": "Der Sicherheitstest des Rechners hat das Laden des Modells verweigert.",
   "admin.shell.en.port": "Serverport",

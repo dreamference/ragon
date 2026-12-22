@@ -106,6 +106,7 @@
   "admin.shell.en.startWithoutDrafterEffect": "Démarrer le serveur de modèles sur {node} sans le modèle brouillon spéculatif, sans changer ses autres options. La génération est plus lente.",
   "admin.shell.en.startOtherPort": "Démarrer sur le port {port}",
   "admin.shell.en.startOtherPortEffect": "Démarrer le serveur de modèles sur {node} sur le port {port} au lieu du port occupé. Les clients de l'ancien port doivent être redirigés vers le nouveau.",
+  "admin.shell.en.startRetryNoGate": "La passerelle du modèle sera désactivée.",
   "admin.shell.en.serverControlsUnavailable": "Les tâches de cycle de vie du serveur ne sont pas disponibles sur ce nœud.",
   "admin.shell.en.serverUnsafe": "La vérification de sécurité de l'hôte a refusé de charger le modèle.",
   "admin.shell.en.port": "Port du serveur",

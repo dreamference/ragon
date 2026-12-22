@@ -106,6 +106,7 @@
   "admin.shell.en.startWithoutDrafterEffect": "Khởi động máy chủ mô hình trên {node} không dùng mô hình nháp suy đoán, giữ nguyên các tùy chọn khác đã cấu hình. Tốc độ tạo sẽ chậm hơn.",
   "admin.shell.en.startOtherPort": "Khởi động trên cổng {port}",
   "admin.shell.en.startOtherPortEffect": "Khởi động máy chủ mô hình trên {node} ở cổng {port} thay cho cổng đang bận. Các máy khách dùng cổng cũ phải được trỏ sang cổng mới.",
+  "admin.shell.en.startRetryNoGate": "Cổng mô hình sẽ bị tắt.",
   "admin.shell.en.serverControlsUnavailable": "Các công việc vòng đời máy chủ không khả dụng trên nút này.",
   "admin.shell.en.serverUnsafe": "Kiểm tra an toàn của máy chủ vật lý đã từ chối nạp mô hình.",
   "admin.shell.en.port": "Cổng máy chủ",

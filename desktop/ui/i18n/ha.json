@@ -106,6 +106,7 @@
   "admin.shell.en.startWithoutDrafterEffect": "Fara sabar model a kan {node} ba tare da model na daftari mai hasashe ba, sauran saitunan su kasance yadda aka tsara. Samar da amsa zai yi a hankali.",
   "admin.shell.en.startOtherPort": "Fara a kan port {port}",
   "admin.shell.en.startOtherPortEffect": "Fara sabar model a kan {node} a port {port} maimakon wanda ake amfani da shi. Dole a mayar da masu amfani da tsohon port zuwa sabon.",
+  "admin.shell.en.startRetryNoGate": "Za a kashe ƙofar samfurin.",
   "admin.shell.en.serverControlsUnavailable": "Ayyukan rayuwar sabar ba su da alaƙa a kan wannan node ba.",
   "admin.shell.en.serverUnsafe": "Binciken tsaro na na'ura ya hana sarrafawa model.",
   "admin.shell.en.port": "Port na sabar",

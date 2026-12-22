@@ -106,6 +106,7 @@
   "admin.shell.en.startWithoutDrafterEffect": "{node} düğümünde model sunucusunu spekülatif taslak model olmadan, diğer seçenekleri yapılandırıldığı gibi bırakarak başlatır. Üretim yavaşlar.",
   "admin.shell.en.startOtherPort": "{port} bağlantı noktasında başlat",
   "admin.shell.en.startOtherPortEffect": "{node} düğümünde model sunucusunu kullanımdaki bağlantı noktası yerine {port} bağlantı noktasında başlatır. Eski bağlantı noktasını kullanan istemciler yenisine yönlendirilmelidir.",
+  "admin.shell.en.startRetryNoGate": "Model ağ geçidi kapalı olacak.",
   "admin.shell.en.serverControlsUnavailable": "Bu düğümde sunucu yaşam döngüsü işleri kullanılamıyor.",
   "admin.shell.en.serverUnsafe": "Ana bilgisayar güvenlik denetimi modeli yüklemeyi reddetti.",
   "admin.shell.en.port": "Sunucu bağlantı noktası",

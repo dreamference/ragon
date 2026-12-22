@@ -106,6 +106,7 @@
   "admin.shell.en.startWithoutDrafterEffect": "{node} पर मॉडल सरवर को स्पेक्युलेटिव ड्राफ़्ट मॉडल के बिना आरंभ करें; बाकी विकल्प पहले जैसे रहेंगे। जवाब बनने की गति धीमी होगी।",
   "admin.shell.en.startOtherPort": "पोर्ट {port} पर आरंभ करें",
   "admin.shell.en.startOtherPortEffect": "{node} पर मॉडल सरवर को व्यस्त पोर्ट की जगह पोर्ट {port} पर आरंभ करें। पुराने पोर्ट के क्लाइंट को नए पोर्ट पर सेट करना होगा।",
+  "admin.shell.en.startRetryNoGate": "मॉडल गेट बंद रहेगा।",
   "admin.shell.en.serverControlsUnavailable": "इस नोड्स पर सरवर लॉइफ़सिकल कार्य उपलब्ध नहीं हैं।",
   "admin.shell.en.serverUnsafe": "होस्ट सुरक्षा जाँच ने मॉडल लोड करने से इनकार कर दिया।",
   "admin.shell.en.port": "सरवर पोर्ट",

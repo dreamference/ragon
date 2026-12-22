@@ -106,6 +106,7 @@
   "admin.shell.en.startWithoutDrafterEffect": "Mulai server model di {node} tanpa model draf spekulatif, sementara opsi lainnya tetap seperti yang dikonfigurasi. Pembuatan jawaban lebih lambat.",
   "admin.shell.en.startOtherPort": "Mulai di port {port}",
   "admin.shell.en.startOtherPortEffect": "Mulai server model di {node} pada port {port}, bukan port yang sedang dipakai. Klien port lama harus diarahkan ke port baru.",
+  "admin.shell.en.startRetryNoGate": "Gerbang model akan dinonaktifkan.",
   "admin.shell.en.serverControlsUnavailable": "Tugas siklus hidup server model tidak tersedia di node ini.",
   "admin.shell.en.serverUnsafe": "Pemeriksaan keamanan Host ini menolak memuat model.",
   "admin.shell.en.port": "Port server model",

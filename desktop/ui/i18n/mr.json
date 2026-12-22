@@ -106,6 +106,7 @@
   "admin.shell.en.startWithoutDrafterEffect": "{node} वर मॉडेल सर्व्हर स्पेक्युलेटिव्ह ड्राफ्ट मॉडेलशिवाय सुरू करा; इतर पर्याय आहेत तसेच राहतील. उत्तर तयार होण्याचा वेग कमी होईल.",
   "admin.shell.en.startOtherPort": "पोर्ट {port} वर सुरू करा",
   "admin.shell.en.startOtherPortEffect": "{node} वर मॉडेल सर्व्हर व्यस्त पोर्टऐवजी पोर्ट {port} वर सुरू करा. जुन्या पोर्टचे क्लायंट नवीन पोर्टकडे वळवावे लागतील.",
+  "admin.shell.en.startRetryNoGate": "मॉडेल गेट बंद राहील.",
   "admin.shell.en.serverControlsUnavailable": "या नोडवर सर्व्हर जीवनचक्र कामे उपलब्ध नाहीत.",
   "admin.shell.en.serverUnsafe": "होस्ट सुरक्षा तपासणीने मॉडेल लोड करणे नाकारले.",
   "admin.shell.en.port": "सर्व्हर पोर्ट",

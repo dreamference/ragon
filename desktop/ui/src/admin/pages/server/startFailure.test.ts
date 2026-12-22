@@ -1,12 +1,15 @@
-import { createElement as h } from "react";
+// @vitest-environment happy-dom
+import { act, createElement as h } from "react";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup as render } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { mockPrimary, type AdminTransport, type Request, type Result, type Session } from "../../transport";
+import { mockPrimary, type AdminTransport, type Request, type Session } from "../../transport";
 import { currentFailure, serverLogsOf } from "./ServerPage";
 import { StartRecovery } from "./StartRecovery";
 import { otherPort, remedies, smallerContext, startFailureOf } from "./startFailure";
 
 const admin: Session = { reachable: true, accounts: true, local: false, signedIn: true, user: "sample-account", role: "admin", apiKey: false };
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 describe("R3 start-failure recovery", () => {
   it("reads only the three cause names from server.logs", () => {
@@ -67,16 +70,19 @@ describe("R3 start-failure recovery", () => {
     expect(smallerContext(40_000, 32_768)).toBe(32_768);
     expect(smallerContext(262_144, 32_768)).toBe(131_072);
     expect(remedies("memory", at(8000, 32_768, {}, 32_768)).map(r => r.key)).toEqual(["no-drafter"]);
-    expect(remedies("memory", at(8000, 65_536, {}, undefined)).map(r => r.key)).toEqual(["smaller-context", "no-drafter"]);
+    const { attempt, failure } = serverLogsOf({ failure: "memory", failed_port: 8000, failed_context: 32_768,
+      failed_settings: {}, min_context: 32_768 });
+    expect(remedies(failure, attempt).map(r => r.key)).toEqual(["no-drafter"]);
+    expect(remedies("memory", { failedPort: 8000, failedContext: 32_768, failedSettings: {} }).map(r => r.key)).toEqual(["no-drafter"]);
   });
 
   it("falls back safely when the status names no context or port", () => {
     for (const bound of [undefined, 256, 200, 1.5, 4_194_305, "8192"]) {
-      expect(smallerContext(bound)).toBeUndefined();
+      expect(smallerContext(bound, 256)).toBeUndefined();
       expect(remedies("memory", at(8000, bound)).map(r => r.key)).toEqual(["no-drafter"]);
     }
-    expect(smallerContext(257)).toBe(256);
-    expect(smallerContext(8192)).toBe(4096);
+    expect(smallerContext(257, 256)).toBe(256);
+    expect(smallerContext(8192, 256)).toBe(4096);
     expect(otherPort(undefined)).toBeUndefined();
     expect(otherPort(80)).toBeUndefined();
     expect(otherPort(65_535)).toBe(65_534);
@@ -112,23 +118,58 @@ describe("R3 start-failure recovery", () => {
     expect(show("gpu")).toContain("the GPU is taken");
   });
 
-  it("shows and sends the whole retry at confirmation, step-up and run", async () => {
-    const seen: Request[] = [];
+  it("confirms the exact port retry, including replayed settings, after a changed attempt", async () => {
+    const runs: { request: Request; token?: string }[] = [];
+    const proofs: Request[] = [];
     const base = mockPrimary();
-    const record = async (request: Request): Promise<Result> => { seen.push(request); return { summary: "ok" }; };
-    const transport: AdminTransport = { ...base, run: record,
-      stepUp: async (request: Request) => { seen.push(request); return "token"; } };
+    const transport: AdminTransport = { ...base,
+      run: async (request, token) => {
+        runs.push({ request, token });
+        return token ? { summary: "ok" } : { stepUp: "required", risk: "danger" };
+      },
+      stepUp: async request => { proofs.push(request); return "confirmed"; },
+    };
     const node = base.nodes[0];
     const start = base.catalogue(node.id).find(action => action.id === "server.start")!;
-    const element = StartRecovery({ failure: "memory", attempt: at(8001, 65_536, { engine: "sglang", noGate: true }), start,
-      node, session: admin, transport, openJob: () => {} }) as { props: { children: unknown[] } };
-    const forms = (element.props.children as unknown[]).flat().filter(Boolean) as Array<{ props: { transport?: AdminTransport; action?: typeof start } }>;
-    const retry = forms.find(child => child.props.action?.label.startsWith("Start with a smaller"))!;
-    expect(retry.props.action!.command({})).toBe("ragon-admin server start --port 8001 --max-context 32768 --engine sglang --no-gate");
-    const request = { node: node.id, action: "server.start", inputs: { port: 8000 } };
-    await retry.props.transport!.stepUp(request, "proof");
-    await retry.props.transport!.run(request);
-    const inputs = { engine: "sglang", noGate: true, port: 8001, maxContext: 32_768 };
-    expect(seen).toEqual([{ ...request, inputs }, { ...request, inputs }]);
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    const show = (attempt: Parameters<typeof StartRecovery>[0]["attempt"]) => act(() => root.render(h(StartRecovery, {
+      failure: "port", attempt, start, node, session: admin, transport, openJob: () => {},
+    })));
+    const dialog = () => host.querySelector("dialog");
+    const open = () => act(() => host.querySelector<HTMLButtonElement>(".admin-action form button")!.click());
+    const confirmButton = () => dialog()!.querySelector<HTMLButtonElement>(".dialog-buttons button:last-child")!;
+    try {
+      show(at(8000, 8192, { engine: "ragon", maxContext: 8192 }));
+      open();
+      expect(dialog()?.querySelector("code")?.textContent).toBe("ragon-admin server start --port 8001 --max-context 8192 --engine ragon");
+
+      const settings = { engine: "sglang", maxContext: 32_768, noDraft: true, noGate: true };
+      show(at(9000, 32_768, settings));
+      expect(dialog()).toBeNull();
+      expect(runs).toEqual([]);
+      open();
+      const command = "ragon-admin server start --port 9001 --max-context 32768 --no-draft --engine sglang --no-gate";
+      expect(dialog()?.querySelector("code")?.textContent).toBe(command);
+      expect(dialog()?.textContent).toContain("The model gate will be off.");
+      show(at(9000, 32_768, { ...settings }));
+      expect(dialog()?.querySelector("code")?.textContent).toBe(command);
+
+      await act(async () => { confirmButton().click(); });
+      expect(dialog()?.querySelector("code")?.textContent).toBe(command);
+      const input = dialog()!.querySelector<HTMLInputElement>('input[type="password"]')!;
+      act(() => {
+        Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!.call(input, "sample-proof");
+        input.dispatchEvent(new window.Event("input", { bubbles: true }));
+      });
+      expect(confirmButton().disabled).toBe(false);
+      await act(async () => { confirmButton().click(); });
+      const request = { node: node.id, action: "server.start", inputs: { ...settings, port: 9001 } };
+      expect(proofs).toEqual([request]);
+      expect(runs).toEqual([{ request, token: undefined }, { request, token: "confirmed" }]);
+    } finally {
+      act(() => root.unmount());
+      host.remove();
+    }
   });
 });

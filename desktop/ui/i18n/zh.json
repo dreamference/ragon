@@ -106,6 +106,7 @@
   "admin.shell.en.startWithoutDrafterEffect": "在 {node} 上启动模型服务器，不使用推测解码的草稿模型，其他选项保持原配置。生成速度会变慢。",
   "admin.shell.en.startOtherPort": "在端口 {port} 上启动",
   "admin.shell.en.startOtherPortEffect": "在 {node} 上改用端口 {port} 启动模型服务器，不再使用被占用的端口。使用旧端口的客户端必须改为指向新端口。",
+  "admin.shell.en.startRetryNoGate": "模型网关将被关闭。",
   "admin.shell.en.serverControlsUnavailable": "此节点不支持服务器生命周期任务。",
   "admin.shell.en.serverUnsafe": "主机安全检查拒绝了模型加载。",
   "admin.shell.en.port": "服务器端口",

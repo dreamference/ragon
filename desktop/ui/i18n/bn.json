@@ -106,6 +106,7 @@
   "admin.shell.en.startWithoutDrafterEffect": "{node}-এ মডেল সার্ভারটি স্পেকুলেটিভ ড্রাফট মডেল ছাড়া চালু করুন; অন্য অপশনগুলো আগের মতোই থাকবে। উত্তর তৈরি ধীর হবে।",
   "admin.shell.en.startOtherPort": "পোর্ট {port}-এ চালু করুন",
   "admin.shell.en.startOtherPortEffect": "{node}-এ মডেল সার্ভারটি ব্যস্ত পোর্টের বদলে পোর্ট {port}-এ চালু করুন। পুরোনো পোর্টের ক্লায়েন্টগুলোকে নতুন পোর্টে সেট করতে হবে।",
+  "admin.shell.en.startRetryNoGate": "মডেল গেট বন্ধ থাকবে।",
   "admin.shell.en.serverControlsUnavailable": "এই নোডে সার্ভার লাইফসাইকেল জবগুলো ব্যবহার করা যাবে না।",
   "admin.shell.en.serverUnsafe": "হোস্টের নিরাপত্তা পরীক্ষা মডেলটি লোড করতে অস্বীকার করেছে।",
   "admin.shell.en.port": "সার্ভার পোর্ট",

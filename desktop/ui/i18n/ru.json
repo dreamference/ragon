@@ -106,6 +106,7 @@
   "admin.shell.en.startWithoutDrafterEffect": "Запустить сервер моделей на узле {node} без спекулятивной черновой модели; остальные параметры не меняются. Генерация будет медленнее.",
   "admin.shell.en.startOtherPort": "Запустить на порту {port}",
   "admin.shell.en.startOtherPortEffect": "Запустить сервер моделей на узле {node} на порту {port} вместо занятого. Клиентов старого порта нужно перенастроить на новый.",
+  "admin.shell.en.startRetryNoGate": "Шлюз модели будет отключён.",
   "admin.shell.en.serverControlsUnavailable": "На этом узле недоступны задачи жизненного цикла сервера.",
   "admin.shell.en.serverUnsafe": "Проверка безопасности хоста не допустила загрузку модели.",
   "admin.shell.en.port": "Порт сервера",

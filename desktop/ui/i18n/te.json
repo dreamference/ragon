@@ -106,6 +106,7 @@
   "admin.shell.en.startWithoutDrafterEffect": "{node} పై మోడల్ సర్వర్‌ను స్పెక్యులేటివ్ డ్రాఫ్ట్ మోడల్ లేకుండా ప్రారంభించండి; మిగతా ఎంపికలు అలాగే ఉంటాయి. సమాధానాలు నెమ్మదిగా వస్తాయి.",
   "admin.shell.en.startOtherPort": "పోర్ట్ {port} పై ప్రారంభించండి",
   "admin.shell.en.startOtherPortEffect": "{node} పై మోడల్ సర్వర్‌ను వాడుకలో ఉన్న పోర్ట్‌కు బదులుగా పోర్ట్ {port} పై ప్రారంభించండి. పాత పోర్ట్ క్లయింట్‌లను కొత్త పోర్ట్‌కు మార్చాలి.",
+  "admin.shell.en.startRetryNoGate": "మోడల్ గేట్ ఆఫ్‌లో ఉంటుంది.",
   "admin.shell.en.serverControlsUnavailable": "ఈ నోడ్‌పై సర్వర్ జీవితచక్ర వ్యవహారాలు అందుబాటులో లేవు.",
   "admin.shell.en.serverUnsafe": "హోస్ట్ సేఫ్టీ తనిఖీ మోడల్‌ను లోడ్ చేయడాన్ని నిరాకరించింది.",
   "admin.shell.en.port": "సర్వర్ పోర్ట్",
