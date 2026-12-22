@@ -91,7 +91,17 @@ def test_a_live_step_that_hangs_ends_and_leaves_its_output() -> None:
     live = HARNESS[HARNESS.index('if ($Mode -in @("run", "hosted"))') :]
     assert "Invoke-ProofCommand" not in live
     assert "did not end within" in HARNESS
-    assert "$InstallMinutes = if ($Hosted) { 7 } else { 60 }" in live
+    # On a real machine no install or uninstall is ever stopped half-way: 0 means no limit.
+    assert "$InstallMinutes = if ($Hosted) { 7 } else { 0 }" in live
+    assert "$Minutes -eq 0 -or" in HARNESS
+    changing = [
+        line
+        for line in live.splitlines()
+        if "Invoke-LiveStep" in line and ("$InstallArgs" in line or '"-Uninstall"' in line)
+    ]
+    assert len(changing) == 4
+    refused = [line for line in changing if not line.rstrip().endswith("$InstallMinutes")]
+    assert len(refused) == 1 and '"install as the machine is"' in refused[0]  # hosted runs only
     steps = workflow()["jobs"]["proof"]["steps"]
     step = next(s for s in steps if "Install, record" in s.get("name", ""))
     assert step["timeout-minutes"] < workflow()["jobs"]["proof"]["timeout-minutes"]
