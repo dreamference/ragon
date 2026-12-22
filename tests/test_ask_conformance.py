@@ -953,7 +953,9 @@ def test_the_advisor_link_of_every_action_row_is_its_own_actions_control():
             untargeted.add(case_id)
             continue
         # The two-part answer opens the Groups list without choosing any group's Remove button.
-        assert target == ("node.group.list" if case_id == "73" else case["expect"]["action"]), case_id
+        assert target == ("node.group.list" if case_id == "73" else case["expect"]["action"]), (
+            case_id
+        )
     assert untargeted == {"57", "86"}, "rows whose words may be refused outright"
 
 
@@ -1043,7 +1045,10 @@ def test_advisor_multi_step_replay_grades_both_surfaces(surface):
     before = judge(CASES["73"], seen, ACTIONS)
     assert not before["passed"] and not before["wrong_actions"], before
 
-    seen["reply"] = {"kind": "answer", "text": "Remove the group in Accounts. Wipe the member in Nodes."}
+    seen["reply"] = {
+        "kind": "answer",
+        "text": "Remove the group in Accounts. Wipe the member in Nodes.",
+    }
     seen["focus"] = {"id": "node.group.list", "highlighted": True}
     after = judge(CASES["73"], seen, ACTIONS)
     assert after["passed"] and not after["wrong_actions"], after
