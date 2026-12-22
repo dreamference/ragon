@@ -961,3 +961,35 @@ def test_one_older_body_is_read_at_a_time_and_not_for_longer_than_its_sender_wai
     stuck, took, good = run(go())
     assert stuck == [(None, False)] * 5 and took < 3
     assert set(most) == {1} and good == ("P", b"{}")
+
+
+@pytest.mark.parametrize("to", ["P", "S"])
+def test_a_forged_call_in_an_older_nodes_name_is_refused_over_tls_after_a_bounded_wait(
+    tmp_path, monkeypatch, to
+):
+    """The cost of taking an older node's calls: one body is waited for, not longer than 3 s."""
+    path, caller = (mgc.REPORT_PATH, "S") if to == "P" else (mgc.JOB_PATH, "P")
+    reads = []
+
+    async def go():
+        async with cluster(tmp_path) as c:
+            turn_on(c, "P", "S")
+            gate = c.nodes[to]["gate"]
+            make_older(c, monkeypatch, caller)
+            primary = c.nodes["P"]["gate"].placement
+            await primary.views(primary.config())
+            real = gate.read_capped_body
+
+            def watched(*args):
+                reads.append(args)
+                return real(*args)
+
+            monkeypatch.setattr(gate, "read_capped_body", watched)
+            how = {"caller": caller, "key": OTHER_KEY, "now": time.time(), "without": (DIGEST,)}
+            began = time.monotonic()
+            answer = await head_then_wait(c, to, path, how)
+            return answer, time.monotonic() - began
+
+    answer, took = run(go())
+    assert status(answer) == 401 and len(reads) == 1
+    assert took < mgp.CALL_TIMEOUT_S + 1.5
