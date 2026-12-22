@@ -37,6 +37,7 @@ CALL = {
         }
     ]
 }
+PIXEL = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg=="
 TYPESCRIPT = Path(__file__).parent / "vendor_sdks"
 
 
@@ -158,6 +159,48 @@ def test_the_anthropic_python_sdk_streams_and_uses_tools(gate):
     assert error.value.body["error"]["type"] == "api_error"
 
 
+def the_images_arrived(gate):
+    """The engine got the picture in the turn, then the one in the tool result."""
+    seen = {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{PIXEL}"}}
+    turn, _, result = gate.engine.generated[-1]["messages"]
+    assert turn["content"] == [seen, {"type": "text", "text": "What is this?"}]
+    assert result == {
+        "role": "tool",
+        "tool_call_id": "toolu_1",
+        "content": [{"type": "text", "text": "The screen:"}, seen],
+    }
+
+
+def test_the_anthropic_python_sdk_sends_images(gate):
+    anthropic = sdk("anthropic")
+    client = anthropic.Anthropic(
+        base_url=f"http://127.0.0.1:{gate.port}", api_key=KEY, max_retries=0, timeout=20
+    )
+    source = {"type": "base64", "media_type": "image/png", "data": PIXEL}
+    image = {"type": "image", "source": source}
+    shown = [{"type": "text", "text": "The screen:"}, image]
+    turns = [
+        {"role": "user", "content": [image, {"type": "text", "text": "What is this?"}]},
+        {
+            "role": "assistant",
+            "content": [{"type": "tool_use", "id": "toolu_1", "name": "weather", "input": {}}],
+        },
+        {
+            "role": "user",
+            "content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": shown}],
+        },
+    ]
+    asked = {"model": MODEL, "max_tokens": 64, "tools": [WEATHER]}
+    assert client.messages.create(messages=turns, **asked).content[0].text == REPLY
+    the_images_arrived(gate)
+    assert client.models.retrieve(MODEL).capabilities.image_input.supported is True
+    source["media_type"] = "image/tiff"
+    with pytest.raises(anthropic.BadRequestError) as error:
+        client.messages.create(messages=turns, **asked)
+    assert error.value.body["error"]["type"] == "invalid_request_error"
+    assert "media_type: Input should be 'image/jpeg'" in error.value.body["error"]["message"]
+
+
 def test_the_openai_python_sdk(gate):
     openai = sdk("openai")
     client = openai.OpenAI(
@@ -168,13 +211,13 @@ def test_the_openai_python_sdk(gate):
     assert MODEL in [model.id for model in client.models.list()]
 
 
-def typescript(gate, script):
+def typescript(gate, script, *more):
     """What a script of `tests/vendor_sdks` read from the gate."""
     node = shutil.which("node")
     if node is None or not (TYPESCRIPT / "node_modules").is_dir():
         missing("the TypeScript SDKs (npm ci in tests/vendor_sdks)")
     run = subprocess.run(
-        [node, script, f"http://127.0.0.1:{gate.port}", KEY, MODEL],
+        [node, script, f"http://127.0.0.1:{gate.port}", KEY, MODEL, *more],
         cwd=TYPESCRIPT,
         capture_output=True,
         text=True,
@@ -202,3 +245,10 @@ def test_the_anthropic_typescript_sdk_streams_and_uses_tools(gate):
     called = {"name": "weather", "input": {"city": "Oslo"}, "stop": "tool_use", "answer": "Rain."}
     assert read["loops"] == [called, called]
     the_tool_loops_were_whole(gate)
+
+
+def test_the_anthropic_typescript_sdk_sends_images(gate):
+    read = typescript(gate, "images.mjs", PIXEL)
+    assert read["text"] == REPLY
+    the_images_arrived(gate)
+    assert read["refused"] == {"typed": True, "status": 400}

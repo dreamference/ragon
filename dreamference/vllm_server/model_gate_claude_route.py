@@ -12,6 +12,7 @@ import binascii
 import contextlib
 import importlib
 import json
+import platform
 import sys
 import urllib.parse
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable
@@ -35,6 +36,8 @@ Claude = claude.ModelGateClaude
 ClaudeError = claude.ClaudeError
 ClaudeStream = claude_stream.ModelGateClaudeStream
 
+MODEL_INFO_PATH: Final[str] = "/model_info"
+SEES_IMAGES: Final[str] = "has_image_understanding"
 CHAT_PATH: Final[str] = "/v1/chat/completions"
 NO_USER: Final[str] = "-"
 SERVE: Final[str] = "serve"
@@ -199,15 +202,16 @@ class ModelGateClaudeRoute:
         Claude.version(call.headers)
         entries = await self.entries()
         pdf = self.pdf_library() is not None
+        images = await self.sees_images()
         name = urllib.parse.unquote(call.path[len(claude.MODELS_PATH) + 1 :])
         if not name:
             query = urllib.parse.parse_qs(self.query(call.head), keep_blank_values=True)
-            rows = [Claude.model_info(key, entry, pdf) for key, entry in entries.items()]
+            rows = [Claude.model_info(key, entry, pdf, images) for key, entry in entries.items()]
             return Claude.model_page(rows, query)
         target = Claude.served_model(name, {key: key for key in entries})
         if target not in entries:
             raise ClaudeError(claude.NOT_FOUND, f"model: {name}")
-        return Claude.model_info(name, entries[target], pdf)
+        return Claude.model_info(name, entries[target], pdf, images)
 
     async def entries(self) -> dict[str, dict[str, Any]]:
         """The engine's entry for every name of the node, the default model first."""
@@ -227,6 +231,15 @@ class ModelGateClaudeRoute:
             raise ClaudeError(claude.OVERLOADED, "The model server is starting.")
         found = {str(row["id"]): row for row in rows}
         return found | {name: rows[0] for name in gate_compat.ALIASES if name not in found}
+
+    async def sees_images(self) -> bool:
+        """Whether the engine says that its model takes images; one that does not say is taken not to."""
+        _, body = await self.gate.adapters.engine_call("GET", MODEL_INFO_PATH, None)
+        try:
+            record = json.loads(body)
+        except (ValueError, RecursionError):
+            return False
+        return isinstance(record, dict) and record.get(SEES_IMAGES) is True
 
     @classmethod
     def query(cls, head: bytes) -> str:
@@ -256,6 +269,11 @@ class ModelGateClaudeRoute:
         await self.read_pdfs(record)
         chat = Claude.to_chat(record, version, served, call.notes)
         call.model = chat["model"]
+        if Claude.shows_images(chat) and not await self.sees_images():
+            system = f"{platform.system()} {platform.machine()}"
+            raise ClaudeError(
+                claude.INVALID, f"The model this node serves on {system} does not take images."
+            )
         if chat["stream"]:
             await self.stream(call, chat)
             return None

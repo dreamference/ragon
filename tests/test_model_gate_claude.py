@@ -442,7 +442,10 @@ BAD = [
         {"messages": [{"role": "user", "content": [{"type": "tool_result", "tool_use_id": "z"}]}]},
         "unexpected `tool_use_id`",
     ),
-    ({"messages": [{"role": "user", "content": [{"type": "image", "source": {}}]}]}, "images"),
+    (
+        {"messages": [{"role": "user", "content": [{"type": "image", "source": {}}]}]},
+        "image.source",
+    ),
     ({"messages": [{"role": "user", "content": [{"type": "document"}]}]}, "document.source"),
     ({"system": 4}, "system"),
     ({"system": [{"type": "image"}]}, "system"),
