@@ -8,6 +8,7 @@ a command run without its sandbox.
 
 import os
 import re
+import stat
 from collections.abc import Callable
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Final
@@ -63,6 +64,7 @@ SEATBELT: Final[str] = (
     + """  (subpath (param "WORK")) (subpath (param "HOME")) (literal (param "TOOLS")))
 (allow file-write* (subpath (param "WORK")) (subpath (param "HOME"))
   (literal "/dev/null") (literal "/dev/dtracehelper"))
+(deny file-write-unlink file-write-create (literal (param "WORK")) (literal (param "HOME")))
 """
     + "".join(f'(deny file-read* (subpath "{path}"))\n' for path in UNREADABLE)
     + """(deny network*)
@@ -114,14 +116,34 @@ def seatbelt_argv(
         raise SandboxUnavailableError("sandbox-exec is missing.")
     if port is not None and not (isinstance(port, int) and 0 < port <= MAX_PORT):
         raise SandboxUnavailableError("The model port is not usable.")
+    work, home = _seatbelt_roots(space)
     profile = SEATBELT + (NETWORK_RULE.format(port=port) if port else "")
     params = {
-        "WORK": os.path.realpath(_clean(str(space.work))),  # Seatbelt matches the real path
-        "HOME": os.path.realpath(_clean(str(space.home))),
+        "WORK": _clean(str(work)),
+        "HOME": _clean(str(home)),
         "TOOLS": os.path.realpath(_clean(tools)),
     }
     flags = [arg for name in sorted(params) for arg in ("-D", f"{name}={params[name]}")]
     return [SANDBOX_EXEC, *flags, "-p", profile, *command]
+
+
+def _seatbelt_roots(space: Space) -> tuple[Path, Path]:
+    """Use the original canonical paths only while both task directories still match."""
+    roots = space.seatbelt_roots
+    if roots is None:
+        raise SandboxUnavailableError("The task's sandbox directories were not recorded.")
+    try:
+        for current, (canonical, expected) in zip((space.work, space.home), roots, strict=True):
+            # The runner uses the original paths for cwd and HOME. Check those names as well as
+            # the canonical paths the profile uses, without following a link at either leaf.
+            if not all(
+                stat.S_ISDIR(info.st_mode) and os.path.samestat(info, expected)
+                for info in (current.lstat(), canonical.lstat())
+            ):
+                raise SandboxUnavailableError("A task sandbox directory changed.")
+    except OSError as error:
+        raise SandboxUnavailableError("A task sandbox directory is unavailable.") from error
+    return roots[0][0], roots[1][0]
 
 
 def check_host_tool(platform: str, ragon: str) -> None:

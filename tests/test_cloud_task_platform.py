@@ -66,8 +66,35 @@ def test_seatbelt_denies_by_default_and_writes_only_the_tasks_folders(tmp_path):
     assert "(deny default)" in profile and "(deny network*)" in profile
     write = profile.split("(allow file-write*")[1].split('(literal "/dev/null")')[0]
     assert write.count("subpath") == 2 and 'param "WORK"' in write and 'param "HOME"' in write
+    assert (
+        '(deny file-write-unlink file-write-create (literal (param "WORK")) (literal (param "HOME")))'
+        in profile
+    )
     assert "/Users" not in profile and 'subpath "/"' not in profile
     assert argv[-3:] == ["ragon", "exec", "-"]
+
+
+@pytest.mark.parametrize("directory", ["work", "home"])
+def test_mac_step_refuses_a_replaced_task_directory(tmp_path, directory):
+    jobs, runner, _ = rig(tmp_path, "darwin")
+    sp = jobs.isolation.create("task_a")
+    assert sp is not None
+    path = sp.root / directory
+    path.rename(sp.root / "original")
+    path.mkdir()
+
+    assert jobs.step(sp, ["git", "status"]).code != 0
+    assert runner.calls == []
+
+
+def test_mac_step_refuses_a_missing_task_directory(tmp_path):
+    jobs, runner, _ = rig(tmp_path, "darwin")
+    sp = jobs.isolation.create("task_a")
+    assert sp is not None
+    sp.home.rmdir()
+
+    assert jobs.step(sp, ["git", "status"]).code != 0
+    assert runner.calls == []
 
 
 def test_seatbelt_network_is_the_model_port_or_nothing(tmp_path):

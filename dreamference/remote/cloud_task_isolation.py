@@ -61,10 +61,15 @@ class Isolation:
             work, home = folder / "work", folder / "home"
             work.mkdir(mode=0o700)
             home.mkdir(mode=0o700)
+            canonical = Path(os.path.realpath(folder, strict=True))
+            seatbelt_roots = (
+                (canonical / "work", work.lstat()),
+                (canonical / "home", home.lstat()),
+            )
         except OSError:
             self.remove_owned_folder(folder, identity)
             return None
-        space = Space(task_id, folder, work, home, "ragon-task-" + task_id)
+        space = Space(task_id, folder, work, home, "ragon-task-" + task_id, seatbelt_roots)
         if not self.make_namespace(space.netns):
             self.remove_owned_folder(folder, identity)
             return None
