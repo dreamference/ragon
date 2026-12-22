@@ -28,8 +28,8 @@ export const NAME_TAKEN = -32002;
 export const UNREACHABLE = -32003;
 
 /** The request's parameters: the fields verbatim. */
-export function signInParams(mode: SignInMode, username: string, password: string): { mode: SignInMode; username: string; password: string } {
-  return { mode, username, password };
+export function signInParams(mode: SignInMode, username: string, password: string, newPassword?: string) {
+  return { mode, username, password, ...(newPassword !== undefined ? { newPassword } : {}) };
 }
 
 /** Reads the server's answer to `account/ragon/signIn`. */
@@ -54,9 +54,9 @@ export function readSignIn(answer: unknown): SignInResult {
 }
 
 /** Signs in (or creates the account) through the running app-server; never throws. */
-export async function signIn(server: Requester, mode: SignInMode, username: string, password: string): Promise<SignInResult> {
+export async function signIn(server: Requester, mode: SignInMode, username: string, password: string, newPassword?: string): Promise<SignInResult> {
   try {
-    return readSignIn(await server.request("account/ragon/signIn", signInParams(mode, username, password)));
+    return readSignIn(await server.request("account/ragon/signIn", signInParams(mode, username, password, newPassword)));
   } catch (error) {
     return { ok: false, code: null, message: error instanceof Error ? error.message : String(error) };
   }
