@@ -555,6 +555,9 @@ def test_the_patches_stay_small():
     # 0052 (the Noise rendezvous dialers trust CODEX_CA_CERTIFICATE, 3,020 bytes) has its own
     # allowance, so it gives the rest of the series no extra room.
     assert sizes.pop("0052-rendezvous-ca-certificate.patch") <= 3_020
+    # #891 alone (owner, 2026-12-22): the shared realtime hook is allowed past the cap by its
+    # size, 5,699 bytes. No other patch can use these bytes.
+    assert sizes.pop("0055-ragon-shared-realtime.patch") <= 5_699
     assert sum(sizes.values()) - sign_in_growth < 132_500
 
 
