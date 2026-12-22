@@ -10,12 +10,14 @@ the status, never a body or a header.
 import argparse
 import contextlib
 import json
+import os
 import shutil
 import subprocess
 import sys
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from threading import Event, Thread
 from typing import Any, Final
 
 from dreamference.accounts.accounts_enterprise_recheck_runner import AccountsEnterpriseRecheckRunner
@@ -38,6 +40,8 @@ CONTENT_TYPE_LOWER: Final[str] = "content-type"
 # the service, and a gate whose info says `accounts` must have it behind its sign-in routes.
 UNIT: Final[str] = "ragon-accounts.service"
 SYSTEMCTL_TIMEOUT_S: Final[float] = 30.0
+FEEDBACK_RETENTION_VARIABLE: Final[str] = "RAGON_FEEDBACK_RETENTION"
+FEEDBACK_RETENTION_ENABLED: Final[str] = "1"
 
 
 class AccountsService:
@@ -347,10 +351,24 @@ class AccountsService:
             AccountsEnterpriseRecheckRunner(oauth.store, cls.log).start()
             oauth.control_watch.start_sweeper(cls.log)
         httpd = cls.server(oauth, args.port)
-        cls.log(f"accounts service on {LISTEN_HOST}:{httpd.server_address[1]}")
-        with contextlib.suppress(KeyboardInterrupt):
-            httpd.serve_forever()
-        httpd.server_close()
+        stop_feedback = Event()
+        try:
+            if (
+                isinstance(oauth, AccountsOauth)
+                and os.environ.get(FEEDBACK_RETENTION_VARIABLE) == FEEDBACK_RETENTION_ENABLED
+            ):
+                Thread(
+                    target=oauth.remote_policy.feedback.sweep_until_stopped,
+                    args=(stop_feedback, cls.log),
+                    name="feedback-retention",
+                    daemon=True,
+                ).start()
+            cls.log(f"accounts service on {LISTEN_HOST}:{httpd.server_address[1]}")
+            with contextlib.suppress(KeyboardInterrupt):
+                httpd.serve_forever()
+        finally:
+            stop_feedback.set()
+            httpd.server_close()
         return 0
 
 
