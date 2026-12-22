@@ -39,6 +39,7 @@ it was sent. `/readyz` and `/healthz` answer as Codex's listener does: 200 with 
 import argparse
 import asyncio
 import contextlib
+import functools
 import hashlib
 import importlib
 import ipaddress
@@ -2450,7 +2451,8 @@ class ModelGateService:
 
         async def run() -> None:
             try:
-                await self.cloud.dispatch(user, identifier, self.cloud_place, self.cloud_launch)
+                launch = functools.partial(self.cloud_launch, user=user)
+                await self.cloud.dispatch(user, identifier, self.cloud_place, launch)
             except (OSError, ValueError) as error:
                 self.log(f"cloud dispatch of {identifier} failed: {type(error).__name__}")
 
@@ -2474,17 +2476,29 @@ class ModelGateService:
     async def cloud_place(self, user: str) -> str | None:
         """A secondary that is up for a task; None when this gate is no primary or none can take it.
 
+        Only a node the per-node rules let this account use, and none under maintenance.
+
         Never the primary itself: a job runs on a node the primary reports to by a signed call, and
         a gate with no placement file has no node to give it (the task then ends as an error).
         """
         config = self.placement.config()
         if not self.cloud.enabled() or config is None or config.role != gate_placement.PRIMARY:
             return None
-        views = [view for view in await self.placement.views(config) if not view.primary]
+        if self.placement.check_maintenance() is not None:
+            return None
+        views = [
+            view
+            for view in await self.placement.views(config)
+            if not view.primary and self.cloud_node_allowed(config, view.node_id, user)
+        ]
         chosen = gate_placement.Rule.choose(self.placement.last_table().get(user), views)
         return chosen[0].node_id if chosen is not None else None
 
-    async def cloud_launch(self, node: str, job: dict[str, Any]) -> bool:
+    def cloud_node_allowed(self, config: "Config", node: str, user: str) -> bool:
+        """The attach's per-node rules; the gate knows no groups, so a reserved group refuses."""
+        return self.placement.node_allows_user(config, node, user, [])
+
+    async def cloud_launch(self, node: str, job: dict[str, Any], user: str = "") -> bool:
         """Hand a job to a secondary over the signed node channel; True only when it kept it."""
         config = self.placement.config()
         peer = config.peers.get(node) if config is not None else None
@@ -2493,6 +2507,9 @@ class ModelGateService:
             or config is None
             or config.role != gate_placement.PRIMARY
             or peer is None
+            # Again at the start: the rules may have changed since the node was chosen.
+            or self.placement.check_maintenance() is not None
+            or not self.cloud_node_allowed(config, node, user)
         ):
             return False
         try:
