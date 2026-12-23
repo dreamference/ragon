@@ -336,9 +336,10 @@ A step of a task may take 30 minutes and print 16 MB. If the primary restarts du
 ends what is left of it, removes its files and marks the task as failed. Each running task keeps 16 MB
 of disk space free for its result, so that a full disk does not lose a finished diff. If there is no
 room for that, the task does not start and says that the disk is full. A task's files stay until its
-container is gone and its result is stored; the timer tries again until then, for up to 7 days for a
-result. A diff of up to 8 MB can still be too large for the task's report: the task then ends as
-failed, and the primary keeps the diff for 7 days as a file. The task's error message names it.
+container is gone and its result is stored; the timer tries again until then. A diff of up to 8 MB can
+still be too large for the task's report: the task then ends as failed, and the primary keeps the diff
+for 7 days as a file. If a result cannot even be written to the disk, the task ends as failed too, and
+its checkout stays for 7 days. The task's error message names the file or the checkout.
 
 ### From a phone
 
