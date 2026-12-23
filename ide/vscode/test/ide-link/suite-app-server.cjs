@@ -300,6 +300,7 @@ async function driveRealAppServer(workspace) {
 
     await waitForPanel(dom, `${composer} && !${composer}.disabled`, "the panel did not connect to ragon app-server");
     assert.equal(await dom.evaluate("window.ragonWindowType"), "ide");
+    assert.equal(await dom.evaluate(`document.querySelector('.composer .mic, .composer [aria-label="Start dictation"]') === null`), true, "the panel offers no voice input, which the editor refuses");
     assert.deepEqual((await dom.evaluate("troubles")).filter(text => /Refused to|Content Security Policy|main\.(?:js|css)/.test(text)), [],
       "the page's policy refuses nothing the panel ships");
     assert.equal(await dom.evaluate(`document.fonts.load("16px Inter Variable").then(() => [...document.styleSheets].length > 0)`), true);
