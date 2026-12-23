@@ -244,7 +244,9 @@ class ReleaseQueueAuditTests(unittest.TestCase):
             for operation, target, incoming in cases:
                 with self.subTest(operation=operation, branch=branch, target=target):
                     self.git("switch", "--detach", target)
-                    self.git(operation, incoming)
+                    # Union can turn a pure removal into an empty pick: keep it as the result.
+                    keep = ["--keep-redundant-commits"] if operation == "cherry-pick" else []
+                    self.git(operation, *keep, incoming)
                     self.assertIn(old, register.read_text(encoding="utf-8"))
                     bad = self.check_known_bugs(base, target, incoming, "HEAD")
                     self.assertEqual(bad.returncode, 1, bad.stderr)
