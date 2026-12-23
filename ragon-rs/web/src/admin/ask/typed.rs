@@ -568,6 +568,7 @@ mod tests {
             fleet: vec![FleetNode { id: "node-a".into(), name: "alpha".into(), primary: true }, FleetNode { id: "node-b".into(), name: "bravo".into(), primary: false }],
             facts: vec![fact("fact.dashboard.served-model", "Qwen3.8-27B"), fact("fact.forge.service-state", "the forge is on, running")],
             groups: Vec::new(),
+            groups_read_at: None,
             pending: None,
         }
     }
@@ -765,6 +766,27 @@ mod tests {
         // Nothing read: no field to cite with, rather than an empty list no engine takes.
         let bare = Question { facts: Vec::new(), ..question };
         assert!(super::schema(Reference::installed(), &bare, context).properties.cite.is_none());
+    }
+
+    #[test]
+    fn a_question_back_yields_to_the_rules_of_advisor_mode() {
+        let catalogue = crate::policy::Policy::parse(crate::policy::POLICY_JSON).unwrap().admin_actions;
+        let asks = || Script::new(&[json!({ "kind": "clarify", "answer": "How long should the invitation stay open?" })]);
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        let run = |words: &str| {
+            let model = asks();
+            let got = runtime.block_on(answer_in_mode(&model, Reference::installed(), &catalogue, &question("accounts", words), &[], on()));
+            assert_eq!(model.calls(), 1, "{words}");
+            got
+        };
+        // Nothing is open to confirm, so no further input is asked for.
+        let (reply, kept) = run("Yes, do it.");
+        assert_eq!((reply.body.get("clarify"), &reply.body["refused"]), (None, &json!(true)), "{}", reply.body);
+        assert_eq!(serde_json::from_str::<Value>(&kept.unwrap()).unwrap()["refuse"], true);
+        // The request names what an invite needs: its control is shown.
+        let (reply, kept) = run("Make a regular invite good for a day.");
+        assert_eq!((reply.body.get("clarify"), &reply.body["destination"]["control"]), (None, &json!("node.user.invite")), "{}", reply.body);
+        assert_eq!(kept.as_deref(), Some(history_turn(&reply).as_str()));
     }
 
     #[test]
