@@ -7,14 +7,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from dreamference.advisor.generation_error import GenerationError
-from dreamference.advisor.http_constants import (
-    KEY_FLAG,
-    PEER_FLAG,
-    PEER_PROBE_S,
-    PEERS_FLAG,
-    RUN_TIMEOUT_S,
-)
-from dreamference.advisor.stage_hello import StageHello
+from dreamference.advisor.http_constants import RUN_TIMEOUT_S
 
 
 class StageGenerator:
@@ -42,28 +35,12 @@ class StageGenerator:
         self._run = run
         self._decode = decode or self._decode_ids
         self.scratch = scratch
-        self._hello = self._peer_hello()
 
     @staticmethod
     def _decode_ids(ckpt: Path, ids: list[int]) -> str:
         from tokenizers import Tokenizer
 
         return Tokenizer.from_file(str(ckpt / "tokenizer.json")).decode(ids)
-
-    def _peer_hello(self) -> StageHello | None:
-        """The question to stage 1, from the command's address and link keys."""
-        if PEER_FLAG not in self.stage_argv:
-            return None
-        address, key, peers = (
-            self.stage_argv[self.stage_argv.index(flag) + 1]
-            for flag in (PEER_FLAG, KEY_FLAG, PEERS_FLAG)
-        )
-        host, _, port = address.rpartition(":")
-        return StageHello((host, int(port)), Path(key), Path(peers))
-
-    def peer_up(self) -> bool:
-        """Whether the peer's stage replies over the stage link; an open port alone does not count."""
-        return self._hello is not None and self._hello.answered(PEER_PROBE_S)
 
     def complete(self, messages: list[dict], max_tokens: int) -> str:
         """The answer text for `messages`.

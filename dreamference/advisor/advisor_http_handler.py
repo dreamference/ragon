@@ -30,11 +30,11 @@ class AdvisorHttpHandler(BaseHTTPRequestHandler):
         self.wfile.write(raw)
 
     def do_GET(self) -> None:
-        """`/v1/models`: the model, ready while the peer's stage replies."""
+        """`/v1/models`: the model, ready while the pair can answer a question."""
         if self.path != MODELS_PATH:
             self._send(HTTPStatus.NOT_FOUND, {"error": "not found"})
             return
-        state = "ready" if self.server.generator.peer_up() else "loading"  # type: ignore[attr-defined]
+        state = "ready" if self.server.ready() else "loading"  # type: ignore[attr-defined]
         self._send(HTTPStatus.OK, {"data": [{"id": MODEL_ID, "object": "model", "state": state}]})
 
     def _request(self) -> tuple[list[dict], int] | None:

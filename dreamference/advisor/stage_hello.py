@@ -22,6 +22,8 @@ HEADER: Final[struct.Struct] = struct.Struct("<IHHIIIIQII")
 MAGIC: Final[int] = 0x534D4C47  # "GLMS"
 VERSION: Final[int] = 1
 HELLO: Final[int] = 1
+ERROR: Final[int] = 22
+VERSION_MISMATCH: Final[bytes] = (3).to_bytes(4, "little")  # how an ERROR of that kind starts
 EPOCH: Final[int] = 1  # any number but 0; the stage's reply repeats it
 MAX_REPLY: Final[int] = 16 * 1024
 CERT_FROM: Final[datetime.datetime] = datetime.datetime(2020, 1, 1, tzinfo=datetime.UTC)
@@ -117,14 +119,13 @@ class StageHello:
             HEADER.pack(MAGIC, VERSION, HELLO, 0, 0, EPOCH, 0, 0, 0, len(payload)) + payload
         )
         header = HEADER.unpack(self._read(link, HEADER.size, deadline))
-        magic, version, epoch, size = header[0], header[1], header[5], header[-1]
-        if (magic, version, epoch) != (MAGIC, VERSION, EPOCH) or size > MAX_REPLY:
+        magic, version, kind, epoch, size = *header[:3], header[5], header[-1]
+        if (magic, version, kind, epoch) != (MAGIC, VERSION, ERROR, EPOCH) or size > MAX_REPLY:
             return False
-        self._read(link, size, deadline)
-        return True
+        return self._read(link, size, deadline).startswith(VERSION_MISMATCH)
 
     def answered(self, timeout: float) -> bool:
-        """Whether the stage sent a whole frame of the stage link back within `timeout` seconds."""
+        """Whether the stage refused the question, as every live stage does, within `timeout` seconds."""
         deadline = time.monotonic() + timeout
         try:
             context = self._tls()

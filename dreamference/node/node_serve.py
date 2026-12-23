@@ -517,7 +517,7 @@ class NodeServe:
     def advisor_operation(
         operation: str, arguments: list[str], key_tag: str | None = None
     ) -> int | None:
-        """Answers the Advisor pair's fixed requests (`advisor-probe N`, `advisor-key`, `advisor-status`).
+        """Answers the Advisor pair's fixed requests, which `NodeAdvisorServe` lists.
 
         Returns:
             int | None: The exit code, or None when this is not one of them.

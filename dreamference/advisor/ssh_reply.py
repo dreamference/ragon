@@ -27,7 +27,7 @@ class SshReply:
 
     @classmethod
     def read(
-        cls, argv: list[str], *, limit: int, timeout: int, keep: bool = False
+        cls, argv: list[str], *, limit: int, timeout: float, keep: bool = False
     ) -> tuple[int, bytes]:
         """Runs SSH within a deadline and returns stdout's byte count and optional contents."""
         deadline = time.monotonic() + timeout
