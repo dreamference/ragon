@@ -142,6 +142,7 @@
 /scripts/qa/                                     @dreamference/quality
 /scripts/qa/emergency_browser_drive.mjs         @dreamference/quality
 /scripts/qa/emergency_browser_fixture.py         @dreamference/quality
+/scripts/qa/web_browser_admin_rest_drive.mjs     @dreamference/quality
 /scripts/qa/hooks_rehearsal.py                   @dreamference/quality @dreamference/messengers
 /scripts/qa/desktop_speech.wav                    @dreamference/quality
 /scripts/qa/desktop_speech_qa.mjs                 @dreamference/quality
@@ -331,6 +332,10 @@
 /ragon-rs/browser/src/windows_files.rs           @dreamference/agent
 /ragon-rs/browser/src/windows_policy.rs          @dreamference/agent
 /ragon-rs/browser/tests/real_windows_attach.rs   @dreamference/agent
+/browser-extension/                               @dreamference/agent
+/docs/dev/browser-extension.md                    @dreamference/agent
+/scripts/build_firefox_extension.py               @dreamference/agent
+/tests/test_firefox_extension.py                  @dreamference/agent
 /ragon-rs/src/browser_turns.rs                   @dreamference/agent
 /ragon-rs/tests/browser_lifecycle.rs             @dreamference/agent
 /ragon-rs/tests/node_update_command_host.rs      @dreamference/nodes
@@ -577,6 +582,7 @@
 /dreamference/advisor/windows_pair_*.py          @dreamference/nodes
 /dreamference/advisor/packed_advisor_source.py    @dreamference/nodes
 /dreamference/cli/advisor_windows_weights.py      @dreamference/nodes
+/dreamference/advisor/windows_service_manager.py @dreamference/nodes
 /dreamference/node/                             @dreamference/nodes
 /dreamference/node/node_push_session.py         @dreamference/nodes
 /dreamference/node/node_model_probe.py           @dreamference/nodes

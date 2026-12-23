@@ -150,6 +150,38 @@ describe("the look", () => {
     expect(rules).toMatch(/\.page-tools input\[type="search"\] \{ width: 240px; height: 32px;/);
   });
 
+  it("frames the window's body and draws the rail and the chats' rows at their sizes (tracker #973)", () => {
+    expect(css).toMatch(/\n\s+--sidebar: 333px;/);
+    expect(rules).toMatch(/\.work\.sidebar-hidden \{ grid-template-columns: var\(--rail\) 1fr; \}/);
+    expect(rules).toMatch(/\.title-row \+ \.work \{ box-sizing: border-box; padding: 0 4px 4px 0; background: var\(--chrome\); \}/);
+    expect(rules).toMatch(/\.sidebar \{(?![^}]*transition)[^}]*\}/);
+    expect(rules).toMatch(/\.sidebar-body \{[^}]*gap: 1px;/);
+    expect(rules).toMatch(/\.nav-row \{[^}]*min-height: 30px; padding: 0 8px;/);
+    expect(rules).toMatch(/\.section-label, \.project h2 \{[^}]*font-size: 14px; font-weight: 500; line-height: 21px;/);
+    expect(rules).toMatch(/\.thread \{[^}]*padding: 5px 5px 5px 8px;[^}]*font-size: 14px; line-height: 20px;/);
+    expect(rules).toMatch(/\.thread-label \{ mask-image: linear-gradient\(/);
+    expect(rules).toMatch(/\.row-actions \.icon \{ width: 20px; height: 20px;[^}]*border-radius: 50%;/);
+    expect(rules).not.toMatch(/\.thread-row:hover \{/);
+    expect(rules).not.toMatch(/\.age \{/);
+    expect(rules).toMatch(/\.tip \{[^}]*padding: 5px 12px; border-radius: var\(--radius-pill\); background: var\(--text\);[^}]*color: var\(--canvas\); font-size: 13px;/);
+    expect(rules).toMatch(/@keyframes shimmer/);
+    expect(rules).toMatch(/\[dir="rtl"\] \.rail-button \.tip \{ left: auto; right: calc\(100% \+ 8px\); \}/);
+  });
+
+  it("draws the Scheduled, Customize and Activity pages at their sizes (tracker #974)", () => {
+    expect(rules).toMatch(/\.page-title h2 \{ margin: 0; font-size: 24px; font-weight: 500; line-height: 28\.8px; \}/);
+    expect(rules).toMatch(/\.page-hero \{[^}]*margin: clamp\(0px, 14vh, 162px\) auto 24px;/);
+    expect(rules).toMatch(/\n\.card \{(?![^}]*border:)[^}]*min-height: 60px;[^}]*border-radius: 20px; \}/);
+    expect(rules).toMatch(/\.card-badge \{[^}]*width: 36px; height: 36px; border-radius: 10px;/);
+    expect(rules).toMatch(/\.extensions-page h3 \{[^}]*font-size: 16px; font-weight: 400;/);
+    expect(rules).toMatch(/\.scheduled-page \.night-archive h3 \{ font-size: 16px;/);
+    expect(rules).toMatch(/\.markdown code\.file-chip \{[^}]*background: none; padding: 0; font: 500 14px var\(--font-ui\);/);
+    // After ".rail .menu", which is as specific, so that it wins; logical sides, so right to left stays inside the window.
+    expect(rules).toMatch(/\.rail \.menu \{[\s\S]*\.rail \.avatar-menu \{ bottom: calc\(100% \+ 8px\); inset-inline: 8px auto; \}/);
+    expect(rules).toMatch(/\.mode-switch \.menu \{ top: calc\(100% \+ 8px\);/);
+    expect(rules).toMatch(/\.bell-button\[aria-pressed="true"\] \{ color: light-dark\(#2261bd, #80b0ff\);/);
+  });
+
   it("keeps the model chip within 152px and cuts the model's name, never its effort (tracker #976)", () => {
     expect(rules).toMatch(/\.model-chip \{ min-width: 0; max-width: min\(100%, 152px\); \}/);
     expect(rules).toMatch(/\.model-chip \.model-name \{ min-width: 0; overflow: hidden; text-overflow: ellipsis; \}/);

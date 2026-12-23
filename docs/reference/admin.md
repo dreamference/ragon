@@ -305,6 +305,10 @@ Remove the Night Shift timer.
 
 Show the timer, the window and the queue of every repository.
 
+| Option | Description |
+|---|---|
+| `--json` | Emit JSON output. |
+
 #### `ragon-admin night run`
 
 Work through the queue now, until the window ends.

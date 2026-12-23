@@ -80,7 +80,8 @@ test("B5: Scheduled shows Night Shift timer changes from real ragon-admin", asyn
     }
     if (process.platform === "linux") {
       setRealNightTimer(home, null);
-      await view.getByRole("button", { name: "Close", exact: true }).click();
+      // Scheduled is a page: another page and back reads the timer again.
+      await page.getByRole("navigation", { name: "Spaces" }).getByRole("button", { name: "Customize" }).click();
       await page.getByRole("button", { name: /Scheduled/ }).click();
       await expect(view.getByRole("status")).toHaveClass(/\boff\b/);
       await expect(view.getByRole("status")).toHaveText(

@@ -1,9 +1,12 @@
 //! Primary watchdog policy and durable action reservations (tracker #193).
 //! Platform adapters supply trusted local probes and execute typed requests.
 
+pub mod alert;
+pub mod console;
 mod ledger;
 mod policy;
 pub mod service;
+pub mod status;
 
 pub use ledger::FileLedger;
 pub use policy::*;
@@ -117,5 +120,9 @@ fn tick_locked(
     Ok(outcome)
 }
 
+#[cfg(test)]
+mod alert_tests;
+#[cfg(test)]
+mod status_tests;
 #[cfg(test)]
 mod tests;

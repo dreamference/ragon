@@ -17,4 +17,7 @@ SEARXNG_PORT: Final[int] = 8888
 # The accounts service, on loopback only: the gate forwards the authentication routes to it
 # (specs/DREAMFERENCE_AUTH.md §9).
 ACCOUNTS_PORT: Final[int] = 18100
+# The primary watchdog's read-only status page, on loopback only (PORT in
+# ragon-rs/watchdog/src/status.rs, specs/DREAMFERENCE_PRIMARY_WATCHDOG.md W7).
+WATCHDOG_STATUS_PORT: Final[int] = 3197
 DEFAULT_VLLM_HOST: Final[str] = f"http://localhost:{DEFAULT_MODEL_PORT}"

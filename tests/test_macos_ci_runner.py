@@ -258,4 +258,5 @@ def test_the_mac_job_runner_step_copies_every_crate_the_supervisor_needs():
         for arg in line
         if arg.startswith("ragon-rs/")
     }
-    assert copied == {"supervisor"} | path_dependencies("supervisor")
+    # `log` reads the shared tables in `vectors` when it is compiled; they are no crate.
+    assert copied == {"supervisor", "vectors"} | path_dependencies("supervisor")
