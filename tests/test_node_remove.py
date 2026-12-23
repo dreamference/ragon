@@ -773,3 +773,43 @@ def test_a_repeated_push_finishes_a_publication_that_stopped_halfway(cluster, mo
     assert NodePairing._push_locked("192.0.2.7", "u", 22, None, "primary")
     assert "already paired" in capsys.readouterr().out
     assert NodePairing.is_member(NODE_ID)
+
+
+def test_a_repeated_push_and_a_removal_take_turns(cluster, monkeypatch, capsys):
+    record = {"node": NODE_ID, "name": "box", "user": "u", "ssh_port": 22, "address": "192.0.2.7"}
+    record |= {"address_fixed": True, "paired_by_push": True}
+    NodePairing.publish(record)
+    monkeypatch.setattr(NodePairing, "_verified_push", lambda *_: True)
+    settle, met = NodePairing.settle, []
+
+    def removal_begins_first(node_id):
+        """A removal that starts here goes as far as its entry, unless it has to wait."""
+        try:
+            with NodePairing.member_lock(node_id, wait=False):
+                RemovedNodes.begin(record, ask_node=True)
+                met.append("began")
+        except BlockingIOError:
+            met.append("waits")
+        settle(node_id)
+
+    monkeypatch.setattr(NodePairing, "settle", removal_begins_first)
+    paired = NodePairing._push_locked("192.0.2.7", "u", 22, None, "primary")
+    assert met == ["waits"] and paired and NodePairing.is_member(NODE_ID)
+    assert "already paired" in capsys.readouterr().out
+
+
+def test_a_repeated_push_reads_the_record_again_once_it_has_its_turn(cluster, monkeypatch, capsys):
+    record = {"node": NODE_ID, "name": "box", "user": "u", "ssh_port": 22, "address": "192.0.2.7"}
+    record |= {"address_fixed": True, "paired_by_push": True}
+    NodePairing.publish(record)
+    monkeypatch.setattr(NodePairing, "_verified_push", lambda *_: True)
+    member_lock = NodePairing.member_lock
+
+    def removed_first(node_id, **options):
+        NodePairing.record_path(node_id).unlink()
+        return member_lock(node_id, **options)
+
+    monkeypatch.setattr(NodePairing, "member_lock", removed_first)
+    assert not NodePairing._push_locked("192.0.2.7", "u", 22, None, "primary")
+    said = capsys.readouterr().out
+    assert "already paired" not in said and "again" in said
