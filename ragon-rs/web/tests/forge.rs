@@ -200,15 +200,15 @@ fn get(uri: &str, cookie: &str) -> Request<Body> {
     Request::builder().uri(uri).header(header::HOST, HOST).header(header::COOKIE, cookie).body(Body::empty()).unwrap()
 }
 
-#[tokio::test]
-async fn oauth_uses_the_verified_browsers_own_forge_session() {
-    // The test drives the real guard and proxy. The loopback collaborators answer only for the
-    // synthetic browser devices and the Forgejo start, callback and dashboard requests.
+const ACCOUNT: &str = "ragon_browser_device=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+/// A server whose accounts service knows two signed-in browsers of the served account.
+async fn account_server(dir: &Path, forge_url: &str) -> Arc<Server> {
     let accounts = Router::new().route("/oauth/browser/session", axum::routing::post(|headers: HeaderMap| async move {
         if ["Bearer aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "Bearer bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]
             .iter().any(|token| headers.get(header::AUTHORIZATION).is_some_and(|value| value == *token))
         {
-            axum::Json(serde_json::json!({"user_id": "7"})).into_response()
+            ([(header::CONTENT_TYPE, "application/json")], r#"{"user_id":"7"}"#).into_response()
         } else {
             StatusCode::UNAUTHORIZED.into_response()
         }
@@ -217,12 +217,55 @@ async fn oauth_uses_the_verified_browsers_own_forge_session() {
     let accounts_addr = socket.local_addr().unwrap().to_string();
     tokio::spawn(async move { axum::serve(socket, accounts).await.unwrap() });
 
+    let server = Server::new(Config { accounts_addr, ..config(dir, forge_url, Vec::new()) }).unwrap();
+    std::fs::write(server.config.state_dir.join("served-account.json"), r#"{"user_id":"7","username":"member"}"#).unwrap();
+    server
+}
+
+#[tokio::test]
+async fn a_signed_in_browser_sees_the_nodes_repositories_in_the_code_view() {
+    let (forge_url, seen) = start_stand_in().await;
+    let temp = scratch("code-view");
+    let server = account_server(&temp.dir, &forge_url).await;
+    write_password(&temp.dir);
+    for page in ["/", "/dreamference/ragon"] {
+        let (status, headers, body) = call(&server, get(&format!("/forge{page}"), ACCOUNT)).await;
+        assert_eq!((status, body), (StatusCode::OK, format!("page {page} ")));
+        assert!(headers.get(header::SET_COOKIE).is_none(), "the owner's session stays in the server");
+    }
+    assert_eq!(seen.lock().unwrap().sign_ins, 1);
+
+    // The forge's sign-in page is opened without the owner's session, so its Ragon button is there.
+    let (status, headers, body) = call(&server, get("/forge/user/login", ACCOUNT)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("user_name"));
+    assert_eq!(seen.lock().unwrap().requests.last().unwrap().2, None);
+    let left = headers[header::SET_COOKIE].to_str().unwrap().split(';').next().unwrap().to_string();
+    assert!(left.starts_with("ragon_forge_") && left.ends_with("_lang=en-US"));
+
+    // A sign-in that was not finished does not lock the browser out of the Code view.
+    let cookies = format!("{ACCOUNT}; {left}");
+    let post = Request::builder().method("POST").uri("/forge/dreamference/ragon/issues/new")
+        .header(header::HOST, HOST).header(header::ORIGIN, ORIGIN).header(header::COOKIE, &cookies).body(Body::from("x")).unwrap();
+    let (status, _, _) = call(&server, post).await;
+    assert_eq!(status, StatusCode::SEE_OTHER, "a change is never repeated as the owner");
+    assert_eq!(seen.lock().unwrap().requests.last().unwrap().2.as_deref(), Some("lang=en-US"));
+    let (status, headers, body) = call(&server, get("/forge/dreamference/ragon", &cookies)).await;
+    assert_eq!((status, body.as_str()), (StatusCode::OK, "page /dreamference/ragon "));
+    let name = left.split('=').next().unwrap();
+    assert_eq!(headers[header::SET_COOKIE], format!("{name}=; Path=/forge/; Max-Age=0"));
+    assert_eq!(seen.lock().unwrap().sign_ins, 1);
+}
+
+#[tokio::test]
+async fn oauth_uses_the_verified_browsers_own_forge_session() {
+    // The test drives the real guard and proxy. The loopback collaborators answer only for the
+    // synthetic browser devices and the Forgejo start, callback and dashboard requests.
     let (forge_url, seen) = start_stand_in().await;
     let temp = scratch("oauth");
-    let server = Server::new(Config { accounts_addr, ..config(&temp.dir, &forge_url, Vec::new()) }).unwrap();
-    std::fs::write(server.config.state_dir.join("served-account.json"), r#"{"user_id":"7","username":"member"}"#).unwrap();
+    let server = account_server(&temp.dir, &forge_url).await;
     write_password(&temp.dir);
-    let account = "ragon_browser_device=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let account = ACCOUNT;
     let other = "ragon_browser_device=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
     let (status, headers, _) = call(&server, get("/forge/user/oauth2/ragon", account)).await;
     assert_eq!(status, StatusCode::FOUND);
@@ -253,9 +296,9 @@ async fn oauth_uses_the_verified_browsers_own_forge_session() {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(html, "member dashboard");
     }
-    let (status, _, _) = call(&server, get("/forge/", &format!("{other}; {member}"))).await;
-    assert_eq!(status, StatusCode::SEE_OTHER, "a different Ragon session cannot reuse the Forge session");
-    assert_eq!(seen.lock().unwrap().sign_ins, 0, "account browsers never sign in as the shared owner");
+    assert_eq!(seen.lock().unwrap().sign_ins, 0, "a browser with its own Forge session is not the shared owner");
+    let (status, _, html) = call(&server, get("/forge/", &format!("{other}; {member}"))).await;
+    assert_eq!((status, html.as_str()), (StatusCode::OK, "page / "), "a different Ragon session cannot reuse the Forge session");
 }
 
 #[tokio::test]
