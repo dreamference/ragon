@@ -2379,12 +2379,21 @@ fn removing_a_collection_deletes_only_its_index_and_leaves_the_files() {
         "{}",
         String::from_utf8_lossy(&added.stderr)
     );
-    let indexed = run(&["index", "--collection", "probe"]);
-    assert!(
-        indexed.status.success(),
-        "{}",
-        String::from_utf8_lossy(&indexed.stderr)
-    );
+    // `add` starts the index run itself; a second one beside it would be refused.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        let status = run(&["status", "--json"]);
+        let answer: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap_or_default();
+        let probe = &answer["collections"][0];
+        if probe["last_status"] == "ok" && probe["counts"]["indexed"] == 2 {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "not indexed: {answer}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
     let db = codex_home.join("docs/probe.db");
     assert!(db.is_file());
 
