@@ -85,14 +85,22 @@ send = '{"messages": [{"role": "user", "content": "ping"}, {"role": "system", "c
 [[rule]]
 scope = "(messages|count_tokens)"
 kind = "body"
-case = "messages\\.<SystemMessageParam>\\.clear_at(\\.=(?P<value>\\w+))?"
+case = "messages\\.<SystemMessageParam>\\.clear_at\\.=never"
 target = "works|partly"
 expect = ["served"]
-send = '{"messages": [{"role": "user", "content": "ping"}, {"role": "system", "content": "b", "clear_at": "next_user_message"}]}'
-without = '{"messages": [{"role": "user", "content": "ping"}, {"role": "system", "content": "b"}]}'
+send = '{"messages": [{"role": "user", "content": "ping"}, {"role": "system", "content": "b", "clear_at": "never"}, {"role": "user", "content": "c"}]}'
+without = '{"messages": [{"role": "user", "content": "ping"}, {"role": "system", "content": "b", "clear_at": "next_user_message"}, {"role": "user", "content": "c"}]}'
 name = "clear_at"
-today = "ignored"
-why = "no issue"
+
+[[rule]]
+scope = "(messages|count_tokens)"
+kind = "body"
+case = "messages\\.<SystemMessageParam>\\.clear_at(\\.=next_user_message)?"
+target = "works|partly"
+expect = ["served"]
+send = '{"messages": [{"role": "user", "content": "ping"}, {"role": "system", "content": "b", "clear_at": "next_user_message"}, {"role": "user", "content": "c"}]}'
+without = '{"messages": [{"role": "user", "content": "ping"}, {"role": "system", "content": "b"}, {"role": "user", "content": "c"}]}'
+name = "clear_at"
 
 [[rule]]
 scope = "(messages|count_tokens)"
@@ -1127,7 +1135,7 @@ says = "this version is not a known one"
 [[rule]]
 scope = "anthropic-beta"
 kind = "beta"
-case = "(?P<name>context-1m-.*|effort-.*|interleaved-thinking-.*|output-300k-.*|structured-outputs-.*)"
+case = "(?P<name>context-1m-.*|effort-.*|interleaved-thinking-.*|mid-conversation-system-clear-at-.*|output-300k-.*|structured-outputs-.*)"
 target = "partly"
 expect = ["answered", "mapped", "ignored"]
 see = "header"
