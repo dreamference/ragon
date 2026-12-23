@@ -619,6 +619,30 @@ def test_a_client_that_repeats_a_request_does_not_wait_again(cluster, monkeypatc
     run(scenario())
 
 
+def test_a_repetition_whose_node_fails_gets_the_nodes_answer(cluster, monkeypatch):
+    limits = PlacementLimits(interactive_wait_s=0.6)
+    monkeypatch.setattr(front_door, "Placement", functools.partial(Placement, limits=limits))
+
+    async def scenario():
+        async with cluster(listed=1) as made:
+            made.own_up = False
+            made.a.said["cap"] = 9
+            made.saved = {"user_cap": 1, "nodes": {}}
+            await soon(made.ready(NODE))
+            async with sessions(made, "g1"):
+                assert (await refused(made, session="g2", group="g2"))[0] == 503
+                made.a.hold.set()
+            made.a.status = 503
+            async with Browser() as browser:
+                work = made.ask(browser, "g2", group="g2")
+                status, head = await asyncio.wait_for(browser.head(), 0.5)
+                assert (status, await browser.body()) == (503, b"full")
+                assert "retry-after: 9" in head
+                assert (await work).failures == [(NODE, "node-error")]
+
+    run(scenario())
+
+
 def test_a_waiting_request_that_no_node_has_room_for_any_more_hears_the_length(
     cluster, monkeypatch
 ):

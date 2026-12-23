@@ -152,7 +152,10 @@ class FrontDoor:
             told += 1
             self._failed(node.node_id, kind)
             again = self._expect(request_id, asked, waited, retry=True)
-            self._pool_step(self._placement.retry(request_id))
+            step = self._placement.retry(request_id)
+            if request_id in step.expired:  # no wait is left: the client gets the node's answer
+                again.set_result(None)
+            self._pool_step(step)
             return await again
 
         try:
