@@ -1426,6 +1426,7 @@
 /tests/test_gate_vendor_sdks.py                  @dreamference/nodes @dreamference/models
 /tests/vendor_sdks/                              @dreamference/nodes @dreamference/models
 /tests/fixtures/recorded_engine.py               @dreamference/nodes @dreamference/models
+/tests/fixtures/claude_ides.py                   @dreamference/nodes @dreamference/models
 /tests/fixtures/smoke_node.py                    @dreamference/nodes @dreamference/models
 /tests/test_model_gate_claude_stream.py          @dreamference/nodes @dreamference/models
 /tests/test_model_gate_claude_tools.py           @dreamference/nodes @dreamference/models

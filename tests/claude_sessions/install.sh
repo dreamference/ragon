@@ -6,7 +6,7 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 target=${1:?usage: install.sh DIR}
 mkdir -p "$target/npm"
-cp "$here/package.json" "$here/package-lock.json" "$here/loop.mjs" "$target/npm/"
+cp "$here/package.json" "$here/package-lock.json" "$here/loop.mjs" "$here/vscode.mjs" "$target/npm/"
 (cd "$target/npm" && npm ci --ignore-scripts --no-audit --no-fund) &
 npm=$!
 python3 -m venv "$target/python"
