@@ -10,7 +10,8 @@ two public ports only. Behind the tunnel stand-in listeners take the place of `r
 not serve the public page on Windows (`RestartPermit` in ragon-rs/web/src/public_restart.rs), so
 no page is requested here.
 
-It makes and removes a real service, stops the machine's own sshd and edits the hosts file: only for a machine that is thrown away.
+It makes and removes a real service, stops the machine's own sshd and edits the hosts file: only
+for a machine that is thrown away.
 """
 
 import asyncio
