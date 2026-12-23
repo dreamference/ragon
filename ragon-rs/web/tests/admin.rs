@@ -5197,6 +5197,92 @@ async fn typed_evidence_fault_then_wrong_kind_or_model_error_returns_the_admin_l
 }
 
 #[tokio::test]
+async fn citation_policy_reasks_for_uncited_facts_across_pages_and_phrasings() {
+    // The audit fact is available on other pages too. Even recoverable evidence must be cited
+    // by the model, and a request without question syntax can still get a factual answer.
+    let answer = "Audit lines older than 90 days are removed.";
+    let bare = r#"{"kind":"answer","answer":"Audit lines older than 90 days are removed."}"#;
+    let empty = r#"{"kind":"answer","answer":"Audit lines older than 90 days are removed.","cite":[]}"#;
+    let cited = r#"{"kind":"answer","answer":"Audit lines older than 90 days are removed.","cite":["fact.audit.retention"]}"#;
+    for (i, question) in [
+        "Is the audit log trimmed?",
+        "What is the audit retention policy?",
+        "How long do audit lines stay?",
+        "Tell me about audit retention.",
+        "Explain when old audit lines are removed.",
+    ].into_iter().enumerate() {
+        let first = if i % 2 == 0 { bare } else { empty };
+        let (model, seen) = model_script(vec![("200 OK", first), ("200 OK", cited)], None).await;
+        let env = env_with_config(&format!("citation-repair-{i}"), true, &[], Some(model), TYPED_ON).await;
+        env.server.admin.set_parts(|parts| parts.ask_acting = false);
+        let (status, body) = send(&env, &ask(ask_body(question))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let sent = chats(&seen);
+        assert_eq!(sent.len(), 2, "{question}: {body}");
+        assert!(sent[1].contains("Your answer cites no fact"), "{question}");
+        let reply = json_of(&body);
+        assert_eq!(reply["summary"], answer);
+        assert_eq!(reply["citations"][0]["id"], "fact.audit.retention");
+    }
+}
+
+#[tokio::test]
+async fn citation_policy_refuses_after_one_unsuccessful_reask() {
+    let bare = r#"{"kind":"answer","answer":"The audit log is kept for seven days."}"#;
+    assert_typed_citation_refusal("missing", bare, "Your answer cites no fact").await;
+}
+
+#[tokio::test]
+async fn citation_policy_refuses_an_invented_source_even_with_a_valid_one() {
+    let invented = r#"{"kind":"answer","answer":"Audit lines older than 90 days are removed.","cite":["fact.audit.retention","fact.audit.invented"]}"#;
+    assert_typed_citation_refusal("invented", invented, "names a fact that is not in FACTS").await;
+}
+
+async fn assert_typed_citation_refusal(tag: &str, first: &'static str, reason: &str) {
+    let (model, seen) = model_script(vec![("200 OK", first), ("200 OK", first)], None).await;
+    let env = env_with_config(&format!("citation-refuse-{tag}"), true, &[], Some(model), TYPED_ON).await;
+    env.server.admin.set_parts(|parts| parts.ask_acting = false);
+    let (status, body) = send(&env, &ask(ask_body("Is the audit log trimmed?"))).await;
+    assert_typed_failure(&env, status, &body, "accounts", "Accounts");
+    let sent = chats(&seen);
+    assert_eq!(sent.len(), 2, "{tag}");
+    assert!(sent[1].contains(reason), "{tag}");
+}
+
+#[tokio::test]
+async fn citation_policy_allows_navigation_without_a_citation() {
+    let (model, seen) = local_model(r#"{"kind":"open","answer":"Open the Accounts page.","page":"accounts"}"#).await;
+    let env = env_with_config("citation-navigation", true, &[], Some(model), TYPED_ON).await;
+    env.server.admin.set_parts(|parts| parts.ask_acting = false);
+    let (status, body) = send(&env, &ask(ask_body("Open Accounts."))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let reply = json_of(&body);
+    assert_eq!(reply["summary"], "Open the Accounts page.");
+    assert_eq!(reply["destination"]["page"], "accounts");
+    assert_eq!(reply["citations"], json!([]));
+    let sent = chats(&seen);
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].contains("response_format"));
+}
+
+#[tokio::test]
+async fn citation_policy_is_off_by_default_and_can_be_explicitly_disabled() {
+    for (i, config) in ["", "[features]\nask_typed_reply = false\n"].into_iter().enumerate() {
+        let (model, seen) = local_model(r#"{"answer":"The audit log is kept for seven days."}"#).await;
+        let env = env_with_config(&format!("citation-disabled-{i}"), true, &[], Some(model), config).await;
+        env.server.admin.set_parts(|parts| parts.ask_acting = false);
+        let (status, body) = send(&env, &ask(ask_body("Is the audit log trimmed?"))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let reply = json_of(&body);
+        assert_eq!(reply["summary"], "The audit log is kept for seven days.");
+        assert_eq!(reply["citations"], json!([]));
+        let sent = chats(&seen);
+        assert_eq!(sent.len(), 1);
+        assert!(!sent[0].contains("response_format"));
+    }
+}
+
+#[tokio::test]
 async fn with_the_typed_reply_off_or_ask_acting_the_request_is_the_one_sent_before() {
     for (lines, acting) in [("", false), ("[features]\nask_typed_reply = false\n", false), (TYPED_ON, true)] {
         let (model, seen) = local_model(r#"{"answer": "Audit lines older than 90 days are removed.", "cite": ["fact.audit.retention"]}"#).await;
