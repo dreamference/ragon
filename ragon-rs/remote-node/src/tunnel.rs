@@ -190,7 +190,9 @@ mod tests {
         // and StrictHostKeyChecking=yes refuses every dial.
         let dirs = RemoteDirs::unix(Path::new("/Users/user name"));
         let args = ssh_args(&dirs, "remote.example.org", false);
-        assert!(args.contains(&"UserKnownHostsFile=\"/Users/user name/.config/dreamference/remote/known_hosts\"".to_string()), "{args:?}");
+        // Joined with the separators of the machine the test runs on.
+        let known_hosts = args.iter().find(|arg| arg.starts_with("UserKnownHostsFile=")).unwrap().replace('\\', "/");
+        assert_eq!(known_hosts, "UserKnownHostsFile=\"/Users/user name/.config/dreamference/remote/known_hosts\"");
         let windows = RemoteDirs::windows(Path::new(r"D:\Node Data\Ragon"));
         let args = ssh_args(&windows, "remote.example.org", true);
         assert!(args.contains(&"UserKnownHostsFile=\"D:/Node Data/Ragon/netbird/known_hosts\"".to_string()), "{args:?}");
