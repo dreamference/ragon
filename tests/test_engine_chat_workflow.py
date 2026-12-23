@@ -421,6 +421,7 @@ def test_a_complete_hand_run_becomes_the_record(
 ) -> None:
     built = Build(tmp_path, CONTRACT)
     monkeypatch.setenv("PYTEST_ADDOPTS", "-k reply")  # must not narrow the run
+    monkeypatch.setenv("PYTEST_PLUGINS", "no_such_plugin")  # must not reach it either
     assert built.run() == []
     folder = built.records / built.commit
     record = json.loads((folder / "record.json").read_text())
@@ -476,7 +477,9 @@ def test_a_hand_run_of_half_the_cases_is_refused(tmp_path: Path) -> None:
 
 @needs_ctest
 @pytest.mark.parametrize("entry", ["run", "check"])
-@pytest.mark.parametrize("other", ["tiny_sessions", "same name elsewhere", "another engine"])
+@pytest.mark.parametrize(
+    "other", ["tiny_sessions", "same name elsewhere", "another engine", "the build"]
+)
 def test_a_contract_that_ran_another_file_is_refused(
     tmp_path: Path, entry: str, other: str
 ) -> None:
@@ -486,6 +489,8 @@ def test_a_contract_that_ran_another_file_is_refused(
         "tiny_sessions": built.engine / "tests/server/tiny_sessions.py",
         "same name elsewhere": built.engine / "tests/other/tiny_kv_pool.py",
         "another engine": tmp_path / "other/tests/server/tiny_kv_pool.py",
+        # CTest runs here, so pytest prints this file just as the engine's own is named from the engine's root.
+        "the build": built.build / "server/tests/server/tiny_kv_pool.py",
     }[other]
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text(CONTRACT)
