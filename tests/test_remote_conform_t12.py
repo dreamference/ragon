@@ -71,7 +71,12 @@ def audit(tmp_path, scenario, name, **kwargs):
         str(trace),
         "--kill-on-exit",
     )
-    port = asyncio.run(gated(binary("ragon"), tmp_path / name, scenario, prefix=prefix, **kwargs))
+
+    async def ported(attach, home, model):
+        await scenario(attach, home, model)
+        return model.port
+
+    port = asyncio.run(gated(binary("ragon"), tmp_path / name, ported, prefix=prefix, **kwargs))
     return connects(trace.read_text(errors="replace")), port
 
 
@@ -101,20 +106,29 @@ def test_t12_the_mock_model_answers_the_launchers_model_listing_and_is_named_by_
     """Runs everywhere: the pieces that make the mock the node's model server."""
     from remote_conform import MockModel, environment
 
+    async def ask(model, head, body=b""):
+        reader, writer = await asyncio.open_connection("127.0.0.1", model.port)
+        size = str(len(body)).encode()
+        writer.write(head + b" HTTP/1.1\r\nHost: x\r\nContent-Length: " + size + b"\r\n\r\n" + body)
+        await writer.drain()
+        answer = await reader.read()
+        writer.close()
+        return answer
+
     async def listing():
-        model = await MockModel().start()
+        model = await MockModel(items=[[{"type": "message", "id": "scripted"}]]).start()
         try:
-            reader, writer = await asyncio.open_connection("127.0.0.1", model.port)
-            writer.write(b"GET /v1/models HTTP/1.1\r\nHost: x\r\n\r\n")
-            await writer.drain()
-            answer = await reader.read()
-            writer.close()
-            return model, answer
+            answer = await ask(model, b"GET /v1/models")
+            probes = [await ask(model, b"GET " + p) for p in (b"/model_info", b"/metrics")]
+            before = list(model.requests)
+            return answer, probes, before, await ask(model, b"POST /v1/responses", b"{}")
         finally:
             await model.stop()
 
-    model, answer = asyncio.run(listing())
+    answer, probes, before, turn = asyncio.run(listing())
     assert answer.startswith(b"HTTP/1.1 200") and b'"id": "mock"' in answer
-    assert model.requests == [], "a listing is not a turn"
+    assert all(p.startswith(b"HTTP/1.1 404") for p in probes), probes
+    assert before == [], "a listing or a probe is not a turn"
+    assert b'"id": "scripted"' in turn, "the first turn gets the first scripted item"
     assert "DREAMFERENCE_VLLM_HOST" not in environment(tmp_path)
     assert environment(tmp_path, 4242)["DREAMFERENCE_VLLM_HOST"] == "127.0.0.1:4242"
