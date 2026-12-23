@@ -1392,6 +1392,7 @@
 /.github/workflows/release-queue.yml             @dreamference/release
 /scripts/release_queue.py                       @dreamference/release
 /tests/test_release_queue.py                    @dreamference/release
+/tests/test_night_shift_node_wait.py              @dreamference/night-shift
 /tests/test_night_shift_admin_exec_0911.py       @dreamference/quality
 /desktop/electron/src/remote-awake.ts @dreamference/desktop
 /desktop/electron/src/remote-switch.ts @dreamference/desktop

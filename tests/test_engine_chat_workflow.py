@@ -517,3 +517,23 @@ def test_a_hand_run_needs_the_build_of_a_clean_commit(tmp_path: Path, fault: str
         (built.engine / "tests/server/tiny_chat.py").write_text("edited")
     assert "the build is of" in built.run()[0]
     assert not built.records.exists()
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="bug #1347: listing the engine's cases walks every folder above the checkout",
+)
+def test_listing_the_engines_cases_stops_at_the_checkout(tmp_path: Path) -> None:
+    engine = tmp_path / "engine"
+    commit = engine_with(engine, FOUR_CASES)
+    # pytest reads a conftest.py above its test files only up to its boundary, the same one
+    # below which it lists folders: this one is read only when the boundary is above the engine.
+    read_above = tmp_path / "read-above"
+    (tmp_path / "conftest.py").write_text(
+        f"import pathlib\npathlib.Path({str(read_above)!r}).touch()\n"
+    )
+
+    cases = hand_run.source_cases(engine, commit)
+
+    assert sorted(cases["tiny_chat"]) == [f"tests/server/tiny_chat.py::{case}" for case in CASES]
+    assert not read_above.exists(), "pytest went above the engine checkout"
