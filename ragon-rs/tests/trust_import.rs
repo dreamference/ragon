@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use ragon_launcher::auth::{pin, trust_replaced};
 
 /// Between the check and the command's own read the pin is replaced or removed, and the temporary
-/// folder, which every account may write in here, is another one. The command still gets the certificate the user said yes to, also when it takes longer than a start waits.
+/// folder takes no file from the start. The command still gets the certificate the user said yes to, also when it takes longer than a start waits.
 #[test]
 fn the_trust_command_receives_the_checked_certificate_and_no_later_pin() {
     let outer = tempfile::tempdir().unwrap();
@@ -33,7 +33,7 @@ fn the_trust_command_receives_the_checked_certificate_and_no_later_pin() {
     std::fs::create_dir_all(&tools).unwrap();
     let temporary = dir.join("temporary");
     std::fs::create_dir(&temporary).unwrap();
-    std::fs::set_permissions(&temporary, std::fs::Permissions::from_mode(0o777)).unwrap();
+    std::fs::set_permissions(&temporary, std::fs::Permissions::from_mode(0o500)).unwrap();
     let codex_home = home.join(".ragon");
     let held = pin::path(&codex_home, "n1");
     let path = std::env::join_paths(std::iter::once(tools.clone()).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap()))).unwrap();
@@ -49,11 +49,8 @@ fn the_trust_command_receives_the_checked_certificate_and_no_later_pin() {
         [("printf another > \"$HELD\"", "Rklyc3Q=", false), ("rm \"$HELD\"", "U2Vjb25k", false), ("rm \"$HELD\"; sleep 9", "VGhpcmQh", true)]
     {
         let tool = tools.join(if cfg!(target_os = "linux") { "certutil" } else { "security" });
-        // Whatever lies in the temporary folder by a name is shown in the copy that is moved away.
-        let script = format!(
-            "#!/bin/sh\n{meanwhile}\nls -A \"$TMPDIR\" >> \"$RECEIVED.names\"\nmv \"$TMPDIR\" \"$TMPDIR.$$\"\nmkdir \"$TMPDIR\"\n\
-             for file; do :; done\ncat \"$file\" > \"$RECEIVED\"\n"
-        );
+        let input = if cfg!(target_os = "linux") { "" } else { "for file; do :; done\n" };
+        let script = format!("#!/bin/sh\n{meanwhile}\n{input}cat ${{file:+\"$file\"}} > \"$RECEIVED\"\n");
         std::fs::write(&tool, script).unwrap();
         std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
         let presented = format!("-----BEGIN CERTIFICATE-----\n{body}\n-----END CERTIFICATE-----\n");
@@ -72,5 +69,4 @@ fn the_trust_command_receives_the_checked_certificate_and_no_later_pin() {
         assert_eq!(std::fs::read_to_string(&received).unwrap(), presented, "after: {meanwhile}");
         std::fs::remove_file(&received).unwrap();
     }
-    assert_eq!(std::fs::read_to_string(outer.path().join("received.names")).unwrap(), "", "the certificate had a name");
 }
