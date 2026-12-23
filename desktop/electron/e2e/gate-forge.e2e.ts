@@ -5,7 +5,7 @@
 // path never fails it). Here a real Chromium, with no cookie shortcut:
 //   1. signs in to `ragon web` itself on `<web>/` as the gate's test user (the form, not a
 //      token): `/forge/` is behind that sign-in, so a fresh browser is refused (HTTP 401) there,
-//   2. opens Forgejo at `<web>/forge/`, clicks its Ragon OAuth link, lands
+//   2. opens Forgejo's sign-in page `<web>/forge/user/login`, clicks its Ragon OAuth link, lands
 //      on the accounts authorize page (the sign-in form shows only when that page asks for it) and
 //      presses Allow,
 //   3. is sent back to Forgejo's callback under /forge/, which exchanges the code with the accounts
@@ -38,7 +38,8 @@ test("E9b: Forgejo signs the test user in through ragon web's /forge/ after Allo
     await page.locator("#password").fill(password);
     await page.locator("#do-signin").click();
     await expect(page.locator("#signin-form")).toHaveCount(0, { timeout: 60_000 });
-    await page.goto(`${origin}/forge/`);
+    // `/forge/` shows the node's repositories; the forge's own accounts sign in on its own page.
+    await page.goto(`${origin}/forge/user/login`);
     await page.locator('#oauth2-login-navigator a[href="/forge/user/oauth2/ragon"]').click();
     // The accounts authorize page: it may ask for the password again before the Allow button.
     await expect(page.locator("#authorize:not([hidden]) #do-allow, #signin:not([hidden]) #do-signin")).toBeVisible({ timeout: 60_000 });
