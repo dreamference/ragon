@@ -31,6 +31,9 @@
   "app/home": {
    "ide": "none"
   },
+  "app/language": {
+   "ide": "none"
+  },
   "app/menu": {
    "ide": "none"
   },

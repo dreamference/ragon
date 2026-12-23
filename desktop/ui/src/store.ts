@@ -645,6 +645,9 @@ export function projects(state: WorkState, askRoot: string | null = null, folder
     .sort((a, b) => first(a.threads) - first(b.threads) || a.cwd.localeCompare(b.cwd));
 }
 
+/** Why a permission cannot be chosen, by the sentence `permissionChoices` gives. */
+export const NOT_ALLOWED_HERE = "not allowed by this machine's requirements";
+
 export interface PermissionChoice {
   id: string;
   label: string;
@@ -676,7 +679,7 @@ export function permissionChoices(profiles: PermissionProfileSummary[], airgappe
   return PERMISSION_ROWS.filter((row) => row.id !== null || approveForMe).map((row) => {
     const profile = profiles.find((entry) => entry.id === (row.id ?? ":workspace"));
     const reason = profile && !profile.allowed
-      ? "not allowed by this machine's requirements"
+      ? NOT_ALLOWED_HERE
       : airgappedOn && row.id === ":danger-full-access"
         ? FULL_ACCESS_AT_ON
         : null;
