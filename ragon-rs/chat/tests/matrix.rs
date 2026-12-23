@@ -587,7 +587,7 @@ async fn a_named_member_gives_the_room_a_task_and_approves_it_with_a_reaction() 
     tokio::spawn(async move {
         while let Some(command) = commands.recv().await {
             match command {
-                AgentCommand::Request { method, params, reply } => {
+                AgentCommand::Request { method, params, reply, .. } => {
                     let result = match method.as_str() {
                         "thread/start" => json!({ "thread": { "id": "th1" } }),
                         "turn/start" => json!({ "turn": { "id": "tu1", "status": "inProgress", "items": [] } }),
