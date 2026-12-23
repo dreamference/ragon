@@ -26,7 +26,7 @@ import time
 from collections.abc import Callable
 from contextlib import suppress
 from functools import partial
-from typing import Any, Final
+from typing import Any, Final, TypeVar
 
 from dreamference.config.file_lock import FileLock
 from dreamference.config.ports import DEFAULT_MODEL_PORT
@@ -61,6 +61,8 @@ PLACES_S: Final[float] = 15.0
 REMOVED_S: Final[float] = NODE_TIMEOUT_S + 5.0
 LOOPBACK: Final[str] = "127.0.0.1"
 OPEN: Final[str] = "open"
+
+T = TypeVar("T")
 
 Place = tuple[str, int]
 
@@ -241,7 +243,7 @@ class NodePoolCheck:
         )
 
     @staticmethod
-    def each[T](
+    def each(
         work: dict[str, Callable[[], T]],
         limit: float,
         overdue: Callable[[str], None] = lambda _: None,

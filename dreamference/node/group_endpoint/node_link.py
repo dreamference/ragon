@@ -6,7 +6,7 @@ import socket
 import ssl
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
-from typing import Final
+from typing import Final, TypeVar
 
 from dreamference.node.cluster_tls import ClusterTls
 from dreamference.node.group_endpoint.forward_node import ForwardNode
@@ -19,6 +19,8 @@ from dreamference.node.group_endpoint.node_failed_error import (
     UNREACHABLE,
     NodeFailedError,
 )
+
+T = TypeVar("T")
 
 BUFFER: Final[int] = 1 << 16
 UPLOAD_PIECE: Final[int] = 1 << 20
@@ -204,7 +206,7 @@ class NodeLink:
         return self._streams
 
     @staticmethod
-    async def _guard[T](step: Awaitable[T], limit: float | None) -> T:
+    async def _guard(step: Awaitable[T], limit: float | None) -> T:
         """Wait for one step on the connection and give its failure a name."""
         try:
             async with asyncio.timeout(limit):

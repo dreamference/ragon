@@ -2,7 +2,6 @@
 
 import contextlib
 import os
-import shutil
 import stat
 import sys
 from collections.abc import Callable
@@ -10,6 +9,7 @@ from pathlib import Path
 
 from dreamference.remote.cloud_task_rules import ID_RE, WINDOWS
 from dreamference.remote.cloud_task_space import Space
+from dreamference.remove_tree import remove_tree
 
 
 class Isolation:
@@ -97,7 +97,7 @@ class Isolation:
         """Remove a task directory only while its filesystem identity still matches."""
         with contextlib.suppress(FileNotFoundError):
             if os.path.samestat(folder.lstat(), identity):
-                shutil.rmtree(folder, onexc=cls._clear_readonly)
+                remove_tree(folder, cls._clear_readonly)
 
     def release(self, space: Space) -> None:
         """Remove the space's folders and its namespace."""
