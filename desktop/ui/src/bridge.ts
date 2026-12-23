@@ -775,8 +775,19 @@ export class ProjectFolderError extends Error {
   }
 }
 
+/** Posts a file to `ragon web`; a connection that ends in the middle of it is told in words, not as the browser's own error. */
+async function postFile(url: string, file: Blob): Promise<Response> {
+  try {
+    return await fetch(url, { method: "POST", body: file, credentials: "same-origin" });
+  } catch {
+    throw new Error("The upload broke off: the connection to the page was lost.");
+  }
+}
+
 async function projectAnswer<T>(response: Response): Promise<T> {
-  const body = (await response.json().catch(() => ({}))) as { error?: string; message?: string };
+  // An upload that is cut for its slowness is answered with a sentence, not JSON.
+  const plain = response.status === 408 ? (await response.text()).trim() : "";
+  const body = (plain ? { message: plain } : await response.json().catch(() => ({}))) as { error?: string; message?: string };
   if (!response.ok) throw new ProjectFolderError(body.message || `The node answered ${response.status}.`, body.error || "http");
   return body as T;
 }
@@ -821,7 +832,7 @@ export const projectFolders = {
   /** Writes one file into the project's folder at `path` (relative, `/`-separated); answers the path written. */
   write: async (folder: string, path: string, file: Blob): Promise<string> => {
     if (projectFolders.inDesktop()) return desktopProjectCall<string>({ type: "project/file-write", folder, path, data: base64Of(await file.arrayBuffer()) });
-    const response = await fetch(`/api/projects/file?${new URLSearchParams({ folder, path })}`, { method: "POST", body: file, credentials: "same-origin" });
+    const response = await postFile(`/api/projects/file?${new URLSearchParams({ folder, path })}`, file);
     return (await projectAnswer<{ path: string }>(response)).path;
   },
 };
@@ -1073,7 +1084,7 @@ export async function upload(thread: string, file: Blob & { name?: string }, kin
   }
   if (host() === "ide") throw new Error("Uploads are not in the editor.");
   const query = new URLSearchParams({ thread, name: fileName, kind });
-  const response = await fetch(`/api/upload?${query.toString()}`, { method: "POST", body: file, credentials: "same-origin" });
+  const response = await postFile(`/api/upload?${query.toString()}`, file);
   if (!response.ok) throw new Error((await response.text()).trim() || `the upload failed (${response.status})`);
   return (await response.json()) as Uploaded;
 }
