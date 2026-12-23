@@ -70,7 +70,7 @@ class AccountsKeySet:
         self,
         current_path: Path,
         clock: Callable[[], float] = time.time,
-        journal: Callable[[str], None] | None = None,
+        journal: Callable[[str], object] | None = None,
         members: Members | None = None,
         rolling: bool = True,
     ) -> None:
