@@ -447,6 +447,20 @@ mac_offer_remote_login() {
     fi
 }
 
+# Lets the person here ask an existing primary to take this Mac in (`ragon node request`), as the
+# Linux node's install does. The questions and the comparison code go to the terminal only, never
+# into the install log, and whatever comes of it the node stays installed.
+mac_offer_pairing() {
+    [ "$HOST_SETUP" = 1 ] || return 0
+    mac_pairing_enabled || return 0
+    ( : < /dev/tty ) 2>/dev/null || return 0 # nobody to ask
+    if [ "$(mac_remote_login_state)" != on ]; then
+        step todo "pairing: a primary reaches this Mac over Remote Login (SSH). To ask one, switch it on in $MAC_SSH_SETTINGS, then run \`ragon node request\`."
+        return 0
+    fi
+    "$MAC_PREFIX/bin/ragon" node request --installer < /dev/tty > /dev/tty 2>&1 || true
+}
+
 mac_undo_remote_login() {
     [ -d "$MAC_SSH_RECEIPT" ] || { say "The installer has no Remote Login (SSH) change to undo."; return 0; }
     [ -z "${SSH_CONNECTION:-}${SSH_CLIENT:-}${SSH_TTY:-}" ] \
@@ -1118,6 +1132,8 @@ say "$SIGNATURE_NOTE"
 REQUIRED="ragon codex-code-mode-host"
 OPTIONAL="ragon-search ragon-fetch ragon-code"
 [ "$(uname -s)" = Linux ] && OPTIONAL="$OPTIONAL ragon-docs ragon-signal ragon-delegate ragon-node-monitor ragon-automation-run-one ragon-automations"
+# The update rollback's program, which `ragon update --set-up-rollback` copies to its fixed path.
+[ "$(uname -s)" = Darwin ] && OPTIONAL="$OPTIONAL ragon-rescue"
 INSTALLED=""
 for name in $REQUIRED $OPTIONAL; do
     asset="$name-$TARGET.gz"
@@ -1289,7 +1305,7 @@ for name in $INSTALLED; do
     # Codex looks for its Code Mode host beside its own executable, so that one needs no link,
     # and `ragon signal` and the automations scheduler find their sibling binaries there too.
     # `ragon-delegate` is linked: the delegation plugin runs it, and must not depend on which `ragon` is installed.
-    case "$name" in ragon-automation-run-one|ragon-automations|codex-code-mode-host|ragon-signal) ;; *) link "$INSTALL_DIR/bin/$name" "$name" ;; esac
+    case "$name" in ragon-rescue|ragon-automation-run-one|ragon-automations|codex-code-mode-host|ragon-signal) ;; *) link "$INSTALL_DIR/bin/$name" "$name" ;; esac
 done
 if [ -n "$PLUGIN_MIRROR" ]; then
     install -m 0644 "$WORK/$PLUGIN_MIRROR" "$INSTALL_DIR/.$PLUGIN_MIRROR.new"
@@ -1818,7 +1834,8 @@ if [ "$MAC_NODE" = 1 ]; then
     # Offer this only once the node can be used, with no pending install failure.
     case " ${STEPS[*]} " in
         *' failed|'*) ;;
-        *) mac_offer_remote_login ;;
+        *) mac_offer_remote_login
+           mac_offer_pairing ;;
     esac
 
     # No egress audit on a Mac in 0.9.10: `ragon audit egress` is the Windows one (it answers "this

@@ -327,6 +327,7 @@ def test_generated_notes_waive_only_the_localized_asset(tmp_path):
     # The node engines the release always requires (--require in release.yml).
     (artifacts / "ragon-engine-9.9.9-windows-gfx1151.zip").write_bytes(b"win")
     (artifacts / "ragon-engine-macos-arm64-9.9.9.tar.gz").write_bytes(b"mac")
+    (artifacts / "ragon-rescue-x86_64-pc-windows-msvc.gz").write_bytes(b"rescue")
     # The WSL distribution tarballs are required too.
     (artifacts / "ragon-sidecars-9.9.9-windows-x86_64.zip").write_bytes(b"side")
     (artifacts / "ragon-wsl-amd64.tar.gz").write_bytes(b"wsl")

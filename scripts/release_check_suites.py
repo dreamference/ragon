@@ -108,6 +108,12 @@ SUITES: tuple[Suite, ...] = (
         sets={"RAGON_E2E_REQUIRE": "1"},
     ),
     Suite(
+        "company-signin-page",
+        ("tests/test_accounts_signin_company_browser.py",),
+        needs=("RAGON_E2E_RAGON", "RAGON_E2E_PLAYWRIGHT_DIR"),
+        sets={"RAGON_E2E_REQUIRE": "1"},
+    ),
+    Suite(
         "web-user-service",
         ("tests/test_web_user_service.py",),
         needs=("RAGON_E2E_RAGON",),

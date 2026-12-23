@@ -255,12 +255,11 @@ class AccountsAdmin:
             return 1
         # Opening the store creates it, and a node with an accounts file calls itself a primary:
         # re-keying bridges on a node that has none opens nothing.
-        if store is None and not (
-            command == CMD_REKEY and not AccountsStore.default_path().exists()
-        ):
-            store = AccountsStore()
+        opens = command != CMD_REKEY or AccountsStore.default_path().exists()
         handler = getattr(cls, f"_do_{command.replace('-', '_')}")
         try:
+            if store is None and opens:
+                store = AccountsStore()
             if store is None:
                 cls._say("No accounts on this node: no bridge binding to re-issue.")
             else:

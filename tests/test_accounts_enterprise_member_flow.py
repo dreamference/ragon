@@ -63,3 +63,57 @@ def test_a_page_at_another_origin_is_a_home_and_the_web_origin_is_not(primary):
         200,
         {"enabled": True, "home": True},
     )
+
+
+def signed_in(primary):
+    """The linked person's finished company sign-in, waiting for its browser."""
+    started, answer = primary.sign_in()
+    assert answer["reason"] == "ok", answer
+    return started["handle"]
+
+
+def test_a_company_sign_in_opens_the_web_page_of_the_account_it_serves(primary):
+    alice = primary.linked_user("alice")[0]["user_id"]
+    handle = signed_in(primary)
+
+    status, tokens = primary.post("handoff", handle=handle, browser_home=alice)
+
+    assert status == 200
+    assert primary.user_id(tokens) == alice
+    assert primary.store.browser_account(tokens["browser_cookie"]) == alice
+    # Once: a replay opens nothing.
+    assert primary.post("handoff", handle=handle, browser_home=alice)[0] == 400
+    # The cookie ends with its session, here by an unlink of the company account.
+    primary.flow.links.unlink(alice)
+    assert primary.store.browser_account(tokens["browser_cookie"]) is None
+
+
+def test_a_company_sign_in_of_another_person_gets_neither_cookie_nor_session(primary):
+    dana = primary.user_id(primary.first("dana"))
+    before = len(primary.store.db.execute("SELECT 1 FROM tokens").fetchall())
+    handle = signed_in(primary)
+
+    status, answer = primary.post("handoff", handle=handle, browser_home=primary.admin["user_id"])
+
+    assert (status, answer["error"]) == (403, "wrong-account")
+    assert "access_token" not in answer and "browser_cookie" not in answer
+    assert len(primary.store.db.execute("SELECT 1 FROM tokens").fetchall()) == before
+    assert primary.store.db.execute("SELECT 1 FROM browser_devices").fetchone() is None
+    assert primary.post("handoff", handle=handle, browser_home=dana)[0] == 400
+
+
+def test_a_company_sign_in_that_names_no_web_page_gets_no_cookie(primary):
+    primary.first("dana")
+
+    status, tokens = primary.post("handoff", handle=signed_in(primary))
+
+    assert status == 200 and "browser_cookie" not in tokens
+
+
+def test_a_sign_in_begun_on_the_locked_page_returns_to_it(primary):
+    primary.first("dana")
+    status, started = primary.post("start", purpose="signin", return_to="/?company=1")
+    assert status == 200, started
+
+    assert primary.finish(started)["return_to"] == "/?company=1"
+    assert primary.post("start", purpose="signin", return_to="/?company=2")[0] == 400

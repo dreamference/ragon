@@ -36,6 +36,8 @@ BUILD_JOBS: Final = {
     "ragon-clients",
     "mac-engine",
     "desktop-mac",
+    "desktop-stop-revert-mac",
+    "desktop-stop-revert-windows",
     "ide-extension",
     "required-jobs",
 }

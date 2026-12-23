@@ -79,6 +79,8 @@ class Placement:
         self._queue = WaitQueue(self._limits)
         self._running: dict[int, tuple[PlacementRequest, str]] = {}
         self._running_on: Counter[str] = Counter()
+        # The requests of `occupy`, all on the primary.
+        self._occupied: set[int] = set()
         self._sessions: dict[str, Counter[str | int]] = {}
         self._given: dict[str, int] = {}
         self._gives = 0
@@ -130,6 +132,21 @@ class Placement:
         request.parent = fork.parent if fork else None
         return request.request_id, self._enqueue(request, now)
 
+    def occupy(self) -> int:
+        """A request that only the primary's engine can answer starts there, without a wait.
+
+        It takes a seat until :meth:`end`, also one above the cap, so that the primary gets no
+        placed request while such ones fill it (R19). It has no home, and since it never waits it
+        does not count for the user's cap.
+
+        Returns:
+            Its id, for :meth:`end`.
+        """
+        self._arrivals += 1
+        self._occupied.add(self._arrivals)
+        self._running_on[self._primary] += 1
+        return self._arrivals
+
     def _enqueue(self, request: PlacementRequest, now: float) -> PlacementStep:
         if request.waited_out:
             request.home_until = now
@@ -145,7 +162,10 @@ class Placement:
         A request that is over already changes nothing, so a cancel may cross with the finish.
         """
         now = self._read_clock()
-        if self._queue.remove(request_id, now) is None and request_id in self._running:
+        if request_id in self._occupied:
+            self._occupied.remove(request_id)
+            self._running_on[self._primary] -= 1
+        elif self._queue.remove(request_id, now) is None and request_id in self._running:
             self._release(request_id)
         return self._run(now)
 

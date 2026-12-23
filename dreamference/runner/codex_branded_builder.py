@@ -196,6 +196,14 @@ AUTOMATIONS_CLI_PACKAGE: Final[str] = "ragon-automations-cli"
 AUTOMATIONS_CLI_BIN_NAME: Final[str] = "ragon-automations"
 BUILDS_AUTOMATIONS_CLI: Final[bool] = sys.platform.startswith("linux")
 
+# The program of the update rollback (`ragon-rs/update-rollback/`,
+# specs/DREAMFERENCE_RAGON_UPDATE_ROLLBACK.md): a workspace member through the launcher's dependency,
+# built in the same Cargo run as `ragon` and installed beside it, from where the set-up copies it to its
+# fixed path. Never linked onto PATH. Mac and Windows only until Linux keeps versions too (#216).
+RESCUE_PACKAGE: Final[str] = "ragon-update-rollback"
+RESCUE_BIN_NAME: Final[str] = "ragon-rescue"
+BUILDS_RESCUE: Final[bool] = sys.platform in ("darwin", "win32")
+
 # Upstream's release profile keeps line tables (`debug = "line-tables-only"`, `strip = false`) so
 # its CI can archive symbols, and strips only when it packages. Built as-is, ragon-codex is 1.4 GB
 # rather than ~315 MB -- and the runner reads the whole file on every launch to recover its system
@@ -485,6 +493,8 @@ class CodexBrandedBuilder:
             required.append(str(Path(INSTALL_DIR) / "bin" / AUTOMATIONS_RUNNER_BIN_NAME))
         if BUILDS_AUTOMATIONS_CLI:
             required.append(str(Path(INSTALL_DIR) / "bin" / AUTOMATIONS_CLI_BIN_NAME))
+        if BUILDS_RESCUE:
+            required.append(str(Path(INSTALL_DIR) / "bin" / (RESCUE_BIN_NAME + EXE_SUFFIX)))
         return all(Path(path).is_file() and os.access(path, os.X_OK) for path in required)
 
     @classmethod
@@ -1132,6 +1142,9 @@ class CodexBrandedBuilder:
         if BUILDS_MONITOR:
             command += ["-p", MONITOR_PACKAGE, "--bin", MONITOR_BIN_NAME]
             installed_names.append((MONITOR_BIN_NAME, MONITOR_BIN_NAME))
+        if BUILDS_RESCUE:
+            command += ["-p", RESCUE_PACKAGE, "--bin", RESCUE_BIN_NAME]
+            installed_names.append((RESCUE_BIN_NAME, RESCUE_BIN_NAME))
         if IS_WINDOWS:
             command += ["-p", WINDOWS_SANDBOX_PACKAGE]
             for helper in WINDOWS_SANDBOX_HELPERS:

@@ -58,7 +58,9 @@ def test_the_start_of_a_conversation_stays_on_the_primary():
     assert named.session and named.start is None
 
 
-@pytest.mark.parametrize("body", [b"", b"[]", b"{", b'"text"', b"\xff"])
+@pytest.mark.parametrize(
+    "body", [b"", b"[]", b"{", b'"text"', b"\xff", b'{"model": "m+adapter", "input": "hi"}']
+)
 def test_a_body_that_no_node_could_answer_is_left_to_the_gate(body):
     with pytest.raises(ValueError):
         DoorRequest.build("/v1/responses", [], body, "user-7", None)

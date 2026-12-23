@@ -1425,6 +1425,19 @@ fn lan_ip() -> std::net::Ipv4Addr {
     }
 }
 
+/// The address of a primary that has just answered: its thread may still be closing the socket.
+fn bind_again(addr: std::net::SocketAddr) -> TcpListener {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        match TcpListener::bind(addr) {
+            Err(err) if err.kind() == std::io::ErrorKind::AddrInUse && std::time::Instant::now() < end => {
+                thread::sleep(std::time::Duration::from_millis(10));
+            }
+            bound => return bound.unwrap(),
+        }
+    }
+}
+
 /// A plain HTTP primary on `listener` that records each request head it is sent.
 fn plain_primary(listener: TcpListener) -> Arc<Mutex<Vec<String>>> {
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -1509,9 +1522,97 @@ fn a_lan_http_primary_moves_to_pinned_https_and_never_back() {
         assert!(headers.contains(&format!("\r\nOrigin: https://{addr}\r\n")));
 
         // The same address answering in plaintext now gets nothing: no cookie leaves.
-        let seen = plain_primary(TcpListener::bind(addr).unwrap());
+        let seen = plain_primary(bind_again(addr));
         assert_eq!(fixture_json(&mut cli)["automations"], json!([]));
         assert!(seen.lock().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn a_primary_reached_over_https_gets_no_plain_http_after_its_ca_is_lost() {
+    for pin in ["web/primary-ca.pem", "nodes/primary-node/ca.pem", "nodes/primary-node/web-ca.pem"] {
+        let h = Harness::new();
+        let ca = fixture_ca();
+        let pin = h.env.codex_home.join(pin);
+        std::fs::create_dir_all(pin.parent().unwrap()).unwrap();
+        std::fs::write(&pin, ca.pem()).unwrap();
+        let listener = TcpListener::bind((lan_ip(), 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let _request = serve_tls_once(listener, lan_tls_config(&ca));
+        let mut cli = fixture_cli(&h);
+        cli.args(["list", "--json"])
+            .env("RAGON_AUTOMATIONS_COOKIE", "ragon_device=synthetic-fixture")
+            .env("RAGON_AUTOMATIONS_API_URL", format!("http://{addr}"));
+        assert_eq!(fixture_json(&mut cli)["automations"][0]["id"], "tls-only-job");
+
+        std::fs::remove_file(&pin).unwrap();
+        let seen = plain_primary(bind_again(addr));
+        assert_eq!(fixture_json(&mut cli)["automations"], json!([]), "{}", pin.display());
+        assert!(seen.lock().unwrap().is_empty(), "{}", pin.display());
+
+        // A damaged record must not read as "never used HTTPS": emptied, then not readable at all.
+        let records = h.env.codex_home.join("web/https-primaries");
+        let files: Vec<_> = std::fs::read_dir(&records).unwrap().map(|file| file.unwrap().path()).collect();
+        assert_eq!(files.len(), 1);
+        std::fs::write(&files[0], "").unwrap();
+        assert_eq!(fixture_json(&mut cli)["automations"], json!([]), "{}", pin.display());
+        std::fs::remove_dir_all(&records).unwrap();
+        std::fs::write(&records, "").unwrap();
+        assert_eq!(fixture_json(&mut cli)["automations"], json!([]), "{}", pin.display());
+        assert!(seen.lock().unwrap().is_empty(), "{}", pin.display());
+    }
+}
+
+#[test]
+fn a_primary_whose_https_cannot_be_recorded_is_not_asked() {
+    let h = Harness::new();
+    let ca = fixture_ca();
+    let web = h.env.codex_home.join("web");
+    std::fs::create_dir_all(&web).unwrap();
+    std::fs::write(web.join("primary-ca.pem"), ca.pem()).unwrap();
+    std::fs::write(web.join("https-primaries"), "").unwrap();
+    let listener = TcpListener::bind((lan_ip(), 0)).unwrap();
+    let addr = listener.local_addr().unwrap();
+    let request = serve_tls_once(listener, lan_tls_config(&ca));
+    let mut cli = fixture_cli(&h);
+    cli.args(["list", "--json"])
+        .env("RAGON_AUTOMATIONS_COOKIE", "ragon_device=synthetic-fixture")
+        .env("RAGON_AUTOMATIONS_API_URL", format!("http://{addr}"));
+    assert_eq!(fixture_json(&mut cli)["automations"], json!([]));
+    assert!(request.try_recv().is_err(), "no request, so no cookie, was sent");
+}
+
+#[test]
+fn primaries_first_reached_over_https_at_the_same_time_are_all_remembered() {
+    let h = Harness::new();
+    let ca = fixture_ca();
+    let pin = h.env.codex_home.join("web/primary-ca.pem");
+    std::fs::create_dir_all(pin.parent().unwrap()).unwrap();
+    std::fs::write(&pin, ca.pem()).unwrap();
+    let cli = |addr| {
+        let mut cli = fixture_cli(&h);
+        cli.args(["list", "--json"])
+            .env("RAGON_AUTOMATIONS_COOKIE", "ragon_device=synthetic-fixture")
+            .env("RAGON_AUTOMATIONS_API_URL", format!("http://{addr}"));
+        cli
+    };
+    let (addrs, _requests): (Vec<_>, Vec<_>) = (0..12)
+        .map(|_| {
+            let listener = TcpListener::bind((lan_ip(), 0)).unwrap();
+            (listener.local_addr().unwrap(), serve_tls_once(listener, lan_tls_config(&ca)))
+        })
+        .unzip();
+    thread::scope(|scope| {
+        for addr in &addrs {
+            scope.spawn(|| assert_eq!(fixture_json(&mut cli(*addr))["automations"][0]["id"], "tls-only-job"));
+        }
+    });
+
+    std::fs::remove_file(&pin).unwrap();
+    for addr in addrs {
+        let seen = plain_primary(bind_again(addr));
+        assert_eq!(fixture_json(&mut cli(addr))["automations"], json!([]), "{addr}");
+        assert!(seen.lock().unwrap().is_empty(), "{addr}");
     }
 }
 

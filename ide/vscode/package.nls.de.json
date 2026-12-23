@@ -3,5 +3,9 @@
   "ragon.panelTitle": "Ragon",
   "ragon.openInTab": "Ragon: In Editor-Tab öffnen",
   "ragon.description": "Programmieren Sie in Ihrem Editor mit Ragon, Ihrem lokalen Programmierpartner.",
-  "ragon.executableSetting": "Absoluter Pfad zur ausführbaren Datei `ragon` (`~` wird nicht aufgelöst). Leer lassen, um sie im PATH oder in den Ordnern des Installationsprogramms zu suchen. Gerätebereich: Ein Arbeitsbereich kann ihn nicht festlegen."
+  "ragon.executableSetting": "Absoluter Pfad zur ausführbaren Datei `ragon` (`~` wird nicht aufgelöst). Leer lassen, um sie im PATH oder in den Ordnern des Installationsprogramms zu suchen. Gerätebereich: Ein Arbeitsbereich kann ihn nicht festlegen.",
+  "ragon.openNativeDiff": "Ragon: Natives Diff öffnen",
+  "ragon.undoTurnChanges": "Ragon: Änderungen dieses Durchgangs rückgängig machen",
+  "ragon.acceptDiff": "Annehmen",
+  "ragon.declineDiff": "Ablehnen"
 }

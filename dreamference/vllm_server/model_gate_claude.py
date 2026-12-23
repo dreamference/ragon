@@ -193,6 +193,9 @@ OVERFLOW_TOTAL: Final[re.Pattern[str]] = re.compile(
 
 # An engine that gave no answer, or whose server says it is not up.
 NOT_UP: Final[tuple[int, ...]] = (0, 502, 503)
+# What the cluster's door says itself (`group_endpoint/errors.py`), in words meant for the client.
+DOOR_CODES: Final[tuple[str, ...]] = ("server_overloaded", "user_sessions_busy", "server_held")
+DOOR_TOO_LONG: Final[str] = "context_length_exceeded"
 # The API's error for an engine's status, and its words when the engine has none or is not quoted.
 OTHER_REFUSALS: Final[dict[int, tuple[str, str]]] = {
     404: (NOT_FOUND, "The model is not served."),
@@ -1092,8 +1095,8 @@ class ModelGateClaude:
         }
 
     @classmethod
-    def error_text(cls, body: bytes) -> str:
-        """The sentence in an engine's error body; empty when it has none."""
+    def error_text(cls, body: bytes, name: str = "message") -> str:
+        """The sentence, or another named text, in an engine's error body; empty when it has none."""
         try:
             record = json.loads(body)
         except (ValueError, RecursionError):
@@ -1101,7 +1104,7 @@ class ModelGateClaude:
         if not isinstance(record, dict):
             return ""
         nested = record.get("error")
-        text = (nested if isinstance(nested, dict) else record).get("message")
+        text = (nested if isinstance(nested, dict) else record).get(name)
         return text if isinstance(text, str) else ""
 
     @classmethod
@@ -1117,8 +1120,12 @@ class ModelGateClaude:
     def engine_error(cls, status: int, body: bytes) -> ClaudeError:
         """The API's error for an engine's refusal; a prompt that does not fit in its own words."""
         text = cls.error_text(body)
+        code = cls.error_text(body, "code")
         if status in NOT_UP:
-            return ClaudeError(OVERLOADED, "The model server is starting or not answering.")
+            words = text if code in DOOR_CODES else ""
+            return ClaudeError(
+                OVERLOADED, words or "The model server is starting or not answering."
+            )
         if status in OTHER_REFUSALS:
             kind, words = OTHER_REFUSALS[status]
             return ClaudeError(kind, text or words)
@@ -1128,6 +1135,8 @@ class ModelGateClaude:
             return cls.too_long(found[1], found[2])
         if found := OVERFLOW_WINDOW_FIRST.search(text) or OVERFLOW_TOTAL.search(text):
             return cls.too_long(found[2], found[1])
+        if code == DOOR_TOO_LONG:  # The door only estimates the prompt, so it names no length.
+            text = f"prompt is too long: {text}"
         return ClaudeError(INVALID, text or "The model server refused the request.")
 
     @classmethod

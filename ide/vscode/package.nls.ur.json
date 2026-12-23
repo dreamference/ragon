@@ -3,5 +3,9 @@
   "ragon.panelTitle": "Ragon",
   "ragon.openInTab": "Ragon: ایڈیٹر ٹیب میں کھولیں",
   "ragon.description": "اپنے ایڈیٹر میں مقامی پروگرامنگ ساتھی Ragon کے ساتھ کوڈ لکھیں۔",
-  "ragon.executableSetting": "`ragon` قابلِ اجرا فائل کا مطلق راستہ (`~` کو پھیلایا نہیں جاتا)۔ PATH یا انسٹالر کے فولڈرز میں تلاش کے لیے خالی چھوڑیں۔ مشین اسکوپ: کوئی ورک اسپیس اسے مقرر نہیں کر سکتا۔"
+  "ragon.executableSetting": "`ragon` قابلِ اجرا فائل کا مطلق راستہ (`~` کو پھیلایا نہیں جاتا)۔ PATH یا انسٹالر کے فولڈرز میں تلاش کے لیے خالی چھوڑیں۔ مشین اسکوپ: کوئی ورک اسپیس اسے مقرر نہیں کر سکتا۔",
+  "ragon.openNativeDiff": "Ragon: نیٹو موازنہ کھولیں",
+  "ragon.undoTurnChanges": "Ragon: اس باری کی تبدیلیاں واپس لیں",
+  "ragon.acceptDiff": "قبول کریں",
+  "ragon.declineDiff": "مسترد کریں"
 }

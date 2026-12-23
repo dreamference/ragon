@@ -91,6 +91,32 @@ const text = (page, sel) => page.evaluate((s) => (document.querySelector(s) || {
         );
       }
     }
+  } else if (action === "front") {
+    // The web page's own address: locked, signed in with the company button on it, then opened.
+    const front = () => page.waitForResponse((r) => r.request().isNavigationRequest() && r.url() === env.BASE + "/", { timeout: 15000 });
+    out.locked = (await page.goto(env.BASE + "/")).status();
+    await page.waitForSelector("#do-company", { state: "visible", timeout: 10000 });
+    const opened = front().then((r) => r.status(), () => 0);
+    await page.click("#do-company");
+    const said = page.waitForFunction(() => {
+      const first = document.getElementById("first"), message = document.getElementById("message");
+      return (first && !first.hidden) || (message && message.textContent.trim() !== "");
+    }, null, { timeout: 15000 }).then(() => null, () => null);
+    out.opened = await Promise.race([opened, said]);
+    // The answer arrives before the browser shows it: go on once the locked page is gone.
+    if (out.opened === 200) await page.waitForFunction(() => document.readyState !== "loading" && !document.getElementById("signin-form"), null, { timeout: 15000 });
+    if (out.opened === null && (await visible(page)).includes("first")) {
+      await page.fill("#first-name", env.FIRST_NAME);
+      await page.click("#do-first");
+      await page.waitForFunction(() => document.getElementById("message").textContent.trim() !== "", null, { timeout: 15000 });
+    }
+    out.message = (await text(page, "#message")).trim();
+    out.storage = await page.evaluate(() => Object.fromEntries(Object.keys(localStorage).map((k) => [k, localStorage.getItem(k)])));
+    out.devices = (await ctx.cookies()).filter((c) => c.name.startsWith("ragon_browser_device")).map((c) => c.value);
+    out.again = (await page.goto(env.BASE + "/")).status();
+    await browser.close();
+    console.log(JSON.stringify(out));
+    return;
   } else if (action === "authorize") {
     await page.route(env.REDIRECT_PREFIX + "**", (route) => route.fulfill({ status: 200, body: "callback" }));
     await page.goto(env.AUTH_URL);

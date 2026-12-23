@@ -540,7 +540,10 @@ async fn a_declined_command_stays_unrun_and_an_approved_one_runs() {
 
 /// The browser's question as the app-server passes it on (`McpServerElicitationRequestParams`).
 fn browser_asks(choices: &[&str], default: &str) -> Value {
+    let expires_at = std::time::SystemTime::now() + Duration::from_secs(300);
+    let expires_at_ms = expires_at.duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
     json!({ "threadId": "th1", "turnId": "tu1", "serverName": "ragon_browser", "mode": "form", "message": "Open https://shop.example?",
+        "_meta": { "ragonApprovalExpiresAtMs": expires_at_ms },
         "requestedSchema": { "type": "object", "required": ["decision"], "properties": { "decision": {
             "type": "string", "enum": choices, "default": default } } } })
 }

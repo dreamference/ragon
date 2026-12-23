@@ -122,12 +122,15 @@
     "info"
    ],
    "node.admin-hop": "local",
+   "node.archive.export": "local",
+   "node.archive.list": "local",
    "node.askpass": "bootstrap",
    "node.authorize": "bootstrap",
    "node.balancer.add": "no-cli",
    "node.balancer.remove": "no-cli",
    "node.balancer.sessions": "no-cli",
    "node.balancer.status": "no-cli",
+   "node.become-primary": "local",
    "node.cancel": [
     "job-cancel"
    ],
@@ -163,6 +166,7 @@
    "node.jobs": [
     "job-list"
    ],
+   "node.join": "local",
    "node.list": [
     "info"
    ],
@@ -970,6 +974,7 @@
    "authorize": "bootstrap",
    "unauthorize": "local",
    "id": "local",
+   "request": "local",
    "serve-job": "serving side"
   }
  },

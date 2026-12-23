@@ -98,7 +98,7 @@ pub struct Paths {
 }
 
 /// The sender's own Matrix login. No `Debug`: it holds the access token.
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Key {
     /// Names this key and no other; a replacement needs a new one.
@@ -108,7 +108,26 @@ struct Key {
     expires_at: u64,
 }
 
-#[derive(Deserialize)]
+impl Key {
+    /// The homeserver's address, if this key may be used at `now`.
+    fn check(&self, now: u64) -> Result<SocketAddr, Held> {
+        let homeserver = loopback(&self.homeserver).ok_or(Held::KeyUnavailable)?;
+        let token = !self.access_token.is_empty()
+            && self
+                .access_token
+                .bytes()
+                .all(|byte| byte.is_ascii_graphic());
+        if self.id.is_empty() || !token {
+            return Err(Held::KeyUnavailable);
+        }
+        if self.expires_at <= now {
+            return Err(Held::KeyExpired);
+        }
+        Ok(homeserver)
+    }
+}
+
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Snapshot {
     issued_at: u64,
@@ -116,7 +135,91 @@ struct Snapshot {
     recipients: Vec<Recipient>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+impl Snapshot {
+    fn check(&self, now: u64) -> Result<(), Held> {
+        let fresh = now
+            .checked_sub(self.issued_at)
+            .is_some_and(|age| age < SNAPSHOT_AGE_S);
+        if !fresh || self.expires_at <= now {
+            return Err(Held::RecipientsStale);
+        }
+        Ok(())
+    }
+}
+
+/// What the setup puts into the watchdog's folder, checked as the sender checks it before a send.
+/// An error never repeats any of it: it holds the access token.
+pub struct Provision {
+    key: Option<Key>,
+    recipients: Option<Snapshot>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Given {
+    sender: Option<Key>,
+    recipients: Option<Snapshot>,
+}
+
+impl Provision {
+    /// Read `{"sender": …, "recipients": …}`, each in the form of its file. Either may be missing.
+    /// A list without a recipient is taken: it authorizes nobody any more.
+    ///
+    /// # Errors
+    /// Not in that form, or the sender would not use it now.
+    pub fn read(text: &[u8], now: u64) -> io::Result<Self> {
+        // The parser's message could quote the token.
+        let given: Given = serde_json::from_slice(text)
+            .map_err(|_| refused("the input is not a sender and a recipient list"))?;
+        if let Some(key) = &given.sender {
+            key.check(now).map_err(|held| refused(held.reason()))?;
+        }
+        if let Some(snapshot) = &given.recipients {
+            snapshot.check(now).map_err(|held| refused(held.reason()))?;
+            let unnamed = |one: &Recipient| one.account.is_empty() || !one.room.starts_with('!');
+            if snapshot.recipients.iter().any(unnamed) {
+                return Err(refused("a recipient needs an account and a room"));
+            }
+        }
+        Ok(Self {
+            key: given.sender,
+            recipients: given.recipients,
+        })
+    }
+
+    /// Whether both are there, as a first setup needs.
+    pub fn is_whole(&self) -> bool {
+        self.key.is_some() && self.recipients.is_some()
+    }
+
+    /// Replace the files, the recipients first: a new key never meets an old list.
+    ///
+    /// # Errors
+    /// A file cannot be written, or another key has the id of the one in use.
+    pub fn store(&self, paths: &Paths) -> io::Result<()> {
+        if let Some(key) = &self.key
+            && let Ok(old) = read_private::<Key>(&paths.key)
+            && old.id == key.id
+            && old.access_token != key.access_token
+        {
+            // A refused key is known by its id, so the new one would never be used.
+            return Err(refused("a new sender key needs an id of its own"));
+        }
+        if let Some(snapshot) = &self.recipients {
+            write_private(&paths.recipients, &serde_json::to_vec(snapshot)?)?;
+        }
+        if let Some(key) = &self.key {
+            write_private(&paths.key, &serde_json::to_vec(key)?)?;
+        }
+        Ok(())
+    }
+}
+
+fn refused(reason: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, reason.to_owned())
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Recipient {
     /// The administrator's account id.
@@ -355,24 +458,13 @@ impl<T: Transport> Sender<T> {
     fn permit(&mut self, now: u64) -> Result<(Key, SocketAddr, Vec<Recipient>), Held> {
         airgap_off(&self.paths.configs)?;
         let key: Key = read_private(&self.paths.key).map_err(|_| Held::KeyUnavailable)?;
-        let homeserver = loopback(&key.homeserver).ok_or(Held::KeyUnavailable)?;
-        if key.id.is_empty() || !key.access_token.bytes().all(|byte| byte.is_ascii_graphic()) {
-            return Err(Held::KeyUnavailable);
-        }
-        if key.expires_at <= now {
-            return Err(Held::KeyExpired);
-        }
+        let homeserver = key.check(now)?;
         if self.journal()?.refused_key.as_ref() == Some(&key.id) {
             return Err(Held::KeyRefused);
         }
         let snapshot: Snapshot =
             read_private(&self.paths.recipients).map_err(|_| Held::RecipientsUnavailable)?;
-        let fresh = now
-            .checked_sub(snapshot.issued_at)
-            .is_some_and(|age| age < SNAPSHOT_AGE_S);
-        if !fresh || snapshot.expires_at <= now {
-            return Err(Held::RecipientsStale);
-        }
+        snapshot.check(now)?;
         if snapshot.recipients.is_empty() {
             return Err(Held::NoRecipient);
         }
@@ -513,7 +605,7 @@ fn loopback(homeserver: &str) -> Option<SocketAddr> {
 }
 
 /// Reads a file that only its owner can read. On Windows the protected folder's permissions apply.
-fn read_private<D: DeserializeOwned>(path: &Path) -> io::Result<D> {
+pub(crate) fn read_private<D: DeserializeOwned>(path: &Path) -> io::Result<D> {
     let file = File::open(path)?;
     let metadata = file.metadata()?;
     #[cfg(unix)]
@@ -529,7 +621,7 @@ fn read_private<D: DeserializeOwned>(path: &Path) -> io::Result<D> {
     serde_json::from_slice(&bytes).map_err(|_| io::ErrorKind::InvalidData.into())
 }
 
-fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let next = path.with_extension("next");
     let mut options = OpenOptions::new();
     options.write(true).create(true).truncate(true);

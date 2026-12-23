@@ -3,5 +3,9 @@
   "ragon.panelTitle": "Ragon",
   "ragon.openInTab": "Ragon: abrir em uma aba do editor",
   "ragon.description": "Programe no seu editor com o Ragon, seu parceiro local de programação.",
-  "ragon.executableSetting": "Caminho absoluto do executável `ragon` (`~` não é expandido). Deixe vazio para procurá-lo no PATH ou nas pastas do instalador. Escopo de máquina: um espaço de trabalho não pode defini-lo."
+  "ragon.executableSetting": "Caminho absoluto do executável `ragon` (`~` não é expandido). Deixe vazio para procurá-lo no PATH ou nas pastas do instalador. Escopo de máquina: um espaço de trabalho não pode defini-lo.",
+  "ragon.openNativeDiff": "Ragon: Abrir diff nativo",
+  "ragon.undoTurnChanges": "Ragon: Desfazer alterações da rodada",
+  "ragon.acceptDiff": "Aceitar",
+  "ragon.declineDiff": "Recusar"
 }

@@ -17509,6 +17509,74 @@
    "action": "node.migrate"
   },
   {
+   "path": "node become-primary",
+   "help": "Turn a node whose primary is gone into a fresh primary with no accounts or nodes",
+   "options": [
+    {
+     "name": "--name",
+     "dest": "name",
+     "help": "The cluster's name (default: the name this node's cluster had)"
+    },
+    {
+     "name": "--yes",
+     "dest": "yes",
+     "help": "Do not ask; needed without a terminal"
+    }
+   ],
+   "action": null
+  },
+  {
+   "path": "node join",
+   "help": "Make this machine a node of another cluster; its own accounts are archived",
+   "options": [
+    {
+     "name": "address",
+     "dest": "address",
+     "help": "The primary's name or address (default: choose from a list)"
+    },
+    {
+     "name": "--yes",
+     "dest": "yes",
+     "help": "Archive this machine's accounts without asking"
+    }
+   ],
+   "action": null
+  },
+  {
+   "path": "node archive",
+   "help": "List or export the accounts and folders this machine archived",
+   "options": [],
+   "action": null
+  },
+  {
+   "path": "node archive list",
+   "help": "Show every archive on this machine",
+   "options": [],
+   "action": null
+  },
+  {
+   "path": "node archive export",
+   "help": "Write an archive's users and folders into one file",
+   "options": [
+    {
+     "name": "archive_id",
+     "dest": "archive_id",
+     "help": "The archive (default: the only one)"
+    },
+    {
+     "name": "--out",
+     "dest": "out",
+     "help": "The file (default: ragon-archive-<id>.tar.gz here)"
+    },
+    {
+     "name": "--without-homes",
+     "dest": "without_homes",
+     "help": "Leave out the home folders of further accounts, which only root can read"
+    }
+   ],
+   "action": null
+  },
+  {
    "path": "node emergency-code",
    "help": "Make a one-time code for this secondary's emergency page (run with sudo at the node)",
    "options": [],

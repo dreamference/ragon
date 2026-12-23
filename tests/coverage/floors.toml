@@ -1,0 +1,25 @@
+# Coverage floors in percent, per class of component (tests/coverage/components.toml), from one
+# full measurement of commit c118b338b5 with scripts/coverage_full.py on arm64 Linux and
+# `scripts/coverage_gate.py floors`. Mutation floors rest on the four safety components that have a
+# score so far. Rust has regions in place of branches. The owner approves these numbers and every
+# later change of them; until `approved` is true nothing blocks, whatever the day.
+approved = false
+blocks_from = 2027-01-06
+
+[floor.S]
+lines = 90
+branches = 85
+mutation = 30
+
+[floor.P]
+lines = 85
+branches = 85
+
+[new_code.S]
+lines = 95
+branches = 90
+mutation = 55
+
+[new_code.P]
+lines = 90
+branches = 90

@@ -29,6 +29,7 @@ pub struct Machine {
     pub guarded: bool,
     pub closed: bool,
     pub fence: std::result::Result<(), String>,
+    pub can_set_up: std::result::Result<(), String>,
     pub boots: u32,
     /// The clock; `None` when it cannot be trusted.
     pub now: Option<u64>,
@@ -112,6 +113,32 @@ impl Machine {
         })
     }
 
+    /// The set-up command, with a person's answer or without a terminal.
+    pub fn set_up_command(&mut self, enabled: bool, answer: Option<&str>) -> (i32, String) {
+        let launch = self.launch(N);
+        let layout = self.layout.clone();
+        let mut out = Vec::new();
+        let mut io = cli::Io {
+            input: &mut io::Cursor::new(answer.unwrap_or("").to_owned()),
+            out: &mut out,
+            terminal: answer.is_some(),
+        };
+        let adopt = Adopt {
+            id: N,
+            version: N,
+            launch,
+            stores: stores(),
+            asked_by: "test",
+        };
+        let mut engine = Engine {
+            layout: &layout,
+            host: self,
+            enabled,
+        };
+        let code = set_up(&mut engine, &adopt, &mut io);
+        (code, String::from_utf8(out).unwrap())
+    }
+
     /// The machine that is already in `root`: three old paths, side by side.
     pub fn open_at(root: &Path) -> Self {
         let old = root.join("old");
@@ -145,6 +172,7 @@ impl Machine {
             job: None,
             guards: Ok(()),
             fence: Ok(()),
+            can_set_up: Ok(()),
             boots: 1,
             now: Some(1_000_000),
             slow: None,
@@ -548,6 +576,14 @@ impl Host for Machine {
     fn guards(&self) -> Result<()> {
         assert!(self.guarded, "asked before the starts were guarded");
         self.guards.clone()
+    }
+    fn can_set_up(&self) -> Result<()> {
+        self.can_set_up.clone()
+    }
+    /// `ragon-rescue` is the fixture under examples/ here; tests/rescue.rs has the real one.
+    fn prepare_rescue(&mut self, _layout: &Layout) -> Result<()> {
+        self.effect("rescue");
+        Ok(())
     }
     fn guard_starts(&mut self, on: bool) -> Result<()> {
         self.effect("guard");

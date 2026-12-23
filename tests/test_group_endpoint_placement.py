@@ -577,3 +577,25 @@ def test_the_starts_go_back_to_their_size_after_a_burst() -> None:
     for request_id in burst:
         door.policy.end(request_id)
     assert len(door.policy._starts) == 2
+
+
+def test_a_request_past_the_policy_takes_a_seat_of_the_primary() -> None:
+    door = Door(user_sessions=1, p=1)
+    tuned = [door.policy.occupy(), door.policy.occupy()]
+    waiting = door.ask(session="s")
+    assert door.policy.end(tuned[0]) == PlacementStep(), "one above the cap still runs"
+    assert door.policy.end(tuned[0]) == PlacementStep(), "it is over once"
+    assert door.policy.end(tuned[1]) == sent((waiting, "p", PRIMARY))
+    door.policy.end(waiting)
+    tuned.append(door.policy.occupy())
+    door.ready("a", 1)
+    assert door.send(session="t")[1:] == ("a", LEAST_LOADED), "no other node loses a seat"
+
+
+def test_a_request_past_the_policy_keeps_its_seat_while_the_primary_is_away() -> None:
+    door = Door(p=1)
+    tuned = door.policy.occupy()
+    door.policy.node_out("p")
+    door.ready("p", 1)
+    waiting = door.ask()
+    assert door.policy.end(tuned) == sent((waiting, "p", PRIMARY))
