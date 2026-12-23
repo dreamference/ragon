@@ -1,7 +1,9 @@
-"""How many parallel sessions this machine runs above a speed floor: its cap in the node pool.
+"""How fast this machine is with 1, 2, 4, 6, 8 and 12 parallel sessions, for its cap in the node pool.
 
-specs/DREAMFERENCE_FRONTDOOR.md §2.4.1 and M4. The number of parallel sessions goes up by one until the
-slowest session falls below the floor. The cap is the last number that did not. Each session has
+specs/DREAMFERENCE_FRONTDOOR.md §2.4.1 and M4. Every number is measured, and the slowest session's speed
+counts. With `--floor` the record names a cap too: the last number before the first one whose slowest
+session is under the floor. The engine must run that many sessions at once; the record names the
+numbers that it does not (start it with more `--sessions` and a larger batch for them). Each session has
 a history of its own, which the engine holds before the clock starts, and all of them then write an
 answer at the same time. Only the time in which every session writes counts. The engine lists every
 token it sends, with its probability; that costs it a little, so a speed is rather low than high.
@@ -10,11 +12,12 @@ the measurement.
 
 Run it on the machine itself, against the engine's own port, with no other work on the machine:
 
-    python3 scripts/measure_seats.py --floor TOKENS_PER_SECOND [--host http://localhost:18000] \
-        [--runs 3] [--history 16000] [--out docs/dev/seats]
+    python3 scripts/measure_seats.py [--host http://localhost:18000] [--runs 3] [--history 16000] \
+        [--floor TOKENS_PER_SECOND] [--build ENGINE_BUILD --out docs/dev/seats]
 
-`--out` writes the tier's record, `<tier>.json`. Put its `seats` into the table in
-`dreamference/hardware/seat_caps.py`; `tests/test_seat_caps.py` fails until both agree.
+`--out` writes the tier's record, `<tier>.json`. When it has a cap, put its `seats` into the table in
+`dreamference/hardware/seat_caps.py`; `tests/test_seat_caps.py` fails until both agree. A record
+without a floor changes no cap.
 """
 
 from __future__ import annotations
@@ -40,6 +43,7 @@ import decode_speed  # noqa: E402 - this script's own folder
 from dreamference import __version__  # noqa: E402 - the checkout this script is in
 from dreamference.hardware.seat_caps import SeatCaps  # noqa: E402
 
+LEVELS: Final[tuple[int, ...]] = (1, 2, 4, 6, 8, 12)
 KINDS: Final[tuple[str, ...]] = tuple(decode_speed.PROMPTS)
 # Room for the 400 words that `decode_speed` asks of the prose; the same for all, so that they end late.
 ANSWER_TOKENS: Final[int] = decode_speed.PROSE_MAX_TOKENS
@@ -154,14 +158,14 @@ class Session:
 
 
 class SeatMeasurement:
-    """Raises the number of sessions until the slowest one is under the floor."""
+    """Measures the slowest session's speed at each number of sessions."""
 
-    def __init__(self, host: str, floor: float, runs: int, history: int) -> None:
+    def __init__(self, host: str, floor: float | None, runs: int, history: int) -> None:
         """Set up; `run` measures.
 
         Args:
             host: The engine's address.
-            floor: The tokens per second that every session must reach.
+            floor: The tokens per second that every session must reach; None names no cap.
             runs: How often each number of sessions is measured.
             history: The length of each session's history in tokens, about.
         """
@@ -238,8 +242,8 @@ class SeatMeasurement:
         if tier is None:
             raise MeasureError("this machine is of no tier that the table knows")
         most, (model, context) = self.most(), decode_speed.served_model(self.host)
-        seats, prompt = 0, 0
-        for count in range(1, most + 1):
+        prompt = 0
+        for count in (count for count in LEVELS if count <= most):
             speeds = []
             for _ in range(self.runs):
                 speed, prompt = self.once(model, count)
@@ -249,18 +253,18 @@ class SeatMeasurement:
             level = {"sessions": count, "tok_s": middle, "spread_pct": spread, "runs": speeds}
             self.levels.append(level)
             say(f"{count:3} sessions: slowest {middle:7.3f} tok/s, spread {spread} %")
-            if middle < self.floor:
-                break
-            seats = count
-        if not seats:
-            raise MeasureError(f"one session alone is under the floor of {self.floor} tok/s")
+            if count == 1 and self.floor is not None and middle < self.floor:
+                raise MeasureError(f"one session alone is under the floor of {self.floor} tok/s")
+        left_out = [count for count in LEVELS if count > most]
+        if left_out:
+            say(f"not measured: {left_out} sessions; the engine runs {most} at once")
+        seats, limit = self.cap()
         return {
             "schema": 1,
             "tier": tier,
             "seats": seats,
             "floor_tok_s": self.floor,
-            # "engine": the engine runs no more at once, so the floor was not reached.
-            "limited_by": "floor" if seats < len(self.levels) else "engine",
+            "limited_by": limit,
             "model": model,
             "max_context": context,
             "version": __version__,
@@ -268,13 +272,28 @@ class SeatMeasurement:
             "answer_tokens": ANSWER_TOKENS,
             "measured_utc": time.strftime("%Y-%m-%d", time.gmtime()),
             "levels": self.levels,
+            "not_measured": left_out,
         }
+
+    def cap(self) -> tuple[int | None, str | None]:
+        """Returns the last number of sessions before one under the floor, and what limits it.
+
+        Without a floor there is no cap. "engine": no measured number was under the floor.
+        """
+        if self.floor is None:
+            return None, None
+        seats = 0
+        for level in self.levels:
+            if level["tok_s"] < self.floor:
+                return seats, "floor"
+            seats = level["sessions"]
+        return seats, "engine"
 
 
 def main(arguments: list[str] | None = None) -> int:
     """Runs the measurement; returns the exit status."""
     parser = argparse.ArgumentParser(description=(__doc__ or "").partition("\n")[0])
-    parser.add_argument("--floor", type=float, required=True, help="tokens per second and session")
+    parser.add_argument("--floor", type=float, help="tokens per second and session")
     parser.add_argument("--host", default="http://localhost:18000", help="the engine's own port")
     parser.add_argument("--runs", type=int, default=decode_speed.PUBLISH_MIN_RUNS)
     parser.add_argument(
@@ -285,7 +304,7 @@ def main(arguments: list[str] | None = None) -> int:
     )
     parser.add_argument("--out", type=Path, help="the folder of the records")
     asked = parser.parse_args(arguments)
-    if asked.floor <= 0 or asked.runs < 1 or asked.history < 0:
+    if (asked.floor is not None and asked.floor <= 0) or asked.runs < 1 or asked.history < 0:
         parser.error("--floor and --runs must be above 0, --history not below it")
     if asked.out and (asked.runs < decode_speed.PUBLISH_MIN_RUNS or not asked.build):
         parser.error(f"a record needs --build and {decode_speed.PUBLISH_MIN_RUNS} --runs or more")
@@ -296,7 +315,8 @@ def main(arguments: list[str] | None = None) -> int:
     except (MeasureError, OSError) as error:
         sys.stderr.write(f"❌ {error}\n")
         return 1
-    say(f"{record['tier']}: {record['seats']} sessions (limited by the {record['limited_by']})")
+    if record["seats"]:
+        say(f"{record['tier']}: {record['seats']} sessions (limited by the {record['limited_by']})")
     if asked.out:
         asked.out.mkdir(parents=True, exist_ok=True)
         path = asked.out / f"{record['tier']}.json"

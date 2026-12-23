@@ -35,14 +35,17 @@ ANSWERS = {
 @pytest.mark.parametrize("tier", sorted(SEAT_CAPS))
 def test_a_tiers_cap_is_what_was_measured_or_else_what_its_recipe_runs(tier):
     record = RECORDS / f"{tier}.json"
-    if not record.exists():
+    found = json.loads(record.read_text(encoding="utf-8")) if record.exists() else {}
+    if found:
+        assert found["tier"] == tier and found["build"]
+        assert all(len(level["runs"]) >= 3 for level in found["levels"])
+    if found.get("floor_tok_s") is None:  # a record without a floor names no cap
         assert SEAT_CAPS[tier] == min(QWEN38_RAGON_SESSIONS, QWEN38_RAGON_BATCH)
         return
-    found = json.loads(record.read_text(encoding="utf-8"))
-    assert (found["tier"], found["seats"]) == (tier, SEAT_CAPS[tier])
-    assert found["build"] and all(len(level["runs"]) >= 3 for level in found["levels"])
-    under = [one["sessions"] for one in found["levels"] if one["tok_s"] < found["floor_tok_s"]]
-    assert under == ([found["seats"] + 1] if found["limited_by"] == "floor" else [])
+    assert found["seats"] == SEAT_CAPS[tier]
+    measurement = measure_seats.SeatMeasurement("", found["floor_tok_s"], 3, 0)
+    measurement.levels = found["levels"]
+    assert measurement.cap() == (found["seats"], found["limited_by"])
 
 
 def test_every_record_has_a_row():
@@ -78,7 +81,7 @@ class Engine:
 
     SPEEDS = MappingProxyType({1: 2000, 2: 1800, 3: 1600})
     SLOW = 400
-    BATCH = 5
+    BATCH = 6
 
     def __init__(self):
         self.lock, self.writing, self.asked, self.busy = threading.Lock(), 0, [], 0
@@ -150,25 +153,42 @@ def engine(monkeypatch):
 
 
 def measure(engine, *more):
-    return measure_seats.main(["--host", engine.host, "--history", "100", "--floor", *more])
+    return measure_seats.main(["--host", engine.host, "--history", "100", *more])
 
 
-def test_the_sessions_go_up_until_the_slowest_is_under_the_floor(engine, tmp_path, capsys):
-    assert measure(engine, "800", "--build", "abc", "--out", str(tmp_path)) == 0
-    assert "gb10: 3 sessions (limited by the floor)" in capsys.readouterr().out
+def test_without_a_floor_the_whole_curve_is_written_and_no_cap(engine, tmp_path, capsys):
+    assert measure(engine, "--build", "abc", "--out", str(tmp_path)) == 0
+    said = capsys.readouterr().out
+    assert "not measured: [8, 12] sessions; the engine runs 6 at once" in said
+    assert "limited by" not in said
     record = json.loads((tmp_path / "gb10.json").read_text())
-    assert (record["tier"], record["seats"], record["floor_tok_s"]) == ("gb10", 3, 800)
+    assert [record[key] for key in ("tier", "seats", "floor_tok_s", "limited_by")] == [
+        "gb10",
+        None,
+        None,
+        None,
+    ]
+    assert record["not_measured"] == [8, 12]
     assert (record["build"], record["model"], record["prompt_tokens"]) == ("abc", "m", 900)
     levels = record["levels"]
     assert [(level["sessions"], len(level["runs"])) for level in levels] == [
         (1, 3),
         (2, 3),
-        (3, 3),
         (4, 3),
+        (6, 3),
     ]
-    assert levels[2]["tok_s"] >= 800 > levels[3]["tok_s"]
+    assert levels[1]["tok_s"] >= 800 > levels[2]["tok_s"]
     histories = [messages[0]["content"] for messages in engine.asked]
-    assert (len(histories), len(set(histories))) == (3 * (1 + 2 + 3 + 4), 4)
+    assert (len(histories), len(set(histories))) == (3 * (1 + 2 + 4 + 6), 6)
+
+
+def test_a_floor_names_the_cap_and_the_curve_goes_on_behind_it(engine, tmp_path, capsys):
+    out = ["--build", "abc", "--out", str(tmp_path)]
+    assert measure(engine, "--floor", "800", *out) == 0
+    assert "gb10: 2 sessions (limited by the floor)" in capsys.readouterr().out
+    record = json.loads((tmp_path / "gb10.json").read_text())
+    assert (record["seats"], record["floor_tok_s"]) == (2, 800)
+    assert [level["sessions"] for level in record["levels"]] == [1, 2, 4, 6]
 
 
 def test_a_session_is_as_fast_as_the_tokens_that_the_engine_sent(monkeypatch):
@@ -192,7 +212,7 @@ def test_an_engine_that_does_not_list_every_token_is_not_measured(engine):
 
 
 def test_a_speed_just_under_the_floor_is_under_it(engine, monkeypatch):
-    speeds = {1: 20.0, 2: 19.996}
+    speeds = {1: 20.0, 2: 19.996, 4: 25.0, 6: 5.0}
     monkeypatch.setattr(
         measure_seats.SeatMeasurement, "once", lambda _self, _model, count: (speeds[count], 900)
     )
@@ -202,21 +222,21 @@ def test_a_speed_just_under_the_floor_is_under_it(engine, monkeypatch):
 
 
 def test_an_engine_that_is_never_too_slow_is_the_limit(engine, capsys):
-    assert measure(engine, "100", "--runs", "1") == 0
+    assert measure(engine, "--floor", "100", "--runs", "1") == 0
     assert f"{Engine.BATCH} sessions (limited by the engine)" in capsys.readouterr().out
 
 
 def test_a_measurement_that_means_nothing_writes_no_record(engine, tmp_path, capsys):
     out = ["--build", "abc", "--out", str(tmp_path / "records")]
-    assert measure(engine, "9000", *out) == 1
+    assert measure(engine, "--floor", "9000", *out) == 1
     assert "one session alone is under the floor" in capsys.readouterr().err
     engine.busy = 1
-    assert measure(engine, "800", *out) == 1
+    assert measure(engine, "--floor", "800", *out) == 1
     assert "somebody else" in capsys.readouterr().err
     engine.busy, engine.answers["essay"] = 0, "la " * 500
-    assert measure(engine, "800", *out) == 1
+    assert measure(engine, "--floor", "800", *out) == 1
     assert "a wrong prose answer" in capsys.readouterr().err
     for too_little in (["--runs", "2", *out], ["--out", str(tmp_path / "records")]):
         with pytest.raises(SystemExit):
-            measure(engine, "800", *too_little)
+            measure(engine, "--floor", "800", *too_little)
     assert not (tmp_path / "records").exists()
