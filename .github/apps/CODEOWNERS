@@ -187,6 +187,7 @@
 /ragon-rs/desk/src/undo/workspace.rs              @dreamference/agent
 /contracts/ragon-rs-automations/                 @dreamference/agent
 /contracts/admin-api/                            @dreamference/quality
+/contracts/install-question.json                 @dreamference/release
 /ragon-rs/desk-env/bin/                           @dreamference/agent
 /ragon-rs/desk-env/bin/desk_check.py              @dreamference/agent
 /ragon-rs/desk-env/bin/desk_check_formats.py      @dreamference/agent
