@@ -124,3 +124,21 @@ The drafter and ragon-engine's sparse head are not on the Hugging Face Hub: they
 ## Platforms: one recipe key, an image per platform
 
 `dreamference/hardware/gpu_platform.py` names the platforms (`gb10`, `strix-halo-linux`; `DREAMFERENCE_PLATFORM` overrides detection). The ragon recipe's `docker_image` stays the GB10's pin; `images` maps each platform to its own (`ghcr.io/dreamference/ragon-serve-hip` on Strix Halo, a separate repository, never a multi-arch tag), and `ModelMatrixRegistry.get_launch_overrides` resolves it. `ModelSpec.compatible_platforms` replaces `compatible_gb10` (kept readable for one release). `gpu_docker_args()` gives the container its GPU: `--gpus all` on the GB10, the `/dev/kfd` + `/dev/dri` device set on Strix Halo. There the sessions are `min(recipe, floor((usable - 24 - 4) / 14.4))` GB at 196,608 tokens, from the GPU's measured usable memory, refusing below one; the three constants are estimates until amdlinux-memory-mode measures them. The container's `--memory` cap covers host memory only: GTT is not charged to the cgroup. `scripts/pin_ragon_serve_image.py --platform strix-halo-linux` pins the HIP digest.
+
+## Embeddings and audio at the node's front
+
+With `[features] claude_api = true` in the node's `~/.config/dreamference/config.toml`, the node's front also answers three routes of the OpenAI API (`model_gate_api_services.py`; RAGON_CLAUDE_API CL-60). Off by default; then they go to the engine as before.
+
+| Route | Answered by |
+|---|---|
+| `/v1/audio/transcriptions` | The speech-to-text service of `ragon-admin voice start`, with its own model, whichever one the request names |
+| `/v1/embeddings` | Your own service on this machine, at `embeddings_port` |
+| `/v1/audio/speech` | Your own service on this machine, at `speech_port` |
+
+```toml
+[api_services]
+embeddings_port = 8201
+speech_port = 8202
+```
+
+The ports are on `127.0.0.1`, and are read when the node starts. Every request needs an API key or a sign-in, and HTTPS from another machine. The service never sees that credential. A route whose service is not set up answers 503 with the code `service_unavailable`, and so does one whose service is not running.

@@ -163,6 +163,13 @@ CALLER_KEY: Final[contextvars.ContextVar[str | None]] = contextvars.ContextVar(
 KEY_METER: Final[contextvars.ContextVar[Any]] = contextvars.ContextVar("key_meter", default=None)
 CLAUDE_PATHS: Final[tuple[str, ...]] = ("/v1/messages", "/v1/models")
 CLAUDE_HEADER: Final[bytes] = b"anthropic-version"
+# The routes that this node's own services answer while the same switch is on
+# (`model_gate_api_services.SERVICES`).
+API_SERVICE_PATHS: Final[tuple[str, ...]] = (
+    "/v1/embeddings",
+    "/v1/audio/transcriptions",
+    "/v1/audio/speech",
+)
 STATE_CLOSED: Final[str] = "closed"
 KEY_PAUSED_UNTIL: Final[str] = "paused_until"
 FRAMING_CHUNKED: Final[str] = "chunked"
@@ -455,6 +462,7 @@ class ModelGateService:
         self.cloud_reports_reading = 0
         self.telemetry = self.load_telemetry()
         self.claude: Any = None  # the Claude routes, loaded on their first request
+        self.api_services: Any = None  # the services' routes, loaded so too
         self.stopping: asyncio.Future[None] | None = None  # the last write of those counts
         self.key_usage: Any = None  # what each API key used, loaded with the first count
         self.ids: list[str] = []
@@ -1264,8 +1272,9 @@ class ModelGateService:
         """
         if self.tls_context is None or writer.get_extra_info("ssl_object") is not None:
             return False
-        if self.is_loopback(peer_address) or self.is_claude(request):
-            return False  # The Claude routes apply the rule themselves, in the API's shape.
+        own = self.is_api_service(request) or self.is_claude(request)
+        if own or self.is_loopback(peer_address):
+            return False  # These routes apply the rule themselves, in the API's shape.
         method, path, headers = request
         if not self.needs_https(path, headers) and not self.is_device_route(method, path):
             self.count_plain(peer_address)
@@ -1916,6 +1925,9 @@ class ModelGateService:
         Returns:
             bool: True when the request was answered here.
         """
+        if self.is_api_service(request):
+            await self.api_services.answer(reader, writer, request, context)
+            return True
         if not self.is_claude(request):
             return False
         await self.claude.answer(reader, writer, request, context)
@@ -1943,6 +1955,21 @@ class ModelGateService:
     def thinking_keys(self) -> Any:  # noqa: ANN401 - as `claude_route`
         """The keys of the thinking blocks, None while `[features] claude_api` is off."""
         return self.claude_route().keys if self.claude_api() else None
+
+    def is_api_service(self, request: tuple[str, str, list[tuple[bytes, bytes]]]) -> bool:
+        """Whether a request is for one of this node's own services, whose routes are now loaded."""
+        method, path, _ = request
+        if path not in API_SERVICE_PATHS or method == METHOD_OPTIONS or not self.claude_api():
+            return False
+        if self.api_services is None:
+            module = self.load_key_usage("model_gate_api_services")
+            self.api_services = module.ModelGateApiServices(self, self.claude_route())
+        return True
+
+    @classmethod
+    def caller_key(cls) -> str | None:
+        """The reference of the API key this request came with; None without one."""
+        return CALLER_KEY.get()
 
     def answer_tap(
         self,

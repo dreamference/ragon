@@ -1440,6 +1440,8 @@
 /docs/extend/mcp-and-plugins.md                    @dreamference/docs
 /tests/test_model_gate_claude.py                 @dreamference/nodes @dreamference/models
 /tests/test_gate_vendor_sdks.py                  @dreamference/nodes @dreamference/models
+/tests/test_gate_api_services.py                 @dreamference/nodes @dreamference/models
+/tests/fixtures/api_service.py                   @dreamference/nodes @dreamference/models
 /tests/vendor_sdks/                              @dreamference/nodes @dreamference/models
 /tests/fixtures/recorded_engine.py               @dreamference/nodes @dreamference/models
 /tests/fixtures/claude_ides.py                   @dreamference/nodes @dreamference/models
