@@ -1,6 +1,10 @@
 """`node remove`: detach and detach-and-wipe both revoke keys and certificates (RQ-44.1, RQ-44.2)."""
 
+import base64
 import json
+import re
+import shlex
+import shutil
 import sqlite3
 import subprocess
 from pathlib import Path
@@ -283,7 +287,7 @@ def test_r2_blocking_detach_the_node_did_not_confirm_is_not_reported_revoked(
     assert "pairing" not in result["revoked"] and result["unconfirmed"] == ["node-key"]
     assert result["failed"] == ["node-key"]
     assert "did not confirm" in result["message"] and "authorized_keys" in result["message"]
-    assert "--local-only" not in result["message"]
+    assert "`ragon-admin node remove spark-2 --local-only`" in result["message"]
 
 
 def test_retry_revokes_only_the_departing_legacy_key(store, monkeypatch, tmp_path, capsys):
@@ -506,17 +510,12 @@ def test_wipe_can_retry_an_interrupted_key_replacement(monkeypatch, capsys):
     assert auth.read_text() == other
 
 
-@pytest.fixture
-def local_only_enabled():
-    config = Path.home() / ".ragon" / "config.toml"
-    config.parent.mkdir(parents=True, exist_ok=True)
-    config.write_text("[features]\nnode_remove_local_only = true\n", encoding="utf-8")
-
-
 @pytest.mark.parametrize("secondary", ["lost reply", "decommissioned", "reinstalled"])
 def test_local_only_recovers_when_remote_confirmation_is_impossible(
-    paired, store, monkeypatch, tmp_path, secondary, local_only_enabled
+    paired, store, monkeypatch, tmp_path, secondary
 ):
+    """#1211: a default install (no config at all) can finish, and the warning says how."""
+    assert not (Path.home() / ".ragon" / "config.toml").exists()
     secondary_keys = tmp_path / "authorized_keys"
     departing = NodePairing.authorized_line(
         "ssh-ed25519 AAAAdeparting fixture", f"serve --key {TAG}"
@@ -545,26 +544,31 @@ def test_local_only_recovers_when_remote_confirmation_is_impossible(
     monkeypatch.setattr(node_pairing.subprocess, "run", remove_pin)
     partial = NodeRemove.remove("spark-2", store)
     assert not partial["removed"] and partial["unconfirmed"] == ["node-key"]
-    assert "--local-only" in partial["message"] and "localOnly" in partial["message"]
+    assert "`ragon-admin node remove spark-2 --local-only`" in partial["message"]
+    assert "Clean up on the primary only" in partial["message"]
     assert "authorized_keys" in partial["message"]
     assert record_path.exists() and known.read_text() == pin
     assert secondary_keys.read_text() == other
     assert paired == ["unpair"] and not pin_commands
+    again = NodeRemove.remove("spark-2", store)
+    assert not again["removed"] and again["unconfirmed"] == ["node-key"]
+    assert paired == ["unpair"] * 2 and record_path.exists()
 
     removed = NodeRemove.remove("spark-2", store, local_only=True)
     assert removed["removed"] and not removed["wiped"] and removed["failed"] == []
     assert "pairing" not in removed["revoked"] and "host-key" in removed["revoked"]
     assert removed["unconfirmed"] == ["node-key"] and "unconfirmed" in removed["message"]
     assert not record_path.exists() and known.read_text() == ""
-    assert paired == ["unpair"] and len(pin_commands) == 1
+    assert paired == ["unpair"] * 2 and len(pin_commands) == 1
     assert secondary_keys.read_text() == other and not _key_live(store)
 
 
 @pytest.mark.parametrize("entry", ["cli", "admin"])
-@pytest.mark.parametrize("setting", [None, "false", '"true"', "true"])
-def test_local_only_switch_for_operator_commands(
+@pytest.mark.parametrize("setting", [None, "false"])
+def test_local_only_works_from_every_operator_entry(
     paired, store, monkeypatch, capsys, entry, setting
 ):
+    """#1211: the choice is the operator's; no setting, present or left over, can refuse it."""
     from dreamference.accounts import accounts_store
     from dreamference.admin.runner import AdminRunner
     from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
@@ -574,32 +578,48 @@ def test_local_only_switch_for_operator_commands(
     if setting is not None:
         config.parent.mkdir(parents=True, exist_ok=True)
         config.write_text(f"[features]\nnode_remove_local_only = {setting}\n", encoding="utf-8")
-    record = NodePairing.record_path(NODE_ID)
-    known = NodePairing.known_hosts()
-    pin = known.read_text()
-    inputs = {"name": "spark-2", "localOnly": True}
     with pytest.raises(SystemExit) as exited:
         if entry == "admin":
             assert AdminRunner.wired("node.remove")
-            namespace = AdminRunner.build_namespace("node.remove", inputs)
+            namespace = AdminRunner.build_namespace(
+                "node.remove", {"name": "spark-2", "localOnly": True}
+            )
             AdminRunner._call_command(namespace)
         else:
             DreamferenceCLIController.run_cli(["node", "remove", "spark-2", "--local-only"])
-    output = capsys.readouterr().out
-    assert paired == []
-    if setting == "true":
-        assert exited.value.code == 0
-        assert "Remote key removal is unconfirmed" in output
-        assert not record.exists() and not _key_live(store)
-    else:
-        assert exited.value.code == 1
-        assert "Local-only node removal is disabled" in output
-        assert record.exists() and known.read_text() == pin and _key_live(store)
+    assert exited.value.code == 0
+    assert "Remote key removal is unconfirmed" in capsys.readouterr().out
+    assert paired == [] and not NodePairing.record_path(NODE_ID).exists()
+    assert not _key_live(store)
 
 
-def test_local_only_cannot_be_combined_with_wipe(
-    paired, store, monkeypatch, capsys, local_only_enabled
+@pytest.mark.skipif(not shutil.which("ssh-keygen"), reason="needs ssh-keygen")
+def test_a_reinstalled_machine_pairs_again_after_the_command_the_refusal_names(
+    store, monkeypatch, capsys
 ):
+    """#1211: the refusal's own command, run as printed, clears the old pin on a default install."""
+    from dreamference.accounts import accounts_store
+    from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
+
+    old, new = (
+        "ssh-ed25519 "
+        + base64.b64encode(b"\0\0\0\x0bssh-ed25519\0\0\0 " + bytes([n]) * 32).decode()
+        for n in (1, 2)
+    )
+    monkeypatch.setattr(accounts_store, "AccountsStore", lambda: store)
+    NodePairing._save({"node": NODE_ID, "name": "spark-2", "user": "u", "address": "10.0.0.2"})
+    assert NodePairing.pin_host_keys(NODE_ID, [old])
+    assert not NodePairing.pin_host_keys(NODE_ID, [new])
+    command = re.search(r"`ragon-admin (node remove [^`]+)`", capsys.readouterr().out)
+    assert command is not None
+    with pytest.raises(SystemExit) as exited:
+        DreamferenceCLIController.run_cli(shlex.split(command[1]))
+    assert exited.value.code == 0
+    assert not NodePairing.record_path(NODE_ID).exists()
+    assert NodePairing.pin_host_keys(NODE_ID, [new])
+
+
+def test_local_only_cannot_be_combined_with_wipe(paired, store, monkeypatch, capsys):
     from dreamference.accounts import accounts_store
     from dreamference.admin.runner import AdminRunner
     from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
