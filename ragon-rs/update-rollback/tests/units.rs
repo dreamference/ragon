@@ -35,6 +35,7 @@ impl Linux {
             "home/.config/systemd/user",
             "system",
             "packages",
+            "docker/containers",
             "state",
             "generations",
         ] {
@@ -142,6 +143,7 @@ impl Linux {
                 },
             ],
             tool: systemctl,
+            docker: Some(base.join("docker")),
             ..Machine::new(&self.folders, &self.place)
         }
     }
@@ -152,6 +154,18 @@ impl Linux {
 
     fn drop_in(&self, name: &str) -> PathBuf {
         self.unit(&format!("{name}.d")).join("zz-ragon-rescue.conf")
+    }
+
+    /// A container as Docker writes it down, in a folder named by its id.
+    fn container(&self, id: &str, name: &str, policy: &str) -> PathBuf {
+        let folder = self.base().join("docker/containers").join(id);
+        fs::create_dir_all(&folder).unwrap();
+        let config = serde_json::json!({"ID": id, "Name": format!("/{name}"), "RestartCount": 0});
+        let retries = i32::from(policy == "on-failure");
+        let host = serde_json::json!({"NetworkMode": "host", "RestartPolicy": {"Name": policy, "MaximumRetryCount": retries}});
+        fs::write(folder.join("config.v2.json"), config.to_string()).unwrap();
+        fs::write(folder.join("hostconfig.json"), host.to_string()).unwrap();
+        folder
     }
 
     fn define(&self, name: &str, service: &str) {
@@ -571,6 +585,60 @@ fn a_unit_of_a_package_gets_its_guard_where_the_administrator_keeps_them() {
     assert!(!linux.base().join("packages/ragon-node.service.d").exists());
     linux.machine().guard_starts(false).unwrap();
     assert!(!guard.parent().unwrap().exists());
+}
+
+/// Case B4: a container with independent restart refuses before the first hold.
+#[test]
+fn a_container_that_docker_starts_by_itself_refuses() {
+    let linux = Linux::new();
+    linux.record(State::Stable);
+    linux.machine().guard_starts(true).unwrap();
+    // Those of others are not looked at, and a policy that starts nothing passes.
+    linux.container("a1", "somebody-elses", "always");
+    linux.container("a2", "dreamference-matrix", "no");
+    linux.container("a3", "dreamference-gmail", "");
+    linux.machine().guards().unwrap();
+
+    let engine = linux.container("b1", "dreamference-vllm-8000", "unless-stopped");
+    let forge = linux.container("b2", "ragon-forge", "on-failure");
+    let why = linux.machine().guards().unwrap_err();
+    assert_eq!(
+        why,
+        "Docker starts these containers by itself, whatever version is installed: \
+         dreamference-vllm-8000 (unless-stopped), ragon-forge (on-failure)"
+    );
+    // `docker update --restart=no`, and a container that was removed.
+    linux.container("b1", "dreamference-vllm-8000", "no");
+    fs::remove_dir_all(&forge).unwrap();
+    linux.machine().guards().unwrap();
+
+    // What cannot be read is not taken for guarded.
+    fs::remove_file(engine.join("hostconfig.json")).unwrap();
+    assert!(linux.machine().guards().unwrap_err().contains("is missing"));
+    fs::write(engine.join("hostconfig.json"), "torn").unwrap();
+    assert!(
+        linux
+            .machine()
+            .guards()
+            .unwrap_err()
+            .contains("hostconfig.json")
+    );
+    // Docker removes a container's files one by one.
+    fs::remove_file(engine.join("config.v2.json")).unwrap();
+    linux.machine().guards().unwrap();
+    fs::remove_dir_all(linux.base().join("docker")).unwrap();
+    assert!(
+        linux
+            .machine()
+            .guards()
+            .unwrap_err()
+            .contains("docker/containers")
+    );
+    let without = Machine {
+        docker: None,
+        ..linux.machine()
+    };
+    without.guards().unwrap();
 }
 
 #[test]
