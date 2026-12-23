@@ -4,7 +4,10 @@
 pub mod alert;
 pub mod console;
 mod ledger;
+pub mod manifest;
 mod policy;
+pub mod reclaim;
+pub mod repair;
 pub mod rollback;
 pub mod service;
 pub mod status;
@@ -47,6 +50,10 @@ pub trait Probes {
     fn role(&mut self) -> Role;
     /// Read bounded local readiness and host-safety evidence while holding the repair lease.
     fn observe(&mut self) -> Observation;
+    /// What the last sample found missing, skipped and left alone, for the status page.
+    fn report(&self) -> repair::Report {
+        repair::Report::default()
+    }
 }
 
 pub trait ServiceManager {
@@ -123,6 +130,8 @@ fn tick_locked(
 
 #[cfg(test)]
 mod alert_tests;
+#[cfg(test)]
+mod repair_tests;
 #[cfg(test)]
 mod status_tests;
 #[cfg(test)]

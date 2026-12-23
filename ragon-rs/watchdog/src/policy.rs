@@ -41,7 +41,7 @@ pub enum Service {
     Signal,
 }
 
-const SERVICES: [Service; SERVICE_COUNT] = [
+pub(crate) const SERVICES: [Service; SERVICE_COUNT] = [
     Service::Web,
     Service::CodeIndex,
     Service::NodeMonitor,
@@ -138,6 +138,9 @@ pub struct Observation {
     pub boot: u64,
     /// In Service enum order. A failed service must have failed application readiness.
     pub services: [Readiness; SERVICE_COUNT],
+    /// In the same order: the failed service may be restarted by itself. A service whose restart is
+    /// skipped spends no step and does not stand in the way of another one.
+    pub service_restart_allowed: [bool; SERVICE_COUNT],
     /// Failed means the disk is full.
     pub disk: Readiness,
     /// For passive liveness, map Ok (including verified idle) to Passing, Down to
@@ -176,10 +179,12 @@ impl Observation {
     }
 
     fn next_action(&self, incident: &Incident) -> Option<Action> {
-        let service = self
-            .services
-            .iter()
-            .position(|status| *status == Readiness::Failed);
+        let service = self.services.contains(&Readiness::Failed);
+        let restart = SERVICES
+            .into_iter()
+            .zip(self.services.into_iter().zip(self.service_restart_allowed))
+            .find(|(_, (status, allowed))| *status == Readiness::Failed && *allowed)
+            .map(|(service, _)| service);
         let within_update_window = self.update_failure.is_none_or(|failure| {
             self.now
                 .checked_sub(failure.activated_at)
@@ -187,10 +192,10 @@ impl Observation {
         });
         let rollback = self
             .update_failure
-            .filter(|_| self.rollback_allowed && service.is_some() && within_update_window);
+            .filter(|_| self.rollback_allowed && service && within_update_window);
         [
-            service.map(|index| Action::RestartService(SERVICES[index])),
-            (service.is_some() && self.group_restart_allowed).then_some(Action::RestartGroup),
+            restart.map(Action::RestartService),
+            (service && self.group_restart_allowed).then_some(Action::RestartGroup),
             (self.disk == Readiness::Failed && self.cache_reclaim_allowed)
                 .then_some(Action::ReclaimCaches),
             (self.model == Readiness::Failed
@@ -199,7 +204,7 @@ impl Observation {
             rollback.map(|failure| Action::Rollback {
                 update_generation: failure.generation,
             }),
-            (service.is_some() && self.reboot_allowed && within_update_window)
+            (service && self.reboot_allowed && within_update_window)
                 .then_some(Action::SoftwareReboot),
         ]
         .into_iter()

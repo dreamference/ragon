@@ -76,6 +76,7 @@ pub(crate) fn healthy(now: u64) -> FixtureProbes {
             now,
             boot: 1,
             services: [Readiness::Passing; 5],
+            service_restart_allowed: [true; 5],
             disk: Readiness::Passing,
             model: Readiness::Passing,
             window: RecoveryWindow::Ready,
@@ -181,7 +182,7 @@ fn reboot_crash_matrix() {
     crash_matrix(Action::SoftwareReboot);
 }
 
-fn ledger() -> (tempfile::TempDir, std::path::PathBuf) {
+pub(crate) fn ledger() -> (tempfile::TempDir, std::path::PathBuf) {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("ledger");
     FileLedger::initialize_verified_install(&path).unwrap();
