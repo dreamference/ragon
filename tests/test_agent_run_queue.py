@@ -307,7 +307,7 @@ def test_the_state_is_private_and_holds_only_what_the_queue_needs(box: Box):
     assert stat.S_IMODE(state.stat().st_mode) == 0o600
     assert stat.S_IMODE(box.folder.stat().st_mode) == 0o700
     row = json.loads(state.read_text())["waiting"][0]
-    assert set(row) == {"run_id", "kind", "memory_bytes", "since"}
+    assert set(row) == {"run_id", "kind", "memory_bytes", "since", "asked"}
 
 
 RACER = """

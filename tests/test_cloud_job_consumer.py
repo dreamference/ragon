@@ -15,6 +15,7 @@ from test_model_gate_session_ws import body, status
 
 from dreamference.admin.jobs import SECRET_PLACEHOLDER, AdminJobs
 from dreamference.admin.runner import AdminRunner
+from dreamference.node.agent_runs.primary_runs import PrimaryRuns
 from dreamference.remote import cloud_job_consumer as cjc
 from dreamference.remote.cloud_job_consumer import (
     REPORTS_DIR,
@@ -96,6 +97,10 @@ def reset_seams():
 
 def install_fake_units(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, start_rc: int = 0):
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    # What this machine has free and what its Night Shift does must not decide a test.
+    monkeypatch.setattr(PrimaryRuns, "available", staticmethod(lambda: 1 << 50))
+    monkeypatch.setattr(PrimaryRuns, "others", staticmethod(list))
+    monkeypatch.setattr(PrimaryRuns, "limit", staticmethod(lambda: 0))
     monkeypatch.setattr(AdminJobs, "install_unit", classmethod(lambda cls, _bin: True))
     started_units: list[str] = []
 
@@ -108,7 +113,8 @@ def install_fake_units(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, start_rc
                 started_units.append(job_id)
             return subprocess.CompletedProcess(arguments, start_rc, "", "unit refused")
         if verb == "is-active":
-            return subprocess.CompletedProcess(arguments, 3, "inactive\n", "")
+            up = any(job_id in unit for job_id in started_units)
+            return subprocess.CompletedProcess(arguments, 0, "active\n" if up else "inactive\n", "")
         return subprocess.CompletedProcess(arguments, 0, "", "")
 
     monkeypatch.setattr(AdminJobs, "systemctl", classmethod(fake_systemctl))
@@ -134,6 +140,8 @@ def test_consumer_runs_spooled_job_in_admin_unit_with_redacted_secret(tmp_path, 
 
     counts = consumer.tick()
     assert counts == {"started": 1, "delivered": 0}
+    assert [envelope["report"]["status"] for envelope in sent] == [mgc.STARTING, mgc.STARTED]
+    sent.clear()
     assert len(started_units) == 1
     admin_id = started_units[0]
 
@@ -287,7 +295,7 @@ def test_cloud_task_starting_diff(tmp_path, monkeypatch, starting_checkout, mode
     factory, seen = starting_diff_node(source)
     set_unit_seams(factory, send)
     spaces = tmp_path / "spaces"
-    consumer = CloudJobConsumer(secondary, jobs_root=spaces, admin_bin="/bin/true")
+    consumer = CloudJobConsumer(secondary, jobs_root=spaces, admin_bin="/bin/true", sender=send)
     assert consumer.tick()["started"] == 1
     (admin_id,) = started_units
     queued = AdminJobs.read(admin_id)
@@ -335,7 +343,7 @@ def test_report_waits_on_node_while_primary_is_down_and_delivers_on_retry(tmp_pa
     secret = "wait-secret-" + "y" * 30
     assert CloudTasks(str(state_dir)).spool(sample_job("task_offline", secret))
 
-    primary_status = [0]  # 0 = unreachable
+    primary_status = [200]  # it lets the job start
     attempts: list[str] = []
 
     def sender(_sd: Path, env: dict) -> int:
@@ -350,6 +358,8 @@ def test_report_waits_on_node_while_primary_is_down_and_delivers_on_retry(tmp_pa
         sender=sender,
     )
     assert consumer.tick()["started"] == 1
+    attempts.clear()
+    primary_status[0] = 0  # unreachable
     assert AdminRunner.execute_job(started_units[0]) == 0
 
     held_file = state_dir / REPORTS_DIR / "task_offline.json"
@@ -421,10 +431,9 @@ def test_failed_unit_start_queues_failure_report_for_primary(tmp_path, monkeypat
         sender=lambda _sd, env: reports.append(env) or 200,
     )
     assert consumer.tick() == {"started": 0, "delivered": 0}
-    assert len(reports) == 1
-    assert reports[0]["task_id"] == "task_nostart"
-    assert reports[0]["report"]["status"] == "failed"
-    assert "unit" in reports[0]["report"]["error"]
+    assert [envelope["report"]["status"] for envelope in reports] == [mgc.STARTING, "failed"]
+    assert reports[1]["task_id"] == "task_nostart"
+    assert "unit" in reports[1]["report"]["error"]
 
 
 def test_symlinked_spool_or_reports_folder_is_refused(tmp_path):
@@ -534,7 +543,7 @@ def test_two_gates_end_to_end_spool_unit_hold_while_down_and_deliver_on_return(
                 admin_bin="/bin/true",
             )
             # Claim spooled job into AdminJobs unit.
-            assert consumer.tick() == {"started": 1, "delivered": 0}
+            assert await asyncio.to_thread(consumer.tick) == {"started": 1, "delivered": 0}
             unit_id = started_units.pop()
 
             # Simulate primary unreachable on the network when the unit finishes on S:
@@ -625,7 +634,7 @@ def test_two_gates_node_away_pauses_expiry_on_primary_until_secondary_returns(
                 jobs_root=tmp_path / "away-spaces",
                 admin_bin="/bin/true",
             )
-            assert consumer.tick()["started"] == 1
+            assert (await asyncio.to_thread(consumer.tick))["started"] == 1
             unit_id = started_units.pop()
 
             # Secondary drops off the overlay (P cannot reach S's port), and 5000s (> 3600s) pass.
