@@ -467,18 +467,33 @@ fn foreign_repository(machine: &Machine) -> Option<Repository> {
 /// it belongs to (which is the key Codex records). It is the code index's rule (spec §8.5):
 /// nothing inside the repository can grant it, since a clone or the agent could write it there.
 pub fn is_trusted(codex_home: &Path, root: &Path) -> bool {
-    let Ok(text) = std::fs::read_to_string(codex_home.join("config.toml")) else { return false };
-    let Ok(table) = text.parse::<toml::Table>() else { return false };
-    let Some(projects) = table.get("projects").and_then(toml::Value::as_table) else { return false };
+    let folders: Vec<PathBuf> = std::iter::once(root.to_path_buf()).chain(main_worktree(root)).collect();
+    trust_levels(codex_home, &folders).iter().any(|level| level == "trusted")
+}
+
+/// Whether the user has marked the project of a session in `cwd`, in the repository at `root`, as
+/// `untrusted`, which is more than not having trusted it: Codex then reads no `AGENTS.md` there.
+/// The folder's own entry decides before the repository's, as in Codex.
+pub fn is_marked_untrusted(codex_home: &Path, cwd: &Path, root: &Path) -> bool {
+    let folders: Vec<PathBuf> = [cwd, root].into_iter().map(Path::to_path_buf).chain(main_worktree(root)).collect();
+    trust_levels(codex_home, &folders).first().is_some_and(|level| level == "untrusted")
+}
+
+/// The `trust_level`s recorded in `$CODEX_HOME/config.toml` for `folders`, in their order.
+fn trust_levels(codex_home: &Path, folders: &[PathBuf]) -> Vec<String> {
+    let Ok(text) = std::fs::read_to_string(codex_home.join("config.toml")) else { return Vec::new() };
+    let Ok(table) = text.parse::<toml::Table>() else { return Vec::new() };
+    let Some(projects) = table.get("projects").and_then(toml::Value::as_table) else { return Vec::new() };
     let canonical = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let mut roots = vec![canonical(root)];
-    if let Some(main) = main_worktree(root) {
-        roots.push(canonical(&main));
-    }
-    projects.iter().any(|(path, entry)| {
-        roots.contains(&canonical(Path::new(path)))
-            && entry.get("trust_level").and_then(toml::Value::as_str) == Some("trusted")
-    })
+    let entries: Vec<(PathBuf, &str)> = projects
+        .iter()
+        .filter_map(|(path, entry)| Some((canonical(Path::new(path)), entry.get("trust_level")?.as_str()?)))
+        .collect();
+    folders
+        .iter()
+        .map(|folder| canonical(folder))
+        .flat_map(|folder| entries.iter().filter(move |(path, _)| *path == folder).map(|(_, level)| level.to_string()))
+        .collect()
 }
 
 /// For a linked worktree, whose `.git` is a file saying `gitdir: <main>/.git/worktrees/<name>`,
@@ -940,6 +955,29 @@ mod tests {
         let off = plan(&fixture.machine(), &settings);
         assert_eq!(off.find("review").map(|entry| entry.status.clone()), Some(Status::SourceOff));
         assert_eq!(off.find("release").map(|entry| entry.skill.origin.label()), Some("Claude Code".to_string()));
+    }
+
+    #[test]
+    fn a_project_marked_untrusted_is_told_from_one_never_asked_about() {
+        let fixture = Fixture::new("catalog-untrusted");
+        let root = fixture.home.join("repo");
+        let sub = root.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        let mark = |entries: &[(&Path, &str)]| {
+            let text: String = entries
+                .iter()
+                .map(|(path, level)| format!("[projects.{:?}]\ntrust_level = \"{level}\"\n", path.display().to_string()))
+                .collect();
+            std::fs::write(fixture.codex_home.join("config.toml"), text).unwrap();
+            (is_marked_untrusted(&fixture.codex_home, &sub, &root), is_trusted(&fixture.codex_home, &root))
+        };
+        assert!(!is_marked_untrusted(&fixture.home.join("none"), &sub, &root), "no config file");
+        assert_eq!(mark(&[]), (false, false), "never asked about");
+        assert_eq!(mark(&[(root.as_path(), "untrusted")]), (true, false));
+        assert_eq!(mark(&[(root.as_path(), "trusted")]), (false, true));
+        assert_eq!(mark(&[(root.as_path(), "untrusted"), (sub.as_path(), "trusted")]), (false, false), "the folder's own entry decides");
+        assert_eq!(mark(&[(root.as_path(), "trusted"), (sub.as_path(), "untrusted")]), (true, true));
+        assert_eq!(mark(&[(fixture.home.as_path(), "untrusted")]), (false, false), "another folder's entry");
     }
 
     #[test]
