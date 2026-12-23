@@ -548,7 +548,7 @@ impl Tab {
                         continue;
                     }
                 }
-                deliver(&server, &shared, &out, tab, &text, &tx_deliver);
+                receive(&server, &shared, &out, tab, &text, &tx_deliver);
             }
             shared.pending.lock().unwrap_or_else(|p| p.into_inner()).clear();
             shared.answer_threads.lock().unwrap_or_else(|p| p.into_inner()).clear();
@@ -1103,6 +1103,18 @@ pub fn handle_notification_repo_limits(
     }
 }
 
+/// [`deliver`]s a message of the app-server.
+pub fn receive(
+    server: &Arc<Server>,
+    shared: &Arc<Shared>,
+    out: &mpsc::UnboundedSender<Value>,
+    tab: u64,
+    text: &str,
+    upstream_tx: &mpsc::UnboundedSender<UpstreamMessage>,
+) {
+    deliver(server, shared, out, tab, text, upstream_tx);
+}
+
 /// One message from the app-server, on its way to the page.
 pub fn deliver(
     server: &Server,
@@ -1333,9 +1345,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_heartbeat_turns_automation_update_reaches_neither_tabs_nor_bridges() {
+    async fn an_automation_update_is_answered_by_the_heartbeats_runner_or_by_a_tab_never_by_both_or_none() {
         use ragon_automations_sched::ragon_automations::{
-            AutomationCreate, AutomationFile, AutomationKind, AutomationStatus, AutomationStore, RunRecord,
+            AutomationCreate, AutomationFile, AutomationKind, AutomationStatus, AutomationStore, RunRecord, RunState,
         };
         let server = phone_test_server("hb-auto");
         std::fs::create_dir_all(&server.config.codex_home).unwrap();
@@ -1387,7 +1399,7 @@ mod tests {
         assert!(delivered(false, 1, modes[0].clone()).0);
         // A run in flight: no tab and no bridge sees or answers it, whatever the mode.
         let mut rec = RunRecord::starting("run-1", "hb", 1_796_000_000_000, 1_796_000_000_000, None);
-        rec.state = ragon_automations_sched::ragon_automations::RunState::Running;
+        rec.state = RunState::Running;
         rec.thread_id = Some(thread.to_owned());
         rec.turn_id = Some("t".to_owned());
         store.save_run(&rec).unwrap();
@@ -1405,32 +1417,80 @@ mod tests {
         assert!(rx.try_recv().is_ok());
 
         // The run ends: the thread is ordinary again.
-        rec.state = ragon_automations_sched::ragon_automations::RunState::Done;
+        rec.state = RunState::Done;
         store.save_run(&rec).unwrap();
         assert!(delivered(false, 20, modes[0].clone()).0);
-        // A quoted tag in interactive input must not divert its tool request.
-        let shared = Shared::for_tab(9);
-        let (out, mut rx) = mpsc::unbounded_channel();
-        let item = |client_id: &str, text: &str| {
-            json!({"method": "item/started", "params": {"threadId": thread, "turnId": "t", "item": {
-                "type": "userMessage", "clientId": client_id, "content": [{"type": "text", "text": text}]}}})
-            .to_string()
-        };
-        deliver(&server, &shared, &out, 9, &item("composer-1", "Can you describe `<heartbeat>` and change my schedule?"), &up_tx);
-        assert!(rx.try_recv().is_ok());
-        deliver(&server, &shared, &out, 9, &call(29, "t", modes[1].clone()), &up_tx);
-        assert!(rx.try_recv().is_ok(), "quoted markup must reach the tool handler");
 
-        // A structured runner marker also works before the runner saves the turn ID.
-        deliver(&server, &shared, &out, 9, &item("ragon-heartbeat:run-2", "<heartbeat>\n</heartbeat>"), &up_tx);
-        assert!(rx.try_recv().is_ok());
-        deliver(&server, &shared, &out, 9, &call(30, "t", modes[1].clone()), &up_tx);
-        assert!(rx.try_recv().is_err());
-        let done = json!({"method": "turn/completed", "params": {"threadId": thread, "turn": {"id": "t", "status": "completed"}}});
-        deliver(&server, &shared, &out, 9, &done.to_string(), &up_tx);
-        assert!(rx.try_recv().is_ok());
-        deliver(&server, &shared, &out, 9, &call(31, "t", modes[1].clone()), &up_tx);
-        assert!(rx.try_recv().is_ok());
+        let run = |n: u64, state: RunState, turn: Option<&str>| {
+            let mut rec = RunRecord::starting(format!("run-{n}"), "hb", 1_796_000_000_000, 1_796_000_000_000, None);
+            (rec.state, rec.turn_id) = (state, turn.map(str::to_owned));
+            rec.thread_id = (state != RunState::Starting).then(|| thread.to_owned());
+            store.save_run(&rec).unwrap();
+        };
+        let message = |turn: &str, client_id: &str| {
+            json!({"method": "item/started", "params": {"threadId": thread, "turnId": turn, "item": {
+                "type": "userMessage", "clientId": client_id, "content": []}}})
+        };
+        let work = |turn: &str| json!({"method": "item/completed", "params": {"threadId": thread, "turnId": turn, "item": {"type": "agentMessage", "text": "Working."}}});
+        // Which of these tabs were given request 40, once `decide` has run and the time given is over.
+        let handled = async |turn: &str, before: Vec<Value>, wait: u64, decide: &dyn Fn(&Arc<Shared>, &mpsc::UnboundedSender<Value>)| {
+            let shared = Arc::new(Shared::for_tab(9));
+            let (out, mut rx) = mpsc::unbounded_channel();
+            for line in before {
+                receive(&server, &shared, &out, 9, &line.to_string(), &up_tx);
+                assert!(rx.try_recv().is_ok());
+            }
+            receive(&server, &shared, &out, 9, &call(40, turn, modes[1].clone()), &up_tx);
+            decide(&shared, &out);
+            let _ = tokio::time::timeout(Duration::from_millis(wait), async {
+                while !shared.pending.lock().unwrap().contains("40") {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            }).await;
+            let asked = std::iter::from_fn(|| rx.try_recv().ok()).filter(|m| m.to_string().contains("item/tool/call")).count();
+            assert_eq!(asked, usize::from(shared.pending.lock().unwrap().contains("40")), "delivered once or not at all");
+            asked
+        };
+        let nothing: &dyn Fn(&Arc<Shared>, &mpsc::UnboundedSender<Value>) = &|_, _| {};
+
+        // The heartbeat's message joined a person's turn. The runner says so and answers nothing: the
+        // tab does, whatever it saw of the turn, or nobody would.
+        run(2, RunState::Skipped, None);
+        assert_eq!(handled("p1", vec![message("p1", "composer-1"), message("p1", "ragon-heartbeat:run-2")], 0, nothing).await, 1);
+        assert_eq!(handled("p1", vec![message("p1", "ragon-heartbeat:run-2")], 0, nothing).await, 1, "a tab that came between the two");
+        assert_eq!(handled("p1", vec![work("p1"), message("p1", "ragon-heartbeat:run-2")], 0, nothing).await, 1, "a goal's turn");
+
+        // The heartbeat's own turn: the runner answers, so no tab does, whatever it saw.
+        run(3, RunState::Running, Some("h1"));
+        assert_eq!(handled("h1", vec![message("h1", "ragon-heartbeat:run-3")], 300, nothing).await, 0);
+        assert_eq!(handled("h1", vec![], 300, nothing).await, 0);
+        assert_eq!(handled("p2", vec![], 0, nothing).await, 1, "another turn of the chat");
+        run(3, RunState::Done, Some("h1"));
+
+        // Not said yet: the request waits, and one of the two gets it once the run says whose it is.
+        for state in [RunState::Starting, RunState::Running] {
+            run(4, state, None);
+            assert_eq!(handled("u1", vec![], 300, nothing).await, 0, "before the run says it");
+            assert_eq!(handled("u1", vec![], 2_000, &|_, _| run(4, RunState::Skipped, None)).await, 1);
+            run(4, state, None);
+            assert_eq!(handled("u1", vec![], 500, &|_, _| run(4, RunState::Running, Some("u1"))).await, 0);
+        }
+        // Answered or over meanwhile: nobody is asked any more.
+        for over in [
+            json!({"method": "serverRequest/resolved", "params": {"threadId": thread, "requestId": 40}}),
+            json!({"method": "turn/completed", "params": {"threadId": thread, "turn": {"id": "u1", "status": "completed"}}}),
+        ] {
+            run(4, RunState::Running, None);
+            assert_eq!(handled("u1", vec![], 500, &|shared, out| {
+                receive(&server, shared, out, 9, &over.to_string(), &up_tx);
+                run(4, RunState::Skipped, None);
+            }).await, 0, "{over}");
+        }
+        // A run that never says it: the person's after five seconds.
+        run(4, RunState::Running, None);
+        let asked = std::time::Instant::now();
+        assert_eq!(handled("u1", vec![], 8_000, nothing).await, 1);
+        assert!((5..8).contains(&asked.elapsed().as_secs()), "{:?}", asked.elapsed());
     }
 
     #[test]
