@@ -21,8 +21,18 @@ use std::time::{Duration, Instant};
 const SUPERVISOR: &str = env!("CARGO_BIN_EXE_ragon-supervisor");
 const STANDIN: &str = env!("CARGO_BIN_EXE_ragon-standin-engine");
 
+/// A free port that no other drill of this program was given: the kernel can hand out the same one
+/// again before the drill that asked for it listens there.
 fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+    static GIVEN: std::sync::Mutex<Vec<u16>> = std::sync::Mutex::new(Vec::new());
+    loop {
+        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let mut given = GIVEN.lock().unwrap();
+        if !given.contains(&port) {
+            given.push(port);
+            return port;
+        }
+    }
 }
 
 fn state_dir(name: &str) -> PathBuf {
@@ -516,7 +526,8 @@ fn the_canary_passes_against_the_stand_in_and_fails_where_nothing_answers() {
     let _ = standin.kill();
     let _ = standin.wait();
     assert!(verdict.is_ok(), "{verdict:?}");
-    assert!(canary::run("127.0.0.1", free_port(), Duration::from_secs(5)).is_err());
+    // Port 1: no drill beside this one can be given it, so nothing answers.
+    assert!(canary::run("127.0.0.1", 1, Duration::from_secs(5)).is_err());
 }
 
 /// A model copy received by the forced command's code is taken in by the supervising service:
