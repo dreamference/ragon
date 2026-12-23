@@ -375,6 +375,7 @@
 /ragon-rs/web/tests/phone_page.rs                @dreamference/web
 /ragon-rs/browser/                               @dreamference/agent
 /ragon-rs/browser/src/guard.rs                   @dreamference/agent
+/ragon-rs/browser/src/managed_mac.rs             @dreamference/agent
 /ragon-rs/browser/src/elicit.rs                  @dreamference/agent
 /ragon-rs/browser/src/snapshot.rs                @dreamference/agent
 /ragon-rs/browser/src/terminal_history.rs        @dreamference/agent
