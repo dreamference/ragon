@@ -26,12 +26,12 @@ diff --git a/codex-rs/app-server/src/request_processors/account_processor.rs b/c
 +        params: RagonSignInParams,
 +    ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
 +        let create = params.mode == RagonSignInMode::Create;
-+        let home = self.config.codex_home.to_path_buf();
++        let home = &self.config.codex_home;
 +        let done =
-+            ragon_launcher::auth::signin_rpc::sign_in(&home, create, &params.username, &params.password).await;
++            ragon_launcher::auth::signin_rpc::sign_in(home, create, &params.username, &params.password).await;
 +        let result = done.map_err(|r| JSONRPCErrorError { code: r.code, message: r.message, data: None });
 +        if result.is_ok() {
-+            self.auth_manager.reload();
++            self.auth_manager.reload().await;
 +        }
 +        let response = result.map(|s| RagonSignInResponse::Ragon {
 +            username: s.username,
