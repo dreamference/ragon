@@ -84,7 +84,7 @@ const USAGE: &str = "Usage: ragon node remote join --code <8 digits> [--node <na
     On the node, on the same LAN: ragon-admin remote code\n\
        ragon node remote trust-ca [--remove]   (Linux: the primary's CA in the system store; Windows and macOS: in your own store)
        ragon node remote attach-check <wss://host:port/>   (can this client attach: pinned CA, then the session dial)
-       ragon node remote place [<node> | --auto | --clear]   (where your next remote session goes; choose its node)";
+       ragon node remote place [--address <wss://host:port/>]   (where your next remote session goes)";
 
 /// What the node sends: everything a client needs to join, and nothing that is an address.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -1690,7 +1690,7 @@ pub enum Request {
     ResetPin { node: Option<String> },
     /// `attach-check <address>`: the RS8 checks and one session dial under the pin.
     AttachCheck { address: String },
-    /// `place [<node> | --auto | --clear] [--address <wss://host:port/>]`: the account's placement (S22).
+    /// `place [--address <wss://host:port/>]`: where the account's next session goes (S22).
     Place(crate::remote_place::Place),
     Usage,
     Primary(primary::Command),
@@ -3559,9 +3559,10 @@ mod tests {
         }
         // An empty address reaches the parser of the address, which refuses it.
         assert_eq!(Request::from_args(&args(&["attach-check", ""])), Request::AttachCheck { address: String::new() });
-        let show = crate::remote_place::Place { choice: crate::remote_place::Choice::Show, address: None };
+        let show = crate::remote_place::Place { node: None, address: None };
         assert_eq!(Request::from_args(&args(&["place"])), Request::Place(show));
-        assert_eq!(Request::from_args(&args(&["place", "--auto"])), Request::Place(crate::remote_place::Place { choice: crate::remote_place::Choice::Auto, address: None }));
+        let named = crate::remote_place::Place { node: Some("a".into()), address: None };
+        assert_eq!(Request::from_args(&args(&["place", "a"])), Request::Place(named));
         assert_eq!(Request::from_args(&args(&["place", "a", "b"])), Request::Usage);
     }
 

@@ -69,6 +69,10 @@ except ImportError:  # staged beside the gate's service, where the package is no
     from model_gate_pause import PauseRegistry  # type: ignore[no-redef]
 
 INVALID_REQUEST: Final[int] = -32600
+FORK_REFUSED: Final[str] = (
+    "This session is on another node and cannot be forked: nodes only compute the model, and every "
+    "new session runs on the primary. Start a new session instead."
+)
 INVALID_PARAMS: Final[int] = -32602
 INTERNAL_ERROR: Final[int] = -32603
 PARSE_ERROR: Final[int] = -32700
@@ -894,10 +898,14 @@ class Router:
         thread = None if home_only(method) else thread_id_of(params)
         if thread is not None:
             node_id = await self.owner_of(thread)
-        elif method == "thread/start":
-            node_id = await self.placed(params)
+            if method == "thread/fork" and node_id != self.settings.home:
+                # A fork is a new thread: a node keeps the threads it has and starts none.
+                self.client_ids.discard(key)
+                await self.to_client(error_of(request_id, INVALID_REQUEST, FORK_REFUSED))
+                return
         else:
-            node_id = self.settings.home
+            start = method == "thread/start"
+            node_id = await self.placed(params) if start else self.settings.home
         if method == "thread/unsubscribe" and thread is not None:
             self.subscribed.discard(thread)
         if (

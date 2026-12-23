@@ -5,16 +5,13 @@ Remote sessions §7.2 and T13, two in-process gates on loopback (`test_model_gat
 Box case -> test (choice file = test_model_gate_placement_choice.py):
 
 - 1 preflight: `cluster` starts both gates; every test attaches.
-- 2 remembered: `test_a_certificate_the_pinned_ca_did_not_sign_is_never_trusted`.
-- 3 choice: `test_a_chosen_node_takes_the_next_attach_once_and_then_stays_as_the_last_node`
+- 2 remembered: the `case_6` tests below (the pinned CA).
+- 3 refused-node: `test_asking_for_another_node_is_refused_with_the_reason_and_changes_nothing`
   (choice file).
-- 4 notice: `test_an_attach_at_the_secondary_logs_where_the_primary_placed_it_and_why`, and the
-  view test of the choice file.
-- 5 least-loaded: `test_auto_skips_the_last_node_and_takes_the_least_loaded` (choice file).
-- 6 closed-gate: `test_a_primary_whose_gate_a_run_holds_closed_places_on_the_secondary` and
-  `test_a_chosen_node_that_is_down_is_a_refusal_naming_it` (choice file).
-- 7 secondary-gate: the `case_7` tests below (primary on a configured port, CA bundle).
-- 8 primary-down: the `case_8` test below (gate half; the launcher half is row
+- 4 notice: the view test of the choice file.
+- 5 closed-gate: `test_a_session_runs_on_the_primary_whatever_its_state_and_the_last_node_say`.
+- 6 secondary-gate: the `case_6` tests below (primary on a configured port, CA bundle).
+- 7 primary-down: the `case_7` test below (gate half; the launcher half is row
   rel11-r-placement-e8).
 """
 
@@ -47,7 +44,7 @@ def quiet(monkeypatch):
     return lines
 
 
-def test_case_7_a_secondary_dials_a_primary_on_a_configured_port_and_reaches_it(tmp_path):
+def test_case_6_a_secondary_dials_a_primary_on_a_configured_port_and_reaches_it(tmp_path):
     async def go():
         async with cluster(tmp_path) as c:
             configured = c.nodes["P"]["port"]
@@ -63,7 +60,7 @@ def test_case_7_a_secondary_dials_a_primary_on_a_configured_port_and_reaches_it(
     assert primary == [(TEXT, b"through S")] and secondary == []
 
 
-def test_case_7_a_ca_bundle_that_holds_the_primarys_ca_among_others_is_trusted(tmp_path):
+def test_case_6_a_ca_bundle_that_holds_the_primarys_ca_among_others_is_trusted(tmp_path):
     async def go():
         async with cluster(tmp_path) as c:
             bundle = tmp_path / "bundle.pem"
@@ -83,7 +80,7 @@ def test_case_7_a_ca_bundle_that_holds_the_primarys_ca_among_others_is_trusted(t
     assert primary == [(TEXT, b"bundled")]
 
 
-def test_case_7_a_secondary_with_the_wrong_ca_for_the_primary_refuses_and_never_forwards(tmp_path):
+def test_case_6_a_secondary_with_the_wrong_ca_for_the_primary_refuses_and_never_forwards(tmp_path):
     async def go():
         async with cluster(tmp_path) as c:
             path = c.nodes["S"]["state"] / mgp.PLACEMENT_FILE
@@ -97,7 +94,7 @@ def test_case_7_a_secondary_with_the_wrong_ca_for_the_primary_refuses_and_never_
     assert status(answer) in (401, 502, 503) and primary == []
 
 
-def test_case_8_the_primary_down_with_nothing_cached_is_refused_within_the_limit(tmp_path):
+def test_case_7_the_primary_down_with_nothing_cached_is_refused_within_the_limit(tmp_path):
     async def go():
         async with cluster(tmp_path) as c:
             c.accounts.down = True

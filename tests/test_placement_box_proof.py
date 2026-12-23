@@ -37,21 +37,21 @@ ARGS = [
     "--session-s", "1",
 ]  # fmt: skip
 
-ANOTHER = "Another node: ragon --remote --node <node>, or ragon node remote place to see them."
-VIEW = """Your next session goes to spark-2 (the node you used last).
+VIEW = """Your next session goes to spark-1 (the primary runs every session).
   spark-1 (primary): ready, 0% of its sessions, 90.0 GiB free
-  spark-2: ready, 25% of its sessions, 80.0 GiB free
-Another node for your next session: ragon node remote place <node>; the least loaded: ragon node remote place --auto."""
+"""
+NOTICE = "Session on spark-1 (the primary runs every session)."
+REFUSED = (
+    "A session cannot run on another node: nodes only compute the model, and every session runs on "
+    "the primary. Start it without naming a node.\n"
+)
 
 
 def test_the_readers_match_the_launchers_lines():
-    assert proof_script.next_session(VIEW) == ("spark-2", "the node you used last")
+    where = ("spark-1", "the primary runs every session")
+    assert proof_script.next_session(VIEW) == where
     assert proof_script.next_session("No node can take your next session now: x") is None
-    assert proof_script.node_state(VIEW, "spark-1") == "ready"
-    assert proof_script.node_state("  spark-2: down\n", "spark-2") == "down"
-    assert proof_script.node_state(VIEW, "spark-3") is None
-    line = "Session on spark-2 (your choice). " + ANOTHER
-    assert proof_script.session_notice(f"\x1b[2Jnoise\n{line}\n") == ("spark-2", "your choice")
+    assert proof_script.session_notice(f"\x1b[2Jnoise\n{NOTICE}\n") == where
     assert proof_script.session_notice("No node can take your session now: x") is None
 
 
@@ -73,6 +73,7 @@ def test_a_dry_run_lists_every_case_and_runs_nothing(capsys):
         assert f"## {name}" in out
     assert "ssh -o BatchMode=yes node-b 'systemctl --user stop ragon-model-gate.service'" in out
     assert "ragon node use 192.0.2.10" in out
+    assert "ragon node remote place spark-2" in out
     assert "ragon --remote --node spark-2" in out
     assert "wss://192.0.2.10:8000/" in out
     assert out.rstrip().endswith("## result: DRY RUN")
@@ -89,28 +90,12 @@ class Fleet:
     def __init__(self) -> None:
         self.up = {"node-a": True, "node-b": True}
         self.remembered = "192.0.2.10"
-        self.choice: str | None = None
-        self.last = "spark-1"
         self.commands: list[list[str]] = []
 
     def view(self) -> proof_script.Result:
         if not self.up["node-a"]:
             return proof_script.Result(1, "The primary could not be reached.")
-        if self.choice == "spark-2" and not self.up["node-b"]:
-            return proof_script.Result(
-                1, "The node you chose (spark-2) cannot take a session now. Choose another node."
-            )
-        if self.choice == "auto":
-            node, why = "spark-1", "the least loaded node"
-        elif self.up["node-b"]:
-            node, why = self.last, "the node you used last"
-        else:
-            node, why = "spark-1", "the least loaded node"
-        state = "ready" if self.up["node-b"] else "down"
-        return proof_script.Result(
-            0,
-            f"Your next session goes to {node} ({why}).\n  spark-1 (primary): ready\n  spark-2: {state}\n",
-        )
+        return proof_script.Result(0, VIEW)
 
     def run(self, argv: Sequence[str], timeout: int) -> proof_script.Result:  # noqa: PLR0911
         argv = list(argv)
@@ -135,23 +120,16 @@ class Fleet:
         if words == ["node", "remote", "place"]:
             return self.view()
         if words[:3] == ["node", "remote", "place"]:
-            self.choice = {"--clear": None, "--auto": "auto"}.get(words[3], words[3])
-            return proof_script.Result(0, "ok\n")
+            return self.view() if words[3] == "--clear" else proof_script.Result(1, REFUSED)
         raise AssertionError(argv)
 
     def session(self, argv: Sequence[str], seconds: int) -> proof_script.Result:
         self.commands.append(list(argv))
         if not self.up["node-a"]:
             return proof_script.Result(1, "The primary could not be reached.")
-        node = argv[3] if len(argv) > 3 else self.last
-        if node == "spark-2" and not self.up["node-b"]:
-            return proof_script.Result(1, "The node you chose (spark-2) cannot take a session now.")
-        self.last, self.choice = node, None
-        why = "your choice" if len(argv) > 3 else "the node you used last"
-        return proof_script.Result(
-            0,
-            f"Session on {node} ({why}). " + ANOTHER + "\n",
-        )
+        if len(argv) > 3:
+            return proof_script.Result(1, REFUSED)
+        return proof_script.Result(0, NOTICE + "\n")
 
 
 def test_a_whole_run_against_a_well_behaved_fleet_passes(monkeypatch, tmp_path):
@@ -174,7 +152,7 @@ def test_a_wrong_answer_fails_the_run(monkeypatch):
     args = [*ARGS, "--cases", "preflight,notice"]
     proof = proof_script.Proof(proof_script.parse(args), run=fleet.run, session=fleet.session)
     assert proof_script.main(args, proof) == 1
-    assert proof.failed == ["one line says where the session goes and why"]
+    assert proof.failed == ["one line says that the session runs on the primary"]
 
 
 def test_a_stopped_gate_is_started_again_after_an_interruption(monkeypatch):

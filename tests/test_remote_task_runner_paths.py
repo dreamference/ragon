@@ -49,10 +49,10 @@ class _Primary:
     host, port = "10.0.0.5", 8000
 
 
-def _placement(monkeypatch, config):
+def _placement(monkeypatch, config, *, unusable=False):
     class Fake:
         def __init__(self, _state):
-            pass
+            self.unusable = unusable
 
         def config(self):
             return config
@@ -60,9 +60,17 @@ def _placement(monkeypatch, config):
     monkeypatch.setattr(cloud_job_consumer, "GatePlacement", Fake)
 
 
-@pytest.mark.parametrize("config", [None, _Config("primary", _Primary()), _Config(SECONDARY, None)])
-def test_seams_fail_closed_unless_this_is_a_secondary_with_a_primary(monkeypatch, tmp_path, config):
-    _placement(monkeypatch, config)
+def _own_addresses(monkeypatch, *addresses):
+    monkeypatch.setattr(
+        cloud_job_consumer.ForgeBind, "lan_addresses", classmethod(lambda _cls: list(addresses))
+    )
+
+
+@pytest.mark.parametrize("config", [None, _Config(SECONDARY, None), _Config("primary", None)])
+def test_seams_fail_closed_without_the_primarys_address(monkeypatch, tmp_path, config):
+    """An unusable file, a node that names no primary, and a primary on no network."""
+    _placement(monkeypatch, config, unusable=config is None)
+    _own_addresses(monkeypatch)
     make, drop = cloud_job_consumer._linux_egress_seams(tmp_path)
     assert make("ragon-task-x") is False
     assert drop("ragon-task-x") is None
@@ -81,8 +89,19 @@ def test_seams_fail_closed_when_the_egress_module_refuses_its_primary(monkeypatc
     assert make("ragon-task-x") is False
 
 
-def test_seams_are_the_egress_methods_on_a_secondary(monkeypatch, tmp_path):
-    _placement(monkeypatch, _Config(SECONDARY, _Primary()))
+@pytest.mark.parametrize(
+    ("config", "reached"),
+    [
+        (_Config(SECONDARY, _Primary()), "10.0.0.5"),
+        (_Config("primary", None), "10.0.0.9"),
+        (None, "10.0.0.9"),  # a single box: no placement file
+    ],
+)
+def test_seams_reach_the_primary_from_a_node_and_on_the_primary_itself(
+    monkeypatch, tmp_path, config, reached
+):
+    _placement(monkeypatch, config)
+    _own_addresses(monkeypatch, "10.0.0.9", "10.0.0.10")
     made = []
 
     class Egress:
@@ -101,7 +120,7 @@ def test_seams_are_the_egress_methods_on_a_secondary(monkeypatch, tmp_path):
     monkeypatch.setattr(cloud_job_consumer.importlib, "import_module", lambda _n: Module())
     make, _drop = cloud_job_consumer._linux_egress_seams(tmp_path)
     assert make("ragon-task-x") is True
-    assert made == [("10.0.0.5", 8000)]
+    assert made == [(reached, 8000)]
 
 
 def _answer(address):

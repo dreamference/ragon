@@ -14,15 +14,14 @@ Cases, in order (each needs the ones before it):
 2. `remembered`: `ragon node use <primary address>` remembers the primary; `ragon node remote
    place` (no `--address`) reaches it at its certificate name with the pin checked, and
    `attach-check` refuses the bare address, which the certificate does not name.
-3. `choice`: `ragon --remote --node <secondary>` says the session goes there, and afterwards the
-   primary sends the next session to the secondary as the node used last (S22: choice, then last).
-4. `notice`: a bare `ragon --remote` prints one line naming the node and why before the session.
-5. `least-loaded`: `ragon node remote place --auto` skips the last node for the least loaded one.
-6. `closed-gate`: with the secondary's gate stopped, the view shows it down, the next session goes
-   to the primary, and `--node <secondary>` is refused in one sentence; the gate is started again.
-7. `secondary-gate`: with the secondary remembered (the launcher's gate is a secondary), a bare
+3. `refused-node`: `ragon node remote place <secondary>` and `ragon --remote --node <secondary>` are
+   refused with the reason, and the next session still goes to the primary (FrontDoor R48).
+4. `notice`: a bare `ragon --remote` prints one line naming the primary before the session.
+5. `closed-gate`: with the secondary's gate stopped, the next session goes to the primary; the gate
+   is started again.
+6. `secondary-gate`: with the secondary remembered (the launcher's gate is a secondary), a bare
    `ragon --remote` still goes to the primary (the CA bundle of RS17).
-8. `primary-down`: with the primary's gate stopped, a bare `ragon --remote` ends with a refusal
+7. `primary-down`: with the primary's gate stopped, a bare `ragon --remote` ends with a refusal
    within the time limit instead of hanging; the gate is started again.
 
 A stopped gate is always started again (also on a failure or Ctrl-C), and the whole run stops at
@@ -49,8 +48,8 @@ STATUS_TTL_S = 6
 SESSION_S = 25
 COMMAND_TIMEOUT_S = 60
 BUDGET_MIN = 60
-STOP, START, ACTIVE, DOWN = "stop", "start", "active", "down"
-LEAST_LOADED = "the least loaded node"
+STOP, START, ACTIVE = "stop", "start", "active"
+REFUSED = "A session cannot run on another node"
 MASKS = (
     (re.compile(r"(?i)(bearer\s+)\S+"), r"\1***"),
     (re.compile(r"sk-ragon-[A-Za-z0-9_\-]+"), "sk-ragon-***"),
@@ -72,15 +71,9 @@ def next_session(view: str) -> tuple[str, str] | None:
     return (found.group(1), found.group(2)) if found else None
 
 
-def node_state(view: str, node: str) -> str | None:
-    """The state word `place` prints for `node` (ready, down, full, ...), or None if not listed."""
-    found = re.search(rf"^\s+{re.escape(node)}(?: \(primary\))?: ([^,\n]+)", view, re.MULTILINE)
-    return found.group(1).strip() if found else None
-
-
 def session_notice(text: str) -> tuple[str, str] | None:
     """(node, reason in words) from the line before a `ragon --remote` session, or None."""
-    found = re.search(r"Session on (\S+) \(([^)]*)\)\. Another node: ragon --remote --node", text)
+    found = re.search(r"Session on (\S+) \(([^)]*)\)\.", text)
     return (found.group(1), found.group(2)) if found else None
 
 
@@ -266,21 +259,20 @@ def case_remembered(proof: Proof) -> None:
     )
 
 
-def case_choice(proof: Proof) -> None:
-    """Case 3: `--node` picks the node; it becomes the node used last."""
+def case_refused_node(proof: Proof) -> None:
+    """Case 3: a session on a node is refused, with the reason."""
     a = proof.args
+    placed = proof.ragon("node", "remote", "place", a.secondary_node)
     started = proof.remote_session("--node", a.secondary_node)
-    notice = session_notice(started.text)
-    proof.check(
-        a.dry_run or (notice is not None and notice[0] == a.secondary_node),
-        f"the notice names {a.secondary_node} (your choice)",
-    )
-    proof.check(a.dry_run or started.code == 0, "the session started (no refusal, no TLS error)")
-    proof.settle()
+    for what, result in (("place", placed), ("--node", started)):
+        proof.check(
+            a.dry_run or (result.code != 0 and REFUSED in result.text),
+            f"{what} {a.secondary_node} is refused with the reason",
+        )
     nxt = next_session(proof.view())
     proof.check(
-        a.dry_run or nxt == (a.secondary_node, "the node you used last"),
-        f"the next session goes to {a.secondary_node}, the node used last (S22)",
+        a.dry_run or (nxt is not None and nxt[0] == a.primary_node),
+        f"the next session still goes to {a.primary_node}",
     )
 
 
@@ -289,27 +281,14 @@ def case_notice(proof: Proof) -> None:
     a = proof.args
     started = proof.remote_session()
     proof.check(
-        a.dry_run or session_notice(started.text) is not None,
-        "one line says where the session goes and why",
+        a.dry_run or (session_notice(started.text) or ("",))[0] == a.primary_node,
+        "one line says that the session runs on the primary",
     )
     proof.check(a.dry_run or started.code == 0, "the session started")
 
 
-def case_least_loaded(proof: Proof) -> None:
-    """Case 5: `--auto` goes to the least loaded node."""
-    a = proof.args
-    proof.check(proof.ragon("node", "remote", "place", "--auto").code == 0, "--auto is accepted")
-    view = proof.view()
-    nxt = next_session(view)
-    proof.check(
-        a.dry_run or (nxt is not None and nxt[1] == LEAST_LOADED),
-        "--auto sends the next session to the least loaded node",
-    )
-    proof.ragon("node", "remote", "place", "--clear")
-
-
 def case_closed_gate(proof: Proof) -> None:
-    """Case 6: a closed gate is skipped, and choosing it is refused."""
+    """Case 5: a closed secondary changes nothing for sessions."""
     a = proof.args
     if not proof.check(
         proof.gate(a.secondary, STOP).code == 0, f"the gate on {a.secondary} is stopped"
@@ -317,29 +296,13 @@ def case_closed_gate(proof: Proof) -> None:
         return
     try:
         proof.settle()
-        view = proof.view()
-        proof.check(
-            a.dry_run or node_state(view, a.secondary_node) == DOWN,
-            f"the view shows {a.secondary_node} down",
-        )
-        nxt = next_session(view)
+        nxt = next_session(proof.view())
         proof.check(
             a.dry_run or (nxt is not None and nxt[0] == a.primary_node),
-            f"the next session goes to {a.primary_node}, not the closed gate",
+            f"the next session goes to {a.primary_node}",
         )
-        proof.ragon("node", "remote", "place", a.secondary_node)
-        refused = proof.view()
-        proof.check(
-            a.dry_run
-            or f"The node you chose ({a.secondary_node}) cannot take a session now." in refused,
-            f"choosing the closed {a.secondary_node} is refused in one sentence",
-        )
-        started = proof.remote_session("--node", a.secondary_node)
-        proof.check(
-            a.dry_run or started.code != 0,
-            f"a session with --node {a.secondary_node} does not start on the closed gate",
-        )
-        proof.ragon("node", "remote", "place", "--clear")
+        started = proof.remote_session()
+        proof.check(a.dry_run or started.code == 0, "the session started")
     finally:
         proof.check(
             proof.gate(a.secondary, START).code == 0,
@@ -349,7 +312,7 @@ def case_closed_gate(proof: Proof) -> None:
 
 
 def case_secondary_gate(proof: Proof) -> None:
-    """Case 7: behind a secondary gate, a bare `--remote` still reaches the primary."""
+    """Case 6: behind a secondary gate, a bare `--remote` still reaches the primary."""
     a = proof.args
     try:
         proof.check(
@@ -373,7 +336,7 @@ def case_secondary_gate(proof: Proof) -> None:
 
 
 def case_primary_down(proof: Proof) -> None:
-    """Case 8: the primary down ends in a refusal, not a hang."""
+    """Case 7: the primary down ends in a refusal, not a hang."""
     a = proof.args
     if not proof.check(
         proof.gate(a.primary, STOP).code == 0, f"the gate on {a.primary} is stopped"
@@ -394,9 +357,8 @@ def case_primary_down(proof: Proof) -> None:
 CASES: dict[str, Callable[[Proof], None]] = {
     "preflight": case_preflight,
     "remembered": case_remembered,
-    "choice": case_choice,
+    "refused-node": case_refused_node,
     "notice": case_notice,
-    "least-loaded": case_least_loaded,
     "closed-gate": case_closed_gate,
     "secondary-gate": case_secondary_gate,
     "primary-down": case_primary_down,

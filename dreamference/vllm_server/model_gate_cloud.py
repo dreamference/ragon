@@ -1,9 +1,9 @@
 """Cloud tasks on the primary (specs/DREAMFERENCE_RAGON_REMOTE_SESSIONS.md §7.5, RS-1).
 
 Executed inside the gate's container beside `model_gate_service.py`, so it uses the standard
-library only. A task is a node job: the primary keeps the environments and the tasks, places a task
-on a node (`place`), hands the node a job document (`launch`), and takes back the turns and the diff
-the node reports. Nothing here runs a prompt.
+library only. A task runs on the primary, never on a node: the primary keeps the environments and the tasks,
+hands its own runner a job document (`launch`), and takes back the turns and the diff the runner
+reports. A node still reports the tasks it held before that rule. Nothing here runs a prompt.
 
 Without `cloud.json` (`{"enabled": true}`) in the gate's state folder none of it applies: the
 routes keep answering with the 404 shape, exactly as before.
@@ -12,7 +12,7 @@ Every refusal is closed:
 
 * a task belongs to the user who created it; any other user, and any unknown id, gets the same 404;
 * a repository URL is checked here and again on the node (no local path, no `ext::`, no option);
-* a report is accepted only from the node the task was placed on, with the task's own secret, once,
+* a report is accepted only from the machine the task was placed on, with the task's own secret, once,
   and only while the task runs; a second report, a late one, or a wrong one changes nothing;
 * a task that no node takes, or that runs past its limit, ends as an error, never as a success;
 * sizes are capped (prompt, turns, diff) and over-size input is refused, not cut.
@@ -90,6 +90,7 @@ HTTP_BAD: Final[int] = 400
 HTTP_NOT_FOUND: Final[int] = 404
 HTTP_CONFLICT: Final[int] = 409
 HTTP_TOO_MANY: Final[int] = 429
+HTTP_UNAVAILABLE: Final[int] = 503
 ID_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9_-]{1,64}\Z")
 BRANCH_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}\Z")
 SCP_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+:[A-Za-z0-9._/~-]+\Z")
@@ -102,6 +103,18 @@ TAILS: Final[tuple[str, ...]] = ("wham/", "api/codex/")
 REPORT_PATH: Final[str] = "/ragon/v1/cloud/report"
 JOB_PATH: Final[str] = "/ragon/v1/cloud/job"
 SPOOL_DIR: Final[str] = "cloud-jobs"
+# Where the primary's own runner leaves its results, inside the store folder: the only part of the
+# gate's state a container may empty (`cloud_job_consumer.py` writes it).
+LOCAL_REPORTS_DIR: Final[str] = "cloud-reports"
+# The id of the primary's own runner while the machine has no placement file.
+LOCAL_NODE: Final[str] = "primary"
+NODE_REFUSED: Final[str] = (
+    "A cloud task cannot run on a node: nodes only compute the model, and every cloud task runs on "
+    "the primary. Send it to the primary."
+)
+NODE_REFUSED_BODY: Final[dict[str, Any]] = {
+    "error": {"message": NODE_REFUSED, "code": "cloud_on_primary_only"}
+}
 SPOOL_MAX: Final[int] = 16
 SEEN: Final[str] = ".seen"
 SEEN_MAX: Final[int] = 4096
@@ -767,14 +780,13 @@ class CloudTasks:
                 self.save(state)
 
     async def dispatch(self, user: str, identifier: str, place: Place, launch: Launch) -> bool:
-        """Place a pending task on a node and hand that node the job; False leaves it failed.
+        """Place a pending task and hand its machine the job; False leaves it failed.
 
         Args:
             user: The task's owner.
             identifier: The task id `create` returned.
-            place: Chooses a node id for the user (None when no node can take it).
-            launch: Hands the job document to a node over the node-to-node channel; True when the
-                node accepted it.
+            place: Names the machine that runs it (None when it cannot run now).
+            launch: Hands that machine the job document; True when it was kept.
         """
         state = self.load()
         self.expire(state)
@@ -831,7 +843,9 @@ class CloudTasks:
         task["secret"] = None
         task.pop(STARTING_DIFF, None)
         if status == FAILED and task["status"] in (PENDING, RUNNING):
-            task.update(status=FAILED, error="No node took the job.", updated_at=self.clock())
+            task.update(
+                status=FAILED, error="The primary could not take the job.", updated_at=self.clock()
+            )
         self.save(state)
 
     def report(
@@ -956,6 +970,45 @@ class CloudTasks:
             return self.bad("Bad report call.")
         return self.report(caller, document["task_id"], document["secret"], document["report"])
 
+    def take_local_reports(self, own: set[str]) -> int:
+        """Takes the results this machine's own runner left; returns how many were stored.
+
+        Args:
+            own: The ids this machine's tasks were placed under (`LOCAL_NODE` before a pairing).
+
+        A result stays for the next pass only while the store cannot take it; a settled, malformed
+        or unknown one is dropped, as a node drops one its primary refuses.
+        """
+        folder = self.store_dir() / LOCAL_REPORTS_DIR
+        try:
+            paths = sorted(path for path in folder.glob("*.json"))
+        except OSError:
+            return 0
+        stored = 0
+        for path in paths:
+            status = self._take_local_report(path, own)
+            if status == HTTP_UNAVAILABLE:
+                continue
+            stored += status == HTTP_OK
+            with contextlib.suppress(OSError):
+                path.unlink()
+        return stored
+
+    def _take_local_report(self, path: Path, own: set[str]) -> int:
+        """The store's answer to one left result, under whichever of this machine's ids fits."""
+        try:
+            left = self.read_document(path, REPORT_BODY_LIMIT)
+        except (OSError, ValueError):
+            return HTTP_BAD
+        if not isinstance(left, dict) or not {"task_id", "secret", "report"} <= left.keys():
+            return HTTP_BAD
+        status = HTTP_NOT_FOUND
+        for node_id in sorted(own):
+            status, _ = self.report(node_id, left["task_id"], left["secret"], left["report"])
+            if status != HTTP_NOT_FOUND:
+                break
+        return status
+
     @classmethod
     def job_ok(cls, job: object) -> bool:
         """True for a well formed job with the required keys and optional starting diff."""
@@ -985,7 +1038,7 @@ class CloudTasks:
         )
 
     def spool(self, job: object) -> bool:
-        """A secondary keeps a job the primary handed it, for the node's runner to pick up.
+        """Keeps a job for this machine's own runner to pick up.
 
         The job is one private file (0600) in a private folder of the gate's state; a task id that
         is already there, a full spool, a folder that is not this user's own real directory, and a
