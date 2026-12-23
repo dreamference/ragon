@@ -46,6 +46,8 @@ struct Stand {
     calls: Arc<Mutex<Vec<(String, Value)>>>,
     /// Who is in or invited to each room (percent-encoded as in the path); none: the homeserver fails.
     members: Arc<Mutex<HashMap<String, Vec<(&'static str, &'static str)>>>>,
+    /// Once a request whose path has this in it arrived, Eve is invited to every room.
+    invited_by: Arc<Mutex<Option<&'static str>>>,
 }
 
 impl Stand {
@@ -66,9 +68,13 @@ async fn rest(State(stand): State<Stand>, method: Method, uri: Uri, body: Bytes)
     };
     if path.ends_with("/members") {
         let room = path.split('/').rev().nth(1).unwrap_or_default().to_string();
-        let Some(people) = stand.members.lock().unwrap().get(&room).cloned() else {
+        let invited = stand.invited_by.lock().unwrap().is_some_and(|part| !stand.calls(part).is_empty());
+        let Some(mut people) = stand.members.lock().unwrap().get(&room).cloned() else {
             return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "errcode": "M_UNKNOWN", "error": "down" })));
         };
+        if invited {
+            people.push((EVE, "invite"));
+        }
         let chunk: Vec<Value> = people.iter().map(|(user, is)| json!({ "type": "m.room.member", "state_key": user, "content": { "membership": is } })).collect();
         return (StatusCode::OK, Json(json!({ "chunk": chunk })));
     }
@@ -77,7 +83,7 @@ async fn rest(State(stand): State<Stand>, method: Method, uri: Uri, body: Bytes)
     } else if path.contains("/event/") {
         json!({ "sender": EVE })
     } else {
-        json!({ "event_id": format!("$e{sent}") })
+        json!({ "event_id": format!("$e{sent}"), "content_uri": "mxc://node.example/up" })
     };
     (StatusCode::OK, Json(answer))
 }
@@ -327,6 +333,47 @@ async fn a_private_answer_is_not_sent_once_somebody_else_is_invited() {
     rig.events(ROOM, Some(4), vec![]).await;
     rig.renderer.render(answer(CHAT)).await;
     assert_eq!(rig.stand.calls("/send/").len(), 3);
+}
+
+/// Two people are not proof: the one the room is with can leave after inviting somebody.
+#[tokio::test]
+async fn a_direct_rooms_next_occupant_gets_nothing_of_the_first() {
+    let mut rig = rig("replaced", true).await;
+    let answer = |chat: &str| Outbound::Message { chat: chat.into(), markdown: "private".into() };
+    // A room the user made: it is with the one who first wrote in it, on a node without accounts too.
+    rig.syncer = rig.syncer.with_accounts(false);
+    rig.stand.people("!made:x", &[(BOT, "join"), (OWNER, "join")]);
+    rig.renderer.render(answer("matrix:!made:x")).await;
+    assert!(rig.stand.calls("/send/").is_empty(), "nobody is on record for the room yet");
+    rig.events("!made:x", None, vec![plain(OWNER, "hello")]).await;
+    assert_eq!(rig.heard().len(), 1);
+    rig.renderer.render(answer("matrix:!made:x")).await;
+    assert_eq!(rig.stand.calls("/send/").len(), 1);
+    for room in ["!made:x", "!dm:x"] {
+        rig.stand.people(room, &[(BOT, "join"), (OWNER, "leave"), (EVE, "join")]);
+        rig.renderer.render(answer(&format!("matrix:{room}"))).await;
+        assert_eq!(rig.stand.calls("/send/").iter().filter(|(_, body)| body["body"] == "private").count(), 1, "{room}");
+        rig.events(room, None, vec![plain(EVE, "what was it?")]).await;
+        assert!(rig.heard().is_empty());
+    }
+    assert_eq!(rig.stand.calls("/leave").len(), 2);
+}
+
+/// Somebody is invited while a file is uploaded or after the first part of a long answer.
+#[tokio::test]
+async fn who_reads_a_direct_room_is_checked_before_every_message() {
+    let both = [(BOT, "join"), (OWNER, "join")];
+    let long = rig("late-part", true).await;
+    long.stand.people("!dm:x", &both);
+    *long.stand.invited_by.lock().unwrap() = Some("/send/");
+    long.renderer.render(Outbound::Message { chat: "matrix:!dm:x".into(), markdown: "word ".repeat(ragon_chat::matrix::MESSAGE_LIMIT / 2) }).await;
+    assert_eq!(long.stand.calls("/send/").len(), 1, "the parts after the invitation stay here");
+    let file = rig("late-file", true).await;
+    file.stand.people("!dm:x", &both);
+    *file.stand.invited_by.lock().unwrap() = Some("/upload");
+    file.renderer.render(Outbound::File { chat: "matrix:!dm:x".into(), name: "a.txt".into(), bytes: b"private".to_vec() }).await;
+    assert_eq!(file.stand.calls("/upload").len(), 1);
+    assert!(file.stand.calls("/send/").is_empty(), "neither the file nor a line about it");
 }
 
 #[tokio::test]

@@ -439,6 +439,8 @@ pub struct MatrixState {
     pub rooms: BTreeMap<String, String>,
     /// Rooms with more than one other person: never a direct conversation again (MESSENGER_GROUPS GR6).
     pub groups: BTreeSet<String>,
+    /// Who a direct room is with, for a room the user made: private answers go to that person only.
+    pub peers: BTreeMap<String, String>,
 }
 
 impl MatrixState {
@@ -460,11 +462,16 @@ impl MatrixState {
                 .and_then(Value::as_array)
                 .map(|rooms| rooms.iter().filter_map(|room| Some(room.as_str()?.to_string())).collect())
                 .unwrap_or_default(),
+            peers: value
+                .get("peers")
+                .and_then(Value::as_object)
+                .map(|peers| peers.iter().filter_map(|(room, user)| Some((room.clone(), user.as_str()?.to_string()))).collect())
+                .unwrap_or_default(),
         }
     }
 
     pub fn save(&self, dir: &Path) -> std::io::Result<()> {
-        write_private(&Self::path(dir), &json!({ "next_batch": self.next_batch, "rooms": self.rooms, "groups": self.groups }).to_string())
+        write_private(&Self::path(dir), &json!({ "next_batch": self.next_batch, "rooms": self.rooms, "groups": self.groups, "peers": self.peers }).to_string())
     }
 }
 
