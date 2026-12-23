@@ -5,6 +5,7 @@ its own, with the `node.json` that the settings of this machine give it.
 """
 
 import json
+import pathlib
 import shlex
 import socket
 import sqlite3
@@ -18,7 +19,7 @@ import pytest
 from dreamference.accounts.accounts_store import AccountsStore
 from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
 from dreamference.config.config_path_resolver import ConfigPathResolver
-from dreamference.node import node_advertiser
+from dreamference.node import node_advertiser, unpaired_node
 from dreamference.node.node_admin_runtime import NodeAdminRuntime
 from dreamference.node.node_advertiser import NodeAdvertiser
 from dreamference.node.node_identity import NodeIdentity
@@ -31,6 +32,7 @@ from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
 from tests.test_node_report import Engine, _free_port, _raw
 
 PRIMARY = "0f0e0d0c-1111-4222-8333-444455556666"
+REPOSITORY = pathlib.Path(__file__).resolve().parents[1]
 UPGRADE = "Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n"
 # One of every kind of request the gate answers or passes on.
 REQUESTS = [
@@ -56,6 +58,7 @@ def advert(tmp_path, monkeypatch):
     NodeIdentity.ensure()
     text = NodeServiceFile.render(8000, NodeIdentity.read(), "0.9.12", "ready", main=True)
     path.write_text(text, encoding="utf-8")
+    monkeypatch.setattr(NodeAdvertiser, "apply_binds", classmethod(lambda cls: False))
     return path
 
 
@@ -194,6 +197,22 @@ def test_it_is_advertised_as_unpaired_and_shares_no_search(monkeypatch):
     assert "not paired" not in NodeAdvertiser.status()
     NodeSettings.write_value("primary", None)  # it leaves the cluster: it waits again
     assert place() == "unpaired" and "not paired" in NodeAdvertiser.status()
+
+
+def test_a_shared_web_page_is_started_again_only_on_a_machine_in_the_network(monkeypatch):
+    seen = []
+    monkeypatch.setattr(
+        NodeAdvertiser, "apply_binds", classmethod(lambda cls: seen.append(NodeSettings.unpaired()))
+    )
+    assert admin("node", "wait") == 0 and seen == []
+    NodeSettings.save(advertise=True)
+    assert admin("node", "wait") == 0 and seen == [True]
+
+
+def test_the_web_page_of_an_unpaired_node_says_the_same_words():
+    page = (REPOSITORY / "ragon-rs/web/src/primary_only.rs").read_text(encoding="utf-8")
+    for words in (unpaired_node.WAITS, unpaired_node.ASK_HERE, unpaired_node.ADD_THERE):
+        assert f'"{words}"' in page
 
 
 def test_the_command_it_names_exists_with_the_pairing_switch_on_and_off():
