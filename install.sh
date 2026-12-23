@@ -1603,10 +1603,23 @@ if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
     # root can open: a system socket, handed to a service of this user).
     if [ "$NODE_ROOT" = 1 ]; then
         say ""
-        if admin node door --install --yes; then
+        door=0
+        admin node door --install --yes || door=$?
+        # 3: another machine has the name (FRONTDOOR OP20). Ask for another one, if somebody is there.
+        while [ "$door" = 3 ] && have_terminal; do
+            printf '   Another name for this cluster, for example office (Enter to leave it): '
+            name=""
+            if [ -t 0 ]; then read -r name || true; else read -r name < /dev/tty || true; fi
+            [ -n "$name" ] || break
+            door=0
+            admin node door --install --yes --name "$name" || door=$?
+        done
+        if [ "$door" = 0 ]; then
             step done "the cluster's door on port 443 (\`ragon-admin node door\` shows it)"
         else
-            step failed "the cluster's door: \`ragon-admin node door --install\` opens it"
+            [ "$door" = 3 ] && hint="the cluster's name is taken: \`ragon-admin node door --install --name <name>\` takes another" \
+                || hint="\`ragon-admin node door --install\` opens it"
+            step failed "the cluster's door: $hint"
         fi
     else
         step off "the cluster's door: --no-host-setup (\`ragon-admin node door --install\` opens it)"

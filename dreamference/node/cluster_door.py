@@ -320,7 +320,9 @@ class ClusterDoor:
         waited = 0.0
         while True:
             names = ClusterName.names()
-            if self.open_here() and (names != had or waited >= RENEW_LOOK_S):
+            if not self.open_here():
+                had = []  # Back as the primary, this machine needs a certificate at once.
+            elif names != had or waited >= RENEW_LOOK_S:
                 try:
                     await asyncio.to_thread(NodeCertificate.ensure_primary, names)
                     had, waited = names, 0.0
@@ -353,7 +355,7 @@ class ClusterDoor:
         ]
         publisher = ClusterNamePublisher()
         tasks = [asyncio.create_task(self.keep_certificate())]
-        if publish and self.open_here():
+        if publish:
             tasks.append(asyncio.create_task(asyncio.to_thread(publisher.run)))
         try:
             await asyncio.gather(*(server.serve_forever() for server in servers), *tasks)

@@ -1220,6 +1220,7 @@ Show the cluster's door: its name, port 443 and the old model port.
 | `--install` | (On the primary) open the door; asks for sudo once, and restarts one it finds. |
 | `--remove` | Close the door and free port 443; asks for sudo. |
 | `--close-model-port` | (On the primary) answer other machines at the door only, once every client uses it. |
+| `--name` | (On the primary) give the cluster this name, for example office, and open the door. |
 | `--yes` | Never wait for a password. |
 
 #### `ragon-admin node job-exec`

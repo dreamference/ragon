@@ -359,6 +359,7 @@ echo "\$*" >> "\$HOME/pip.log"
 cat > "$3/bin/ragon-admin" <<'ADMIN'
 #!/bin/sh
 echo "\$*" >> "\$HOME/admin.log"
+[ -n "\${FAKE_NAME_TAKEN:-}" ] && case "\$*" in "node door --install --yes"|*"--name ragon") exit 3;; esac
 case ",\${FAKE_ADMIN_FAIL:-}," in *",\$1 \$2,"*) echo "ragon-admin \$1 \$2 failed"; exit 1;; esac
 [ "\$1 \$2" = "\${FAKE_ADMIN_HANGUP:-}" ] && kill -HUP \$PPID
 [ "\$1 \$2" = "node id" ] && echo 0123456789abcdef
@@ -1170,6 +1171,31 @@ def fresh_gb10(home):
     (home / "upgrades").write_text(UPGRADES, encoding="utf-8")
     (home / "firmware.json").write_text(FIRMWARE_JSON, encoding="utf-8")
     return {"FAKE_NO_VENV": "1", "FAKE_GROUPS": "tester adm sudo"}
+
+
+def test_a_taken_cluster_name_is_asked_for_again_or_named_as_a_step(tmp_path, release_server):
+    """FRONTDOOR OP20: exit code 3 of `node door` is a name another machine has."""
+    env = {"FAKE_NAME_TAKEN": "1", "FAKE_GROUPS": "tester docker"}
+    server = release_server(node_release())
+    asked = tmp_path / "asked"
+    asked.mkdir()
+    # The first answer is the updates' question's, if there is one; a taken name is asked again.
+    result = run_install(
+        asked, server, gpu="NVIDIA GB10", env_extra=env, terminal_input="ragon\noffice\n"
+    )
+    doors = [line for line in logged(asked, "admin.log").splitlines() if "node door" in line]
+    assert doors == [
+        "node door --install --yes",
+        "node door --install --yes --name ragon",
+        "node door --install --yes --name office",
+    ], result.stdout + result.stderr
+    assert "✅ the cluster's door on port 443" in result.stdout
+    alone = tmp_path / "alone"
+    alone.mkdir()
+    result = run_install(alone, server, gpu="NVIDIA GB10", env_extra=env)
+    doors = [line for line in logged(alone, "admin.log").splitlines() if "node door" in line]
+    assert doors == ["node door --install --yes"]
+    assert "--name <name>` takes another" in result.stdout
 
 
 def test_a_fresh_gb10_with_no_terminal_gets_every_step_and_asks_nothing(tmp_path, release_server):

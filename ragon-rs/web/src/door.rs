@@ -35,7 +35,8 @@ const DEFAULT_NAME: &str = "ragon";
 const MAX_LABEL: usize = 63;
 
 /// The cluster's name on the network, for example `ragon.local`, read as `ClusterName.host()`
-/// (dreamference/node/cluster_name.py) reads it.
+/// (dreamference/node/cluster_name.py) reads it. Asked again for each request at the door, so a
+/// changed name needs no restart here.
 pub fn cluster_host(home: &Path) -> String {
     let label = std::fs::read(home.join(SETTINGS))
         .ok()

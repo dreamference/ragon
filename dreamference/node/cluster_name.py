@@ -34,7 +34,7 @@ class ClusterName:
 
     @classmethod
     def set(cls, label: str) -> None:
-        """Sets the name. A running door takes it over within a minute; `ragon web` at its next start.
+        """Sets the name. `ragon web` takes it over at once, a running door within a minute.
 
         Raises:
             ValueError: When it cannot be a host name's first part.
@@ -72,11 +72,18 @@ class ClusterName:
         Raises:
             OSError: When Avahi cannot be asked, so nothing is known.
         """
+        address = cls.address(label)
+        return None if address in AvahiBus.own_addresses() else address
+
+    @staticmethod
+    def address(label: str) -> str | None:
+        """Returns the address the network gives for a name now, this machine's own included.
+
+        Raises:
+            OSError: When Avahi cannot be asked, so nothing is known.
+        """
         with AvahiBus() as bus:
-            address = bus.resolve(label.strip().lower() + DOMAIN)
-        if address is None or address in AvahiBus.own_addresses():
-            return None
-        return address
+            return bus.resolve(label.strip().lower() + DOMAIN)
 
 
 __all__ = ["DEFAULT_NAME", "DOMAIN", "LABEL", "SETTING", "ClusterName"]

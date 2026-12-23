@@ -1979,7 +1979,7 @@ async fn the_doors_clients_get_the_page_as_the_machine_they_are() {
     let server = Server::new(config(&scratch.dir, listener.local_addr().unwrap().port(), Vec::new())).unwrap();
     let folder = tempfile::tempdir().unwrap();
     let socket = folder.path().join("web.sock");
-    server.open_door(door::listen(&socket).unwrap(), &["ragon.local".to_string()]);
+    server.open_door(door::listen(&socket).unwrap(), folder.path(), &[]);
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let serving = tokio::spawn(server::serve(server.clone(), vec![listener], async move {
         let _ = stopped.await;
@@ -1990,6 +1990,20 @@ async fn the_doors_clients_get_the_page_as_the_machine_they_are() {
     assert!(page.starts_with("HTTP/1.1 200") && page.contains(">Sign in</h1>"), "{page}");
     let other = through_the_door(&socket, "192.168.1.9", &get("/signin", "evil.example", "")).await;
     assert!(other.starts_with("HTTP/1.1 421"), "{other}");
+
+    // The cluster gets another name while the page runs: a sign-in post, with its Origin, follows it.
+    let post = |host: &str| format!("POST /api/auth/login HTTP/1.1\r\nHost: {host}\r\nOrigin: https://{host}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    let settings = folder.path().join(".config/dreamference/node-advertise.json");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    for (name, now, before) in [("office", "office.local", "ragon.local"), ("ragon", "ragon.local", "office.local")] {
+        std::fs::write(&settings, json!({ "cluster_name": name }).to_string()).unwrap();
+        let page = through_the_door(&socket, "192.168.1.9", &get("/signin", now, "")).await;
+        assert!(page.starts_with("HTTP/1.1 200"), "{now}: {page}");
+        let sign_in = through_the_door(&socket, "192.168.1.9", &post(now)).await;
+        assert!(!sign_in.starts_with("HTTP/1.1 421") && !sign_in.starts_with("HTTP/1.1 403"), "{now}: {sign_in}");
+        let old = through_the_door(&socket, "192.168.1.9", &get("/signin", before, "")).await;
+        assert!(old.starts_with("HTTP/1.1 421"), "{before}: {old}");
+    }
 
     // The desktop app's code works on this machine only: a client elsewhere is not taken for it.
     for (client, status) in [("127.0.0.1", "HTTP/1.1 503"), ("192.168.1.9", "HTTP/1.1 401")] {

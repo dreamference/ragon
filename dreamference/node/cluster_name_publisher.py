@@ -3,6 +3,9 @@
 A changed address is published within seconds, so a client that follows the name needs no change.
 A name another machine holds is not fought over: it is reported (OP20), the machine's own
 `<host>.local` still leads to the door, and the name is tried again every minute.
+
+The name is the primary's. It goes when this machine follows another primary and comes back when it
+follows none, in the same process, so nothing has to restart the door at a change of role.
 """
 
 import contextlib
@@ -15,6 +18,7 @@ from typing import Final
 
 from dreamference.node.avahi_bus import COLLISION, ESTABLISHED, FAILURE, AvahiBus
 from dreamference.node.cluster_name import ClusterName
+from dreamference.node.node_settings import NodeSettings
 
 STATE_FILE: Final[str] = "~/.local/state/dreamference/door/name.json"
 PUBLISHED: Final[str] = "published"
@@ -33,7 +37,7 @@ class ClusterNamePublisher:
         self.bus: AvahiBus | None = None
         self.group = ""
         self.wanted: tuple[str, dict[str, int]] | None = None
-        self.said: tuple[str, str] | None = None
+        self.said: tuple[str, str, str] | None = None
 
     @staticmethod
     def state_file() -> Path:
@@ -55,9 +59,9 @@ class ClusterNamePublisher:
 
     def report(self, name: str, state: str, detail: str = "") -> None:
         """Writes the state, and logs it when it changed."""
-        if self.said == (name, state):
+        if self.said == (name, state, detail):
             return
-        self.said = (name, state)
+        self.said = (name, state, detail)
         sys.stderr.write(f"door: {name} {state}{': ' + detail if detail else ''}\n")
         path = self.state_file()
         try:
@@ -81,6 +85,10 @@ class ClusterNamePublisher:
             float: The seconds until the next look.
         """
         name = ClusterName.host()
+        if NodeSettings.pinned_primary() is not None:
+            self.drop()
+            self.report(name, WAITING, "this machine follows another primary")
+            return CHECK_S
         addresses = AvahiBus.own_addresses()
         try:
             if self.bus is None or self.wanted != (name, addresses):
@@ -102,11 +110,21 @@ class ClusterNamePublisher:
             self.report(name, PUBLISHED)
         elif state in (COLLISION, FAILURE):
             self.drop()
-            self.report(name, TAKEN if state == COLLISION else WAITING, self.other(name))
+            if state == COLLISION and self.leads_here(name):
+                self.report(name, PUBLISHED, "it is this machine's own name")
+            else:
+                self.report(name, TAKEN if state == COLLISION else WAITING, self.other(name))
             return RETRY_S
         else:
             return 1.0
         return CHECK_S
+
+    @staticmethod
+    def leads_here(name: str) -> bool:
+        """Tells whether the network gives this machine's address for a name the door could not take."""
+        with contextlib.suppress(OSError):
+            return ClusterName.address(name.split(".", 1)[0]) in AvahiBus.own_addresses()
+        return False
 
     @staticmethod
     def other(name: str) -> str:
@@ -119,6 +137,8 @@ class ClusterNamePublisher:
 
     def run(self) -> None:
         """Publishes until `stop`."""
+        # What an earlier door left in the file says nothing about this one.
+        self.report(ClusterName.host(), WAITING, "the door is starting")
         while not self.stopped.is_set():
             wait = RETRY_S
             try:
@@ -132,6 +152,7 @@ class ClusterNamePublisher:
                 if self.said is not None and self.said[0] != ClusterName.host():
                     break
         self.drop()
+        self.report(ClusterName.host(), WAITING, "the door is not running")
 
     def stop(self) -> None:
         """Ends `run`, which takes the name back."""

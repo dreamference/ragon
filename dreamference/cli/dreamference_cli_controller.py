@@ -3010,6 +3010,10 @@ class DreamferenceCLIController:
             action="store_true",
             help="(On the primary) answer other machines at the door only, once every client uses it",
         )
+        node_door.add_argument(
+            "--name",
+            help="(On the primary) give the cluster this name, for example office, and open the door",
+        )
         node_door.add_argument("--yes", action="store_true", help="Never wait for a password")
         node_subparsers.add_parser("askpass", help=argparse.SUPPRESS)
         node_job_exec_parser = node_subparsers.add_parser(
@@ -5632,8 +5636,8 @@ class DreamferenceCLIController:
                     sys.exit(0)
                 from dreamference.node.cluster_door_setup import ClusterDoorSetup
 
-                if args.install:
-                    sys.exit(ClusterDoorSetup.install(yes=args.yes))
+                if args.install or args.name is not None:
+                    sys.exit(ClusterDoorSetup.install(yes=args.yes, name=args.name))
                 if args.remove:
                     sys.exit(ClusterDoorSetup.remove(yes=args.yes))
                 if args.close_model_port:

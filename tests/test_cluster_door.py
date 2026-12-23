@@ -19,10 +19,12 @@ import subprocess
 import sys
 import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import ClassVar
 
 import pytest
+from conftest import REAL_GATE_PROBE
 
 from dreamference.node.avahi_bus import COLLISION, ESTABLISHED, AvahiBus
 from dreamference.node.cluster_door import LINGER_S, WEB_SOCKET, ClusterDoor
@@ -33,7 +35,7 @@ from dreamference.node.cluster_tls import ClusterTls
 from dreamference.node.node_advertiser import NodeAdvertiser
 from dreamference.node.node_certificate import NodeCertificate
 from dreamference.node.node_settings import NodeSettings
-from dreamference.vllm_server import model_gate_service
+from dreamference.vllm_server import model_gate, model_gate_service
 from dreamference.vllm_server.model_gate import ModelGate
 from dreamference.vllm_server.model_gate_door import ModelGateDoor
 from dreamference.vllm_server.model_gate_service import ModelGateService
@@ -42,6 +44,7 @@ from tests.test_cluster_certificates import authority, primary, pytestmark  # no
 REPO = Path(__file__).resolve().parents[1]
 HOST = "ragon.local"
 MODEL_PORT = 8000
+GATE = "dreamference-gate-8000"
 BIG = 8 << 20
 WAIT_S = 20.0
 DOOR = """
@@ -563,31 +566,128 @@ def test_this_machines_containers_still_reach_the_closed_port(tmp_path, monkeypa
     assert caller.closed
 
 
-def test_the_model_port_is_closed_only_while_the_door_answers(monkeypatch, capsys):
-    restarted = []
-    answers = iter(["no door", None, "gone", "gone", None, None])
-    monkeypatch.setattr(ClusterDoorSetup, "problem", classmethod(lambda cls: next(answers)))
+class Docker:
+    """Docker with one gate: a container answers on the port while it runs and is not broken."""
+
+    def __init__(self, broken=()):
+        self.gates = {GATE: {"image": "image-of-before", "args": ["--old"], "up": True}}
+        self.broken = set(broken)
+        docker = self
+
+        class Answer(BaseHTTPRequestHandler):
+            def do_GET(self):
+                if docker.answers():
+                    body = b'{"gate": "ragon"}'
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+
+            def log_message(self, *_):
+                """Says nothing."""
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Answer)
+        self.port = self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def answers(self):
+        gate = self.gates.get(GATE)
+        return bool(gate and gate["up"] and gate["image"] not in self.broken)
+
+    def run(self, command, **_):
+        """Stands in for `subprocess.run`."""
+        verb, name = command[1], command[-1]
+        code, out = 0, ""
+        if verb == "run":
+            name = command[command.index("--name") + 1]
+            at = command.index("--entrypoint") + 2
+            # A gate started closed is the one that breaks.
+            image = "closed" if "--local-only" in command else command[at]
+            self.gates[name] = {"image": image, "args": command[at + 1 :], "up": True}
+        elif verb == "rename":
+            self.gates[name] = self.gates.pop(command[2])
+        elif verb == "rm":
+            self.gates.pop(name, None)
+        elif name not in self.gates:
+            code = 1
+        elif verb == "inspect":
+            out = self.gates[name]["image"]
+        elif verb in ("stop", "start"):
+            self.gates[name]["up"] = verb == "start"
+        return subprocess.CompletedProcess(command, code, out, "")
+
+
+@pytest.fixture
+def docker(tmp_path, monkeypatch):
+    """The gate's container, with everything around `docker` that this machine would do left out."""
+    folder = tmp_path / "gate"
+    folder.mkdir()
+    made = Docker()
+    monkeypatch.setattr("dreamference.vllm_server.model_gate.GATE_DIR", folder)
+    monkeypatch.setattr("dreamference.vllm_server.model_gate.START_WAIT_S", 0.5)
     monkeypatch.setattr("dreamference.node.cluster_door_setup.ANSWER_S", 0)
-    monkeypatch.setattr(NodeAdvertiser, "model_port", classmethod(lambda cls: MODEL_PORT))
     monkeypatch.setattr(
-        ModelGate,
-        "restart",
-        classmethod(lambda cls, port: restarted.append((port, cls.local_only())) or True),
+        "dreamference.vllm_server.model_gate.HostMountSources.ensure", lambda command: command
     )
+    monkeypatch.setattr(ModelGate, "probe", REAL_GATE_PROBE)
+    monkeypatch.setattr(ModelGate, "container_name", classmethod(lambda cls, port: GATE))
+    monkeypatch.setattr(ModelGate, "app_server_launcher", classmethod(lambda cls: None))
+    monkeypatch.setattr(ModelGate, "start_accounts", classmethod(lambda cls: False))
+    monkeypatch.setattr(ModelGate, "start_app_server", classmethod(lambda cls, port: False))
+    monkeypatch.setattr(ModelGate, "stage_tls", classmethod(lambda cls: None))
+    monkeypatch.setattr(NodeAdvertiser, "model_port", classmethod(lambda cls: made.port))
+    monkeypatch.setattr(AvahiBus, "own_addresses", staticmethod(lambda: {"127.0.0.1": 1}))
+    monkeypatch.setattr(ClusterDoorSetup, "problem", classmethod(lambda cls: None))
+    monkeypatch.setattr(
+        ClusterDoorSetup, "name_problem", classmethod(lambda cls: None), raising=False
+    )
+    monkeypatch.setattr(subprocess, "run", made.run)
+    yield made
+    made.server.shutdown()
+    made.server.server_close()
+
+
+def test_the_model_port_is_closed_only_while_the_door_answers(docker, monkeypatch, capsys):
+    monkeypatch.setattr(ClusterDoorSetup, "problem", classmethod(lambda cls: "no door"))
     assert ClusterDoorSetup.close_model_port() == 1
-    assert restarted == [] and not ModelGate.local_only()
-    # The gate does not come back behind the door: the port opens again.
-    assert ClusterDoorSetup.close_model_port() == 1
-    assert restarted == [(MODEL_PORT, True), (MODEL_PORT, False)] and not ModelGate.local_only()
-    restarted.clear()
-    next(answers)
+    assert docker.gates[GATE]["args"] == ["--old"] and not ModelGate.local_only()
     monkeypatch.setattr(ClusterDoorSetup, "problem", classmethod(lambda cls: None))
     assert ClusterDoorSetup.close_model_port() == 0
-    assert restarted == [(MODEL_PORT, True)] and ModelGate.local_only()
-    assert ModelGate.public_address() == "127.0.0.1"
+    assert list(docker.gates) == [GATE] and docker.gates[GATE]["image"] == "closed"
+    assert ModelGate.local_only() and ModelGate.public_address() == "127.0.0.1"
     assert "clients use the door" in capsys.readouterr().out
     NodeSettings.write_value("primary", "99999999-2222-4333-8444-555555555555")
     assert ClusterDoorSetup.close_model_port() == 1
+
+
+@pytest.mark.parametrize("fault", ["the new gate", "the door behind it"])
+def test_a_gate_that_does_not_start_closed_gives_way_to_the_one_before(
+    docker, monkeypatch, capsys, fault
+):
+    """Its image, its arguments and its code come back, and the port answers before it is said."""
+    code = Path(model_gate.GATE_DIR, "model_gate_service.py")
+    code.write_text("the code of before")
+    if fault == "the new gate":
+        docker.broken = {"closed"}
+    else:
+        asked = iter([None])
+        monkeypatch.setattr(
+            ClusterDoorSetup, "problem", classmethod(lambda cls: next(asked, "it answered 503"))
+        )
+    assert ClusterDoorSetup.close_model_port() == 1
+    assert docker.answers()
+    assert docker.gates == {GATE: {"image": "image-of-before", "args": ["--old"], "up": True}}
+    assert code.read_text() == "the code of before"
+    assert not ModelGate.local_only()
+    assert "answers on port" in capsys.readouterr().out
+
+
+def test_a_port_that_stays_dead_is_not_called_open(docker, capsys):
+    docker.broken = {"closed", "image-of-before"}
+    assert ClusterDoorSetup.close_model_port() == 1
+    said = capsys.readouterr().out
+    assert "does not answer" in said and "server start" in said and "again.\n" in said
+    assert "answers on port" not in said
 
 
 # -- the administrator's step -------------------------------------------------------------------------
@@ -631,7 +731,9 @@ def test_the_step_writes_and_starts_both_units_once(tmp_path, monkeypatch, capsy
     )
     assert ClusterDoorSetup.missing(user)
     assert ClusterDoorSetup.install_as_root() == 0
-    assert ("enable", SOCKET_UNIT, SERVICE_UNIT) in calls and calls[0] == ("daemon-reload",)
+    assert calls[0] == ("daemon-reload",)
+    # Enabled only once it runs: see the next test.
+    assert calls[-1] == ("enable", SOCKET_UNIT, SERVICE_UNIT)
     assert ClusterDoorSetup.installed(user) and not ClusterDoorSetup.missing(user)
     # A machine that follows another primary gets none.
     calls.clear()
@@ -641,6 +743,74 @@ def test_the_step_writes_and_starts_both_units_once(tmp_path, monkeypatch, capsy
     assert ClusterDoorSetup.install_as_root() == 0 and calls == []
     assert not ClusterDoorSetup.missing(user)
     assert "follows another" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("failing", ["start", "restart"])
+def test_a_door_that_cannot_start_leaves_nothing_for_the_next_boot(
+    tmp_path, monkeypatch, capsys, failing
+):
+    """Enabled, its socket would take 443 at the next boot from the web server that has it now."""
+    import pwd
+
+    from dreamference.cli.host_root_helper_cmds import HostRootHelperCommand
+
+    enabled = set()
+
+    def systemctl(*words):
+        if words[0] == "enable":
+            enabled.update(words[1:])
+        if words[0] == "disable":
+            enabled.difference_update(words[1:])
+        return subprocess.CompletedProcess(words, int(words[0] == failing), "", "in use")
+
+    entry = pwd.getpwuid(os.getuid())
+    home = os.environ["HOME"]
+    monkeypatch.setattr(ClusterDoorSetup, "unit_dir", tmp_path)
+    monkeypatch.setattr(ClusterDoorSetup, "systemctl", staticmethod(systemctl))
+    monkeypatch.setattr(HostRootHelperCommand, "install", classmethod(lambda cls: 0))
+    monkeypatch.setenv("SUDO_USER", entry.pw_name)
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    monkeypatch.setattr(
+        pwd, "getpwnam", lambda name: pwd.struct_passwd((*entry[:5], home, entry[6]))
+    )
+    assert ClusterDoorSetup.install_as_root() == 1
+    assert enabled == set() and list(tmp_path.iterdir()) == []
+    assert ("shows what holds the port" in capsys.readouterr().out) is (failing == "start")
+
+
+def test_units_without_ragon_do_not_start(monkeypatch):
+    """After an uninstall without sudo they stay, and must not hold 443 or restart for ever."""
+    for text in ClusterDoorSetup.units("ann").values():
+        unit = text.partition("[Unit]")[2].partition("\n\n")[0]
+        assert f"\nConditionPathExists={sys.executable}" in unit
+
+
+def test_the_door_is_removed_with_commands_that_need_nothing_of_ragons(
+    tmp_path, monkeypatch, capsys
+):
+    monkeypatch.setattr(ClusterDoorSetup, "unit_dir", tmp_path)
+    assert ClusterDoorSetup.remove() == 0
+    (tmp_path / SOCKET_UNIT).write_text("")
+    ran, allowed = [], [False]
+
+    def run_privileged(_cls, command, _purpose, yes=False):
+        ran.append(command)
+        return allowed[0]
+
+    monkeypatch.setattr(NodeAdvertiser, "run_privileged", classmethod(run_privileged))
+    NodeSettings.write_value("model_port_local", True)
+    assert ClusterDoorSetup.remove(yes=True) == 1
+    assert "sudo systemctl disable --now" in capsys.readouterr().out and ModelGate.local_only()
+    ran.clear()
+    allowed[0] = True
+    assert ClusterDoorSetup.remove() == 0
+    assert not ModelGate.local_only()
+    assert not any(sys.prefix in word or "python" in word for words in ran for word in words)
+    # The uninstaller names the same commands, for when it could not run them.
+    monkeypatch.undo()
+    source = (REPO / "ragon-rs/src/uninstall.rs").read_text()
+    by_hand = re.search(r'DOOR_BY_HAND: &str = "([^"]+)"', source)[1]
+    assert by_hand == " && ".join("sudo " + " ".join(w) for w in ClusterDoorSetup.removal())
 
 
 # -- the name -----------------------------------------------------------------------------------------
@@ -670,7 +840,9 @@ class Bus:
         return COLLISION if self.name[0] in Bus.taken else ESTABLISHED
 
     def resolve(self, name):
-        return "192.168.1.77" if name in Bus.taken else None
+        if name in Bus.taken:
+            return "192.168.1.77"
+        return next((address for held, at in Bus.published if held == name for address in at), None)
 
     def close(self):
         if self.name in Bus.published:
@@ -706,7 +878,107 @@ def test_the_name_follows_the_address_and_a_taken_one_is_reported(monkeypatch, c
     assert ClusterDoorSetup.status() == 1
     printed = capsys.readouterr().out
     assert "no certificates yet" in printed and "192.168.1.77" in printed
-    assert "still answers at boxa.local" in printed
+    assert "still answers at https://boxa.local" in printed
+
+
+@pytest.fixture
+def network(monkeypatch):
+    """A network with this machine on it, and the door's looks at it without their waits."""
+    Bus.taken, Bus.published = set(), []
+    for module in ("cluster_name", "cluster_name_publisher"):
+        monkeypatch.setattr(f"dreamference.node.{module}.AvahiBus", Bus)
+    monkeypatch.setattr(
+        Bus, "own_addresses", staticmethod(lambda: {"192.168.1.2": 2}), raising=False
+    )
+    monkeypatch.setattr(AvahiBus, "own_addresses", staticmethod(lambda: {"192.168.1.2": 2}))
+    return Bus
+
+
+def until(true):
+    """Waits for something to become true; returns whether it did."""
+    end = time.monotonic() + WAIT_S
+    while not true() and time.monotonic() < end:
+        time.sleep(0.02)
+    return true()
+
+
+@pytest.mark.parametrize("starts_as_node", [False, True])
+def test_the_name_follows_the_role_in_one_running_door(
+    primary,  # noqa: F811
+    network,
+    monkeypatch,
+    starts_as_node,
+):
+    monkeypatch.setattr("dreamference.node.cluster_name_publisher.CHECK_S", 0.02)
+    asked = []
+    monkeypatch.setattr("dreamference.node.cluster_door.RETRY_S", 0.02)
+    monkeypatch.setattr(
+        NodeCertificate, "ensure_primary", classmethod(lambda cls, names: asked.append(names))
+    )
+    other = "99999999-2222-4333-8444-555555555555"
+    here = [(HOST, {"192.168.1.2": 2})]
+    if starts_as_node:
+        NodeSettings.write_value("primary", other)
+    loop = Loop()
+    try:
+        asyncio.run_coroutine_threadsafe(ClusterDoor(MODEL_PORT).serve([]), loop.loop)
+        for node in (starts_as_node, not starts_as_node, starts_as_node, not starts_as_node):
+            NodeSettings.write_value("primary", other if node else None)
+            assert until(lambda node=node: network.published == ([] if node else here)), node
+            if node:
+                assert until(lambda: ClusterNamePublisher.read_state().get("state") == "waiting")
+                asked.clear()
+            else:
+                # It may have had a node's certificate meanwhile.
+                assert until(lambda: asked)
+    finally:
+        loop.stop()
+    assert until(lambda: network.published == [])
+    assert until(lambda: "not running" in ClusterNamePublisher.read_state().get("detail", ""))
+
+
+def test_install_and_the_closing_step_need_the_name_on_the_network(network, monkeypatch, capsys):
+    """The door of this machine answers in every case; where the name leads is what differs."""
+    monkeypatch.setattr(ClusterDoorSetup, "problem", classmethod(lambda cls, path="": None))
+    monkeypatch.setattr(ClusterDoorSetup, "installed", classmethod(lambda cls, user: True))
+    monkeypatch.setattr(ClusterDoorSetup, "restart", classmethod(lambda cls: None))
+    monkeypatch.setattr(NodeAdvertiser, "avahi_installed", classmethod(lambda cls: True))
+    monkeypatch.setattr("dreamference.node.cluster_door_setup.NAME_S", 0, raising=False)
+    monkeypatch.setattr("socket.gethostname", lambda: "boxa")
+    publisher = ClusterNamePublisher()
+    network.taken = {HOST}
+    publisher.step()
+    assert ClusterDoorSetup.install(yes=True) == 3
+    said = capsys.readouterr().out
+    assert "is taken" in said and "192.168.1.77" in said and "--name <name>" in said
+    assert "https://boxa.local" in said and "✅" not in said
+    assert ClusterDoorSetup.close_model_port() == 1
+    assert "192.168.1.77" in capsys.readouterr().out and not ModelGate.local_only()
+    # What an earlier door wrote is not believed once the network leads elsewhere, or nowhere.
+    publisher.report(HOST, "published")
+    assert ClusterDoorSetup.install(yes=True) == 1
+    network.taken = set()
+    assert ClusterDoorSetup.install(yes=True) == 1
+    assert "not on the network" in capsys.readouterr().out
+    assert ClusterDoorSetup.install(yes=True, name="not a name") == 3
+    ClusterName.set("office")
+    publisher.step()
+    assert ClusterDoorSetup.install(yes=True, name="office") == 0
+    assert "https://office.local" in capsys.readouterr().out
+    assert ClusterDoorSetup.name_problem() is None
+
+
+def test_a_door_without_avahi_is_not_opened(network, monkeypatch, capsys):
+    asked = []
+    monkeypatch.setattr(NodeAdvertiser, "avahi_installed", classmethod(lambda cls: False))
+    monkeypatch.setattr(
+        NodeAdvertiser,
+        "run_privileged",
+        classmethod(lambda cls, command, purpose, yes=False: asked.append(command) or False),
+    )
+    assert ClusterDoorSetup.install(yes=True) == 1
+    assert asked == [["apt-get", "install", "-y", "avahi-daemon"]]
+    assert "Without Avahi" in capsys.readouterr().out
 
 
 def test_avahis_constants_are_its_own():

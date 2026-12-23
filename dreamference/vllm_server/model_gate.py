@@ -281,26 +281,6 @@ class ModelGate:
         return ENGINE_BIND_ADDRESS if cls.local_only() else PUBLIC_BIND_ADDRESS
 
     @classmethod
-    def restart(cls, port: int) -> bool | None:
-        """Starts the running gate again with the settings of now, in the image it has.
-
-        Requests it is serving end. The engine is not touched.
-
-        Returns:
-            bool | None: Whether it answers again; None when no gate of this port exists.
-        """
-        found = subprocess.run(
-            ["docker", "inspect", "-f", "{{.Config.Image}}", cls.container_name(port)],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        image = (found.stdout or "").strip()
-        if found.returncode != 0 or not image:
-            return None
-        return cls.start(port, image)
-
-    @classmethod
     def runtime_mounts(cls) -> list[str]:
         """Writable sub-mount for the files the gate keeps while it runs (`paused.json`, last nodes).
 

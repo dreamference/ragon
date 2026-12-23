@@ -267,10 +267,11 @@ impl Server {
         }
     }
 
-    /// Also serves the clients of the primary's door, under `names` (door.rs).
+    /// Also serves the clients of the primary's door, under `names` and the cluster's name, which is
+    /// read below `home` (door.rs).
     #[cfg(unix)]
-    pub fn open_door(&self, listener: tokio::net::UnixListener, names: &[String]) {
-        self.addresses.open_door(names);
+    pub fn open_door(&self, listener: tokio::net::UnixListener, home: &std::path::Path, names: &[String]) {
+        self.addresses.open_door((home.to_path_buf(), crate::door::cluster_host), names);
         *self.door.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(listener);
     }
 
