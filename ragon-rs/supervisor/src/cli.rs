@@ -17,7 +17,7 @@
 //!   with the mains power settings (src/macos_power.rs) set at install and restored at uninstall.
 //!
 //! The running supervisor writes `status.txt` in the state directory on every tick; the engine's
-//! output goes to `engine.log` there.
+//! output goes to `engine.log` there, or the sizes of its lines while telemetry is on.
 //!
 //! - `run --jobs-dir D` (and `start`/`install` with it) also runs the node's job queue in D as a
 //!   thread of the supervisor (src/job_runner.rs): jobs outlive the SSH session that sent them.

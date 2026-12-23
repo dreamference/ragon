@@ -4,7 +4,8 @@
 //! `<id>.<YYYYMMDD-HHMMSS>.log`; rotated files older than [`KEEP_DAYS`] days, and the oldest beyond
 //! [`TOTAL_CAP`] per sidecar, are deleted. Nothing is sent anywhere. While `[features] telemetry`
 //! is on when the log is made, a line holds the size of the sidecar's line instead of its text
-//! (specs/DREAMFERENCE_OBSERVABILITY.md O4).
+//! (specs/DREAMFERENCE_OBSERVABILITY.md O4). The engine's `engine.log` is kept by this log too
+//! while telemetry is on (src/process.rs).
 //!
 //! The rule takes the clock as an argument (seconds since the Unix epoch), so its tests run on
 //! every platform without waiting a day.
