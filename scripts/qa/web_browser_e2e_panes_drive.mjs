@@ -151,19 +151,20 @@ async function run() {
         headers: { Authorization: "Bearer " + mintedKey },
       })
     ).status;
-  const callAccountsMe = async () =>
+  // Scoped Admin keys are resolved by the accounts service's Admin identity route.
+  const callAccountsAdminIdentity = async () =>
     (
-      await fetch(cfg.accounts + "/ragon/v1/users/me", {
+      await fetch(cfg.accounts + "/internal/admin/identity", {
         headers: { Authorization: "Bearer " + mintedKey },
       })
     ).status;
 
   const nodesBefore = await callAdminNodes();
-  const meBefore = await callAccountsMe();
+  const identityBefore = await callAccountsAdminIdentity();
   check(
     "TG15-3 the minted key is accepted by ragon web and accounts",
-    nodesBefore === 200 && meBefore === 200,
-    `nodes=${nodesBefore} accounts_me=${meBefore}`,
+    nodesBefore === 200 && identityBefore === 200,
+    `nodes=${nodesBefore} accounts_admin_identity=${identityBefore}`,
   );
 
   // 3. Keys pane: revoke the minted key from its row menu and verify removal & refusal.
@@ -195,11 +196,11 @@ async function run() {
   );
 
   const nodesAfter = await callAdminNodes();
-  const meAfter = await callAccountsMe();
+  const identityAfter = await callAccountsAdminIdentity();
   check(
     "TG15-3 the revoked key is refused by ragon web and accounts",
-    nodesAfter === 404 && meAfter === 401,
-    `nodes=${nodesAfter} accounts_me=${meAfter}`,
+    nodesAfter === 404 && identityAfter === 401,
+    `nodes=${nodesAfter} accounts_admin_identity=${identityAfter}`,
   );
 
   await context.close();
