@@ -58,7 +58,7 @@ fn act_with(program: &Path, home: &Path, action: &str, inputs: &Value) -> Value 
         }
         OFF => match run(program, home, "disable", None) {
             Ok(_) => ok_answer("This node sends no telemetry.", json!({ "changed": true })),
-            Err(why) => refused(&format!("The collector could not be removed: {why}."), "export"),
+            Err(why) => refused(&format!("Telemetry export is not confirmed as off: {why}."), "export"),
         },
         _ => match run(program, home, "status", None).map(|text| serde_json::from_str(&text)) {
             Ok(Ok(fields)) => {
@@ -186,6 +186,15 @@ mod tests {
         assert_eq!(status["summary"], "Telemetry export is off: no collector is set.");
         let missing = act_with(&home.path().join("nothing"), home.path(), STATUS, &json!({}));
         assert_eq!(missing["refused"], "not_installed");
+    }
+
+    #[test]
+    fn off_is_not_reported_while_an_export_still_runs() {
+        let home = tempfile::tempdir().unwrap();
+        let program = stand_in(home.path(), "echo 'the export has not ended' >&2; exit 1");
+        let answer = act_with(&program, home.path(), OFF, &json!({}));
+        assert_eq!(answer["ok"], false);
+        assert_eq!(answer["summary"], "Telemetry export is not confirmed as off: the export has not ended.");
     }
 
     #[test]
