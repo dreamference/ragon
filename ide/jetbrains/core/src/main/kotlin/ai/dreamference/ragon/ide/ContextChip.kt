@@ -7,8 +7,8 @@ import javax.swing.JLabel
  * tab count, beside its switch. Pure, so the wording is tested without an IDE.
  */
 object ContextChip {
-    const val EMPTY = "No editor context"
-    const val OFF = "Off: messages go as plain text"
+    val EMPTY get() = Messages.text("contextNone")
+    val OFF get() = Messages.text("contextOff")
 
     /** A label that shows a file name such as `<html>` as it is written. */
     fun newLabel() = JLabel().apply { putClientProperty("html.disable", true) }
@@ -22,19 +22,20 @@ object ContextChip {
             if (ranges.isNotEmpty()) {
                 val selection = ranges.singleOrNull()
                 if (selection == null) {
-                    parts.add("${ranges.size} selections")
+                    parts.add(count("contextSelections", ranges.size))
                 } else {
                     val lines = selection.end.line - selection.start.line + if (selection.end.character == 0) 0 else 1
-                    parts.add("selection of $lines ${plural(lines, "line")}")
+                    parts.add(count("contextLines", lines))
                 }
             }
         }
         val tabs = context.openTabs.size
-        if (tabs > 0) parts.add("$tabs ${plural(tabs, "tab")}")
+        if (tabs > 0) parts.add(count("contextTabs", tabs))
         val problems = context.diagnostics.size
-        if (problems > 0) parts.add("$problems ${plural(problems, "problem")}")
+        if (problems > 0) parts.add(count("contextProblems", problems))
         return if (parts.isEmpty()) EMPTY else parts.joinToString(" · ")
     }
 
-    private fun plural(n: Int, word: String) = if (n == 1) word else word + "s"
+    /** "Tabs: 3" and not "3 tabs": languages differ in how many plural forms they have. */
+    private fun count(key: String, n: Int) = Messages.text(key, "count" to n.toString())
 }

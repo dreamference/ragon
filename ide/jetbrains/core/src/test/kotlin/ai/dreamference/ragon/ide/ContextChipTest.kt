@@ -11,7 +11,7 @@ class ContextChipTest {
     @Test fun theChipNamesTheFileTheSelectionAndTheTabs() {
         val active = ActiveFile(file("a.kt"), Range(pos(2, 0), pos(4, 3)), "x")
         val ctx = IdeContext(active, listOf(file("a.kt"), file("b.kt")), emptyList())
-        assertEquals("a.kt · selection of 3 lines · 2 tabs", ContextChip.describe(ctx))
+        assertEquals("a.kt · Selected lines: 3 · Tabs: 2", ContextChip.describe(ctx))
     }
 
     @Test fun labelDisplaysTheFilenameLiterally() {
@@ -24,19 +24,19 @@ class ContextChipTest {
 
     @Test fun exclusiveEndAtStartOfNextLineCountsOneLine() {
         val active = ActiveFile(file("a.kt"), Range(pos(2, 0), pos(3, 0)), "x\n")
-        assertEquals("a.kt · selection of 1 line", ContextChip.describe(IdeContext(active)))
+        assertEquals("a.kt · Selected lines: 1", ContextChip.describe(IdeContext(active)))
     }
 
-    @Test fun anEmptySelectionAndOneTabReadSingular() {
+    @Test fun anEmptySelectionIsNotNamed() {
         val active = ActiveFile(file("a.kt"), Range(pos(1, 1), pos(1, 1)), "")
-        assertEquals("a.kt · 1 tab", ContextChip.describe(IdeContext(active, listOf(file("a.kt")))))
+        assertEquals("a.kt · Tabs: 1", ContextChip.describe(IdeContext(active, listOf(file("a.kt")))))
     }
 
     @Test fun manySelectionsAndProblemsAreCounted() {
         val r = Range(pos(0, 0), pos(0, 2))
         val active = ActiveFile(file("a.kt"), r, "ab", listOf(r, Range(pos(3, 0), pos(3, 1))))
         val d = DiagnosticLine("a.kt", 0, 0, Severity.ERROR, "s", "m")
-        assertEquals("a.kt · 2 selections · 1 problem", ContextChip.describe(IdeContext(active, emptyList(), listOf(d))))
+        assertEquals("a.kt · Selections: 2 · Problems: 1", ContextChip.describe(IdeContext(active, emptyList(), listOf(d))))
     }
 
     @Test fun nothingToShowSaysSo() {

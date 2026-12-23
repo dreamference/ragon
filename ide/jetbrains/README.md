@@ -82,3 +82,9 @@ app-server. Undo uses an IDE write command and skips files it cannot restore saf
 With the same setting on, each message carries the active file, the selection, the open tabs and
 the errors and warnings the IDE shows. The line above the message box says what will be sent.
 Clear "Editor context" to send only the text you type; the plugin then reads nothing from the editor.
+
+## Languages (IE-9)
+
+Every string the plugin shows is in `core/src/main/resources/ai/dreamference/ragon/ide/i18n/<code>.json`, one file per language of the site (20), `en` the base, read through `Messages`. `MessagesTest` checks that each file has every key, no other, no blank or untranslated value and the same `{placeholders}` as English, that the language set is the site's, and that no visible text is written in the code. `germanMessagesTest` runs the panel's texts in a German JVM. The language follows the system language Java reports, because the IDEs have language packs for only a few of the 20; a missing key falls back to English.
+
+A locale maps to its language by the first part of its tag, so `zh-TW` and `zh-Hant` show Simplified Chinese (the site has one Chinese language).

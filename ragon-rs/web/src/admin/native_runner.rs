@@ -55,16 +55,24 @@ const RUNTIME_ROOT_ACTIONS: &[&str] = &[
     "host.root-helper.install",
     "host.root-helper.remove",
 ];
-const LAB_SWITCHES: &[(&str, &str, &str)] = &[
+const LAB_SWITCHES: &[(&str, &str, &str, &str)] = &[
     (
         "dflash2",
+        "labs",
         "Enable DFlash-2 speculative attention kernel when supported.",
         "Set switch off and restart the model server.",
     ),
     (
         "kv_fp8",
+        "labs",
         "Store KV cache pages in FP8 precision.",
         "Set switch off and restart the model server.",
+    ),
+    (
+        "shared_throttle",
+        "accounts",
+        "Use the same password throttle for every sign-in client on the primary.",
+        "Switch it off here and restart the primary accounts service.",
     ),
 ];
 const ALERT_KINDS: &[(&str, &str)] = &[
@@ -496,7 +504,7 @@ fn default_lists(home: &Path) -> AdminLists {
     }
     lists.insert(
         "labs.list".into(),
-        LAB_SWITCHES.iter().map(|(name, _, _)| (*name).into()).collect(),
+        LAB_SWITCHES.iter().map(|(name, _, _, _)| (*name).into()).collect(),
     );
     lists.insert(
         "cert.list".into(),
@@ -1259,14 +1267,15 @@ fn action_airgap_set(home: &Path, inputs: &Value) -> Value {
 fn action_labs_list(home: &Path) -> Value {
     let table = std::fs::read_to_string(user_config_path(home))
         .ok()
-        .and_then(|t| t.parse::<toml::Table>().ok())
+        .and_then(|t| t.trim_start_matches('\u{feff}').parse::<toml::Table>().ok())
         .unwrap_or_default();
-    let labs = table.get("labs").and_then(toml::Value::as_table);
     let switches: Vec<Value> = LAB_SWITCHES
         .iter()
-        .map(|(name, effect, rollback)| {
-            let on = labs
-                .and_then(|l| l.get(*name))
+        .map(|(name, section, effect, rollback)| {
+            let on = table
+                .get(*section)
+                .and_then(toml::Value::as_table)
+                .and_then(|settings| settings.get(*name))
                 .and_then(toml::Value::as_bool)
                 .unwrap_or(false);
             json!({
@@ -1290,20 +1299,26 @@ fn action_labs_set(home: &Path, inputs: &Value) -> Value {
     let Some(on) = inputs.get("on").and_then(Value::as_bool) else {
         return refused("Boolean `on` is required.", "inputs");
     };
-    if !LAB_SWITCHES.iter().any(|(known, _, _)| *known == name) {
+    let Some((_, section, _, _)) = LAB_SWITCHES.iter().find(|(known, _, _, _)| *known == name)
+    else {
         return refused("Unknown switch.", "inputs");
-    }
+    };
     let path = user_config_path(home);
-    let mut table = std::fs::read_to_string(&path)
-        .ok()
-        .and_then(|t| t.parse::<toml::Table>().ok())
-        .unwrap_or_default();
-    let labs = table
-        .entry("labs")
+    let mut table = match std::fs::read_to_string(&path) {
+        Ok(text) => match text.trim_start_matches('\u{feff}').parse::<toml::Table>() {
+            Ok(table) => table,
+            Err(_) => return refused("Could not read settings.", "config_unwritable"),
+        },
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => toml::Table::new(),
+        Err(_) => return refused("Could not read settings.", "config_unwritable"),
+    };
+    let settings = table
+        .entry(*section)
         .or_insert_with(|| toml::Value::Table(toml::Table::new()));
-    if let Some(sub) = labs.as_table_mut() {
-        sub.insert(name.to_string(), toml::Value::Boolean(on));
-    }
+    let Some(settings) = settings.as_table_mut() else {
+        return refused("The switch settings must be a table.", "config_unwritable");
+    };
+    settings.insert(name.to_string(), toml::Value::Boolean(on));
     let Ok(rendered) = toml::to_string(&table) else {
         return refused("Could not save switch.", "config_unwritable");
     };
@@ -2783,6 +2798,33 @@ mod tests {
                     "{plat}: {action} must be ready, not greyed"
                 );
             }
+        }
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn shared_throttle_is_listed_and_written_to_accounts() {
+        let home = temp_home("shared-throttle");
+        let path = user_config_path(&home);
+        atomic_write_bytes(&path, b"[accounts]\nother = true\n").unwrap();
+        let listed = || {
+            let result = action_labs_list(&home);
+            result["fields"]["switches"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|switch| switch["name"] == "shared_throttle")
+                .unwrap()["on"]
+                .clone()
+        };
+        assert_eq!(listed(), false);
+        for on in [true, false] {
+            let inputs = json!({ "switch": "shared_throttle", "on": on });
+            assert_eq!(action_labs_set(&home, &inputs)["ok"], true);
+            assert_eq!(listed(), on);
+            let settings: toml::Table = std::fs::read_to_string(&path).unwrap().parse().unwrap();
+            assert_eq!(settings["accounts"]["shared_throttle"].as_bool(), Some(on));
+            assert_eq!(settings["accounts"]["other"].as_bool(), Some(true));
         }
         let _ = std::fs::remove_dir_all(&home);
     }

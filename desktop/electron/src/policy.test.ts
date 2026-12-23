@@ -23,6 +23,7 @@ interface Case {
   repoThreads?: Record<string, string>;
   repoFullAccess?: string[];
   bridge?: boolean;
+  profile?: "answers";
   automations?: "on" | "off";
   workspaceSandbox?: Partial<WorkspaceSandbox>;
 }
@@ -68,17 +69,23 @@ describe("the policy", () => {
     let repoThreads = new Map<string, string>();
     let repoFullAccess = new Set<string>();
     let bridge = false;
+    let answersOnly = false;
     let automationsOn = true;
     let workspace: WorkspaceSandbox = { networkAccess: false, writableRoots: [], excludeTmpdirEnvVar: false, excludeSlashTmp: false };
     const stub: PromptSource = {
       composed: (name) => `PROMPT:${name}`,
-      newScratchFolder: () => `SCRATCH/${++made}`,
-      scratchFolderOf: (thread) => (thread.startsWith("ask-") || thread.startsWith("chat-") ? `ASK/${thread}` : null),
+      newScratchFolder: (prefix) => {
+        expect(prefix).toBe(answersOnly ? POLICY.answersOnly.folder : undefined);
+        return `SCRATCH/${++made}`;
+      },
+      scratchFolderOf: (thread) => (thread.startsWith("ask-") || thread.startsWith("chat-") || thread.startsWith("answers-") ? `ASK/${thread}` : null),
       airgappedOn: () => on,
       repoCheckout: (cwd) => repoCheckouts.get(cwd) ?? null,
       repoThreadCwd: (threadId) => repoThreads.get(threadId) ?? null,
       repoThreadFullAccess: (threadId) => repoFullAccess.has(threadId),
       isBridge: () => bridge,
+      isAnswersOnly: () => answersOnly,
+      ownsAnswersThread: thread => thread === "answers-1",
       workspaceSandbox: () => workspace,
       workFolder: (cwd) => cwd.startsWith("WORK/"),
       automationsEnabled: () => automationsOn,
@@ -92,6 +99,7 @@ describe("the policy", () => {
       repoThreads = new Map(Object.entries(testCase.repoThreads ?? {}));
       repoFullAccess = new Set(testCase.repoFullAccess ?? []);
       bridge = Boolean(testCase.bridge);
+      answersOnly = testCase.profile === "answers";
       // The user's workspace sandbox (`workspaceSandbox`), no network and no extra roots when absent.
       workspace = { networkAccess: false, writableRoots: [], excludeTmpdirEnvVar: false, excludeSlashTmp: false, ...testCase.workspaceSandbox };
       const pending = new Set(testCase.pending ?? []);
@@ -232,6 +240,26 @@ describe("the policy", () => {
     // An import loses its plugins at on; a notification is never vetted by level, whatever its name.
     expect(levelMatters({ id: 1, method: POLICY.importRequest, params: {} })).toBe(true);
     expect(levelMatters({ method: "thread/start", params: {} })).toBe(false);
+  });
+});
+
+describe("the answers-only profile (answersOnly, GR-9)", () => {
+  const file = JSON.parse(fs.readFileSync(path.join(WEB, "policy.json"), "utf8"));
+  it.each(["ASK/answers-1", String.raw`C:\Ask\answers-1`])("recognizes an owned answers-only folder at %s", (folder) => {
+    const prompts = { ...PLAIN, isAnswersOnly: () => true, ownsAnswersThread: () => true, scratchFolderOf: () => folder };
+    const message = { id: 1, method: "thread/name/set", params: { threadId: "thread-1", name: "question" } };
+    expect(vetOutgoing(message, new Set(), prompts)).toEqual(message);
+  });
+
+  it("is required, and narrower than a phone bridge", () => {
+    expect(() => parsePolicy({ ...file, answersOnly: undefined })).toThrow(/answersOnly/);
+    for (const tool of ["shell_tool", "unified_exec", "js_repl", "code_mode", "view_image", "apply_patch_freeform", "plugins", "memories", "apps"]) {
+      expect(POLICY.answersOnly.threadConfig[`features.${tool}`], tool).toBe(false);
+    }
+    for (const never of ["thread/resume", "thread/turns/list", "turn/steer", "thread/shellCommand", "command/exec", "fs/readFile"]) {
+      expect(POLICY.answersOnly.allowedRequests.has(never), never).toBe(false);
+    }
+    expect(() => parsePolicy({ ...file, answersOnly: { ...file.answersOnly, allowedRequests: [...file.answersOnly.allowedRequests, "command/exec"] } })).toThrow(/answers-only/);
   });
 });
 

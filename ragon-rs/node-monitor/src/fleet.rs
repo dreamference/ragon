@@ -1021,16 +1021,18 @@ mod tests {
     }
 
     impl SlowWave {
-        fn timeout(&self, clock: &AtomicU64, timeout: Duration) {
+        /// Every read of the wave starts before the clock moves. Only the silent peers wait for
+        /// it. The limit is real time for a slow machine; a passing test never waits that long.
+        fn read(&self, clock: &AtomicU64, timeout: Duration, answers: bool) {
             let mut arrived = self.arrived.lock().unwrap();
             *arrived += 1;
             if *arrived == self.peers {
                 clock.fetch_add(timeout.as_millis() as u64, Ordering::Relaxed);
                 self.ready.notify_all();
-            } else {
+            } else if !answers {
                 let (_arrived, result) = self
                     .ready
-                    .wait_timeout_while(arrived, Duration::from_secs(2), |count| {
+                    .wait_timeout_while(arrived, Duration::from_secs(60), |count| {
                         *count < self.peers
                     })
                     .unwrap();
@@ -1098,13 +1100,11 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push((self.now().as_secs(), address, path.to_owned()));
-            if path == "/v1/models"
-                && !self.slow_waves.is_empty()
-                && !self.answering.contains_key(&address)
-            {
+            if path == "/v1/models" && !self.slow_waves.is_empty() {
                 let offset = usize::from(address.port() - 8100);
                 let wave = (offset / 100) * 4 + (offset % 100) / PROBE_WORKERS;
-                self.slow_waves[wave].timeout(&self.clock, timeout);
+                let answers = self.answering.contains_key(&address);
+                self.slow_waves[wave].read(&self.clock, timeout, answers);
             }
             let peer = self
                 .answering
@@ -1766,7 +1766,7 @@ mod tests {
             })
             .collect();
         waves.push(SlowWave {
-            peers: PROBE_WORKERS - 1,
+            peers: PROBE_WORKERS,
             arrived: Mutex::new(0),
             ready: Condvar::new(),
         });

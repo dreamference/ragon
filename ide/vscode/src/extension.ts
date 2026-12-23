@@ -63,6 +63,9 @@ interface WebviewSurface {
   onDidDispose?(listener: () => unknown): vscode.Disposable;
 }
 
+/** Where the editor keeps the panel's own preferences: its global state, on this machine. */
+const PREFS_KEY = "ragon.prefs";
+
 const activeSessions = new Set<vscode.Disposable>();
 const waitingSessions = new Set<ApprovalSession>();
 
@@ -110,6 +113,7 @@ function attachSurface(
   documents: DiffDocuments | null,
   onDisposed?: () => void,
   ownVersion?: string,
+  prefs?: vscode.Memento,
 ): vscode.Disposable {
   fill(surface.webview, extensionUri);
 
@@ -330,6 +334,14 @@ function attachSurface(
         case "work/target":
           ensureAuthWatch();
           return { cwd: workspaceFolder(), thread: null };
+        case "prefs/read":
+          return prefs?.get(PREFS_KEY) ?? {};
+        case "prefs/write": {
+          if (!isRecord(message.values)) throw new Error("prefs/write carries the changed values");
+          const next = { ...prefs?.get<Record<string, unknown>>(PREFS_KEY), ...message.values };
+          await prefs?.update(PREFS_KEY, next);
+          return next;
+        }
         case "work/airgapped": {
           if (message.thread !== undefined && message.thread !== null && typeof message.thread !== "string") {
             throw new Error("thread must be a string or null");
@@ -491,7 +503,7 @@ export function activate(context: vscode.ExtensionContext, options: ExtensionOpt
       }
       viewSession = attachSurface(view, context.extensionUri, options, documents, () => {
         viewSession = null;
-      }, ownVersion);
+      }, ownVersion, context.globalState);
     },
   };
 
@@ -509,7 +521,7 @@ export function activate(context: vscode.ExtensionContext, options: ExtensionOpt
     }
     const tabSession = attachSurface(panel, context.extensionUri, options, documents, () => {
       tabSessions.delete(tabSession);
-    }, ownVersion);
+    }, ownVersion, context.globalState);
     tabSessions.add(tabSession);
   });
 

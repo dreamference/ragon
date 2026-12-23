@@ -103,7 +103,7 @@ import { CloudTaskView } from "./CloudTaskView";
 import { ApprovalStrip } from "./ApprovalStrip";
 import { ChatMenu } from "./ChatMenu";
 import { chatMenuEntries } from "./chatMenuItems";
-import { blocks, stepsLabel, workBlocks, workedFor, type Block } from "./steps";
+import { blocks, isResult, stepsLabel, workBlocks, workedFor, type Block } from "./steps";
 import { PositionRail } from "./PositionRail";
 import { deskFeatures, fileChangePaths, plainApproval } from "./desk-approvals";
 import { commandChoices, FILE_CHOICES, phoneChoices } from "./approvals";
@@ -181,12 +181,24 @@ const ASKED = new Set<ServerRequest["method"]>([
 type View = "ask" | "work";
 
 const HOST = bridge.host();
+/** The editor's panel shows Work alone (IDE_EXTENSION §3.3): no rail, no Ask, no Settings, Scheduled or Customize. */
+const IN_EDITOR = HOST === "ide";
 /** Whether `[features] desktop_review_settings` is on: Command review is the desktop app's alone. */
 const reviewSettingsOn = (config: Record<string, unknown> | null): boolean =>
   HOST === "electron" && (config?.features as Record<string, unknown> | undefined)?.desktop_review_settings === true;
 
 function initialView(): View {
-  return typeof location !== "undefined" && (location.hash === "#work" || location.hash.startsWith("#popout=") || location.hash.startsWith("#pane=")) ? "work" : "ask";
+  return IN_EDITOR || typeof location !== "undefined" && (location.hash === "#work" || location.hash.startsWith("#popout=") || location.hash.startsWith("#pane=")) ? "work" : "ask";
+}
+
+/** The state of a page the editor's panel does not have: there, opening it says where it is instead. */
+function useAppPage<T>(closed: T, say: { readonly current: (words: string) => void }): [T, (next: T | ((now: T) => T)) => void] {
+  const [page, setPage] = useState<T>(closed);
+  const open = useCallback((next: T | ((now: T) => T)) => {
+    if (!IN_EDITOR) return setPage(next);
+    if ((typeof next === "function" ? (next as (now: T) => T)(closed) : next) !== closed) say.current("That page is in the Ragon app.");
+  }, [closed, say]);
+  return [page, open];
 }
 
 /** A pop-out window's thread (`#popout=<id>`, DESKTOP_PARITY §2.1): that thread alone, no sidebar. */
@@ -390,7 +402,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const [picker, setPicker] = useState<"closed" | "open" | "recent">("closed");
   const [skills, setSkills] = useState<Record<string, SkillMetadata[]>>({});
   const [info, setInfo] = useState<Info | null>(null);
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const sayRef = useRef<(words: string) => void>(() => {});
+  const [settingsOpen, setSettingsOpen] = useAppPage(false, sayRef);
   const [settingsPage, changeSettingsPage] = useState<SettingsPage>("general");
   const [connection, setConnection] = useState<bridge.LinkTarget["connection"]>();
   const setSettingsPage = useCallback((page: SettingsPage) => {
@@ -439,8 +452,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   /** Threads in Plan mode (§2.3); "" stands for the next new thread. */
   const [planning, setPlanning] = useState<Set<string>>(new Set());
   const [planAvailable, setPlanAvailable] = useState(false);
-  const [extensions, setExtensions] = useState<ExtensionsTab | null>(null);
-  const [scheduledOpen, setScheduledOpen] = useState(false);
+  const [extensions, setExtensions] = useAppPage<ExtensionsTab | null>(null, sayRef);
+  const [scheduledOpen, setScheduledOpen] = useAppPage(false, sayRef);
   /** Where an open page draws its own sidebar (PageSide.tsx). */
   const [pageSide, setPageSide] = useState<HTMLElement | null>(null);
   const [userConfig, setUserConfig] = useState<Record<string, unknown> | null>(null);
@@ -600,14 +613,16 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const [dictation, setDictation] = useState<"idle" | "recording" | "transcribing">("idle");
   const canDictate = useMemo(() => bridge.canRecord(), []);
   const notice = useCallback((error: unknown) => dispatch({ type: "notice", message: error instanceof Error ? error.message : String(error) }), []);
+  sayRef.current = notice;
   /** Shows Ask or Work: the view buttons, and in the app its menu. */
   const showView = useCallback((next: View) => {
+    if (IN_EDITOR && next !== "work") return notice("Ask is in the Ragon app.");
     if (typeof window !== "undefined" && readAdminRoute(adminLocation())) navigateAdmin(null);
     setView(next);
     setSearch("");
     dispatch({ type: "select", threadId: null });
     if (typeof window !== "undefined") window.history.replaceState(null, "", next === "work" ? "#work" : "#");
-  }, []);
+  }, [notice]);
   /** Preselected `<org>/<repo>` from `?open=repo:<org>/<repo>` (CHAT_REPOS §12.4 G3/G4). */
   const [selectedRepo, setSelectedRepo] = useState<string | null>(null);
   const [reposOpen, setReposOpen] = useState(false);
@@ -2643,6 +2658,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
    * told of it, and of its exit, which the server answers to this window alone.
    */
   const openTerminal = (title = "Terminal", script: string | null = null, place: Prefs["terminalPlace"] = prefsRef.current.terminalPlace) => {
+    if (IN_EDITOR) return notice("Use the editor's own terminal.");
     const cwd = workFolder ?? (view === "work" ? newCwd.trim() || null : null);
     if (!cwd) return notice("Open a chat in a project, or name a project folder, to open a terminal there.");
     const session = hub.start({ threadId: selected?.thread.id ?? null, cwd, profile, shell: prefs.terminalShell, size: { rows: 24, cols: 100 }, title, script },
@@ -3553,7 +3569,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       bridge.contextMenu(event.clientX, event.clientY, editable, window.getSelection()?.toString() ?? "").catch(() => {});
     }}>
       <aside className="sidebar" aria-label={desktopText("chats")}>
-        <SpaceRail spaces={spaces} pinned={prefs.pinnedSpaces} homeActive={!scheduledOpen && extensions === null && !activityOpen} scheduledActive={scheduledOpen} customizeActive={!scheduledOpen && extensions !== null}
+        {IN_EDITOR ? null : <SpaceRail spaces={spaces} pinned={prefs.pinnedSpaces} homeActive={!scheduledOpen && extensions === null && !activityOpen} scheduledActive={scheduledOpen} customizeActive={!scheduledOpen && extensions !== null}
           onPin={(id) => updatePrefs({ pinnedSpaces: prefs.pinnedSpaces.includes(id) ? prefs.pinnedSpaces.filter((entry) => entry !== id) : [...prefs.pinnedSpaces, id] })}
           onHome={goHome} onScheduled={() => openSpace("scheduled")} onCustomize={() => openSpace("customize")} scheduledBadge={nightUnseen}
           avatar={POPOUT ? null : (
@@ -3564,11 +3580,11 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
               onSettings={() => setSettingsOpen(true)} onShortcuts={commands.shortcuts} busy={signingOut} shownTheme={shownTheme} onToggleTheme={toggleTheme}
               onWhatsNew={() => window.open(`${DOCS_URL}releases/release-notes/`, "_blank", "noopener")} onGuide={() => window.open(DOCS_URL, "_blank", "noopener")}
               onLogOut={account && accountFace.kind === "signedIn" ? signOutNow : null} />
-          )} />
+          )} />}
         {pageOpen ? <div className="sidebar-body" ref={setPageSide} /> : null}
         <div className="sidebar-body" hidden={pageOpen}>
         <div className="sidebar-header">
-          <AskWorkSwitch view={view} onPick={showView} keys={{ ask: shortcutLabel("viewAsk"), work: shortcutLabel("viewWork") }} />
+          {IN_EDITOR ? null : <AskWorkSwitch view={view} onPick={showView} keys={{ ask: shortcutLabel("viewAsk"), work: shortcutLabel("viewWork") }} />}
           {canOpenAdmin ? <button className="admin-enter" onClick={() => selectMode("admin")}>{sharedText("mode.admin")}</button> : null}
           <span className="spacer" />
           <TipButton label={desktopText(activitySide ? "hideActivity" : "viewActivity")} keys={shortcutLabel("activityView")} pressed={activitySide} icon="bell" className="bell-button" onClick={commands.activityView} />
@@ -4525,15 +4541,17 @@ export function Turn(props: { turn: TurnView; plain?: boolean; last: boolean; on
     ];
   };
   const idOf = (block: Block) => (block.kind === "steps" ? block.id : block.item.id);
-  const under = all.filter((block) => work.has(idOf(block))).flatMap(drawn);
-  const row = !worked ? null : under.length ? (
+  const under = all.filter((block) => work.has(idOf(block)));
+  // Folded, the files and pictures the turn made stay in view; with nothing else to fold the row is a line.
+  const made = under.filter(isResult).flatMap(drawn);
+  const row = !worked ? null : under.some((block) => !isResult(block) && drawn(block).some(Boolean)) ? (
     <button key="worked" type="button" className="worked-for" aria-expanded={workOpen} onClick={() => setChoice(!workOpen)}>
       <span>{worked}</span><Icon name={workOpen ? "chevronDown" : "chevronRight"} size={14} />
     </button>
   ) : <div key="worked" className="worked-for">{worked}</div>;
   const shown = all.flatMap((block) => {
     if (work.has(idOf(block))) return [];
-    return lastReply && idOf(block) === lastReply.id ? [row, ...(workOpen ? under : []), ...drawn(block)] : drawn(block);
+    return lastReply && idOf(block) === lastReply.id ? [row, ...(workOpen ? under.flatMap(drawn) : made), ...drawn(block)] : drawn(block);
   });
   return (
     <section className={`turn turn-${turn.status}`}>

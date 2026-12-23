@@ -50,6 +50,31 @@ describe("the Worked for row", () => {
     expect(host.querySelector(".item.steps")).toBeNull();
   });
 
+  it("keeps what the turn made in view when it is folded, each thing once and in its order", async () => {
+    const edited = { type: "fileChange", id: "f", status: "completed", changes: [{ path: "src/parser.ts", kind: { type: "update", move_path: null }, diff: "@@ -1 +1 @@\n-a\n+b" }] };
+    const picture = { type: "imageGeneration", id: "i", status: "completed", revisedPrompt: "a red fox", result: "", savedPath: "/tmp/fox.png" };
+    const plan = { type: "plan", id: "p", text: "First the lexer" };
+    const review = { type: "exitedReviewMode", id: "v", review: "One bug found" };
+    await show([asked, ran, edited, { ...ran, id: "c2" }, picture, plan, review, answer], "collapsed");
+    expect(row()?.tagName).toBe("BUTTON");
+    expect(row()?.getAttribute("aria-expanded")).toBe("false");
+    expect(host.querySelector(".item.steps")).toBeNull();
+    const made = () => [...host.querySelectorAll(".item.files, .item.tool, .item.plan, .item.review-result")].map((item) => item.className.split(" ").slice(1, 2)[0]);
+    expect(made()).toEqual(["files", "tool", "plan", "agent"]);
+    expect(host.querySelector(".item.files")?.textContent).toContain("src/parser.ts");
+    expect(row()?.nextElementSibling?.matches(".item.files")).toBe(true);
+    await act(async () => row()!.click());
+    expect(host.querySelectorAll(".item.steps")).toHaveLength(2);
+    expect(made()).toHaveLength(4);
+    expect(row()?.nextElementSibling?.matches(".item.steps")).toBe(true);
+  });
+
+  it("is a line where everything the turn did stays in view", async () => {
+    await show([asked, { type: "fileChange", id: "f", status: "completed", changes: [{ path: "a.md", kind: { type: "add" }, diff: "x" }] }, answer], "collapsed");
+    expect(row()?.tagName).toBe("DIV");
+    expect(host.querySelector(".item.files")?.textContent).toContain("a.md");
+  });
+
   it("is a line, not a button, over an answer without work, and absent while the turn runs", async () => {
     await show([asked, answer]);
     expect(row()?.tagName).toBe("DIV");

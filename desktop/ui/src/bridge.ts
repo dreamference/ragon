@@ -1030,8 +1030,9 @@ export async function transcribe(recording: Blob): Promise<string> {
   return answer.text;
 }
 
-/** Whether this page can record: a secure context (the app, or `ragon web` on this machine) with a microphone API. */
+/** Whether this page can record: a secure context (the app, or `ragon web` on this machine) with a microphone API. Never in the editor (`transcribe`). */
 export function canRecord(): boolean {
+  if (host() === "ide") return false;
   return typeof window !== "undefined" && window.isSecureContext === true
     && typeof navigator !== "undefined" && typeof navigator.mediaDevices?.getUserMedia === "function"
     && typeof MediaRecorder !== "undefined";

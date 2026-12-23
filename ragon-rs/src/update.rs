@@ -396,6 +396,11 @@ pub(crate) fn hex_sha256(bytes: &[u8]) -> String {
 /// repository name taken over by someone else, would otherwise collect the user's GitHub token.
 const GITHUB_API: &str = "https://api.github.com/";
 
+/// Env var naming a loopback stand-in for GitHub's release API; read only in a `standin-release`
+/// test build (the Admin "Update this node" drill, tests/test_admin_update_real_binary.py).
+#[cfg(feature = "standin-release")]
+pub const STANDIN_API_ENV: &str = "RAGON_STANDIN_RELEASE_API";
+
 /// Whether a request to `url` may carry the token.
 pub(crate) fn sends_token(url: &str) -> bool {
     url.starts_with(GITHUB_API)
@@ -407,12 +412,37 @@ thread_local! {
 }
 
 /// Release metadata for the updater and sibling repair. The installer has its own API setting.
+/// Always `GITHUB_API` in a release build; in a `standin-release` build, a loopback
+/// `http://127.0.0.1:<port>/` named by `STANDIN_API_ENV`. The token is still sent to `GITHUB_API`
+/// only (`sends_token`), never to the stand-in.
 fn api_base() -> String {
     #[cfg(test)]
     if let Some(base) = TEST_RELEASE_API.with(|base| base.borrow().clone()) {
         return base;
     }
+    #[cfg(feature = "standin-release")]
+    if let Some(base) = std::env::var(STANDIN_API_ENV).ok().and_then(|value| loopback_origin(&value)) {
+        return base;
+    }
     GITHUB_API.to_string()
+}
+
+/// `value` as `http://127.0.0.1:<port>/`, when it is exactly a loopback origin: the parsed URL is
+/// checked, since `http://127.0.0.1:80@elsewhere/` starts like one and names another host.
+#[cfg(any(test, feature = "standin-release"))]
+fn loopback_origin(value: &str) -> Option<String> {
+    let url = reqwest::Url::parse(value).ok()?;
+    let origin_only = url.scheme() == "http"
+        && url.host_str() == Some("127.0.0.1")
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.path() == "/"
+        && url.query().is_none()
+        && url.fragment().is_none();
+    if !origin_only {
+        return None;
+    }
+    Some(format!("http://127.0.0.1:{}/", url.port()?))
 }
 
 /// The token to send, if any. `GH_TOKEN` and `GITHUB_TOKEN` are used when set; the token of a
@@ -2166,6 +2196,24 @@ pub fn sweep_old_in(dir: &Path) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_stand_in_release_api_is_only_a_loopback_origin() {
+        let origin = Some("http://127.0.0.1:4100/".to_string());
+        assert_eq!(super::loopback_origin("http://127.0.0.1:4100"), origin);
+        assert_eq!(super::loopback_origin("http://127.0.0.1:4100/"), origin);
+        for other in [
+            "http://127.0.0.1:80@example.invalid/",
+            "http://user@127.0.0.1:4100/",
+            "http://127.0.0.1.example.invalid:4100/",
+            "https://127.0.0.1:4100/",
+            "http://127.0.0.1/",
+            "http://127.0.0.1:4100/path",
+            "http://127.0.0.1:4100/?q=1",
+        ] {
+            assert_eq!(super::loopback_origin(other), None, "{other}");
+        }
+    }
+
     use super::*;
 
     #[test]

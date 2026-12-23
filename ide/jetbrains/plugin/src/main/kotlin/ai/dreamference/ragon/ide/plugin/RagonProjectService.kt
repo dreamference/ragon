@@ -1,7 +1,9 @@
 package ai.dreamference.ragon.ide.plugin
 
 import ai.dreamference.ragon.ide.AppServerSession
+import ai.dreamference.ragon.ide.ApprovalText
 import ai.dreamference.ragon.ide.Json
+import ai.dreamference.ragon.ide.Messages as M
 import ai.dreamference.ragon.ide.refusal
 import ai.dreamference.ragon.ide.AnswerResult
 import ai.dreamference.ragon.ide.ApprovalCoordinator
@@ -110,7 +112,7 @@ class RagonProjectService(private val project: Project) : Disposable {
     }
 
     fun answerApproval(coordinator: ApprovalCoordinator, approval: PendingApproval, decision: String): String? {
-        if (coordinator !== approvals) return "The approval belongs to a previous session"
+        if (coordinator !== approvals) return M.text("staleSession")
         val result = when (approval.kind) {
             ApprovalKind.FILE_CHANGE -> coordinator.answerFileChange(approval, decision)
             ApprovalKind.COMMAND -> coordinator.answerCommand(
@@ -119,7 +121,7 @@ class RagonProjectService(private val project: Project) : Disposable {
         }
         return when (result) {
             is AnswerResult.Won -> null
-            is AnswerResult.Lost -> result.message ?: result.reason
+            is AnswerResult.Lost -> ApprovalText.refusal(result)
         }
     }
 
@@ -128,7 +130,7 @@ class RagonProjectService(private val project: Project) : Disposable {
         return DiffOpener.open(project, coordinator, threadId, itemId, isCurrent = { coordinator === approvals }) { decision, preview ->
             if (coordinator === approvals) {
                 val result = coordinator.answerFromDiff(preview, decision)
-                if (result is AnswerResult.Lost) log(result.message ?: result.reason)
+                if (result is AnswerResult.Lost) log(ApprovalText.refusal(result))
             }
         }
     }
@@ -144,7 +146,7 @@ class RagonProjectService(private val project: Project) : Disposable {
 
     /** Sends one message to this initialized bridge child, starting its thread on the first send. Called off the UI thread. */
     fun submit(text: String, context: IdeContext?): Map<String, Any?>? {
-        val ix4c = currentIx4c() ?: return refusal("the Ragon session is not ready for a turn")
+        val ix4c = currentIx4c() ?: return refusal(M.text("notReady"))
         return ix4c.conversation.submit(text, context)
     }
 
@@ -164,8 +166,8 @@ class RagonProjectService(private val project: Project) : Disposable {
      * Null when it was written; a message the policy refuses comes back as a line to the panel, not here.
      */
     fun send(message: Any?): Map<String, Any?>? {
-        val s = controller.currentSession() ?: return mapOf("__ragonFailed" to "ragon app-server is not running")
-        if (controller.state !is RagonState.Ready) return mapOf("__ragonFailed" to "ragon app-server is not ready")
+        val s = controller.currentSession() ?: return refusal(M.text("notRunning"))
+        if (controller.state !is RagonState.Ready) return refusal(M.text("notReady"))
         return s.send(message)
     }
 

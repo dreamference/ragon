@@ -31,6 +31,7 @@ interface Case {
   repoThreads?: Record<string, string>;
   repoFullAccess?: string[];
   bridge?: boolean;
+  profile?: "answers";
   workspaceSandbox?: Partial<WorkspaceSandbox>;
 }
 
@@ -90,6 +91,8 @@ describe("the extension's policy", () => {
       workFolder: (cwd) => cwd.startsWith("WORK/"),
     };
     for (testCase of vectors.cases) {
+      // The answers-only profile is a messenger group's link to `ragon web`, never a panel's.
+      if (testCase.profile === "answers") continue;
       expect(["off", "on"], testCase.name).toContain(testCase.airgapped ?? "off");
       expect(["off", "on"], testCase.name).toContain(testCase.automations ?? "on");
       const filter = waitingOn(testCase.pending ?? []);

@@ -1,8 +1,9 @@
 import { askCatalogueFormIsTarget } from "../../production";
 import { askAnchor } from "../../ask/anchors";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Confirmation, FieldFrame, Once, describedBy, fieldHint, fieldProblem, keepsDraft, numberInput, submit } from "../../ActionForm";
+import { Confirmation, FieldFrame, NodeCommand, Once, describedBy, fieldHint, fieldProblem, keepsDraft, numberInput, submit } from "../../ActionForm";
 import { Help } from "../../help/Help";
+import { nodeCommand } from "../../nodeCommands";
 import { catalogueText, en, type Area } from "../../english";
 import {
   inputRisk,
@@ -227,7 +228,7 @@ export function TypedActionConfirmation(props: Parameters<typeof Confirmation>[0
   return <Confirmation {...props} verb={catalogueText.confirmTarget(action.label, target)} />;
 }
 
-export function TypedActionCard({ action, node, session, transport, picksOf, openJob, onCompleted, folded }: {
+interface TypedActionCardProps {
   action: Action;
   node: NodeInfo;
   session: Session;
@@ -236,7 +237,15 @@ export function TypedActionCard({ action, node, session, transport, picksOf, ope
   openJob(id: string): void;
   onCompleted?(): void;
   folded?: boolean;
-}) {
+}
+
+export function TypedActionCard(props: TypedActionCardProps) {
+  const command = nodeCommand(props.action);
+  return command === undefined ? <RunnableCard {...props} />
+    : <NodeCommand action={props.action} node={props.node} command={command} />;
+}
+
+function RunnableCard({ action, node, session, transport, picksOf, openJob, onCompleted, folded }: TypedActionCardProps) {
   const [inputs, setInputs] = useState<Inputs>({});
   const [rawLists, setRawLists] = useState<Record<string, string>>({});
   const [pending, setPending] = useState<Request>();

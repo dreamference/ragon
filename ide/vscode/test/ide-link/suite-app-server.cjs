@@ -1,5 +1,5 @@
 const assert = require("node:assert/strict");
-const { execFileSync, spawn } = require("node:child_process");
+const { execFileSync, fork, spawn } = require("node:child_process");
 const fs = require("node:fs");
 const http = require("node:http");
 const net = require("node:net");
@@ -185,15 +185,59 @@ async function drive(workspace, enabled, filename, selected) {
   }
 }
 
-// Tracker #152 (b-ide-02): drive the real VS Code extension host, built ragon launcher and CI mock
-// model (.github/scripts/stub_model_server.py). Verify an answer renders in the webview DOM after a
-// sent message, changing air-gap reaches `ragon airgapped`, and disconnecting app-server fails.
-async function driveRealAppServer(workspace, extension) {
+// Run the DevTools transport in the runner's Node (VS Code 1.96 embeds Node 20).
+function webviewDriver() {
+  const child = fork(path.join(__dirname, "webview-dom.cjs"), [], {
+    execPath: process.env.RAGON_IDE_LINK_NODE,
+    execArgv: [],
+  });
+  const pending = new Map();
+  let next = 1;
+  child.on("message", ({ id, value, error }) => {
+    const waiter = pending.get(id);
+    pending.delete(id);
+    if (error) waiter?.reject(new Error(error));
+    else waiter?.resolve(value);
+  });
+  const fail = error => {
+    for (const waiter of pending.values()) waiter.reject(error);
+    pending.clear();
+  };
+  child.on("error", fail);
+  child.on("exit", code => fail(new Error("webview driver exited with status " + code)));
+  return {
+    evaluate(expression) {
+      const id = next++;
+      return deadline(new Promise((resolve, reject) => {
+        pending.set(id, { resolve, reject });
+        child.send({ id, expression }, error => { if (error) reject(error); });
+      }), "the editor did not respond to a DOM operation").finally(() => pending.delete(id));
+    },
+    close: () => { if (child.connected) child.disconnect(); },
+  };
+}
+
+async function waitForPanel(dom, expression, message, { connected = true, ms = 20000 } = {}) {
+  const end = Date.now() + ms;
+  let shown;
+  while (Date.now() < end) {
+    // App.tsx shows this block when its `ragon app-server` is gone.
+    const state = await dom.evaluate(`({ met: Boolean(${expression}), lost: document.querySelector(".unreachable")?.textContent ?? null,
+      text: document.getElementById("root").innerText.slice(-600) })`);
+    if (connected && state.lost !== null) throw new Error("Ragon app-server disconnected: " + state.lost);
+    if (state.met) return;
+    shown = state.text;
+    await new Promise(resolve => setTimeout(resolve, 80));
+  }
+  throw new Error(message + "; the panel shows:\n" + shown);
+}
+
+// Trackers #152 and #433: open the panel the extension ships and work in it as a user does. Its HTML, policy,
+// bridge and bundle are the ones `npm run build` made.
+async function driveRealAppServer(workspace) {
   const repoRoot = path.resolve(__dirname, "../../../..");
   const stubScript = path.join(repoRoot, ".github", "scripts", "stub_model_server.py");
-  assert.ok(fs.existsSync(stubScript), `missing CI mock model at ${stubScript}`);
-  const panelBundle = process.env.RAGON_IDE_LINK_PANEL_BUNDLE;
-  assert.ok(panelBundle && fs.existsSync(panelBundle), "missing bundled panel-client.js");
+  assert.ok(fs.existsSync(stubScript), "missing CI mock model");
   const ragonBin = process.env.RAGON_IE8_TUI;
   const appHome = fs.mkdtempSync(path.join(process.env.CODEX_HOME, "app-home-"));
   const recordFile = path.join(appHome, "stub-requests.jsonl");
@@ -202,207 +246,128 @@ async function driveRealAppServer(workspace, extension) {
 
   const stub = spawn(pythonBinary(), [stubScript, String(port), "--record", recordFile], {
     cwd: repoRoot,
-    stdio: ["ignore", "ignore", "pipe"],
+    stdio: ["ignore", "ignore", "inherit"],
   });
+  const stubExit = new Promise((resolve, reject) => {
+    stub.once("exit", resolve);
+    stub.once("error", reject);
+  });
+  void stubExit.catch(() => {});
 
-  const prevCodexHome = process.env.CODEX_HOME;
-  const prevVllmHost = process.env.DREAMFERENCE_VLLM_HOST;
-  const prevApiKey = process.env.RAGON_API_KEY;
-  process.env.CODEX_HOME = appHome;
-  process.env.DREAMFERENCE_VLLM_HOST = stubUrl;
-  process.env.RAGON_API_KEY = "fixture";
+  const overrides = { CODEX_HOME: appHome, DREAMFERENCE_VLLM_HOST: stubUrl, RAGON_API_KEY: "fixture" };
+  const oldEnv = Object.fromEntries(Object.keys(overrides).map(key => [key, process.env[key]]));
+  Object.assign(process.env, overrides);
 
-  const origCreatePanel = vscode.window.createWebviewPanel.bind(vscode.window);
-  let capturedPanel = null;
+  const origCreatePanel = vscode.window.createWebviewPanel;
+  let panel;
   vscode.window.createWebviewPanel = function (...args) {
-    const panel = origCreatePanel(...args);
-    capturedPanel = panel;
+    panel = origCreatePanel.apply(this, args);
     return panel;
   };
 
-  let reportSub = null;
+  let dom;
   try {
-    await waitForHttpOk(`${stubUrl}/v1/models`);
-
+    await Promise.race([
+      waitForHttpOk(`${stubUrl}/v1/models`),
+      stubExit.then(code => { throw new Error("CI mock model exited with status " + code); }),
+    ]);
     await vscode.commands.executeCommand("ragon.openInTab");
-    assert.ok(capturedPanel, "ragon.openInTab created a real WebviewPanel");
-    const webview = capturedPanel.webview;
-    assert.ok(webview.html.includes("default-src 'none'"), "extension applied strict CSP");
-    assert.ok(!webview.html.includes("connect-src"), "extension CSP omits connect-src");
+    assert.ok(panel, "ragon.openInTab created a real WebviewPanel");
+    assert.ok(panel.webview.html.includes("default-src 'none'"), "extension applied strict CSP");
+    assert.ok(!panel.webview.html.includes("connect-src"), "extension CSP omits connect-src");
+    dom = webviewDriver();
 
-    const pendingReports = new Map();
-    let readyResolve;
-    const webviewReady = new Promise((resolve) => { readyResolve = resolve; });
-    reportSub = webview.onDidReceiveMessage((raw) => {
-      if (!raw || typeof raw !== "object" || typeof raw.ragonRequest !== "number") return;
-      const msg = raw.message;
-      if (!msg || typeof msg !== "object") return;
-      if (msg.type === "ideLink/ready") {
-        readyResolve(msg);
-      } else if (msg.type === "ideLink/report" && typeof msg.commandId === "number") {
-        const waiter = pendingReports.get(msg.commandId);
-        if (waiter) {
-          pendingReports.delete(msg.commandId);
-          if (msg.ok) waiter.resolve(msg.result);
-          else waiter.reject(new Error(String(msg.error || "panel command failed")));
-        }
-      }
-    });
-
-    const mediaDir = vscode.Uri.joinPath(extension.extensionUri, "media");
-    const scratchMediaDir = vscode.Uri.file(path.dirname(panelBundle));
-    webview.options = {
-      enableScripts: true,
-      localResourceRoots: [mediaDir, scratchMediaDir],
-    };
-    const preloadUri = webview.asWebviewUri(vscode.Uri.joinPath(mediaDir, "preload.js")).toString();
-    const clientUri = webview.asWebviewUri(vscode.Uri.file(panelBundle)).toString();
-    const styleUri = webview.asWebviewUri(vscode.Uri.joinPath(mediaDir, "main.css")).toString();
-    const csp = [
-      "default-src 'none'",
-      `script-src ${webview.cspSource}`,
-      `style-src ${webview.cspSource}`,
-      `font-src ${webview.cspSource}`,
-      `img-src ${webview.cspSource}`,
-    ].join("; ");
-    webview.html = [
-      "<!DOCTYPE html>",
-      '<html lang="en">',
-      "<head>",
-      '<meta charset="utf-8">',
-      `<meta http-equiv="Content-Security-Policy" content="${csp}">`,
-      `<link rel="stylesheet" href="${styleUri}">`,
-      "<title>Ragon</title>",
-      "</head>",
-      `<body><div id="root">Ragon is loading.</div><script src="${preloadUri}"></script><script src="${clientUri}"></script></body>`,
-      "</html>",
-    ].join("\n");
-
-    const ready = await deadline(webviewReady, "real VS Code webview did not finish preload + client boot");
-    assert.equal(ready.host, "ide", "preload exposed window.ragonWindowType === 'ide'");
-
-    let nextCommandId = 1;
-    function sendPanelCommand(action, extra = {}, timeoutMs = 45000) {
-      const commandId = nextCommandId++;
-      const promise = new Promise((resolve, reject) => {
-        pendingReports.set(commandId, { resolve, reject });
-      });
-      webview.postMessage({ ideLinkCommand: commandId, action, ...extra });
-      return deadline(promise, `webview command ${action} timed out`, timeoutMs);
-    }
-
-    const runAirgapCli = () => {
-      const out = execFileSync(ragonBin, ["airgapped", "--json"], {
-        cwd: workspace,
-        env: { ...process.env, CODEX_HOME: appHome },
-        encoding: "utf8",
-        timeout: 10000,
-      });
-      return JSON.parse(out.trim());
-    };
-
-    // 1. Connect the panel to the real built `ragon app-server`.
-    const connected = await sendPanelCommand("connect");
-    assert.equal(connected.started.started, true, "work/start spawned the real ragon app-server");
-    assert.equal(connected.snapshot.serverStatus, "ready");
-    assert.equal(connected.snapshot.serverExits, 0);
-
-    // Optional negative-control hook: disconnect app-server before sending a turn to prove the suite fails.
-    if (process.env.RAGON_IDE_LINK_SIMULATE_DISCONNECT === "1") {
-      const pids = findChildAppServerPids(ragonBin, appHome);
-      for (const pid of pids) {
-        try { process.kill(pid, "SIGKILL"); } catch {}
-      }
-      await new Promise((r) => setTimeout(r, 150));
-    }
-
-    // 2. Send a user message and verify the CI mock model's answer ("pong") renders in #root.
-    const prompt = "Extension host real-server check " + randomUUID();
-    const turnResult = await sendPanelCommand("sendTurn", {
+    const composer = `document.querySelector(".composer textarea")`;
+    const send = `document.querySelector('.composer button[aria-label="Send"]')`;
+    const cliLevel = () => JSON.parse(execFileSync(ragonBin, ["airgapped", "--json"], {
       cwd: workspace,
-      prompt,
-      expected: "pong",
-    });
-    assert.ok(turnResult.threadId, "thread/start returned a real thread id");
-    assert.equal(turnResult.snapshot.turnStatus, "completed");
-    assert.ok(
-      turnResult.snapshot.agentMessages.includes("pong"),
-      `expected rendered agent-message 'pong', got ${JSON.stringify(turnResult.snapshot)}`,
-    );
-    assert.ok(
-      turnResult.snapshot.rootText.includes("pong"),
-      "webview #root textContent rendered the assistant answer",
-    );
-    assert.equal(turnResult.snapshot.serverExits, 0, "app-server stayed connected throughout the turn");
-
-    const recorded = fs
-      .readFileSync(recordFile, "utf8")
-      .trim()
-      .split("\n")
-      .filter(Boolean)
-      .map((line) => JSON.parse(line));
-    assert.ok(
-      recorded.some((req) => JSON.stringify(req).includes(prompt)),
-      "stub_model_server.py recorded the prompt sent through ragon app-server",
-    );
-
-    // 3. Toggle air-gap on and off from the panel and verify it reaches the real `ragon airgapped` launcher.
-    const initialAirgap = await sendPanelCommand("readAirgapped");
-    assert.equal(initialAirgap.airgap.level, "off");
-    assert.equal(runAirgapCli().level, "off");
-
-    const toggledOn = await sendPanelCommand("setAirgapped", { level: "on" });
-    assert.equal(toggledOn.airgap.level, "on");
-    assert.equal(toggledOn.snapshot.airgapLevel, "on");
-    assert.ok(
-      toggledOn.snapshot.rootText.includes("airgapped:on"),
-      "rendered webview DOM reflects airgapped:on",
-    );
-    assert.equal(runAirgapCli().level, "on", "ragon airgapped --json observed the panel's on toggle");
-
-    // Policy check at airgapped on: shellCommand from the panel is refused by the extension host.
-    await assert.rejects(
-      () => sendPanelCommand("tryShellCommand"),
-      /airgapped|refused|not allowed|shell/i,
-      "airgapped on refuses thread/shellCommand through PolicyFilter",
-    );
-
-    const toggledOff = await sendPanelCommand("setAirgapped", { level: "off" });
-    assert.equal(toggledOff.airgap.level, "off");
-    assert.equal(toggledOff.snapshot.airgapLevel, "off");
-    assert.equal(runAirgapCli().level, "off", "ragon airgapped --json observed the panel's off toggle");
-
-    // 4. Disconnecting the real ragon app-server marks the panel exited and fails subsequent turns.
-    const livePids = findChildAppServerPids(ragonBin, appHome);
-    assert.ok(livePids.length >= 1 || process.platform === "win32", "located running ragon app-server child pid");
-    for (const pid of livePids) {
-      try { process.kill(pid, "SIGKILL"); } catch {}
+      env: { ...process.env, CODEX_HOME: appHome },
+      encoding: "utf8",
+      timeout: 10000,
+    })).level;
+    /** Writes in the composer and presses Send, both the panel's own. */
+    async function submit(text, waiting) {
+      await dom.evaluate(`(() => {
+        const composer = ${composer};
+        composer.focus();
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(composer, ${JSON.stringify(text)});
+        composer.dispatchEvent(new Event("input", { bubbles: true }));
+      })()`);
+      await waitForPanel(dom, `${send} && !${send}.disabled`, "the panel offers no Send for " + text, waiting);
+      await dom.evaluate(`${send}.click()`);
     }
-    let afterKill = null;
-    for (let i = 0; i < 60; i++) {
-      afterKill = (await sendPanelCommand("snapshot")).snapshot;
-      if (afterKill.serverExits > 0) break;
-      await new Promise((r) => setTimeout(r, 50));
+    const info = title => `document.querySelector('.info-panel[aria-label="${title}"]')`;
+
+    await waitForPanel(dom, `${composer} && !${composer}.disabled`, "the panel did not connect to ragon app-server");
+    assert.equal(await dom.evaluate("window.ragonWindowType"), "ide");
+    assert.equal(await dom.evaluate(`document.querySelector('.composer .mic, .composer [aria-label="Start dictation"]') === null`), true, "the panel offers no voice input, which the editor refuses");
+    assert.deepEqual((await dom.evaluate("troubles")).filter(text => /Refused to|Content Security Policy|main\.(?:js|css)/.test(text)), [],
+      "the page's policy refuses nothing the panel ships");
+    assert.equal(await dom.evaluate(`document.fonts.load("16px Inter Variable").then(() => [...document.styleSheets].length > 0)`), true);
+
+    // The page itself cannot reach out: the policy, not only the bundle test, refuses a request.
+    const refused = await dom.evaluate(`new Promise(resolve => {
+      const seen = [];
+      document.addEventListener("securitypolicyviolation", event => seen.push(event.effectiveDirective));
+      window.fetch("https://egress.invalid/ide-link").then(() => "answered", error => error.name)
+        .then(outcome => setTimeout(() => resolve({ outcome, directives: seen }), 50));
+    })`);
+    assert.deepEqual(refused, { outcome: "TypeError", directives: ["connect-src"] }, "the page's policy refuses fetch() to an outside address");
+
+    function disconnect() {
+      const pids = findChildAppServerPids(ragonBin, appHome);
+      assert.ok(pids.length, "located the app-server child for this test's isolated home");
+      for (const pid of pids) {
+        try { process.kill(pid, "SIGKILL"); } catch (error) { if (error.code !== "ESRCH") throw error; }
+      }
     }
-    if (livePids.length >= 1) {
-      assert.ok(afterKill && afterKill.serverExits > 0, "killing app-server delivered work://exit to the panel");
-      assert.equal(afterKill.serverStatus, "exited", "webview DOM rendered exited status on disconnect");
-      await assert.rejects(
-        () => sendPanelCommand("sendTurn", { cwd: workspace, prompt: "after disconnect", expected: "pong" }),
-        /disconnected|exited|not running/i,
-        "a disconnected app-server fails turn execution instead of passing",
-      );
+    // The negative control: with its app-server gone, the panel can show no answer and the suite fails.
+    if (process.env.RAGON_IDE_LINK_SIMULATE_DISCONNECT === "1") {
+      disconnect();
+      await new Promise(resolve => setTimeout(resolve, 300));
     }
+
+    // 1. A message sent in the panel reaches the model, and the panel renders its answer.
+    const prompt = "Extension host real-server check " + randomUUID();
+    await submit(prompt);
+    const answers = `[...document.querySelectorAll(".item.agent .markdown, .agent .markdown")].map(answer => answer.textContent.trim())`;
+    await waitForPanel(dom, `${answers}.includes("pong")`, "the panel did not render the model's answer");
+    assert.ok(await dom.evaluate(`document.getElementById("root").innerText.includes(${JSON.stringify(prompt)})`), "the panel shows the sent message");
+    assert.ok(fs.readFileSync(recordFile, "utf8").split("\n").filter(Boolean)
+      .some(line => JSON.stringify(JSON.parse(line)).includes(prompt)),
+    "the CI mock model recorded the exact message sent in the composer");
+
+    // 2. The panel's own air-gap command changes the launcher's level, and the panel reads it back.
+    assert.equal(cliLevel(), "off", "the disposable launcher starts with air-gap off");
+    for (const level of ["on", "off"]) {
+      await submit("/airgapped default " + level);
+      await waitForPanel(dom, `${info("Airgapped")}?.querySelector("pre")`, `the panel did not show what the launcher said to ${level}`);
+      assert.equal(cliLevel(), level, `the launcher did not get the panel's air-gap ${level}`);
+      await submit("/airgapped");
+      await waitForPanel(dom, `${info("Airgapped")}?.querySelector("p strong")?.textContent === "${level}"`, `the panel did not show air-gap ${level}`);
+    }
+
+    // 3. The panel says so when its app-server dies, and a message sent then gets no answer.
+    disconnect();
+    const lost = `document.querySelector(".unreachable[role=alert]")`;
+    await waitForPanel(dom, lost, "the panel did not report the lost app-server", { connected: false });
+    const answered = await dom.evaluate(`${answers}.length`);
+    const late = "After the disconnect " + randomUUID();
+    await submit(late, { connected: false });
+    await new Promise(resolve => setTimeout(resolve, 1500));
+    assert.ok(await dom.evaluate(`Boolean(${lost})`), "the panel still reports the lost app-server");
+    assert.equal(await dom.evaluate(`${answers}.length`), answered, "no answer appears without an app-server");
+    assert.ok(!fs.readFileSync(recordFile, "utf8").includes(late), "nothing reached the model without an app-server");
   } finally {
     vscode.window.createWebviewPanel = origCreatePanel;
-    reportSub?.dispose();
-    capturedPanel?.dispose();
-    stub.kill("SIGKILL");
-    process.env.CODEX_HOME = prevCodexHome;
-    if (prevVllmHost === undefined) delete process.env.DREAMFERENCE_VLLM_HOST;
-    else process.env.DREAMFERENCE_VLLM_HOST = prevVllmHost;
-    if (prevApiKey === undefined) delete process.env.RAGON_API_KEY;
-    else process.env.RAGON_API_KEY = prevApiKey;
+    dom?.close();
+    panel?.dispose();
+    if (stub.exitCode === null && stub.signalCode === null) stub.kill("SIGKILL");
+    await deadline(stubExit, "CI mock model did not stop").catch(() => {});
+    for (const [key, value] of Object.entries(oldEnv)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
   }
 }
 
@@ -419,6 +384,6 @@ exports.run = async function () {
   await extension.activate();
   await drive(workspace, true, filename, selected);
   await drive(workspace, false, filename, selected);
-  await driveRealAppServer(workspace, extension);
+  await driveRealAppServer(workspace);
   fs.writeFileSync(path.join(process.env.CODEX_HOME, "passed"), "IE-8+APP-SERVER", { flag: "wx" });
 };

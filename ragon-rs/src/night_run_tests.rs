@@ -254,8 +254,8 @@ fn runnable_puts_ranked_tasks_first_in_rank_order() {
 }
 
 /// A one-shot HTTP stub of a Model Gate with accounts: 401 without `Authorization: Bearer key`,
-/// else a completion saying `RATING_A: 3`. Returns its URL and the thread to join.
-fn gate_stub(key: &'static str, requests: usize) -> (String, std::thread::JoinHandle<()>) {
+/// else a completion saying `RATING_A: 3`. Padded replies use connection-close framing.
+fn gate_stub(key: &'static str, requests: usize, reply_size: Option<usize>) -> (String, std::thread::JoinHandle<()>) {
     use std::io::{Read, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/v1/chat/completions", listener.local_addr().unwrap());
@@ -274,7 +274,13 @@ fn gate_stub(key: &'static str, requests: usize) -> (String, std::thread::JoinHa
             let text = String::from_utf8_lossy(&seen).to_lowercase();
             let reply = if text.contains(&format!("authorization: bearer {key}")) {
                 let body = r#"{"choices":[{"message":{"content":"RATING_A: 3\nRATING_B: 8"}}]}"#;
-                format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+                match reply_size {
+                    Some(size) => {
+                        let padding = " ".repeat(size - body.len());
+                        format!("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{body}{padding}")
+                    }
+                    None => format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()),
+                }
             } else {
                 let body = r#"{"error":"auth refused"}"#;
                 format!("HTTP/1.1 401 Unauthorized\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
@@ -287,7 +293,7 @@ fn gate_stub(key: &'static str, requests: usize) -> (String, std::thread::JoinHa
 
 #[test]
 fn the_judge_request_carries_the_service_key_a_gate_with_accounts_demands() {
-    let (url, handle) = gate_stub("sk-ragon-test", 2);
+    let (url, handle) = gate_stub("sk-ragon-test", 2, None);
     let body = json!({"model": "m", "messages": []});
     assert_eq!(ask_judge(url.clone(), None, body.clone()), None, "no key: the gate refuses");
     let answer = ask_judge(url, Some("sk-ragon-test".into()), body).expect("the key is accepted");
@@ -315,5 +321,16 @@ fn the_judge_only_attaches_the_key_to_https_or_direct_loopback() {
             signed.then_some("Bearer fixture-key"),
             "{url}"
         );
+    }
+}
+
+#[test]
+fn judge_reply_byte_limit_applies_without_a_content_length() {
+    let limit = 1024 * 1024;
+    for (size, expected) in [(limit, Some((3.0, 8.0))), (limit + 1, None)] {
+        let (url, handle) = gate_stub("sk-ragon-test", 1, Some(size));
+        let reply = ask_judge(url, Some("sk-ragon-test".into()), json!({"model": "m"}));
+        handle.join().unwrap();
+        assert_eq!(reply.as_deref().and_then(ratings), expected, "body size {size}");
     }
 }
