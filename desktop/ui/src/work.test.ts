@@ -310,13 +310,13 @@ describe("the permission picker", () => {
 
   it("lists Codex's three names in order, then Read only, and disables Full access at airgapped on, with the reason", () => {
     const at = (on: boolean) => permissionChoices(profiles, on).map((c) => [c.label, c.disabled]);
-    expect(at(false)).toEqual([["Ask for approval", false], ["Approve for me", true], ["Full access", false], ["Read only", false]]);
-    expect(at(true)).toEqual([["Ask for approval", false], ["Approve for me", true], ["Full access", true], ["Read only", false]]);
-    expect(permissionChoices(profiles, true)[2].reason).toContain("airgapped is on");
-    expect(permissionChoices(profiles, false)[2].warning).toBe(true);
+    expect(at(false)).toEqual([["Ask for approval", false], ["Full access", false], ["Read only", false]]);
+    expect(at(true)).toEqual([["Ask for approval", false], ["Full access", true], ["Read only", false]]);
+    expect(permissionChoices(profiles, true)[1].reason).toContain("airgapped is on");
+    expect(permissionChoices(profiles, false)[1].warning).toBe(true);
   });
 
-  it.fails("shows Approve for me only where a local reviewer is available (bug #971)", () => {
+  it("shows Approve for me only where a local reviewer is available (#971)", () => {
     const labels = (reviewer: boolean) => permissionChoices(profiles, false, reviewer).map((choice) => [choice.label, choice.disabled]);
     expect(labels(false)).toEqual([["Ask for approval", false], ["Full access", false], ["Read only", false]]);
     expect(labels(true)).toEqual([["Ask for approval", false], ["Approve for me", false], ["Full access", false], ["Read only", false]]);
@@ -324,7 +324,7 @@ describe("the permission picker", () => {
 
   it("keeps the server's own refusal", () => {
     const choices = permissionChoices([{ id: ":danger-full-access", description: null, allowed: false }], false);
-    expect(choices[2].disabled).toBe(true);
+    expect(choices[1].disabled).toBe(true);
   });
 });
 

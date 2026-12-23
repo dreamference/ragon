@@ -213,7 +213,7 @@ test("R5, R6, R7: the permission picker's names, the model chip's effort, the + 
     await mode(page, "Work");
     await page.getByRole("button", { name: /^Change permissions/ }).click();
     const options = page.getByRole("menu", { name: "Change permissions" }).getByRole("menuitemradio");
-    await expect(options).toHaveText([/^Ask for approval/, /^Approve for me/, /^Full access/, /^Read only/]);
+    await expect(options).toHaveText([/^Ask for approval/, /^Full access/, /^Read only/]);
     await expect(page.getByRole("menuitem", { name: "Learn more" })).toBeVisible();
     await shoot("work-permissions.png");
     await page.keyboard.press("Escape");
