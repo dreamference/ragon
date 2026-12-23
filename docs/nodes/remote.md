@@ -320,15 +320,22 @@ no sudo rule. The primary needs:
   Ragon, so that tasks run the new version.
 
 `ragon-admin cloud on` tries all of this with a trial container. If something is missing, it says what
-and leaves cloud tasks off. `ragon-admin cloud status` does the same check at any time and lists what
-is missing under `missing`.
+and leaves cloud tasks off. While they are on, `ragon-admin cloud status` does the same check and
+lists what is missing under `missing`; while they are off it starts nothing, and `missing` is `null`.
+If the runtime or the image is gone when a task arrives, the task ends at once and says what to do.
 
 Each task gets a container of its own, with no network at all: it cannot reach the internet, your
-network or the primary's other services, so a setup script cannot download packages. Its only way out
-is a relay to the primary's gate, and there only the model calls. It signs in with a token made for that one task: the token stops working when
-the task ends or reaches its time limit, and works for nothing but model calls. The task never gets
-the primary's own credentials. Where its container cannot be started, the task fails: it never runs on
-the primary itself.
+network or the primary's other services, so a setup script cannot download packages. Its only way
+out is a relay to the primary's gate, and there only the model calls. The relay signs them in with a
+token made for that one task: the token stops working when the task ends or reaches its time limit,
+and works for nothing but model calls. The task itself gets neither that token nor the primary's own
+credentials. Where its container cannot be started, the task fails: it never runs on the primary
+itself.
+
+A step of a task may take 30 minutes and print 16 MB. If the primary restarts during a task, the timer
+ends what is left of it, removes its files and marks the task as failed. Each running task keeps 16 MB
+of disk space free for its result, so that a full disk does not lose a finished diff. If there is no
+room for that, the task does not start and says that the disk is full.
 
 ### From a phone
 
