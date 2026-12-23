@@ -501,12 +501,22 @@ pub fn check_primary_role(
     home: &Path,
     browse: &(dyn Fn(&str) -> Option<String> + Sync),
 ) -> Result<(), String> {
+    check_primary_role_in(args, home, ragon_node_locator::this_service_home().as_deref(), browse)
+}
+
+/// [`check_primary_role`] with the node service's home given.
+pub fn check_primary_role_in(
+    args: &[String],
+    home: &Path,
+    service: Option<&Path>,
+    browse: &(dyn Fn(&str) -> Option<String> + Sync),
+) -> Result<(), String> {
     if !is_bridge_command(args) {
         return Ok(());
     }
     let node_home = matrix_node_home(args)?;
     let command = format!("ragon chat {}", args.join(" "));
-    match ragon_node_locator::bridge_refusal(node_home.as_deref().unwrap_or(home), &command, browse) {
+    match ragon_node_locator::bridge_refusal(node_home.as_deref().unwrap_or(home), service, &command, browse) {
         Some(refusal) => Err(refusal),
         None => Ok(()),
     }

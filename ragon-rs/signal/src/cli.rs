@@ -87,12 +87,14 @@ pub struct Invocation {
     pub host: Host,
     /// The user's home, where this box's role is kept: a paired node refuses `setup` and `start`.
     pub home: Option<PathBuf>,
+    /// A Windows node's service home, the other place the role is kept.
+    pub service_home: Option<PathBuf>,
 }
 
 impl Invocation {
     /// On the node itself.
     pub fn new(bridge: Option<PathBuf>, bridge_commands: bool) -> Invocation {
-        Invocation { bridge, bridge_commands, host: Host::system(), home: ragon_node_locator::home_dir() }
+        Invocation { bridge, bridge_commands, host: Host::system(), home: ragon_node_locator::home_dir(), service_home: ragon_node_locator::this_service_home() }
     }
 }
 
@@ -250,7 +252,7 @@ pub fn run(args: &[String], invocation: &Invocation) -> i32 {
     }
     // Before the Windows path below and before any process starts. `ragon signal` also asks in the
     // launcher, which can find the primary's name; this covers `ragon-signal` run by itself.
-    if let Some(refusal) = invocation.home.as_deref().and_then(|home| ragon_node_locator::signal_refusal(home, args, &|_| None)) {
+    if let Some(refusal) = invocation.home.as_deref().and_then(|home| ragon_node_locator::signal_refusal(home, invocation.service_home.as_deref(), args, &|_| None)) {
         eprintln!("{refusal}");
         return 2;
     }
@@ -1815,7 +1817,7 @@ mod tests {
         }
 
         fn invocation(&self) -> Invocation {
-            Invocation { bridge: std::env::current_exe().ok(), bridge_commands: false, host: self.host(), home: None }
+            Invocation { bridge: std::env::current_exe().ok(), bridge_commands: false, host: self.host(), home: None, service_home: None }
         }
     }
 
@@ -2062,7 +2064,7 @@ mod tests {
 
     #[test]
     fn the_signature_check_fails_closed() {
-        let invocation = Invocation { bridge: None, bridge_commands: true, host: Host::system(), home: None };
+        let invocation = Invocation { bridge: None, bridge_commands: true, host: Host::system(), home: None, service_home: None };
         assert_eq!(run(&args(&["verify-signal-cli", "--file", "/nonexistent/a.tar.gz"]), &invocation), 2);
         assert_eq!(run(&args(&["verify-signal-cli", "--file", "/nonexistent/a.tar.gz", "--signature", "/nonexistent/a.tar.gz.asc"]), &invocation), 1);
         // The real signature over anything but the real tarball.
@@ -2082,7 +2084,7 @@ mod tests {
         let node = Node::new("account");
         let state = node.0.join("state");
         std::fs::create_dir_all(&state).unwrap();
-        let bridge = Invocation { bridge: None, bridge_commands: true, host: node.host(), home: None };
+        let bridge = Invocation { bridge: None, bridge_commands: true, host: node.host(), home: None, service_home: None };
         let init = [
             "init", "--state", &state.to_string_lossy(), "--account", "+15550000", "--signal-cli", "/x/signal-cli", "--version", "0.14.9",
             "--linked", "--own-uuid", "aci-1", "--own-device", "4", "--instance", "work", "--user", "owner",

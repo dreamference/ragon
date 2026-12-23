@@ -101,6 +101,7 @@ pub fn secondary_refusal_for_argv<I, S>(
     mut command: clap::Command,
     argv: I,
     home: &Path,
+    service: Option<&Path>,
     browse: &(dyn Fn(&str) -> Option<String> + Sync),
 ) -> Option<String>
 where
@@ -119,8 +120,8 @@ where
     command.build();
     let index = crate::first_positional(&command, &words)?;
     match words.get(index).map(String::as_str) {
-        Some("chat") => ragon_chat::check_primary_role(&words[index + 1..], home, browse).err(),
-        Some("signal") => ragon_node_locator::signal_refusal(home, &words[index + 1..], browse),
+        Some("chat") => ragon_chat::check_primary_role_in(&words[index + 1..], home, service, browse).err(),
+        Some("signal") => ragon_node_locator::signal_refusal(home, service, &words[index + 1..], browse),
         _ => None,
     }
 }
@@ -138,7 +139,7 @@ pub(crate) fn exit_if_secondary_bridge_argv(
     let Some(home) = ragon_node_locator::home_dir() else {
         return;
     };
-    if let Some(refusal) = secondary_refusal_for_argv(command, argv, &home, browse) {
+    if let Some(refusal) = secondary_refusal_for_argv(command, argv, &home, ragon_node_locator::this_service_home().as_deref(), browse) {
         eprintln!("{refusal}");
         std::process::exit(2);
     }
@@ -471,13 +472,13 @@ mod tests {
             (&["ragon", "--enable", "test", "--adapter", "test", "chat", "start"], "ragon chat start"),
         ] {
             assert_eq!(
-                secondary_refusal_for_argv(startup_command(), argv, &home, &|_| Some("primary-box".to_string())),
+                secondary_refusal_for_argv(startup_command(), argv, &home, None, &|_| Some("primary-box".to_string())),
                 Some(format!(
                     "Phone bridges run only on the primary node, primary-box; run `{rendered}` there."
                 ))
             );
             assert_eq!(
-                secondary_refusal_for_argv(startup_command(), argv, &home, &|_| None),
+                secondary_refusal_for_argv(startup_command(), argv, &home, None, &|_| None),
                 Some(format!(
                     "Phone bridges run only on the primary node, node-7c1e0c7a; run `{rendered}` there."
                 ))
@@ -488,23 +489,36 @@ mod tests {
             (&["ragon", "-c", "a=1", "signal", "start", "--name", "work"], "ragon signal start --name work"),
         ] {
             assert_eq!(
-                secondary_refusal_for_argv(startup_command(), argv, &home, &|_| Some("primary-box".to_string())),
+                secondary_refusal_for_argv(startup_command(), argv, &home, None, &|_| Some("primary-box".to_string())),
                 Some(format!("Phone bridges run only on the primary node, primary-box; run `{rendered}` there."))
             );
         }
         assert!(!home.join(".ragon").exists());
         assert_eq!(
-            secondary_refusal_for_argv(startup_command(), &["ragon", "signal", "status"], &home, &|_| panic!("no browse")),
+            secondary_refusal_for_argv(startup_command(), &["ragon", "signal", "status"], &home, None, &|_| panic!("no browse")),
             None
         );
         assert_eq!(
-            secondary_refusal_for_argv(startup_command(), &["ragon", "chat", "status"], &home, &|_| panic!("no browse")),
+            secondary_refusal_for_argv(startup_command(), &["ragon", "chat", "status"], &home, None, &|_| panic!("no browse")),
             None
         );
         assert_eq!(
-            secondary_refusal_for_argv(startup_command(), &["ragon", "chat", "stop"], &home, &|_| panic!("no browse")),
+            secondary_refusal_for_argv(startup_command(), &["ragon", "chat", "stop"], &home, None, &|_| panic!("no browse")),
             None
         );
+        // A Windows node: the role is in the service's home, the administrator's profile has none.
+        let service = scratch.join("service");
+        let paired = service.join(".config/dreamference/node-advertise.json");
+        std::fs::create_dir_all(paired.parent().unwrap()).unwrap();
+        std::fs::rename(&advert, &paired).unwrap();
+        for command in ["chat", "signal"] {
+            let argv = ["ragon", command, "start"];
+            assert_eq!(
+                secondary_refusal_for_argv(startup_command(), argv, &home, Some(&service), &|_| None),
+                Some(format!("Phone bridges run only on the primary node, node-7c1e0c7a; run `ragon {command} start` there."))
+            );
+            assert_eq!(secondary_refusal_for_argv(startup_command(), argv, &home, None, &|_| None), None);
+        }
         let _ = std::fs::remove_dir_all(&scratch);
     }
 
