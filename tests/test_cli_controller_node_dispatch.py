@@ -90,7 +90,7 @@ def node(monkeypatch):
         (["node", "id"], 0),
         (["node", "list"], 0),
         (["node", "add", "n1"], 0),
-        (["node", "remove", "n1"], 0),
+        (["node", "remove", "n1", "--yes"], 0),
         (["node", "set", "n1", "--model", "m"], 0),
         (["node", "start", "n1"], 0),
         (["node", "stop", "n1"], 0),
@@ -290,7 +290,7 @@ def test_node_enable_and_disable_failures_exit_one(node, tmp_path):
     assert _go(tmp_path, "node", "enable") == 1
     assert _go(tmp_path, "node", "disable") == 1
     assert _go(tmp_path, "node", "add", "n") == 1
-    assert _go(tmp_path, "node", "remove", "n") == 1
+    assert _go(tmp_path, "node", "remove", "n", "--yes") == 1
     node["ForgeService"].setup.assert_not_called()
 
 

@@ -357,9 +357,27 @@ def test_a_leave_that_stops_halfway_is_repeated(paired):
     assert "did not leave its cluster" in line
     (blocked / "in-the-way").rmdir()
     blocked.rmdir()
-    assert NodePoolCheck.run() == 0
+    NodePoolCheck.tell_removed()
     assert RemovedNodes.all() == []
     leaves_nothing_but_the_owners_files(node, before)
+
+
+@pytest.mark.parametrize("confirmed", [True, False])
+def test_a_wipe_takes_the_node_out_only_when_it_confirms(paired, monkeypatch, confirmed):
+    send = NodePairing.run
+
+    def run_there(record, request, **kwargs):
+        if request == "wipe":
+            return answer(0 if confirmed else 1)
+        return send(record, request, **kwargs)
+
+    monkeypatch.setattr(NodePairing, "run", staticmethod(run_there))
+    assert remove(NAME, "--wipe", "--yes") == (0 if confirmed else 1)
+    trust = (ClusterTls.directory() / "trust.pem").read_text()
+    assert len(NodeCertificateReceiver.parse_trust(trust)[1]) == confirmed
+    assert (NODE in DoorNodeList.rows()) is not confirmed
+    assert NodePairing.record_path(NODE).exists() is not confirmed
+    assert RemovedNodes.all() == []
 
 
 def test_the_command_asks_first_and_names_what_is_lost(paired, monkeypatch, capsys):
