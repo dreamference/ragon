@@ -833,6 +833,24 @@ async fn an_open_request_closes_when_the_group_loses_its_folder() {
     assert_eq!(rig.answered().await, vec![(json!(6), json!("decline"))]);
 }
 
+/// No group request can open with the switch off, so the one here is a direct chat's, over before the
+/// owner allowed the chat as a group: with the switch on its member is told, with it off nothing is said.
+#[tokio::test]
+async fn a_group_answer_does_nothing_with_the_messenger_groups_switch_off() {
+    for on in [false, true] {
+        let mut rig = rig_tweaked(&format!("answer-switch-{on}"), false, false, |config| config.messenger_groups = on);
+        rig.hub.on_inbound(Inbound::Text { chat: GROUP.into(), text: "go".into() }).await;
+        rig.ask(8, "commandExecution", json!({ "command": "ls" })).await;
+        let (approval, _) = rig.approvals().remove(0);
+        rig.hub.on_inbound(Inbound::Answer { chat: GROUP.into(), approval: approval.clone(), choice: 0 }).await;
+        assert_eq!(rig.answered().await.len(), 1, "switch {on}");
+        rig.allow(&["42"]);
+        rig.shown();
+        rig.press("42", &approval, 0).await;
+        assert_eq!(!rig.shown().is_empty(), on, "switch {on}");
+    }
+}
+
 #[tokio::test]
 async fn an_approval_is_not_answered_from_another_group() {
     let mut rig = rig("cross", false);
