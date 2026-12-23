@@ -14,9 +14,9 @@ name = "ragon_launcher"
 path = "src/lib.rs"
 
 [features]
-# Test builds only (the update and rollback drill, Windows answers Q38): `ragon update` also trusts
-# the stand-in release keys in the file RAGON_STANDIN_RELEASE_KEYS names. No release workflow enables
-# it; tests/test_standin_release.py checks that.
+# Test builds only (the update and rollback drill, Windows answers Q38, and
+# tests/update_standin_release.rs): `ragon update` also trusts the stand-in release keys in the file
+# RAGON_STANDIN_RELEASE_KEYS names. No workflow enables it; tests/test_standin_release.py checks that.
 standin-release = []
 
 [dependencies]
@@ -194,6 +194,12 @@ rustls = { workspace = true }
 tokio-rustls = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
 zip = { workspace = true }
+
+# `ragon update` end to end on a Linux client against a signed two-version loopback release.
+[[test]]
+name = "update_standin_release"
+harness = false
+required-features = ["standin-release"]
 
 [[test]]
 name = "browser_lifecycle"
