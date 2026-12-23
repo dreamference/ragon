@@ -503,9 +503,16 @@ fn registered_program(command: &str, hook: &SessionHook, windows: bool) -> Optio
         return None;
     }
     let separators: &[char] = if windows { &['/', '\\'] } else { &['/'] };
-    let name = path.rsplit(separators).next()?.to_ascii_lowercase();
-    let name = name.strip_suffix(".exe").unwrap_or(&name);
-    (!name.is_empty()).then(|| name.to_string())
+    let name = path.rsplit(separators).next()?;
+    // Only Windows runs the same program under another case or without `.exe`; elsewhere `RAGON` and
+    // `ragon.exe` are other files than `ragon`.
+    let name = if windows {
+        let lower = name.to_ascii_lowercase();
+        lower.strip_suffix(".exe").map(str::to_string).unwrap_or(lower)
+    } else {
+        name.to_string()
+    };
+    (!name.is_empty()).then_some(name)
 }
 
 /// Takes the trust and on/off entries of the removed group `removed` out of `[hooks.state]` and moves
@@ -1017,6 +1024,9 @@ mod tests {
             ("/opt/ragon guard tests.finish", &guard, Some("ragon")),
             ("/opt/ragon advise --hook Stop", &advise, Some("ragon")),
             ("/opt/formatter advise --hook Stop", &advise, Some("formatter")),
+            // Another name is another program: the case and `.exe` count here.
+            ("/opt/RAGON advise --hook Stop", &advise, Some("RAGON")),
+            ("/opt/ragon.exe advise --hook Stop", &advise, Some("ragon.exe")),
             // Not an argument of ours, not the subcommand, or not one program.
             ("/opt/ragon ledger k1", &LEDGER_HOOK, None),
             ("/opt/ragon advise --hook Stop --check", &advise, None),
@@ -1041,11 +1051,31 @@ mod tests {
         }
         for (command, program) in [
             (r#""C:\Program Files\Ragon\ragon.exe" ledger"#, Some("ragon")),
+            (r#""C:\Program Files\Ragon\RAGON.EXE" ledger"#, Some("ragon")),
+            (r#""C:\Program Files\Ragon\Ragon" ledger"#, Some("ragon")),
             (r"C:\Ragon\ragon.exe ledger", None),
             (r#""C:\a.exe" | "C:\Ragon\ragon.exe" ledger"#, None),
             (r"'C:\Ragon\ragon.exe' ledger", None),
         ] {
             assert_eq!(registered_program(command, &LEDGER_HOOK, true).as_deref(), program, "{command}");
+        }
+    }
+
+    /// `RAGON` and `ragon.exe` are other programs than `ragon`, so the user's hook that runs one stays
+    /// as it is, with the launcher's own switched on or off. On Windows they are the launcher.
+    #[cfg(not(windows))]
+    #[test]
+    fn a_program_whose_name_differs_only_in_case_or_exe_is_the_users() {
+        let path = Path::new("/h/config.toml");
+        let stop = SessionHook { subcommand: "advise --hook Stop", event: "Stop", matcher: "", ..LEDGER_HOOK };
+        for program in ["/opt/RAGON", "/opt/Ragon", "/opt/ragon.exe"] {
+            let theirs = format!("[[hooks.Stop]]\n\n[[hooks.Stop.hooks]]\ntype = \"command\"\ncommand = \"{program} advise --hook Stop\"\n");
+            let groups = |text: &str| text.parse::<toml::Table>().unwrap()["hooks"]["Stop"].as_array().unwrap().clone();
+            let register = |text: &str, enabled| with_session_hook(text, path, "/opt/ragon advise --hook Stop", &stop, enabled).unwrap();
+            assert_eq!(register(&theirs, false), theirs, "{program}");
+            let on = register(&theirs, true);
+            assert_eq!((groups(&on).len(), &groups(&on)[0]), (2, &groups(&theirs)[0]), "{on}");
+            assert_eq!(groups(&register(&on, false)), groups(&theirs), "{program}");
         }
     }
 
