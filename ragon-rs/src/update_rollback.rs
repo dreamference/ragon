@@ -17,6 +17,7 @@ use anyhow::Context;
 use ragon_update_rollback::machine::{Machine, Place};
 use ragon_update_rollback::{
     Adopt, Engine, Folders, Host, Installed, Launch, Layout, OFF, Outcome, Stage, UpdateLock, cli,
+    only_administrators_write,
 };
 use std::collections::BTreeMap;
 use std::io;
@@ -138,6 +139,14 @@ fn set_up(
         (Err(why), _) => format!("{why:#}. Nothing was changed."),
         (_, None) => "This ragon was built from source, and only a release can be kept. Nothing was changed.".into(),
         (Ok(mut here), Some(version)) => {
+            if let Some(manager) = here.place.installed.client.as_deref().and_then(package_manager) {
+                // It replaces the programs itself, which a set-up closes, and brings no `ragon-rescue`.
+                let _ = writeln!(
+                    io.out,
+                    "{manager} installed this ragon and updates it, so update rollback cannot be set up here. Nothing was changed."
+                );
+                return 1;
+            }
             let adopt = Adopt {
                 id: version,
                 version,
@@ -150,6 +159,16 @@ fn set_up(
     };
     let _ = writeln!(io.out, "{refused}");
     1
+}
+
+/// The package manager that installed the client in this folder.
+fn package_manager(client: &Path) -> Option<&'static str> {
+    if client.join(crate::update::HOMEBREW_MARKER).is_file() {
+        return Some("Homebrew");
+    }
+    // Scoop writes both beside the programs of every app it installs.
+    let scoop = ["install.json", "manifest.json"].iter().all(|name| client.join(name).is_file());
+    scoop.then_some("Scoop")
 }
 
 pub(crate) fn rollback(args: &[String], enabled: bool, here: anyhow::Result<Here>, io: &mut cli::Io) -> i32 {
@@ -178,6 +197,22 @@ pub(crate) fn rollback(args: &[String], enabled: bool, here: anyhow::Result<Here
     1
 }
 
+/// The installation of the running `ragon` for an update; `None` where the state folder does not count.
+pub fn here_for_update() -> anyhow::Result<Option<Here>> {
+    Ok(Some(here()?).filter(|here| counts(&here.layout, only_administrators_write)))
+}
+
+/// Whether what the state folder holds may stop or change anything: not if a user could have written it.
+/// Says so, once in a run.
+fn counts(layout: &Layout, trusted: fn(&Path) -> ragon_update_rollback::Result<()>) -> bool {
+    static SAID: std::sync::Once = std::sync::Once::new();
+    let ignored = ragon_update_rollback::ignored(layout, trusted);
+    if let Some(why) = &ignored {
+        SAID.call_once(|| eprintln!("⚠️  The update record is ignored: {why}."));
+    }
+    ignored.is_none()
+}
+
 /// Why `ragon uninstall` stops: where rollback is set up, the old files are closed and the services start
 /// from other folders, so a removal would end halfway. No command undoes a finished set-up yet (#219).
 pub fn blocks_uninstall() -> Option<String> {
@@ -186,6 +221,7 @@ pub fn blocks_uninstall() -> Option<String> {
         return None;
     }
     match here() {
+        Ok(here) if !counts(&here.layout, only_administrators_write) => None,
         Ok(here) => set_up_there(&here.layout),
         Err(why) => Some(format!("{why:#}")),
     }
@@ -249,13 +285,24 @@ pub fn hand_over_at_start() {
     let Ok(here) = here() else { return };
     let own = std::env::current_exe().and_then(|exe| exe.canonicalize());
     let Ok(own) = own else { return };
-    let why = match ragon_update_rollback::hand_over(&here.layout, &own) {
+    let why = match program_to_start(&here.layout, &own, only_administrators_write) {
         Ok(None) => return,
         Ok(Some(program)) => format!("{}: {}", program.display(), become_program(&program)),
         Err(why) => why,
     };
     eprintln!("❌ ragon was not started: {why}. `ragon-rescue --status` says more.");
     std::process::exit(1);
+}
+
+fn program_to_start(
+    layout: &Layout,
+    own: &Path,
+    trusted: fn(&Path) -> ragon_update_rollback::Result<()>,
+) -> Result<Option<PathBuf>, String> {
+    if !counts(layout, trusted) {
+        return Ok(None);
+    }
+    ragon_update_rollback::hand_over(layout, own)
 }
 
 /// Returns only if `program` could not be started.
@@ -407,6 +454,44 @@ mod tests {
         }
         assert_eq!(files(root.path()), before);
         assert!(!layout.state.exists() && !layout.generations.exists());
+    }
+
+    #[test]
+    fn a_client_of_homebrew_or_scoop_is_refused_by_name_before_the_question() {
+        for (marks, manager) in
+            [(&[".ragon-homebrew-managed"] as &[&str], "Homebrew"), (&["install.json", "manifest.json"], "Scoop")]
+        {
+            let root = tempfile::tempdir().unwrap();
+            let here = test_install(root.path());
+            let client = here.place.installed.client.clone().unwrap();
+            for name in marks {
+                std::fs::write(client.join(name), "{}").unwrap();
+            }
+            let before = files(root.path());
+            let (code, out) = asked_to_set_up(&[SET_UP], true, here, Some(N));
+            assert_eq!((code, out.lines().count()), (1, 1), "{out}");
+            assert!(out.starts_with(manager) && out.contains("Nothing was changed"), "{out}");
+            assert_eq!(files(root.path()), before);
+        }
+    }
+
+    /// Tracker #1327: everybody may create the state folder on Windows, so what a user wrote there stops
+    /// no start, no update and no uninstall.
+    #[test]
+    fn a_record_that_a_user_wrote_does_not_count() {
+        let root = tempfile::tempdir().unwrap();
+        let layout = test_install(&root.path().canonicalize().unwrap()).layout;
+        let own = layout.old[0].path.join("ragon");
+        assert!(counts(&layout, only_administrators_write), "nothing is there");
+        std::fs::create_dir_all(&layout.state).unwrap();
+        std::fs::write(layout.record(), "x").unwrap();
+        // This folder belongs to the user of the test, as one below C:\ProgramData would.
+        assert_eq!(program_to_start(&layout, &own, only_administrators_write), Ok(None));
+        assert!(!counts(&layout, only_administrators_write));
+        // The same record in a folder of an administrator does stop.
+        let why = program_to_start(&layout, &own, |_| Ok(())).unwrap_err();
+        assert!(why.contains("cannot be read"), "{why}");
+        assert!(counts(&layout, |_| Ok(())));
     }
 
     #[test]

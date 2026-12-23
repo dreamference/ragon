@@ -20,6 +20,7 @@ DESCRIPTION = {
     "mem_available": None,
     "mem_total": None,
     "runner": None,
+    "follows": None,
 }
 
 

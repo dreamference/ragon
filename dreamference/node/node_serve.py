@@ -33,6 +33,7 @@ from dreamference.node.node_pairing import (
     NodePairing,
 )
 from dreamference.node.node_settings import NodeSettings
+from dreamference.node.old_way_nodes import FOLLOWS
 from dreamference.node.secondary_pairing_record import SecondaryPairingRecord
 
 WINDOWS: Final[str] = "win32"
@@ -891,8 +892,8 @@ class NodeServe:
         Returns:
             dict: This node's id, name, user, version, whether lingering is on (a job or a
             model load started over SSH stops with the connection when it is off), its model
-            server's port, its free and total memory in bytes, and what holds its runner lock
-            (a night or benchmark run), if anything.
+            server's port, its free and total memory in bytes, what holds its runner lock
+            (a night or benchmark run), if anything, and the id of the primary it follows.
         """
         from dreamference import __version__
         from dreamference.night_shift.night_shift_host import NightShiftHost
@@ -917,6 +918,7 @@ class NodeServe:
             "mem_available": available,
             "mem_total": total,
             "runner": NightShiftQueue.runner_holder(),
+            FOLLOWS: NodeSettings.pinned_primary(),
         }
 
     @classmethod

@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from dreamference import __version__
+from dreamference.admin.fleet_nodes import OLD_WAY as OLD_WAY_STATE
 from dreamference.admin.fleet_nodes import REASONS, TEXT
 from dreamference.admin.runner import AdminRunner
 from dreamference.node import node_verdict
@@ -24,8 +25,10 @@ from dreamference.node.group_endpoint import (
 )
 from dreamference.node.group_endpoint.door_nodes import NODES_FILE, SERVED_FILE
 from dreamference.node.group_endpoint.pool_state import STATE_FILE
+from dreamference.node.node_certificate import NodeCertificate
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_pairing import NodePairing
+from dreamference.node.old_way_nodes import OLD_WAY, OldWayNodes
 from dreamference.node.removed_nodes import CANNOT, LIST, NODE, PIN, RemovedNodes
 from dreamference.vllm_server import model_gate
 from dreamference.vllm_server.model_gate_settings import GATE_DIR_REL, GateSettings
@@ -202,6 +205,28 @@ def test_a_removed_node_is_shown_while_the_secrets_are_on_it(
     assert rows["theta"] == {**example, "id": node, "detail": detail}
 
 
+def test_a_node_of_an_older_release_is_not_paired_yet_and_one_action_pairs_it(
+    primary: Primary, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old = {"node": STRANGER, "name": "kappa", OLD_WAY: True}
+    known = [*NodePairing.paired(), old]
+    monkeypatch.setattr(NodePairing, "paired", classmethod(lambda _cls: known))
+    primary.tell()
+    example = next(row for row in CONTRACT["answer"]["nodes"] if row["state"] == "old-way")
+    rows = primary.show()
+    assert rows["kappa"] == {**example, "id": STRANGER}
+    assert {row["state"] for name, row in rows.items() if name != "kappa"} == {"ready"}
+
+    monkeypatch.setattr(NodePairing, "find", classmethod(lambda _cls, name: {STRANGER: old}[name]))
+    asked, reason = [], "it runs an older Ragon; update it first"
+    monkeypatch.setattr(NodeCertificate, "is_primary", staticmethod(lambda: True))
+    monkeypatch.setattr(OldWayNodes, "_not_ready", lambda record: asked.append(record) or reason)
+    done = primary.run("node.upgrade", name=STRANGER)
+    assert asked == [old], done
+    assert not done["ok"]
+    assert done["log"] == [f"❌ kappa works as before: {reason}"]
+
+
 def test_the_caps_and_the_drains_are_saved_where_the_gate_reads_them(primary: Primary) -> None:
     for action, node in (("node.drain", BETA), ("node.undrain", GAMMA)):
         assert primary.run(action, name=node)["ok"]
@@ -300,7 +325,7 @@ def test_the_contract_shows_the_gates_states_and_only_known_keys() -> None:
     assert {row["state"] for row in rows} >= set(CONTRACT["states"]) - {"unknown"}
     assert all(list(row) == list(CONTRACT["row"]) for row in rows)
     words = {value for name, value in vars(node_state).items() if name.isupper()}
-    assert set(CONTRACT["states"]) - {"unknown"} <= words
+    assert set(CONTRACT["states"]) - {"unknown", OLD_WAY_STATE} <= words
     actions = json.loads((ROOT / "ragon-rs/web/policy.json").read_text())["adminActions"]["actions"]
     for name, said in CONTRACT["actions"].items():
         assert actions[name]["risk"] == said["risk"]

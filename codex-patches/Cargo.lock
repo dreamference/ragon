@@ -13107,6 +13107,7 @@ dependencies = [
  "codex-protocol",
  "codex-sandboxing",
  "codex-state",
+ "codex-uds",
  "codex-utils-absolute-path",
  "codex-utils-cli",
  "codex-utils-home-dir",

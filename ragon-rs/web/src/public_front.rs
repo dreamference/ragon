@@ -241,6 +241,6 @@ pub fn front(server: Arc<Server>, home: &Path) -> Result<crate::public_wiring::F
         return Err("the accounts service is off on this node".into());
     }
     let service = service(Arc::new(LiveAccounts::new(server.clone(), denied_path(home))))?;
-    let app = crate::public::public_inner(server, Arc::new(SessionAuth::new(service.clone())));
-    Ok(crate::public_wiring::Front::signin(service, app))
+    let app = crate::public::public_inner(server.clone(), Arc::new(SessionAuth::new(service.clone())));
+    Ok(crate::public_wiring::Front::signin(service, app).while_primary(server))
 }
