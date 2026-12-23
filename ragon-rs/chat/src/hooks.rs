@@ -505,6 +505,34 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|window| window == needle)
 }
 
+#[cfg(all(test, windows))]
+pub(crate) fn set_test_secret_acl(path: &Path) {
+    use std::process::Command;
+
+    let user = Command::new("whoami.exe")
+        .args(["/user", "/fo", "csv", "/nh"])
+        .output()
+        .unwrap();
+    assert!(user.status.success(), "could not get fixture owner SID");
+    let csv = std::str::from_utf8(&user.stdout).unwrap();
+    let sid = csv.trim().rsplit_once(',').unwrap().1.trim_matches('"');
+    assert!(sid.starts_with("S-1-"), "expected a fixture owner SID");
+    let status = Command::new("icacls.exe")
+        .arg(path)
+        .args([
+            "/inheritance:r",
+            "/grant:r",
+            &format!("*{sid}:(F)"),
+            "*S-1-5-18:(F)",
+            "*S-1-5-32-544:(F)",
+            "/Q",
+        ])
+        .output()
+        .unwrap()
+        .status;
+    assert!(status.success(), "could not make the fixture ACL private");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -514,6 +542,36 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_listener_rejects_a_secret_other_accounts_can_read() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = folder(home.path());
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(SETTINGS_FILE), br#"{"enabled":true,"port":3110}"#).unwrap();
+        fs::write(dir.join(CERT_FILE), []).unwrap();
+        fs::write(dir.join(KEY_FILE), []).unwrap();
+        let secret = dir.join(SECRET_FILE);
+        fs::write(&secret, "a".repeat(SECRET_LEN)).unwrap();
+
+        set_test_secret_acl(&secret);
+        assert!(HooksConfig::load(home.path()).is_some(), "private ACL permits startup");
+
+        let status = std::process::Command::new("icacls.exe")
+            .arg(&secret)
+            .args(["/grant:r", "*S-1-5-32-545:(R)", "/Q"])
+            .output()
+            .unwrap()
+            .status;
+        assert!(status.success(), "could not grant the local Users group read access");
+        assert!(
+            HooksConfig::load(home.path()).is_none(),
+            "a secret readable by the local Users group must prevent startup"
+        );
+        let err = read_regular(&secret, SECRET_LEN + 2, true).unwrap_err();
+        assert!(err.to_string().contains(SECRET_FILE), "{err}");
     }
 
     #[test]
