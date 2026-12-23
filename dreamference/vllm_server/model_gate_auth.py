@@ -114,7 +114,7 @@ class ModelGateAuth:
         """Whether a request with no credential is refused (`[node] auth_enforce`, default false)."""
         try:
             data = json.loads((Path(self.state_dir) / AUTH_FILE).read_text())
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             return False
         return isinstance(data, dict) and data.get("enforce") is True
 
@@ -210,7 +210,7 @@ class ModelGateAuth:
             header = json.loads(cls.b64url_decode(parts[0]))
             claims = json.loads(cls.b64url_decode(parts[1]))
             signature = cls.b64url_decode(parts[2])
-        except ValueError:
+        except (ValueError, RecursionError):
             return None
         if not isinstance(header, dict) or header.get("alg") != ALGORITHM:
             return None
@@ -302,7 +302,7 @@ class ModelGateAuth:
         """The `kid` of a JWT's header, or None."""
         try:
             header = json.loads(cls.b64url_decode(token.split(".")[0]))
-        except ValueError:
+        except (ValueError, RecursionError):
             return None
         kid = header.get("kid") if isinstance(header, dict) else None
         return kid if isinstance(kid, str) and kid.isascii() and len(kid) <= 64 else None  # noqa: PLR2004
@@ -350,7 +350,7 @@ class ModelGateAuth:
         """
         try:
             data = json.loads((Path(self.state_dir) / NODE_FILE).read_text())
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             return False
         return isinstance(data, dict) and data.get("secondary") is True
 

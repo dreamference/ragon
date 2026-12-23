@@ -25,6 +25,41 @@ pub fn path(codex_home: &Path, node_id: &str) -> PathBuf {
     codex_home.join("nodes").join(safe.trim_matches('.')).join("ca.pem")
 }
 
+/// The bytes of a pin file, `None` when there is none, else why it is not read. The one reader of
+/// pin files: a regular file of at most 64 KiB (a CA is under 4 KiB). A link, a pipe or a file that
+/// grew cannot hold a command up or fill its memory.
+pub(crate) fn read_file(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    use std::io::Read;
+    const MAX_PIN: u64 = 64 << 10;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(0x00200000); // FILE_FLAG_OPEN_REPARSE_POINT
+    }
+    let unreadable = |error: std::io::Error| error.kind().to_string();
+    let file = match options.open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(unreadable(error)),
+    };
+    if !file.metadata().map_err(unreadable)?.is_file() {
+        return Err("not a regular file".into());
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_PIN + 1).read_to_end(&mut bytes).map_err(unreadable)?;
+    if bytes.len() as u64 > MAX_PIN {
+        return Err("the pin exceeds the size limit".into());
+    }
+    Ok(Some(bytes))
+}
+
 /// The certificate's text without line endings and spacing, so a CRLF copy compares equal.
 fn canonical(pem: &str) -> String {
     pem.split_whitespace().collect()
@@ -56,11 +91,8 @@ fn lock_pins(target: &Path) -> anyhow::Result<std::fs::File> {
 }
 
 fn held_matches(path: &Path, presented: &str) -> std::io::Result<Option<bool>> {
-    match std::fs::read_to_string(path) {
-        Ok(stored) => Ok(Some(canonical(&stored) == canonical(presented))),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e),
-    }
+    let stored = read_file(path).map_err(|why| std::io::Error::other(format!("{}: {why}", path.display())))?;
+    Ok(stored.map(|stored| canonical(&String::from_utf8_lossy(&stored)) == canonical(presented)))
 }
 
 /// Who holds `id` here, for a refusal: the node's name when `node.json` is for that id, else the id.
@@ -247,5 +279,32 @@ mod bundle_tests {
         assert!(reset(root, "id"));
         assert!(!gate.exists() && !web.exists());
         assert!(!reset(root, "id"));
+    }
+
+    /// A held pin that cannot be read whole is an error: neither a match nor a first contact.
+    #[test]
+    fn a_pin_larger_than_the_limit_is_neither_known_nor_replaced() {
+        let home = tempfile::tempdir().unwrap();
+        let file = path(home.path(), "id");
+        assert_eq!(check_or_pin(home.path(), "id", "A").unwrap(), Outcome::Pinned(file.clone()));
+        assert_eq!(check_or_pin(home.path(), "id", "A").unwrap(), Outcome::Known(file.clone()));
+        let large = format!("A{}", "\n".repeat(64 << 10));
+        std::fs::write(&file, &large).unwrap();
+        let error = check_or_pin(home.path(), "id", "A").unwrap_err().to_string();
+        assert!(error.contains("size limit"), "{error}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), large);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_or_a_folder_in_a_pins_place_is_not_read() {
+        let home = tempfile::tempdir().unwrap();
+        let (target, link) = (home.path().join("target"), home.path().join("link"));
+        std::fs::write(&target, "A").unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert_eq!(read_file(&target), Ok(Some(b"A".to_vec())));
+        assert!(read_file(&link).is_err());
+        assert!(read_file(home.path()).is_err());
+        assert_eq!(read_file(&home.path().join("none")), Ok(None));
     }
 }

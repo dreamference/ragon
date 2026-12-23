@@ -32,6 +32,29 @@ def test_token_kid_accepts_only_a_short_ascii_string(token, expected):
     assert ModelGateAuth.token_kid(token) == expected
 
 
+DEEP = "[" * 200_000  # nested past what the JSON decoder follows
+
+
+def test_a_token_nested_too_deep_is_no_token():
+    part = base64.urlsafe_b64encode(DEEP.encode()).decode().rstrip("=")
+    good = jwt_with({"alg": "RS256"}).split(".")[0]
+    assert ModelGateAuth.token_kid(f"{part}.e30.sig") is None
+    for parts in ([part, "e30", "c2ln"], [good, part, "c2ln"]):
+        assert ModelGateAuth.decode_jwt(parts, "https://accounts", 0.0) is None
+
+
+def test_a_state_file_nested_too_deep_reads_as_none(tmp_path):
+    auth = ModelGateAuth(str(tmp_path), ("127.0.0.1", 1))
+    for name, key, read in (
+        (model_gate_auth.AUTH_FILE, "enforce", auth.enforce),
+        (model_gate_auth.NODE_FILE, "secondary", auth.forwarding),
+    ):
+        (tmp_path / name).write_text(json.dumps({key: True}))
+        assert read() is True
+        (tmp_path / name).write_text(f'{{"{key}": true, "x": {DEEP}')
+        assert read() is False
+
+
 class Fetcher:
     """Stands in for `fetch`: records targets, answers a key set and an issuer."""
 

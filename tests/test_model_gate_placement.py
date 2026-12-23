@@ -1576,6 +1576,7 @@ OWNER = relay.RelayAccount("stable-owner", "alice")
 RELAY_CLAIM_PATH = "/ragon/v1/relay/claim"
 RELAY_HOSTS_PATH = "/ragon/v1/relay/hosts"
 RELAY_REVOKE_PATH = "/ragon/v1/relay/revoke"
+DEEP = "[" * 200_000  # nested past what the JSON decoder follows: RecursionError, not ValueError
 
 
 @contextlib.asynccontextmanager
@@ -1665,7 +1666,17 @@ def test_relay_claim_list_revoke_respect_the_primarys_switch(tmp_path, monkeypat
             assert claimed[0] == 200 and claimed[1]["name"] == record.name
             assert listed == (
                 200,
-                {"hosts": [{**server, "name": record.name, "linked": True, "paired": True}]},
+                {
+                    "hosts": [
+                        {
+                            **server,
+                            "name": record.name,
+                            "linked": True,
+                            "paired": True,
+                            "device_only": False,
+                        }
+                    ]
+                },
             )
             assert await relay_account(c, "GET", listing, bearer=OTHER_CONTROLLER) == (
                 200,
@@ -1691,6 +1702,45 @@ def test_relay_claim_list_revoke_respect_the_primarys_switch(tmp_path, monkeypat
     run(go())
 
 
+@pytest.mark.parametrize("form", ["pairing_code", "manual_pairing_code"])
+def test_an_account_claim_of_a_paired_only_desktop_leaves_its_code_to_the_device(
+    tmp_path, monkeypatch, form
+):
+    async def go():
+        async with cluster(tmp_path) as c, linked_relay(c, monkeypatch) as (control, record, _):
+            relay_switch(c.nodes["P"], "true")
+            record.paired_only = True
+            issued = control.hosts.pair(record, {"manual_code": True})
+            code = issued[form]
+
+            async def listed():
+                answer = await relay_account(c, "GET", RELAY_HOSTS_PATH)
+                assert answer[0] == 200
+                (row,) = answer[1]["hosts"]
+                return row["paired"], row["device_only"]
+
+            for _attempt in range(relay.MAX_CLAIM_FAILURES + 1):  # and it is no wrong guess
+                refused = await relay_account(c, "POST", RELAY_CLAIM_PATH, {"code": code})
+                assert refused == (409, {"detail": relay.DEVICE_ONLY})
+            assert not control.hosts.clients[record.environment_id]
+            assert not any(kept.claimed for kept in control.hosts.codes.values())
+            assert await listed() == (False, True)
+            # Another account learns nothing about the code.
+            other = await relay_account(
+                c, "POST", RELAY_CLAIM_PATH, {"code": code}, bearer=OTHER_CONTROLLER
+            )
+            assert other == (404, {"detail": "Pairing code not found"})
+
+            paired = await relay_account(c, "POST", relay.CLAIM_PATH, {form: code})
+            assert paired[0] == 200 and paired[1]["client_token"]
+            assert list(control.hosts.clients[record.environment_id]) == [paired[1]["client_id"]]
+            assert await listed() == (True, True)
+            spent = await relay_account(c, "POST", RELAY_CLAIM_PATH, {"code": code})
+            assert spent == (404, {"detail": "Pairing code not found"})
+
+    run(go())
+
+
 @pytest.mark.parametrize("switch", ["true", "false"])
 @pytest.mark.parametrize(
     ("record", "primary"),
@@ -1704,6 +1754,7 @@ def test_relay_claim_list_revoke_respect_the_primarys_switch(tmp_path, monkeypat
         (None, False),
         ("{", False),
         ("[]", False),
+        pytest.param('{"node_id": "P", "primary_id": "P", "x": ' + DEEP, False, id="too-deep"),
     ],
 )
 def test_without_placement_data_only_a_proven_primary_serves_the_relay_routes(

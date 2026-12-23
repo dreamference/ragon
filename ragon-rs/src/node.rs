@@ -654,12 +654,45 @@ async fn checked_overlay(host: &str, node: Option<&Node>) -> anyhow::Result<Opti
 }
 
 /// [`checked_overlay`] for the Ragon home `home`; `resolver` answers for an overlay name.
-pub(crate) async fn checked_overlay_at(resolver: crate::auth::Resolver<'_>, home: &Path, host: &str, node: Option<&Node>) -> anyhow::Result<Option<String>> {
+async fn checked_overlay_at(resolver: crate::auth::Resolver<'_>, home: &Path, host: &str, node: Option<&Node>) -> anyhow::Result<Option<String>> {
+    match overlay_target(home, host, node) {
+        Ok(Some(target)) => target.session(resolver, home, None).await.map(Some),
+        Ok(None) => Ok(None),
+        Err(refusal) => {
+            crate::proxy::bind_overlay(None);
+            Err(refusal)
+        }
+    }
+}
+
+/// The remembered node an address on the overlay stands for, not proven yet.
+pub(crate) struct OverlayTarget {
+    /// The node, with the port of the address.
+    pub(crate) node: Node,
+    /// The addresses found for a name outside the overlay; empty for an overlay name, which the
+    /// resolver answers.
+    addresses: Vec<std::net::SocketAddr>,
+}
+
+impl OverlayTarget {
+    /// [`overlay_session`] with this node, under `pin` when the caller has read the node's pin.
+    pub(crate) async fn session(&self, resolver: crate::auth::Resolver<'_>, home: &Path, pin: Option<&crate::remote_attach::Pin>) -> anyhow::Result<String> {
+        if self.addresses.is_empty() {
+            return overlay_session_under(resolver, Some(home), &self.node, pin).await;
+        }
+        let resolve = |_: &str, port: u16| self.addresses.iter().map(|a| std::net::SocketAddr::new(a.ip(), port)).collect();
+        overlay_session_under(&resolve, Some(home), &self.node, pin).await
+    }
+}
+
+/// Which node a session to `host` would have to prove, before anything is read of its pin or sent;
+/// `None` when `host` is not on the overlay. An address there that is not `node`'s is refused.
+pub(crate) fn overlay_target(home: &Path, host: &str, node: Option<&Node>) -> anyhow::Result<Option<OverlayTarget>> {
     let crate::destination::Destination::Overlay(addresses) = crate::destination::inspect(host, home)? else {
         return Ok(None);
     };
     if addresses.is_empty() {
-        return overlay_host_session(resolver, Some(home), host, node).await.map(Some);
+        return Ok(Some(OverlayTarget { node: overlay_host_node(host, node)?, addresses }));
     }
     let url = reqwest::Url::parse(host)?;
     let name = url.host_str().unwrap_or("").trim_matches(['[', ']']);
@@ -667,8 +700,7 @@ pub(crate) async fn checked_overlay_at(resolver: crate::auth::Resolver<'_>, home
         bail!("{} Use the node's name on the VPN only after joining once at home.", crate::auth::NO_PIN_OVERLAY);
     };
     let node = Node { model_port: url.port_or_known_default().unwrap_or(node.model_port), ..node.clone() };
-    let resolve = |_: &str, port: u16| addresses.iter().map(|a| std::net::SocketAddr::new(a.ip(), port)).collect();
-    overlay_session(&resolve, Some(home), &node).await.map(Some)
+    Ok(Some(OverlayTarget { node, addresses }))
 }
 
 /// A session to a node by its overlay name (REMOTE_ACCESS §16.4.1): proves the node under its pin
@@ -677,6 +709,11 @@ pub(crate) async fn checked_overlay_at(resolver: crate::auth::Resolver<'_>, home
 /// node that does not prove itself is a refusal: there is no plain HTTP, no `<node>.local` and no pin
 /// taken over the overlay. Run at every start; nothing proven is kept for the next one.
 pub async fn overlay_session(resolver: crate::auth::Resolver<'_>, home: Option<&Path>, node: &Node) -> anyhow::Result<String> {
+    overlay_session_under(resolver, home, node, None).await
+}
+
+/// [`overlay_session`]; with `pin`, the node's pin as the caller read it, the file is not read again.
+async fn overlay_session_under(resolver: crate::auth::Resolver<'_>, home: Option<&Path>, node: &Node, pin: Option<&crate::remote_attach::Pin>) -> anyhow::Result<String> {
     crate::proxy::bind_overlay(None);
     let Some(home) = home else {
         bail!("{}", overlay_refusal(node, &crate::auth::OverlayProof::NoPin));
@@ -686,7 +723,11 @@ pub async fn overlay_session(resolver: crate::auth::Resolver<'_>, home: Option<&
     if !identity.remote_management.is_empty() {
         check_network(Some(identity), &locator::netbird_status().unwrap_or_default()).map_err(anyhow::Error::msg)?;
     }
-    match crate::auth::prove_overlay(resolver, &node.remote, node.model_port, home, &node.node).await {
+    let proof = match pin {
+        Some(pin) => crate::auth::prove_overlay_under(resolver, &node.remote, node.model_port, &node.node, pin).await,
+        None => crate::auth::prove_overlay(resolver, &node.remote, node.model_port, home, &node.node).await,
+    };
+    match proof {
         Ok(proven) => {
             crate::proxy::bind_overlay(Some(proven.binding));
             Ok(format!("https://{}:{}", node.remote, node.model_port))
@@ -701,18 +742,18 @@ pub async fn overlay_session(resolver: crate::auth::Resolver<'_>, home: Option<&
 /// is held under, and then only after the proof. Anything else has no id to match to a pin: refused
 /// before any connection.
 pub async fn overlay_host_session(resolver: crate::auth::Resolver<'_>, home: Option<&Path>, host: &str, remembered: Option<&Node>) -> anyhow::Result<String> {
+    crate::proxy::bind_overlay(None);
+    overlay_session(resolver, home, &overlay_host_node(host, remembered)?).await
+}
+
+/// The node of [`overlay_host_session`]: the remembered one when `host` is its overlay name.
+fn overlay_host_node(host: &str, remembered: Option<&Node>) -> anyhow::Result<Node> {
     let name = reqwest::Url::parse(host.trim()).ok().and_then(|url| url.host_str().map(str::to_ascii_lowercase)).or_else(|| crate::proxy::host_name(host)).unwrap_or_default();
     let name = name.trim_end_matches('.');
     let port = reqwest::Url::parse(host.trim()).ok().and_then(|url| url.port());
     match remembered.filter(|node| !node.node.is_empty() && node.remote.trim_end_matches('.').eq_ignore_ascii_case(name)) {
-        Some(node) => {
-            let node = Node { model_port: port.unwrap_or(node.model_port), ..node.clone() };
-            overlay_session(resolver, home, &node).await
-        }
-        None => {
-            crate::proxy::bind_overlay(None);
-            bail!("{} Use the node's name on the VPN only after joining once at home.", crate::auth::NO_PIN_OVERLAY)
-        }
+        Some(node) => Ok(Node { model_port: port.unwrap_or(node.model_port), ..node.clone() }),
+        None => bail!("{} Use the node's name on the VPN only after joining once at home.", crate::auth::NO_PIN_OVERLAY),
     }
 }
 

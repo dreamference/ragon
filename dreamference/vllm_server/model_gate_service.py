@@ -427,7 +427,7 @@ class ModelGateService:
         try:
             with Path(path).open("r", encoding="utf-8") as handle:
                 record = json.load(handle)
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             return None
         return record if isinstance(record, dict) else None
 
