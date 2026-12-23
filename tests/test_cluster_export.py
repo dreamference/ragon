@@ -59,6 +59,8 @@ def _export(out, *more):
 def test_the_homes_of_further_accounts_are_in_the_export(home, tmp_path, form):
     """Whatever format the system's `tar` writes: a long name comes in another way in each."""
     root = tmp_path / "tools" / "as-root"
+    if form == "gnu" and sys.platform == "darwin":
+        form = "gnutar"  # what Apple's tar calls it
     root.write_text(f'#!/bin/sh\necho "$@" >> "$0.asked"\nshift\nexec tar --format={form} "$@"\n')
     out = tmp_path / "export.tar.gz"
     assert _export(out) == 0
