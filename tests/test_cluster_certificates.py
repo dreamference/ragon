@@ -568,9 +568,7 @@ def test_an_enabled_timer_that_is_not_running_is_started(primary, monkeypatch):
     assert ("enable", "--now", TIMER_UNIT) in calls
 
 
-def test_pairing_says_when_the_daily_renewal_does_not_run(
-    nodes, pairing_key, monkeypatch, capsys
-):
+def test_pairing_says_when_the_daily_renewal_does_not_run(nodes, pairing_key, monkeypatch, capsys):
     assert ClusterCertificateTimer.install()
     _inactive_timer(monkeypatch, starts=False)
     session = Session(answer(out=f"{NODE}\nspark-1\n"))
