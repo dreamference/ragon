@@ -1,18 +1,21 @@
 //! The program `ragon-primary-watchdog` (tracker #200): the setup of the watchdog's folder, and the
 //! loop that sends the alerts and serves the status page.
 //!
-//! It takes no reading and repairs nothing yet, because no platform adapter exists (#197). Every
-//! reading is `Unknown`, so the policy waits: it never says "healthy" of what it did not see. It
-//! starts no other program and executes nothing that the node's account can write.
+//! On Linux it reads and repairs through `linux`. On a Mac and on Windows no such part exists yet
+//! (#197): every reading is `Unknown`, so the policy waits and never says "healthy" of what it did not
+//! see. A program that the node's account can write runs only with that account's rights.
 
 use crate::alert::{Loopback, Paths, Provision, read_private, write_private};
 use crate::console::Console;
+#[cfg(not(target_os = "linux"))]
 use crate::repair::{CONTROLS, Report};
 use crate::status::outcome_text;
+#[cfg(not(target_os = "linux"))]
 use crate::{
-    Action, FileLedger, ModelSafety, Observation, Probes, Readiness, RecoveryWindow, RequestResult,
-    Role, ServiceManager, Settings,
+    Action, ModelSafety, Observation, Probes, Readiness, RecoveryWindow, RequestResult,
+    ServiceManager,
 };
+use crate::{FileLedger, Role, Settings};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fs::{self, File};
@@ -26,7 +29,8 @@ ragon-primary-watchdog: alerts and a status page on the primary, with no other R
 
   setup [--home DIR]  write the sender key and the recipient list, given as JSON on standard input;
                       the first setup needs both, and the home folder of the node's account
-  run                 send the alerts and serve http://127.0.0.1:3197/ (the service runs this)
+  run                 watch, repair on Linux, send the alerts and serve http://127.0.0.1:3197/
+                      (the service runs this)
   test-alert          ask the running watchdog for one test alert
   --help, --version
 ";
@@ -182,20 +186,25 @@ fn setup(folder: &Folder, home: Option<&Path>) -> io::Result<()> {
 fn run(folder: &Folder) -> io::Result<()> {
     let home = folder.install()?.home;
     let mut console = Console::new(folder.ledger(), folder.paths(&home), Loopback);
-    let mut node = AlertOnly { home };
+    #[cfg(target_os = "linux")]
+    let repairs = crate::repair::Repairs::new(crate::linux::Linux::new(home.clone()));
     let mut said = "";
     loop {
-        let settings = node.settings();
+        let settings = settings(&home);
         let now = now()?;
         if settings.primary_watchdog
-            && node.role() == Role::Primary
+            && role(&home) == Role::Primary
             && folder.request().exists()
             // The alert is on record before its request goes: a stop in between loses neither.
             && console.queue_test(now).is_ok()
         {
             fs::remove_file(folder.request())?;
         }
-        let state = outcome_text(console.step(settings, &mut node, &mut Refuse, now));
+        #[cfg(target_os = "linux")]
+        let outcome = console.step(settings, &mut &repairs, &mut &repairs, now);
+        #[cfg(not(target_os = "linux"))]
+        let outcome = console.step(settings, &mut AlertOnly(&home), &mut Refuse, now);
+        let state = outcome_text(outcome);
         if state != said {
             println!("{state}");
             said = state;
@@ -204,40 +213,42 @@ fn run(folder: &Folder) -> io::Result<()> {
     }
 }
 
-/// The node as far as this program knows it: its switch and its role.
-struct AlertOnly {
-    home: PathBuf,
+/// Off when the file is missing or cannot be read.
+pub(crate) fn settings(home: &Path) -> Settings {
+    read(&config(home))
+        .ok()
+        .and_then(|text| Settings::from_toml(&text).ok())
+        .unwrap_or_default()
 }
 
-impl AlertOnly {
-    /// Off when the file is missing or cannot be read.
-    fn settings(&self) -> Settings {
-        read(&config(&self.home))
-            .ok()
-            .and_then(|text| Settings::from_toml(&text).ok())
-            .unwrap_or_default()
+/// As the node reads it (`NodeSettings.role`), but a file it would ignore proves nothing here.
+pub(crate) fn role(home: &Path) -> Role {
+    let path = home.join(".config/dreamference/node-advertise.json");
+    let text = match read(&path) {
+        // A node on its own is its own primary.
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Role::Primary,
+        Err(_) => return Role::Unknown,
+        Ok(text) => text,
+    };
+    let Ok(Value::Object(settings)) = serde_json::from_str(&text) else {
+        return Role::Unknown;
+    };
+    match settings.get("primary") {
+        None | Some(Value::Null) => Role::Primary,
+        Some(Value::String(primary)) if primary.is_empty() => Role::Primary,
+        Some(Value::String(_)) => Role::NonPrimary,
+        Some(_) => Role::Unknown,
     }
 }
 
-impl Probes for AlertOnly {
-    /// As the node reads it (`NodeSettings.role`), but a file it would ignore proves nothing here.
+/// The node on a system without repairs: its role, and nothing else that could be read.
+#[cfg(not(target_os = "linux"))]
+struct AlertOnly<'a>(&'a Path);
+
+#[cfg(not(target_os = "linux"))]
+impl Probes for AlertOnly<'_> {
     fn role(&mut self) -> Role {
-        let path = self.home.join(".config/dreamference/node-advertise.json");
-        let text = match read(&path) {
-            // A node on its own is its own primary.
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Role::Primary,
-            Err(_) => return Role::Unknown,
-            Ok(text) => text,
-        };
-        let Ok(Value::Object(settings)) = serde_json::from_str(&text) else {
-            return Role::Unknown;
-        };
-        match settings.get("primary") {
-            None | Some(Value::Null) => Role::Primary,
-            Some(Value::String(primary)) if primary.is_empty() => Role::Primary,
-            Some(Value::String(_)) => Role::NonPrimary,
-            Some(_) => Role::Unknown,
-        }
+        role(self.0)
     }
 
     fn observe(&mut self) -> Observation {
@@ -260,14 +271,17 @@ impl Probes for AlertOnly {
 
     fn report(&self) -> Report {
         Report {
+            unsupported: true,
             unavailable: CONTROLS.to_vec(),
             ..Report::default()
         }
     }
 }
 
+#[cfg(not(target_os = "linux"))]
 struct Refuse;
 
+#[cfg(not(target_os = "linux"))]
 impl ServiceManager for Refuse {
     fn request(&mut self, _action: Action) -> RequestResult {
         RequestResult::Refused

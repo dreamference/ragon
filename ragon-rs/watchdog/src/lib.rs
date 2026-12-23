@@ -2,8 +2,12 @@
 //! Platform adapters supply trusted local probes and execute typed requests.
 
 pub mod alert;
+#[cfg(target_os = "linux")]
+mod child;
 pub mod console;
 mod ledger;
+#[cfg(target_os = "linux")]
+mod linux;
 pub mod manifest;
 mod policy;
 pub mod program;
