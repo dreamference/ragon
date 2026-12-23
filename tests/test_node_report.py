@@ -426,10 +426,11 @@ def test_a_node_that_leaves_its_primary_itself_closes_the_port(rig):
     rig.until(lambda: not rig.is_open(rig.link))
 
 
-def test_a_node_that_is_off_when_it_is_detached_is_named(rig, nodes, tmp_path):  # noqa: F811
+def test_a_node_that_is_off_when_it_is_detached_stays_paired(rig, nodes, tmp_path):  # noqa: F811
     nodes["offline"].add(NODE)
     detached = _detach(rig.node, tmp_path)
-    assert detached["removed"] and "report port" in detached["message"]
+    assert not detached["removed"] and "did not confirm" in detached["message"]
+    assert NodePairing.record_path(NODE).exists(), "a later try closes its port and drops its key"
 
 
 @pytest.mark.parametrize("metrics", ["late", "refused", "empty"])
