@@ -312,14 +312,21 @@ def test_a_pairing_that_was_cut_off_is_still_finished_by_the_renewal(cluster):
     assert certified(cluster[NODE]) and not certified(cluster[OTHER])
 
 
-def test_the_look_at_the_nodes_asks_no_node_of_the_old_release(cluster, monkeypatch):
-    asked = []
+def test_the_look_asks_a_node_of_the_old_release_only_whom_it_follows(cluster, monkeypatch):
+    sought, asked, run = [], [], NodePairing.run
+
+    def noted(cls, record, request, **options):
+        asked.append((record["node"], request))
+        return run(record, request, **options)
+
     monkeypatch.setattr(
-        NodePoolCheck, "_places", staticmethod(lambda node: asked.append(node) or [])
+        NodePoolCheck, "_places", staticmethod(lambda node: sought.append(node) or [])
     )
+    monkeypatch.setattr(NodePairing, "run", classmethod(noted))
     ClusterUpgrade.run()
     NodePoolCheck().look()
-    assert asked == [] and DoorNodeList.rows() == {}
+    assert sorted(asked) == sorted([(NODE, "info"), (OTHER, "info")])
+    assert sought == [] and DoorNodeList.rows() == {}
 
 
 @pytest.mark.parametrize(
