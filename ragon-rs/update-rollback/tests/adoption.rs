@@ -1,0 +1,421 @@
+//! R1 and the cases C1 to C5 of specs/DREAMFERENCE_RAGON_UPDATE_ROLLBACK.md §10: setting rollback up,
+//! and the Mac and Windows layouts. The guards, the fence and the restart are stand-ins (#219 has the
+//! real ones).
+
+mod support;
+
+use ragon_update_rollback::{Folders, Installed, Layout, Outcome, State, hand_over, program};
+use std::fs;
+use std::path::Path;
+use support::{Machine, N, N1, N2, at_every_point, version_of};
+
+type Kind = (&'static str, fn(&Path) -> Machine);
+/// What an error says, and the fault that causes it.
+type Failure = (&'static str, fn(&mut Machine));
+
+const KINDS: [Kind; 4] = [
+    ("Mac client", mac_client),
+    ("Mac node", mac_node),
+    ("Windows client", windows_client),
+    ("Windows node", windows_node),
+];
+
+/// `programs`: where an installer puts each program, and its name in a generation.
+fn at(
+    root: &Path,
+    layout: fn(&Folders, &Installed) -> Layout,
+    installed: &Installed,
+    programs: &[(&str, &str)],
+) -> Machine {
+    let folders = Folders {
+        generations: root.join("generations"),
+        state: root.join("state"),
+    };
+    // The layout lists only what is there.
+    for (path, _) in programs {
+        fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
+        fs::write(root.join(path), "").unwrap();
+    }
+    let mut layout = layout(&folders, installed);
+    layout.reserve_bytes = 1 << 20;
+    let names: Vec<&str> = programs.iter().map(|(_, name)| *name).collect();
+    let mut machine = Machine::with_layout(root, layout, &names);
+    machine.install_programs(N);
+    machine
+}
+
+fn mac_client(root: &Path) -> Machine {
+    let installed = Installed {
+        client: Some(root.join("home/.local/share/dreamference/ragon")),
+        app: Some(root.join("Applications/Ragon.app")),
+        user: Some("501".into()),
+        ..Installed::default()
+    };
+    let programs = [
+        ("home/.local/share/dreamference/ragon/ragon", "client/ragon"),
+        (
+            "home/.local/share/dreamference/plugins-mirror.tar.zst",
+            "plugins-mirror.tar.zst",
+        ),
+        (
+            "Applications/Ragon.app/Contents/MacOS/Ragon",
+            "app/Contents/MacOS/Ragon",
+        ),
+    ];
+    at(root, Layout::mac, &installed, &programs)
+}
+
+fn mac_node(root: &Path) -> Machine {
+    let installed = Installed {
+        client: Some(root.join("home/.local/share/dreamference/ragon")),
+        node: Some(root.join("usr/local/lib/ragon")),
+        ..Installed::default()
+    };
+    // As the installer: the engine is found through a link that names its version.
+    #[cfg(unix)]
+    {
+        let node = root.join("usr/local/lib/ragon");
+        fs::create_dir_all(node.join("engine-0.9.12")).unwrap();
+        std::os::unix::fs::symlink("engine-0.9.12", node.join("engine")).unwrap();
+    }
+    let programs = [
+        ("usr/local/lib/ragon/bin/ragon", "node/ragon"),
+        (
+            "usr/local/lib/ragon/engine/ragon-serve",
+            "engine/ragon-serve",
+        ),
+        ("home/.local/share/dreamference/ragon/ragon", "client/ragon"),
+    ];
+    at(root, Layout::mac, &installed, &programs)
+}
+
+fn windows_client(root: &Path) -> Machine {
+    let installed = Installed {
+        client: Some(root.join("Local/Programs/Ragon/bin")),
+        app: Some(root.join("Local/Programs/Ragon/App")),
+        user: Some("S-1-5-21-1".into()),
+        ..Installed::default()
+    };
+    let programs = [
+        ("Local/Programs/Ragon/bin/ragon.exe", "client/ragon.exe"),
+        (
+            "Local/Programs/Ragon/plugins-mirror.tar.zst",
+            "plugins-mirror.tar.zst",
+        ),
+        ("Local/Programs/Ragon/App/Ragon.exe", "app/Ragon.exe"),
+    ];
+    at(root, Layout::windows, &installed, &programs)
+}
+
+fn windows_node(root: &Path) -> Machine {
+    let installed = Installed {
+        node: Some(root.join("Program Files/Ragon")),
+        ..Installed::default()
+    };
+    let programs = [
+        (
+            "Program Files/Ragon/current/bin/ragon.exe",
+            "node/bin/ragon.exe",
+        ),
+        (
+            "Program Files/Ragon/current/engine/ragon-serve.exe",
+            "node/engine/ragon-serve.exe",
+        ),
+        (
+            "Program Files/Ragon/plugins-mirror.tar.zst",
+            "node-plugins-mirror.tar.zst",
+        ),
+    ];
+    at(root, Layout::windows, &installed, &programs)
+}
+
+/// The part and the file below it. The mirror is a part without a file.
+fn split(name: &str) -> (&str, &str) {
+    name.split_once('/').unwrap_or((name, ""))
+}
+
+/// What a service entry, a command and the app start, by both ways in.
+fn assert_starts(machine: &Machine, version: &str) {
+    for name in &machine.programs {
+        let (part, file) = split(name);
+        let path = program(&machine.layout, part, file).unwrap();
+        assert_eq!(version_of(&path).unwrap(), version, "{name}");
+        let own = machine.old_program(name);
+        let next = hand_over(&machine.layout, &own).unwrap().unwrap_or(own);
+        assert_eq!(version_of(&next).unwrap(), version, "{name}");
+        assert_eq!(hand_over(&machine.layout, &path).unwrap(), None, "{name}");
+    }
+}
+
+/// Rollback was never set up, or all of it is gone again.
+fn assert_untouched(machine: &Machine) {
+    assert!(!machine.guarded && !machine.closed);
+    assert!(!machine.layout.record().exists());
+    assert!(!machine.layout.state.join("reserve").exists());
+    assert!(!machine.layout.generation(N).exists());
+    for name in &machine.programs {
+        let own = machine.old_program(name);
+        assert_eq!(hand_over(&machine.layout, &own).unwrap(), None);
+    }
+}
+
+#[test]
+fn c1_every_layout_updates_and_rolls_back() {
+    for (kind, prepare) in KINDS {
+        let root = tempfile::tempdir().unwrap();
+        let mut machine = prepare(root.path());
+        machine.set_up();
+        machine.assert_installed(N, &[N]);
+        assert_starts(&machine, N);
+        assert_eq!(machine.update(true, N1), Ok(Outcome::Done), "{kind}");
+        machine.assert_installed(N1, &[N, N1]);
+        assert_starts(&machine, N1);
+        assert_eq!(machine.rollback(), Ok(Outcome::Done), "{kind}");
+        machine.restart();
+        machine.assert_installed(N, &[N]);
+        assert_starts(&machine, N);
+    }
+}
+
+#[test]
+fn c2_with_the_switch_off_nothing_is_set_up() {
+    for (_, prepare) in KINDS {
+        let root = tempfile::tempdir().unwrap();
+        let mut machine = prepare(root.path());
+        assert!(machine.adopt(false).unwrap_err().contains("is off"));
+        assert!(!machine.layout.state.exists() && !machine.layout.generations.exists());
+        let (code, line) = machine.cli(false, &["--rollback"], None);
+        assert_eq!((code, line.lines().count()), (1, 1));
+        assert!(line.contains("is off"), "{line}");
+        assert_untouched(&machine);
+        // The updater of today still works.
+        machine.old_updater(N1, usize::MAX).unwrap();
+        assert!(machine.old_versions().iter().all(|version| version == N1));
+    }
+}
+
+#[test]
+fn c3_no_layout_is_left_between_two_versions() {
+    for (kind, prepare) in KINDS {
+        let set_up = |root: &Path| {
+            let mut machine = prepare(root);
+            machine.set_up();
+            machine
+        };
+        at_every_point(
+            set_up,
+            |machine| machine.update(true, N1),
+            |machine, point| {
+                machine.restart();
+                machine
+                    .resume()
+                    .unwrap_or_else(|why| panic!("{kind}, point {point}: {why}"));
+                let version = machine.record().installed.version;
+                assert_starts(machine, &version);
+                let kept: &[&str] = if version == N { &[N] } else { &[N, N1] };
+                machine.assert_installed(&version, kept);
+            },
+        );
+    }
+}
+
+#[test]
+fn c4_an_unfinished_operation_starts_neither_service_nor_app() {
+    for (_, prepare) in KINDS {
+        let root = tempfile::tempdir().unwrap();
+        let mut machine = prepare(root.path());
+        machine.set_up();
+        let good = fs::read_to_string(machine.layout.record()).unwrap();
+        let repair = good.replace("\"stable\"", "\"repair\"");
+        for bad in ["", repair.as_str()] {
+            fs::write(machine.layout.record(), bad).unwrap();
+            for name in &machine.programs {
+                let (part, file) = split(name);
+                program(&machine.layout, part, file).unwrap_err();
+                hand_over(&machine.layout, &machine.old_program(name)).unwrap_err();
+            }
+        }
+        // A guard refuses without a record; a program that nobody set up goes on.
+        fs::remove_file(machine.layout.record()).unwrap();
+        let (part, file) = split(&machine.programs[0]);
+        program(&machine.layout, part, file).unwrap_err();
+    }
+}
+
+/// Power fails at every step of the set-up. An old updater that ran at that moment, or is started
+/// before the recovery, may have written some files or all of them.
+#[test]
+fn c5_a_set_up_that_loses_power_anywhere_leaves_one_version() {
+    for (kind, prepare) in KINDS {
+        for written in [0, 1, usize::MAX] {
+            let points = at_every_point(
+                prepare,
+                |machine| machine.adopt(true),
+                |machine, point| {
+                    let wrote = written > 0 && machine.old_updater(N1, written).is_ok();
+                    let old = machine.old_versions();
+                    machine.restart();
+                    // What is at the old paths runs, guarded or not: no gap without a version.
+                    assert_eq!(machine.running.as_ref(), Some(&old[0]), "{kind} {point}");
+                    let outcome = machine.resume();
+                    // Only the last write of the record leads to a set-up, and never with files that
+                    // changed after they were copied.
+                    if outcome == Ok(Outcome::Adopted) {
+                        assert!(!wrote, "{kind} {point}");
+                        machine.assert_installed(N, &[N]);
+                        assert_starts(machine, N);
+                        machine.old_updater(N1, 1).unwrap_err();
+                    } else {
+                        // Either it is undone, or the crash was before the first record.
+                        let first = outcome
+                            .as_ref()
+                            .is_err_and(|why| why.contains("not set up"));
+                        assert!(first || matches!(outcome, Ok(Outcome::Returned(_))));
+                        assert_untouched(machine);
+                    }
+                    assert_eq!(machine.old_versions(), old, "an old path was written");
+                },
+            );
+            assert!(points > 8, "only {points} points");
+        }
+    }
+}
+
+#[test]
+fn c5_a_recovery_that_loses_power_anywhere_is_finished_by_the_next_one() {
+    for changed in [false, true] {
+        for (kind, prepare) in KINDS {
+            let prepared = |root: &Path| {
+                let mut machine = prepare(root);
+                assert_eq!(machine.adopt(true), Ok(Outcome::Restart));
+                if changed {
+                    // A writer that was already running is not stopped by a closed path.
+                    machine.closed = false;
+                    machine.old_updater(N1, 1).unwrap();
+                    machine.closed = true;
+                }
+                machine.restart();
+                machine
+            };
+            let points = at_every_point(prepared, Machine::resume, |machine, point| {
+                machine.restart();
+                assert!(machine.running.is_some(), "{kind} {point}");
+                let _ = machine.resume();
+                if changed {
+                    assert_untouched(machine);
+                    assert_eq!(machine.old_versions()[0], N1);
+                } else {
+                    machine.assert_installed(N, &[N]);
+                }
+            });
+            assert!(points > 1, "only {points} points");
+        }
+    }
+}
+
+#[test]
+fn c5_nothing_counts_before_the_restart() {
+    let root = tempfile::tempdir().unwrap();
+    let mut machine = mac_node(root.path());
+    assert_eq!(machine.adopt(true), Ok(Outcome::Restart));
+    let before = machine.files();
+    assert_eq!(machine.resume(), Ok(Outcome::Restart));
+    for refused in [
+        machine.update(true, N1),
+        machine.rollback(),
+        machine.adopt(true),
+    ] {
+        refused.unwrap_err();
+    }
+    assert_eq!(machine.files(), before);
+    assert_eq!(machine.record().state, State::Adopting);
+    assert_starts(&machine, N);
+}
+
+/// Somebody opened the paths again, so a writer could have run until a moment ago.
+#[test]
+fn c5_old_paths_that_are_open_after_the_restart_undo_the_set_up() {
+    let root = tempfile::tempdir().unwrap();
+    let mut machine = mac_node(root.path());
+    assert_eq!(machine.adopt(true), Ok(Outcome::Restart));
+    machine.closed = false;
+    machine.restart();
+    let outcome = machine.resume();
+    assert_eq!(
+        outcome,
+        Ok(Outcome::Returned("the old paths are open".into()))
+    );
+    assert_untouched(&machine);
+}
+
+#[test]
+fn c5_a_step_that_fails_is_undone() {
+    for (kind, prepare) in KINDS {
+        let failures: [Failure; 3] = [
+            ("restarts on its own", |machine| {
+                machine.guards = Err("the container ragon-search restarts on its own".into());
+            }),
+            ("cannot be closed", |machine| {
+                machine.fence = Err("this file system cannot be closed".into());
+            }),
+            ("Not enough room", |machine| {
+                machine.free.insert(machine.root.clone(), 1 << 20);
+            }),
+        ];
+        for (words, fail) in failures {
+            let root = tempfile::tempdir().unwrap();
+            let mut machine = prepare(root.path());
+            fail(&mut machine);
+            let why = machine.adopt(true).unwrap_err();
+            assert!(why.contains(words), "{kind}: {why}");
+            assert_untouched(&machine);
+            assert!(machine.old_versions().iter().all(|version| version == N));
+        }
+    }
+}
+
+#[test]
+fn c5_the_switch_turned_off_before_the_restart_undoes_the_set_up() {
+    let root = tempfile::tempdir().unwrap();
+    let mut machine = windows_node(root.path());
+    assert_eq!(machine.adopt(true), Ok(Outcome::Restart));
+    machine.restart();
+    let (code, line) = machine.cli(false, &["--resume"], None);
+    assert_eq!(code, 1);
+    assert!(line.contains("switch was turned off"), "{line}");
+    assert_untouched(&machine);
+}
+
+#[test]
+fn c5_an_undo_that_cannot_finish_says_so_and_is_tried_again() {
+    let root = tempfile::tempdir().unwrap();
+    let mut machine = windows_node(root.path());
+    assert_eq!(machine.adopt(true), Ok(Outcome::Restart));
+    machine.old_updater(N2, 1).unwrap_err();
+    // Power failed after the first generation was deleted, before the record was.
+    let record = fs::read_to_string(machine.layout.record()).unwrap();
+    let leaving = record.replace("\"adopting\"", "\"leaving\"");
+    fs::write(machine.layout.record(), leaving).unwrap();
+    fs::remove_dir_all(machine.layout.generation(N)).unwrap();
+    machine.restart();
+    assert_eq!(machine.running.as_deref(), Some(N));
+    assert!(matches!(machine.resume(), Ok(Outcome::Returned(_))));
+    assert_untouched(&machine);
+}
+
+#[test]
+fn a_client_only_install_keeps_its_versions_apart_from_other_users() {
+    let root = tempfile::tempdir().unwrap();
+    let user = mac_client(root.path());
+    assert!(user.layout.generations.ends_with("generations/501"));
+    assert!(user.layout.state.ends_with("state/501"));
+    let node = Installed {
+        user: Some("501".into()),
+        node: Some(root.path().into()),
+        ..Installed::default()
+    };
+    assert_eq!(
+        Layout::mac(&Folders::mac(), &node).state,
+        Path::new("/Library/Application Support/Ragon Update")
+    );
+}

@@ -1,12 +1,12 @@
 /* The composer: a card at the foot of the column, its textarea borderless inside it. */
 .composer { padding: 6px 16px 16px; max-width: calc(var(--column) + 32px); width: 100%; margin: 0 auto; }
-.composer-card { display: flex; flex-direction: column; border-radius: 22px; background: var(--raised); box-shadow: 0 0 0 1px light-dark(rgb(0 0 0 / 4%), rgb(255 255 255 / 8%)), 0 2px 8px rgb(0 0 0 / 4%), 0 4px 80px 8px rgb(0 0 0 / 2.4%); }
+.composer-card { display: flex; flex-direction: column; border-radius: 22px; background: light-dark(var(--raised), #363636); --faint: light-dark(#6d6f72, #a6a6a6); box-shadow: 0 0 0 1px light-dark(rgb(0 0 0 / 4%), #3e3e3e), 0 2px 8px rgb(0 0 0 / 4%), 0 4px 80px 8px rgb(0 0 0 / 2.4%); }
 .composer textarea { width: 100%; resize: none; border: none; background: none; padding: 14px 16px 4px; field-sizing: content; min-height: 56px; max-height: 40vh; line-height: 1.5; font-size: var(--size-prose); }
 .composer textarea:focus-visible { box-shadow: none; }
 .composer-actions { display: flex; gap: 6px; align-items: center; padding: 6px 8px 8px; }
 /* Every control of the box's foot is 28px tall. */
 .composer-actions :is(.chip, button.icon, button.steer) { height: 28px; }
-.composer-actions button.icon { justify-content: center; width: 28px; border-radius: 50%; }
+.composer-actions button.icon { justify-content: center; width: 28px; padding: 0; border-radius: 50%; }
 .composer-actions button.icon:not(:hover) { color: var(--faint); }
 .composer-actions select { border: none; background-color: transparent; font-size: 13px; color: var(--muted); padding-block: 4px; padding-inline-start: 6px; border-radius: 6px; cursor: pointer; }
 .composer-run-location { position: relative; font-size: 13px; }
@@ -25,7 +25,7 @@ button.steer { border-radius: var(--radius-pill); padding: 0 14px; font-size: 13
 .attachment img { width: 28px; height: 28px; object-fit: cover; border-radius: 5px; }
 .composer-actions .mic { color: var(--text); }
 .composer-actions .mic.recording { color: #fff; background: #c0392b; border-color: #c0392b; }
-.found-image { display: inline-block; max-width: min(100%, 360px); max-height: 280px; margin: 4px 6px 4px 0; border-radius: 8px; vertical-align: top; object-fit: cover; }
+.found-image { display: inline-block; max-width: min(100%, 360px); max-height: 280px; margin: 4px 6px 4px 0; border-radius: 10px; vertical-align: top; object-fit: cover; }
 .attachment-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 /* The composer's menus (DESKTOP_PARITY §2.3): `@` files, `$` skills, `/` commands, above the card. */
 .composer-card { position: relative; }

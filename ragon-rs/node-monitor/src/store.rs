@@ -852,6 +852,35 @@ mod tests {
         assert_eq!(reasons, ["shared"]);
     }
 
+    #[test]
+    fn a_private_notice_advances_only_its_recipients_cursor() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("monitor.sqlite");
+        let mut store = Store::open(&db).unwrap();
+        let notice = |recipient| Notice {
+            recipient,
+            events: vec![crate::fleet_alerts::Event::notice(
+                "node", "backup", "complete",
+            )],
+        };
+        store
+            .enqueue_notice(1, &notice(crate::fleet_alerts::BROADCAST))
+            .unwrap();
+        let (shared, _) = Store::read_recipient_notices(&db, 0, "admin-b").unwrap();
+        let shared_id = shared.latest.unwrap();
+        store.enqueue_notice(2, &notice("admin-a")).unwrap();
+
+        let (intended, _) = Store::read_recipient_notices(&db, shared_id, "admin-a").unwrap();
+        assert_eq!(intended.notices.len(), 1);
+        let private_id = intended.notices[0].id;
+        assert!(private_id > shared_id);
+        assert_eq!(intended.latest, Some(private_id));
+
+        let (other, _) = Store::read_recipient_notices(&db, shared_id, "admin-b").unwrap();
+        assert!(other.notices.is_empty());
+        assert_eq!(other.latest, Some(shared_id));
+    }
+
     #[cfg(unix)]
     #[test]
     fn new_and_upgraded_databases_keep_notice_files_owner_only() {

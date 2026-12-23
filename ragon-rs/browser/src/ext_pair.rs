@@ -10,11 +10,12 @@
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::config::{BrowserConfig, system_requirements_file};
-use crate::ext_bridge::{ExtensionServer, LinkError};
+use crate::ext_bridge::{ExtensionLink, ExtensionServer, LinkError};
 use crate::ext_broker::{Broker, BrokerClient, Reach};
 use crate::ext_tools::{ExtensionDispatcher, LINK_GONE};
 use crate::mcp::{Call, ToolOutput};
@@ -49,6 +50,12 @@ passwords, one-time codes or card numbers. Not available under /airgapped on.";
 
 /// One line in Ragon's own words, added to the first tool result of a conversation on this route.
 pub const ROUTE_NOTICE: &str = "the agent uses your Firefox through the Ragon extension (`ragon browser pair`); you are signed in as in your own browser";
+
+/// The answer while `ragon browser pair` still waits for the extension: nothing is chosen yet.
+pub const PASTE_FIRST: &str = "`ragon browser pair` is still waiting for your Firefox. Paste the pairing code into the popup of the Ragon extension first, then try again; to use another browser, close that window";
+
+/// The answer when the pairing process says nothing: nothing is chosen yet either.
+const NO_ANSWER: &str = "`ragon browser pair` is running but does not answer; try again, or close its window to use another browser";
 
 /// Runs `ragon browser pair`. Returns the exit code.
 pub fn run_pair(args: &[String], out: &mut impl Write, err: &mut impl Write) -> i32 {
@@ -144,29 +151,15 @@ fn pair_with_policy(
         server.pairing_code()
     );
     let _ = out.flush();
-    let deadline = Instant::now() + wait;
-    let mut link = loop {
-        if stop() {
-            return 1;
-        }
-        match server.accept(deadline) {
-            Ok(link) => break link,
-            Err(LinkError::Closed("no connection before the deadline")) => {
-                let _ = writeln!(err, "ragon browser pair: no extension connected in time");
-                return 1;
-            }
-            // Any local program can send wrong codes, so they never end the run: the user's
-            // extension can still pair until the deadline.
-            Err(LinkError::BadProof | LinkError::Locked) => {
-                let _ = writeln!(err, "a connection did not know the code and was refused");
-            }
-            Err(_) => {}
-        }
-        if Instant::now() >= deadline {
-            let _ = writeln!(err, "ragon browser pair: no extension connected in time");
-            return 1;
-        }
-    };
+    // Until the code is pasted, a server that asks is told so and its conversation picks later.
+    let connected = AtomicBool::new(false);
+    let link = std::thread::scope(|scope| {
+        scope.spawn(|| broker.answer_waiting(&|| connected.load(Ordering::SeqCst)));
+        let link = wait_for_extension(&mut server, wait, err, stop);
+        connected.store(true, Ordering::SeqCst);
+        link
+    });
+    let Some(mut link) = link else { return 1 };
     drop(server); // the code is dead from here on
     if stop() {
         link.shutdown();
@@ -181,6 +174,39 @@ fn pair_with_policy(
     link.shutdown();
     let _ = writeln!(out, "The connection to your Firefox ended.");
     i32::from(served.is_err())
+}
+
+/// Waits for the extension that knows the code; `None` when it did not come (said on `err`) or
+/// `stop` says so.
+fn wait_for_extension(
+    server: &mut ExtensionServer,
+    wait: Duration,
+    err: &mut impl Write,
+    stop: &(dyn Fn() -> bool + Sync),
+) -> Option<ExtensionLink> {
+    let deadline = Instant::now() + wait;
+    loop {
+        if stop() {
+            return None;
+        }
+        match server.accept(deadline) {
+            Ok(link) => return Some(link),
+            Err(LinkError::Closed("no connection before the deadline")) => {
+                let _ = writeln!(err, "ragon browser pair: no extension connected in time");
+                return None;
+            }
+            // Any local program can send wrong codes, so they never end the run: the user's
+            // extension can still pair until the deadline.
+            Err(LinkError::BadProof | LinkError::Locked) => {
+                let _ = writeln!(err, "a connection did not know the code and was refused");
+            }
+            Err(_) => {}
+        }
+        if Instant::now() >= deadline {
+            let _ = writeln!(err, "ragon browser pair: no extension connected in time");
+            return None;
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -338,7 +364,13 @@ impl ExtensionRoute {
         let pick = match picks.get(&thread).copied() {
             Some(p) => p,
             None => match BrokerClient::connect(&self.home) {
-                Ok(client) => {
+                Ok(mut client) => {
+                    match client.paired() {
+                        Ok(true) => {}
+                        // Not picked: the next call chooses again.
+                        Ok(false) => return Some(ToolOutput::error(PASTE_FIRST)),
+                        Err(_) => return Some(ToolOutput::error(NO_ANSWER)),
+                    }
                     let alive = current.as_ref().is_some_and(|c| c.dispatcher.is_open());
                     if !alive {
                         let Some((generation, dispatcher)) = self.fresh(client) else {
@@ -394,7 +426,6 @@ mod tests {
     };
     use crate::ext_tools::tests::{Env, Fake, TestGate, is_error, page, run_call, text_of};
     use serde_json::json;
-    use std::sync::atomic::{AtomicBool, Ordering};
 
     #[derive(Clone, Default)]
     struct Buf(Arc<Mutex<Vec<u8>>>);
@@ -565,7 +596,7 @@ mod tests {
             dispatch,
         );
         assert!(
-            is_error(&r) && text_of(&r).starts_with(LINK_GONE),
+            is_error(&r) && text_of(&r) == NO_ANSWER,
             "{}",
             text_of(&r)
         );
@@ -573,6 +604,84 @@ mod tests {
         drop(ext);
         assert_eq!(pairing.join().unwrap(), 0);
         assert!(!err.text().contains(&token));
+    }
+
+    /// A conversation that starts before the code is pasted is told to paste it, loses nothing,
+    /// and gets Firefox on its next call; one that never saw the paste falls back when the
+    /// pairing window is closed.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_call_before_the_code_is_pasted_says_so_and_the_next_call_chooses_again() {
+        let home = tempfile::tempdir().unwrap();
+        let env = Env::new();
+        let route = enabled_route(home.path())
+            .with_situation(true, true, BrowserSetting::User)
+            .with_airgap(|_| false)
+            .with_timing(Duration::ZERO, Duration::from_millis(1));
+        let gate = TestGate::default();
+        let open = |thread: &str| {
+            let (reply, _) = run_call(
+                &env,
+                thread,
+                "browser_open",
+                json!({"url": "https://shop.example/"}),
+                |_| json!({}),
+                |n, a, c| {
+                    route
+                        .dispatch(&gate, n, a, c)
+                        .unwrap_or_else(|| ToolOutput::error("other route"))
+                },
+            );
+            (is_error(&reply), text_of(&reply).to_owned())
+        };
+        for paste in [true, false] {
+            let out = Buf::default();
+            let stop = Arc::new(AtomicBool::new(false));
+            let (mut o, s, h) = (out.clone(), stop.clone(), home.path().to_path_buf());
+            let pairing = std::thread::spawn(move || {
+                pair_with(&h, Duration::from_secs(20), &mut o, &mut Buf::default(), &|| {
+                    s.load(Ordering::SeqCst)
+                })
+            });
+            wait_until(|| out.text().contains("Pairing code: "));
+            let thread = if paste { "thr-1" } else { "thr-2" };
+            let started = Instant::now();
+            for _ in 0..2 {
+                assert_eq!(open(thread), (true, PASTE_FIRST.to_owned()));
+            }
+            assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+            if !paste {
+                stop.store(true, Ordering::SeqCst);
+                // `accept` looks at `stop` between connections only: a stray one wakes it.
+                let text = out.text();
+                let port = text.split("rgx1.").nth(1).unwrap().split('.').next().unwrap();
+                drop(std::net::TcpStream::connect(("127.0.0.1", port.parse::<u16>().unwrap())));
+                assert_eq!(pairing.join().unwrap(), 1);
+                assert_eq!(open(thread), (true, "other route".to_owned()));
+                return;
+            }
+            let text = out.text();
+            let mut code = text.split("rgx1.").nth(1).unwrap().lines().next().unwrap().trim().split('.');
+            let port: u16 = code.next().unwrap().parse().unwrap();
+            let mut ext = Ext::connect(port, Some(EXT_ORIGIN), None, WS_PATH).unwrap();
+            assert!(ext.handshake(code.next().unwrap()));
+            wait_until(|| out.text().contains("Paired."));
+            let extension = std::thread::spawn(move || {
+                while let Some(f) = ext.read() {
+                    let result = match f["cmd"].as_str().unwrap() {
+                        "open_scope" => json!({"window": 1, "tabs": [7]}),
+                        "snapshot" => page("https://shop.example/", "Shop", "hello", &[]),
+                        _ => json!({}),
+                    };
+                    ext.send(json!({"id": f["id"], "ok": true, "result": result}));
+                }
+            });
+            let (error, text) = open(thread);
+            assert!(!error && text.contains("hello") && text.contains(ROUTE_NOTICE), "{text}");
+            stop.store(true, Ordering::SeqCst);
+            assert_eq!(pairing.join().unwrap(), 0);
+            extension.join().unwrap();
+        }
     }
 
     /// The whole route over a real loopback link: pair, paste, tool call, link ends.

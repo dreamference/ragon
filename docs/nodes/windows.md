@@ -34,6 +34,18 @@ powershell -ExecutionPolicy Bypass -File .\fit.ps1
 - **A Windows service (`ragon-node`)**: starts the model server with Windows and restarts it if memory runs short.
 - **Terminal agent, web UI and desktop app**: `ragon`, `ragon web`, `ragon-app`, `ragon server start|stop|status` and `ragon audit egress` (checks what reaches the network) are installed for your Windows account.
 
+## SSH for pairing
+
+Node pairing is off by default. To try it, set `node_pairing_v2 = true` under `[features]` in `.config\dreamference\config.toml` in your user folder. The node installer then offers to configure and start Windows OpenSSH Server, if it is already installed and has been started once. It changes nothing unless you type `yes`; `-NoSshd` skips the question.
+
+To undo it, open an elevated PowerShell at the PC itself, not over SSH, and run:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Role node -UndoSsh
+```
+
+A Windows node cannot use [the two new ways to pair a node](connect.md#pairing-by-request) yet.
+
 ## What works
 
 - **Coding agent**: the default model serves your terminal, the desktop app, VS Code and computers on your network.

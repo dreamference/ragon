@@ -1073,6 +1073,7 @@ impl ContextContributor for Airgapped {
 /// the patches.
 pub fn install(registry: &mut ExtensionRegistryBuilder<codex_core::config::Config>) {
     registry.prompt_contributor(Arc::new(Airgapped));
+    crate::turn_trace_hooks::install(registry);
     crate::loop_guard::install(registry);
     crate::approval_review::install(registry);
     #[cfg(unix)]

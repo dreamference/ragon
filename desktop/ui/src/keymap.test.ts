@@ -28,6 +28,8 @@ describe("the keymap", () => {
     expect(new Set(KEYMAP.map((action) => action.group))).toEqual(new Set(["General", "Chats", "Input", "Workspace"]));
     expect(new Set(KEYMAP.map((action) => action.id)).size).toBe(KEYMAP.length);
     expect(conflicts()).toEqual([]);
+    // Every action says in one short sentence what it does, for its row in Settings (tracker #968).
+    for (const action of KEYMAP) expect(action.note, action.id).toMatch(/^[A-Z].{8,58}\.$/);
     expect(conflicts([...KEYMAP, { ...keyAction("newChat"), id: "clash" }])).toEqual(["Ctrl+N in global: newChat and clash", "Ctrl+Shift+O in global: newChat and clash"]);
     // Spot checks against §2.19.
     expect(keyAction("commandMenu").keys).toEqual(["Ctrl+Shift+P", "Ctrl+K"]);

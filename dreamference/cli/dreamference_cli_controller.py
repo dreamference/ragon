@@ -1228,12 +1228,14 @@ class DreamferenceCLIController:
         """
         from dreamference.remote.remote_public_setup import RemotePublicSetup
         from dreamference.remote.remote_public_web_admin import PublicWebAdmin
+        from dreamference.remote.remote_public_web_switch import PublicWebSwitch
 
         actions = {
             "setup": lambda: RemotePublicSetup.setup(
                 args.name, args.box, args.ssh, box_log=not args.no_box_log, yes=args.yes
             ),
             "remove": lambda: RemotePublicSetup.remove(yes=args.yes, box_gone=args.box_gone),
+            "disable": lambda: PublicWebSwitch().disable(forget=args.forget),
             "status": lambda: PublicWebAdmin().status(),
             "renew": lambda: PublicWebAdmin().renew(),
             "schedule-renewal": lambda: PublicWebAdmin().schedule(),
@@ -3042,6 +3044,15 @@ class DreamferenceCLIController:
             help="(On the primary) give the cluster this name, for example office, and open the door",
         )
         node_door.add_argument("--yes", action="store_true", help="Never wait for a password")
+        node_check = node_subparsers.add_parser(
+            _ARG_CHECK,
+            help="(On the primary) find the paired nodes, test those that are due, and show their state",
+        )
+        node_check.add_argument(
+            "--send-model",
+            metavar="NODE_ID",
+            help="Copy this primary's model to one node and start it there instead",
+        )
         node_subparsers.add_parser("askpass", help=argparse.SUPPRESS)
         node_job_exec_parser = node_subparsers.add_parser(
             "job-exec", help="(Run inside a job's systemd unit) carry out one job"
@@ -3502,6 +3513,11 @@ class DreamferenceCLIController:
             "--box-gone",
             action="store_true",
             help="The box no longer exists: forget its route here",
+        )
+        web_public_subparsers.add_parser(
+            "disable", help="Turn the page off: stop its route and end every internet session"
+        ).add_argument(
+            "--forget", action="store_true", help="Delete the page's certificate and key too"
         )
         web_public_subparsers.add_parser(
             "schedule-renewal", help="Arm the renewal timer for the running public page"
@@ -5742,6 +5758,10 @@ class DreamferenceCLIController:
                 if args.close_model_port:
                     sys.exit(ClusterDoorSetup.close_model_port())
                 sys.exit(ClusterDoorSetup.status())
+            if args.node_command == _ARG_CHECK:
+                from dreamference.node.node_pool_check import NodePoolCheck
+
+                sys.exit(NodePoolCheck.run(send_model=args.send_model))
             from dreamference.node import NodePairing, NodeRemote, NodeServe
 
             if args.node_command == _ARG_STATUS:

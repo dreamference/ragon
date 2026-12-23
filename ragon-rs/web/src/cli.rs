@@ -1269,6 +1269,11 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
             Ok(running) => running,
             Err(reason) => {
                 eprintln!("The public page is not served: {reason}");
+                #[cfg(target_os = "linux")]
+                if server::public_airgap_on() {
+                    let home = environment.home.clone();
+                    tokio::spawn(async move { close_public_route(&home).await });
+                }
                 None
             }
         }
@@ -1276,12 +1281,16 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
     if let Some(running) = &public {
         #[cfg(target_os = "linux")]
         {
-            let admin = environment.home.join(".local/bin/ragon-admin");
+            let home = environment.home.clone();
+            let airgap_closed = running.airgap_closed();
             tokio::spawn(async move {
-                let mut cmd = tokio::process::Command::new(admin);
-                cmd.args(["web", "public", "schedule-renewal"]).kill_on_drop(true);
-                if !matches!(tokio::time::timeout(std::time::Duration::from_secs(130), cmd.status()).await, Ok(Ok(status)) if status.success()) {
+                if !public_admin(&home, "schedule-renewal").await {
                     eprintln!("Could not arm the public certificate renewal timer");
+                }
+                if airgap_closed.await {
+                    // The listeners close first: one that still answers would have the server restarted.
+                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                    close_public_route(&home).await;
                 }
             });
         }
@@ -1348,6 +1357,23 @@ async fn wait_for_stop(stop_rx: &mut tokio::sync::watch::Receiver<bool>) {
         if *stop_rx.borrow() {
             return;
         }
+    }
+}
+
+/// `ragon-admin web public <command>`; true when it ran and succeeded.
+#[cfg(target_os = "linux")]
+async fn public_admin(home: &std::path::Path, command: &str) -> bool {
+    let mut cmd = tokio::process::Command::new(home.join(".local/bin/ragon-admin"));
+    cmd.args(["web", "public", command]).kill_on_drop(true);
+    matches!(tokio::time::timeout(std::time::Duration::from_secs(130), cmd.status()).await, Ok(Ok(status)) if status.success())
+}
+
+/// `/airgapped on` closed the page's listeners; `renew` then stops the route's tunnel at once instead
+/// of at the renewal timer's next run (PW-55).
+#[cfg(target_os = "linux")]
+async fn close_public_route(home: &std::path::Path) {
+    if !public_admin(home, "renew").await {
+        eprintln!("The public page's route could not be closed: run `ragon-admin web public disable`");
     }
 }
 

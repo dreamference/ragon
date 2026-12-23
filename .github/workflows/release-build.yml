@@ -1134,7 +1134,7 @@ jobs:
           RAGON_CONFORM_HERMETIC_PRIMARY: "1"
         run: |
           sudo apt-get install -y --no-install-recommends openssl strace
-          pip install -e ".[dev]" pytest
+          pip install -e ".[dev]" pytest pexpect pyte
           bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
           export RAGON_BIN="$bin/ragon" RAGON_CONFORM_RAGON="$bin/ragon"
           test -x "$RAGON_CONFORM_RAGON"
@@ -1152,6 +1152,8 @@ jobs:
           # A stale vendor model catalog in a trusted home never reaches a turn (the 0.9.10.1 fault),
           # against the same ragon: under the release gate a missing binary fails instead of skipping.
           RAGON_E2E_BIN="$bin/ragon" RAGON_RELEASE_GATE=1 python -m pytest tests/test_stale_model_e2e.py -q -rs
+          # `/usage` typed in the terminal UI shows what a stand-in model server counted.
+          RAGON_RELEASE_GATE=1 python -m pytest tests/test_ragon_slash_commands.py -k usage_shows_the_tokens -q -rs
       - name: Test web sign-in in all browser engines
         timeout-minutes: 20
         run: |

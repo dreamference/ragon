@@ -16,6 +16,7 @@ test("B23: Settings › Appearance offers a bundled readable font, used at once 
     await page.keyboard.press("ControlOrMeta+,");
     const settings = page.getByRole("region", { name: "Settings" });
     await settings.getByRole("button", { name: "Appearance" }).click();
+    await settings.getByText("Advanced", { exact: true }).click();
     await settings.getByLabel(/A font made for reading/).check();
     await expect.poll(() => (readPrefs(home).appearance as { fontUi?: string } | undefined)?.fontUi).toContain("Atkinson Hyperlegible");
     await expect(settings.getByRole("textbox", { name: "Interface font" })).toHaveValue(/Atkinson Hyperlegible/);

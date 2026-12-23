@@ -495,7 +495,7 @@ def test_adapters_go_only_to_a_paired_node_and_to_the_address_given(monkeypatch)
     monkeypatch.setattr(
         NodeAdapterSync,
         "send",
-        classmethod(lambda cls, record, key: sent.append(record) or (0, [])),
+        classmethod(lambda cls, record, key, **_: sent.append(record) or (0, [])),
     )
     monkeypatch.setattr(NodePairing, "find", classmethod(lambda cls, name, browse=True: None))
     assert NodeAdapterSync.send_to("house-2", "m") == (1, ["❌ house-2 is not a paired node."])

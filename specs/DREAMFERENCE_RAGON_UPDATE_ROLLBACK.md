@@ -1,6 +1,6 @@
 # Update rollback: back to the previous version
 
-**Status.** 0.9.12 proposal, tracker #215 (parent #59). Nothing is built. **Not frozen:** the design note on #59 was rejected four times, and this spec is written from its revision 4. The three findings of the last review are open in §8 and block the parts they name. The owner points in §9 are open too; each has a recommended default. The switch stays off until #219 passes and the owner approves.
+**Status.** 0.9.12 proposal, tracker #215 (parent #59). The transaction and the set-up are built as a library, `ragon-rs/update-rollback`, that no installed program uses yet; its guards, fence and restart are stand-ins. **Not frozen:** the design note on #59 was rejected four times, and this spec is written from its revision 4. Of the three findings of the last review, §8 has a design for R1 that is not reviewed yet; R2 and R3 are open. Each blocks the parts it names. The owner points in §9 are open too; each has a recommended default. The switch stays off until #219 passes and the owner approves.
 
 A rollback returns an installation to the version it ran before the last update, without a network. It covers Spark, Mac, Windows and AMD Linux.
 
@@ -34,7 +34,9 @@ A rollback returns an installation to the version it ran before the last update,
 
 ## 3. What is kept, and where
 
-Each version lives in its own **generation folder**, built at its final path from the signed release, sealed, and never changed again. The old well-known paths hold small fixed **entries** that read one record and start the program of the right generation, or refuse. An update or a rollback changes the record, not the programs.
+Each version lives in its own **generation folder**, built at its final path from the signed release, sealed, and never changed again. Everything is started through an **entry**, which reads one record and starts the program of the right generation, or refuses. An update or a rollback changes the record, not the programs.
+
+**The old well-known paths are never written again.** They keep the version that was installed when rollback was set up, closed to writers. Each of its programs, the desktop app included, reads the record first and starts the same program of the installed generation in its place, so a link, an icon or a script that names an old path starts the right version. That is possible because this version is 0.9.12 or later (point 6). It costs the space of one more version.
 
 The note names no folders. **Proposed here,** all owned by root or Administrators and unknown to 0.9.11:
 
@@ -113,12 +115,26 @@ Stores known today, **not a complete list; #216 completes it:** `accounts.db`, t
 | HELD G→T | nothing | an update returns to G; a rollback starts again at HELD, once |
 | CHECKING G→T | only T, only from `ragon-rescue`, closed to work | as HELD |
 | STABLE T, the commit | T, open to work | the clean-up is finished |
-| ADOPTING G, once per machine | **Open: R1** | **Open: R1** |
+| ADOPTING G, once per machine | G, at the old paths | before the restart: LEAVING; after it: the last check of the set-up |
+| LEAVING, the set-up is undone | what is at the old paths | the undo is repeated; at its end there is no record |
 | REPAIR, also an unreadable record | nothing | stays; alert |
 
 **Boot recovery after adoption.** Before CLAIMED or any hold, `ragon-rescue` verifies that every service in the plan starts through its guarded entry, that each entry answers a test call, and that the boot recovery job is enabled and able to run. It also verifies that independently auto-started containers in scope have Docker restart policy `no` and start only through a guarded service using the launch record. Those start settings are established at adoption and stay in force through each transaction and its recovery. Any failed verification refuses the operation before the first hold.
 
 A guarded entry takes its service lock before reading the durable record and keeps the lock while the service runs. Automatic and manual starts obey the same record on boot and after a crash. HELD, REPAIR and an absent or unreadable record on an adopted node refuse starts even when the recovery job fails to run. CHECKING admits only the target started by a live `ragon-rescue` holding the transaction lock, with admission to work closed. After a crash during a hold or check, the boot job recovers the record before normal starts are allowed. The R1 gate separately covers the adoption interval.
+
+**Setting rollback up (R1).** It only adds. No step, and no step of its undo, writes, moves or restores a file at an old path. So there is always exactly one version to start, and nothing that an old updater could mix with.
+
+1. Under both locks and after the space guard, write ADOPTING. It comes first, because a guard without a record starts nothing.
+2. Copy the installed version into generation G and seal it.
+3. Make every start ask the record: guarded service entries, the boot job, Docker restart policy `no`. While the record says ADOPTING they start the old paths, the same version as before. Whether a start is guarded already makes no difference to what runs.
+4. Fence the old paths, except the updater's lock file. A fence does not stop a writer that already runs, so nothing relies on it yet.
+5. Store the name of the present boot in the record and ask for a restart. It ends every old writer; a new one meets the fence.
+6. After the restart the boot job checks the fence, the guards, the seal of G and that the old paths still hold exactly the files of G. One write then makes G STABLE. If anything differs, or the machine stopped before step 5 was stored, the set-up is undone.
+
+**The undo** writes LEAVING, puts the start settings back, lifts the fence, deletes G and deletes the record last. Each step can be repeated, and the installed version starts throughout. The fence is lifted only here. This is the one exception to "no update, rollback or recovery lifts that fence" below: in this state no file depends on it.
+
+Uninstalling an adopted machine has to undo the guards and the fence too; #219 covers it with the real ones.
 
 1. **Check** the target: seal, hashes, data, space, images and models. Services still run.
 2. **Hold:** write HELD. Services refuse new work; a running job or open session ends the attempt and G stays. Then services stop. Each service holds its own lock while it runs, so holding every lock proves that all have stopped.
@@ -137,11 +153,11 @@ From the review of revision 4. Each item states what a solution must do, not how
 
 | # | Open finding | A solution must | Blocks | Proven by |
 |---|---|---|---|---|
-| **R1** | **Adoption recovery.** While the switch is being turned on, power can fail after the old paths have moved but before the fence and the restart settings are complete. At the next boot an unconverted service or a Docker container can start before `ragon-rescue` has checked the layout, and an old updater can write the plugin mirror or app outside `.install.lock` while files are restored | put a durable barrier against both starts and old writers in place **before** adoption, or its undo, changes a live path | turning the switch on, on every platform (#216, #217) | #216 and #217 with a stop at every step; #219 with real power loss at those points |
+| **R1** | **Adoption recovery.** While the switch is being turned on, power can fail after the old paths have moved but before the fence and the restart settings are complete. At the next boot an unconverted service or a Docker container can start before `ragon-rescue` has checked the layout, and an old updater can write the plugin mirror or app outside `.install.lock` while files are restored | put a durable barrier against both starts and old writers in place **before** adoption, or its undo, changes a live path. **Design: §7, "Setting rollback up".** Neither changes a live path at all; G counts only behind guards, fence and a restart. It needs a review, and assumes the default of owner point 7 | turning the switch on, on every platform (#216, #217) | #216 and #217 with a stop at every step; #219 with real power loss at those points |
 | **R2** | **Fleet abort order.** A RESERVE request can arrive after recovery has released its rollout. The node then stays reserved with no runner | make the abort durable and repeatable, so that a node rejects every later RESERVE of the same rollout | rollback of more than one node (#218) | #218: abort first, then the delayed RESERVE; also abort twice, and a node restart between them |
 | **R3** | **Watchdog deadline.** If the time reading equals the deadline and power fails before HELD is stored, only an expired CLAIMED is left. So the record that permits the rollback can first become durable after minute 30, which W6 and #198 forbid | have one durable admission point inside the window. The alternative is the owner's approval of a different deadline. **Recommended: keep the deadline** | automatic rollback by the watchdog (#198) | #198: before, at and one tick after 30:00, with a crash before and after each write |
 
-Until R1 is closed the switch cannot be turned on outside a fixture. Until R2 is closed the button offers one node. Until R3 is closed the watchdog only alerts.
+Until the design of R1 is reviewed and proven by #219 the switch cannot be turned on outside a fixture. Until R2 is closed the button offers one node. Until R3 is closed the watchdog only alerts.
 
 ## 9. Owner points
 

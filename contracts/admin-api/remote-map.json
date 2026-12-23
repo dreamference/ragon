@@ -15,6 +15,7 @@
   "dreamference/node/node_model_sync.py",
   "dreamference/node/node_certificate.py",
   "dreamference/node/node_pairing.py",
+  "dreamference/node/node_pool_check.py",
   "dreamference/node/node_power_cycle.py",
   "dreamference/node/node_provisioner.py",
   "dreamference/node/node_remote.py",
@@ -128,6 +129,15 @@
    "node.balancer.status": "no-cli",
    "node.cancel": [
     "job-cancel"
+   ],
+   "node.check": [
+    "info",
+    "model-sync-version",
+    "model-sync-v2",
+    "model-have",
+    "model-receive",
+    "adapter-receive",
+    "first-model"
    ],
    "node.disable": "local",
    "node.door": "local",
@@ -321,6 +331,7 @@
    "dreamference/remote/remote_hooks.py": "the remote-access relay server, not a Ragon node",
    "dreamference/remote/remote_public_record.py": "names the ssh field of the relay server's record; runs no ssh",
    "dreamference/remote/remote_public_setup.py": "the remote-access relay server, not a Ragon node",
+   "dreamference/remote/remote_public_web_tunnel.py": "the public page's tunnel to the remote-access relay",
    "dreamference/remote/remote_relay_certificate.py": "the remote-access relay server, not a Ragon node",
    "dreamference/remote/remote_tunnel.py": "the tunnel to the remote-access relay",
    "dreamference/remote/remote_windows_service.py": "the tunnel to the remote-access relay",
@@ -337,7 +348,8 @@
    "class": "stream",
    "scope": "operate",
    "cli": [
-    "node sync-model"
+    "node sync-model",
+    "node check"
    ],
    "actions": [],
    "note": "",
@@ -572,7 +584,8 @@
     "node provision",
     "node power-cycle",
     "night run",
-    "swe-bench run"
+    "swe-bench run",
+    "node check"
    ],
    "actions": [
     "peer.info"
@@ -676,7 +689,8 @@
    "class": "peer",
    "scope": "read",
    "cli": [
-    "node sync-model"
+    "node sync-model",
+    "node check"
    ],
    "actions": [],
    "note": "Which model files the target already holds.",
@@ -689,7 +703,8 @@
    "class": "stream",
    "scope": "operate",
    "cli": [
-    "node sync-model"
+    "node sync-model",
+    "node check"
    ],
    "actions": [],
    "note": "",
@@ -703,7 +718,8 @@
    "class": "stream",
    "scope": "operate",
    "cli": [
-    "node sync-model"
+    "node sync-model",
+    "node check"
    ],
    "actions": [],
    "note": "",
@@ -717,7 +733,8 @@
    "class": "peer",
    "scope": "read",
    "cli": [
-    "node sync-model"
+    "node sync-model",
+    "node check"
    ],
    "actions": [],
    "note": "",
@@ -806,6 +823,21 @@
    ],
    "actions": [],
    "note": "Sent to the node that controls the plug.",
+   "served_by": [
+    "python"
+   ]
+  },
+  {
+   "verb": "first-model",
+   "class": "action",
+   "scope": "operate",
+   "cli": [
+    "node check"
+   ],
+   "actions": [
+    "main-model.set"
+   ],
+   "note": "Asks whether the node is free, or starts its first model there; never stops a server.",
    "served_by": [
     "python"
    ]
@@ -953,6 +985,9 @@
    "dreamference/node/node_model_sync.py::NodeModelSync._legacy_sync": 1,
    "dreamference/node/node_model_sync.py::NodeModelSync._native_sync": 2,
    "dreamference/node/node_pairing.py::NodePairing.run": 2,
+   "dreamference/node/node_pool_check.py::NodePoolCheck._info": 1,
+   "dreamference/node/node_pool_check.py::NodePoolCheck._in_use": 1,
+   "dreamference/node/node_pool_check.py::NodePoolCheck.send_model": 1,
    "dreamference/node/node_power_cycle.py::NodePowerCycle._plug": 1,
    "dreamference/node/node_power_cycle.py::NodePowerCycle._answers": 1,
    "dreamference/node/node_provisioner.py::NodeProvisioner._step_pair": 1,

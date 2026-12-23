@@ -462,6 +462,15 @@ class DreamferenceConfig:
         self._model_pinned = True
 
     @property
+    def model_assigned(self) -> bool:
+        """Whether the model was chosen here, rather than today's default.
+
+        Returns:
+            bool: True for one from an argument, the environment, the file or the setter.
+        """
+        return self._model_pinned
+
+    @property
     def diffusion_model(self) -> str:
         """The diffusion model served beside the main one.
 

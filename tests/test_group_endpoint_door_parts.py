@@ -7,7 +7,12 @@ import sys
 import pytest
 
 from dreamference.node.group_endpoint import node_state
-from dreamference.node.group_endpoint.door_nodes import NODES_FILE, DoorNode, read_door_nodes
+from dreamference.node.group_endpoint.door_nodes import (
+    NODES_FILE,
+    SERVED_FILE,
+    DoorNode,
+    read_door_nodes,
+)
 from dreamference.node.group_endpoint.door_request import DoorRequest, anonymous
 from dreamference.node.group_endpoint.own_model import OwnModel
 from dreamference.node.group_endpoint.placement import Placement
@@ -17,6 +22,7 @@ from dreamference.vllm_server.model_gate_service import ModelGateService
 
 NODE = "0b9e6f1c-3f64-4b58-9d3e-000000000001"
 ROW = {"host": "192.0.2.7", "port": 18200, "tested": True}
+PASSED = {"version": "1", "build": "b", "primary": "p"}
 
 
 def test_a_length_that_may_refuse_a_request_is_never_too_high():
@@ -55,8 +61,32 @@ def test_two_machines_without_a_credential_are_two_users():
 def test_the_list_of_the_nodes(tmp_path):
     assert read_door_nodes(tmp_path) == {}
     path = tmp_path / NODES_FILE
-    path.write_text(json.dumps({"version": 1, "nodes": {NODE: ROW}}), encoding="utf-8")
-    assert read_door_nodes(tmp_path) == {NODE: DoorNode("192.0.2.7", 18200, True)}
+    row = {**ROW, **PASSED}
+    path.write_text(json.dumps({"version": 1, "nodes": {NODE: row}}), encoding="utf-8")
+    (tmp_path / SERVED_FILE).write_text('{"version": "1", "build": "p"}', encoding="utf-8")
+    passed = DoorNode("192.0.2.7", 18200, True, "", ("1", "b"))
+    assert read_door_nodes(tmp_path) == {NODE: passed}
+
+
+@pytest.mark.parametrize(
+    "row,served,problem",
+    [
+        ({}, {"version": "1", "build": "other"}, "model"),
+        ({}, {"version": "2", "build": "p"}, "version"),
+        ({}, None, ""),
+        ({}, {"version": "1"}, ""),
+        ({"version": None}, {"version": "1", "build": "p"}, ""),
+        ({"build": None}, {"version": "1", "build": "p"}, ""),
+        ({"primary": None}, {"version": "1", "build": "p"}, ""),
+    ],
+)
+def test_a_pass_counts_only_for_what_the_primary_serves(tmp_path, row, served, problem):
+    """And only in a row that says what was tested; an old one is tested again."""
+    rows = {NODE: {**ROW, **PASSED, **row}}
+    (tmp_path / NODES_FILE).write_text(json.dumps({"version": 1, "nodes": rows}))
+    if served is not None:
+        (tmp_path / SERVED_FILE).write_text(json.dumps(served))
+    assert read_door_nodes(tmp_path) == {NODE: DoorNode("192.0.2.7", 18200, False, problem)}
 
 
 @pytest.mark.parametrize(

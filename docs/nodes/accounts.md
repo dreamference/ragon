@@ -28,6 +28,9 @@ The sign-in screen has four choices:
 | Sign in with a device code | the machine has no keyboard to hand: you approve a one-time code from another device |
 | Provide your own API key | you hold an `sk-ragon-` key (see [API keys](#api-keys)) |
 
+With `node_pairing_v2 = true` under `[features]` in `~/.config/dreamference/config.toml` (off by default),
+a computer that is not a node skips these choices and opens the username and password form directly.
+
 A username is 1 to 32 letters, digits, `.`, `_` or `-`. A password cannot be empty: creating an
 account or changing a password with an empty one is refused, in the terminal as well. An account that
 still has an empty password from an older version cannot sign in with it any more; its next sign-in,
