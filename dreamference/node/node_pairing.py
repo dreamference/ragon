@@ -8,7 +8,6 @@ sets the key up once; the user never types an SSH command.
 
 import base64
 import contextlib
-import hashlib
 import hmac
 import ipaddress
 import json
@@ -59,6 +58,7 @@ KEY_COMMENT: Final[str] = "ragon-node"
 UNPAIR_CONFIRMED: Final[str] = "unpair_confirmed"
 WIPE_TOKEN: Final[str] = "wipe_token"
 PAIRED_AGAIN: Final[str] = "{name} was paired again meanwhile, and the new pairing was kept."
+REMOVAL_GOES_ON: Final[str] = "The removal of {name} is not finished yet and goes on."
 LOCAL_ONLY_GUIDANCE: Final[str] = (
     " If it will not answer again, finish on this primary with "
     '`ragon-admin node remove {name} --local-only`, or with "Clean up on the primary only" in '
@@ -825,21 +825,28 @@ class NodePairing:
                 removal.unlink(missing_ok=True)
 
     @classmethod
-    def _drop_unconfirmed(cls, node_id: str) -> None:
-        """Removes the record of a pairing the node did not confirm; an open removal goes on.
+    def _drop_unconfirmed(cls, record: dict[str, Any]) -> None:
+        """Removes the record of a pairing the node did not confirm, and of no other pairing.
 
         The node may have been paired before, and an advisor stage set up with it: that ends too.
-        If it does not, the record stays, and `node remove` can end both.
+        If it does not, the record stays, and `node remove` can end both. An open removal of the
+        node's last pairing goes on, and ends that stage itself.
+
+        Args:
+            record: The attempt that failed.
         """
         from dreamference.advisor.stage_stop_error import StageStopError
 
-        record = cls.stored({"node": node_id}) or {"node": node_id}
+        def still_open() -> None:
+            if cls.removal_path(record["node"]).is_file():
+                raise StageStopError(REMOVAL_GOES_ON.format(name=record["name"]))
+            cls._check_same(record)
+
         try:
-            with cls.stage_ended(record, lambda: None):
-                if not cls.removal_path(node_id).is_file():
-                    cls.record_path(node_id).unlink(missing_ok=True)
+            with cls.stage_ended(record, still_open):
+                cls.record_path(record["node"]).unlink(missing_ok=True)
         except StageStopError as error:
-            _say(f"⚠️  The pairing record was kept: {error}")
+            _say(f"⚠️  {error}")
 
     @classmethod
     def _hold_pin(cls, node_id: str) -> None:
@@ -965,7 +972,7 @@ class NodePairing:
         answer = cls.run(record, INFO_OPERATION)
         if answer.returncode != 0:
             print(f"❌ The node did not answer through the new key: {answer.stderr.strip()[-200:]}")
-            cls._drop_unconfirmed(str(record["node"]))
+            cls._drop_unconfirmed(record)
             return False
         try:
             info = json.loads(answer.stdout)
@@ -977,7 +984,7 @@ class NodePairing:
                 if isinstance(info, dict) and info.get("node")
                 else "❌ The node did not report its id through the new key; pairing removed."
             )
-            cls._drop_unconfirmed(str(record["node"]))
+            cls._drop_unconfirmed(record)
             return False
         cls.publish(record)
         print(
@@ -1382,7 +1389,7 @@ class NodePairing:
             cls.publish(record)
             return True
         print(f"❌ {record['name']} did not answer through the new key; pairing removed.")
-        cls._drop_unconfirmed(record["node"])
+        cls._drop_unconfirmed(record)
         return False
 
     @classmethod
@@ -1689,11 +1696,10 @@ class NodePairing:
         from dreamference.advisor.link_authorization import STATE_REL, LinkAuthorization
 
         root = Path.home() / STATE_REL
-        node_id, removed = record["node"], cls._identity(record)
+        node_id = record["node"]
 
         def recorded(stage: "OwnStage") -> str:
-            peer = stage.state.peer_node
-            return removed if peer == node_id else peer
+            return stage.state.peer_node
 
         @contextlib.contextmanager
         def checked() -> Iterator[None]:
@@ -1701,13 +1707,7 @@ class NodePairing:
                 check()
                 yield
 
-        return LinkAuthorization.interval(root, removed, recorded, end=end, pairing=checked())
-
-    @staticmethod
-    def _identity(record: dict[str, Any]) -> str:
-        """Names one pairing with a node: its next one has another id and another wipe token."""
-        made = "\n".join(str(record.get(name) or "") for name in (PAIRING_ID, WIPE_TOKEN))
-        return f"{record['node']} {hashlib.sha256(made.encode()).hexdigest()}"
+        return LinkAuthorization.interval(root, node_id, recorded, end=end, pairing=checked())
 
     @classmethod
     def stored(cls, record: dict[str, Any]) -> dict[str, Any] | None:
@@ -1720,7 +1720,9 @@ class NodePairing:
 
     @classmethod
     def _check_same(cls, record: dict[str, Any]) -> None:
-        """Checks that the node was not paired again since `record` was read.
+        """Checks that the node was not paired again since `record` was made or read.
+
+        The next pairing with a node has another id and another wipe token.
 
         Raises:
             StageStopError: It was; what is here belongs to the new pairing.
@@ -1728,8 +1730,8 @@ class NodePairing:
         from dreamference.advisor.stage_stop_error import StageStopError
 
         stored = cls.stored(record)
-        if stored is not None and cls._identity({**stored, "node": record["node"]}) != (
-            cls._identity(record)
+        if stored is not None and any(
+            stored.get(name) != record.get(name) for name in (PAIRING_ID, WIPE_TOKEN)
         ):
             raise StageStopError(PAIRED_AGAIN.format(name=record["name"]))
 

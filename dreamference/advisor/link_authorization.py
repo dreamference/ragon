@@ -10,7 +10,7 @@ from contextlib import AbstractContextManager, ExitStack, contextmanager, nullco
 from pathlib import Path
 from typing import IO, Final
 
-from dreamference.advisor.link_binding import BIND_NAME, KEY_NAME, PEERS_NAME
+from dreamference.advisor.link_binding import LINK_FILES
 from dreamference.advisor.own_stage import OwnStage
 from dreamference.advisor.stage_stop_error import StageStopError
 from dreamference.advisor.stage_unproven_error import StageUnprovenError
@@ -37,6 +37,10 @@ ANOTHERS_MODEL: Final[str] = (
 )
 LEFT: Final[str] = (
     "The Advisor stage registered on this node is another profile's and was left as it is."
+)
+LEFT_OVER: Final[str] = (
+    "Parts of an earlier Advisor setup are left on this node, and nothing uses them: run "
+    "`ragon-admin advisor remove` on this node to delete them."
 )
 STOPPED: Final[str] = (
     " The Advisor stage on this node was stopped and its setup kept: run {how} to start it."
@@ -93,12 +97,13 @@ class LinkAuthorization:
         The body deletes what the removal takes away here. After a refusal it did not run and all of
         it is still here, so that the same request can be sent again.
 
+        An end that is cut off is finished by nobody but a person: by `advisor remove`, a new setup
+        or a wipe. Every other removal leaves alone what is left, and says so.
+
         Args:
             root: The advisor directory.
-            removed: Names the pairing that ends, and no later one with the same node; "" when no
-                stage can be set up with it.
-            recorded: Gives `removed` when the setup recorded its node, another text when it
-                recorded another one, and "" when it kept none.
+            removed: The node whose pairing ends; "" when no stage can be set up with it.
+            recorded: Gives the node that the setup recorded, and "" when it kept none.
             end: Clear the setup too. Else it is kept and can be started again.
             wipe: This profile's data goes too, so its stage stops whichever node is the peer.
             pairing: The lock under which a new pairing with the node is saved, if this box keeps
@@ -231,18 +236,13 @@ class LinkAuthorization:
             stage = OwnStage(root)
         except OSError as error:
             raise StageStopError(f"Could not check the advisor stage: {error}") from error
-        peer, state = recorded(stage), stage.state
+        peer = recorded(stage)
         if stage.anothers():
             if wipe:
                 raise StageStopError(ANOTHERS_MODEL)
         elif stage.here and not (stage.ours() and (peer or wipe)):
             raise StageUnprovenError
-        if state.ending:
-            its = removed == state.ending
-        else:
-            # A peer without a half is what an end left that did not say whose it was: nobody's.
-            its = bool(peer) and peer == removed and (stage.here or state.half is not None)
-        return stage, wipe or its
+        return stage, wipe or (bool(peer) and peer == removed and stage.whole())
 
     @classmethod
     def _stop(cls, root: Path, removed: str, recorded: Callable[[OwnStage], str]) -> str:
@@ -264,9 +264,9 @@ class LinkAuthorization:
     ) -> None:
         """Stops the stage as `_stop` does, then clears its credentials and its record.
 
-        The Windows service manager deregisters the stage first. The first write says which pairing
-        ends, and the last one clears that: an end that was cut off is finished by the removal of
-        the same pairing (or a wipe, `advisor remove`, a new setup), and no other touches it.
+        The Windows service manager deregisters the stage first, and the record goes before the
+        files it is of. So an end that is cut off leaves a whole setup or a left-over, never a
+        record that looks whole and is not.
         """
         stage, its = cls._proved(root, removed, recorded, wipe=wipe)
         state = stage.state
@@ -278,17 +278,18 @@ class LinkAuthorization:
                     stage.stop()
                 if stage.service:
                     stage.service.uninstall(stage.recorded())
+        elif stage.left_over():
+            sys.stderr.write(f"⚠️  {LEFT_OVER}\n")
         if not its:
             return
-        setup_id = state.setup_id
         state.forget_setup()
-        # The id still tells another profile's stage, registered meanwhile, from an unproven one.
-        state.ending, state.setup_id = removed, setup_id
-        state.write(root)
-        for name in (KEY_NAME, BIND_NAME, PEERS_NAME):
-            (root / name).unlink(missing_ok=True)
-        state.peer, state.peer_node, state.link, state.ending, state.setup_id = ("",) * 5
-        state.write(root)
+        state.peer = state.peer_node = state.link = ""
+        try:
+            state.write(root)
+            for name in LINK_FILES:
+                (root / name).unlink(missing_ok=True)
+        except OSError as error:
+            raise StageStopError(f"{LEFT_OVER} ({error})") from error
 
     @staticmethod
     @contextmanager

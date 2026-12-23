@@ -9,7 +9,7 @@ from typing import Final
 from dreamference.advisor.env import AdvisorEnv
 from dreamference.advisor.installed_stage import InstalledStage
 from dreamference.advisor.link import LinkMeasure
-from dreamference.advisor.link_authorization import LinkAuthorization
+from dreamference.advisor.link_authorization import LEFT_OVER, LinkAuthorization
 from dreamference.advisor.link_binding import KEY_NAME, LINK_FILES, PEERS_NAME, LinkBinding
 from dreamference.advisor.model_hash_error import ModelHashError
 from dreamference.advisor.own_stage import OwnStage
@@ -278,6 +278,8 @@ class AdvisorService:
         )
         if self.store.present():
             self.say("model: present (kept from an earlier setup)")
+        if OwnStage(self.env.root, self.env.windows_service).left_over():
+            self.say(LEFT_OVER)
         return 3
 
     def remove(self, purge: bool = False) -> int:
@@ -496,6 +498,6 @@ class AdvisorService:
         assert manager is not None
         # The one command that needs no proof: a person asked for the stage of this box to go. Without
         # the lock of the box none was registered, so one that is by now is another setup's.
-        ending = None if box_held else state.setup_id
-        manager.uninstall(RegisteredStage(ending, self.store.dir.resolve(), Path(state.program)))
+        setup_id = None if box_held else state.setup_id
+        manager.uninstall(RegisteredStage(setup_id, self.store.dir.resolve(), Path(state.program)))
         return self._forget(state, purge)

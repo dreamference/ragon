@@ -3,7 +3,7 @@
 from pathlib import Path
 from typing import Final
 
-from dreamference.advisor.link_binding import PEERS_NAME
+from dreamference.advisor.link_binding import LINK_FILES, PEERS_NAME
 from dreamference.advisor.process_engine import ProcessAdvisorEngine
 from dreamference.advisor.registered_stage import RegisteredStage
 from dreamference.advisor.state import AdvisorState
@@ -50,6 +50,20 @@ class OwnStage:
     def anothers(self) -> bool:
         """Whether the stage here is proved to be of another setup: both have an id, and they differ."""
         return self.registered is not None and len(self._ids()) > 1
+
+    def whole(self) -> bool:
+        """Whether a setup is here that a removal of its pairing ends.
+
+        A registered Windows stage; elsewhere the process or, as after a restart of the box, the
+        recorded half.
+        """
+        return self.here or (self.service is None and self.state.half is not None)
+
+    def left_over(self) -> bool:
+        """Whether only parts of a setup are here, as an end or a setup that was cut off leaves them."""
+        return not self.whole() and (
+            self.state.half is not None or any((self.root / name).exists() for name in LINK_FILES)
+        )
 
     def _ids(self) -> set[str]:
         """The registered and the recorded id; empty unless both are valid."""

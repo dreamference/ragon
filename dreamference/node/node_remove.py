@@ -22,7 +22,6 @@ import os
 import shutil
 import sqlite3
 import stat
-import sys
 from collections.abc import Iterator
 from functools import partial
 from pathlib import Path
@@ -57,8 +56,6 @@ DATA_FOLDERS: Final[tuple[str, ...]] = (
     "~/.ssh/ragon-node_ed25519",
     "~/.ssh/ragon-node_ed25519.pub",
 )
-WIPE_LEFT: Final[str] = "delete by hand on it"  # what a wiped node could not delete of itself
-WIPE_TOKENS: Final[str] = ".config/dreamference/wipe-tokens"
 CLUSTER_CERTIFICATE: Final[str] = "cluster-certificate"
 # In `unconfirmed`: the node is removed, and has not deleted the cluster's secrets yet.
 CLUSTER_SECRETS: Final[str] = "cluster-secrets"
@@ -399,15 +396,12 @@ class NodeRemove:
             return cls.answer(
                 False, False, [], [], MESSAGES["node.remove.no_token"].format(name=label)
             )
-        # The token travels on stdin. The secondary drops the pairing key once its data is gone.
-        answer = NodePairing.run(record, WIPE_OPERATION, input_text=token + "\n")
-        if answer.returncode != 0:
+        # The token travels on stdin. The secondary drops the pairing key before wiping.
+        if NodePairing.run(record, WIPE_OPERATION, input_text=token + "\n").returncode != 0:
             message = MESSAGES["node.remove.wipe_failed"].format(name=label)
             return cls.answer(
                 False, False, [], [], f"{message}{NodePairing.local_only_guidance(label)}"
             )
-        if WIPE_LEFT in (answer.stdout or ""):
-            sys.stderr.write(f"⚠️  {label}: {NodePairing.node_reason(answer.stdout)}\n")
         try:
             NodePairing.note_confirmed(record, WIPE_CONFIRMED)
         except OSError:
@@ -593,48 +587,21 @@ class NodeRemove:
 
     @classmethod
     def wipe_here(cls, home: Path | None = None) -> bool:
-        """Deletes this machine's Ragon data, but for what a repeat of the wipe needs.
+        """Deletes this machine's Ragon data (runs on the removed node).
 
         Args:
             home: The home folder (tests pass a mocked one); the user's own by default.
 
         Returns:
-            bool: True once nothing else is left: `wipe_rest` may follow.
+            bool: True once no Ragon data folder remains.
         """
-        from dreamference.advisor.link_authorization import LOCK_NAME, STATE_REL
-        from dreamference.advisor.windows_service_manager import WindowsServiceManager
-
         base = home if home is not None else Path.home()
-        # The digest of the wipe token, and the program that sshd starts for the request.
-        needed = [base / WIPE_TOKENS, Path(sys.prefix)]
-        if not WindowsServiceManager.here():
-            # Its holder keeps out a new setup. Windows deletes no open file, so there the wipe has
-            # let go of it, and a file that is still open is a reason to say "not wiped".
-            needed.append(base / STATE_REL / LOCK_NAME)
-        gone = [cls._delete(base / each.removeprefix("~/"), needed) for each in DATA_FOLDERS]
-        return all(gone)
-
-    @classmethod
-    def wipe_rest(cls) -> list[str]:
-        """Deletes what `wipe_here` kept, the digest of the token last.
-
-        Returns:
-            list[str]: What is still there, such as a running program on Windows. It is no data.
-        """
-        folders = [Path.home() / each.removeprefix("~/") for each in reversed(DATA_FOLDERS)]
-        return [str(folder) for folder in folders if not cls._delete(folder, [])]
-
-    @classmethod
-    def _delete(cls, target: Path, needed: list[Path]) -> bool:
-        """Deletes all of `target` but what is `needed`; whether that worked."""
-        if target in needed:
-            return True
-        with contextlib.suppress(OSError):
+        for folder in DATA_FOLDERS:
+            target = base / folder.removeprefix("~/")
             if target.is_symlink() or target.is_file():
                 target.unlink()
-            elif any(each.is_relative_to(target) and each.exists() for each in needed):
-                gone = [cls._delete(each, needed) for each in sorted(target.iterdir())]
-                return all(gone)
             elif target.exists():
                 shutil.rmtree(target, ignore_errors=True)
-        return not os.path.lexists(target)
+        with contextlib.suppress(OSError):
+            return not any((base / f.removeprefix("~/")).exists() for f in DATA_FOLDERS)
+        return False

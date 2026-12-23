@@ -39,7 +39,6 @@ from dreamference.node.secondary_pairing_record import SecondaryPairingRecord
 if TYPE_CHECKING:
     from dreamference.advisor.own_stage import OwnStage
 
-WIPED: Final[str] = "wiped"
 WINDOWS: Final[str] = "win32"
 WINDOWS_OS: Final[str] = "nt"
 
@@ -315,17 +314,15 @@ class NodeServe:
     @classmethod
     def wipe_tokens(cls) -> Path:
         """Locates the file of wipe-token digests, one `<key tag> <sha256>` line per paired key."""
-        from dreamference.node.node_remove import WIPE_TOKENS
-
-        return Path.home() / WIPE_TOKENS
+        return Path("~/.config/dreamference/wipe-tokens").expanduser()
 
     @classmethod
     def wipe(cls, token: str, key_tag: str) -> int:
         """Deletes this node's Ragon data for the key that holds the wipe token.
 
-        The data goes first. The key, the token and this program carry a repeat of the request, so
-        they stay until no data is left. Dropping the key is the one step that cannot be repeated:
-        before it every failure is answered "not wiped", after it nothing can fail the wipe.
+        The advisor stage of this node ends first. Remove the key before deleting data. If the stage
+        does not stop or replacing authorized_keys fails, the installation and the token are
+        available for retry.
 
         Args:
             token: What the caller sent.
@@ -341,29 +338,28 @@ class NodeServe:
             return 1
         try:
             with cls.stage_ended(key_tag, wipe=True):
-                said = cls._wipe_here(token, key_tag)
+                return cls._wipe_here(token, key_tag)
         except StageStopError as error:
-            said = f"not wiped: {str(error).rstrip('.')}; retry wipe"
-        _say(said)
-        return 0 if said.startswith(WIPED) else 1
+            _say(f"not wiped: {str(error).rstrip('.')}; retry wipe")
+            return 1
 
     @classmethod
-    def _wipe_here(cls, token: str, key_tag: str) -> str:
-        """Deletes the data, the key and the rest, once no stage can use them; says how it went."""
-        from dreamference.node.node_remove import WIPE_LEFT, NodeRemove
+    def _wipe_here(cls, token: str, key_tag: str) -> int:
+        from dreamference.node.node_remove import NodeRemove
 
-        if not NodeRemove.wipe_here():
-            return "not wiped: some of the data could not be deleted; retry wipe"
         try:
             cls._drop_authorized_key(key_tag)
         except OSError:
-            return "not wiped: could not update authorized_keys; retry wipe"
-        left = NodeRemove.wipe_rest()
-        if not left:
-            return WIPED
-        with contextlib.suppress(OSError):
-            cls.consume_wipe_token(key_tag, token)
-        return f"{WIPED}; {WIPE_LEFT}: {', '.join(left)}"
+            _say("not wiped: could not update authorized_keys; retry wipe")
+            return 1
+        try:
+            wiped = NodeRemove.wipe_here()
+            if wiped:
+                cls.consume_wipe_token(key_tag, token)
+        except OSError:
+            wiped = False
+        _say("wiped" if wiped else "not wiped")
+        return 0 if wiped else 1
 
     @classmethod
     def issue_wipe_token(cls, tag: str) -> str:
@@ -415,25 +411,17 @@ class NodeServe:
         return True
 
     @classmethod
-    def _identity(cls, tag: str) -> str:
-        """Names one pairing with a key: each gets a wipe token of its own (`issue_wipe_token`)."""
-        path = cls.wipe_tokens()
-        lines = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
-        return next((line for line in lines if line.startswith(f"{tag} ")), tag)
-
-    @classmethod
     def _stage_interval(
         cls, tag: str, *, end: bool, wipe: bool = False
     ) -> contextlib.AbstractContextManager[str]:
         from dreamference.advisor.link_authorization import STATE_REL, LinkAuthorization
 
         # A probe key pairs nothing yet, so no stage is set up with it.
-        removed = "" if tag.startswith(PAIRING_PROBE_PREFIX) else cls._identity(tag)
+        removed = "" if tag.startswith(PAIRING_PROBE_PREFIX) else tag
 
         def recorded(stage: "OwnStage") -> str:
             key = stage.peer_key()
-            peer = cls.key_tag(key) if key else ""
-            return removed if peer == tag else peer
+            return cls.key_tag(key) if key else ""
 
         root = Path.home() / STATE_REL
         return LinkAuthorization.interval(root, removed, recorded, end=end, wipe=wipe)

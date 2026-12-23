@@ -29,8 +29,6 @@ class AdvisorState:
 
     `program` is the stage program that a Windows setup registers with the service manager, and
     `setup_id` the id it registers it under: the proof that the service is this setup's.
-
-    `ending` names the pairing whose removal clears this record, until all of it is gone.
     """
 
     installed: bool = False
@@ -47,22 +45,14 @@ class AdvisorState:
     split: str = ""
     program: str = ""
     setup_id: str = ""
-    ending: str = ""
 
     def begin_setup(self, half: int, peer: str, peer_node: str, link: str) -> None:
-        """Records whom a new setup is made with; it takes the place of what an end left."""
-        self.half, self.peer, self.peer_node, self.link, self.ending = (
-            half,
-            peer,
-            peer_node,
-            link,
-            "",
-        )
+        """Records whom a new setup is made with."""
+        self.half, self.peer, self.peer_node, self.link = half, peer, peer_node, link
 
     def forget_setup(self) -> None:
         """Clears what a setup recorded about the half that ran here."""
         self.installed, self.half, self.program, self.setup_id = False, None, "", ""
-        self.ending = ""
         self.url = self.ca_file = ""
         self.files, self.build, self.manifest, self.split = {}, "", "", ""
 
@@ -109,7 +99,7 @@ class AdvisorState:
             and isinstance(known.get("ca_file", ""), str)
             and all(
                 isinstance(known.get(name, ""), str)
-                for name in ("build", "manifest", "split", "program", "setup_id", "ending")
+                for name in ("build", "manifest", "split", "program", "setup_id")
             )
             and isinstance(files, dict)
             and all(type(size) is int for size in files.values())

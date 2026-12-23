@@ -1276,6 +1276,7 @@ def test_windows_setup_that_stops_halfway_is_still_found_by_an_unpairing(
 REAL_RUN = subprocess.run
 OLD_FIELDS = ("installed", "half", "peer", "link", "previous_target")
 PEER_TAG = NodeServe.key_tag("ssh-ed25519 AAAApeer")
+FINISH = "run `ragon-admin advisor remove` on this node"
 
 
 def _let_in(*keys: str) -> Path:
@@ -1863,22 +1864,26 @@ def test_a_stage_that_does_not_stop_leaves_all_that_a_repeat_needs(
         assert gone == set(member())
 
 
-def test_an_end_that_was_cut_off_is_finished_by_the_same_request(
-    env, windows_scm, member, monkeypatch
+def test_an_end_that_fails_halfway_says_how_to_finish_it(
+    env, windows_scm, member, monkeypatch, capsys
 ):
     unlink = Path.unlink
 
-    def cut_off(path, missing_ok=False):
-        if path.name == "link.bind":
-            raise OSError("cut off")
+    def refused(path, missing_ok=False):
+        if path.name == "link.peers":
+            raise OSError("in use")
         unlink(path, missing_ok=missing_ok)
 
-    with monkeypatch.context() as cut:
-        cut.setattr(Path, "unlink", cut_off)
+    with monkeypatch.context() as context:
+        context.setattr(Path, "unlink", refused)
         assert NodeServe.serve("unpair", PEER_TAG) == 1
     assert windows_scm.image is None and member()["key"]
-    assert NodeServe.serve("unpair", PEER_TAG) == 0
-    assert AdvisorState.read(env.root) == AdvisorState() and not (env.root / "link.peers").exists()
+    assert FINISH in capsys.readouterr().err
+    left = _contents(env.root)
+    assert NodeServe.serve("unpair", PEER_TAG) == 0  # the pairing goes, and leaves it alone
+    assert not member()["key"] and _contents(env.root) == left
+    assert FINISH in capsys.readouterr().err
+    assert run(env, "remove") == 0 and not (env.root / "link.peers").exists()
 
 
 def test_a_primary_stops_its_stage_before_it_revokes_anything(env, windows_scm, cluster):
@@ -2299,25 +2304,7 @@ def test_removing_an_unrelated_pairing_tells_of_another_profiles_stage(
     assert windows_scm.running and AdvisorState.read(env.root).peer == "stage-peer"
 
 
-def test_an_end_cut_off_at_its_last_write_is_finished_by_the_same_request(
-    env, windows_scm, member, monkeypatch
-):
-    """The key's record is gone by then, so the request does not name the peer of the rest."""
-    write = AdvisorState.write
-
-    def cut_off(state, root):
-        if not state.peer_node:
-            raise OSError("cut off")
-        write(state, root)
-
-    with monkeypatch.context() as cut:
-        cut.setattr(AdvisorState, "write", cut_off)
-        assert NodeServe.serve("unpair", PEER_TAG) == 1
-    assert NodeServe.serve("unpair", PEER_TAG) == 0
-    assert AdvisorState.read(env.root) == AdvisorState()
-
-
-# ---- what holds until the last step of a removal, and who may finish one (tracker #603) --------
+# ---- what holds until the last step of a removal, and what a cut-off one leaves (tracker #603) --
 
 OTHER_KEY = "ssh-ed25519 AAAAother"
 OTHER_TAG = NodeServe.key_tag(OTHER_KEY)
@@ -2474,57 +2461,16 @@ def _open_files() -> list[Path]:
     return found
 
 
-@pytest.fixture
-def program(monkeypatch) -> Path:
-    """The installed program that sshd starts for a request; it lies in a folder that a wipe deletes."""
-    folder = Path.home() / ".local/share/dreamference/venv"
-    monkeypatch.setattr(sys, "prefix", str(folder))
-    path = folder / "bin/ragon-admin"
-    path.parent.mkdir(parents=True)
-    path.write_text("the program")
-    return path
-
-
-def test_a_wipe_that_windows_refuses_for_an_open_file_succeeds_when_it_is_asked_again(
-    env, watch, program, monkeypatch, capsys
-):
-    """A setup of the profile waits with the lock's file open, so the folder cannot go."""
-    unlink = Path.unlink
-
-    def refuse_open(path, missing_ok=False):
-        if path in _open_files():
-            raise PermissionError(f"{path} is open")
-        unlink(path, missing_ok)
-
-    def delete_all(path, ignore_errors=False):
-        for each in sorted(Path(path).rglob("*"), reverse=True):
-            with contextlib.suppress(OSError):
-                each.rmdir() if each.is_dir() and not each.is_symlink() else refuse_open(each)
-        with contextlib.suppress(OSError):
-            Path(path).rmdir()
-
-    monkeypatch.setattr(Path, "unlink", refuse_open)
-    monkeypatch.setattr(shutil, "rmtree", delete_all)
-    with (env.root / "link.lock").open("a+b"):
-        assert not ENDS["wipe"][0](monkeypatch)
-        assert "not wiped" in capsys.readouterr().out
-        assert PEER_TAG in NodeServe.authorized_keys().read_text(), "the key of the repeat is gone"
-        assert program.is_file() and not (Path.home() / ".ragon").exists()
-    assert ENDS["wipe"][0](monkeypatch)
-    assert PEER_TAG not in NodeServe.authorized_keys().read_text()
-    assert not any((Path.home() / each.removeprefix("~/")).exists() for each in DATA_FOLDERS)
-
-
 def test_a_pairing_that_the_node_does_not_confirm_ends_the_stage_of_the_earlier_one(
     env, windows_scm, windows_pair
 ):
-    NodePairing._drop_unconfirmed("b" * 32)
+    NodePairing._drop_unconfirmed({"name": "bystander", "node": "b" * 32})
     assert windows_scm.running
     windows_scm.fail = "Stop-Service"
-    NodePairing._drop_unconfirmed(windows_pair["node"])
+    NodePairing._drop_unconfirmed(windows_pair)
     assert windows_scm.running and NodePairing.record_path(windows_pair["node"]).exists()
     windows_scm.fail = None
-    NodePairing._drop_unconfirmed(windows_pair["node"])
+    NodePairing._drop_unconfirmed(windows_pair)
     assert windows_scm.image is None and not NodePairing.record_path(windows_pair["node"]).exists()
 
 
@@ -2556,10 +2502,10 @@ def test_a_failed_confirmation_leaves_what_is_not_its_own(
     assert "stage-peer" in said.out + said.err
 
 
-def test_an_end_that_does_not_say_whose_it_was_is_finished_by_no_pairing(
+def test_an_end_that_an_older_release_left_is_finished_by_no_pairing(
     env, windows_scm, windows_pair, monkeypatch
 ):
-    """An older release left it. The peer's name is no proof: it may have been paired again."""
+    """The peer's name is no proof: it may have been paired again."""
     _let_in("ssh-ed25519 AAAApeer")
     windows_scm.image, windows_scm.running = None, False
     state = AdvisorState.read(env.root)
@@ -2576,6 +2522,58 @@ def test_an_end_that_does_not_say_whose_it_was_is_finished_by_no_pairing(
 
 class CutOff(BaseException):
     """The process is gone: nothing after this changes a file or the service manager."""
+
+
+@pytest.mark.parametrize("asker", ["the same node, paired again", "another node"])
+def test_a_pairing_leaves_alone_what_a_cut_off_end_left_here(
+    env, windows_scm, windows_pair, asker, monkeypatch, capsys
+):
+    """#1448: the stage was deregistered and nothing written yet, so the record still named the node."""
+    done = subprocess.CompletedProcess([], 0, "", "")
+    monkeypatch.setattr(NodePairing, "run", lambda *_, **__: done)
+    _cut_off_after_the_deregistration(monkeypatch, lambda: NodePairing.remove("stage-peer"))
+    assert windows_scm.image is None
+    later = {**windows_pair, "pairing": "a later one", "wipe_token": "later"}
+    if asker == "another node":
+        later = {**later, "name": "bystander", "node": "b" * 32}
+    NodePairing.publish(later)  # nothing holds up a new pairing
+    left = _contents(env.root)
+    capsys.readouterr()
+    assert NodePairing.remove(later["name"]) and NodePairing.stored(later) is None
+    assert _contents(env.root) == left
+    assert FINISH in capsys.readouterr().err
+    assert run(env, "status") == 3 and FINISH in capsys.readouterr().out
+    assert run(env, "remove") == 0 and not (env.root / "link.peers").exists()
+    assert run(env, "status") == 3 and FINISH not in capsys.readouterr().out
+
+
+def test_an_approved_pairing_leaves_alone_what_a_cut_off_end_left_here(
+    env, windows_scm, windows_pair, monkeypatch, capsys
+):
+    """#1449: an approved pairing uses the same key again and gets no wipe token to tell it by."""
+    auth = _let_in("ssh-ed25519 AAAApeer")
+    _cut_off_after_the_deregistration(monkeypatch, lambda: NodeServe.serve("unpair", PEER_TAG))
+    assert windows_scm.image is None
+    _let_in("ssh-ed25519 AAAApeer")
+    left = _contents(env.root)
+    capsys.readouterr()
+    assert NodeServe.serve("unpair", PEER_TAG) == 0 and PEER_TAG not in auth.read_text()
+    assert _contents(env.root) == left
+    assert FINISH in capsys.readouterr().err
+    assert run(env, "remove") == 0 and not (env.root / "link.peers").exists()
+
+
+def _cut_off_after_the_deregistration(monkeypatch, request: Callable[[], object]) -> None:
+    uninstall = WindowsServiceManager.uninstall
+
+    def cut_off(manager, setup):
+        uninstall(manager, setup)
+        raise CutOff
+
+    with monkeypatch.context() as context:
+        context.setattr(WindowsServiceManager, "uninstall", cut_off)
+        with pytest.raises(CutOff):
+            request()
 
 
 class Steps:
@@ -2683,7 +2681,7 @@ class Box:
 
 
 @pytest.fixture
-def box_for(env, watch, program, windows_setup, tmp_path, monkeypatch) -> Callable[..., tuple]:
+def box_for(env, watch, windows_setup, tmp_path, monkeypatch) -> Callable[..., tuple]:
     """Makes the box that a path starts from, and the path's request."""
 
     def make(path: str, system: str) -> tuple[Box, Callable[[], bool]]:
@@ -2706,33 +2704,23 @@ def box_for(env, watch, program, windows_setup, tmp_path, monkeypatch) -> Callab
     return make
 
 
-def _ask_the_others(root: Path) -> None:
-    """The removals of other pairings: of another node, and of a later one with the same node."""
+def _ask_the_others() -> None:
+    """The removals of pairings with other nodes, over their key and from here."""
     asks = OTHER_TAG in NodeServe.authorized_keys().read_text()
     known = NodePairing.record_path("b" * 32).exists()
     if asks:  # refused, with the key kept, while nothing proves whose the stage is
         done = NodeServe.serve("unpair", OTHER_TAG) == 0
         assert done == (OTHER_TAG not in NodeServe.authorized_keys().read_text())
     assert NodePairing.remove("bystander") == known
-    if AdvisorState.read(root).ending:
-        later = {**PEER_RECORD, "pairing": "a later one", "wipe_token": "later"}
-        with NodePairing.stage_ended(later, lambda: None):
-            pass
 
 
-def _nobody_can_repeat(path: str, box: Box, whole: set[str]) -> bool:
-    """Whether what a repeat needs is gone; then all that the request is about has to be gone."""
-    if path in ("unpair", "revoke-push", "cluster-leave", "certificate", "wipe"):
-        if PEER_TAG in NodeServe.authorized_keys().read_text():
-            assert (box.home / ".local/share/dreamference/venv/bin/ragon-admin").is_file()
-            return False
-        # Only what carried the request may be left; the stage and the data went before the key.
-        assert all(name.endswith(("wipe-tokens", "ragon-admin")) for name in box.files() - whole)
-        return True
+def _cannot_be_asked_again(path: str, box: Box) -> bool:
+    """Whether the key or the record that carries a repeat is gone."""
     if path in OF_THE_PAIRING and not NodePairing.record_path("a" * 32).exists():
         assert AdvisorState.read(box.root) == AdvisorState() and box.scm.image is None
         return True  # the minute check does the rest of it
-    return False
+    asked = path in ENDS and path not in OF_THE_PAIRING
+    return asked and PEER_TAG not in NodeServe.authorized_keys().read_text()
 
 
 @pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
@@ -2740,21 +2728,34 @@ def _nobody_can_repeat(path: str, box: Box, whole: set[str]) -> bool:
     ("path", "system"),
     [*((path, "windows") for path in [*ENDS, *COMMANDS]), *((path, "linux") for path in ENDS)],
 )
-def test_only_the_same_request_finishes_one_that_was_cut_off(box_for, path, system, monkeypatch):
-    """Cut off after each write and each delete: a repeat finishes it, and no other one touches it."""
+def test_no_pairing_touches_what_a_cut_off_request_left(
+    env, box_for, path, system, monkeypatch, capsys
+):
+    """Cut off after each write and each delete: the rest waits for `advisor remove`."""
     box, request = box_for(path, system)
     steps = Steps(monkeypatch, box.home)
     assert not steps.run(request, 10_000)
-    whole, files = box.finished(), box.files()
+    whole = box.finished()
     for number in range(1, 200):
         box.restore()
         if not steps.run(request, number):
             break
         print(f"cut off after {number}: {steps.last}")  # what a failure is about
-        before = box.stage()
-        _ask_the_others(box.root)
+        before, left = box.stage(), OwnStage(env.root).left_over()
+        capsys.readouterr()
+        _ask_the_others()
         assert box.stage() == before
-        if not _nobody_can_repeat(path, box, files):
+        assert (FINISH in capsys.readouterr().err) or not left
+        if left:
+            later = {**PEER_RECORD, "pairing": "a later one", "wipe_token": "later"}
+            with NodePairing.stage_ended(later, lambda: None):
+                assert box.stage() == before
+        if not _cannot_be_asked_again(path, box):
             assert request()
-            assert box.finished() == whole
+            if left and path in ENDS and path != "wipe":
+                assert box.stage() == before
+            else:
+                assert box.finished() == whole
+        assert run(env, "remove") == 0
+        assert box.scm.image is None and not OwnStage(env.root).left_over()
     assert 1 < number < 199
