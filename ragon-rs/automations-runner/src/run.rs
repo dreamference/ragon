@@ -5,7 +5,7 @@
 //! started; requirements and the resolved default are read before a working copy is made, so a
 //! run skipped for its permissions leaves nothing behind.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
@@ -179,8 +179,6 @@ struct Ctx<'a> {
     host: &'a dyn Host,
     rec: RunRecord,
     browser_report: Option<BrowserReport>,
-    /// The approval policy a chat goes on with after a heartbeat that runs at `never`.
-    chat_policy: Option<Value>,
 }
 
 impl Ctx<'_> {
@@ -231,7 +229,7 @@ where
         now,
         input.machine.clone(),
     );
-    let mut ctx = Ctx { input, host, rec, browser_report: None, chat_policy: None };
+    let mut ctx = Ctx { input, host, rec, browser_report: None };
     // The id names a file and a folder: nothing runs under one the store would refuse, and
     // nothing runs that cannot leave a record.
     if let Err(e) = validate_automation_id(&input.run_id) {
@@ -817,21 +815,9 @@ where
     } else if !default_mode.is_empty() {
         ctx.rec.sandbox = Some(default_mode.to_owned());
     }
-    // Nobody is there to answer: the turn runs at `never` where the requirements allow it. The chat
-    // keeps its own policy, which `turn/start` would change for its later turns as well.
-    ctx.chat_policy = resumed
-        .get("approvalPolicy")
-        .filter(|policy| !policy.is_null() && policy.as_str() != Some("never"))
-        .filter(|_| requirements.allows_never())
-        .cloned();
-    if ctx.chat_policy.is_some() {
-        ctx.rec.approval_policy = Some("never".to_owned());
-    } else if let Some(policy) = resumed.get("approvalPolicy") {
-        ctx.rec.approval_policy = Some(describe_approval(policy));
-    } else {
-        ctx.rec.approval_policy =
-            Some(approval_policy_param(&requirements).unwrap_or("on-request").to_owned());
-    }
+    // The chat's own policy, never changed from here: a turn's override would stay with the chat, and
+    // whoever has the chat open may choose another one meanwhile. What the turn asks is declined.
+    ctx.rec.approval_policy = resumed.get("approvalPolicy").map(describe_approval);
     ctx.rec.thread_id = Some(tid.to_owned());
 
     if airgapped && !policy_is_contained(&sandbox) {
@@ -880,41 +866,17 @@ where
     if let Some(effort) = &file.reasoning_effort {
         turn["effort"] = json!(effort);
     }
-    if ctx.chat_policy.is_some() {
-        turn["approvalPolicy"] = json!("never");
-    }
-    let started = client.submit("turn/start", turn);
-    // Sent right behind it, before its answer: the app-server handles a thread's requests in order and
-    // a running turn keeps the settings it started with, so the open chat has its own policy back at
-    // once, also when this runner dies. `restore_chat_policy` writes it again after the turn.
-    if let Some(policy) = &ctx.chat_policy {
-        let _ = client.fire("thread/settings/update", json!({"threadId": tid, "approvalPolicy": policy}));
-    }
-    let turn_id = match started.and_then(|id| client.answer(id, SETUP_WAIT)) {
+    let turn_id = match client.request("turn/start", turn, SETUP_WAIT) {
         Ok(v) => v.pointer("/turn/id").and_then(Value::as_str).map(str::to_owned),
-        Err(e) => {
-            let note = restore_chat_policy(&ctx, &mut client, tid);
-            return ctx.fail(join_errors(Some(format!("turn/start: {e}")), note).unwrap_or_default());
-        }
+        Err(e) => return ctx.fail(format!("turn/start: {e}")),
     };
     ctx.rec.turn_id = turn_id.clone();
     ctx.rec.state = RunState::Running;
     ctx.save();
 
-    let effective_never = requirements.allows_never()
-        || resumed.get("approvalPolicy").and_then(Value::as_str) == Some("never");
     let limit = input.deadline_override.unwrap_or_else(|| input.limits.deadline());
     let clock = TurnClock::new(limit, SEAT_WAIT, started_at.elapsed(), Instant::now());
-    let end = wait_for_turn(
-        &mut ctx,
-        &mut client,
-        tid,
-        turn_id.as_deref(),
-        clock,
-        effective_never,
-        true,
-    );
-    let policy_note = restore_chat_policy(&ctx, &mut client, tid);
+    let end = wait_for_turn(&mut ctx, &mut client, tid, turn_id.as_deref(), clock, true, true);
 
     let snapshot_changed = match &before {
         BeforeSnapshot::Git(b) => match (b, worktree::snapshot(&thread_cwd)) {
@@ -937,30 +899,11 @@ where
     let final_text = end.final_message.trim().to_owned();
     ctx.rec.final_message = (!final_text.is_empty()).then(|| final_text.clone());
     ctx.rec.findings = match end.state {
-        RunState::Done => policy_note.is_some() || has_findings(changed, &final_text),
+        RunState::Done => has_findings(changed, &final_text),
         _ => true,
     };
     ctx.rec.archived = !ctx.rec.findings;
-    ctx.end(end.state, join_errors(end.error, policy_note))
-}
-
-/// Puts the chat's own approval policy back once the turn is over, asked once more when refused. A
-/// chat opened later goes on with the last settings in its file, and the turn wrote `never` there
-/// after the first request. Returns what to tell the user when the chat was left at `never`.
-fn restore_chat_policy<T: Transport>(ctx: &Ctx<'_>, client: &mut Client<T>, tid: &str) -> Option<String> {
-    let params = json!({"threadId": tid, "approvalPolicy": ctx.chat_policy.as_ref()?});
-    client
-        .request("thread/settings/update", params.clone(), SETUP_WAIT)
-        .or_else(|_| client.request("thread/settings/update", params, SETUP_WAIT))
-        .err()
-        .map(|e| format!("this chat may no longer ask for approval ({e}): choose its permissions again"))
-}
-
-fn join_errors(first: Option<String>, second: Option<String>) -> Option<String> {
-    match (first, second) {
-        (Some(a), Some(b)) => Some(format!("{a}; {b}")),
-        (a, b) => a.or(b),
-    }
+    ctx.end(end.state, end.error)
 }
 
 fn has_rollout_for_thread(dir: &Path, thread_id: &str, depth: usize) -> bool {
@@ -1371,18 +1314,41 @@ fn needs_user(method: &str) -> bool {
         || matches!(method, "execCommandApproval" | "applyPatchApproval")
 }
 
+/// The helper chats a completed item says this turn started or used. They ask under their own id.
+fn helper_threads(item: &Value) -> Vec<String> {
+    let named = match item.get("type").and_then(Value::as_str) {
+        Some("collabAgentToolCall") => item.get("receiverThreadIds").and_then(Value::as_array).cloned(),
+        Some("subAgentActivity")
+            if matches!(item.get("kind").and_then(Value::as_str), Some("started" | "interacted")) =>
+        {
+            item.get("agentThreadId").map(|id| vec![id.clone()])
+        }
+        _ => None,
+    };
+    named.unwrap_or_default().iter().filter_map(Value::as_str).map(str::to_owned).collect()
+}
+
+fn decline<T: Transport>(client: &mut Client<T>, id: &Value) {
+    let _ = client.respond_error(id, -32000, "no one is available to answer");
+}
+
+/// `unattended`: nobody answers for this turn, so what it asks is declined at once. `shared`: the
+/// app-server also serves other clients and their chats.
 fn wait_for_turn<T: Transport>(
     ctx: &mut Ctx<'_>,
     client: &mut Client<T>,
     thread_id: &str,
     turn_id: Option<&str>,
     mut clock: TurnClock,
-    sent_never: bool,
-    scoped_to_thread: bool,
+    unattended: bool,
+    shared: bool,
 ) -> TurnEnd {
     let mut final_message = String::new();
     let mut file_changed = false;
     let mut waiting_for_approval = false;
+    let mut helpers = HashSet::new();
+    // What other chats asked, in case one turns out to be a helper of this turn.
+    let mut foreign: Vec<(String, Value)> = Vec::new();
     let end = |state, error: Option<String>, final_message: String, file_changed: bool| TurnEnd {
         state,
         error,
@@ -1414,6 +1380,20 @@ fn wait_for_turn<T: Transport>(
                 if params.get("threadId").and_then(Value::as_str).is_none_or(|t| t == thread_id) {
                     clock.observe(Instant::now(), &method, &params);
                 }
+                if shared
+                    && method == "item/completed"
+                    && let Some(from) = params.get("threadId").and_then(Value::as_str)
+                    && (from == thread_id || helpers.contains(from))
+                {
+                    helpers.extend(params.get("item").map(helper_threads).unwrap_or_default());
+                    foreign.retain(|(asked_by, id)| {
+                        let ours = helpers.contains(asked_by);
+                        if ours {
+                            decline(client, id);
+                        }
+                        !ours
+                    });
+                }
                 match method.as_str() {
                     "item/completed" if params.get("threadId").and_then(Value::as_str).is_none_or(|t| t == thread_id) => {
                         match params.pointer("/item/type").and_then(Value::as_str) {
@@ -1429,17 +1409,6 @@ fn wait_for_turn<T: Transport>(
                                 }
                             }
                             _ => {}
-                        }
-                    }
-                    // Someone chose another policy for the chat meanwhile: that one stays. `never` is
-                    // taken for this turn's own.
-                    "thread/settings/updated" if ctx.chat_policy.is_some()
-                        && params.get("threadId").and_then(Value::as_str) == Some(thread_id) => {
-                        if let Some(policy) = params.pointer("/threadSettings/approvalPolicy")
-                            && !policy.is_null()
-                            && policy.as_str() != Some("never")
-                        {
-                            ctx.chat_policy = Some(policy.clone());
                         }
                     }
                     "turn/completed" if params.get("threadId").and_then(Value::as_str) == Some(thread_id)
@@ -1459,16 +1428,25 @@ fn wait_for_turn<T: Transport>(
                 // A heartbeat shares the server with every client, so a request that names no thread
                 // (a token refresh, a v1 approval) is a broadcast for someone else: ignore it too.
                 let named = params.get("threadId").and_then(Value::as_str);
-                if named.is_some_and(|t| t != thread_id) || (scoped_to_thread && named != Some(thread_id)) {
+                if named.is_some_and(|t| t != thread_id) || (shared && named != Some(thread_id)) {
+                    if let Some(asked_by) = named
+                        && shared
+                        && needs_user(&method)
+                    {
+                        if helpers.contains(asked_by) {
+                            decline(client, &id);
+                        } else if foreign.len() < 64 {
+                            foreign.push((asked_by.to_owned(), id));
+                        }
+                    }
                     continue;
                 }
                 if method == "item/tool/call" {
                     let result = handle_in_run_tool_call(ctx, &params);
                     let _ = client.respond(&id, result);
                 } else if needs_user(&method) {
-                    if sent_never {
-                        // Under `never` nobody is asked; if one arrives anyway it is refused.
-                        let _ = client.respond_error(&id, -32000, "no one is available to answer");
+                    if unattended {
+                        decline(client, &id);
                     } else if !waiting_for_approval {
                         // Q10: the run waits, as an interactive thread in that mode would.
                         waiting_for_approval = true;
