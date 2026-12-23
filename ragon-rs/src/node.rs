@@ -610,7 +610,7 @@ const USAGE: &str = "Usage: ragon node [list [--json]] | ragon node use <name|ad
                      ragon node sync-model <paired-node> <model-key>   (send an adopted Windows model)\n       \
                      ragon node peers [--json]   (node peers NetBird lists; none is used by itself)\n       \
                      ragon node use <overlay name> [--yes]   (adopt one, after checking it is the node)\n       \
-                     ragon node remote join --code <8 digits>   (remote access, on the node's LAN)\n       \
+                     ragon node remote join --code <pairing code>   (remote access, on the node's LAN)\n       \
                      ragon node pair <user@host> [port]   (on a client without ragon-admin: pair with a node over SSH)";
 
 /// What a node advertises: where it is, and the records that are not kept in `node.json`.

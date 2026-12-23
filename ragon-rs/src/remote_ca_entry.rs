@@ -155,7 +155,7 @@ pub fn wide_ca_notice(os: &str, id: &str, linux_tool: Option<&str>, held_pem: &s
     let admin = if os == "windows" { "in an administrator terminal" } else { "with administrator rights" };
     Some(format!(
         "{}: this computer still holds an older remote-access CA that permits more than the node's control plane, so `ragon web` is not offered over the overlay for it. \
-         Join again on the node's network (`ragon node remote join --code <digits>`) to replace it, or remove it {admin}:\n{}",
+         Join again on the node's network (`ragon node remote join --code <pairing code>`) to replace it, or remove it {admin}:\n{}",
         entry_name(id),
         printable(&steps)
     ))
