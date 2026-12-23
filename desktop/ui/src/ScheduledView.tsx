@@ -8,7 +8,7 @@
 // thread's latest messages (tonight.ts). Since DESKTOP §16 B41: each finished run is unread until it is
 // opened, with Mark all as read (nightinbox.ts), and the archive is searched (NightArchive.tsx).
 
-import { Fragment, useCallback, useEffect, useState } from "react";
+import { Fragment, useCallback, useEffect, useState, type ReactNode } from "react";
 
 import * as bridge from "./bridge";
 import { type Cadence, cadenceWords, toggleDay, WEEKDAYS } from "./cadence";
@@ -64,6 +64,8 @@ export function ScheduledView(props: {
   onQueued?: (said: string) => void;
   /** The app's place for this page's own sidebar (PageSide.tsx). */
   sidebar?: HTMLElement | null;
+  /** The automations (AutomationsPanel.tsx), with `[features] scheduled_view` on. */
+  automations?: ReactNode;
 }) {
   const { notice } = props;
   const [data, setData] = useState<{ tasks: bridge.NightTask[]; reports: { name: string; modified: number }[] } | null>(null);
@@ -242,6 +244,7 @@ export function ScheduledView(props: {
           {/* Only a timer that will not start the queue is worth a line here; Run now's tooltip has the words for one that will. */}
           {status && status.timer !== "on" ? (() => { const chip = nightTimerChip(status); return <p className={chip.className} role="status">{chip.text}</p>; })() : null}
         </div>
+        {props.automations}
         <div className="template-grid" role="list" aria-label="Templates">
           {NIGHT_TEMPLATES.map((entry) => (
             <button key={entry.id} role="listitem" className="template-card" onClick={() => compose(entry)}>
