@@ -3,8 +3,9 @@
 // welcome page, and its states on their own.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
+import contract from "../../../contracts/install-question.json";
 import type { InstallKind, NodeEntry, NodeList } from "./bridge";
 import { InstallQuestionPage } from "./InstallQuestionPage";
 import { INSTALL_WORDS as WORDS } from "./installWords";
@@ -35,6 +36,10 @@ afterEach(() => {
 const button = (label: string) => [...host.querySelectorAll("button")].find((each) => each.textContent?.startsWith(label));
 const click = (label: string) => act(async () => button(label)!.click());
 
+it("uses the words of every installer", () => {
+  expect(contract).toMatchObject(WORDS);
+});
+
 describe("the page", () => {
   const save = vi.fn(async (_kind: InstallKind) => undefined);
   const done = vi.fn();
@@ -57,7 +62,7 @@ describe("the page", () => {
     expect(done).toHaveBeenCalledOnce();
   });
 
-  it("lists the clusters without this machine, and names the command to run on the chosen one", async () => {
+  it("lists the primaries without this machine, and names the command to run on the chosen one", async () => {
     await show(async () => listOf(SELF, OFFICE));
     await click(WORDS.join);
     expect([...host.querySelectorAll('[role="radio"]')].map((each) => each.textContent)).toEqual(["office"]);
@@ -127,6 +132,8 @@ describe("the app's first start", () => {
     const { App } = await import("./App");
     await act(async () => root.render(<App />));
   };
+  // Reading the whole app takes longer than a wait below may.
+  beforeAll(async () => { await import("./App"); }, 60_000);
   const dialog = (name: string) => host.querySelector(`[role="dialog"][aria-label="${name}"]`);
 
   it("asks a new node before the welcome page, saves the answer and goes on to it", async () => {
