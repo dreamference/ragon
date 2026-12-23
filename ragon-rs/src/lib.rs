@@ -103,6 +103,7 @@ pub mod node_command;
 mod node_model_transfer;
 pub mod node_pairing;
 pub mod node_request;
+mod node_silence;
 pub mod notice;
 pub mod plugins;
 pub mod power_hint;
@@ -1287,6 +1288,7 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         loop_guard::Process::Exec => turn_trace::configure("cli.exec"),
         loop_guard::Process::Tui => turn_trace::configure("cli.turn"),
     }
+    node_silence::configure(process);
     loop_guard::configure(process, &codex_home, model.reads_workload_hint());
     // Git over OpenSSL in a sandboxed Windows session: Schannel cannot reach https under the
     // sandbox's restricted token (windows_tls.rs; WINDOWS_ARM §23.4 W3).

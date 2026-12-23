@@ -1040,6 +1040,7 @@ pub fn install(registry: &mut ExtensionRegistryBuilder<codex_core::config::Confi
     crate::turn_trace_hooks::install(registry);
     crate::content_debug::install(registry);
     crate::loop_guard::install(registry);
+    crate::node_silence::install(registry);
     crate::approval_review::install(registry);
     #[cfg(unix)]
     crate::browser_turns::install(registry);
