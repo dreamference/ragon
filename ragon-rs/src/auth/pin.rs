@@ -359,9 +359,33 @@ pub fn user_certificate_copy(home: &Path, name: &str) -> PathBuf {
     home.join(".local").join("share").join("ca-certificates").join(format!("ragon-{name}.crt"))
 }
 
-/// Adds the pinned CA to the user's trust store, best effort: a missing tool or a refusal only
-/// means a browser warns, so nothing here stops a start.
+/// How long a start waits for the command that adds the CA to the user's trust store.
+const TRUST_STORE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Runs `command` without input or output and waits at most `limit` for it. One that takes longer
+/// is left running: Windows and macOS first ask the user in a window of their own, and an answer
+/// given later still counts. Returns whether it ended in time.
+fn run_at_most(command: &mut std::process::Command, limit: std::time::Duration) -> bool {
+    use std::process::Stdio;
+    let Ok(mut child) = command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() else { return true };
+    let started = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(None) if started.elapsed() < limit => std::thread::sleep(std::time::Duration::from_millis(20)),
+            Ok(None) => return false,
+            _ => return true,
+        }
+    }
+}
+
+/// Adds the pinned CA to the user's trust store, best effort: a missing tool, a refusal or a
+/// question nobody answers only means a browser warns, so nothing here stops a start.
 pub fn import_into_trust_store(pem: &Path, node_id: &str) {
+    // On Windows and macOS the store is the account's own wherever HOME points: a test's
+    // certificate does not belong in it.
+    if cfg!(test) && !cfg!(target_os = "linux") {
+        return;
+    }
     let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from) else { return };
     let name: String = node_id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
     if cfg!(target_os = "linux") {
@@ -373,13 +397,32 @@ pub fn import_into_trust_store(pem: &Path, node_id: &str) {
     }
     for command in trust_commands(std::env::consts::OS, &home, pem, &name) {
         let Some((program, args)) = command.split_first() else { continue };
-        let _ = std::process::Command::new(program).args(args).stdin(std::process::Stdio::null()).output();
+        run_at_most(std::process::Command::new(program).args(args), TRUST_STORE_WAIT);
     }
 }
 
 #[cfg(test)]
 mod name_tests {
     use super::*;
+
+    /// The trust-store command waits for a window nobody answers: the start goes on.
+    #[test]
+    fn a_trust_store_question_nobody_answers_does_not_hold_the_start() {
+        // `ping` waits a second between its requests and is on every Windows PC.
+        let mut slow = if cfg!(windows) {
+            let mut ping = std::process::Command::new("ping");
+            ping.args(["-n", "30", "127.0.0.1"]);
+            ping
+        } else {
+            let mut sleep = std::process::Command::new("sleep");
+            sleep.arg("30");
+            sleep
+        };
+        let started = std::time::Instant::now();
+        assert!(!run_at_most(&mut slow, std::time::Duration::from_millis(300)));
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+        assert!(run_at_most(&mut std::process::Command::new("no-such-ragon-tool"), TRUST_STORE_WAIT), "a missing tool is no wait");
+    }
 
     const OLD: &str = "-----BEGIN CERTIFICATE-----\nT0xE\n-----END CERTIFICATE-----\n";
     const NEW: &str = "-----BEGIN CERTIFICATE-----\nTkVX\n-----END CERTIFICATE-----\n";
