@@ -811,15 +811,21 @@ function TextDialog({ title, note, value, placeholder, onSave, onClose }: { titl
   const [text, setText] = useState(value);
   useEffect(() => { dialog.current?.showModal?.(); }, []);
   const leave = () => { if (text === value || window.confirm("Close without saving what you wrote?")) onClose(); };
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || !dialog.current?.open) return;
+      // Focus can be on the document body after a click on the dialog note.
+      event.stopPropagation();
+      if (event.isComposing) return;
+      // Chromium can make consecutive native cancel events non-cancelable.
+      event.preventDefault();
+      leave();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [leave]);
   return (
     <dialog ref={dialog} className="dialog ssh-add-dialog text-dialog" aria-label={title}
-      onKeyDown={(event) => {
-        if (event.key !== "Escape") return;
-        // Chromium can make consecutive native cancel events non-cancelable.
-        event.preventDefault();
-        event.stopPropagation();
-        leave();
-      }}
       onCancel={(event) => { event.preventDefault(); leave(); }}
       onClose={onClose}>
       <h2>{title}</h2>
