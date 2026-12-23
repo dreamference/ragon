@@ -127,6 +127,28 @@ def test_stage_copies_both_files_then_leaves_them_alone(tmp_path):
     assert GoogleService.restaged is True
 
 
+def test_stage_projects_the_primary_desk_switch_without_copying_user_configuration(
+    tmp_path, monkeypatch
+):
+    from dreamference.chat.gmail_search_service import DESK_WORK_FLAG, DESK_WORK_ON
+
+    user_config = tmp_path / "user.toml"
+    monkeypatch.setattr(module.ConfigPathResolver, "user_path", lambda: user_config)
+    folder = tmp_path / "mount"
+    flag = folder / DESK_WORK_FLAG
+    assert GoogleService.stage(str(folder))
+    assert not flag.exists()
+
+    user_config.write_text("[features]\ndesk_work = true\n", encoding="utf-8")
+    assert GoogleService.stage(str(folder))
+    assert flag.read_bytes() == DESK_WORK_ON
+    assert not (folder / user_config.name).exists()
+
+    user_config.write_text("[features]\ndesk_work = false\n", encoding="utf-8")
+    assert GoogleService.stage(str(folder))
+    assert not flag.exists()
+
+
 def test_stage_reports_an_unwritable_folder(tmp_path):
     blocker = tmp_path / "file"
     blocker.write_text("x", encoding="utf-8")
