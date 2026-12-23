@@ -165,6 +165,7 @@ describe("the look", () => {
     expect(rules).not.toMatch(/\.age \{/);
     expect(rules).toMatch(/\.tip \{[^}]*padding: 5px 12px; border-radius: var\(--radius-pill\); background: var\(--text\); color: var\(--canvas\); font-size: 13px;/);
     expect(rules).toMatch(/@keyframes shimmer/);
+    expect(rules).toMatch(/\[dir="rtl"\] \.rail-button \.tip \{ left: auto; right: calc\(100% \+ 8px\); \}/);
   });
 
   it("keeps the model chip within 152px and cuts the model's name, never its effort (tracker #976)", () => {
