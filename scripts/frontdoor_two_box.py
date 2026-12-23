@@ -17,7 +17,7 @@ CLUSTER.json (paths may start with `~`; the commands are argument lists, run wit
      "seats": 6,                           the seats of all Ready nodes and of the primary's model
      "routing_log": ["ssh", "PRIMARY", "cat", "GATE_STATE/runtime/routing.jsonl"],
      "nodes": {"NODE ID": {"stop": [...],  ends the node's gate or the box at once, without a drain
-                           "start": [...],
+                           "start": [...],     does no harm to a node that runs
                            "direct": "https://NODE:8000", "direct_ca": "node-ca.pem"}},
      "slow_prompt_words": 20000,           a prompt the engine reads for some seconds
      "limit_s": 300}                       the longest a step may take
@@ -59,9 +59,20 @@ RESPONSES: Final[str] = "/v1/responses"
 MODELS: Final[str] = "/v1/models"
 QUEUE: Final[str] = "/ragon/v1/queue"
 SESSION: Final[str] = "thread-id"
+POSITION: Final[str] = "position"
+GET: Final[str] = "GET"
+POST: Final[str] = "POST"
 OK: Final[int] = 200
-# How long a request that must wait is watched, and how long after sending a node is killed.
+NOT_FOUND: Final[int] = 404
+# What a node that takes the primary only says to a client; 0 is no connection.
+REFUSED: Final[tuple[int, ...]] = (0, 401, 403, NOT_FOUND)
+# A primary that has the queue's route and no nodes.
+NO_QUEUE: Final[str] = "no_queue"
+# How long a request that must wait is watched: this, or this many times what the slowest of the
+# same requests with a seat took to say anything.
 WATCH_S: Final[float] = 3.0
+SLOWER: Final[int] = 4
+# How long after sending a node is killed.
 KILL_AFTER_S: Final[float] = 0.5
 LOOK_S: Final[float] = 0.1
 SHORT: Final[str] = "Answer with the word yes."
@@ -70,6 +81,8 @@ LONG: Final[str] = "Count from 1 to 5000. Write one number on each line and leav
 HTTPS: Final[str] = "https"
 COMPLETED: Final[str] = "response.completed"
 ERROR_EVENTS: Final[tuple[str, ...]] = ("error", "response.failed")
+# The code of the error with which the primary ends a cut answer: the client may send it again (OP12).
+CUT_CODE: Final[str] = "answer_interrupted"
 LONG_TOKENS: Final[int] = 20000
 SHORT_TOKENS: Final[int] = 2000
 
@@ -150,7 +163,7 @@ class Turn(threading.Thread):
         # Kept: the connection forgets its socket once the answer's head is read.
         self.socket = self.link.sock
         self.headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
-        self.session = session
+        self.key, self.session = key, session
         if session:
             self.headers[SESSION] = session
         self.body = json.dumps(
@@ -161,18 +174,23 @@ class Turn(threading.Thread):
                 "max_output_tokens": tokens,
             }
         )
-        self.began, self.ended = threading.Event(), threading.Event()
+        # `heard`: the answer's head is here, which a request that waits for a seat does not get.
+        self.heard, self.began, self.ended = (threading.Event() for _ in range(3))
+        self.sent_at, self.heard_s = time.monotonic(), 0.0
         self.status = 0
         self.completed = False
-        self.error = ""
+        self.error = ""  # why it ended without its last event, also when only the connection broke
+        self.told = ""  # the code of the error event in the stream
         self.start()
 
     def run(self) -> None:
         """Reads the answer to its end."""
         try:
-            self.link.request("POST", RESPONSES, self.body, self.headers)
+            self.link.request(POST, RESPONSES, self.body, self.headers)
             with self.link.getresponse() as answer:
                 self.status = answer.status
+                self.heard_s = time.monotonic() - self.sent_at
+                self.heard.set()
                 if answer.status != OK:
                     self.error = self.code(answer.read())
                     return
@@ -200,7 +218,7 @@ class Turn(threading.Thread):
             elif kind == COMPLETED:
                 self.completed = True
             elif kind in ERROR_EVENTS or (isinstance(said, dict) and said.get("error")):
-                self.error = self.code(data)
+                self.error = self.told = self.code(data)
 
     @staticmethod
     def code(data: bytes) -> str:
@@ -249,7 +267,7 @@ class Suite:
         headers = {"Authorization": f"Bearer {key}", **({SESSION: session} if session else {})}
         link = self.open()
         try:
-            link.request("GET", path, headers=headers)
+            link.request(GET, path, headers=headers)
             answer = link.getresponse()
             data = answer.read()
         finally:
@@ -374,8 +392,9 @@ class Suite:
     def killed(self, node_id: str) -> Iterator[None]:
         """Kills a node; afterwards starts it and waits until it answers requests again."""
         node = self.cluster.nodes[node_id]
-        self.run(node["stop"])
         try:
+            # Inside: a stop that says it failed may have ended the node all the same.
+            self.run(node["stop"])
             yield
         finally:
             self.leave_all()
@@ -394,13 +413,21 @@ class Suite:
         self.until("an answer on every seat", lambda: all(t.began.is_set() for t in held))
         yield held, self.hold(keys[-1])
 
-    @staticmethod
-    def must_wait(turn: Turn, why: str) -> None:
-        """Watches a request that must not be answered yet."""
-        if turn.began.wait(WATCH_S):
-            raise NotAsAskedError(f"a request ran although {why}")
+    def must_wait(self, turn: Turn, held: Sequence[Turn], why: str) -> None:
+        """Watches a request that must not be answered yet.
+
+        A slow answer is not a wait: the same requests with a seat show how long an answer takes to
+        begin, and a door that tells the place in the queue must know the request.
+        """
+        if turn.heard.wait(max(WATCH_S, SLOWER * max(one.heard_s for one in held))):
+            if turn.status == OK:
+                raise NotAsAskedError(f"a request ran although {why}")
+            self.until("the end of a refused request", turn.ended.is_set)
         if turn.ended.is_set():
             raise NotAsAskedError(f"a request was refused at once although it may wait: {turn}")
+        status, said = self.get(QUEUE, turn.key, turn.session)
+        if status == OK and not (isinstance(said, dict) and said.get(POSITION)):
+            raise NotAsAskedError(f"the door says that a request does not wait although {why}")
 
     @staticmethod
     def still_held(held: Sequence[Turn]) -> None:
@@ -420,7 +447,7 @@ class Suite:
         with self.killed(home):
             began = turn.began.is_set()
             self.until("the end of the answer", turn.ended.is_set)
-            if began and not turn.completed:
+            if began:
                 raise NotAsAskedError(
                     "not shown: the answer began first; raise `slow_prompt_words`"
                 )
@@ -440,8 +467,10 @@ class Suite:
         self.until("the first token", turn.began.is_set)
         with self.killed(home):
             self.until("the end of the cut answer", turn.ended.is_set)
-            if turn.completed or not turn.error:
-                raise NotAsAskedError(f"a cut answer must end with an error: {turn}")
+            if turn.completed or turn.told != CUT_CODE:
+                raise NotAsAskedError(
+                    f"a cut answer must end with the error event {CUT_CODE}: {turn}"
+                )
             again = self.until("the session's next answer", lambda: self.next_row(session, logged))
             if again["node"] == home:
                 raise NotAsAskedError("the session went back to the dead node")
@@ -454,27 +483,49 @@ class Suite:
     def queue_when_all_seats_are_taken(self) -> None:
         """R28: one more request waits and is answered when a seat is free."""
         with self.full() as (held, more):
-            self.must_wait(more, "all seats were taken")
+            self.must_wait(more, held, "all seats were taken")
             self.still_held(held)
             held[0].leave()
             self.until("an answer once a seat is free", more.began.is_set)
 
     def queue_position(self) -> None:
-        """R28: the user who waits sees the position in the queue."""
-        with self.full() as (held, more):
-            self.must_wait(more, "all seats were taken")
-            status, said = self.get(QUEUE, self.cluster.keys[-1], more.session)
+        """R28: each user who waits sees the position in the queue, and it moves up."""
+        with self.full() as (held, first):
+            self.must_wait(first, held, "all seats were taken")
+            self.has_position(first, 1)
+            second = self.hold(first.key)
+            self.must_wait(second, held, "all seats were taken")
+            self.has_position(second, 2)
+            self.has_position(first, 1)
             self.still_held(held)
-            if status != OK:
-                raise MissingError(f"the door tells no position (status {status})")
-            position = said.get("position") if isinstance(said, dict) else None
-            if position != 1:
-                raise NotAsAskedError(f"the only waiting request has position {position}, not 1")
             held[0].leave()
-            self.until("an answer once a seat is free", more.began.is_set)
-            status, said = self.get(QUEUE, self.cluster.keys[-1], more.session)
-            if status != OK or said.get("position") is not None:
-                raise NotAsAskedError("a request that runs still has a position")
+            self.until("an answer once a seat is free", first.began.is_set)
+            self.has_position(first, None)
+            self.has_position(second, 1)
+            first.leave()
+            self.until("the second answer once a seat is free", second.began.is_set)
+            self.has_position(second, None)
+
+    def has_position(self, turn: Turn, position: int | None) -> None:
+        """Asks for a request's position as its client does.
+
+        Raises:
+            MissingError: When the door does not know the route; any other error is a fault.
+        """
+        status, said = self.get(QUEUE, turn.key, turn.session)
+        said = said if isinstance(said, dict) else {}
+        if status == NOT_FOUND and self.error_code(said) != NO_QUEUE:
+            raise MissingError(f"the door tells no position (status {status})")
+        if status != OK or POSITION not in said:
+            raise NotAsAskedError(f"the door was asked for a position: status {status}")
+        if said[POSITION] != position:
+            raise NotAsAskedError(f"a request has position {said[POSITION]}, not {position}")
+
+    @staticmethod
+    def error_code(said: dict[str, Any]) -> str:
+        """The code of an error answer."""
+        error = said.get("error")
+        return str(error.get("code")) if isinstance(error, dict) else ""
 
     def user_cap(self) -> None:
         """R26: a user's session over the cap waits, and nobody else does."""
@@ -482,13 +533,13 @@ class Suite:
         held = [self.hold(first) for _ in range(self.cluster.user_cap)]
         self.until("the user's answers", lambda: all(turn.began.is_set() for turn in held))
         more = self.hold(first)
-        self.must_wait(more, "its user was at the cap")
+        self.must_wait(more, held, "its user was at the cap")
         other = self.send(second, SHORT, SHORT_TOKENS, self.name())
         self.until("the other user's answer", other.ended.is_set)
         if not other.completed:
             raise NotAsAskedError(f"another user was not answered: {other}")
         self.still_held(held)
-        if more.began.is_set():
+        if more.heard.is_set():
             raise NotAsAskedError("a request ran although its user was at the cap")
         held[0].leave()
         self.until("an answer once the user is below the cap", more.began.is_set)
@@ -501,13 +552,19 @@ class Suite:
             self.until(
                 "the node takes requests", lambda node_id=node_id: self.takes_requests(node_id)
             )
-            if self.asked_directly(node) == OK:
-                raise MissingError("a node lists its model to a client")
+            for method, path in ((GET, MODELS), (POST, RESPONSES)):
+                status = self.asked_directly(node, method, path)
+                if status == OK:
+                    raise MissingError(f"a node answers a client: {method} {path}")
+                if status not in REFUSED:
+                    raise NotAsAskedError(
+                        f"a node did not refuse a client: {method} {path}, status {status}"
+                    )
 
-    def asked_directly(self, node: dict[str, Any]) -> int:
+    def asked_directly(self, node: dict[str, Any], method: str, path: str) -> int:
         """The status a node gives a client; 0 when it takes no connection."""
         there = urlsplit(node["direct"])
-        host, port = there.hostname or "", there.port
+        host, port, limit = there.hostname or "", there.port, self.cluster.limit_s
         if there.scheme == HTTPS:
             trust = ssl.create_default_context(cafile=Cluster.file(node["direct_ca"]))
             link: http.client.HTTPConnection = http.client.HTTPSConnection(
@@ -515,9 +572,21 @@ class Suite:
             )
         else:
             link = http.client.HTTPConnection(host, port, timeout=10)
+        asked = {"model": self.model, "input": SHORT, "max_output_tokens": SHORT_TOKENS}
+        headers = {
+            "Authorization": f"Bearer {self.cluster.keys[0]}",
+            "Content-Type": "application/json",
+        }
         try:
-            link.request("GET", MODELS, headers={"Authorization": f"Bearer {self.cluster.keys[0]}"})
+            link.connect()
+            # A node that took the connection and thinks for long has not refused.
+            link.sock.settimeout(limit)
+            link.request(method, path, json.dumps(asked) if method == POST else None, headers)
             return link.getresponse().status
+        except TimeoutError as error:
+            if link.sock is None:
+                return 0
+            raise NotAsAskedError(f"a node did not refuse a client: {method} {path}") from error
         except (OSError, http.client.HTTPException):
             return 0
         finally:

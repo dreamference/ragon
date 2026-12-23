@@ -6,6 +6,7 @@ The engines are stand-ins that read a prompt and write an answer at a given spee
 the suite works and is red when the product is not right. It is no two-box run: that needs machines.
 """
 
+import contextlib
 import json
 import os
 import re
@@ -51,10 +52,12 @@ class PacedEngine(Engine):
 
     READS, WRITES = 40_000, 50
     ROOM = 200_000
+    THINKS_S = 0  # before it says anything
 
     def answer(self, call, body):
         asked = json.loads(body)
         tokens = 3 if "yes" in asked["input"] else asked["max_output_tokens"]
+        time.sleep(self.THINKS_S)
         call.send_response(200)
         call.send_header("Content-Type", "text/event-stream")
         call.end_headers()
@@ -87,7 +90,7 @@ class Control:
                 if order == "stop":
                     box.process.kill()
                     box.process.wait(10)
-                else:
+                elif box.process.poll() is not None:
                     box.start()
                     box.until(lambda: box.is_open(box.link))
                 self.send_response(200)
@@ -248,6 +251,20 @@ BROKEN = {
         ("forward.py", "RETRIES: Final[int] = 1", "RETRIES: Final[int] = 0"),
         "the client noticed that the node died: status 502",
     ),
+    "a cut answer just stops": (
+        "node-dies-in-the-answer",
+        (
+            "forward_events.py",
+            'return b"event: response.failed\\ndata: " + json.dumps(failed).encode() + b"\\n\\n"',
+            'return b""',
+        ),
+        "a cut answer must end with the error event answer_interrupted",
+    ),
+    "a cut answer ends with another error": (
+        "node-dies-in-the-answer",
+        ("forward_events.py", '"answer_interrupted"', '"invalid_prompt"'),
+        "a cut answer must end with the error event answer_interrupted: status 200, invalid_prompt",
+    ),
     "no user cap": (
         "user-cap",
         ("front_door.py", 'found.get("user_cap") or DEFAULT_USER_SESSIONS', "1000"),
@@ -265,12 +282,33 @@ def test_a_scenario_is_red_when_the_primary_is_wrong(rig, name):
     assert why in row["detail"], said
 
 
-def test_the_queue_scenario_is_red_when_more_requests_run_than_there_are_seats(rig):
+@pytest.mark.parametrize("thinks_s", [0, suite.WATCH_S + 0.5])
+def test_the_queue_scenario_is_red_when_more_requests_run_than_there_are_seats(rig, thinks_s):
+    """Also when an engine says nothing for longer than the suite watches: that is not a wait."""
+    for machine in (rig.front, *rig.boxes.values()):
+        machine.engine.THINKS_S = thinks_s
     for box in rig.boxes.values():
         box.engine.cap = SEATS_EACH + 1
     code, (row,), said = rig.run("queue-when-all-seats-are-taken")
     assert (code, row["result"]) == (suite.RED, "fail"), said
     assert "a request ran although all seats were taken" in row["detail"], said
+
+
+def test_a_node_whose_stop_reports_a_failure_is_started_again(rig):
+    for node in rig.data["nodes"].values():
+        node["stop"] = [sys.executable, "-c", f"{CONTROL}; sys.exit(3)", node["stop"][-1]]
+    code, (row,), said = rig.run("node-dies-in-the-answer")
+    assert (code, row["result"]) == (suite.RED, "fail"), said
+    assert "a command of the cluster file ended with 3" in row["detail"], said
+    for box in rig.boxes.values():
+        assert box.process.poll() is None and box.is_open(box.link)
+
+
+def test_a_retry_shows_nothing_when_the_answer_began_before_the_node_died(rig):
+    rig.data["slow_prompt_words"] = 1
+    code, (row,), said = rig.run("node-dies-before-the-first-token")
+    assert (code, row["result"]) == (suite.RED, "fail"), said
+    assert "not shown: the answer began first" in row["detail"], said
 
 
 # -- the marks and the input ----------------------------------------------------------------------------
@@ -303,6 +341,97 @@ def test_only_a_missing_feature_with_an_issue_fails_as_expected(monkeypatch, nam
 
     monkeypatch.setitem(suite.SCENARIOS, name, scenario)
     assert suite.run_scenario(NoCluster(), name)["result"] == result
+
+
+class Waiting:
+    """A request that waits; leaving frees its seat."""
+
+    def __init__(self, key="key"):
+        self.key, self.session = key, object()
+        self.began = threading.Event()
+        self.began.set()
+
+    def leave(self):
+        pass
+
+
+class Told(suite.Suite):
+    """All seats taken at a door that answers the question for the position from a list."""
+
+    def __init__(self, *answers):
+        self.model, self.turns, self.answers = "m", [], list(answers)
+
+    @contextlib.contextmanager
+    def full(self):
+        yield [Waiting()], Waiting()
+
+    def hold(self, key):
+        return Waiting(key)
+
+    def get(self, *_):
+        return self.answers.pop(0)
+
+    def must_wait(self, *_):
+        pass
+
+    def until(self, what, done):
+        assert done(), what
+
+    def still_held(self, *_):
+        pass
+
+
+def places(*positions):
+    return [(200, {"position": position}) for position in positions]
+
+
+@pytest.mark.parametrize(
+    ("answers", "result"),
+    [
+        (places(1, 2, 1, None, 1, None), "unexpected-pass"),
+        (places(1, 1, 1, None, 1, None), "fail"),  # the same for everybody who waits
+        (places(1, 2, 1, None, 2, None), "fail"),  # it does not move up
+        (places(1, 2, 1, 1, 1, None), "fail"),  # one that runs still has a position
+        ([(404, {"error": {"code": "not_found"}})], "expected-fail"),
+        ([(404, None)], "expected-fail"),
+        ([(404, {"error": {"code": "no_queue"}})], "fail"),
+        ([(500, None)], "fail"),
+        ([(401, {"error": {"code": "invalid_api_key"}})], "fail"),
+        ([(200, {})], "fail"),
+    ],
+)
+def test_only_a_position_that_moves_counts_and_only_a_missing_route_is_expected(answers, result):
+    assert suite.run_scenario(Told(*answers), "queue-position")["result"] == result
+
+
+def test_a_request_that_the_door_does_not_know_as_waiting_does_not_wait():
+    class Silent(Waiting):
+        status, heard, ended = 0, threading.Event(), threading.Event()
+
+    Silent.heard.wait = lambda _: False
+    held = [type("Held", (), {"heard_s": 0.1})]
+    for answer in (*places(1), (404, None)):
+        suite.Suite.must_wait(Told(answer), Silent(), held, "all is full")
+    with pytest.raises(suite.NotAsAskedError, match="does not wait although all is full"):
+        suite.Suite.must_wait(Told(*places(None)), Silent(), held, "all is full")
+
+
+@pytest.mark.parametrize(
+    ("lists", "answers", "result"),
+    [
+        (0, 0, "unexpected-pass"),
+        (403, 401, "unexpected-pass"),
+        (200, 200, "expected-fail"),
+        (403, 200, "expected-fail"),  # no list, but answers all the same
+        (403, 500, "fail"),
+    ],
+)
+def test_a_node_must_refuse_a_model_request_too(lists, answers, result):
+    asked = Told()
+    asked.cluster = type("Cluster", (), {"nodes": {"n": {"direct": "https://n"}}, "limit_s": 1})
+    asked.takes_requests = lambda _: True
+    asked.asked_directly = lambda _, method, path: {"GET": lists, "POST": answers}[method]
+    assert suite.run_scenario(asked, "node-takes-the-primary-only")["result"] == result
 
 
 @pytest.mark.parametrize(
