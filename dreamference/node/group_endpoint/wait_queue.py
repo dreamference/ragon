@@ -35,6 +35,10 @@ class WaitQueue:
         """Iterate over the waiting requests, in no useful order."""
         return iter(self._waiting.values())
 
+    def get(self, request_id: int) -> PlacementRequest | None:
+        """Return a waiting request, None when it is not waiting."""
+        return self._waiting.get(request_id)
+
     def add(self, request: PlacementRequest, now: float) -> None:
         """Let a new or a failed request wait."""
         request.queued_since = now - request.waited_s

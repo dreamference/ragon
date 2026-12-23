@@ -27,6 +27,7 @@ from dreamference.config.host_mount_sources import HostMountSources
 from dreamference.config.ports import ENGINE_PORT_OFFSET, NODE_LINK_PORT_OFFSET
 from dreamference.vllm_server.adapter_serving import AdapterServing
 from dreamference.vllm_server.model_gate_exec_registry import FEATURE_FILE
+from dreamference.vllm_server.model_gate_nodes import PACKAGE_DIR
 from dreamference.vllm_server.model_gate_pdf import LIBRARY_NAME
 from dreamference.vllm_server.model_gate_service import (
     NODE_FILE,
@@ -88,8 +89,16 @@ CLOUD_SOURCE: Final[Path] = Path(__file__).with_name("model_gate_cloud.py")
 # The node's report to its primary (FRONTDOOR R66), with the link's TLS and the load it reports.
 REPORT_SOURCES: Final[tuple[Path, ...]] = (
     Path(__file__).with_name("model_gate_report.py"),
+    Path(__file__).with_name("model_gate_nodes.py"),
     Path(__file__).parents[1] / "node" / "cluster_tls.py",
     Path(__file__).parents[1] / "node" / "group_endpoint" / "load.py",
+)
+# The FrontDoor (`model_gate_nodes.py`). It keeps its package names in the container, below a folder
+# that is no import path until there are nodes. The packages' own `__init__.py` need the whole of
+# Ragon, so empty ones take their place.
+FRONT_DOOR_SOURCES: Final[tuple[Path, ...]] = (
+    Path(__file__).parents[1] / "node" / "cluster_tls.py",
+    *sorted((Path(__file__).parents[1] / "node" / "group_endpoint").glob("*.py")),
 )
 # What this start serves, for the report (`model_gate_report.SERVED_FILE`).
 SERVED_FILE: Final[str] = "served.json"
@@ -373,6 +382,7 @@ class ModelGate:
             *REPORT_SOURCES,
         ):
             shutil.copyfile(source, GATE_DIR / source.name)
+        cls.copy_front_door()
         cls.copy_pdf_library()
         cls.stage_tls()
         cls.write_node_info()
@@ -801,6 +811,18 @@ class ModelGate:
             features = data.get("features")
             enabled = isinstance(features, dict) and features.get("remote_sessions") is True
         cls._write(GATE_DIR / FEATURE_FILE, {"remote_sessions": enabled})
+
+    @staticmethod
+    def copy_front_door() -> None:
+        """Copies the modules that forward requests to nodes, each at its place in its package."""
+        package = Path(__file__).parents[1]
+        target = GATE_DIR / PACKAGE_DIR / package.name
+        for source in FRONT_DOOR_SOURCES:
+            copy = target / source.relative_to(package)
+            copy.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, copy)
+        for folder in (target, target / "node"):
+            (folder / "__init__.py").write_text("", encoding="utf-8")
 
     @classmethod
     def copy_pdf_library(cls) -> None:

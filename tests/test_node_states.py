@@ -270,6 +270,22 @@ def test_a_node_that_closes_while_it_stops_is_down_and_not_refused(play, before)
     play(scene)
 
 
+def test_one_save_that_swaps_the_drained_node_never_empties_the_pool(play):
+    async def scene(cluster):
+        saved = {"a": {"drain": False}, "c": {"drain": True}}
+        cluster.states._settings = lambda: {"nodes": saved}
+        cluster.states.add("c", "10.0.0.3", 18200, tested=True)
+        while cluster.states.word("c") != DRAINING:
+            await asyncio.sleep(0.01)
+        pools = []
+        cluster.states._on_step = lambda _step: pools.append(set(cluster.policy._pool) - {"b"})
+        saved["a"]["drain"], saved["c"]["drain"] = True, False
+        cluster.states.follow_settings()
+        assert pools == [{"a", "c"}, {"c"}]
+
+    play(scene)
+
+
 def test_a_caller_that_fails_does_not_end_the_checks(play):
     async def scene(cluster):
         def fail(_step):

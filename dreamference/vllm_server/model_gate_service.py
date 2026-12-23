@@ -372,6 +372,7 @@ class ModelGateService:
         self.state_dir = state_dir
         self.server: asyncio.AbstractServer | None = None
         self.report: Any = None  # the port the primary asks (`--link`)
+        self.nodes: Any = None  # the way to the cluster's nodes (`model_gate_nodes.py`)
         self.adapters = GateAdapters(state_dir, upstream)
         self.tls_context = GateTls.server_context(tls_dir) if tls_dir else None
         self.ca_pem: bytes | None = None
@@ -1321,9 +1322,11 @@ class ModelGateService:
             admitted = await self.admit(
                 reader, writer, (method, path, peer_address, head, headers), (state, framing)
             )
-            if admitted is None:
+            if admitted is None or await self.answered_by_node(
+                reader, writer, request, (peer_address, admitted)
+            ):
                 return
-            user, forward = admitted
+            user, _, forward = admitted
             try:
                 upstream_reader, upstream_writer = await asyncio.wait_for(
                     asyncio.open_connection(*self.upstream), UPSTREAM_CONNECT_TIMEOUT_S
@@ -1369,6 +1372,30 @@ class ModelGateService:
         finally:
             await self.close_connection(tasks, (upstream_writer, writer))
             self.log_usage(tap)
+
+    async def answered_by_node(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        request: tuple[str, str, list[tuple[bytes, bytes]]],
+        context: tuple[str, tuple[str, str | None, tuple[bytes, bytes | None, Any]]],
+    ) -> bool:
+        """Lets the cluster's nodes answer a request; False without nodes, and nothing was done.
+
+        False too for old-style `functions`: only the way without nodes translates the answer back.
+
+        Args:
+            reader: The client's stream.
+            writer: The client's writer.
+            request: Method, path and headers.
+            context: The client's address and `admit`'s answer.
+        """
+        plan = OPENAI_PLAN.get()
+        if self.nodes is None or (plan is not None and plan.functions):
+            return False
+        peer_address, (user, subject, forward) = context
+        caller = (user, subject, peer_address)
+        return bool(await self.nodes.answer(reader, writer, request, caller, forward))
 
     # -- the remote-session front door (specs/DREAMFERENCE_RAGON_REMOTE_SESSIONS.md §6) -------
 
@@ -2344,7 +2371,7 @@ class ModelGateService:
         writer: asyncio.StreamWriter,
         request: tuple[str, str, str, bytes, list[tuple[bytes, bytes]]],
         context: tuple[dict[str, Any], tuple[str, int]],
-    ) -> tuple[str, tuple[bytes, bytes | None, Any]] | None:
+    ) -> tuple[str, str | None, tuple[bytes, bytes | None, Any]] | None:
         """Runs the diversion, the credential check and the adapter step; None when answered.
 
         Args:
@@ -2354,7 +2381,8 @@ class ModelGateService:
             context: The gate state and the body framing.
 
         Returns:
-            tuple | None: The user (`-` for none, empty when not gated) and the forward request.
+            tuple | None: The user (`-` for none, empty when not gated), the account's subject
+            (None without a credential) and the forward request.
         """
         method, path, peer_address, head, headers = request
         state, framing = context
@@ -2376,7 +2404,7 @@ class ModelGateService:
         forward = await self.adapter_request(reader, writer, (method, path, head), framing)
         if forward is None:
             return None
-        return user, forward
+        return user, subject, forward
 
     async def authenticate(
         self,
@@ -3126,13 +3154,14 @@ class ModelGateService:
             target = head.split(b" ", 2)[1].decode("latin-1")
             await self.respond_models(writer, (method, target), listing)
             return None
+        for_node = self.nodes is not None and self.nodes.takes(method, path, framing)
         if listing is None and not guarded and not compat:
             return self.rewrite_head(head), None, None
         key = self.adapters.key() if listing is not None else None
         if (
             method != POST
             or path not in gate_adapters.GENERATION_PATHS
-            or not self.body_is_read(listing, framing)
+            or not (for_node or self.body_is_read(listing, framing))
         ):
             return self.rewrite_head(head, key), None, None
         refusal, sent, replacement = await self.read_and_rewrite(
@@ -3365,6 +3394,8 @@ class ModelGateService:
         finally:
             if reporting is not None:
                 reporting.cancel()
+            if self.nodes is not None:
+                self.nodes.close()
 
 
 def _address(text: str) -> tuple[str, int]:
@@ -3396,11 +3427,14 @@ def main(argv: list[str] | None = None) -> int:
         # loaded here because it needs `dreamference.node`, which imports this module's package.
         try:
             gate_report = importlib.import_module("dreamference.vllm_server.model_gate_report")
+            gate_nodes = importlib.import_module("dreamference.vllm_server.model_gate_nodes")
         except ImportError:
             gate_report = importlib.import_module("model_gate_report")
+            gate_nodes = importlib.import_module("model_gate_nodes")
         service.report = gate_report.ModelGateReport(
             service, _address(args.link), Path(args.cluster_tls)
         )
+        service.nodes = gate_nodes.ModelGateNodes(service, service.report, Path(args.cluster_tls))
     with contextlib.suppress(KeyboardInterrupt):
         asyncio.run(service.serve())
     return 0

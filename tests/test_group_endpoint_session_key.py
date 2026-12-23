@@ -2,7 +2,11 @@
 
 import pytest
 
-from dreamference.node.group_endpoint.session_key import session_group, session_key
+from dreamference.node.group_endpoint.session_key import (
+    named_session_key,
+    session_group,
+    session_key,
+)
 
 CHAT = {"messages": [{"role": "system", "content": "S"}, {"role": "user", "content": "hi"}]}
 
@@ -96,3 +100,22 @@ def test_users_never_share_a_group() -> None:
 @pytest.mark.parametrize("headers", [{}, {"session-id": " "}, {"thread-id": "t"}])
 def test_no_session_header_means_no_group(headers: dict[str, str]) -> None:
     assert session_group(headers, "u") is None
+
+
+@pytest.mark.parametrize(
+    ("headers", "body"),
+    [
+        ({"Thread-Id": "t"}, {}),
+        ({"session_id": "a"}, {}),
+        ({}, {"prompt_cache_key": "p"}),
+        ({}, {"previous_response_id": "r"}),
+        ({"X-Ragon-Session": "x"}, {}),
+    ],
+)
+def test_a_named_session_has_the_same_key_for_the_placement(headers, body):
+    assert named_session_key(headers, {**CHAT, **body}, "u") == key(headers, {**CHAT, **body})
+
+
+def test_a_request_that_names_no_session_has_none_for_the_placement():
+    """Its hash is one for every client that starts alike, so it would tie them to one node."""
+    assert named_session_key({"thread-id": "  "}, CHAT, "u") is None
