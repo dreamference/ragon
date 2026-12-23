@@ -136,7 +136,7 @@ def test_the_own_model_is_in_the_pool_while_it_answers():
         return said
 
     async def scenario():
-        own = OwnModel(pool, "p", ask, lambda _step: None)
+        own = OwnModel(pool, "p", ask, lambda _step: None, str)
         await own.check()
         assert pool.largest() is None
         said.update(report())
@@ -174,7 +174,7 @@ def test_the_own_models_requests_end_when_it_is_gone_or_hangs(monkeypatch):
 
     async def scenario():
         seen = []
-        own = OwnModel(Placement("p"), "p", ask, lambda _step: seen.append(own.lost.is_set()))
+        own = OwnModel(Placement("p"), "p", ask, lambda _step: seen.append(own.lost.is_set()), str)
 
         async def checks(count, **fields):
             said.clear()
@@ -221,7 +221,7 @@ def test_the_gates_own_report_shows_an_engine_that_freezes(monkeypatch, tmp_path
         gate = ModelGateService(("127.0.0.1", 0), ("127.0.0.1", port), str(tmp_path))
         pool = Placement("p")
         gate_report = ModelGateReport(gate, ("127.0.0.1", 0), tmp_path)
-        own = OwnModel(pool, "p", gate_report.report, lambda _step: None)
+        own = OwnModel(pool, "p", gate_report.report, lambda _step: None, str)
         await own.check()
         assert pool.largest() == 100
         frozen.set()

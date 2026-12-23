@@ -1473,6 +1473,9 @@ class ModelGateService:
         engine_head = self.note(trace, "forwarding", head) or head
         answered = await self.answered_by_node(reader, writer, request, caller)
         if answered is None:
+            if await self.refuse_held(reader, writer, request, caller):
+                self.note(trace, "refused")
+                return None
             return engine_head
         self.note(trace, "by_node", answered.outcome, answered.status)
         return None
@@ -1498,8 +1501,34 @@ class ModelGateService:
         if self.nodes is None or (plan is not None and plan.functions):
             return None
         peer_address, (user, subject, forward) = context
+        state = self.state(self.state_dir)
+        if state["state"] == STATE_CLOSED and self.from_networks(peer_address, state["networks"]):
+            return None  # the run's own: it measures the engine it holds
         caller = (user, subject, peer_address)
         return await self.nodes.answer(reader, writer, request, caller, forward)
+
+    async def refuse_held(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        request: tuple[str, str, list[tuple[bytes, bytes]]],
+        context: tuple[str, tuple[str, str | None, tuple[bytes, bytes | None, Any]]],
+    ) -> bool:
+        """Refuses what only the own engine could answer while a run holds it; True when it did.
+
+        `divert` let the request in because the cluster has nodes. The arguments are those of
+        `answered_by_node`.
+        """
+        if self.nodes is None:
+            return False
+        method, path, headers = request
+        peer_address, (_, _, forward) = context
+        state = self.state(self.state_dir)
+        if self.allows(state, peer_address, method, path):
+            return False
+        framing = self.framing(headers) if forward[1] is None else ("none", 0)  # the body was read
+        await self.refuse(reader, writer, state, framing, False, (method, path, peer_address))
+        return True
 
     # -- the remote-session front door (specs/DREAMFERENCE_RAGON_REMOTE_SESSIONS.md §6) -------
 
@@ -2670,7 +2699,9 @@ class ModelGateService:
         if method == METHOD_OPTIONS:
             await self.respond_preflight(writer, head)
             return True
-        if not self.allows(state, peer_address, method, path):
+        if not self.allows(state, peer_address, method, path) and not (
+            self.nodes is not None and self.nodes.open_while_held(method, path, framing)
+        ):
             await self.refuse(
                 reader, writer, state, framing, expects_continue, (method, path, peer_address)
             )

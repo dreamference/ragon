@@ -402,6 +402,106 @@ CALLS = [
 EXPECTED = [b"200", b"200", b"200", b"401", b"200", b"404", b"200", b"400", b"400", b"200"]
 
 
+def hold(machine, network="10.0.0.0/8"):
+    """A benchmark run on this machine, whose containers are in `network`."""
+    run = {"run": "r", "heartbeat": time.time(), "networks": [network], "until": 5}
+    (machine.folder / "run.json").write_text(json.dumps(run))
+
+
+def release(machine):
+    (machine.folder / "run.json").unlink()
+
+
+def test_a_held_node_gets_no_new_request_and_its_sessions_move_until_the_release(machines):
+    front, a, b = machines
+    home = front.turn("s1")
+    first, second = (a, b) if home == "a" else (b, a)
+    first.engine.free.clear()
+    with front.send({"model": "m", "input": "hi", "stream": True}, "thread-id: s1") as runs:
+        front.until(lambda: first.engine.running == 1)
+        hold(first)
+        time.sleep(3.5)  # one check
+        before = len(first.engine.bodies)
+        for session in ("s1", "s2", "s3", "s4"):
+            assert front.turn(session) == second.engine.model
+        assert len(first.engine.bodies) == before
+        first.engine.free.set()
+        answer = b"".join(iter(lambda: runs.recv(65536), b""))
+        assert b"response.completed" in answer, "what runs there ends well"
+    front.until(lambda: len(routed(front)) == 6)
+    assert [row["retries"] for row in routed(front)] == [0] * 6
+    release(first)
+    front.until(lambda: front.turn() == first.engine.model)
+
+
+def test_a_hold_on_the_primary_stops_only_its_own_model(machines):
+    front, a, _ = machines
+    body = {"model": "m", "input": "hi", "stream": True}
+    listed(front, a)
+    front.stop()
+    front.start()
+
+    def turn_beside_a_full_node(session, meanwhile=lambda: None):
+        a.engine.free.clear()
+        with front.send(body, "thread-id: x"), front.send(body, "thread-id: y"):
+            front.until(lambda: a.engine.running == 2)
+            with front.send(body, f"thread-id: {session}") as link:
+                meanwhile()
+                answer = b"".join(iter(lambda: link.recv(65536), b""))
+        a.engine.free.set()
+        front.until(lambda: a.engine.running == 0)
+        assert answer.startswith(b"HTTP/1.1 200 "), answer
+        return re.search(rb'"model": "([^"]+)"', answer)[1].decode()
+
+    assert turn_beside_a_full_node("s1") == "m"
+    assert front.turn("s1") == "m", "its home"
+    hold(front)
+    seen = len(front.engine.bodies)
+    assert front.turn("s1") == "a", "its session moves, and the door is open"
+    assert front.turn("s2") == "a"
+
+    def wait_then_release():
+        time.sleep(0.5)
+        assert len(front.engine.bodies) == seen, "it waits, and the held model gets nothing"
+        release(front)
+
+    assert turn_beside_a_full_node("s3", wait_then_release) == "m"
+
+
+def test_the_own_engine_of_a_held_primary_serves_the_run_and_nobody_else(machines):
+    front, a, b = machines
+    old = {"model": "m", "messages": [{"role": "user", "content": "hi"}]}
+    old["functions"] = [{"name": "f", "parameters": {}}]
+    hold(front)
+    began = time.monotonic()
+    for path, body in ((RESPONSES, b"[1]"), (CHAT, old), ("/v1/embeddings", {"input": "hi"})):
+        answer = front.post(body, path=path)
+        assert answer.startswith(b"HTTP/1.1 503 ") and b"benchmark_running" in answer
+    assert time.monotonic() - began < 10, "a body that was read is not waited for"
+    assert not front.post({}, path="/backend-api/none").startswith(b"HTTP/1.1 503 ")
+    assert front.engine.bodies == []
+    hold(front, "127.0.0.0/8")
+    assert front.turn("s1") == "m", "the run measures the engine that it holds"
+    assert a.engine.bodies == b.engine.bodies == []
+
+
+def test_a_held_machine_without_nodes_answers_as_before(tmp_path, primary):  # noqa: F811
+    seen = []
+    for name, certificates in (("before", None), ("now", tmp_path / "no-certificates")):
+        machine = Machine(tmp_path / name, PRIMARY, Engine("m"), certificates)
+        hold(machine)
+        calls = [*CALLS, ("/backend-api/none", b"{}", [])]
+        seen.append([machine.post(body, *more, path=path) for path, body, more in calls])
+        assert machine.engine.bodies == []
+        machine.close()
+    assert seen[0] == seen[1]
+    for answer in seen[0]:
+        head, _, body = answer.partition(b"\r\n\r\n")
+        assert head.startswith(b"HTTP/1.1 503 Service Unavailable\r\n")
+        assert b"\r\nX-Ragon-Gate: closed" in head
+        assert json.loads(body)["error"]["code"] == "benchmark_running"
+
+
 # What differs from one answer to the next: ids and times.
 CHANGING = re.compile(rb"(request-id: |reset-at: )[0-9a-f-]+")
 

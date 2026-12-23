@@ -62,6 +62,7 @@ class FrontDoor:
         certificates: Path,
         settings: Callable[[], dict[str, Any] | None],
         ask: Ask,
+        held: Callable[[], str],
     ) -> None:
         """Create it without nodes; `follow` starts it.
 
@@ -71,6 +72,7 @@ class FrontDoor:
             certificates: The folder of the primary's certificates.
             settings: Admin's settings (`GatePlacement.node_settings`).
             ask: The report of this machine's gate (`ModelGateReport.report`).
+            held: What holds the primary's own model now (`OwnModel.held`).
         """
         self._own_engine = own
         self._primary = own().node_id
@@ -84,7 +86,7 @@ class FrontDoor:
             self._pool_step,
             certificates=functools.partial(ClusterTls.status, certificates),
         )
-        self._own = OwnModel(self._placement, self._primary, ask, self._pool_step)
+        self._own = OwnModel(self._placement, self._primary, ask, self._pool_step, held)
         self._forwarder = Forwarder(certificates)
         # Set once each node and the own model were asked, so that "no node" can be told.
         self._known = asyncio.Event()
@@ -161,6 +163,7 @@ class FrontDoor:
             How it ended. The client has had its answer or its error.
         """
         self._states.follow_settings()
+        self._own.follow_hold()
         largest = self._placement.largest()
         if self._known.is_set() and largest is not None and asked.shortest > largest:
             return await self._refuse(client, GroupEndpointError.context_length_exceeded(largest))
@@ -181,6 +184,7 @@ class FrontDoor:
             nonlocal told, retries
             told += 1
             self._failed(node.node_id, kind)
+            self._own.follow_hold()
             again = self._expect(request_id, asked, waited, retry=True)
             step = self._placement.retry(request_id)
             if request_id in step.expired:  # no wait is left: the client gets the node's answer
@@ -208,6 +212,7 @@ class FrontDoor:
                 self._states.request_answered(result.node_id)
             return result
         finally:
+            self._own.follow_hold()  # the seat that gets free may be there
             self._turns.pop(request_id, None)
             self._act(self._placement.end(request_id))
 
@@ -294,6 +299,7 @@ class FrontDoor:
             self._timer = loop.call_later(max(0.0, due - time.monotonic()), self._tick)
 
     def _tick(self) -> None:
+        self._own.follow_hold()
         self._act(self._placement.tick())
 
     def _turn(self, request_id: int, found: Found) -> None:
@@ -307,6 +313,9 @@ class FrontDoor:
         if largest is not None and asked.shortest > largest:  # the nodes with more room left
             return GroupEndpointError.context_length_exceeded(largest)
         self._waited_out.add(asked, waited_s)
+        held = self._own.held() if largest is None else ""
+        if held:  # no node is left, and the own model may not be used
+            return GroupEndpointError.all_held(held)
         if self._placement.at_user_cap(asked.user, asked.group or asked.session):
             return GroupEndpointError.user_sessions(self._placement.user_sessions, waited_s)
         return GroupEndpointError.overloaded(waited_s)
