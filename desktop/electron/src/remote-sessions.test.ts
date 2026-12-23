@@ -174,6 +174,25 @@ it("pairs and resumes on the chosen computer, streams output and diff, and retur
     await disconnected;
     expect(await local()).toEqual({ result: { thread: { id: chat, name: "Local chat" } } });
     expect(remoteCalls.at(-1)?.method).toBe("turn/steer");
+
+    // The switch goes off under a second connection that only listens: it ends, and its window is told.
+    await controller.handle(2, { action: "open", device: id });
+    await controller.handle(2, { action: "resume", thread: chat });
+    await vi.waitFor(() => expect(socketServer.clients.size).toBe(1));
+    controllerEvents.length = 0;
+    fs.writeFileSync(path.join(controllerHome, "config.toml"), "[features]\nremote_sessions = false\n");
+    controller.switchedOff();
+    await vi.waitFor(() => expect(controllerEvents).toEqual([{ closed: true }]));
+    await vi.waitFor(() => expect(socketServer.clients.size).toBe(0));
+    expect(await controller.handle(2, { action: "controller-status" })).toBe(false);
+    await expect(controller.handle(2, { action: "open", device: id })).rejects.toThrow("switched off");
+
+    // The status question alone ends one too, before the next look at the file.
+    fs.writeFileSync(path.join(controllerHome, "config.toml"), "[features]\nremote_sessions = true\n");
+    await controller.handle(2, { action: "open", device: id });
+    fs.writeFileSync(path.join(controllerHome, "config.toml"), "[features]\nremote_sessions = false\n");
+    expect(await controller.handle(1, { action: "controller-status" })).toBe(false);
+    await vi.waitFor(() => expect(controllerEvents).toEqual([{ closed: true }, { closed: true }]));
   } finally {
     controller.closeAll();
     for (const socket of socketServer.clients) socket.terminate();

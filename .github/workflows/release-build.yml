@@ -531,7 +531,7 @@ jobs:
           expected=$(find e2e -name 'real-*.e2e.ts' ! -name 'real-command-review.e2e.ts' ! -name 'real-gate-approval.e2e.ts' ! -name 'real-node.e2e.ts' -exec cat {} + | grep -cE '^[[:space:]]*test\(')
           grep -Eq "^ +$expected passed([[:space:]]|$)" e2e-real.log || { echo "the packaged-app specs did not all pass"; exit 1; }
           if grep -Eq '^ +[0-9]+ (skipped|failed)' e2e-real.log; then echo "packaged-app specs skipped or failed"; exit 1; fi
-      # Tracker #292: shellApprovalDeny is off by default. Run both switch states, the actual
+      # Tracker #292: shellApprovalDeny is on by default. Run both switch states, the actual
       # Deny and Allow once replies, and the Read only check with the same package and sandbox.
       - name: Packaged command approval gate (shellApprovalDeny)
         working-directory: desktop/electron

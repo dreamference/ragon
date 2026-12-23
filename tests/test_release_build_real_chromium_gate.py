@@ -1,7 +1,6 @@
 """The release build runs the real Chromium smoke test against a real browser (tracker #446)."""
 
 import os
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -85,7 +84,7 @@ def _install(tmp_path: Path, browser: Path) -> tuple[int, str]:
 
 
 @pytest.mark.skipif(
-    sys.platform == "win32" or not shutil.which("realpath"), reason="shell stand-ins"
+    sys.platform != "linux", reason="Linux only: the step runs on Ubuntu and needs GNU realpath"
 )
 def test_the_install_step_names_a_browser_that_runs_and_fails_without_one(tmp_path: Path) -> None:
     for name in ("good", "missing", "broken"):

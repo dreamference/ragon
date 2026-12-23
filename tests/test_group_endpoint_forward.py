@@ -192,7 +192,7 @@ def links(request, tmp_path):
     if not MADE:
         made = request.getfixturevalue("nodes")
         for node_id in (NODE, OTHER):
-            assert NodeCertificate.ensure(made[node_id].record) == ""
+            assert made[node_id].certify() == ""
             folder = made[node_id].folder
             MADE[node_id] = {path.name: path.read_bytes() for path in folder.glob("*.pem")}
         NodeCertificate.ensure_primary()
