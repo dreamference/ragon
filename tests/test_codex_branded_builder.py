@@ -611,6 +611,9 @@ def test_the_patches_stay_small():
     assert sizes.pop("0056-turn-trace.patch") <= 1_337
     # 0054 keeps a cloud attempt's number when an earlier attempt has no patch.
     assert sizes.pop("0054-cloud-attempt-numbers.patch") <= 2_290
+    # 0057 (a continued chat keeps its place in the list, 4,074 bytes; owner, 2026-12-22)
+    # has its own allowance, so it gives the rest of the series no extra room.
+    assert sizes.pop("0057-fork-in-thread-list.patch") <= 4_074
     assert sum(sizes.values()) - sign_in_growth - log_growth < 132_500
 
 

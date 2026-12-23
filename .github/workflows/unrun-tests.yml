@@ -74,6 +74,11 @@ jobs:
         run: |
           pip install pexpect pyte
           RAGON_STAND_IN_BIN="$RAGON_BIN" python -m pytest tests/test_ragon_session_with_stand_in.py -q -rs
+      # A continued chat is in the thread list before it has a message of its own, also after a restart.
+      - name: A forked chat stays in the list (built ragon)
+        id: fork-list
+        continue-on-error: true
+        run: RAGON_RELEASE_GATE=1 RAGON_STAND_IN_BIN="$RAGON_BIN" python -m pytest tests/test_fork_in_thread_list_built.py -q -rs
       # b-file-05, the copy-paste commands in the docs parse on the built launcher.
       - name: b-file-05 docs commands run on the built ragon
         id: b-file-05
