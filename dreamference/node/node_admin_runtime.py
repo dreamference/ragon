@@ -162,6 +162,8 @@ class NodeAdminRuntime:
                 if not cls.keep_pin(path, primary, pem):
                     return invalid
                 NodeSettings.set_pairing(uuid.uuid4().hex)
+                if NodeSettings.unpaired():
+                    NodeSettings.set_pinned_primary(primary)  # the primary it waited for
                 return None
         except (OSError, ValueError):
             return invalid
