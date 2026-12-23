@@ -59,6 +59,7 @@ export const catalogueText = localized({
     "node.balancer.sessions": "List balanced sessions",
     "node.drain": "Drain a node",
     "node.undrain": "Resume accepting work",
+    "node.upgrade": "Pair a node of an older release",
     "node.service-key.rotate": "Rotate the node service key",
     "node.promote": "Promote a node",
     "placement.show": "Show fleet placement",

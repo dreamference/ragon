@@ -47,7 +47,7 @@ If you enabled Remote Login through the installer, run `bash install.sh --role n
 
 The model listens on port 8000 on your local network. The node announces itself with Bonjour, so `ragon` on your other computers finds it, or you name it as `http://<mac-name>.local:8000`.
 
-Unlike a DGX Spark node, a Mac node has nothing in front of the model: no sign-in, no API key, no HTTPS and no per-person request count. It stays open on a network marked public. On a network you do not trust, stop the node (`sudo launchctl bootout system/ai.dreamference.ragon-node`), or turn on the macOS firewall with incoming connections blocked and install with `--no-advertise`.
+Unlike a DGX Spark node, a Mac node has nothing in front of the model: no sign-in, no API key, no HTTPS and no per-person request count. It stays open on a network marked public. The exception is a Mac node that was paired with a cluster's primary: its model then answers only the Mac itself and that primary, and any other computer gets an error that names the primary. Pair it with an account that is an administrator of the Mac. On a network you do not trust, stop the node (`sudo launchctl bootout system/ai.dreamference.ragon-node`), or turn on the macOS firewall with incoming connections blocked and install with `--no-advertise`.
 
 ## What works
 

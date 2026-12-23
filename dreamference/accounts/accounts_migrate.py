@@ -287,12 +287,14 @@ class AccountsMigrate:
         answered every sign-in and key from its own empty store (the w48s test pair, 11-24).
         """
         from dreamference.accounts.accounts_service import AccountsService
+        from dreamference.node.node_primary_only import NodePrimaryOnly
         from dreamference.vllm_server.model_gate import GATE_DIR, ModelGate
 
         if AccountsService.follow_role():
             cls._say("🔄 The accounts service follows the new role.")
         if GATE_DIR.is_dir():
             ModelGate.write_node_info()
+        NodePrimaryOnly.apply()
 
     @classmethod
     def describe(cls, own: str | None) -> str:

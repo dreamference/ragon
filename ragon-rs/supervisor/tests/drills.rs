@@ -650,6 +650,56 @@ impl ragon_supervisor::cli::NodeHooks for Recorder {
     }
 }
 
+/// Hooks that ask for the engine at the port in `port` (0: where its command line says).
+struct Moves {
+    port: std::sync::Arc<std::sync::atomic::AtomicU16>,
+    followed: std::sync::Arc<std::sync::Mutex<Vec<bool>>>,
+}
+
+impl ragon_supervisor::cli::NodeHooks for Moves {
+    fn engine_port(&mut self) -> Option<u16> {
+        Some(self.port.load(std::sync::atomic::Ordering::SeqCst)).filter(|port| *port != 0)
+    }
+    fn follow_ports(&mut self, moved: bool) {
+        let mut followed = self.followed.lock().unwrap();
+        if followed.last() != Some(&moved) {
+            followed.push(moved);
+        }
+    }
+}
+
+/// A node that becomes a member of a cluster: its engine starts again on a port of this machine
+/// alone, and goes back to its public one when the node leaves.
+#[test]
+fn the_engine_moves_to_the_port_its_hooks_name_and_back() {
+    use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+    use std::sync::{Arc, Mutex};
+    let dir = state_dir("moves");
+    let (public, private) = (free_port(), free_port());
+    let mut args: Vec<String> = ["run", "--state-dir", &dir.display().to_string(), "--port", &public.to_string()].map(String::from).to_vec();
+    args.extend(engine_args(public, &["--host", "0.0.0.0"]));
+    let opts = ragon_supervisor::cli::parse(&args).unwrap();
+    let (port, followed, stop) = (Arc::new(AtomicU16::new(0)), Arc::new(Mutex::new(Vec::new())), Arc::new(AtomicBool::new(false)));
+    let mut hooks = Moves { port: port.clone(), followed: followed.clone() };
+    let thread_stop = stop.clone();
+    let runner = std::thread::spawn(move || ragon_supervisor::cli::supervise_with(&opts, &thread_stop, &mut hooks));
+    let open = |port: u16| std::net::TcpStream::connect(("127.0.0.1", port)).is_ok();
+
+    wait_until(30, "the engine at its public port", || open(public));
+    assert!(!open(private));
+    port.store(private, Ordering::SeqCst);
+    wait_until(30, "the engine at the private port", || open(private) && !open(public));
+    port.store(0, Ordering::SeqCst);
+    wait_until(30, "the engine back at its public port", || open(public) && !open(private));
+
+    stop.store(true, Ordering::SeqCst);
+    assert_eq!(runner.join().unwrap(), 0);
+    assert_eq!(*followed.lock().unwrap(), [false, true, false]);
+    let log = std::fs::read_to_string(dir.join("supervisor.log")).unwrap();
+    assert!(log.contains("follows a primary now") && log.contains("follows no primary any more"), "{log}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Hooks that panic once the engine is healthy: a panic in the supervision loop, as the W16 soak's
 /// service hit after a sidecar's access violation (12-18).
 struct PanicsWhenHealthy;

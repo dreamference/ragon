@@ -1132,6 +1132,7 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
     // The accounts forwarder above stays too (a Windows node's gate signs in through it), and so do
     // the scheduler and the server record.
     // A node that is not paired serves less still: one line that says how to pair it.
+    // The role is read again at each request; the door and the public page follow the role at start.
     let role = crate::primary_only::role(&environment.home);
     let elsewhere = matches!(role, crate::primary_only::Role::Secondary(_) | crate::primary_only::Role::Unpaired);
     let state = environment.state_dir();
@@ -1177,6 +1178,7 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
             return 1;
         }
     };
+    server.primary.follow(&environment.home);
     crate::admin::runtime::install(&server, &environment.home);
     if let Some(dir) = node_dir.clone() {
         server.set_supervised(dir);
@@ -1274,7 +1276,7 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
         // The internet sign-in in front of this server's router; 401 everywhere when it cannot be built.
         let front = crate::public_front::front(server.clone(), &environment.home).unwrap_or_else(|reason| {
             eprintln!("The public sign-in is not served: {reason}");
-            crate::public_wiring::Front::deny()
+            crate::public_wiring::Front::deny().while_primary(server.clone())
         });
         match crate::public_wiring::start(
             &environment.home,
@@ -1322,11 +1324,7 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
             if running.staging { ", staging certificate" } else { "" }
         );
     }
-    let result = if elsewhere {
-        crate::primary_only::serve(listeners, tls, environment.home.clone(), Some(server), shutdown).await
-    } else {
-        server::serve_with(server, listeners, tls, shutdown).await
-    };
+    let result = server::serve_with(server, listeners, tls, shutdown).await;
     let mut unrecorded = false;
     if let Some(running) = public {
         if let Err(reason) = running.stop().await {

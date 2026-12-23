@@ -205,6 +205,11 @@ class NodeSettings:
         cls._write({UNPAIRED: True})
 
     @classmethod
+    def readable(cls) -> bool:
+        """Whether the settings are absent or can be read; else a write would lose what they hold."""
+        return cls._read_role_object(warn=False) is not None
+
+    @classmethod
     def _read_role_object(cls, *, warn: bool = True) -> dict[str, object] | None:
         """Reads `node-advertise.json` strictly, warning on stderr when unreadable or malformed."""
         path = cls.path()
@@ -420,9 +425,13 @@ class NodeSettings:
     def search_bind_address(cls) -> str:
         """Returns the SearXNG host address.
 
-        Every interface on an advertised node, loopback otherwise and while it is not paired.
+        Every interface on an advertised node, loopback otherwise, while it is not paired and on a
+        node that accepts only its primary.
         """
-        return EVERY_INTERFACE if cls.advertised() and not cls.unpaired() else LOOPBACK
+        from dreamference.node.node_primary_only import NodePrimaryOnly
+
+        closed = cls.unpaired() or NodePrimaryOnly.on()
+        return EVERY_INTERFACE if cls.advertised() and not closed else LOOPBACK
 
     @classmethod
     def web_bind_address(cls) -> str:

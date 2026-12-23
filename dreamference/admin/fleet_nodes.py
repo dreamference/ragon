@@ -22,6 +22,7 @@ from dreamference.node.group_endpoint.placement import DEFAULT_USER_SESSIONS
 from dreamference.node.group_endpoint.pool_state import PoolState
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_pairing import NodePairing
+from dreamference.node.old_way_nodes import OldWayNodes
 from dreamference.node.removed_nodes import NODE, READ, REASON, STEPS, RemovedNodes
 from dreamference.vllm_server.model_gate_settings import GateSettings
 
@@ -32,10 +33,14 @@ FLEET_CAP_SET: Final[str] = "fleet.cap.set"
 FLEET_USER_CAP_SET: Final[str] = "fleet.user-cap.set"
 NODE_DRAIN: Final[str] = "node.drain"
 NODE_UNDRAIN: Final[str] = "node.undrain"
+# The command `ragon-admin node upgrade` carries this one out.
+NODE_UPGRADE: Final[str] = "node.upgrade"
 # The gate says nothing about the node: it is stopped, or it has no nodes to look after.
 UNKNOWN: Final[str] = "unknown"
 # The node is removed, but the cluster's secrets are still on it.
 UNPAIRED: Final[str] = "unpaired"
+# An older release paired the node, and it works as it did there until the admin pairs it (R57).
+OLD_WAY: Final[str] = "old-way"
 
 # English source of every sentence the page shows.
 TEXT: Final[dict[str, str]] = {
@@ -120,6 +125,10 @@ class FleetNodes:
         rows = [cls._own_row(live, saved["nodes"], failed)]
         for record in NodePairing.paired():
             node = str(record["node"])
+            if OldWayNodes.waits(record):  # the gate gives it nothing, so there is nothing to tell
+                waits = {"state": OLD_WAY, "reason": ""}
+                rows.append(cls._row(node, str(record["name"]), waits, {}))
+                continue
             seen = live["nodes"].get(node)
             row = cls._row(node, str(record["name"]), seen, saved["nodes"].get(node, {}))
             row["lastError"] = cls._failure(failed.get(node))

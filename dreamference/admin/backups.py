@@ -1575,7 +1575,10 @@ class AdminBackups:
         from dreamference.admin.backup_authority import NOT_SET, OTHER_PASSPHRASE, BackupAuthority
         from dreamference.admin.backup_folders import SUFFIX, BackupFolders
         from dreamference.admin.backup_identity import BackupIdentity
+        from dreamference.node.old_way_nodes import OldWayNodes
 
+        # The records say it themselves: what else tells it is not in the backup.
+        OldWayNodes.mark()
         sections = {IDENTITY: BackupIdentity(self.home, self._write_private).collect()}
         noted = self._state().get(AUTHORITY) or {}
         authority, missing = BackupAuthority.sealed(str(noted.get("key") or ""))

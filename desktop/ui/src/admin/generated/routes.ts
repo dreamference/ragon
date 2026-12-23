@@ -71,6 +71,7 @@ export const ADMIN_ROUTES = {
   "node.balancer.sessions": {"method": "GET", "path": "/nodes/{nodeId}/balancer/sessions", "binding": "catalogue", "scope": "read"},
   "node.drain": {"method": "POST", "path": "/nodes/{nodeId}/membership:drain", "binding": "catalogue", "scope": "operate", "answers": "operation"},
   "node.undrain": {"method": "POST", "path": "/nodes/{nodeId}/membership:undrain", "binding": "catalogue", "scope": "operate", "answers": "operation"},
+  "node.upgrade": {"method": "POST", "path": "/nodes/{nodeId}/membership:upgrade", "binding": "catalogue", "scope": "operate", "answers": "operation"},
   "node.service-key.rotate": {"method": "POST", "path": "/nodes/{nodeId}/service-key:rotate", "binding": "catalogue", "answers": "outcome", "danger": true},
   "node.promote": {"method": "POST", "path": "/nodes/{nodeId}/membership:promote", "binding": "catalogue", "scope": "admin", "targetField": "name", "answers": "operation", "danger": true},
   "node.user.list": {"method": "GET", "path": "/nodes/{nodeId}/accounts", "binding": "catalogue", "scope": "read", "bools": ["sessions"]},
