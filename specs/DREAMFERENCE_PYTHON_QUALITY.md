@@ -50,7 +50,7 @@ All of these are enforced by **ruff** (lint and format, one binary, pinned) and 
 ### 3.1 Layout
 - `ruff format`, line length **100**. Long strings and comments the formatter cannot break are allowed up to **120** (`E501` with `max-line-length = 120`).
 - Imports sorted and grouped (`I`): standard library, third party, `dreamference`.
-- Modern syntax for Python 3.12 (`UP`): `dict[str, X]` and `X | None`, not `Dict`/`Optional`; `typing.Final` stays.
+- Modern syntax for Python 3.11, the oldest version the package accepts (`UP`): `dict[str, X]` and `X | None`, not `Dict`/`Optional`; `typing.Final` stays.
 
 ### 3.2 Names (CS106A, PEP 8)
 - `N` (pep8-naming): snake_case functions and variables, CapWords classes, UPPER_SNAKE constants.
