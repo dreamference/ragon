@@ -1436,6 +1436,7 @@
   "admin.shell.en.idleUnlockAction": "Desbloquear Admin",
   "admin.shell.en.idleUnlocking": "Desbloqueando…",
   "admin.shell.en.idleUnlockFailed": "No se aceptó la contraseña.",
+  "admin.shell.en.companyAccount": "Admin todavía no se abre en la aplicación para las cuentas de empresa.",
   "admin.shell.unavailableArea.title": "Área no disponible",
   "admin.shell.unavailableArea.offline": "El nodo seleccionado está desconectado.",
   "admin.shell.unavailableArea.reconnect": "Vuelve a poner el nodo en línea o elige otro destino para continuar.",

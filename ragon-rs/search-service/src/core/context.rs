@@ -494,9 +494,10 @@ mod transport_tests {
 
     #[tokio::test]
     async fn an_unreachable_provider_is_a_bad_gateway_without_its_address() {
-        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let addr = listener.local_addr().unwrap();
-        drop(listener);
+        // Bound but never listening: connections are refused, and no test that runs beside this one can get the port.
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let addr = socket.local_addr().unwrap();
         let err = fetch(&format!("http://{addr}"), "/").await.unwrap_err();
         assert!(matches!(err, EngineError::Http(502)), "{err:?}");
     }

@@ -86,8 +86,8 @@ mod tests {
 
     #[test]
     fn nothing_listening_is_unhealthy() {
-        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        let mut probe = HttpProbe::models("127.0.0.1", port);
+        // Port 1: no test beside this one can be given it, so the connection is refused.
+        let mut probe = HttpProbe::models("127.0.0.1", 1);
         probe.timeout = Duration::from_millis(500);
         assert!(!probe.healthy());
     }

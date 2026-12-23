@@ -1436,6 +1436,7 @@
   "admin.shell.en.idleUnlockAction": "Admin entsperren",
   "admin.shell.en.idleUnlocking": "Wird entsperrt…",
   "admin.shell.en.idleUnlockFailed": "Das Passwort wurde nicht angenommen.",
+  "admin.shell.en.companyAccount": "Admin lässt sich in der App für Firmenkonten noch nicht öffnen.",
   "admin.shell.unavailableArea.title": "Bereich nicht verfügbar",
   "admin.shell.unavailableArea.offline": "Der ausgewählte Knoten ist offline.",
   "admin.shell.unavailableArea.reconnect": "Bringen Sie den Knoten wieder online oder wählen Sie ein anderes Ziel, um fortzufahren.",

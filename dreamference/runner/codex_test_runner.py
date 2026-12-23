@@ -552,6 +552,9 @@ class CodexTestRunner:
                 # The launcher leaves the tests' command lines alone (ragon-rs, UPSTREAM_TESTS_ENV).
                 "RAGON_UPSTREAM_TESTS": "1",
                 "DREAMFERENCE_VLLM_HOST": CLOSED_MODEL_HOST,
+                # ragon-rs/web/tests/admin_emergency_real_cli.rs runs this checkout's `ragon-admin`.
+                "RAGON_ADMIN_PYTHON": sys.executable,
+                "RAGON_ADMIN_REPO": REPO_ROOT,
                 **ServiceKey.environment(),
                 ADAPTER_ENV: "",
                 # codex-bwrap compiles a vendored bubblewrap that needs libcap's headers. Ragon does

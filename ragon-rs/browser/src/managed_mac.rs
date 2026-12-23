@@ -1,0 +1,162 @@
+//! The administrator's `UserDataDir` policy on macOS. Chromium applies it over `--user-data-dir`
+//! while it starts, so it would open another profile than the one the launcher prepared and locked.
+
+use std::ffi::{CStr, c_char, c_void};
+use std::io;
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
+
+type Ref = *const c_void;
+
+const UTF8: u32 = 0x0800_0100;
+
+#[link(name = "CoreFoundation", kind = "framework")]
+unsafe extern "C" {
+    fn CFStringCreateWithBytes(
+        allocator: Ref,
+        bytes: *const u8,
+        length: isize,
+        encoding: u32,
+        external: u8,
+    ) -> Ref;
+    fn CFStringGetCString(string: Ref, buffer: *mut c_char, size: isize, encoding: u32) -> u8;
+    fn CFURLCreateFromFileSystemRepresentation(
+        allocator: Ref,
+        path: *const u8,
+        length: isize,
+        directory: u8,
+    ) -> Ref;
+    fn CFBundleCreate(allocator: Ref, url: Ref) -> Ref;
+    fn CFBundleGetIdentifier(bundle: Ref) -> Ref;
+    fn CFPreferencesAppValueIsForced(key: Ref, application: Ref) -> u8;
+    fn CFRelease(object: Ref);
+}
+
+/// An object this module created, released at the end.
+struct Owned(Ref);
+
+impl Owned {
+    fn new(object: Ref) -> Option<Self> {
+        (!object.is_null()).then_some(Self(object))
+    }
+
+    fn string(text: &str) -> Option<Self> {
+        // SAFETY: the bytes outlive the call, which copies them.
+        Self::new(unsafe {
+            CFStringCreateWithBytes(
+                std::ptr::null(),
+                text.as_ptr(),
+                text.len() as isize,
+                UTF8,
+                0,
+            )
+        })
+    }
+}
+
+impl Drop for Owned {
+    fn drop(&mut self) {
+        // SAFETY: a non-null object that a Create function gave to this value alone.
+        unsafe { CFRelease(self.0) };
+    }
+}
+
+/// Where Chromium looks for its policies: its bundle's identifier, and one name for every channel
+/// of Google Chrome. `None` for a program outside a bundle, which has no policies.
+fn policy_domain(executable: &Path) -> Option<String> {
+    let bundle = executable
+        .ancestors()
+        .find(|path| path.extension().is_some_and(|extension| extension == "app"))?;
+    let path = bundle.as_os_str().as_bytes();
+    let mut name = [0 as c_char; 256];
+    // SAFETY: every object is checked before its use; the identifier belongs to the bundle, which
+    // lives until the end of this function, and a copied string ends with a NUL inside `name`.
+    let identifier = unsafe {
+        let url = Owned::new(CFURLCreateFromFileSystemRepresentation(
+            std::ptr::null(),
+            path.as_ptr(),
+            path.len() as isize,
+            1,
+        ))?;
+        let bundle = Owned::new(CFBundleCreate(std::ptr::null(), url.0))?;
+        let identifier = CFBundleGetIdentifier(bundle.0);
+        if identifier.is_null()
+            || CFStringGetCString(identifier, name.as_mut_ptr(), name.len() as isize, UTF8) == 0
+        {
+            return None;
+        }
+        CStr::from_ptr(name.as_ptr()).to_str().ok()?.to_string()
+    };
+    Some(if identifier.starts_with("com.google.Chrome") {
+        "com.google.Chrome".into()
+    } else {
+        identifier
+    })
+}
+
+fn is_forced(domain: &str) -> bool {
+    let (Some(key), Some(domain)) = (Owned::string("UserDataDir"), Owned::string(domain)) else {
+        return false;
+    };
+    // SAFETY: both are live strings.
+    unsafe { CFPreferencesAppValueIsForced(key.0, domain.0) != 0 }
+}
+
+/// Refuses a browser whose profile directory the administrator chose.
+pub(crate) fn require_own_profile(executable: &Path) -> io::Result<()> {
+    require_unforced(executable, is_forced)
+}
+
+fn require_unforced(executable: &Path, is_forced: impl Fn(&str) -> bool) -> io::Result<()> {
+    if policy_domain(executable).is_some_and(|domain| is_forced(&domain)) {
+        return Err(other_profile());
+    }
+    Ok(())
+}
+
+pub(crate) fn other_profile() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        "This Mac's administrator set the browser's profile folder (the policy UserDataDir), so features.browser_airgap_layers cannot turn off its background traffic",
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::fs;
+
+    #[test]
+    fn a_forced_profile_folder_is_looked_up_where_the_browser_looks() {
+        let root = tempfile::tempdir().unwrap();
+        for (identifier, domain) in [
+            ("com.google.Chrome", "com.google.Chrome"),
+            ("com.google.Chrome.beta", "com.google.Chrome"),
+            (
+                "com.google.chrome.for.testing",
+                "com.google.chrome.for.testing",
+            ),
+            ("org.chromium.Chromium", "org.chromium.Chromium"),
+        ] {
+            let contents = root.path().join(format!("{identifier}.app/Contents"));
+            fs::create_dir_all(contents.join("MacOS")).unwrap();
+            fs::write(
+                contents.join("Info.plist"),
+                format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>{identifier}</string></dict></plist>\n"),
+            )
+            .unwrap();
+            let executable = contents.join("MacOS/browser");
+            let asked = RefCell::new(Vec::new());
+            let forced = require_unforced(&executable, |domain| {
+                asked.borrow_mut().push(domain.to_string());
+                true
+            });
+            assert_eq!(forced.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+            assert_eq!(*asked.borrow(), [domain]);
+            require_unforced(&executable, |_| false).unwrap();
+        }
+        require_unforced(&root.path().join("chromium"), |_| true).unwrap();
+        assert!(!is_forced("ai.dreamference.no-such-application"));
+    }
+}

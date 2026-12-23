@@ -1436,6 +1436,7 @@
   "admin.shell.en.idleUnlockAction": "Fungua Usimamizi",
   "admin.shell.en.idleUnlocking": "Inafungua…",
   "admin.shell.en.idleUnlockFailed": "Nywila haikukubaliwa.",
+  "admin.shell.en.companyAccount": "Usimamizi bado haufunguki kwenye programu kwa akaunti za kampuni.",
   "admin.shell.unavailableArea.title": "Eneo halipatikani",
   "admin.shell.unavailableArea.offline": "Nodi iliyochaguliwa iko nje ya mtandao.",
   "admin.shell.unavailableArea.reconnect": "Rudisha nodi mtandaoni au chagua lengo lingine ili kuendelea.",

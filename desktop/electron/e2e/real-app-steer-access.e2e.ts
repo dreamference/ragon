@@ -7,15 +7,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { closeDriven, type DrivenApp } from "./debug-port";
 import { openWorkChat, serverAnswers, startApp, welcomedWithChat, type SeededChat } from "./real-app-session";
-import { lastCallOutput, shellCallItem, startStub, type Stub } from "./real-stub";
+import { lastCallOutput, shellCallItem, startStub, userTexts, type Stub } from "./real-stub";
 
 test.skip(process.env.RAGON_REAL_E2E !== "1", "the packaged-app specs only (RAGON_REAL_E2E=1, after `npm run package`)");
-
-/** The text of every user message in a request, oldest first. */
-function userTexts(request: Record<string, unknown>): string[] {
-  const input = (request.input ?? []) as { role?: string; content?: { text?: string }[] }[];
-  return input.filter((item) => item.role === "user").map((item) => (item.content ?? []).map((part) => part.text ?? "").join(""));
-}
 
 let stub: Stub | null = null;
 let app: DrivenApp | null = null;
@@ -104,7 +98,9 @@ async function writesUnder(row: string, reaches: boolean): Promise<void> {
   expect(fs.readFileSync(path.join(chat.repo, "inside.txt"), "utf8")).toBe("inside");
   expect(fs.existsSync(beyond), "the file outside the project folder").toBe(reaches);
   // The command ran both times: a missing file alone would also follow from a call that never started.
-  expect(outputs[0]).toMatch(reaches ? /status 0/ : /Read-only file system[\s\S]*status [1-9]/);
+  expect(outputs[0]).toMatch(reaches ? /status 0/ : /status [1-9]/);
+  // The error is on stderr, the status on stdout: either can be read first.
+  if (!reaches) expect(outputs[0]).toContain("Read-only file system");
 }
 
 test("Ask for approval: a command writes in the project folder and not outside it", () => writesUnder("Ask for approval", false));

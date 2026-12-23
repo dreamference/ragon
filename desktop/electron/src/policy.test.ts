@@ -286,7 +286,7 @@ describe("the desktop window's account messages (desktopAccount)", () => {
         }
       }, testCase.name).toThrow();
       const carried = testCase.message && typeof testCase.message === "object" && !Array.isArray(testCase.message) ? (testCase.message as Record<string, unknown>) : {};
-      for (const key of ["username", "password", "confirm", "newPassword"]) {
+      for (const key of ["username", "password", "confirm", "newPassword", "binding"]) {
         const value = carried[key];
         if (typeof value === "string" && value.length > 0) expect(refusal.includes(value), `${testCase.name}: the refusal names ${key}'s value`).toBe(false);
       }
@@ -294,7 +294,7 @@ describe("the desktop window's account messages (desktopAccount)", () => {
   });
 
   it("names the account messages and loads no field kind it does not know", () => {
-    expect([...POLICY.desktopAccount.keys()].sort()).toEqual(["account/companyCancel", "account/companyStart", "account/replacePassword", "account/signIn", "account/signOut", "account/state", "account/trustPrimary"]);
+    expect([...POLICY.desktopAccount.keys()].sort()).toEqual(["account/adminSignIn", "account/adminState", "account/companyCancel", "account/companyStart", "account/replacePassword", "account/signIn", "account/signOut", "account/state", "account/trustPrimary"]);
     expect([...(POLICY.desktopAccount.get("account/signIn")?.keys() ?? [])].sort()).toEqual(["mode", "password", "username"]);
     const file = JSON.parse(fs.readFileSync(path.join(WEB, "policy.json"), "utf8"));
     const withFields = (fields: unknown) => ({ ...file, desktopAccount: { messages: { "account/x": fields } } });

@@ -1436,6 +1436,7 @@
   "admin.shell.en.idleUnlockAction": "অ্যাডমিন আনলক করুন",
   "admin.shell.en.idleUnlocking": "আনলক হচ্ছে…",
   "admin.shell.en.idleUnlockFailed": "পাসওয়ার্ডটি গৃহীত হয়নি।",
+  "admin.shell.en.companyAccount": "কোম্পানি অ্যাকাউন্টের জন্য অ্যাপে অ্যাডমিন এখনও খোলে না।",
   "admin.shell.unavailableArea.title": "বিভাগ অনুপলব্ধ",
   "admin.shell.unavailableArea.offline": "নির্বাচিত নোড অফলাইনে আছে।",
   "admin.shell.unavailableArea.reconnect": "চালিয়ে যেতে নোডটি অনলাইনে আনুন বা অন্য লক্ষ্য বেছে নিন।",
