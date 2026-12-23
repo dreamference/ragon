@@ -275,6 +275,9 @@ class PushRecording:
         if argv[0] == "ssh-keygen":
             lines = Path(argv[-1]).read_text().splitlines()
             return answer(out="\n".join(line for line in lines if line.split()[0] == argv[2]))
+        if argv[0] == "systemctl":  # the primary's daily renewal of the certificates
+            assert argv[1] == "--user"
+            return answer()
         assert argv[0] == "ssh"
         if "-G" in argv:
             return answer(out="fixture config\n")
@@ -295,7 +298,7 @@ class PushRecording:
         from dreamference.node.fleet_session import REMOTE_ADMIN
         from dreamference.node.node_push_session import INSTALL
 
-        if command not in {"info", "true"}:
+        if command not in {"info", "true", "certificate-read"}:
             assert "ProxyCommand=false" in argv and "BatchMode=yes" in argv
         setup = {
             "uname -s": answer(out="Linux\n"),
@@ -329,7 +332,7 @@ class PushRecording:
         return self.locked(command, argv)
 
     def locked(self, command, argv):
-        assert command in {"info", "true"}, command
+        assert command in {"info", "true", "certificate-read"}, command
         assert "ProxyCommand=false" not in argv
         assert "ControlPath=none" in argv
         known_hosts_argument = next(arg for arg in argv if arg.startswith("UserKnownHostsFile="))
@@ -344,7 +347,7 @@ class PushRecording:
             raise KeyboardInterrupt
         if self.failure == "unrestricted" and command == "true":
             return answer()
-        if self.failure == "rust" and command == "true":
+        if self.failure == "rust" and command in {"true", "certificate-read"}:
             return answer(
                 2,
                 err=(

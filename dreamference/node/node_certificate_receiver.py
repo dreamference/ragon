@@ -1,0 +1,226 @@
+"""A node's half of its certificate: it makes the key, asks, and installs the answer (FRONTDOOR R35).
+
+The key never leaves the node. Its primary reads a certificate request over the pairing's SSH key
+(`certificate-read`) and sends back the certificate and the trust (`certificate-install`). More
+than one machine may hold a pairing key of this node, so the installing request must be signed
+with the Admin key of the one primary this node follows, pinned when they were paired.
+"""
+
+import hashlib
+import json
+import sys
+import time
+from typing import Final, TextIO
+
+from cryptography import x509
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+
+from dreamference.node.cluster_tls import NODE_FILE, TRUST_FILE, ClusterTls, ClusterTlsError
+from dreamference.node.node_identity import NodeIdentity
+
+READ_OPERATION: Final[str] = "certificate-read"
+INSTALL_OPERATION: Final[str] = "certificate-install"
+PURPOSE: Final[str] = "ragon-cluster-certificate-v1"
+PENDING_KEY: Final[str] = "node.key"
+MAX_BYTES: Final[int] = 4 * 1024 * 1024
+CRL_BEGIN: Final[str] = "-----BEGIN X509 CRL-----"
+
+
+class NodeCertificateReceiver:
+    """Makes this node's key and request, and installs what its primary signed."""
+
+    @classmethod
+    def new_key(cls) -> bytes:
+        """Returns a new EC P-256 private key (PEM)."""
+        return ec.generate_private_key(ec.SECP256R1()).private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+
+    @classmethod
+    def request_for(cls, key_pem: bytes) -> str:
+        """Returns a certificate request (PEM) for a key; the authority sets every name itself."""
+        key = cls._load_key(key_pem)
+        name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "ragon")])
+        request = x509.CertificateSigningRequestBuilder().subject_name(name)
+        return request.sign(key, hashes.SHA256()).public_bytes(serialization.Encoding.PEM).decode()
+
+    @staticmethod
+    def _load_key(pem: bytes) -> ec.EllipticCurvePrivateKey:
+        key = serialization.load_pem_private_key(pem, None)
+        if not isinstance(key, ec.EllipticCurvePrivateKey):
+            raise ClusterTlsError("the key is not an EC key")
+        return key
+
+    @classmethod
+    def request(cls) -> str:
+        """Returns this node's certificate request, keeping one pending key until it is answered."""
+        path = ClusterTls.directory() / PENDING_KEY
+        try:
+            return cls.request_for(path.read_bytes())
+        except (OSError, ValueError, ClusterTlsError):
+            key = cls.new_key()
+            ClusterTls.write(path, key)
+            return cls.request_for(key)
+
+    @classmethod
+    def read(cls) -> dict[str, str]:
+        """Returns the request, and the certificate and trust in use (empty when there is none)."""
+        folder = ClusterTls.directory()
+        certificate = trust = ""
+        try:
+            leaf = x509.load_pem_x509_certificate((folder / NODE_FILE).read_bytes())
+            certificate = leaf.public_bytes(serialization.Encoding.PEM).decode()
+            trust = (folder / TRUST_FILE).read_text(encoding="ascii")
+        except (OSError, ValueError):
+            pass
+        return {"request": cls.request(), "certificate": certificate, "trust": trust}
+
+    @staticmethod
+    def digest(certificate: str, trust: str) -> str:
+        """Returns the digest the primary signs over what it sends."""
+        return hashlib.sha256(json.dumps([certificate, trust]).encode()).hexdigest()
+
+    @classmethod
+    def check(cls, certificate: str, trust: str, node_id: str) -> x509.Certificate:
+        """Checks that a certificate is this node's, from this authority, valid and not revoked.
+
+        Raises:
+            ClusterTlsError: Naming what does not fit.
+        """
+        try:
+            authority, revoked = cls.parse_trust(trust)
+            leaf = x509.load_pem_x509_certificate(certificate.encode())
+            leaf.verify_directly_issued_by(authority)
+            names = leaf.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+            usage = leaf.extensions.get_extension_for_class(x509.ExtendedKeyUsage).value
+        except (ValueError, TypeError, InvalidSignature, x509.ExtensionNotFound) as error:
+            raise ClusterTlsError("the certificate is not from this authority") from error
+        if names.get_values_for_type(x509.DNSName) != [ClusterTls.node_name(node_id)]:
+            raise ClusterTlsError("the certificate is for another node")
+        if list(usage) != [ExtendedKeyUsageOID.SERVER_AUTH]:
+            raise ClusterTlsError("the certificate is not a node's")
+        if revoked.get_revoked_certificate_by_serial_number(leaf.serial_number) is not None:
+            raise ClusterTlsError("the certificate is revoked")
+        if leaf.not_valid_after_utc.timestamp() <= time.time():
+            raise ClusterTlsError("the certificate has expired")
+        return leaf
+
+    @staticmethod
+    def parse_trust(trust: str) -> tuple[x509.Certificate, x509.CertificateRevocationList]:
+        """Returns the authority's certificate and its revocation list, which it must have signed.
+
+        Raises:
+            ClusterTlsError: When the text is anything else.
+        """
+        head, begin, tail = trust.partition(CRL_BEGIN)
+        try:
+            authorities = x509.load_pem_x509_certificates(head.encode("ascii"))
+            revoked = x509.load_pem_x509_crl((begin + tail).encode("ascii"))
+            key = authorities[0].public_key()
+            signed = isinstance(key, ec.EllipticCurvePublicKey) and revoked.is_signature_valid(key)
+            constraints = authorities[0].extensions.get_extension_for_class(x509.BasicConstraints)
+        except (ValueError, TypeError, x509.ExtensionNotFound) as error:
+            raise ClusterTlsError("the trust is not an authority and its list") from error
+        if len(authorities) != 1 or not constraints.value.ca or not signed:
+            raise ClusterTlsError("the trust is not an authority and its list")
+        return authorities[0], revoked
+
+    @staticmethod
+    def list_number(revoked: x509.CertificateRevocationList) -> int:
+        """Returns the number of a revocation list; a later list has a higher one."""
+        return revoked.extensions.get_extension_for_class(x509.CRLNumber).value.crl_number
+
+    @classmethod
+    def install(cls, certificate: str, trust: str) -> None:
+        """Checks and installs the certificate and the trust; changes nothing when one is refused.
+
+        Args:
+            certificate: The signed certificate (PEM), or empty to keep the one in use.
+            trust: The authority's certificate and its revocation list (PEM).
+
+        Raises:
+            ClusterTlsError: When they do not belong together or to this node.
+            OSError: When a file cannot be written.
+        """
+        folder = ClusterTls.directory()
+        node_id = NodeIdentity.read()
+        if not node_id:
+            raise ClusterTlsError("this node has no id")
+        cls._refuse_older(trust)
+        if certificate:
+            leaf = cls.check(certificate, trust, node_id)
+            key_pem = (folder / PENDING_KEY).read_bytes()
+            if cls._load_key(key_pem).public_key() != leaf.public_key():
+                raise ClusterTlsError("the certificate is for another key")
+            ClusterTls.write(folder / NODE_FILE, key_pem + certificate.encode("ascii"))
+        else:
+            cls.check((folder / NODE_FILE).read_text(encoding="ascii"), trust, node_id)
+        ClusterTls.write(folder / TRUST_FILE, trust.encode("ascii"))
+        if certificate:
+            (folder / PENDING_KEY).unlink(missing_ok=True)
+
+    @classmethod
+    def _refuse_older(cls, trust: str) -> None:
+        """A list from before a revocation would accept the revoked certificate again."""
+        try:
+            held_text = (ClusterTls.directory() / TRUST_FILE).read_text(encoding="ascii")
+            held, held_list = cls.parse_trust(held_text)
+        except (OSError, ValueError, ClusterTlsError):
+            return
+        sent, sent_list = cls.parse_trust(trust)
+        if held.public_key() == sent.public_key() and (
+            cls.list_number(sent_list) < cls.list_number(held_list)
+        ):
+            raise ClusterTlsError("the revocation list is older than the one in use")
+
+    @classmethod
+    def serve(cls, operation: str, source: TextIO) -> int:
+        """Answers one of the two operations over the pairing's SSH connection.
+
+        Returns:
+            int: 0 when done, 1 when refused (the reason is on standard error).
+        """
+        try:
+            if operation == READ_OPERATION:
+                sys.stdout.write(json.dumps(cls.read()) + "\n")
+                return 0
+            sent = json.loads(source.read(MAX_BYTES))
+            certificate, trust = cls._authorised(sent)
+            cls.install(certificate, trust)
+        except (ClusterTlsError, OSError, ValueError) as error:
+            sys.stderr.write(f"The certificate was not installed: {error}\n")
+            return 1
+        sys.stdout.write("installed\n")
+        return 0
+
+    @staticmethod
+    def _authorised(sent: object) -> tuple[str, str]:
+        from dreamference.node.node_admin_hop import ENVELOPE_ISSUER, NodeAdminHop
+        from dreamference.node.node_admin_runtime import NodeAdminRuntime
+
+        fields = sent if isinstance(sent, dict) else {}
+        token, certificate, trust = (fields.get(name) for name in ("token", "certificate", "trust"))
+        if not (isinstance(token, str) and isinstance(certificate, str) and isinstance(trust, str)):
+            raise ClusterTlsError("malformed request")
+        try:
+            primary, pem = NodeAdminRuntime.read_pin(NodeAdminHop.primary_key_path())
+        except (OSError, ValueError) as error:
+            raise ClusterTlsError("this node follows no primary") from error
+        claims = NodeAdminHop.hop_claims(token, pem) or {}
+        expires = claims.get("exp")
+        if (
+            claims.get("iss") != ENVELOPE_ISSUER
+            or claims.get("purpose") != PURPOSE
+            or claims.get("node") != NodeIdentity.read()
+            or (primary and claims.get("primary") != primary)
+            or claims.get("digest") != NodeCertificateReceiver.digest(certificate, trust)
+        ):
+            raise ClusterTlsError("the request is not signed by this node's primary")
+        if not isinstance(expires, int) or expires <= time.time():
+            raise ClusterTlsError("the request has expired; check both clocks")
+        return certificate, trust
