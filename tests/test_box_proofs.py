@@ -15,6 +15,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -325,13 +326,16 @@ NIGHTLY_NINJA = """#!/bin/sh
 printf 'ragon-link-tests: LINK\\nbench-fixture: LINK\\nlink_tests.o: CXX\\n'
 """
 # CMake as the engine uses it: without OpenSSL it drops the link's targets, unless OpenSSL is required.
-# `slow` is a compiler that runs on when its parent ends and does not answer a polite stop.
+# `slow` is a compiler that runs on when its parent ends and does not answer a polite stop. Its shell
+# answers one by starting another such compiler and leaving it behind.
 NIGHTLY_CMAKE = """#!/bin/sh
 if [ "$1" = --build ]; then
   case "$*" in *" -- -k 0") ;; *) exit 9 ;; esac
   if [ "$ENGINE" = slow ]; then
-    sh -c 'trap "" TERM; echo $$ > "$HOME/compiler"; while :; do sleep 0.2; done' &
-    wait
+    compiler='trap "" TERM; echo $$ >> "$HOME/compilers"; while :; do sleep 0.2; done'
+    trap 'sh -c "$compiler" & exit 1' TERM
+    sh -c "$compiler" &
+    while :; do wait; done
   fi
   asked=no; case "$*" in *" bench-fixture "*) asked=yes ;; esac
   [ $asked = no ] || [ "$ENGINE" = unbuilt ] || { echo > "$2/bench-fixture"; chmod +x "$2/bench-fixture"; }
@@ -350,20 +354,27 @@ echo > "$4/no-link"
 """
 
 
-# mac-hold at its time limit, which comes when the compiler runs: it stops the command's own pid and no other.
-NIGHTLY_HOLD = """#!/bin/bash
-while [ "$1" != -- ]; do shift; done; shift
-"$@" &
-for i in $(seq 200); do [ -s "$HOME/compiler" ] && break; sleep 0.1; done
-kill $!
-for i in $(seq 100); do kill -0 $! 2>/dev/null || break; sleep 0.1; done
-kill -9 $! 2>/dev/null
-exit 124
+# lockf for the real mac-hold, where there is only flock: `lockf -k -t SECONDS FILE COMMAND...`.
+NIGHTLY_LOCKF = """#!/bin/sh
+while [ "${1#-}" != "$1" ]; do [ "$1" = -t ] && shift; shift; done
+exec flock -w 5 "$@"
 """
-# Two runs in one minute.
+# Two runs in one minute; the time limit of 180 minutes comes when the slow compiler runs.
 NIGHTLY_DATE = """#!/bin/sh
-case "$*" in *%s*) echo 1000 ;; *%S*) echo 20270101T040000 ;; *) echo 20270101T0400 ;; esac
+case "$*" in
+  *%s*) [ -s "$HOME/compilers" ] && echo 11800 || echo 1000 ;;
+  *%S*) echo 20270101T040000 ;;
+  *) echo 20270101T0400 ;;
+esac
 """
+
+
+def _lives(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
 
 
 def _nightly(
@@ -386,7 +397,6 @@ def _nightly(
         (bin_dir / "cmake", NIGHTLY_CMAKE),
         (bin_dir / "ninja", NIGHTLY_NINJA),
         (bin_dir / "date", NIGHTLY_DATE),
-        (tmp_path / "hold", NIGHTLY_HOLD),
         (bin_dir / "pkg-config", "#!/bin/sh\n"),
         (
             state / "venv" / "bin" / "python",
@@ -458,9 +468,10 @@ def test_the_nightly_mac_run_is_red_when_an_engine_target_is_not_built(
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="a bash script for a Mac")
-def test_a_nightly_mac_run_does_not_read_the_result_of_one_in_the_same_minute(tmp_path):
+@pytest.mark.parametrize("inherited", [{}, {"MAC_NIGHTLY_STAMP": "x"}], ids=["", "same stamp"])
+def test_a_nightly_mac_run_does_not_read_the_result_of_one_in_the_same_minute(tmp_path, inherited):
     """The second run's launcher does not compile; the first one's green lines are not its own."""
-    first, second = _nightly(tmp_path), _nightly(tmp_path, "broken")
+    first, second = _nightly(tmp_path, **inherited), _nightly(tmp_path, "broken", **inherited)
     assert "status=pass" in first.stdout, first.stdout + first.stderr
     assert second.returncode == 1 and "status=fail" in second.stdout, second.stdout
     assert "could not compile the launcher" in second.stdout
@@ -482,15 +493,50 @@ def test_the_engine_by_hand_leaves_a_running_nights_checkout_alone(tmp_path):
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="a bash script for a Mac")
-def test_the_time_limit_stops_the_compilers_of_the_nightly_mac_run(tmp_path):
-    """The hold stops only the script; no compiler may run on after the hold is gone."""
-    done = _nightly(tmp_path, ENGINE="slow", MAC_HOLD_BIN=str(tmp_path / "hold"))
-    compiler = int((tmp_path / "home" / "compiler").read_text())
+def test_the_time_limit_stops_the_compilers_before_the_hold_ends(tmp_path):
+    """With the real mac-hold and its keeper: while a compiler lives, also a late one, so does the hold."""
+    holds, legacy, seen = tmp_path / "mac-hold", tmp_path / "gpu.lock", []
+    legacy.touch()
+    if sys.platform != "darwin":
+        (tmp_path / "bin").mkdir()
+        (tmp_path / "bin" / "lockf").write_text(NIGHTLY_LOCKF)
+        (tmp_path / "bin" / "lockf").chmod(0o755)
+    compilers, over = tmp_path / "home" / "compilers", threading.Event()
+
+    def alive() -> list[int]:
+        pids = [int(pid) for pid in compilers.read_text().split()] if compilers.exists() else []
+        return [pid for pid in pids if _lives(pid)]
+
+    def watch() -> None:
+        while not over.wait(0.05):
+            running = alive()
+            held = [path.name for path in holds.glob("holds/*.hold")]
+            seen.append((running, held))
+
+    watcher = threading.Thread(target=watch)
+    watcher.start()
     try:
-        os.kill(compiler, 0)
-    except ProcessLookupError:
-        pass
-    else:
-        os.kill(compiler, signal.SIGKILL)
-        pytest.fail("the compiler still ran after the hold was released")
-    assert done.returncode == 1 and "time limit of 180 minutes reached" in done.stdout
+        done = _nightly(
+            tmp_path,
+            ENGINE="slow",
+            MAC_HOLD_BIN=str(ROOT / "scripts" / "macos" / "mac-hold" / "mac-hold"),
+            MAC_HOLD_DIR=str(holds),
+            MAC_HOLD_LEGACY=str(legacy),
+            MAC_HOLD_PROCS="no-such-process-on-this-machine",
+            MAC_HOLD_WAITERS="no-such-process-on-this-machine",
+        )
+        left = alive()
+    finally:
+        over.set()
+        watcher.join()
+        for pid in alive():
+            os.kill(pid, signal.SIGKILL)
+    assert len(compilers.read_text().split()) == 2, "the late compiler did not start"
+    assert not left, "a compiler still ran after the hold was released"
+    assert any(running and held for running, held in seen), seen[-5:]
+    assert not [running for running, held in seen if running and not held], (
+        "no hold, but a compiler"
+    )
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert "time limit of 180 minutes reached" in done.stdout
+    assert not list(holds.glob("holds/*.hold"))

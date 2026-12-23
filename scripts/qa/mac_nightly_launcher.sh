@@ -12,7 +12,7 @@
 #
 # It skips itself (rc 3) when another run is going, or when mac-hold refuses a shared hold because a
 # timing hold lives (a speed measurement owns the CPU). The hold is shared: it lets other shared work
-# run beside it and is dropped at the time limit.
+# run beside it. At the time limit the build is stopped first, then the hold is dropped.
 #
 #   MAC_NIGHTLY_DIR      state (default ~/work/mac-nightly): clone/, venv/, logs/, lock/
 #   MAC_NIGHTLY_MINUTES  time limit for the whole run (default 180)
@@ -34,10 +34,13 @@ HOLD="${MAC_HOLD_BIN:-$HOME/bin/mac-hold}"
 export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
 export TZ=UTC
 mkdir -p "$DIR/logs"
-# The run's own log: a retry in the same minute must not read an earlier run's results. The run hands
-# its name to the part that works under the hold.
-STAMP="${MAC_NIGHTLY_STAMP:-$(date -u +%Y%m%dT%H%M%S)-$$}"
-export MAC_NIGHTLY_STAMP="$STAMP"
+# The run's own log: a retry in the same minute must not read an earlier run's results. Only the part that
+# works under the hold is told the name; a run never takes one from its environment.
+if [ "${1:-}" = --inner ]; then
+    STAMP="${MAC_NIGHTLY_STAMP:?the run that started this names its log}"
+else
+    STAMP="$(date -u +%Y%m%dT%H%M%S)-$$"
+fi
 LOG="$DIR/logs/run-$STAMP.log"
 START=$(date +%s)
 COMMIT="-"
@@ -138,41 +141,40 @@ engine() {
     echo "engine ok: $line, $targets programs built"
 }
 
-# Every process below pid $1.
-below() {
-    ps -axo pid=,ppid= | awk -v top="$1" '{ up[$1] = $2 }
-        END { for (p in up) { for (q = up[p]; q > 1 && q != top; q = up[q]); if (q == top) print p } }'
-}
-
-# At the time limit the hold stops this shell alone, and gives it ten seconds. A build's compilers would go
-# on without the hold, so they are stopped here first: asked, then after five seconds killed.
-stop_all() {
+# Ends the build's process group and returns once it is empty. A compiler started after the first signal is
+# in the group too, so it cannot be missed.
+stop_build() {
     trap '' TERM
-    local all i
-    all="$(below $$)"
-    # shellcheck disable=SC2086
-    kill -TERM $all 2>/dev/null
+    local i
+    kill -TERM -- "-$BUILD" 2>/dev/null
     for i in 1 2 3 4 5 6 7 8 9 10; do
-        # shellcheck disable=SC2086
-        kill -0 $all 2>/dev/null || break
+        kill -0 -- "-$BUILD" 2>/dev/null || return 0
         sleep 0.5
     done
-    # shellcheck disable=SC2046,SC2086
-    kill -KILL $all $(below $$) 2>/dev/null
-    exit 124
+    while kill -KILL -- "-$BUILD" 2>/dev/null; do sleep 0.2; done
 }
 
+# Under the hold. The time limit is kept here and not by the hold, which would stop only this shell.
 if [ "${1:-}" = --inner ]; then
-    trap stop_all TERM
-    # In the background, because a shell answers a signal only after its foreground command has ended.
+    set -m   # a process group of its own for the build
     {
         inner
         irc=$?
         # The engine's build runs after a red launcher too: neither hides the other.
         engine
         echo "INNER-RC=$irc"
-    } >>"$LOG" 2>&1 &
-    wait $!
+    } </dev/null >>"$LOG" 2>&1 &
+    BUILD=$!
+    set +m
+    trap 'stop_build; exit 143' TERM
+    while kill -0 "$BUILD" 2>/dev/null; do
+        if [ $(( $(date +%s) - START )) -ge $((MINUTES * 60)) ]; then
+            stop_build
+            exit 124
+        fi
+        sleep 1
+    done
+    stop_build   # nothing the build left behind outlives the hold
     exit 0
 fi
 
@@ -196,18 +198,18 @@ if [ "${1:-}" = --engine ]; then
     exit
 fi
 
-# A shared mac-hold: refused (rc 75) while a timing hold lives. The hold kills the command at expiry (rc 124).
+# A shared mac-hold: refused (rc 75) while a timing hold lives. It is taken for ten minutes more than the time
+# limit, so it cannot end while the build is being stopped (rc 124).
+export MAC_NIGHTLY_STAMP="$STAMP"
 if [ -x "$HOLD" ]; then
-    "$HOLD" run shared mac-nightly-launcher "$MINUTES" -- bash "$0" --inner >"$LOG.hold" 2>&1
+    "$HOLD" run shared mac-nightly-launcher "$((MINUTES + 10))" -- bash "$0" --inner >"$LOG.hold" 2>&1
     hrc=$?
     if [ $hrc -eq 75 ]; then
         result skip "the Mac holds a timing hold (mac-hold refused a shared one)"
         exit 3
     fi
 else
-    # No mac-hold on this Mac: stock macOS has no timeout(1); use coreutils' when installed, else no limit.
-    TO="$(command -v timeout || command -v gtimeout || true)"
-    ${TO:+$TO $((MINUTES * 60))} bash "$0" --inner >/dev/null 2>&1
+    bash "$0" --inner >/dev/null 2>&1
     hrc=$?
 fi
 if [ $hrc -eq 124 ]; then
