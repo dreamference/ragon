@@ -607,11 +607,41 @@ def self_signed(tmp_path):
     return make
 
 
-@pytest.mark.parametrize(("trusted", "result"), [("node", "expected-fail"), ("old", "fail")])
+@pytest.mark.parametrize("url", ["https://192.0.2.7", "https://[2001:db8::7]"])
+def test_a_node_without_a_port_in_its_address_is_asked_again_on_443(monkeypatch, self_signed, url):
+    asked, there = [], Told()
+    there.cluster = type("Cluster", (), {"nodes": {}, "keys": ["k"], "limit_s": 5})
+
+    class Link:
+        def __init__(self, host, port=None, **_):
+            asked.append((host, port))
+            self.sock = None
+
+        def connect(self):
+            raise ConnectionResetError
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(suite.http.client, "HTTPSConnection", Link)
+    monkeypatch.setattr(suite.http.client, "HTTPConnection", Link)
+    node = {"direct": url, "direct_ca": str(self_signed("node")[1])}
+    assert there.asked_directly(node, "GET", "/health") == 0
+    host = suite.urlsplit(url).hostname
+    assert asked == [(host, None), (host, 443)]
+
+
+@pytest.mark.parametrize(
+    ("trusted", "tls", "result"),
+    [("node", True, "expected-fail"), ("old", True, "fail"), ("node", False, "expected-fail")],
+)
 def test_a_certificate_that_fails_its_check_is_no_refusal(
-    monkeypatch, self_signed, trusted, result
+    monkeypatch, self_signed, trusted, tls, result
 ):
-    """The node answers clients; with an outdated `direct_ca` the probe never gets that far."""
+    """The node answers clients; with an outdated `direct_ca` the probe never gets that far.
+
+    A node that answers them in plain HTTP on the address of its TLS port is seen as well.
+    """
     monkeypatch.setattr(suite, "OPEN_ISSUES", {"node-takes-the-primary-only": 1118})
 
     class Open(BaseHTTPRequestHandler):
@@ -631,7 +661,8 @@ def test_a_certificate_that_fails_its_check_is_no_refusal(
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     key, cert = certificates["node"]
     context.load_cert_chain(cert, key)
-    server.socket = context.wrap_socket(server.socket, server_side=True)
+    if tls:
+        server.socket = context.wrap_socket(server.socket, server_side=True)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     node = {
         "direct": f"https://127.0.0.1:{server.server_port}",

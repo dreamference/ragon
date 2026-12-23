@@ -65,6 +65,9 @@ POST: Final[str] = "POST"
 OK: Final[int] = 200
 NOT_FOUND: Final[int] = 404
 # What a node that takes the primary only says to a client; 0 is no connection.
+# In the reason of an SSL error: the other side speaks TLS and said no.
+TLS_ALERT: Final[str] = "ALERT"
+HTTPS_PORT: Final[int] = http.client.HTTPS_PORT
 REFUSED: Final[tuple[int, ...]] = (0, 401, 403, NOT_FOUND)
 # What is said to a route nobody has: by the engine behind the door, and by the door's gate. Every
 # other 404 is a fault, such as that of a queue route that does not find the request.
@@ -634,7 +637,13 @@ class Suite:
             if link.sock is None:
                 return 0
             raise NotAsAskedError(f"a node did not refuse a client: {method} {path}") from error
-        except (OSError, http.client.HTTPException):
+        except (OSError, http.client.HTTPException) as error:
+            if there.scheme == HTTPS and TLS_ALERT not in (getattr(error, "reason", None) or ""):
+                # No TLS refusal: a node that speaks plain HTTP here may answer everybody.
+                # On the same port: 443 is HTTPS's own, and 80 is another service.
+                at = there.netloc if there.port else f"{there.netloc}:{HTTPS_PORT}"
+                plain = there._replace(scheme="http", netloc=at).geturl()
+                return self.asked_directly({**node, "direct": plain}, method, path)
             return 0
         finally:
             link.close()
