@@ -599,7 +599,8 @@ def test_a_reinstalled_machine_pairs_again_after_the_command_the_refusal_names(
     store, monkeypatch, capsys
 ):
     """#1211: the refusal's own command, run as printed, clears the old pin on a default install."""
-    from dreamference.accounts import accounts_store
+    # The first is loaded before the store is replaced: it names the class in its annotations.
+    from dreamference.accounts import accounts_enterprise_admin, accounts_store  # noqa: F401
     from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
 
     old, new = (
