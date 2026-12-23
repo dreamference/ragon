@@ -7,6 +7,7 @@ import shlex
 import shutil
 import sqlite3
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -18,7 +19,7 @@ from dreamference.node.node_browser import NodeBrowser
 from dreamference.node.node_certificate import NodeCertificate
 from dreamference.node.node_pairing import NodePairing
 from dreamference.node.node_remove import NodeRemove
-from dreamference.node.node_serve import NodeServe
+from dreamference.node.node_serve import WIPED, NodeServe
 from dreamference.node.service_key import KEY_NAME
 
 NODE_ID = "0a1b2c3d-0000-4000-8000-00000000abcd"
@@ -249,18 +250,66 @@ def test_the_wipe_verb_needs_the_token_issued_to_that_key(monkeypatch):
     assert _wipe(token, TAG) == 1  # spent
 
 
-def test_a_failed_data_wipe_leaves_the_key_revoked_and_reports_failure(monkeypatch):
+def _installed(monkeypatch) -> tuple[Path, Path, str]:
+    """Data, a paired key and the program of this box; the key file, the program and the token."""
+    install = Path.home() / ".local/share/dreamference"
+    program = install / "venv/bin/ragon-admin"
+    program.parent.mkdir(parents=True)
+    program.touch()
+    (install / "fixture").touch()
+    monkeypatch.setattr(sys, "prefix", str(install / "venv"))
     auth = NodeServe.authorized_keys()
     auth.parent.mkdir(parents=True, exist_ok=True)
-    auth.write_text(
-        NodePairing.authorized_line("ssh-ed25519 AAAAdeparting fixture", f"serve --key {TAG}")
-        + "\n"
-    )
-    monkeypatch.setattr(NodeRemove, "wipe_here", classmethod(lambda cls, home=None: False))
-    token = NodeServe.issue_wipe_token(TAG)
-    assert _wipe(token, TAG) == 1
-    assert auth.read_text() == ""
+    line = NodePairing.authorized_line("ssh-ed25519 AAAAdeparting fixture", f"serve --key {TAG}")
+    auth.write_text(line + "\n")
+    return auth, program, NodeServe.issue_wipe_token(TAG)
+
+
+def test_a_wipe_whose_data_could_not_be_deleted_can_be_asked_again(monkeypatch, capsys):
+    """#1317: the key was gone after the first try, so the node could not be asked again."""
+    auth, program, token = _installed(monkeypatch)
+    remove_all, data = shutil.rmtree, Path.home() / ".local/share/dreamference/engine"
+    data.mkdir()
+    (data / "weights").touch()
+
+    def refused(path, *args, **options):
+        if not data.is_relative_to(path):
+            remove_all(path, *args, **options)
+
+    with monkeypatch.context() as context:
+        context.setattr(shutil, "rmtree", refused)
+        assert _wipe(token, TAG) == 1
+    assert "not wiped" in capsys.readouterr().out and data.is_dir()
+    assert TAG in auth.read_text() and program.is_file()
     assert NodeServe.consume_wipe_token(TAG, token, spend=False)
+
+    assert _wipe(token, TAG) == 0
+    assert auth.read_text() == "" and not program.exists() and not data.exists()
+    assert not NodeServe.consume_wipe_token(TAG, token, spend=False)
+
+
+def test_a_wipe_names_the_program_that_the_system_does_not_let_it_delete(monkeypatch, capsys):
+    """Windows deletes no running program. The data and the key are gone, so the node is wiped."""
+    auth, program, token = _installed(monkeypatch)
+    remove_all = shutil.rmtree
+
+    def running(path, *args, **options):
+        if not program.is_relative_to(path):
+            remove_all(path, *args, **options)
+
+    monkeypatch.setattr(shutil, "rmtree", running)
+    assert _wipe(token, TAG) == 0
+    out = capsys.readouterr().out
+    assert WIPED in out and "delete by hand on it" in out and "dreamference" in out
+    assert auth.read_text() == "" and program.is_file()
+    assert not NodeServe.consume_wipe_token(TAG, token, spend=False)
+
+
+def test_a_wipe_says_what_is_left_to_delete_by_hand_on_the_node(paired, store, monkeypatch, capsys):
+    said = subprocess.CompletedProcess([], 0, "wiped; delete by hand on it: C:/ragon\n", "")
+    monkeypatch.setattr(NodePairing, "run", lambda *_, **__: said)
+    assert NodeRemove.remove("spark-2", store, wipe=True)["wiped"]
+    assert "delete by hand on it: C:/ragon" in capsys.readouterr().err
 
 
 def test_authorize_prints_a_token_the_pairing_keeps(capsys):
@@ -500,7 +549,7 @@ def test_wipe_can_retry_an_interrupted_key_replacement(monkeypatch, capsys):
         context.setattr(Path, "replace", interrupted)
         assert _wipe(token, TAG) == 1
     assert "retry wipe" in capsys.readouterr().out
-    assert (install / "fixture").is_file()
+    assert not (install / "fixture").exists()
     assert NodeServe.consume_wipe_token(TAG, token, spend=False)
     assert auth.read_text() == departing + "\n" + other
 

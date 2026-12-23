@@ -27,9 +27,11 @@ from dreamference.advisor import (
 from dreamference.advisor.link_authorization import STATE_REL, LinkAuthorization
 from dreamference.advisor.own_stage import OwnStage
 from dreamference.advisor.service import AdvisorService
+from dreamference.advisor.setup_snapshot import SetupSnapshot
 from dreamference.advisor.ssh_link_keys import SshLinkKeys
 from dreamference.advisor.ssh_link_probe import SshLinkProbe
 from dreamference.advisor.ssh_reply import SshReply
+from dreamference.advisor.stage_stop_error import StageStopError
 from dreamference.advisor.store import ModelStore
 from dreamference.advisor.systemd_host import SystemdHost
 from dreamference.advisor.windows_service_manager import WindowsServiceManager
@@ -1983,7 +1985,8 @@ class Watch:
 
     def _ask(self, what: str) -> None:
         if self.on:
-            self.asked.append((what, self.held() or _taken(self.env.root / "link.lock")))
+            locks = [self.env.root / "link.lock", *NodePairing.nodes_dir().glob(".*.lock")]
+            self.asked.append((what, self.held() or any(map(_taken, locks))))
             then, self.on_ask = self.on_ask, None
             if then:
                 then()
@@ -2312,3 +2315,418 @@ def test_an_end_cut_off_at_its_last_write_is_finished_by_the_same_request(
         assert NodeServe.serve("unpair", PEER_TAG) == 1
     assert NodeServe.serve("unpair", PEER_TAG) == 0
     assert AdvisorState.read(env.root) == AdvisorState()
+
+
+# ---- what holds until the last step of a removal, and who may finish one (tracker #603) --------
+
+OTHER_KEY = "ssh-ed25519 AAAAother"
+OTHER_TAG = NodeServe.key_tag(OTHER_KEY)
+NODE_LOCK = f".{'a' * 32}.lock"
+OF_THE_PAIRING = ["node unpair", "no primary", "primary", "primary, wipe", "primary, local only"]
+COMMANDS = ["set up", "repair", "start", "stop", "restart", "remove", "remove --purge"]
+
+
+@pytest.mark.parametrize("path", OF_THE_PAIRING)
+def test_a_new_pairing_is_saved_only_after_the_removal_of_the_old_one(
+    env, watch, path, monkeypatch
+):
+    """Else the stage and its link files go, and the check then finds the pairing of somebody new."""
+    new = {**PEER_RECORD, "pairing": "the new one", "wipe_token": "new"}
+    end, seen, threads = LinkAuthorization._end, [], []
+
+    def publish_meanwhile(root, removed, recorded, *, wipe):
+        thread = threading.Thread(target=lambda: NodePairing.publish(new))
+        thread.start()
+        thread.join(0.3)
+        threads.append(thread)
+        seen.append(NodePairing.stored(PEER_RECORD) == new)
+        end(root, removed, recorded, wipe=wipe)
+
+    monkeypatch.setattr(LinkAuthorization, "_end", publish_meanwhile)
+    assert ENDS[path][0](monkeypatch)
+    for thread in threads:
+        thread.join(30)
+    assert seen == [False], "a new pairing was saved while the old one's stage ended"
+    assert watch.scm.image is None and AdvisorState.read(env.root) == AdvisorState()
+    assert NodePairing.stored(PEER_RECORD) == new
+
+
+def test_a_detach_holds_the_pairing_when_its_stage_ends(watch, monkeypatch):
+    removal, held = NodePairing.stored(PEER_RECORD), []
+    monkeypatch.setattr(RemovedNodes, "_stored", lambda _: removal)
+    monkeypatch.setattr(
+        LinkAuthorization,
+        "_end",
+        lambda *_, **__: held.append(_taken(NodePairing.nodes_dir() / NODE_LOCK)),
+    )
+    RemovedNodes.detach(removal)
+    assert held == [True]
+
+
+def test_a_removal_that_another_pairing_overtook_says_so(watch, monkeypatch):
+    """Else it says that another command holds the lock, and is repeated for nothing."""
+    removal = NodePairing.stored(PEER_RECORD)
+    monkeypatch.setattr(RemovedNodes, "_stored", lambda _: None)
+    with pytest.raises(OSError, match="paired again meanwhile"):
+        RemovedNodes.detach(removal)
+    NodePairing.publish({**PEER_RECORD, "pairing": "the new one", "wipe_token": "new"})
+    with pytest.raises(StageStopError, match="paired again"), NodePairing.stage_stopped(removal):
+        pass
+
+
+@pytest.mark.parametrize("path", [*ENDS, *COMMANDS])
+def test_every_path_takes_its_locks_in_the_same_order(env, watch, windows_setup, path, monkeypatch):
+    """The pin, the box, the profile, the pairing: two paths never wait for each other."""
+    if path == "set up":
+        assert run(env, "remove") == 0
+    with NodeAdminRuntime.pin_lock() as pin:
+        order = [pin.with_suffix(".lock"), WindowsServiceManager.machine_folder() / "stage.lock"]
+    order += [env.root / "link.lock", *(NodePairing.nodes_dir() / f".{n * 32}.lock" for n in "ab")]
+    lock, unlock, held = FileLock.lock, FileLock.unlock, threading.local()
+    wrong, taken = [], []
+
+    def noted(handle, wait=True):
+        lock(handle, wait)  # who only looks whether a lock is free is refused here
+        name, mine = Path(handle.name), held.__dict__.setdefault("handles", [])
+        if name in order:
+            taken.append(name.name)
+            later = order[order.index(name) + 1 :]
+            kept = [Path(each.name) for each in mine if not each.closed]
+            wrong.extend((name.name, each.name) for each in kept if each in later)
+        mine.append(handle)
+
+    def released(handle):
+        unlock(handle)
+        held.handles.remove(handle)
+
+    monkeypatch.setattr(FileLock, "unlock", released)
+    monkeypatch.setattr(FileLock, "lock", noted)
+    if path in ENDS:
+        assert ENDS[path][0](monkeypatch)
+    else:
+        assert run(env, *(windows_setup if path in ("set up", "repair") else path.split())) == 0
+    assert {"stage.lock", "link.lock"} <= set(taken)
+    assert (NODE_LOCK in taken) == (path in OF_THE_PAIRING)
+    assert wrong == [], "a lock was taken while a later one was held"
+
+
+def test_who_waits_for_the_box_has_no_file_of_the_profile_open(env, watch, monkeypatch):
+    """The wipe that holds the box deletes that folder, and Windows deletes no open file."""
+    monkeypatch.setattr(link_authorization, "BOX_WAIT_S", 0.0)
+    take, found = LinkAuthorization._take, []
+
+    def look(handle, wait_s):
+        if Path(handle.name).name == "stage.lock":
+            found.append([path for path in _open_files() if path.is_relative_to(env.root)])
+        take(handle, wait_s)
+
+    monkeypatch.setattr(LinkAuthorization, "_take", staticmethod(look))
+    with (WindowsServiceManager.machine_folder() / "stage.lock").open("a+b") as other:
+        FileLock.lock(other)
+        assert run(env, "start") == 1
+    assert found == [[]]
+
+
+def test_a_stage_registered_while_a_removal_waits_is_changed_only_under_the_lock_of_the_box(
+    env, windows_scm, windows_setup, monkeypatch
+):
+    take = LinkAuthorization._take
+
+    def registered_meanwhile(handle, wait_s):
+        if windows_scm.image is None and Path(handle.name).name == "link.lock":
+            windows_scm.image, windows_scm.name = r'"C:\stage.exe" --stage 0', "Ragon Advisor stage"
+        take(handle, wait_s)
+
+    monkeypatch.setattr(LinkAuthorization, "_take", staticmethod(registered_meanwhile))
+    with LinkAuthorization.lock(env.root) as registered_when_asked:
+        assert not registered_when_asked and _taken(
+            WindowsServiceManager.machine_folder() / "stage.lock"
+        )
+        assert _taken(env.root / "link.lock")
+
+
+def test_who_waited_for_a_lock_file_that_a_wipe_deleted_takes_the_new_one(tmp_path):
+    entered, leave = threading.Event(), threading.Event()
+
+    def waits() -> None:
+        with LinkAuthorization.lock(tmp_path):
+            entered.set()
+            leave.wait(30)
+
+    with LinkAuthorization.lock(tmp_path):
+        thread = threading.Thread(target=waits)
+        thread.start()
+        entered.wait(0.3)
+        (tmp_path / "link.lock").unlink()
+    try:
+        assert entered.wait(30) and _taken(tmp_path / "link.lock")
+    finally:
+        leave.set()
+        thread.join(30)
+
+
+def _open_files() -> list[Path]:
+    """The files that this process has open."""
+    found = []
+    for each in Path("/proc/self/fd").iterdir():
+        with contextlib.suppress(OSError):
+            found.append(each.readlink())
+    return found
+
+
+@pytest.fixture
+def program(monkeypatch) -> Path:
+    """The installed program that sshd starts for a request; it lies in a folder that a wipe deletes."""
+    folder = Path.home() / ".local/share/dreamference/venv"
+    monkeypatch.setattr(sys, "prefix", str(folder))
+    path = folder / "bin/ragon-admin"
+    path.parent.mkdir(parents=True)
+    path.write_text("the program")
+    return path
+
+
+def test_a_wipe_that_windows_refuses_for_an_open_file_succeeds_when_it_is_asked_again(
+    env, watch, program, monkeypatch, capsys
+):
+    """A setup of the profile waits with the lock's file open, so the folder cannot go."""
+    unlink = Path.unlink
+
+    def refuse_open(path, missing_ok=False):
+        if path in _open_files():
+            raise PermissionError(f"{path} is open")
+        unlink(path, missing_ok)
+
+    def delete_all(path, ignore_errors=False):
+        for each in sorted(Path(path).rglob("*"), reverse=True):
+            with contextlib.suppress(OSError):
+                each.rmdir() if each.is_dir() and not each.is_symlink() else refuse_open(each)
+        with contextlib.suppress(OSError):
+            Path(path).rmdir()
+
+    monkeypatch.setattr(Path, "unlink", refuse_open)
+    monkeypatch.setattr(shutil, "rmtree", delete_all)
+    with (env.root / "link.lock").open("a+b"):
+        assert not ENDS["wipe"][0](monkeypatch)
+        assert "not wiped" in capsys.readouterr().out
+        assert PEER_TAG in NodeServe.authorized_keys().read_text(), "the key of the repeat is gone"
+        assert program.is_file() and not (Path.home() / ".ragon").exists()
+    assert ENDS["wipe"][0](monkeypatch)
+    assert PEER_TAG not in NodeServe.authorized_keys().read_text()
+    assert not any((Path.home() / each.removeprefix("~/")).exists() for each in DATA_FOLDERS)
+
+
+def test_a_pairing_that_the_node_does_not_confirm_ends_the_stage_of_the_earlier_one(
+    env, windows_scm, windows_pair
+):
+    NodePairing._drop_unconfirmed("b" * 32)
+    assert windows_scm.running
+    windows_scm.fail = "Stop-Service"
+    NodePairing._drop_unconfirmed(windows_pair["node"])
+    assert windows_scm.running and NodePairing.record_path(windows_pair["node"]).exists()
+    windows_scm.fail = None
+    NodePairing._drop_unconfirmed(windows_pair["node"])
+    assert windows_scm.image is None and not NodePairing.record_path(windows_pair["node"]).exists()
+
+
+def test_an_end_that_does_not_say_whose_it_was_is_finished_by_no_pairing(
+    env, windows_scm, windows_pair, monkeypatch
+):
+    """An older release left it. The peer's name is no proof: it may have been paired again."""
+    _let_in("ssh-ed25519 AAAApeer")
+    windows_scm.image, windows_scm.running = None, False
+    state = AdvisorState.read(env.root)
+    state.half = None
+    state.write(env.root)
+    before = _contents(env.root)
+    done = subprocess.CompletedProcess([], 0, "", "")
+    monkeypatch.setattr(NodePairing, "run", lambda *_, **__: done)
+    assert NodeServe.serve("unpair", PEER_TAG) == 0
+    assert NodePairing.remove("stage-peer")
+    assert _contents(env.root) == before
+    assert run(env, "remove") == 0 and not (env.root / "link.key").exists()
+
+
+class CutOff(BaseException):
+    """The process is gone: nothing after this changes a file or the service manager."""
+
+
+class Steps:
+    """Ends the process after its n-th change of a file or of the service manager."""
+
+    CHANGES = ("create", "delete", "Stop-Service", "Start-Service")
+
+    def __init__(self, monkeypatch, home: Path) -> None:
+        self.home, self.left, self.dead, self.last = home, 0, False, ""
+        self.unlink, self.rename, self.rmtree = Path.unlink, Path.replace, shutil.rmtree
+        self.write, self.private = Path.write_text, SetupSnapshot.write_private
+        self.service = FakeWindowsSCM.run
+        monkeypatch.setattr(Path, "unlink", lambda *a, **k: self._delete(*a, **k))
+        monkeypatch.setattr(Path, "replace", lambda *a: self._step("write", a[1], self.rename, *a))
+        monkeypatch.setattr(Path, "write_text", lambda *a, **k: self._write(*a, **k))
+        monkeypatch.setattr(shutil, "rmtree", self._delete_all)
+        private = staticmethod(lambda *a: self._step("write", a[0], self.private, *a))
+        monkeypatch.setattr(SetupSnapshot, "write_private", private)
+        monkeypatch.setattr(FakeWindowsSCM, "run", lambda *a, **k: self._service(*a, **k))
+
+    def _step(self, name: str, path, act: Callable, *args, **options) -> object:
+        if not (self.left or self.dead) or not Path(path).is_relative_to(self.home):
+            return act(*args, **options)
+        if self.dead:
+            raise CutOff
+        done = act(*args, **options)
+        self.left -= 1
+        if not self.left:
+            self.dead, self.last = True, f"{name} {Path(path).name}"
+            raise CutOff
+        return done
+
+    def _delete(self, path, missing_ok=False):
+        if self.dead or path.exists() or path.is_symlink():
+            return self._step("delete", path, self.unlink, path, missing_ok)
+        return self.unlink(path, missing_ok)
+
+    def _delete_all(self, path, **options):
+        files = sorted(each for each in Path(path).rglob("*") if each.is_file())
+        for each in files[:1]:  # cut off within the folder, too
+            self._step("delete", each, self.unlink, each)
+        return self._step("delete", path, self.rmtree, path, **options)
+
+    def _write(self, path, *args, **options):
+        if path.name.endswith(".tmp"):
+            return self.write(path, *args, **options)
+        return self._step("write", path, self.write, path, *args, **options)
+
+    def _service(self, scm, args, **options):
+        if any(word in " ".join(args) for word in self.CHANGES):
+            return self._step("service", self.home, self.service, scm, args, **options)
+        return self.service(scm, args, **options)
+
+    def run(self, request: Callable[[], bool], cut_after: int) -> bool:
+        """Whether the request was cut off; else it has to succeed."""
+        self.left, self.dead, self.last = cut_after, False, ""
+        try:
+            done = request()
+        except CutOff:
+            done = False
+        self.left, dead, self.dead = 0, self.dead, False
+        assert dead or done
+        return dead
+
+
+class Box:
+    """The files and the stage of this box, to compare and to put back."""
+
+    def __init__(self, env, scm, saved: Path) -> None:
+        self.root, self.scm, self.saved, self.home = env.root, scm, saved, Path.home()
+        self.copy, self.clear = shutil.copytree, shutil.rmtree
+        self.copy(self.home, saved)
+        self.service = (scm.image, scm.name, scm.running, set(scm.grants))
+
+    def restore(self) -> None:
+        self.clear(self.home)
+        self.copy(self.saved, self.home)
+        self.scm.image, self.scm.name, self.scm.running = self.service[:3]
+        self.scm.grants = set(self.service[3])
+
+    def stage(self) -> tuple[object, ...]:
+        """All that another pairing's request may not change."""
+        files = {
+            path: data for path, data in _contents(self.root).items() if path.suffix != ".lock"
+        }
+        return files, self.scm.image, self.scm.running
+
+    def files(self) -> set[str]:
+        names = {
+            str(each.relative_to(self.home)) for each in self.home.rglob("*") if each.is_file()
+        }
+        return {name for name in names if not name.endswith((".lock", ".tmp"))}
+
+    def finished(self) -> dict[str, object]:
+        """What there is of the stage, without what differs from run to run."""
+        path = self.root / "state.json"
+        state = json.loads(path.read_text()) if path.exists() else {}
+        state = {name: state[name] for name in state if name not in ("setup_id", "link")}
+        files = {name for name in self.files() if "dvisor" in name}
+        return {
+            "state": state,
+            "files": files,
+            "service": (self.scm.image is None, self.scm.running),
+        }
+
+
+@pytest.fixture
+def box_for(env, watch, program, windows_setup, tmp_path, monkeypatch) -> Callable[..., tuple]:
+    """Makes the box that a path starts from, and the path's request."""
+
+    def make(path: str, system: str) -> tuple[Box, Callable[[], bool]]:
+        if system == "linux":
+            monkeypatch.setattr(WindowsServiceManager, "here", staticmethod(lambda: False))
+            watch.scm.image, watch.scm.running = None, False
+            (env.root / "link.key").write_text("key")
+            (env.root / "link.bind").write_text("bind")
+        if path == "set up":
+            assert run(env, "remove", "--purge") == 0
+        line = NodePairing.authorized_line(OTHER_KEY, f"node serve-job --key {OTHER_TAG}")
+        with NodeServe.authorized_keys().open("a") as auth:
+            auth.write(line + "\n")
+        box = Box(env, watch.scm, tmp_path / "saved")
+        if path in ENDS:
+            return box, lambda: ENDS[path][0](monkeypatch)
+        argv = windows_setup if path in ("set up", "repair") else path.split()
+        return box, lambda: run(env, *argv) == 0
+
+    return make
+
+
+def _ask_the_others(root: Path) -> None:
+    """The removals of other pairings: of another node, and of a later one with the same node."""
+    asks = OTHER_TAG in NodeServe.authorized_keys().read_text()
+    known = NodePairing.record_path("b" * 32).exists()
+    if asks:  # refused, with the key kept, while nothing proves whose the stage is
+        done = NodeServe.serve("unpair", OTHER_TAG) == 0
+        assert done == (OTHER_TAG not in NodeServe.authorized_keys().read_text())
+    assert NodePairing.remove("bystander") == known
+    if AdvisorState.read(root).ending:
+        later = {**PEER_RECORD, "pairing": "a later one", "wipe_token": "later"}
+        with NodePairing.stage_ended(later, lambda: None):
+            pass
+
+
+def _nobody_can_repeat(path: str, box: Box, whole: set[str]) -> bool:
+    """Whether what a repeat needs is gone; then all that the request is about has to be gone."""
+    if path in ("unpair", "revoke-push", "cluster-leave", "certificate", "wipe"):
+        if PEER_TAG in NodeServe.authorized_keys().read_text():
+            assert (box.home / ".local/share/dreamference/venv/bin/ragon-admin").is_file()
+            return False
+        # Only what carried the request may be left; the stage and the data went before the key.
+        assert all(name.endswith(("wipe-tokens", "ragon-admin")) for name in box.files() - whole)
+        return True
+    if path in OF_THE_PAIRING and not NodePairing.record_path("a" * 32).exists():
+        assert AdvisorState.read(box.root) == AdvisorState() and box.scm.image is None
+        return True  # the minute check does the rest of it
+    return False
+
+
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+@pytest.mark.parametrize(
+    ("path", "system"),
+    [*((path, "windows") for path in [*ENDS, *COMMANDS]), *((path, "linux") for path in ENDS)],
+)
+def test_only_the_same_request_finishes_one_that_was_cut_off(box_for, path, system, monkeypatch):
+    """Cut off after each write and each delete: a repeat finishes it, and no other one touches it."""
+    box, request = box_for(path, system)
+    steps = Steps(monkeypatch, box.home)
+    assert not steps.run(request, 10_000)
+    whole, files = box.finished(), box.files()
+    for number in range(1, 200):
+        box.restore()
+        if not steps.run(request, number):
+            break
+        print(f"cut off after {number}: {steps.last}")  # what a failure is about
+        before = box.stage()
+        _ask_the_others(box.root)
+        assert box.stage() == before
+        if not _nobody_can_repeat(path, box, files):
+            assert request()
+            assert box.finished() == whole
+    assert 1 < number < 199
