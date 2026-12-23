@@ -33,6 +33,10 @@ ragon automations doctor        # why nothing ran
 
 Tasks fire while `ragon web` is running. Without it, run `ragon automations serve`.
 
+On Linux, `ragon automations enable` keeps that loop running as a user service; `--dry-run` shows
+what it would write and run. It is off until `config.toml` has `automations_wave2 = true` under
+`[features]`.
+
 For work that should only happen while you sleep, use [Night Shift](overview.md). If you set up Night
 Shift repeats before and want to see them in Scheduled, run `ragon-admin night migrate`
 (`--undo` reverses it).
