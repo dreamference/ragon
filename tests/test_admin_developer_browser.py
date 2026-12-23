@@ -12,7 +12,6 @@ fetched the pinned V8.
 
 import json
 import os
-import pwd
 import shlex
 import shutil
 import subprocess
@@ -20,6 +19,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from conftest import profile_home
 
 from dreamference.runner.codex_test_runner import NEXTEST_VERSION, TEST_BUILD_DISK_GIB
 from tests.test_accounts_page_browser import NODE, PASSWORD, PLAYWRIGHT_DIR, RAGON
@@ -100,7 +100,7 @@ def node(tmp_path, monkeypatch):
         with (cache / "test-target" / "earlier").open("wb") as earlier:
             earlier.truncate((TEST_BUILD_DISK_GIB + 1) << 30)
         # Verified against the pinned checksums again, whoever fetched it.
-        fetched = Path(pwd.getpwuid(os.getuid()).pw_dir, cache.relative_to(served["home"]))
+        fetched = Path(profile_home(), cache.relative_to(served["home"]))
         if (fetched / "rusty_v8").is_dir():
             shutil.copytree(fetched / "rusty_v8", cache / "rusty_v8")
         yield {**served, "calls": calls}

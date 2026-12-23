@@ -20,6 +20,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from conftest import only_its_user_reads
 
 sys.path.insert(0, str(Path(__file__).parent / "fixtures"))
 from recorded_engine import MODEL, chunks, completion
@@ -58,7 +59,9 @@ class Node(Gate):
     """A gate with an accounts service, which tells the node's level, and named peers."""
 
     def __init__(self, monkeypatch, switched_on=True):
-        self.kept = tempfile.TemporaryDirectory()
+        self.kept = tempfile.TemporaryDirectory(
+            ignore_cleanup_errors=True
+        )  # Windows: databases stay open
         folder = Path(self.kept.name)
         super().__init__(folder / "gate", switched_on)
         (self.state / "runtime").mkdir()
@@ -361,7 +364,7 @@ def test_the_file_names_no_key_and_is_this_users_only(node):
     assert node.ask({**OLD, "x-api-key": key})[0] == 200
     assert node.used(reference)[0] == 1
     path = node.state / "runtime" / model_gate_key_usage.FILE
-    assert path.stat().st_mode & 0o777 == 0o600
+    assert only_its_user_reads(path)
     text = path.read_text(encoding="utf-8")
     assert reference in text and key not in text and node.store._hash(key) not in text
     # The next gate goes on from it.
