@@ -730,9 +730,11 @@ fn ad1_f2_no_hostname_makes_an_address_local_and_no_token_goes_in_clear() {
         let mut b = session_box(&stub);
         b.env.url = Some(format!("http://{host}:{port}"));
         b.env.token = Some("secret".into());
+        // A connection to an address that does not answer would last this long.
+        ample_limits(&mut b);
         let started = Instant::now();
         assert_eq!(hook(&b, Event::PostToolUse, &failing_rollout(3), false), None, "{host}");
-        assert!(started.elapsed() < Duration::from_secs(1), "{host}: refused before any connection");
+        assert!(started.elapsed() < Duration::from_secs(10), "{host}: refused before any connection");
         let log = session_log(&b);
         assert!(log.len() == 1 && log[0].contains("plain http is only for this machine"), "{host}: {log:?}");
     }
@@ -784,6 +786,13 @@ fn ad1_f4_the_records_are_private_hold_no_command_text_and_are_pruned() {
 
 const NO_ANSWER_NOTICE: &str = "The advisor did not answer. Continuing without advice.";
 
+/// For a test whose subject is not how long the wait is: neither limit may end it. The hook starts git
+/// four times before it asks, which took up to 0.83 s on Windows with 32 hooks at once (0.12 s alone).
+fn ample_limits(b: &mut Box_) {
+    b.env.wait = Duration::from_secs(30);
+    b.env.probe_timeout = Duration::from_secs(30);
+}
+
 fn set_limit(b: &mut Box_, setting: &str) {
     b.env.set_time_limit(&setting.parse().unwrap(), Instant::now());
 }
@@ -806,12 +815,14 @@ fn advisor_time_limit_hung_probe_and_completion_let_the_turn_continue() {
     for mode in [Mode::Dead, Mode::Never] {
         let stub = Stub::start(mode, vec![]);
         let mut b = session_box(&stub);
-        b.env.wait = Duration::from_millis(200);
-        b.env.probe_timeout = Duration::from_secs(5);
+        // Longer than the git before the request takes (see `ample_limits`), and far below the probe's
+        // own timeout, so that only the shared limit can end the hung probe in time.
+        ample_limits(&mut b);
+        b.env.wait = Duration::from_secs(4);
         set_limit(&mut b, "[features]\nadvisor_time_limit = true");
         let start = Instant::now();
         assert_notice(hook(&b, Event::Stop, &turn_lines(), false));
-        assert!(start.elapsed() < Duration::from_secs(2), "{mode:?} exceeded the budget");
+        assert!(start.elapsed() < b.env.wait + Duration::from_secs(2), "{mode:?} exceeded the budget");
         assert_eq!(stub.completions(), usize::from(mode == Mode::Never));
         assert_eq!(calls(&b).len(), 1);
     }
@@ -837,6 +848,7 @@ fn advisor_time_limit_absent_pair_reports_only_an_attempted_consult() {
 fn advisor_time_limit_refusal_is_one_notice_without_a_queue_retry() {
     let stub = Stub::start(Mode::Busy, vec![]);
     let mut b = session_box(&stub);
+    ample_limits(&mut b);
     set_limit(&mut b, "[features]\nadvisor_time_limit = true");
     assert_notice(hook(&b, Event::PostToolUse, &failing_rollout(3), false));
     assert_eq!(stub.completions(), 1);
@@ -860,6 +872,7 @@ fn advisor_time_limit_off_and_missing_keep_the_legacy_wait_and_silence() {
 fn advisor_time_limit_keeps_a_complete_answer_before_the_deadline() {
     let stub = Stub::start(Mode::Normal, vec!["incomplete".into(), ADVICE.into()]);
     let mut b = session_box(&stub);
+    ample_limits(&mut b);
     set_limit(&mut b, "[features]\nadvisor_time_limit = true");
     assert!(stuck_ok(&hook(&b, Event::PostToolUse, &failing_rollout(3), false)).contains("src/parser.py:12"));
     assert_eq!(stub.completions(), 2);
