@@ -2,6 +2,7 @@ import { askAnchor, askRow } from "../../ask/anchors";
 import { useEffect, useRef, useState } from "react";
 import { Confirmation, submit } from "../../ActionForm";
 import { Help } from "../../help/Help";
+import { formatAdminNumber } from "../../../i18n";
 import {
   compareNullableNumber,
   compareText,
@@ -23,10 +24,12 @@ import {
   classifyCertificateExpiry,
   formatEpochUtc,
   formatIsoUtc,
+  keyUsageTotal,
   loadKeysInventory,
   type AdminKeyEntry,
   type CertificateEntry,
   type KeysInventorySnapshot,
+  type KeyUsageDay,
   type KeysRegularEntry,
 } from "./keys";
 
@@ -49,6 +52,7 @@ interface UnifiedKeyRow {
   ask?: ReturnType<typeof askRow>;
   lastUse: number | null;
   lastUseLabel: string;
+  usage: KeyUsageDay[];
   statusKind: "active" | "revoked" | "expired";
   expiryStatusLabel: string;
   statusTimestamp: number | null;
@@ -70,6 +74,13 @@ function stateLabel(cert: CertificateEntry): string {
   if (cert.state === "available") return text.stateAvailable;
   if (cert.state === "not_configured") return text.stateNotConfigured;
   return text.stateUnavailable;
+}
+
+/** The latest days of a key's use that its row menu lists. */
+const USAGE_DAYS_LISTED = 7;
+
+function KeyUsage({ use }: { use: Omit<KeyUsageDay, "day"> }) {
+  return <>{text.usage(formatAdminNumber(use.requests), formatAdminNumber(use.inputTokens), formatAdminNumber(use.outputTokens))}</>;
 }
 
 export function KeysInventoryTable({
@@ -129,6 +140,7 @@ export function KeysInventoryTable({
         scopeLabel: text.scopeUserApi,
         lastUse: entry.lastUse,
         lastUseLabel: formatEpochUtc(entry.lastUse, text.neverUsed),
+        usage: entry.usage ?? [],
         statusKind: isActive ? "active" : "revoked",
         expiryStatusLabel,
         statusTimestamp: entry.revokedAt,
@@ -161,6 +173,7 @@ export function KeysInventoryTable({
           : text.scopeAdminApi,
         lastUse: entry.lastUse,
         lastUseLabel: formatEpochUtc(entry.lastUse, text.neverUsed),
+        usage: [],
         statusKind: isExpired ? "expired" : "active",
         expiryStatusLabel,
         statusTimestamp: entry.expires,
@@ -173,6 +186,8 @@ export function KeysInventoryTable({
     }
   }
 
+  // A node that counts no use has no such column.
+  const counted = rows.some(row => row.usage.length > 0);
   const needle = search.trim().toLowerCase();
   const filtered = rows.filter(row => {
     if (scopeFilter !== "all" && row.kind !== scopeFilter) return false;
@@ -262,6 +277,7 @@ export function KeysInventoryTable({
             onSort={col => { setSort(prev => nextSort(prev, col)); setPage(1); }} controlPrefix="keys" />
           <SortHeader column="lastUse" label={text.colLastUse} sort={sort}
             onSort={col => { setSort(prev => nextSort(prev, col)); setPage(1); }} controlPrefix="keys" />
+          {counted && <th scope="col">{text.colUsage}</th>}
           <SortHeader column="status" label={text.colExpiryStatus} sort={sort}
             onSort={col => { setSort(prev => nextSort(prev, col)); setPage(1); }} controlPrefix="keys" />
           <th scope="col">{text.colActions}</th>
@@ -272,12 +288,16 @@ export function KeysInventoryTable({
             <td>{row.owner}</td>
             <td>{row.scopeLabel}</td>
             <td>{row.lastUseLabel}</td>
+            {counted && <td>{row.usage.length > 0 && <KeyUsage use={keyUsageTotal(row.usage)} />}</td>}
             <td>{row.expiryStatusLabel}</td>
             <td>
               <details className="admin-row-menu" data-admin-control={`keys.row-menu.${row.id}`}>
                 <summary aria-label={text.rowMenuAria(row.name, row.owner)}>{text.rowMenuLabel}</summary>
                 <div>
                   {row.created !== null && <p>{text.createdDetail(formatEpochUtc(row.created, text.neverUsed))}</p>}
+                  {row.usage.length > 0 && <ul aria-label={text.usageByDay}>
+                    {row.usage.slice(-USAGE_DAYS_LISTED).map(day => <li key={day.day}>{day.day} · <KeyUsage use={day} /></li>)}
+                  </ul>}
                   {row.canRevoke ? (
                     <button
                       {...row.ask}
