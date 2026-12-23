@@ -170,8 +170,9 @@ async fn accounts(users: Arc<Mutex<HashMap<String, Value>>>) -> String {
                     Some(_) if head.contains(" /ragon/v1/nodes/pairing/") && users.lock().unwrap().contains_key(PAIRING_OFF) => {
                         ("404 Not Found", json!({ "error": { "code": "unknown_url", "message": "Node pairing requests are unavailable." } }).to_string())
                     }
+                    Some(_) if head.contains(" /ragon/v1/nodes/pairing/") && users.lock().unwrap().contains_key(PAIRING_BROKEN) => ("200 OK", "{}".to_string()),
                     Some(_) if head.starts_with("GET /ragon/v1/nodes/pairing/requests ") => {
-                        let row = json!({ "id": PAIRING_ID, "node_id": "attic", "code": "ABCD-EFGH-JKMN-PQRS", "expires": 1600 });
+                        let row = json!({ "id": PAIRING_ID, "node_id": "attic", "code": "ABCD-EFGH-JKMN-PQRS", "expires": 1600.75 });
                         ("200 OK", json!({ "requests": [row], "overflow": true }).to_string())
                     }
                     Some(_) if head.starts_with("POST /ragon/v1/nodes/pairing/approve ") => {
@@ -653,6 +654,7 @@ async fn with_no_job_store_connected_every_job_route_says_not_available_yet() {
 
 const PAIRING_ID: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const PAIRING_OFF: &str = "pairing-off";
+const PAIRING_BROKEN: &str = "pairing-broken";
 
 #[tokio::test]
 async fn an_admin_reads_and_approves_node_pairing_requests_on_the_primary() {
@@ -684,11 +686,19 @@ async fn an_admin_reads_and_approves_node_pairing_requests_on_the_primary() {
     }
     let member = Spec::get(&format!("v1/nodes/{N2}/pairing-requests"));
     assert_eq!(send(&env, &member).await.0, StatusCode::FORBIDDEN);
-    // The switch off: both routes say so as the service does.
+    // A queue that could not be read is a failed line. The switch off: both routes say so as the
+    // service does, the dashboard's read leaves no line and a refused approval keeps its own.
+    let lines = || env.audit.0.lock().unwrap().iter().map(|line| (line["action"].clone(), line["result"].clone())).collect::<Vec<_>>();
+    let before = lines();
+    env.users.lock().unwrap().insert(PAIRING_BROKEN.into(), json!({}));
+    assert_eq!(send(&env, &Spec::get(&queue)).await.0, StatusCode::BAD_GATEWAY);
+    assert_eq!(lines()[before.len()..], [(json!("pairingRequests"), json!("failed"))]);
     env.users.lock().unwrap().insert(PAIRING_OFF.into(), json!({}));
-    for spec in [Spec::get(&queue), approve] {
+    for (spec, added) in [(Spec::get(&queue), vec![]), (approve, vec![(json!("approvePairing"), json!("failed"))])] {
+        let before = lines();
         let (status, body) = send(&env, &spec).await;
         assert_eq!((status, &json_of(&body)["error"]["code"]), (StatusCode::NOT_FOUND, &json!("unknown_url")), "{body}");
+        assert_eq!(lines()[before.len()..], added);
     }
 }
 
