@@ -34,12 +34,13 @@ test(`packaged Admin opens the primary after ${mode}`, async ({ playwright }) =>
   try {
     app = await launchOverCdp(exe, env, 60_000, home => {
       welcomed(home);
-      if (mode === "local") {
+      if (mode === "local" || mode === "loopback") {
+        // The app runs on the node itself: over loopback HTTP the launcher knows the node by this machine's own id.
         const config = path.join(home, ".config", "dreamference");
         fs.mkdirSync(config, { recursive: true });
         const source = path.join(localHome!, ".config", "dreamference");
         expect(fs.readFileSync(path.join(source, "node-id"), "utf8").trim()).toBe(nodeId);
-        for (const file of ["node-id", "config.toml"]) {
+        for (const file of mode === "local" ? ["node-id", "config.toml"] : ["node-id"]) {
           fs.copyFileSync(path.join(source, file), path.join(config, file));
         }
       }
