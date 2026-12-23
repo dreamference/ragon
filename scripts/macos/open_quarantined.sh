@@ -4,8 +4,10 @@
 #   scripts/macos/open_quarantined.sh <dmg> refused|opens
 #
 # opens:   Gatekeeper accepts the marked app and its audit session passes (a notarised build).
-# refused: Gatekeeper refuses it and it does not start; the same copy without the mark must start, so
-#          the mark, and nothing else, is what stopped it (an ad-hoc signed build).
+# refused: Gatekeeper refuses it and opening it starts nothing; the same copy without the mark must
+#          start, so the mark, and nothing else, is what stopped it (an ad-hoc signed build).
+# "Opening" is `open`, a double click's path: macOS runs a marked app's binary when it is started by
+# its path, so only this launch shows what a person with a downloaded dmg meets.
 set -euo pipefail
 
 usage="Usage: open_quarantined.sh <dmg> refused|opens"
@@ -35,23 +37,43 @@ ditto "$mount/Ragon.app" "$app"
 xattr -r -w com.apple.quarantine "$mark" "$app"
 echo "mark on the app: $(xattr -p com.apple.quarantine "$app/Contents/MacOS/Ragon")"
 
+# Whether opening the app as a double click does starts it. What started is stopped again.
+opens_from_finder() {
+    local pids=""
+    open -n "$app" 2>&1 || true
+    for _ in $(seq 1 "${OPEN_WAIT_S:-30}"); do
+        # A marked app that does run is moved first, so the folder is not part of the pattern.
+        pids="$(pgrep -f 'Ragon.app/Contents/MacOS/Ragon')" && break
+        sleep 1
+    done
+    [[ -n "$pids" ]] || return 1
+    # shellcheck disable=SC2086
+    kill -9 $pids 2>/dev/null || true
+    sleep 2
+}
+# The app's audit session. Its own ::error:: lines are a result here, not this step's failure.
+session() {
+    local status=0
+    BUNDLED=true "$here/audit_session.sh" "$app" > "$work/session.log" 2>&1 || status=$?
+    sed 's/^::/  ::/' "$work/session.log"
+    return "$status"
+}
+
 accepted=true
 "$here/assess_app.sh" "$app" 2>&1 || accepted=false
 echo "Gatekeeper accepts the marked app: $accepted"
-status=0
-BUNDLED=true "$here/audit_session.sh" "$app" > "$work/session.log" 2>&1 || status=$?
-# The app's own ::error:: lines are a result here, not this step's failure.
-sed 's/^::/  ::/' "$work/session.log"
 
 if [[ "$expected" == opens ]]; then
     [[ "$accepted" == true ]] || fail "Gatekeeper refuses the app of a downloaded dmg"
+    status=0
+    session || status=$?
     [[ "$status" -eq 0 ]] || fail "the app of a downloaded dmg did not open (exit $status)"
     echo "The downloaded app opens."
     exit 0
 fi
 [[ "$accepted" == false ]] || fail "Gatekeeper accepted an app that is not notarised"
-grep -q "the bundled ragon ran: false" "$work/session.log" || fail "a marked app that is not notarised opened"
-[[ "$status" -ne 0 ]] || fail "a marked app that is not notarised opened"
+! opens_from_finder || fail "a marked app that is not notarised opened"
 xattr -dr com.apple.quarantine "$app"
-BUNDLED=true "$here/audit_session.sh" "$app" || fail "the app does not start without the mark either: the refusal proves nothing"
+opens_from_finder || fail "the app does not open without the mark either: the refusal proves nothing"
+session || fail "the app does not start without the mark either: the refusal proves nothing"
 echo "The downloaded app is refused, and only for its mark."
