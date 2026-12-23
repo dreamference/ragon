@@ -503,10 +503,8 @@ class CodexBrandedBuilder:
             required.append(str(Path(INSTALL_DIR) / "bin" / AUTOMATIONS_RUNNER_BIN_NAME))
         if BUILDS_AUTOMATIONS_CLI:
             required.append(str(Path(INSTALL_DIR) / "bin" / AUTOMATIONS_CLI_BIN_NAME))
-        if BUILDS_RESCUE:
-            required.append(str(Path(INSTALL_DIR) / "bin" / (RESCUE_BIN_NAME + EXE_SUFFIX)))
-        if BUILDS_EXPORT:
-            required.append(str(Path(INSTALL_DIR) / "bin" / (EXPORT_BIN_NAME + EXE_SUFFIX)))
+        extras = ((BUILDS_RESCUE, RESCUE_BIN_NAME), (BUILDS_EXPORT, EXPORT_BIN_NAME))
+        required += [str(Path(INSTALL_DIR, "bin", name + EXE_SUFFIX)) for on, name in extras if on]
         return all(Path(path).is_file() and os.access(path, os.X_OK) for path in required)
 
     @classmethod
