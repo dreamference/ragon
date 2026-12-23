@@ -266,6 +266,11 @@ class NodeSettings:
         cls._write({"auth": None, "primary": node_id})
 
     @classmethod
+    def clear_pinned_primary(cls) -> None:
+        """Ends following a primary, without making this machine one: it is a node that is not paired."""
+        cls._write({"primary": None})
+
+    @classmethod
     def features(cls) -> dict[str, bool]:
         """List the node's opt-in features from the user configuration."""
         from dreamference.config.config_path_resolver import ConfigPathResolver

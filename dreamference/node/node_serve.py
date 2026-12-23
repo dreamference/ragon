@@ -49,7 +49,8 @@ MODEL_KEY: Final[re.Pattern] = re.compile(r"[a-z0-9][a-z0-9._-]{1,80}")
 REFUSAL: Final[str] = (
     "ragon-admin node serve-job: this key may only ask for Ragon node operations "
     "(info, status, monitor-status, start, stop, set-model <key>, first-model <key>, model-receive <key>, "
-    "adapter-receive, certificate-read, certificate-install, unpair, wipe <token>, jobs, night tasks and the forge's)."
+    "adapter-receive, certificate-read, certificate-install, "
+    "cluster-leave, unpair, wipe <token>, jobs, night tasks and the forge's)."
 )
 
 # A size or an offset in a request: ASCII digits that int() takes (str.isdigit also passes "²").
@@ -72,6 +73,8 @@ SET_MODEL_OPERATION: Final[str] = "set-model"
 FIRST_MODEL_OPERATION: Final[str] = "first-model"
 UNPAIR_OPERATION: Final[str] = "unpair"
 WIPE_OPERATION: Final[str] = "wipe"
+# The primary removed this node (node_leave.py): the cluster's secrets go, the owner's data stays.
+LEAVE_OPERATION: Final[str] = "cluster-leave"
 MODEL_SYNC_VERSION: Final[str] = "model-sync-version"
 MODEL_SYNC_RECEIVE: Final[str] = "model-sync-v2"
 MODEL_RECEIVE_OPERATION: Final[str] = "model-receive"
@@ -468,6 +471,18 @@ class NodeServe:
         return code
 
     @classmethod
+    def removal(cls, operation: str, key_tag: str) -> int:
+        """Answers the primary that removes this node; what allows it comes on standard input.
+
+        Never in the argument list, which other users of the machine can read (spec §10.5).
+        """
+        from dreamference.node.node_leave import NodeLeave
+
+        if operation == WIPE_OPERATION:
+            return cls.wipe(sys.stdin.readline().strip(), key_tag)
+        return NodeLeave.serve(sys.stdin, key_tag)
+
+    @classmethod
     def node_operation(
         cls, operation: str, arguments: list[str], key_tag: str | None
     ) -> int | None:
@@ -488,9 +503,8 @@ class NodeServe:
             return 0
         if operation == SET_MODEL_OPERATION and len(arguments) == 1:
             return cls.set_model(arguments[0])
-        if operation == WIPE_OPERATION and not arguments:
-            # The token comes on standard input, never in the argument list (spec §10.5).
-            return cls.wipe(sys.stdin.readline().strip(), key_tag or "")
+        if operation in (WIPE_OPERATION, LEAVE_OPERATION) and not arguments:
+            return cls.removal(operation, key_tag or "")
         if operation == UNPAIR_OPERATION and not arguments:
             try:
                 removed = cls.unauthorize(key_tag or "")
