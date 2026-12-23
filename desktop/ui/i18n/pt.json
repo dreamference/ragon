@@ -1436,6 +1436,7 @@
   "admin.shell.en.idleUnlockAction": "Desbloquear Admin",
   "admin.shell.en.idleUnlocking": "Desbloqueando…",
   "admin.shell.en.idleUnlockFailed": "A senha não foi aceita.",
+  "admin.shell.en.companyAccount": "O Admin ainda não abre no aplicativo para contas corporativas.",
   "admin.shell.unavailableArea.title": "Área indisponível",
   "admin.shell.unavailableArea.offline": "O nó selecionado está offline.",
   "admin.shell.unavailableArea.reconnect": "Coloque o nó online novamente ou selecione outro destino para continuar.",

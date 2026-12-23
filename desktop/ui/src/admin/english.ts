@@ -365,6 +365,7 @@ export const en = localized({
   idleUnlockAction: "Unlock Admin",
   idleUnlocking: "Unlocking…",
   idleUnlockFailed: "The password was not accepted.",
+  companyAccount: "Admin does not open in the app for company accounts yet.",
 });
 
 export const unavailableArea = localized({

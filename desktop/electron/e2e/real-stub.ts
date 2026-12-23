@@ -79,6 +79,12 @@ export function shellCallItem(request: Record<string, unknown>, option: ShellCal
 
 const sse = (events: { type: string }[]): string => events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join("");
 
+/** The text of every user message in a request, oldest first. */
+export function userTexts(request: Record<string, unknown>): string[] {
+  const input = (request.input ?? []) as { role?: string; content?: { text?: string }[] }[];
+  return input.filter((item) => item.role === "user").map((item) => (item.content ?? []).map((part) => part.text ?? "").join(""));
+}
+
 /** The last output a tool call of this turn gave back, as text ("" before one did). */
 export function lastCallOutput(request: Record<string, unknown>): string {
   if (!hasCallOutput(request)) return "";

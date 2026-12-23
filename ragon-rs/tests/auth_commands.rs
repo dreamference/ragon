@@ -933,13 +933,14 @@ async fn status_json_of_a_node_without_accounts_says_so() {
 /// table in every language. It must be the table itself; `RAGON_WRITE_FIXTURES=1` rewrites it.
 #[test]
 fn the_desktop_text_fixture_is_the_string_table() {
-    let mut table = serde_json::Map::new();
+    // Sorted maps: a build of the whole workspace makes serde_json's own keep the insertion order.
+    let mut table = std::collections::BTreeMap::new();
     for lang in Lang::ALL {
-        let text: serde_json::Map<String, Value> =
-            Key::ALL.iter().map(|key| (format!("{key:?}"), Value::String(strings::text(lang, *key).to_string()))).collect();
-        table.insert(lang.code().to_string(), Value::Object(text));
+        let text: std::collections::BTreeMap<String, String> =
+            Key::ALL.iter().map(|key| (format!("{key:?}"), strings::text(lang, *key).to_string())).collect();
+        table.insert(lang.code().to_string(), text);
     }
-    let want = serde_json::to_string_pretty(&Value::Object(table)).unwrap() + "\n";
+    let want = serde_json::to_string_pretty(&table).unwrap() + "\n";
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/account-text.json");
     if std::env::var_os("RAGON_WRITE_FIXTURES").is_some() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();

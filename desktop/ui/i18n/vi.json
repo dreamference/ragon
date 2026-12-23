@@ -1436,6 +1436,7 @@
   "admin.shell.en.idleUnlockAction": "Mở khóa Admin",
   "admin.shell.en.idleUnlocking": "Đang mở khóa…",
   "admin.shell.en.idleUnlockFailed": "Mật khẩu không được chấp nhận.",
+  "admin.shell.en.companyAccount": "Admin chưa mở được trong ứng dụng đối với tài khoản công ty.",
   "admin.shell.unavailableArea.title": "Khu vực không khả dụng",
   "admin.shell.unavailableArea.offline": "Nút đã chọn đang ngoại tuyến.",
   "admin.shell.unavailableArea.reconnect": "Hãy đưa nút trực tuyến trở lại hoặc chọn mục tiêu khác để tiếp tục.",

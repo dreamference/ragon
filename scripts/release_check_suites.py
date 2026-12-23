@@ -15,9 +15,14 @@ from the environment of the real node it runs on), runs the suite, and fails whe
 Candidate: RAGON_CANDIDATE_VERSION names the release under test; the binaries RAGON_CONFORM_RAGON,
 RAGON_T9_BINARY and RAGON_E2E_RAGON must print it from `--version` (the workflow unpacks them from the build's artifacts).
 
-Arming (all on the node): RAGON_CONFORM_RAGON, RAGON_T9_BINARY, RAGON_E2E_RAGON and RAGON_TEST_MAKENSIS name built
-files, and RAGON_CONFORM_CODEX an unmodified codex of the pinned tag; RAGON_SIDECAR_LIVE names the platform (RAGON_SIDECAR_LIVE_SEARCH_OK=1 permits its searches), RAGON_SIDECAR_WEB_URL and RAGON_SIDECAR_FORGE_SSH the
-live node's web port and forge ssh port; RAGON_VOICE_COOKIE is the paired cookie of the speech cases.
+Arming (all on the node; .github/scripts/release_check_machine.sh sets a machine up): RAGON_CONFORM_RAGON,
+RAGON_T9_BINARY, RAGON_E2E_RAGON and RAGON_TEST_MAKENSIS name built files; RAGON_CONFORM_CODEX names the unmodified
+Codex of the pinned release, the reference remote-conform compares with, and RAGON_CONFORM_HERMETIC_PRIMARY=1 says
+the machine is a primary of its own that sees no other node (without the two, most of remote-conform skips);
+RAGON_SIDECAR_LIVE names the platform (RAGON_SIDECAR_LIVE_SEARCH_OK=1 permits its searches), RAGON_SIDECAR_WEB_URL and RAGON_SIDECAR_FORGE_SSH the
+live node's web port and forge ssh port; RAGON_IMAGE_SECRET is the node's image-search credential,
+RAGON_SIDECAR_ON_NODE=1 says the run is on that node, and
+RAGON_SIDECAR_PIDS maps each sidecar to its listener's PID (tests/data/sidecar_conformance/README.md).
 RAGON_E2E_PLAYWRIGHT_DIR is a node-provided switch (the directory holding the browser test runner's node_modules).
 RAGON_REMOTE_REACHABILITY_BIN_DIR holds the pinned NetBird client and server extracted by the workflow.
 RAGON_KEYCLOAK_CONTAINER_TESTS and RAGON_FORGE_CONTAINER_TESTS are set here.
@@ -58,7 +63,11 @@ class Suite:
 LIVE_IMAGE_SKIP = "its cases run on fixture upstreams only"
 
 SUITES: tuple[Suite, ...] = (
-    Suite("remote-conform", ("tests/test_remote_conform_t*.py",), needs=("RAGON_CONFORM_RAGON",)),
+    Suite(
+        "remote-conform",
+        ("tests/test_remote_conform_t*.py",),
+        needs=("RAGON_CONFORM_RAGON", "RAGON_CONFORM_CODEX", "RAGON_CONFORM_HERMETIC_PRIMARY"),
+    ),
     Suite(
         "remote-reachability",
         ("tests/test_remote_reachability_live.py",),
@@ -71,10 +80,12 @@ SUITES: tuple[Suite, ...] = (
         ("tests/test_sidecar_conformance.py", "tests/test_sidecar_conformance_web.py"),
         needs=(
             "RAGON_SIDECAR_LIVE",
+            "RAGON_SIDECAR_ON_NODE",
             "RAGON_SIDECAR_LIVE_SEARCH_OK",
             "RAGON_SIDECAR_WEB_URL",
             "RAGON_SIDECAR_FORGE_SSH",
-            "RAGON_VOICE_COOKIE",
+            "RAGON_IMAGE_SECRET",
+            "RAGON_SIDECAR_PIDS",
         ),
         allowed_skips=(LIVE_IMAGE_SKIP,),
     ),
