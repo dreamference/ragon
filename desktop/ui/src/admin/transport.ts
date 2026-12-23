@@ -131,6 +131,8 @@ export async function webSession(): Promise<Session | "refused" | null> {
 export type Inputs = Record<string, string | boolean | number | File | string[] | Record<string, number | boolean>>;
 export interface NodeInfo {
   publicCertificateWarning?: string;
+  /** The internet page's name while it is on (PW-54). */
+  publicPage?: string;
   id: string;
   name: string;
   state: "online" | "offline" | "unknown";

@@ -56,6 +56,7 @@
   "admin.shell.en.primary": "主节点",
   "admin.shell.en.member": "成员",
   "admin.shell.en.preview": "正在使用示例节点进行预览。操作仅更改示例数据。",
+  "admin.shell.en.publicPage": "此节点的页面已在互联网上开放，地址为 {name}。任何知道或猜到该地址和密码的人都可以访问登录页面、聊天和工作会话、管理页面以及完全访问权限。要关闭它，请在主节点上运行 {command}。",
   "admin.shell.en.unavailable": "此节点在该区域中没有任何可用操作。",
   "admin.shell.en.away": "此节点已离线。",
   "admin.shell.en.copied": "已复制",

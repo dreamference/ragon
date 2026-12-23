@@ -56,6 +56,7 @@
   "admin.shell.en.primary": "Primário",
   "admin.shell.en.member": "Membro",
   "admin.shell.en.preview": "Pré-visualização com nós de exemplo. As ações apenas alteram dados de exemplo.",
+  "admin.shell.en.publicPage": "A página deste nó está na internet em {name}. Qualquer pessoa que saiba ou adivinhe o endereço e uma senha pode chegar à página de login, às conversas de chat e de trabalho, às páginas de administração e ao acesso total. Para fechá-la, execute {command} no nó principal.",
   "admin.shell.en.unavailable": "Este nó não oferece ações nesta área.",
   "admin.shell.en.away": "Este nó está offline.",
   "admin.shell.en.copied": "Copiado",

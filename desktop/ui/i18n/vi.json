@@ -56,6 +56,7 @@
   "admin.shell.en.primary": "Chính",
   "admin.shell.en.member": "Thành viên",
   "admin.shell.en.preview": "Xem trước bằng các nút mẫu. Các thao tác chỉ thay đổi dữ liệu mẫu.",
+  "admin.shell.en.publicPage": "Trang của nút này đang mở trên internet tại {name}. Bất kỳ ai biết hoặc đoán được địa chỉ và một mật khẩu đều có thể vào trang đăng nhập, các luồng trò chuyện và công việc, các trang quản trị và Full Access. Để đóng, hãy chạy {command} trên nút chính.",
   "admin.shell.en.unavailable": "Nút này không có thao tác nào trong khu vực này.",
   "admin.shell.en.away": "Nút này đang ngoại tuyến.",
   "admin.shell.en.copied": "Đã sao chép",

@@ -56,6 +56,7 @@
   "admin.shell.en.primary": "Utama",
   "admin.shell.en.member": "Anggota",
   "admin.shell.en.preview": "Pratinjau dengan node sampel. Aksi hanya mengubah data sampel.",
+  "admin.shell.en.publicPage": "Halaman node ini ada di internet di {name}. Siapa pun yang mengetahui atau menebak alamat dan kata sandi dapat membuka halaman masuk, utas obrolan dan kerja, halaman administrasi, dan Full Access. Untuk menutupnya, jalankan {command} di node utama.",
   "admin.shell.en.unavailable": "Node ini tidak menawarkan aksi di area ini.",
   "admin.shell.en.away": "Node ini sedang offline.",
   "admin.shell.en.copied": "Disalin",

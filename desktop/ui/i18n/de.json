@@ -56,6 +56,7 @@
   "admin.shell.en.primary": "Primär",
   "admin.shell.en.member": "Mitglied",
   "admin.shell.en.preview": "Vorschau mit Beispieldaten. Aktionen ändern nur Beispieldaten.",
+  "admin.shell.en.publicPage": "Die Seite dieses Knotens ist unter {name} im Internet erreichbar. Wer die Adresse und ein Passwort kennt oder errät, erreicht die Anmeldeseite, die Chat- und Arbeitsverläufe, die Verwaltungsseiten und den vollen Zugriff. Zum Schließen auf dem primären Knoten {command} ausführen.",
   "admin.shell.en.unavailable": "Dieser Knoten bietet in diesem Bereich keine Aktionen an.",
   "admin.shell.en.away": "Dieser Knoten ist offline.",
   "admin.shell.en.copied": "Kopiert",
