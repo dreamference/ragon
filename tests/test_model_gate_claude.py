@@ -41,14 +41,14 @@ CASES = Path(__file__).parent / "fixtures" / "gate_ca0"
 class Gate:
     """A running gate, its state folder and the engine behind it."""
 
-    def __init__(self, state, claude_api=True):
+    def __init__(self, state, claude_api=True, tls_dir=None):
         self.engine = RecordedEngine().start()
         self.state = state
         self.switch(claude_api)
         self.lines = []
         self.loop = asyncio.new_event_loop()
         self.service = ModelGateService(
-            ("127.0.0.1", 0), ("127.0.0.1", self.engine.port), str(state)
+            ("127.0.0.1", 0), ("127.0.0.1", self.engine.port), str(state), tls_dir=tls_dir
         )
         # The key is known without an accounts service: its answer is kept, and never too old.
         user = {"name": "t-test", "sub": "u-test", "claims": None}

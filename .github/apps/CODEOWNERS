@@ -877,6 +877,7 @@
 /scripts/cloud_proof/                           @dreamference/nodes @dreamference/security
 /scripts/router_proof/                          @dreamference/nodes
 /scripts/remote_conformance.py                   @dreamference/nodes @dreamference/security
+/scripts/claude_conformance_node.py               @dreamference/nodes @dreamference/models
 /tests/test_remote_conformance.py               @dreamference/nodes @dreamference/security
 /scripts/remote_acceptance/public-certificate-pebble.sh @dreamference/nodes @dreamference/security @dreamference/quality
 
@@ -1368,6 +1369,7 @@
 /tests/test_gate_claude_sessions.py              @dreamference/nodes @dreamference/models
 /tests/claude_api/                               @dreamference/nodes @dreamference/models
 /tests/test_claude_conformance.py                @dreamference/nodes @dreamference/models
+/tests/test_claude_conformance_node.py           @dreamference/nodes @dreamference/models
 /ragon-rs/signal/tests/migrate_command.rs         @dreamference/messengers
 /scripts/qa/web_browser_e2e_panes_drive.mjs     @dreamference/quality
 /scripts/qa/web_browser_e2e_redeem.py           @dreamference/quality
