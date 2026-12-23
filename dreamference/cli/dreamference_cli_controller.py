@@ -231,6 +231,7 @@ _ARG_TEST: Final[str] = "test"
 _ARG_VOICE: Final[str] = "voice"
 _ARG_WEB: Final[str] = "web"
 _ARG_PUBLIC: Final[str] = "public"
+_ARG_NAME: Final[str] = "name"
 _SLOT_BUSY_FRACTION: Final[float] = 0.5
 _HTTP_OK: Final[int] = 200
 _MIN_FENCE_PARTS: Final[int] = 2
@@ -1275,6 +1276,7 @@ class DreamferenceCLIController:
         from dreamference.remote.remote_public_setup import RemotePublicSetup
         from dreamference.remote.remote_public_web_admin import PublicWebAdmin
         from dreamference.remote.remote_public_web_enable import PublicWebEnable
+        from dreamference.remote.remote_public_web_name import PublicWebName
         from dreamference.remote.remote_public_web_switch import PublicWebSwitch
 
         actions = {
@@ -1289,6 +1291,12 @@ class DreamferenceCLIController:
             "schedule-renewal": lambda: PublicWebAdmin().schedule(),
             "deny": lambda: PublicWebAdmin().deny(args.user),
             "allow": lambda: PublicWebAdmin().allow(args.user),
+            _ARG_NAME: lambda: PublicWebName.run(
+                args.name_command,
+                getattr(args, "name", None),
+                getattr(args, "address", None),
+                args.service,
+            ),
         }
         action = actions.get(getattr(args, "public_command", None) or "")
         if action is None:
@@ -3646,6 +3654,7 @@ class DreamferenceCLIController:
             web_public_subparsers.add_parser(bar, help=said).add_argument(
                 "user", help="The account name"
             )
+        cls._add_public_name_parser(web_public_subparsers)
         cloud_parser = cls._add_cloud_parser(subparsers)
 
         # Kept on the parser so run_cli can print a group's help when no subcommand is given.
@@ -3688,6 +3697,40 @@ class DreamferenceCLIController:
             advisor_setup_parser.add_argument("--service-executable", help=argparse.SUPPRESS)
             for verb in ("start", "stop", "restart"):
                 advisor_subparsers.add_parser(verb)
+
+    @classmethod
+    def _add_public_name_parser(
+        cls,
+        subparsers: "argparse._SubParsersAction[argparse.ArgumentParser]",
+    ) -> None:
+        """Add `ragon-admin web public name claim|update|release` (PUBLIC_WEB PW-17).
+
+        Args:
+            subparsers: The `web public` subparsers action.
+        """
+        name_parser = subparsers.add_parser(
+            _ARG_NAME,
+            help="A name under the project's domain (off by default: `[features] public_names`)",
+        )
+        verbs = name_parser.add_subparsers(dest="name_command", required=True)
+        claim = verbs.add_parser("claim", help="Claim a name for the relay box; names are public")
+        claim.add_argument("name", help="3 to 32 letters, digits and hyphens")
+        update = verbs.add_parser(
+            "update", help="Tell the name service the relay box's new address"
+        )
+        release = verbs.add_parser(
+            "release", help="Give the name back, or give up a claim that was never answered"
+        )
+        for verb_parser in (claim, update):
+            verb_parser.add_argument(
+                "--address", required=True, help="The relay box's public IP address"
+            )
+        for verb_parser in (claim, update, release):
+            verb_parser.add_argument(
+                "--service",
+                default=None,
+                help="The name service's https address (`RAGON_NAME_SERVICE` by default)",
+            )
 
     @classmethod
     def _add_cloud_parser(
