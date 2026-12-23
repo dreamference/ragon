@@ -62,8 +62,21 @@
       : "";
   }
 
+  // Writes the stored account as one step with the other tabs' writes (device-session.js).
+  function exclusive(run) {
+    return window.ragonDeviceSession ? window.ragonDeviceSession.exclusive(run) : Promise.resolve(run());
+  }
+
+  function forgetAccount() {
+    localStorage.removeItem(TOKEN);
+    localStorage.removeItem(REFRESH);
+  }
+
+  // The token the last request went out with: a refusal of it ends no newer sign-in of another tab.
+  var sentToken = null;
   function authHeaders() {
-    return { Authorization: "Bearer " + (localStorage.getItem(TOKEN) || "") };
+    sentToken = localStorage.getItem(TOKEN);
+    return { Authorization: "Bearer " + (sentToken || "") };
   }
 
   function parseJson(text) {
@@ -328,7 +341,7 @@
     me = null;
     currentSessions = [];
     closeRevokeAllDialog();
-    localStorage.removeItem(TOKEN);
+    exclusive(function () { if (localStorage.getItem(TOKEN) === sentToken) localStorage.removeItem(TOKEN); });
     $("signed-in").hidden = true;
     $("signin").hidden = false;
     say(TEXT.signInPrompt, false);
@@ -410,9 +423,10 @@
         say(refusal(r.data, t("access.js.signInFailed", "Sign in failed.")), true);
         return null;
       }
-      localStorage.setItem(TOKEN, r.data.access_token);
-      if (r.data.refresh_token) localStorage.setItem(REFRESH, r.data.refresh_token);
-      return refresh();
+      return exclusive(function () {
+        localStorage.setItem(TOKEN, r.data.access_token);
+        if (r.data.refresh_token) localStorage.setItem(REFRESH, r.data.refresh_token);
+      }).then(refresh);
     }).catch(function (e) { say(e.message, true); });
   });
 
@@ -420,16 +434,13 @@
     if (window.ragonDeviceSession && window.ragonDeviceSession.active()) {
       fetch(V1 + "/access/session", { method: "DELETE", headers: authHeaders() }).then(function (response) {
         if (!response.ok) throw new Error(t("access.js.requestFailedPlain", "Request failed."));
-        window.ragonDeviceSession.clear();
-        location.replace("/");
+        return exclusive(window.ragonDeviceSession.clear).then(function () { location.replace("/"); });
       }).catch(function (error) { say(error.message, true); });
       return;
     }
     var refresh_token = localStorage.getItem(REFRESH);
     var done = function () {
-      localStorage.removeItem(TOKEN);
-      localStorage.removeItem(REFRESH);
-      location.reload();
+      return exclusive(forgetAccount).then(function () { location.reload(); });
     };
     if (!refresh_token) return done();
     fetch(V1 + "/account:sign-out", {
@@ -516,9 +527,7 @@
     api("DELETE", V1 + "/account", undefined, {
       "Admin-Confirm-Target": me.username
     }).then(function () {
-      localStorage.removeItem(TOKEN);
-      localStorage.removeItem(REFRESH);
-      location.reload();
+      return exclusive(forgetAccount).then(function () { location.reload(); });
     }, function (e) { say(e.message, true); });
   });
 

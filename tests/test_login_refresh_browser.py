@@ -34,7 +34,7 @@ def run_page(
     refresh_status: int | None = None,
     session_status: int | None = None,
     during: str = "/refresh",
-    **meanwhile: dict | None,
+    **others: object,
 ) -> dict:
     payload = {
         "js": js or LOGIN.read_text(),
@@ -44,7 +44,8 @@ def run_page(
         "refreshStatus": refresh_status,
         "sessionStatus": session_status,
         "during": during,
-        **meanwhile,
+        "deviceJs": DEVICE.read_text(),
+        **others,
     }
     done = subprocess.run(
         [NODE, str(HARNESS)],
@@ -107,8 +108,12 @@ def test_an_answer_after_a_sign_out_or_a_new_sign_in_changes_nothing(status, new
 @pytest.mark.parametrize("newer", NEWER)
 def test_a_hand_over_answered_after_a_sign_out_or_a_new_sign_in_changes_nothing(status, newer):
     out = run_page(reloads=1, advanced=0, session_status=status, during="/session", meanwhile=newer)
-    assert [c["refresh"] for c in out["sent"] if c["path"].endswith("/session")] == ["rt2"]
+    sessions = [(c["method"], c["refresh"]) for c in out["sent"] if c["path"].endswith("/session")]
+    # Had the node taken the overtaken session, it is given what the browser holds now.
+    after = [("POST", newer["refresh_token"]) if newer else ("DELETE", None)]
+    assert sessions == [("POST", "rt2")] + (after if status is None else [])
     assert out["stored"] == newer
+    assert out["node"] == (newer["access_token"] if newer and status is None else None)
 
 
 @pytest.mark.parametrize("status, kept", [(401, False), (403, False), (409, True)])
@@ -118,7 +123,7 @@ def test_only_a_refused_hand_over_drops_the_browsers_own_session(status, kept):
 
 
 def test_a_sign_in_on_a_browser_with_an_account_is_stored_once_the_node_takes_it():
-    out = run_page(reloads=1, advanced=0, deviceJs=DEVICE.read_text())
+    out = run_page(reloads=1, advanced=0, account=True)
     assert [c["bearer"] for c in out["sent"] if c["path"].endswith("/session")] == ["Bearer at9"]
     assert out["stored"]["refresh_token"] == "rt9" and out["stored"]["device"] is True
     assert out["account"] == "at9"
@@ -126,16 +131,85 @@ def test_a_sign_in_on_a_browser_with_an_account_is_stored_once_the_node_takes_it
 
 @pytest.mark.parametrize("newer", NEWER)
 def test_a_sign_in_overtaken_by_a_sign_out_or_a_newer_one_is_not_stored(newer):
-    out = run_page(
-        reloads=1, advanced=0, during="/session", meanwhile=newer, deviceJs=DEVICE.read_text()
-    )
+    out = run_page(reloads=1, advanced=0, during="/session", meanwhile=newer, account=True)
     assert out["stored"] == newer and out["account"] == (newer and "at1")
 
 
 @pytest.mark.parametrize("status", [401, 403, 409])
 def test_a_refused_sign_in_leaves_the_browsers_account_alone(status):
-    out = run_page(reloads=1, advanced=0, session_status=status, deviceJs=DEVICE.read_text())
+    out = run_page(reloads=1, advanced=0, session_status=status, account=True)
     assert out["stored"]["refresh_token"] == "rt1" and out["account"] == "at1"
+
+
+# A second tab, side by side with the first on one storage: its own page, its own script.
+@pytest.mark.parametrize("locks", ["web", "indexedDB"])
+@pytest.mark.parametrize(
+    "session", [None, {"access_token": "at1", "refresh_token": "rt1", "id": 5}]
+)
+def test_a_new_sign_in_replaces_the_account_another_tab_renews_meanwhile(locks, session):
+    out = run_page(
+        1, 0, during="/session", account=True, beside="reload", locks=locks, session=session
+    )
+    refreshed = [c["refresh"] for c in out["sent"] if c["path"].endswith("/refresh")]
+    assert refreshed == ["rt1"], "the second tab renewed the old account"
+    assert (out["stored"]["refresh_token"], out["account"], out["node"]) == ("rt9", "at9", "at9")
+
+
+@pytest.mark.parametrize("locks", ["web", "indexedDB"])
+@pytest.mark.parametrize("page", [{}, {"account": True}])
+def test_a_sign_out_at_the_moment_another_tab_writes_its_session_stands(page, locks):
+    out = run_page(1, 0, beside="signOut", write=1, locks=locks, **page)
+    assert out["writes"] >= 1, "the first tab wrote its session"
+    assert (out["stored"], out["account"], out["node"]) == (None, None, None)
+
+
+@pytest.mark.parametrize("locks", ["web", "indexedDB"])
+@pytest.mark.parametrize("refused", [{"refresh_status": 401}, {"session_status": 401, "write": 2}])
+def test_a_sign_in_at_the_moment_another_tab_drops_the_old_session_stands(refused, locks):
+    out = run_page(1, 0, beside="signIn", locks=locks, **{"write": 1, **refused})
+    assert out["stored"]["refresh_token"] == "s1" and out["account"] == "b1"
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "one step across tabs",
+        "a renewal keeps the sign-in's id",
+        "a grant replaces the sign-in, not its text",
+    ],
+)
+def test_the_side_by_side_cases_catch_each_part_undone(fault):
+    device, js = DEVICE.read_text(), LOGIN.read_text()
+    if fault == "one step across tabs":
+        broken = device.replace(
+            "function exclusive(run) {", "async function exclusive(run) {\n    return run();"
+        )
+        assert broken != device
+        out = run_page(1, 0, beside="signOut", write=1, deviceJs=broken)
+        assert out["stored"]["refresh_token"] == "rt2", "the sign-out was undone"
+        out = run_page(1, 0, beside="signIn", write=1, refresh_status=401, deviceJs=broken)
+        assert out["stored"] is None, "the new sign-in was erased"
+        return
+    old, new = {
+        "a renewal keeps the sign-in's id": ("session.id = tabs.signin(saved());", ""),
+        "a grant replaces the sign-in, not its text": (
+            "holds() !== replaced",
+            "stored() !== before",
+        ),
+    }[fault]
+    assert js.count(old) == 1
+    broken = js.replace(old, new).replace(
+        "var ours, replaced;", "var ours, replaced, before = stored();"
+    )
+    out = run_page(1, 0, js=broken, during="/session", account=True, beside="reload")
+    assert out["stored"]["refresh_token"] == "rt2", "the new sign-in was discarded"
+
+
+@pytest.mark.parametrize("status", [429, 502, 503])
+def test_a_hand_over_that_could_not_be_checked_keeps_the_renewed_session(status):
+    out = run_page(reloads=2, advanced=0, session_status=status)
+    assert [c["refresh"] for c in out["sent"] if c["path"].endswith("/refresh")] == ["rt1", "rt2"]
+    assert out["stored"]["refresh_token"] == "rt3"
 
 
 def test_storing_the_old_session_instead_of_the_returned_one_is_caught():
