@@ -2045,6 +2045,8 @@
   "admin.nodes.tableText.states.certificate": "সার্টিফিকেট গৃহীত হয়নি",
   "admin.nodes.tableText.states.unpaired": "পেয়ার করা নেই",
   "admin.nodes.tableText.reasonVersion": "এর সংস্করণ প্রাইমারির থেকে আলাদা। এটি ফিরিয়ে আনতে নোডটি আপডেট করুন।",
+  "admin.nodes.tableText.reasonNodeExpired": "নোডটির সার্টিফিকেটের মেয়াদ শেষ হয়েছে।",
+  "admin.nodes.tableText.reasonNodeRevoked": "নোডটির সার্টিফিকেট বাতিল করা হয়েছে।",
   "admin.nodes.tableText.drainNode": "{node} ড্রেন করুন",
   "admin.nodes.tableText.undrainNode": "{node} আনড্রেন করুন",
   "admin.nodes.tableText.drainConfirm": "{node} ড্রেন করবেন? এর চলমান উত্তরগুলো শেষ হবে। এর সেশনের পরের অনুরোধগুলো অন্য নোডে যাবে।",

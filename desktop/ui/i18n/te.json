@@ -2045,6 +2045,8 @@
   "admin.nodes.tableText.states.certificate": "సర్టిఫికెట్ అంగీకరించబడలేదు",
   "admin.nodes.tableText.states.unpaired": "జత చేయబడలేదు",
   "admin.nodes.tableText.reasonVersion": "దీని వెర్షన్ ప్రైమరీ వెర్షన్‌కు భిన్నంగా ఉంది. దీన్ని తిరిగి తీసుకురావడానికి ఈ నోడ్‌ను అప్‌డేట్ చేయండి.",
+  "admin.nodes.tableText.reasonNodeExpired": "నోడ్ సర్టిఫికెట్ గడువు ముగిసింది.",
+  "admin.nodes.tableText.reasonNodeRevoked": "నోడ్ సర్టిఫికెట్ రద్దు చేయబడింది.",
   "admin.nodes.tableText.drainNode": "{node} ను డ్రెయిన్ చేయండి",
   "admin.nodes.tableText.undrainNode": "{node} ను అండ్రెయిన్ చేయండి",
   "admin.nodes.tableText.drainConfirm": "{node} ను డ్రెయిన్ చేయాలా? జరుగుతున్న సమాధానాలు పూర్తవుతాయి. దాని సెషన్ల తదుపరి అభ్యర్థనలు ఇతర నోడ్లకు వెళ్తాయి.",

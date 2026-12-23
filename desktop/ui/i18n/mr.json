@@ -2045,6 +2045,8 @@
   "admin.nodes.tableText.states.certificate": "प्रमाणपत्र स्वीकारले नाही",
   "admin.nodes.tableText.states.unpaired": "जोडलेला नाही",
   "admin.nodes.tableText.reasonVersion": "याची आवृत्ती प्राथमिकपेक्षा वेगळी आहे. तो परत आणण्यासाठी हा नोड अपडेट करा.",
+  "admin.nodes.tableText.reasonNodeExpired": "नोडच्या प्रमाणपत्राची मुदत संपली आहे.",
+  "admin.nodes.tableText.reasonNodeRevoked": "नोडचे प्रमाणपत्र रद्द केले आहे.",
   "admin.nodes.tableText.drainNode": "{node} ड्रेन करा",
   "admin.nodes.tableText.undrainNode": "{node} अनड्रेन करा",
   "admin.nodes.tableText.drainConfirm": "{node} ड्रेन करायचा? त्याची सुरू असलेली उत्तरे पूर्ण होतील. त्याच्या सत्रांच्या पुढील विनंत्या इतर नोडकडे जातील.",

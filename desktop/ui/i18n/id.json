@@ -2045,6 +2045,8 @@
   "admin.nodes.tableText.states.certificate": "Sertifikat tidak diterima",
   "admin.nodes.tableText.states.unpaired": "Belum dipasangkan",
   "admin.nodes.tableText.reasonVersion": "Versinya berbeda dengan node primer. Perbarui node ini agar kembali ikut bekerja.",
+  "admin.nodes.tableText.reasonNodeExpired": "Sertifikat node ini sudah kedaluwarsa.",
+  "admin.nodes.tableText.reasonNodeRevoked": "Sertifikat node ini telah dicabut.",
   "admin.nodes.tableText.drainNode": "Keringkan {node}",
   "admin.nodes.tableText.undrainNode": "Batalkan pengeringan {node}",
   "admin.nodes.tableText.drainConfirm": "Keringkan {node}? Jawaban yang sedang berjalan akan selesai. Permintaan berikutnya dari sesinya dikirim ke node lain.",

@@ -2045,6 +2045,8 @@
   "admin.nodes.tableText.states.certificate": "Сертификат не принят",
   "admin.nodes.tableText.states.unpaired": "Не сопряжён",
   "admin.nodes.tableText.reasonVersion": "Его версия отличается от версии основного узла. Обновите этот узел, чтобы вернуть его в работу.",
+  "admin.nodes.tableText.reasonNodeExpired": "Срок действия сертификата узла истёк.",
+  "admin.nodes.tableText.reasonNodeRevoked": "Сертификат узла отозван.",
   "admin.nodes.tableText.drainNode": "Остановить приём на {node}",
   "admin.nodes.tableText.undrainNode": "Возобновить приём на {node}",
   "admin.nodes.tableText.drainConfirm": "Остановить приём на {node}? Текущие ответы завершатся. Следующие запросы его сессий пойдут на другие узлы.",

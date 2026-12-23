@@ -28,6 +28,8 @@ export const tableText = localized({
     unknown: "Unknown",
   },
   reasonVersion: "It has another version than the primary. Update this node to bring it back.",
+  reasonNodeExpired: "The node's certificate has expired.",
+  reasonNodeRevoked: "The node's certificate was revoked.",
   drain: "Drain",
   undrain: "Undrain",
   drainNode: (node: string) => msg("Drain {node}", { node }),

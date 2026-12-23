@@ -2045,6 +2045,8 @@
   "admin.nodes.tableText.states.certificate": "Ba a karɓi takardar shaida ba",
   "admin.nodes.tableText.states.unpaired": "Ba a haɗa shi ba",
   "admin.nodes.tableText.reasonVersion": "Sigarsa ta bambanta da ta babban node. Sabunta wannan node don ya dawo aiki.",
+  "admin.nodes.tableText.reasonNodeExpired": "Wa'adin takardar shaidar node ɗin ya ƙare.",
+  "admin.nodes.tableText.reasonNodeRevoked": "An soke takardar shaidar node ɗin.",
   "admin.nodes.tableText.drainNode": "Rage aikin {node}",
   "admin.nodes.tableText.undrainNode": "Mayar da {node} aiki",
   "admin.nodes.tableText.drainConfirm": "A rage aikin {node}? Amsoshin da ke gudana za su ƙare. Buƙatun zamansa na gaba za su tafi wasu nodes.",

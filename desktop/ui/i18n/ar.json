@@ -2045,6 +2045,8 @@
   "admin.nodes.tableText.states.certificate": "الشهادة غير مقبولة",
   "admin.nodes.tableText.states.unpaired": "غير مقترنة",
   "admin.nodes.tableText.reasonVersion": "إصدارها يختلف عن إصدار العُقدة الأساسية. حدِّث هذه العُقدة لتعود إلى العمل.",
+  "admin.nodes.tableText.reasonNodeExpired": "انتهت صلاحية شهادة العُقدة.",
+  "admin.nodes.tableText.reasonNodeRevoked": "أُلغيت شهادة العُقدة.",
   "admin.nodes.tableText.drainNode": "تصريف {node}",
   "admin.nodes.tableText.undrainNode": "إلغاء تصريف {node}",
   "admin.nodes.tableText.drainConfirm": "هل تريد تصريف {node}؟ ستكتمل إجاباتها الجارية، وتنتقل الطلبات التالية لجلساتها إلى عُقد أخرى.",

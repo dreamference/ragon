@@ -6,9 +6,10 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import contract from "../../../../../../../contracts/admin-api/nodes-page.json";
 import { AdminPage } from "../../../AdminShell";
+import { connectAdmin } from "../../../production";
 import { mockPrimary, type Action, type AdminTransport, type NodeInfo, type Session } from "../../../transport";
 import { pairingText } from "../pairing/text";
-import { capValue, nodeStates, readNodes } from "./nodeRows";
+import { capValue, nodeStates, readNodes, seatsInUse } from "./nodeRows";
 import { REFRESH_MS } from "./NodesTable";
 import { tableText as text } from "./text";
 
@@ -82,6 +83,27 @@ describe("the table", () => {
   it("says that a node of another version is held out until it is updated", async () => {
     await open(primary().transport);
     expect(row("delta").textContent).toContain(text.reasonVersion);
+  });
+
+  it("says why a certificate is not accepted", async () => {
+    await open(primary().transport);
+    expect(row("eta").textContent).toContain(text.reasonNodeExpired);
+    // The primary's own sentence is not said a second time; a reason without words is named as it is.
+    for (const [reason, detail, said] of [
+      ["node-expired", "The node's certificate has expired.", text.reasonNodeExpired],
+      ["node-revoked", "", text.reasonNodeRevoked], ["primary-expired", "", "primary-expired"],
+      ["refused", "One side refuses the other.", "One side refuses the other."],
+    ]) {
+      const other = answer();
+      Object.assign(other.nodes.find(each => each.id === "node-g")!, { reason, detail });
+      await open(primary(everything, { read: async () => other }).transport);
+      expect([...row("eta").querySelectorAll("[data-node-state] p")].map(each => each.textContent)).toEqual([said]);
+    }
+  });
+
+  it("counts against the seats that are in use: a saved cap above the measured seats adds none", () => {
+    const seats = (cap: number | null, measured: number | null) => seatsInUse({ ...readNodes(answer()).nodes[0], cap, seats: measured });
+    expect([seats(8, 4), seats(3, 4), seats(null, 4), seats(8, null), seats(null, null)]).toEqual([4, 3, 4, 8, null]);
   });
 
   it("says that the cluster's secrets are still on a removed node", async () => {
@@ -174,6 +196,21 @@ describe("drain", () => {
     await click(button(text.confirm));
     expect([...host.querySelectorAll("[role=alert]")].map(each => each.textContent)).toContain(text.notSaved);
     expect(host.textContent).not.toContain(text.saved);
+  });
+
+  it("follows the primary's own word on whether it can drain, whatever this page was built with", async () => {
+    const offers = async (planned: object) => {
+      const risky = { risk: "risky", inputs: { name: "pick:node.list" }, ...planned };
+      const actions = { "fleet.nodes": { risk: "read", inputs: {} }, "node.drain": risky, "node.undrain": risky };
+      const transport = await connectAdmin(async message => {
+        if (message.type === "admin/nodes") return { status: 200, body: { primary: "node-a", nodes } };
+        if (message.type === "admin/catalogue") return { status: 200, body: { actions } };
+        return { status: 503, body: {} };
+      }, true);
+      return transport.catalogue("node-a").map(action => action.id).filter(id => id.includes("drain")).sort();
+    };
+    expect(await offers({})).toEqual(["node.drain", "node.undrain"]);
+    expect(await offers({ planned: "SINGLE_ENDPOINT" })).toEqual([]);
   });
 
   it("is off where the primary does not offer it", async () => {

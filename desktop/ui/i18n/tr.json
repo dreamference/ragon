@@ -2045,6 +2045,8 @@
   "admin.nodes.tableText.states.certificate": "Sertifika kabul edilmedi",
   "admin.nodes.tableText.states.unpaired": "Eşleştirilmemiş",
   "admin.nodes.tableText.reasonVersion": "Sürümü birincil düğümünkinden farklı. Geri dönmesi için bu düğümü güncelleyin.",
+  "admin.nodes.tableText.reasonNodeExpired": "Düğümün sertifikasının süresi doldu.",
+  "admin.nodes.tableText.reasonNodeRevoked": "Düğümün sertifikası iptal edildi.",
   "admin.nodes.tableText.drainNode": "{node} düğümünü boşalt",
   "admin.nodes.tableText.undrainNode": "{node} boşaltmasını kaldır",
   "admin.nodes.tableText.drainConfirm": "{node} boşaltılsın mı? Süren yanıtları tamamlanır. Oturumlarının sonraki istekleri başka düğümlere gider.",

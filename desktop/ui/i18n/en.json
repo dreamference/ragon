@@ -2049,6 +2049,8 @@
   "admin.nodes.tableText.states.certificate": "Certificate not accepted",
   "admin.nodes.tableText.states.unpaired": "Not paired",
   "admin.nodes.tableText.reasonVersion": "It has another version than the primary. Update this node to bring it back.",
+  "admin.nodes.tableText.reasonNodeExpired": "The node's certificate has expired.",
+  "admin.nodes.tableText.reasonNodeRevoked": "The node's certificate was revoked.",
   "admin.nodes.tableText.drainNode": "Drain {node}",
   "admin.nodes.tableText.drainConfirm": "Drain {node}? Its running answers finish. The next requests of its sessions go to other nodes.",
   "admin.nodes.tableText.capNode": "Session cap of {node}",

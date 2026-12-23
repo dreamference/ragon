@@ -2045,6 +2045,8 @@
   "admin.nodes.tableText.states.certificate": "Dem no accept the certificate",
   "admin.nodes.tableText.states.unpaired": "E never pair",
   "admin.nodes.tableText.reasonVersion": "Im version different from the primary own. Update this node make e come back.",
+  "admin.nodes.tableText.reasonNodeExpired": "The node certificate don expire.",
+  "admin.nodes.tableText.reasonNodeRevoked": "Dem don cancel the node certificate.",
   "admin.nodes.tableText.drainNode": "Drain {node} now",
   "admin.nodes.tableText.undrainNode": "Cancel drain for {node}",
   "admin.nodes.tableText.drainConfirm": "You wan drain {node}? The answers wey dey run go finish. The next requests of im sessions go enter other nodes.",

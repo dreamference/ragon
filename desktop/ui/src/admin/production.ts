@@ -7,7 +7,6 @@ import { POWER_ACTIONS, SERVER_RUNS_POWER } from "./pages/power/powerFlow";
 import { powerText } from "./pages/power/text";
 import { usageText } from "./pages/usage/text";
 import { settingsEn } from "./pages/settings/strings";
-import { POLICY as releasedPolicy } from "../../../shared/policy";
 import { placementText } from "./pages/placement/text";
 import { moveText } from "./pages/nodes/move/text";
 import { readMoveJob } from "./pages/nodes/move/moveFlow";
@@ -1213,7 +1212,7 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
       return pending;
     },
     catalogue: node => available.filter(action => (action.id !== ADMIN_KEY_MINT || node === primary) && (!["placement.show", "placement.set", "node.drain", "node.undrain", "node.primary", "fleet.nodes", "fleet.cap.set", "fleet.user-cap.set"].includes(action.id) || node === primary)
-      && (!["node.drain", "node.undrain"].includes(action.id) || !releasedPolicy.adminActions.actions[action.id]?.planned)
+      && (!["node.drain", "node.undrain"].includes(action.id) || !object(actions[action.id]).planned)
       && (action.id !== "placement.set" || Object.hasOwn(actions, "placement.show")) && (!action.id.startsWith("chat.group.") || node === inventory.primary) && allowsDeveloperAction(action.id, nodeSources.get(node) ?? null)),
     adminKeyGrants: scope => Object.entries<AdminRoute>(ADMIN_ROUTES).filter(([id, route]) => {
       if (route.binding !== "catalogue" || !route.scope || !Object.hasOwn(actions, id)) return false;

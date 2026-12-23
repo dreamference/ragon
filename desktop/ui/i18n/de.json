@@ -2045,6 +2045,8 @@
   "admin.nodes.tableText.states.certificate": "Zertifikat nicht akzeptiert",
   "admin.nodes.tableText.states.unpaired": "Nicht gekoppelt",
   "admin.nodes.tableText.reasonVersion": "Er hat eine andere Version als der Primärknoten. Aktualisieren Sie diesen Knoten, damit er wieder teilnimmt.",
+  "admin.nodes.tableText.reasonNodeExpired": "Das Zertifikat des Knotens ist abgelaufen.",
+  "admin.nodes.tableText.reasonNodeRevoked": "Das Zertifikat des Knotens wurde widerrufen.",
   "admin.nodes.tableText.drainNode": "{node} entleeren",
   "admin.nodes.tableText.undrainNode": "{node} nicht mehr entleeren",
   "admin.nodes.tableText.drainConfirm": "{node} entleeren? Laufende Antworten werden beendet. Die nächsten Anfragen seiner Sitzungen gehen an andere Knoten.",

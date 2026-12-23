@@ -2045,6 +2045,8 @@
   "admin.nodes.tableText.states.certificate": "証明書が受け入れられません",
   "admin.nodes.tableText.states.unpaired": "未ペアリング",
   "admin.nodes.tableText.reasonVersion": "プライマリとバージョンが異なります。このノードを更新すると復帰します。",
+  "admin.nodes.tableText.reasonNodeExpired": "ノードの証明書の有効期限が切れています。",
+  "admin.nodes.tableText.reasonNodeRevoked": "ノードの証明書は失効しています。",
   "admin.nodes.tableText.drainNode": "{node} をドレイン",
   "admin.nodes.tableText.undrainNode": "{node} のドレインを解除",
   "admin.nodes.tableText.drainConfirm": "{node} をドレインしますか。実行中の回答は最後まで続きます。そのセッションの次のリクエストは他のノードに送られます。",

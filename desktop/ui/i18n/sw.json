@@ -2045,6 +2045,8 @@
   "admin.nodes.tableText.states.certificate": "Cheti hakikukubaliwa",
   "admin.nodes.tableText.states.unpaired": "Haijaoanishwa",
   "admin.nodes.tableText.reasonVersion": "Ina toleo tofauti na la nodi ya msingi. Sasisha nodi hii ili irudi kazini.",
+  "admin.nodes.tableText.reasonNodeExpired": "Muda wa cheti cha nodi umeisha.",
+  "admin.nodes.tableText.reasonNodeRevoked": "Cheti cha nodi kimebatilishwa.",
   "admin.nodes.tableText.drainNode": "Ondoa {node} kazini",
   "admin.nodes.tableText.undrainNode": "Rudisha {node} kazini",
   "admin.nodes.tableText.drainConfirm": "Ondoa {node} kazini? Majibu yanayoendelea yatakamilika. Maombi yajayo ya vipindi vyake yataenda kwa nodi nyingine.",

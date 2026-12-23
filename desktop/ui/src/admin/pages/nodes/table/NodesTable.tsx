@@ -38,14 +38,24 @@ function CapForm({ label, button, hint, wrong, value, most, disabled, save, anch
   </form>;
 }
 
+/** What stands under the state: the page's own words for a reason, and what the primary adds to them. */
+function explained({ state, reason, detail }: NodeRow): [string, string] {
+  if (state === "held-out" && reason === "version") return [text.reasonVersion, detail];
+  // The primary's sentence says the same as these two, in English.
+  if (state === "certificate" && reason === "node-expired") return [text.reasonNodeExpired, ""];
+  if (state === "certificate" && reason === "node-revoked") return [text.reasonNodeRevoked, ""];
+  // A reason without a sentence is still named: it is all that the row can tell.
+  return ["", detail || (state === "certificate" || state === "held-out" ? reason : "")];
+}
+
 function Row({ row, offered, busy, drain, saveCap }: { row: NodeRow } & Omit<Controls, "saveUserCap">) {
   const seats = seatsInUse(row);
   const paired = row.state !== "unpaired";
-  const why = row.state === "held-out" && row.reason === "version" ? text.reasonVersion : "";
+  const [why, detail] = explained(row);
   return <tr>
     <th scope="row">{row.name || row.id}{row.primary && <> ({text.primary})</>}</th>
     <td data-node-state={row.state}><strong>{text.states[row.state]}</strong>
-      {why && <p>{why}</p>}{row.detail && <p>{row.detail}</p>}</td>
+      {why && <p>{why}</p>}{detail && <p>{detail}</p>}</td>
     <td>{row.version ?? text.unknown}</td>
     <td>{row.sessions === null ? text.unknown : seats === null ? row.sessions : `${row.sessions} / ${seats}`}</td>
     <td>{paired && <CapForm key={String(row.cap)} label={text.capNode(row.name || row.id)} button={text.capSaveNode(row.name || row.id)}

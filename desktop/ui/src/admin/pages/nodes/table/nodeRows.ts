@@ -39,8 +39,9 @@ export function readNodes(raw: unknown): NodesView {
   return { nodes: answer.nodes, userCap: answer.userCap as number | null, userCapDefault: answer.userCapDefault as number };
 }
 
-/** The seats the primary really uses: the lowered cap, else what the hardware carries. */
-export const seatsInUse = (row: NodeRow): number | null => row.cap ?? row.seats;
+/** The seats the primary really uses: what the hardware carries, or the cap where that is lower. */
+export const seatsInUse = (row: NodeRow): number | null =>
+  row.cap === null || row.seats === null ? row.cap ?? row.seats : Math.min(row.cap, row.seats);
 
 /** What a cap field says: a number, `null` for an empty field, `undefined` for anything that cannot be saved. */
 export function capValue(text: string, most: number | null): number | null | undefined {

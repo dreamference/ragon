@@ -2045,6 +2045,8 @@
   "admin.nodes.tableText.states.certificate": "Chứng chỉ không được chấp nhận",
   "admin.nodes.tableText.states.unpaired": "Chưa ghép nối",
   "admin.nodes.tableText.reasonVersion": "Nút này có phiên bản khác với nút chính. Hãy cập nhật nút để đưa nó trở lại.",
+  "admin.nodes.tableText.reasonNodeExpired": "Chứng chỉ của nút đã hết hạn.",
+  "admin.nodes.tableText.reasonNodeRevoked": "Chứng chỉ của nút đã bị thu hồi.",
   "admin.nodes.tableText.drainNode": "Giãn tải {node}",
   "admin.nodes.tableText.undrainNode": "Ngưng giãn tải {node}",
   "admin.nodes.tableText.drainConfirm": "Giãn tải {node}? Các câu trả lời đang chạy sẽ hoàn tất. Yêu cầu tiếp theo của các phiên trên nút sẽ sang nút khác.",
