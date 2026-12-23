@@ -225,7 +225,8 @@ describe("no send goes around the choke point", () => {
   it("reads the whole app", () => { expect(files.length).toBeGreaterThan(100); });
 
   it("the page's raw sends are named only where connectAdmin takes them", () => {
-    expect(uses(/\bwebAdminMessage\b/g)).toEqual({ "../App.tsx": 2, "./production.ts": 2 });
+    // The editor's panel has no Admin: its stand-in for webAdminMessage only refuses.
+    expect(uses(/\bwebAdminMessage\b/g)).toEqual({ "../App.tsx": 2, "./production.ts": 2, "../ide/absent.tsx": 1 });
     expect(uses(/\badminMessage\b/g)).toEqual({ "../App.tsx": 1, "../bridge.ts": 1 });
     expect(uses(/\bconnectAdmin\(HOST === "electron" \? bridge\.adminMessage : webAdminMessage,/g)).toEqual({ "../App.tsx": 1 });
     expect(uses(/\bsendMessageFromView\b/g)).toEqual({ "../bridge.ts": 3, "../PetView.tsx": 1, "../QuickView.tsx": 1 });

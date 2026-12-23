@@ -18,6 +18,7 @@ import { expect, test } from "vitest";
 import { checkCompat, PROTOCOL } from "../src/compat";
 import { extensionReleaseVersion } from "../src/session";
 import { contentSecurityPolicy, webviewHtml } from "../src/webview";
+import { panelProblems } from "../scripts/panel.mjs";
 import { panelNetworkCode } from "./panel-network";
 
 const ROOT = join(__dirname, "..");
@@ -36,7 +37,7 @@ const URL_ALLOWLIST: ReadonlySet<string> = new Set([
   "http://schemas.microsoft.com/developer/vsx-schema-design/2011",
 ]);
 
-/** The minified desktop/ui panel, in the tree or in the archive, built from desktop/ui. */
+/** The minified desktop/ui panel, in the tree or in the archive: built by scripts/panel.mjs, never a tracked file. */
 const PANEL = /^(?:extension\/)?media\/main\.js$/;
 
 /** XML namespace names React compares elements against, allowed in the panel alone. They are names, never addresses it opens. */
@@ -897,6 +898,8 @@ test.skipIf(!liveVsix && !vsixRequired())(
   () => {
     const vsix = requirePackedVsix(readdirSync(ROOT), process.env);
     auditPackedVsix(readFileSync(vsix));
+    const packed = new Map(zipEntries(readFileSync(vsix)).map((entry) => [entry.name, entry.text]));
+    expect(panelProblems((name) => packed.get(`extension/media/${name}`))).toEqual([]);
   },
 );
 
@@ -1223,6 +1226,22 @@ test("the panel's reader catches every way to the network, by name, through an a
     ["media/main.js", 'const n = "https://react.dev/errors/";'],
     ["media/main.js", 'const n = "http://" + host;'],
   ]) expect(foreignUrls([{ name, text }]), `${name}: ${text}`).not.toEqual([]);
+});
+
+test("a panel that is missing, the old placeholder or without its fonts is named", () => {
+  const whole: Record<string, string> = {
+    "main.js": `${"x;".repeat(150_000)}document.getElementById("root")`,
+    "main.css": `${"a{b:c}".repeat(5_000)}@font-face{src:url(./fonts/inter.woff2)}`,
+    "fonts/inter.woff2": "font",
+  };
+  const problems = (changes: Record<string, string | undefined>) => panelProblems((name) => ({ ...whole, ...changes })[name]);
+  expect(problems({})).toEqual([]);
+  expect(problems({ "main.js": undefined })).toEqual(["media/main.js is missing"]);
+  expect(problems({ "main.js": "/* The panel's bundle goes here. */" })[0]).toMatch(/is not the panel/);
+  expect(problems({ "main.js": "x;".repeat(150_000) })[0]).toMatch(/#root/);
+  expect(problems({ "main.css": "/* The panel's styles go here. */" })[0]).toMatch(/is not the panel's/);
+  expect(problems({ "fonts/inter.woff2": undefined })).toEqual(["media/fonts/inter.woff2 is missing"]);
+  expect(problems({ "main.css": whole["main.css"].replace("./fonts/inter.woff2", "data:font/woff2;base64,AA") })[0]).toMatch(/may not load/);
 });
 
 test("the webview's policy has no connect-src and loads only from the extension", () => {

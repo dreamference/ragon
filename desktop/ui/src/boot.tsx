@@ -14,7 +14,7 @@ import { browserThemeHost, startTheme } from "./theme";
 document.documentElement.dataset.host = host();
 
 // The theme (theme.ts): set before the first render, then kept on the system's or the user's choice.
-startTheme(browserThemeHost(host() === "electron" ? "electron" : "web", STORAGE_KEY));
+startTheme(browserThemeHost(host(), STORAGE_KEY));
 
 const root = document.getElementById("root");
 const adminPreview = import.meta.env.DEV && new URLSearchParams(location.search).has("admin-preview");

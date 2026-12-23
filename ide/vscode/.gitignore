@@ -3,3 +3,7 @@ dist/
 *.vsix
 .vscode-test/
 .vscode-test-web/
+# The panel, built by scripts/panel.mjs
+media/main.js
+media/main.css
+media/fonts/
