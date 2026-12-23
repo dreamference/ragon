@@ -2,6 +2,7 @@
 
 import http.server
 import importlib.util
+import io
 import json
 import re
 import threading
@@ -66,6 +67,12 @@ def test_a_machine_finds_its_own_row(monkeypatch, platform, vram, ram, tier):
     assert SeatCaps.here() == (None if tier is None else SEAT_CAPS[tier])
 
 
+def chunk(text, tokens):
+    """One chunk of a stream that lists its tokens, as ragon-serve sends it."""
+    listed = [{"token": "x", "logprob": -0.1}] * tokens
+    return {"delta": {"content": text}, "logprobs": {"content": listed}}
+
+
 class Engine:
     """An engine whose sessions slow down together: the fourth is one too many."""
 
@@ -75,7 +82,7 @@ class Engine:
 
     def __init__(self):
         self.lock, self.writing, self.asked, self.busy = threading.Lock(), 0, [], 0
-        self.answers, self.speeds, self.miscount = dict(ANSWERS), dict(self.SPEEDS), 0
+        self.answers, self.speeds, self.unlisted = dict(ANSWERS), dict(self.SPEEDS), 0
         engine = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -88,10 +95,7 @@ class Engine:
 
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-                if self.path == "/v1/completions":
-                    count = engine.miscount + len(body["prompt"].split())
-                    self.reply(json.dumps({"usage": {"prompt_tokens": count}}))
-                    return
+                assert body["logprobs"], "without it no chunk tells its tokens"
                 self.send_response(200)
                 self.end_headers()
                 engine.write(body["messages"], self.wfile)
@@ -114,7 +118,7 @@ class Engine:
             out.flush()
 
         if len(messages) == 1:  # the history, which nobody times
-            line({"choices": [{"delta": {"content": "yes"}}], "usage": {"completion_tokens": 1}})
+            line({"choices": [chunk("yes", 1)], "usage": {"completion_tokens": 1}})
             return
         with self.lock:
             self.writing += 1
@@ -123,10 +127,16 @@ class Engine:
         words = re.findall(r"\S+\s*", text)  # a word is a token here
         for at in range(0, len(words), 20):
             time.sleep(20 / self.speeds.get(self.writing, self.SLOW))
-            line({"choices": [{"delta": {"content": "".join(words[at : at + 20])}}]})
+            some = words[at : at + 20]
+            line({"choices": [chunk("".join(some), len(some))]})
         with self.lock:
             self.writing -= 1
-        line({"choices": [], "usage": {"completion_tokens": len(words), "prompt_tokens": 900}})
+        line(
+            {
+                "choices": [],
+                "usage": {"completion_tokens": len(words) + self.unlisted, "prompt_tokens": 900},
+            }
+        )
         out.write(b"data: [DONE]\n\n")
 
 
@@ -161,14 +171,24 @@ def test_the_sessions_go_up_until_the_slowest_is_under_the_floor(engine, tmp_pat
     assert (len(histories), len(set(histories))) == (3 * (1 + 2 + 3 + 4), 4)
 
 
-def test_a_session_is_as_fast_as_its_tokens_not_its_letters(engine):
-    """400 of 800 tokens in 20 s are 20 a second, also when they hold most of the letters."""
-    session = measure_seats.Session(engine.host, "m", 0, 100)
-    session.pieces, session.tokens = [(10.0, "a " * 400), (20.0, "bbbbb " * 400)], 800
-    assert session.speed(10.0, 30.0) == 20
-    engine.miscount = 100
-    with pytest.raises(measure_seats.MeasureError, match="800 tokens is counted as 900"):
-        session.speed(10.0, 30.0)
+def test_a_session_is_as_fast_as_the_tokens_that_the_engine_sent(monkeypatch):
+    """Neither the letters of the text count nor what it would be as a prompt: 200 in 10 s are 20."""
+    chunks = [chunk("a", 1), chunk("bbbbbbbb", 150), chunk("", 50), chunk("a", 600)]
+    lines = [{"choices": [one]} for one in chunks]
+    lines.append({"choices": [], "usage": {"completion_tokens": 801, "prompt_tokens": 9}})
+    answer = io.BytesIO(b"".join(f"data: {json.dumps(one)}\n".encode() for one in lines))
+    monkeypatch.setattr(measure_seats.urllib.request, "urlopen", lambda *_, **__: answer)
+    clock = iter([10.0, 15.0, 20.0, 30.0])
+    monkeypatch.setattr(measure_seats.time, "monotonic", lambda: next(clock))
+    session = measure_seats.Session("http://engine", "m", 0, 100)
+    assert session.ask(900) == "abbbbbbbba"
+    assert session.speed(10.0, 20.0) == 20
+
+
+def test_an_engine_that_does_not_list_every_token_is_not_measured(engine):
+    engine.unlisted = 1
+    with pytest.raises(measure_seats.MeasureError, match="420 tokens came for an answer of 421"):
+        measure_seats.SeatMeasurement(engine.host, 100, 1, 100).run()
 
 
 def test_a_speed_just_under_the_floor_is_under_it(engine, monkeypatch):
