@@ -650,9 +650,6 @@ SCENARIOS: Final[dict[str, Callable[[Suite], None]]] = {
 }
 # What a scenario waits for (dreamference/ragon-tracker). Only `MissingError` counts as expected.
 OPEN_ISSUES: Final[dict[str, int]] = {
-    "queue-when-all-seats-are-taken": 1112,
-    "queue-position": 1112,
-    "user-cap": 1112,
     "node-takes-the-primary-only": 1118,
 }
 
