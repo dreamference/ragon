@@ -40,6 +40,7 @@ from dreamference.remote.remote_box import (
     RemoteBox,
 )
 from dreamference.remote.remote_proxy_header import ProxyHeader
+from dreamference.remote.remote_public_box_log import LOG_DAYS, LOG_SOCKET, PublicBoxLog
 from dreamference.remote.remote_public_route_error import PublicRouteError
 from dreamference.remote.remote_settings import (
     BOX_HOOKS_TUNNEL_PORT,
@@ -80,8 +81,6 @@ PUBLIC_REMOVED_MARK: Final[str] = "ragon-public-route-removed"
 # Marks the generated configuration, so a rerun does not take it for the owner's backup.
 ROUTE_MARK: Final[str] = "ragon-public-route"
 MAX_PORT: Final[int] = 0xFFFF
-# What the setup notice says about the box's log (PW-48).
-LOG_DAYS: Final[int] = 7
 
 # Both listeners share one allowance per source, including control and hooks on 443.
 # Tracking already counts the incoming connection, so reject only above the cap.
@@ -284,7 +283,7 @@ class RemotePublicRoute:
                 "(PUBLIC_WEB PW-8 to PW-12).",
                 "# TCP only: TLS ends on the node; this box reads the server name and nothing else.",
                 "global",
-                *(["    log /dev/log local0"] if box_log else []),
+                *([f"    log {LOG_SOCKET} local0"] if box_log else []),
                 "    maxconn 2000",
                 "    user haproxy",
                 "    group haproxy",
@@ -415,7 +414,7 @@ fi
 if [ ! -d "$state/original" ]; then
     if grep -Fq "{ROUTE_MARK}" "$cfg" 2>/dev/null; then exit 1; fi
     saved=$(mktemp -d "$state/snapshot.XXXXXXXX")
-    for item in cfg drop keys; do
+    for item in cfg drop keys rsyslog logrotate; do
         eval 'path=$'"$item"
         if [ -L "$path" ]; then exit 1; fi
         if [ -e "$path" ]; then
@@ -433,7 +432,7 @@ if ! id -u "$user" >/dev/null 2>&1; then
     useradd --system --create-home --home-dir /var/lib/{BOX_TUNNEL_USER} --shell /usr/sbin/nologin "$user"
 fi
 before=$(sshd -T -C user=root,host=localhost,addr=127.0.0.1)
-publish "$stage"/haproxy.cfg "$cfg" 0600
+{PublicBoxLog.setup_lines()}publish "$stage"/haproxy.cfg "$cfg" 0600
 systemctl enable haproxy
 if ! systemctl restart haproxy; then
     restore cfg "$cfg"
@@ -481,7 +480,7 @@ cfg={HAPROXY_CONFIG}
 drop={SSHD_DROP_IN}
 keys={BOX_PUBLIC_KEYS}
 user={BOX_TUNNEL_USER}
-exec 9</opt
+{PublicBoxLog.paths()}exec 9</opt
 flock -x 9
 [ ! -L "$state" ]
 publish() {{
@@ -560,7 +559,7 @@ if [ -f "$state/package" ] && command -v haproxy >/dev/null; then
         dnf remove -y -q haproxy
     fi
 fi
-rm -rf "$state"
+{PublicBoxLog.remove_lines()}rm -rf "$state"
 echo {PUBLIC_REMOVED_MARK}
 """
         )
@@ -628,6 +627,7 @@ echo {PUBLIC_REMOVED_MARK}
                 "haproxy.cfg": config.encode(),
                 "authorized_keys": (line + "\n").encode(),
                 "sshd-tunnel.conf": RemoteBox.sshd_drop_in().encode(),
+                **(PublicBoxLog.files() if box_log else {}),
             }
         )
         folder = RemoteBox.stage_folder()
