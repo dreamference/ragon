@@ -549,6 +549,7 @@ pub(super) async fn pre_admit(
                         let secure = server.secure_cookie(&head.headers, &head.extensions);
                         let value = format!("{}={cookie}; HttpOnly; SameSite=Strict; Path=/; Max-Age={}{secure}", server::BROWSER_DEVICE_COOKIE, server::DEVICE_COOKIE_MAX_AGE);
                         if let Ok(value) = HeaderValue::from_str(&value) {
+                            server.browser_replaced(&head.headers);
                             response.headers_mut().insert(header::SET_COOKIE, value);
                         }
                     }
@@ -650,18 +651,13 @@ pub(super) async fn pre_admit(
             if let Some(response) = server::browser_logout(server, &head.headers).await {
                 return response;
             }
-            let known = match web_login::bearer(header_str(&head.headers, header::AUTHORIZATION)) {
-                Some(token) => server.verify_served(token).await.is_some(),
-                None => false,
-            };
-            if !known {
+            if !server.sign_out(&head.headers).await {
                 return err(
                     StatusCode::UNAUTHORIZED,
                     "invalid_token",
                     "Invalid access token.",
                 );
             }
-            server.login.clear_session();
             no_store(answer(
                 StatusCode::OK,
                 json!({ "state": "signed_out", "ok": true }),
