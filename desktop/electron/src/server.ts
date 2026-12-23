@@ -27,7 +27,7 @@ import { Producer, TurnTraces, endpoint, telemetryDir, telemetryOn } from "./tel
 import { POLICY, airgapThread, levelMatters, namedPrompt, threadPlace, vetOutgoing } from "../../shared/policy";
 import type { ForView, Started } from "./api";
 import type { RemoteHostAction } from "../../shared/remote-sessions";
-import { remoteSessionsEnabled, remoteSessionsRequest } from "./remote-sessions";
+import { remoteHostRequest, remoteSessionsEnabled, remoteSessionsRequest } from "./remote-sessions";
 
 export interface ServerEvents {
   deliver(message: ForView): void;
@@ -81,6 +81,9 @@ export class AppServer {
 
   /** How the server was started: the same `ragon` and environment compose the named prompts. */
   private launch: { ragon: string; env: NodeJS.ProcessEnv; remoteSessions: boolean } | null = null;
+  /** Hosting was on when the release switch went off, so it resumes when the switch is on again. */
+  private hostResumes = false;
+  private hostFollowing: Promise<void> | null = null;
   private busy = new BusyTracker();
   private marker: string | null = null;
   private observer: ServerObserver | null = null;
@@ -159,6 +162,8 @@ export class AppServer {
     );
     this.child = child;
     this.launch = { ragon, env, remoteSessions };
+    this.hostResumes = false;
+    this.hostFollowing = null;
     this.pending.clear();
     this.openers.clear();
     this.places.clear();
@@ -258,8 +263,42 @@ export class AppServer {
     });
   }
 
-  remoteSessions(action: RemoteHostAction): Promise<unknown> {
-    return remoteSessionsRequest(this, this.child !== null && this.launch?.remoteSessions === true, action);
+  /** A server started with the switch off cannot host until it is started again. */
+  private hosts(): boolean {
+    return this.child !== null && this.launch?.remoteSessions === true && remoteSessionsEnabled(codexHome());
+  }
+
+  async remoteSessions(action: RemoteHostAction): Promise<unknown> {
+    // Asked again by the next look; what the server says of itself is the answer until then.
+    if (this.hosts()) await this.followRemoteSwitch().catch(() => {});
+    // The person's own choice replaces what was to resume.
+    if (this.hosts() && (action.action === "enable" || action.action === "disable")) this.hostResumes = false;
+    return remoteSessionsRequest(this, this.hosts(), action);
+  }
+
+  /**
+   * Makes a running server host other computers only while the release switch is on. Ephemeral both ways:
+   * what the person chose under "Allow remote control" stays stored.
+   */
+  followRemoteSwitch(): Promise<void> {
+    const following = this.hostFollowing ??= this.applyRemoteSwitch().finally(() => {
+      if (this.hostFollowing === following) this.hostFollowing = null;
+    });
+    return following;
+  }
+
+  private async applyRemoteSwitch(): Promise<void> {
+    if (!this.ready || !this.launch?.remoteSessions) return;
+    if (this.hosts()) {
+      if (!this.hostResumes) return;
+      await remoteHostRequest(this, "enable", { ephemeral: true });
+      this.hostResumes = false;
+      return;
+    }
+    const { status } = await remoteHostRequest(this, "status/read") as { status: string };
+    if (status === "disabled") return;
+    this.hostResumes = true;
+    await remoteHostRequest(this, "disable", { ephemeral: true });
   }
 
   private incoming(line: string): void {
