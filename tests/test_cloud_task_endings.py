@@ -182,7 +182,7 @@ def test_a_container_that_cannot_be_ended_yet_keeps_the_claim_and_the_folders(pr
     task_id = primary.send()
     assert primary.consumer.tick()["started"] == 1
     # The unit ended without a word, as after a power cut, and the runtime does not answer.
-    monkeypatch.setattr(cjc.AdminJobs, "status", classmethod(lambda _cls, _job: None))
+    monkeypatch.setattr(cjc.JobRecords, "status", classmethod(lambda _cls, _job: None))
     assert Isolation(str(primary.spaces), lambda _n: True, lambda _n: None).create(task_id)
     (primary.folder / "containers" / f"ragon-task-{task_id}").write_text(f"ragon.task={task_id}")
     (primary.folder / "down").touch()
@@ -237,7 +237,7 @@ def test_a_relay_folder_stays_until_its_container_is_confirmed_gone(primary):
 def test_a_runtime_that_is_missing_confirms_nothing(primary, monkeypatch):
     task_id = primary.send()
     assert primary.consumer.tick()["started"] == 1
-    monkeypatch.setattr(cjc.AdminJobs, "status", classmethod(lambda _cls, _job: None))
+    monkeypatch.setattr(cjc.JobRecords, "status", classmethod(lambda _cls, _job: None))
     assert Isolation(str(primary.spaces), lambda _n: True, lambda _n: None).create(task_id)
     (primary.folder / "containers" / f"ragon-task-{task_id}").write_text(f"ragon.task={task_id}\n")
     with monkeypatch.context() as patch:
@@ -264,7 +264,7 @@ def test_a_dead_workers_finished_report_is_not_replaced(primary, monkeypatch):
     (claim,) = TaskClaims(primary.state).all()
     report = {"status": "completed", "turns": [], "diff": DIFF, "error": None}
     assert cjc.persist_report(primary.state, task_id, claim.secret, report)
-    monkeypatch.setattr(cjc.AdminJobs, "status", classmethod(lambda _cls, _job: None))
+    monkeypatch.setattr(cjc.JobRecords, "status", classmethod(lambda _cls, _job: None))
     primary.consumer.tick()
     ended = primary.record(task_id)
     assert (ended["status"], ended["diff"]) == ("completed", DIFF)
@@ -373,7 +373,7 @@ def test_a_result_goes_into_the_room_its_claim_kept_when_the_disk_is_full(primar
 
 def test_a_result_that_waits_for_room_is_taken_after_the_tasks_time(primary):
     task_id = primary.send()
-    (primary.state / cjc.REPORTS_DIR).mkdir(mode=0o700)
+    assert primary.consumer.tick()["started"] == 1  # one that still waits for a place has a day
     path = primary.state / cjc.REPORTS_DIR / f"{task_id}.json"
     path.write_text("{}")
     primary.tasks.clock = lambda: time.time() + 2 * mgc.JOB_LIMIT_S
@@ -446,7 +446,7 @@ def test_a_worker_killed_while_it_waits_for_room_loses_no_result(primary, monkey
         patch.setattr(cjc.time, "sleep", kill)
         with pytest.raises(Killed):
             AdminRunner.execute_job(primary.units.pop())
-    monkeypatch.setattr(cjc.AdminJobs, "status", classmethod(lambda _cls, _job: None))
+    monkeypatch.setattr(cjc.JobRecords, "status", classmethod(lambda _cls, _job: None))
     primary.consumer.tick()
     ended = primary.record(task_id)
     assert (ended["status"], ended["diff"]) == ("completed", DIFF)

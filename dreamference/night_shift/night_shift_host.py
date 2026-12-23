@@ -7,11 +7,13 @@ Every probe reads; none starts, stops or loads anything. The model server may be
 default) or vLLM, so each metric is read under both engines' names.
 """
 
+import contextlib
 import json
 import os
 import re
 import subprocess
 import urllib.request
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Final
 
@@ -354,6 +356,28 @@ class NightShiftHost:
             raise ValueError(f"not a size: {size!r}")
         factor = {"": 1, "K": 1024, "M": 1024**2, "G": GIB, "T": 1024**4}[match.group(2).upper()]
         return int(float(match.group(1)) * factor)
+
+    @classmethod
+    def agent_run_places(cls) -> list[tuple[int, int]]:
+        """The other agent runs of this machine: cloud tasks and automations.
+
+        Returns:
+            list[tuple[int, int]]: The memory limit and the present use of each, in bytes.
+        """
+        from dreamference.node.agent_runs.primary_runs import PrimaryRuns
+
+        return PrimaryRuns.queue().places()
+
+    @classmethod
+    @contextlib.contextmanager
+    def agent_runs_still(cls) -> Iterator[None]:
+        """No other agent run starts meanwhile; without a usable state folder none can start at all."""
+        from dreamference.node.agent_runs.primary_runs import PrimaryRuns
+
+        with contextlib.ExitStack() as stack:
+            with contextlib.suppress(OSError):
+                stack.enter_context(PrimaryRuns.queue().still())
+            yield
 
     @classmethod
     def scope_memory_current(cls, unit: str) -> int:
