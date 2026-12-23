@@ -723,6 +723,8 @@ impl Store {
     }
 
     /// Rolls the finished minutes (and then hours) up; the minute holding `now` is left for later.
+    /// The worst state is looked up by a range of `ts`, which the index on (item, ts) answers; an
+    /// expression over `ts` read every row the item has, once for each hour.
     pub fn rollup(&mut self, now: i64) -> io::Result<()> {
         let minute = now - now.rem_euclid(60);
         let hour = now - now.rem_euclid(3600);
@@ -730,7 +732,8 @@ impl Store {
             .execute(
                 "INSERT OR REPLACE INTO rollup_1m
                  SELECT ts - ts % 60, item, COUNT(*), (SELECT s2.state FROM samples s2
-                     WHERE s2.item = s.item AND s2.ts - s2.ts % 60 = s.ts - s.ts % 60
+                     WHERE s2.item = s.item AND s2.ts >= s.ts - s.ts % 60
+                       AND s2.ts < s.ts - s.ts % 60 + 60
                      ORDER BY s2.rank DESC LIMIT 1), MAX(rank)
                  FROM samples s WHERE ts < ?1 AND ts >= COALESCE(
                      (SELECT MAX(ts) FROM rollup_1m), 0) GROUP BY item, ts - ts % 60",
@@ -741,7 +744,8 @@ impl Store {
             .execute(
                 "INSERT OR REPLACE INTO rollup_1h
                  SELECT ts - ts % 3600, item, SUM(n), (SELECT m2.worst FROM rollup_1m m2
-                     WHERE m2.item = m.item AND m2.ts - m2.ts % 3600 = m.ts - m.ts % 3600
+                     WHERE m2.item = m.item AND m2.ts >= m.ts - m.ts % 3600
+                       AND m2.ts < m.ts - m.ts % 3600 + 3600
                      ORDER BY m2.rank DESC LIMIT 1), MAX(rank)
                  FROM rollup_1m m WHERE ts < ?1 AND ts >= COALESCE(
                      (SELECT MAX(ts) FROM rollup_1h), 0) GROUP BY item, ts - ts % 3600",
