@@ -113,7 +113,7 @@ on:
         type: boolean
         default: false
       sign:
-        description: "Sign and notarise the macOS builds with the Developer ID when the release environment has the Apple secrets"
+        description: "Sign the macOS and Windows builds (macOS also notarised) when the release environment has their secrets"
         type: boolean
         default: false
     outputs:
@@ -825,6 +825,14 @@ jobs:
           bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
           RAGON_TEST_CODE_BINARY="$bin/ragon-code" python -m pytest -q \
             tests/test_code_index.py::test_model_load_stops_a_running_code_index
+      - name: Test Linux node install and uninstall
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y --no-install-recommends bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          export RAGON_TEST_BINARY="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
+          test -x "$RAGON_TEST_BINARY"
+          python -m pytest -q tests/test_node_uninstall.py
       # Their own tests run the two binaries against a local stand-in for SearXNG and for web
       # pages; the build above has installed the toolchain they need.
       # The built ragon under strace against a loopback stand-in model: `ragon exec` and the
@@ -987,6 +995,30 @@ jobs:
           run_one -p ragon-chat --test telegram real_app_server_command_approval_declined_stays_unrun_and_approved_runs
           run_one -p ragon-signal --lib serve::tests::group_reply_during_pending_command_approval_is_ignored_and_expires_declined
           run_one -p ragon-web-server --test answers_real an_answers_only_link_searches_and_answers_on_the_built_app_server
+      # Tracker #1237: a phone message through the built `ragon chat serve`, `ragon web` and app-server to
+      # a stand-in model and back. Without a binary the file skips; the release gate turns that into a
+      # failure, and anything but both cases passed fails on the count.
+      - name: Messenger round trip against the built ragon
+        run: |
+          set -o pipefail
+          export RAGON_MESSENGER_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
+          test -x "$RAGON_MESSENGER_BIN"
+          RAGON_RELEASE_GATE=1 python -m pytest -q -rs tests/test_messenger_round_trip.py 2>&1 | tee "$RUNNER_TEMP/messenger-round-trip.log"
+          grep -q '^2 passed in ' "$RUNNER_TEMP/messenger-round-trip.log" || { echo "::error::not both messenger cases passed"; exit 1; }
+      # Tracker #1230: a phone starts turns and answers approvals on another machine, through the real hub,
+      # sync agent and app-server. Without a built ragon the test returns ok having run nothing; the
+      # release gate turns that into a failure, and a filter that matches no test fails on the count.
+      - name: Live sync against the built ragon
+        run: |
+          set -o pipefail
+          export RAGON_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
+          test -x "$RAGON_BIN"
+          cd "$HOME/.cache/dreamference/ragon-codex/src/codex-rs"
+          RAGON_RELEASE_GATE=1 CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target" \
+          CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \
+            ~/.cargo/bin/cargo test --release -p ragon-sync --test live \
+            real_app_server::live_host_and_real_app_server_with_mock_model_stream_turns_and_answer_approvals -- --exact --nocapture 2>&1 | tee "$RUNNER_TEMP/live-sync.log"
+          grep -q '^test result: ok\. 1 passed;' "$RUNNER_TEMP/live-sync.log" || { echo "::error::the live sync test did not run"; exit 1; }
       # The six crates the export excludes from its workspace (each declares its own `[workspace]`),
       # tested by their own manifests in the export: the two automations binaries carry the contract
       # environment the export wrote to their `.cargo/config.toml`.
@@ -1270,6 +1302,8 @@ jobs:
           bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
           RAGON_E2E_RAGON="$bin/ragon" RAGON_E2E_PLAYWRIGHT_DIR="$RUNNER_TEMP/pw" RAGON_E2E_REQUIRE=1 \
             python -m pytest tests/test_settings_page_browser.py -q -p no:cacheprovider
+      - name: Check signed update of a prior node in Docker
+        run: python scripts/ci/node_update_container.py
       - name: Package
         run: |
           bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
@@ -1356,6 +1390,7 @@ jobs:
     if: ${{ inputs.build_windows && !failure() && !cancelled() }}
     uses: ./.github/workflows/windows.yml
     with:
+      sign: ${{ inputs.sign }}
       version: ${{ inputs.version }}
       windows_x64_runner: ${{ inputs.windows_x64_runner }}
       windows_engine_runner: ${{ inputs.windows_engine_runner }}

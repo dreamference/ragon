@@ -31,8 +31,7 @@ let page;
   await landed;
 
   await open("Sidecars");
-  // A member answers a few requests at a time: a start sent while the page still reads is refused.
-  await page.waitForLoadState("networkidle");
+  // Clicked as soon as it is there, while the page still reads: a start does not wait for the reads' places (#1235).
   await page.locator('[data-ask-id="searxng.start"]').first().click();
   await drawer.waitFor();
   out.started = await words(drawer);

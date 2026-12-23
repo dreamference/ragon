@@ -686,6 +686,33 @@ async fn the_wrong_bot_the_wrong_secret_and_a_bad_key_get_nothing_at_all() {
     assert_eq!(w.forwarded(), None);
 }
 
+#[tokio::test]
+async fn a_group_request_is_dropped_for_a_paired_and_an_unpaired_key() {
+    let mut w = world().await;
+    for (place, field) in [
+        ("/userRequest", json!({ "chat": { "id": "g1", "type": "botGroupKey" } })),
+        ("/userRequest", json!({ "chat": { "id": "g1", "properties": { "botGroupKey": "g1" } } })),
+        ("/userRequest", json!({ "groupId": "g1" })),
+        ("/userRequest/user", json!({ "chat_type": "multi" })),
+        ("/userRequest/user/properties", json!({ "botGroupKey": "g1" })),
+        ("", json!({ "room_id": 7 })),
+    ] {
+        for user in ["alice", "mallory"] {
+            let mut body = skill(BOT, user, "hi", None);
+            let object = body.pointer_mut(place).unwrap().as_object_mut().unwrap();
+            object.extend(field.as_object().unwrap().clone());
+            assert_eq!(w.send(&body).await.status, 404, "{user} {place} {field}");
+        }
+    }
+    assert_eq!(w.forwarded(), None);
+
+    // The words themselves decide nothing, and a chat object that names no group is a direct chat.
+    let mut direct = skill(BOT, "alice", "botGroupKey group_id chat_type group", None);
+    direct["userRequest"]["chat"] = json!({ "id": "c1", "type": "botUserKey", "chatType": "1:1", "group_id": "", "room_id": null });
+    assert_eq!(w.send(&direct).await.status, 200);
+    assert!(w.forwarded().is_some(), "a direct message still reaches the hub");
+}
+
 // -- pairing to an account (the `kakao` binding kind) -----------------------------------------------
 
 /// A stand-in primary: `ABC234` redeems to "ada" once; anything else is a 400. `slow` delays the answer.

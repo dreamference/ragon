@@ -767,6 +767,8 @@ impl Shared {
         if body.len() > hooks::MAX_BODY { return None; }
         let setup = KakaoConfig::load(&self.dir)?;
         if !self.same_setup(&setup) { return None; }
+        // Before pairing, the hub and the message log: a channel chatbot answers one-to-one chats only.
+        if from_a_group(body) { return None; }
         let paired = |user: &str| self.authorized(user);
         let value = match hooks::gate(body, Some(&self.bot_id), &paired) {
             Gate::Refuse => return self.stranger(body),
@@ -1290,6 +1292,32 @@ fn caption_of(utterance: &str, url: &str) -> String {
         return String::new();
     }
     text.chars().take(MAX_UTTERANCE).collect()
+}
+
+/// Whether a skill request plainly names a group: a filled group or room key, or a kind that says
+/// group, room or multi. Only the request, its `userRequest` and their `chat` and `user` objects are
+/// read, never the utterance. Anything else is a direct chat, also one that carries a chat id.
+fn from_a_group(body: &[u8]) -> bool {
+    const GROUP: [&str; 8] =
+        ["botGroupKey", "groupKey", "group_id", "groupId", "room_id", "roomId", "chatroom_id", "chatRoomId"];
+    const KIND: [&str; 5] = ["type", "chat_type", "chatType", "conversation_type", "conversationType"];
+    const PLACES: [&str; 8] = [
+        "", "/userRequest", "/chat", "/user", "/userRequest/chat", "/userRequest/user", "/userRequest/chat/properties",
+        "/userRequest/user/properties",
+    ];
+    let Ok(value) = serde_json::from_slice::<Value>(body) else { return false };
+    let named = |field: &Value| match field {
+        Value::String(text) => !text.is_empty(),
+        Value::Number(id) => id.as_i64() != Some(0),
+        _ => false,
+    };
+    let kind = |field: &Value| {
+        let kind = field.as_str().unwrap_or_default().to_ascii_lowercase();
+        ["group", "room", "multi"].iter().any(|word| kind.contains(word))
+    };
+    PLACES.iter().filter_map(|place| value.pointer(place)).any(|object| {
+        GROUP.iter().filter_map(|key| object.get(*key)).any(named) || KIND.iter().filter_map(|key| object.get(*key)).any(kind)
+    })
 }
 
 impl Request {

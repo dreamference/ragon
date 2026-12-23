@@ -511,12 +511,6 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     {
         std::process::exit(app::open(&user_args[index + 1..]).await);
     }
-    // `uninstall` removes this release install of the client (uninstall.rs; WINDOWS_ARM §16.4).
-    if let Some(index) = subcommand
-        && user_args[index] == "uninstall"
-    {
-        std::process::exit(uninstall::run_cli(&user_args[index + 1..]));
-    }
     // `update --rollback` is not offered yet; every other `update` is Codex's (update_rollback.rs).
     if let Some(index) = subcommand
         && user_args[index] == "update"

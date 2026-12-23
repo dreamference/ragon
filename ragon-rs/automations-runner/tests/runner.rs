@@ -1471,7 +1471,7 @@ fn in_run_automation_update_enforces_self_only_rule() {
     };
     let rec = run(
         &input,
-        &FakeHost { airgapped: false },
+        &FakeHost { airgapped: false, desk_work: false },
         |_, _, _| Ok(Client::new(ChannelTransport { tx: to_server, rx: from_server })),
     );
     assert_eq!(rec.state, RunState::Done);
@@ -1909,7 +1909,7 @@ fn in_run_heartbeat_ignores_foreign_thread_requests_and_refuses_cwds() {
     };
     let rec = run(
         &input,
-        &FakeHost { airgapped: false },
+        &FakeHost { airgapped: false, desk_work: false },
         |_, _, _| Ok(Client::new(ChannelTransport { tx: to_server, rx: from_server })),
     );
     assert_eq!(rec.state, RunState::Done);
@@ -1938,7 +1938,7 @@ fn heartbeat_skips_when_the_connector_finds_no_live_app_server() {
         limits: Limits::new(None, None),
         deadline_override: None,
     };
-    let rec = run(&input, &FakeHost { airgapped: false }, |_, _, _| {
+    let rec = run(&input, &FakeHost { airgapped: false, desk_work: false }, |_, _, _| {
         Err::<Client<ChannelTransport>, _>("no live app-server".to_owned())
     });
     assert_eq!(rec.state, RunState::Skipped, "error: {:?}", rec.error);

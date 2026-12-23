@@ -195,7 +195,7 @@ def test_signing_in_sets_an_httponly_samesite_session_cookie(world):
     status, _, cookies, _ = loopback(world).sign_in("t-real-cookie", secret, remember_device=True)
     assert status == 200 and cookies, "no Set-Cookie"
     assert all("httponly" in c.lower() and "samesite" in c.lower() for c in cookies)
-    device = [c.lower() for c in cookies if c.startswith("ragon_browser_device=")]
+    device = [c.lower() for c in cookies if c.startswith("ragon_browser_device_")]
     assert len(device) == 1
     assert "samesite=strict" in device[0]
 

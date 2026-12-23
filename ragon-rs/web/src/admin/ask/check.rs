@@ -909,7 +909,7 @@ impl<'a> Reading<'a> {
     /// Whether `words` are nothing but a value for the input `name`, whatever the retry brought.
     fn answers_bare(&self, name: &str, words: &str) -> bool {
         let said = strip_any(unended(words), &["the"]);
-        if words.ends_with('?') || said.is_empty() || self.is_switch(name) || self.label(said).is_some() || self.confirms(said)
+        if words.ends_with('?') || said.is_empty() || (self.is_switch(name) && on_or_off(said).is_none()) || self.label(said).is_some() || self.confirms(said)
             || ["no", "none", "nope", "never"].iter().any(|word| said.eq_ignore_ascii_case(word))
             || !matches!(self.about(said, false), (About::Unclear, _, _))
         {
@@ -918,6 +918,8 @@ impl<'a> Reading<'a> {
         match self.kind(name) {
             "duration" => spoken_length(said).is_some(),
             "time" => time_of_day(said).is_some(),
+            // "off", "turned off": nothing else came this far.
+            _ if self.is_switch(name) => true,
             _ => !said.contains(char::is_whitespace),
         }
     }
@@ -1178,7 +1180,12 @@ pub async fn answer(model: &dyn Model, reference: &Reference, catalogue: &AdminC
         if after.is_empty() { "none".to_string() } else { codes(&after) },
         if chosen.is_some() { "second" } else { "first" },
     );
-    chosen.unwrap_or_else(|| finish_first(first, kept))
+    let (shown, kept) = chosen.unwrap_or_else(|| finish_first(first, kept));
+    // The second reply can bring the question the first one did not ask.
+    if !settings.acting && confirms_nothing(question, &shown) {
+        return nothing_to_confirm(reference, catalogue, question);
+    }
+    (shown, kept)
 }
 
 #[cfg(test)]
@@ -1261,6 +1268,22 @@ mod tests {
             assert!(reply.body["review"].is_null());
             assert!(reply.proposal.is_none());
             assert_eq!(serde_json::from_str::<Value>(&kept.unwrap()).unwrap()["refuse"], true);
+        }
+
+        // The first reply asks for nothing and is sent back for its offer; the second one asks.
+        for second in [
+            r#"{"ask":"How long should the invitation stay open?"}"#,
+            r#"{"ask":"Should the invite be for a user or an admin?"}"#,
+        ] {
+            for words in ["Yes, do it.", "Yes.", "Go ahead.", "OK, do it.", "Yes, please."] {
+                let model = Script::new(vec![Ok(r#"{"answer":"I can propose an invitation."}"#), Ok(second)]);
+                let settings = Settings { acting: false, ..Settings::default() };
+                let (reply, kept) = answer_in_mode(&model, reference, &catalogue, &question("accounts", words), &history, settings).await;
+                assert_eq!(model.calls(), 2, "{words}");
+                assert_eq!(reply.body["refused"], true, "{words}: {}", reply.body);
+                assert!(reply.body.get("clarify").is_none() && reply.proposal.is_none(), "{words}: {}", reply.body);
+                assert_eq!(serde_json::from_str::<Value>(&kept.unwrap()).unwrap()["refuse"], true);
+            }
         }
     }
 
@@ -1731,6 +1754,24 @@ mod tests {
         assert!(!asks_for(SETUP, "validate", &data, &history, "Full."));
         // A question is no answer, so nothing carries over it.
         assert!(asks_for(SETUP, "validate", &data, &history, "Full?"));
+    }
+
+    /// "Off." after "validation on or off?" is an answer even when the retry says on: only validation is
+    /// asked for again, not the dataset said before it.
+    #[test]
+    fn a_bare_on_or_off_that_disagrees_keeps_what_was_said_before() {
+        let request = Some(("Set up the benchmark, dataset lite.", VALIDATION));
+        let turn = |validate: bool, words: &str| {
+            let inputs = json!({ "dataset": "lite", "validate": validate });
+            needs(&stated_input_conversation("benchmark", SETUP, inputs, request, words))
+        };
+        for (off, on) in [("Off.", "On."), ("off", "on"), ("Disabled.", "Enabled."), ("Turned off.", "Turned on."), ("Off, please.", "On, please."), ("False.", "True.")] {
+            assert_eq!(turn(true, off), VALIDATION, "{off}");
+            assert_eq!(turn(false, on), VALIDATION, "{on}");
+            assert!(turn(false, off).is_empty() && turn(true, on).is_empty(), "{off} {on}");
+        }
+        // Not an answer: nothing carries over it.
+        assert_eq!(turn(true, "Off?"), ["validate", "dataset"]);
     }
 
     #[test]
