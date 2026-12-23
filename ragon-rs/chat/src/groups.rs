@@ -50,8 +50,12 @@ pub struct Group {
     pub members: BTreeSet<String>,
 }
 
-/// The one line an unknown group gets, once (GR-1).
-pub const UNKNOWN_GROUP: &str = "I am not allowed in this group yet. The owner allows it on the primary with `ragon chat <messenger> group allow <group>`; until then I stay silent.";
+/// The one line an unknown group gets, once (GR-1). It names the command with the group's id: some
+/// messengers show an id nowhere.
+pub fn unknown_group(chat: &str) -> String {
+    let (messenger, group) = chat.split_once(':').unwrap_or(("<messenger>", chat));
+    format!("I am not allowed in this group yet. The owner allows it on the primary with `ragon chat {messenger} group allow {group}`; until then I stay silent.")
+}
 
 /// The allowed groups and the unknown ones already told.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]

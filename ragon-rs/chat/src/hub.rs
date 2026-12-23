@@ -1044,7 +1044,7 @@ impl Hub {
         let groups = Groups::load(&self.config.dir);
         let Some(group) = groups.group(chat).cloned() else {
             if Groups::tell_unknown(&self.config.dir, chat) {
-                self.notice(chat, crate::groups::UNKNOWN_GROUP);
+                self.notice(chat, crate::groups::unknown_group(chat));
             }
             return;
         };
