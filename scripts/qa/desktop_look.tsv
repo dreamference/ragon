@@ -552,3 +552,6 @@ L039	work-review	.review-empty p	fontSize	14px
 V149	settings-personalization	.danger-button	h	28
 V175	settings-profile	.profile-empty	borderTopLeftRadius	20px
 V175	settings-profile	.profile-empty	paddingTop	40px
+L040	work-status-menu	.meter	h	6.4
+L040	work-status-menu	.meter	borderTopLeftRadius	9999px
+L040	work-status-menu	.status-line strong	fontSize	13px
