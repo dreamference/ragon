@@ -19,6 +19,8 @@ use std::time::Duration;
 use reqwest::redirect::Policy;
 use serde_json::{Value, json};
 
+use crate::remote_attach::{Host, load_pin};
+
 const CLAIM_PATH: &str = "/ragon/v1/relay/claim";
 const HOSTS_PATH: &str = "/ragon/v1/relay/hosts";
 const REVOKE_PATH: &str = "/ragon/v1/relay/revoke";
@@ -144,7 +146,12 @@ async fn relay_client(
         crate::destination::require_direct(base.as_str(), &account.home).map_err(|e| e.to_string())
     };
     let (base, builder) = if base.scheme() == "https" {
-        let ca_pem = account.ca.clone()?;
+        // Read here and not with the account: a call on this machine over plain HTTP needs no CA.
+        let ca_pem = Host::current()
+            .and_then(|host| load_pin(host, &account.home, &account.primary))
+            .map_err(|refusal| refusal.to_string())?
+            .pem
+            .into_bytes();
         let pin =
             reqwest::Certificate::from_pem(&ca_pem).map_err(|_| "Cannot load the primary CA.")?;
         let bound = crate::relay_forward::overlay_primary(
@@ -342,7 +349,10 @@ async fn primary_base(
         .map(|gate| crate::reachable_gate(gate.trim().trim_end_matches('/')))
         .filter(|gate| gate_url(gate).is_ok());
     if let Some(gate) = gate {
-        let client = crate::proxy::direct_client(GATE_INFO_LIMIT)
+        // The gate must name itself: a redirect's answer would speak for another origin.
+        let client = crate::proxy::direct_client_builder(GATE_INFO_LIMIT)
+            .redirect(Policy::none())
+            .build()
             .map_err(|error| clean(&error.to_string()))?;
         let info = crate::auth::fetch_info(&client, &gate).await;
         if info.is_some_and(|info| info.node_id == primary) {
@@ -371,15 +381,13 @@ fn address_base(address: &str) -> Result<String, String> {
         .map_err(|refusal| refusal.to_string())
 }
 
-/// Who asks: the active account of `auth.json` as one read found it. Its bearer, the id of the
-/// primary it signed in to and that primary's CA stay together for the whole request, so an account
-/// switch meanwhile cannot send one account's bearer to another's primary.
+/// Who asks: the active account of `auth.json` as one read found it. Its bearer and the id of the
+/// primary it signed in to stay together for the whole request, and the CA is the one pinned for that
+/// id, so an account switch meanwhile cannot send one account's bearer to another's primary.
 struct Account {
     home: PathBuf,
     bearer: String,
     primary: String,
-    /// The CA pinned for `primary` (PEM), or why there is none; only HTTPS needs it.
-    ca: Result<Vec<u8>, String>,
 }
 
 impl Account {
@@ -389,20 +397,10 @@ impl Account {
         let primary = state.active.filter(|id| !id.trim().is_empty())?;
         let bearer = crate::auth::local::bearer_of_entry(state.entries.get(&primary)?)
             .filter(|token| !token.starts_with("sk-ragon-"))?;
-        let ca = std::fs::read(crate::auth::pin::path(&home, &primary)).map_err(|error| {
-            match error.kind() {
-                std::io::ErrorKind::NotFound => {
-                    "No CA is pinned for the primary yet. Run ragon login."
-                }
-                _ => "Cannot read the primary CA.",
-            }
-            .to_string()
-        });
         Some(Account {
             home,
             bearer,
             primary,
-            ca,
         })
     }
 }
@@ -475,7 +473,6 @@ mod tests {
             home: home.to_path_buf(),
             bearer: bearer.into(),
             primary: "P".into(),
-            ca: Err("No CA is pinned.".into()),
         }
     }
 
@@ -812,6 +809,21 @@ mod tests {
         assert!(seen.try_recv().is_err(), "the secondary got a second call");
     }
 
+    /// The gate in use redirects its info to the primary's: the answer is the primary's, the gate
+    /// is not.
+    #[test]
+    async fn a_gate_that_redirects_its_info_to_the_primary_is_not_taken_for_it() {
+        let (primary, asked) = stand_in_for(vec![("200 OK", PRIMARY_INFO), ("200 OK", NO_HOSTS)]);
+        let redirect = format!("302 Found\r\nLocation: {primary}/ragon/v1/info");
+        let (gate, seen) = stand_in_for(vec![(redirect.leak(), "{}"), ("200 OK", NO_HOSTS)]);
+        let result = list_from(Some(gate), None, |_| None).await;
+        assert!(asked.try_recv().is_err(), "the redirect was followed");
+        let error = result.unwrap_err();
+        assert!(error.contains("your primary P"), "{error}");
+        assert!(seen.recv().unwrap().starts_with("GET /ragon/v1/info "));
+        assert!(seen.try_recv().is_err(), "the gate got a second call");
+    }
+
     #[test]
     async fn from_a_secondary_or_a_client_the_primary_is_found_by_its_id() {
         let primary = |id: &str| {
@@ -989,6 +1001,69 @@ mod tests {
         .await;
         assert_eq!(crate::proxy::overlay_binding(), None, "a binding was left");
         lines
+    }
+
+    /// A pipe in the pin's place never holds the command up: a call on this machine does not read
+    /// the pin at all, and an HTTPS one refuses it.
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_in_the_pins_place_never_blocks_the_command() {
+        let home = crate::auth::local::ragon_home().unwrap();
+        std::fs::write(home.join("auth.json"), signed_in(PRIMARY)).unwrap();
+        let file = crate::auth::pin::path(&home, PRIMARY);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let path = std::ffi::CString::new(file.to_str().unwrap()).unwrap();
+        // SAFETY: `path` is a NUL-terminated string that outlives the call.
+        assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+        let (base, seen) = stand_in("200 OK", NO_HOSTS);
+        let (send, codes) = std::sync::mpsc::channel();
+        // On a thread of its own: opening the pipe would block whatever waits for the command.
+        std::thread::spawn(move || {
+            let runtime = tokio::runtime::Runtime::new().unwrap();
+            for to in [&base.replace("http://", "ws://"), "wss://localhost:1"] {
+                let words = args(&["list", "--address", &format!("{to}/")]);
+                let _ = send.send(runtime.block_on(run_cli(&words)));
+            }
+        });
+        let limit = Duration::from_secs(30);
+        assert_eq!(codes.recv_timeout(limit), Ok(0), "loopback");
+        assert!(
+            seen.recv()
+                .unwrap()
+                .contains(&format!("token-of-{PRIMARY}"))
+        );
+        assert_eq!(codes.recv_timeout(limit), Ok(1), "HTTPS");
+    }
+
+    /// Each pin holds the CA that signs the gate, so only the rule about the file refuses it.
+    #[test]
+    async fn a_pin_that_is_too_large_or_not_one_certificate_is_refused_by_name() {
+        let home = crate::auth::local::ragon_home().unwrap();
+        let authority = ca("gate");
+        pin(&home, PRIMARY, &authority);
+        let (gate, seen) = https_gate(&authority, &["localhost"], PRIMARY).await;
+        let node = || json!({"address": "10.1.2.3", "node": PRIMARY});
+        assert!(list_at("localhost", gate, node()).await.is_ok());
+        let calls = seen.lock().unwrap().len();
+        let file = crate::auth::pin::path(&home, PRIMARY);
+        let large = format!("{}{}", authority.pem, "\n".repeat(64 << 10));
+        let two = format!("{}{}", authority.pem, ca("other").pem);
+        for (text, reason) in [
+            (large.as_str(), "exceeds the size limit"),
+            (&two, "not exactly one certificate"),
+            ("not a certificate", "not exactly one certificate"),
+        ] {
+            std::fs::write(&file, text).unwrap();
+            let error = list_at("localhost", gate, node()).await.unwrap_err();
+            assert!(error.contains(reason), "{error}");
+        }
+        std::fs::remove_file(&file).unwrap();
+        let error = list_at("localhost", gate, node()).await.unwrap_err();
+        assert!(
+            error.contains(PRIMARY) && error.contains("ragon login"),
+            "{error}"
+        );
+        assert_eq!(seen.lock().unwrap().len(), calls, "a refused pin was used");
     }
 
     #[test]
