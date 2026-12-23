@@ -37,7 +37,12 @@ from dreamference.node.node_pairing import NodePairing
 from dreamference.node.node_settings import NodeSettings
 from dreamference.node.pairing_requests import PENDING_TTL_S, PairingRequests
 from dreamference.node.primary_link import PrimaryLink
-from dreamference.node.secondary_pairing import SecondaryPairing
+from dreamference.node.secondary_pairing import (
+    FIRST_MACHINE,
+    FOUND,
+    NONE_FOUND,
+    SecondaryPairing,
+)
 from dreamference.node.secondary_pairing_record import SecondaryPairingRecord
 from dreamference.vllm_server.model_gate_tls import CA_CERT, ModelGateTls
 
@@ -136,7 +141,27 @@ def test_request_switch_off_never_reaches_pairing(configured, monkeypatch, capsy
     monkeypatch.setattr(NodeBrowser, "browse", unexpected)
     assert _cli() == 2
     assert "invalid choice" in capsys.readouterr().err
-    assert SecondaryPairing.run(installer=True) == 0
+    assert SecondaryPairing.run(installer=True) == 1
+
+
+@pytest.mark.parametrize(
+    ("answers", "code"),
+    [([""], FIRST_MACHINE), (["y"], FIRST_MACHINE), (["n", ""], 1)],
+)
+def test_the_installer_offers_a_first_machine_when_it_finds_no_primary(
+    answers, code, secondary, monkeypatch, capsys
+):
+    """FRONTDOOR R2; with "n" a primary on another network can still be typed in."""
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    monkeypatch.setattr(NodeBrowser, "browse", lambda **_: [dict(PRIMARY, auth="")])
+    NodeSettings.write_value("unpaired", True)
+    prompts = iter(answers)
+    monkeypatch.setattr("builtins.input", lambda _: next(prompts))
+    assert _cli("--installer") == code
+    assert next(prompts, None) is None
+    assert NONE_FOUND in capsys.readouterr().out
+    assert NodeSettings.read_value("unpaired") is (code != FIRST_MACHINE)
 
 
 @pytest.mark.parametrize(
@@ -162,14 +187,14 @@ def test_installer_selects_primary_and_displays_until_approved(
         PRIMARY,
     ]
     monkeypatch.setattr(NodeBrowser, "browse", lambda **_: adverts)
-    prompts = iter(["yes", selection])
+    prompts = iter([selection])
     monkeypatch.setattr("builtins.input", lambda _: next(prompts))
     displayed = []
 
     def recording(method, path, fields):
         if path == PAIRING_STATUS_PATH:
             output = capsys.readouterr().out
-            assert "Fixture primary" in output
+            assert output.startswith(FOUND + "\n  1. Fixture primary")
             assert "Fixture secondary" not in output
             assert "This node" not in output
             _, pending = call("GET", PAIRING_REQUESTS_PATH, {}, admin)

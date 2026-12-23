@@ -10,12 +10,13 @@ from __future__ import annotations
 
 import json
 import subprocess
-import time
 import tomllib
 from pathlib import Path
 from typing import Any
 
 from ask_conformance_staging import SECOND, NotStagedError, write_member_record
+
+from dreamference.admin.backups import AdminBackups
 
 FORGE_OFF = "forge_off"
 FORGE_ON = "forge_on"
@@ -42,7 +43,6 @@ NO_MEMBER = (
     "backup_failed_second needs a second node that answers its status read: the rig made none "
     "(rebuild the node with ask_conformance_node.py --member-admin)"
 )
-BACKUP_STATUS = Path(".local") / "share" / "dreamference" / "admin" / "backup-status.json"
 FAILED_DETAIL = "the backup share did not answer"
 NO_MODELS_CONTROL = (
     "models_control: this release has no Models page control (main-model.set has no control "
@@ -127,6 +127,14 @@ def member_home(home: Path) -> Path:
     return home.with_name(f"{home.name}-member")
 
 
+def forget_backup(home: Path) -> None:
+    """The node at `home` has no last backup; its destination and schedule stay."""
+    backups = AdminBackups(home)
+    state = backups._state()
+    if state.pop("last", None) is not None:
+        backups._save_state(state)
+
+
 def member_record(home: Path) -> Path:
     """The second node's pairing record, kept out of the fleet until a row names it."""
     return Path(home) / "askconf-member.json"
@@ -148,15 +156,10 @@ def _member(home: Path, wanted: bool, failed: bool = True) -> dict[str, str]:
     # The real member stands where the stand-in second node would.
     (nodes / f"{SECOND[0]}.json").unlink(missing_ok=True)
     write_member_record(listed, record)
-    status = member_home(home) / BACKUP_STATUS
-    if not failed:
-        status.unlink(missing_ok=True)
+    if failed:
+        AdminBackups(member_home(home))._record(False, FAILED_DETAIL)
     else:
-        status.parent.mkdir(parents=True, exist_ok=True)
-        when = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-        status.write_text(
-            json.dumps({"state": "failed", "when": when, "detail": FAILED_DETAIL}), encoding="utf-8"
-        )
+        forget_backup(member_home(home))
     return {"$node_second": record["node"], "$name_second": record["name"]}
 
 

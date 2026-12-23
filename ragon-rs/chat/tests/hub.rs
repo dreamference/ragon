@@ -456,8 +456,10 @@ fn app_server_runs(
     match response.get("decision").and_then(Value::as_str) {
         Some("accept") => {
             assert_eq!(response, &json!({ "decision": "accept" }));
-            let status = std::process::Command::new("sh")
-                .arg("-c")
+            // Windows has no `sh` of its own.
+            let (shell, run) = if cfg!(windows) { ("cmd", "/C") } else { ("sh", "-c") };
+            let status = std::process::Command::new(shell)
+                .arg(run)
                 .arg(command)
                 .current_dir(cwd)
                 .status()
@@ -473,12 +475,13 @@ fn app_server_runs(
 
 #[tokio::test]
 async fn a_declined_command_stays_unrun_and_an_approved_one_runs() {
+    // `mkdir` with a relative name is the same command in `sh` and in Windows' `cmd`.
     // Declined: the app server receives exact id + {"decision": "decline"} and never runs the command.
     let mut declined = rig("gate-declined", default_script(), false, |_| {});
     std::fs::create_dir_all(&declined.dir).unwrap();
-    let declined_marker = declined.dir.join("declined-marker.txt");
+    let declined_marker = declined.dir.join("declined-marker");
     let declined_params =
-        json!({ "command": format!("touch {}", declined_marker.display()), "cwd": declined.dir.to_str().unwrap() });
+        json!({ "command": "mkdir declined-marker", "cwd": declined.dir.to_str().unwrap() });
     let (declined_id, _, _) =
         open_approval(&mut declined, "item/commandExecution/requestApproval", declined_params.clone()).await;
     declined.inbound.send(Inbound::Answer { chat: CHAT.into(), approval: declined_id.clone(), choice: 1 }).unwrap();
@@ -495,9 +498,9 @@ async fn a_declined_command_stays_unrun_and_an_approved_one_runs() {
     // Approved: the app server receives exact id + {"decision": "accept"} and runs the command.
     let mut approved = rig("gate-approved", default_script(), false, |_| {});
     std::fs::create_dir_all(&approved.dir).unwrap();
-    let approved_marker = approved.dir.join("approved-marker.txt");
+    let approved_marker = approved.dir.join("approved-marker");
     let approved_params =
-        json!({ "command": format!("touch {}", approved_marker.display()), "cwd": approved.dir.to_str().unwrap() });
+        json!({ "command": "mkdir approved-marker", "cwd": approved.dir.to_str().unwrap() });
     let (approved_id, _, _) =
         open_approval(&mut approved, "item/commandExecution/requestApproval", approved_params.clone()).await;
     approved.inbound.send(Inbound::Answer { chat: CHAT.into(), approval: approved_id.clone(), choice: 0 }).unwrap();
@@ -512,8 +515,8 @@ async fn a_declined_command_stays_unrun_and_an_approved_one_runs() {
     assert!(approved_marker.exists(), "the approved command must run");
 
     // Negative controls: the strict gate rejects a mismatched request ID or non-protocol decision.
-    let bad_marker = approved.dir.join("bad-marker.txt");
-    let bad_params = json!({ "command": format!("touch {}", bad_marker.display()), "cwd": approved.dir.to_str().unwrap() });
+    let bad_marker = approved.dir.join("bad-marker");
+    let bad_params = json!({ "command": "mkdir bad-marker", "cwd": approved.dir.to_str().unwrap() });
     assert!(
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             app_server_runs(&json!(55), &bad_params, &json!(99), &json!({ "decision": "accept" }), &approved.dir);
@@ -665,6 +668,60 @@ async fn a_chat_that_asks_only_for_the_browser_refuses_another_servers_question(
     rig.events.send(json!({ "id": 72, "method": "mcpServer/elicitation/request", "params": other })).unwrap();
     settle().await;
     assert_eq!(*rig.log.responses.lock().unwrap(), vec![(json!(72), json!({ "action": "decline" }))]);
+}
+
+/// A chat at `never` is asked nothing about a host outside the managed list. The policy that lets the
+/// browser ask makes the app-server ask, so the bridge refuses; a chat that does ask still sees it.
+#[tokio::test]
+async fn a_chat_that_asks_only_for_the_browser_refuses_an_unlisted_host_unasked() {
+    let host = json!({ "threadId": "th1", "turnId": "tu1", "itemId": "c1", "command": "curl https://files.example", "cwd": "/w",
+        "reason": "files.example is not in the allowed_domains", "networkApprovalContext": { "host": "files.example", "protocol": "https" } });
+    let browser_only = json!({ "granular": { "sandbox_approval": false, "rules": false, "mcp_elicitations": true } });
+    for (tag, policy, shown) in [("host-never", browser_only, false), ("host-asks", json!("on-request"), true)] {
+        let script: Script = Arc::new(move |method, params| match method {
+            "thread/start" => Ok(json!({ "thread": { "id": "th1" }, "approvalPolicy": policy })),
+            _ => default_script()(method, params),
+        });
+        let mut rig = rig(tag, script, false, |_| ());
+        rig.inbound.send(text(CHAT, "fetch it")).unwrap();
+        settle().await;
+        rig.events.send(json!({ "id": 73, "method": "item/commandExecution/requestApproval", "params": host })).unwrap();
+        settle().await;
+        let refused = vec![(json!(73), json!({ "decision": "decline" }))];
+        assert_eq!(*rig.log.responses.lock().unwrap(), if shown { Vec::new() } else { refused }, "{tag}");
+        let mut asked = 0;
+        while let Ok(out) = rig.telegram.try_recv() {
+            asked += usize::from(matches!(out, Outbound::Approval { .. }));
+        }
+        assert_eq!(asked, usize::from(shown), "{tag}");
+    }
+}
+
+/// A bridge killed during an answer leaves its mark; a page's turn would use the phone's browser.
+#[tokio::test]
+async fn a_starting_bridge_removes_the_marks_it_left_and_no_other_bridges() {
+    use ragon_chat::store::{ThreadRef, Threads};
+    let marks = scratch("old-marks-folder");
+    std::fs::create_dir_all(&marks).unwrap();
+    let proof = "a".repeat(64);
+    for thread in ["th-old", "th-older", "th-elsewhere"] {
+        ragon_airgapped::mark_bridge_thread(&marks, thread, &proof).unwrap();
+    }
+    let (home, kept) = (scratch("old-marks-home"), marks.clone());
+    let _rig = rig("old-marks", default_script(), false, move |config| {
+        let mut threads = Threads::load(&config.dir);
+        for id in ["th-older", "th-old"] {
+            threads.started(CHAT, ThreadRef { id: id.into(), name: id.into(), folder: None }, 10);
+        }
+        threads.save(&config.dir).unwrap();
+        // The switch may have been turned off since: there is no config.toml here.
+        config.browser_home = Some(home);
+        config.browser_marks = Some(kept);
+    });
+    settle().await;
+    assert_eq!(ragon_airgapped::bridge_proof(&marks, "th-old"), None);
+    assert_eq!(ragon_airgapped::bridge_proof(&marks, "th-older"), None, "also of a chat's earlier thread");
+    assert_eq!(ragon_airgapped::bridge_proof(&marks, "th-elsewhere"), Some(proof), "another bridge may be answering there");
 }
 
 #[tokio::test]

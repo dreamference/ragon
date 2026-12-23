@@ -144,6 +144,8 @@ take_lease() {  # the GPU lock, held from now until `restore` by a detached leas
     p=$!
     exec 8>&-
     echo "$p" > "$AB_DIR/gpu-lease.pid"
+    # The lease has its name only after its last exec; a `serve` before that would take it for a stranger's and wait on it.
+    for _ in $(seq 100); do lease_pid > /dev/null && break; sleep 0.1; done
     log "GPU lock taken ($GPU_LOCK, lease $p)"
 }
 

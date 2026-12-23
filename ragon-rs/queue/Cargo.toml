@@ -1,0 +1,25 @@
+# The place in the primary's queue, shown while a request waits because all seats of the cluster are
+# taken (specs/DREAMFERENCE_FRONTDOOR.md R28). Its own crate, because Codex's core calls it (patch
+# 0059) and the launcher crate depends on crates that depend on core.
+[package]
+name = "ragon-queue"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[lib]
+name = "ragon_queue"
+path = "src/lib.rs"
+
+[dependencies]
+async-channel = { workspace = true }
+codex-api = { workspace = true }
+codex-http-client = { workspace = true }
+codex-protocol = { workspace = true }
+http = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true, features = ["macros", "time"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt", "test-util", "time"] }

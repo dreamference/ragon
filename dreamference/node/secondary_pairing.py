@@ -43,6 +43,7 @@ from dreamference.node.node_settings import (
     NODE_PAIRING_V2,
     ROLE_PRIMARY,
     ROLE_SECONDARY,
+    UNPAIRED,
     NodeSettings,
 )
 from dreamference.node.pairing_completion import TERMINAL_REFUSALS, PairingCompletion
@@ -78,6 +79,15 @@ NO_SSH_SERVER: Final = (
     "host key. Install one (`sudo apt install openssh-server`), then try again.\n"
 )
 REFUSED: Final = "The primary refused the pairing request."
+# What `node request --installer` answers when this is to be the first machine after all (FRONTDOOR R2).
+FIRST_MACHINE: Final = 4
+# The words of contracts/install-question.json, which every installer shows (a test compares them).
+FOUND: Final = "Primaries on this network:"
+NONE_FOUND: Final = (
+    "No primary was found on this network. "
+    "A first machine is listed once its first account is made."
+)
+OFFER_FIRST: Final = "Make this the first machine instead? [Y/n] "
 Choice = tuple[str, int, str | None]
 Opened = tuple[PrimaryLink, Choice, dict[str, str], str]
 
@@ -94,18 +104,18 @@ class SecondaryPairing:
 
     @classmethod
     def run(cls, installer: bool = False, address: str | None = None) -> int:
-        """Runs the request prompt, returning zero once this node is a member or on a skip.
+        """Runs the request prompt, returning zero only once this node is a member.
 
         Args:
-            installer: Whether the installer asks, which may be answered with no.
+            installer: The installer runs it, after the answer "Add to my cluster". With no primary
+                found it offers to make this the first machine, and returns `FIRST_MACHINE` for yes.
             address: The primary's host name or address; asked for when None.
         """
         node_id = NodeIdentity.read()
         record = SecondaryPairingRecord.read(node_id)
         if problem := cls._unavailable(node_id, record):
-            if not installer:
-                sys.stdout.write(problem + "\n")
-            return int(not installer)
+            sys.stdout.write(problem + "\n")
+            return 1
         assert node_id is not None
 
         if record is not None and (finished := cls._resume(record)) is not None:
@@ -125,21 +135,22 @@ class SecondaryPairing:
     @classmethod
     def _open(cls, node_id: str, installer: bool, address: str | None) -> int | Opened:
         """Asks for the primary and checks both ends; an exit code when there is nothing to send."""
-        if installer and input(
-            "Request pairing with an existing primary? [y/N] "
-        ).strip().lower() not in ("y", "yes"):
-            return 0
+        primaries = [] if address else NodeAdvertiser.pairing_primaries()
+        if installer and not address and not primaries:
+            sys.stdout.write(NONE_FOUND + "\n")
+            if input(OFFER_FIRST).strip().lower() in ("", "y", "yes"):
+                # Keep the answer distinguishable from a join stopped before `node wait`.
+                NodeSettings.write_value(UNPAIRED, False)
+                return FIRST_MACHINE
         host_key = cls._host_key()
         if host_key is None:
             sys.stdout.write(NO_SSH_SERVER)
             return 1
         choice: Choice | None = (
-            (address, DEFAULT_MODEL_PORT, None)
-            if address
-            else cls._choose(NodeAdvertiser.pairing_primaries())
+            (address, DEFAULT_MODEL_PORT, None) if address else cls._choose(primaries)
         )
         if choice is None:
-            return 0
+            return int(installer)
         link = cls._connect(*choice)
         public_key = NodePairing.ensure_key()
         if not public_key:
@@ -190,6 +201,8 @@ class SecondaryPairing:
 
     @classmethod
     def _choose(cls, primaries: list[dict[str, str]]) -> Choice | None:
+        if primaries:
+            sys.stdout.write(FOUND + "\n")
         for index, advert in enumerate(primaries, 1):
             # Service names are network data. Do not allow terminal control characters.
             label = "".join(char for char in NodeBrowser.title(advert) if char.isprintable())

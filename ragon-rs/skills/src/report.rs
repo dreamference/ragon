@@ -80,7 +80,7 @@ pub fn list(plan: &Plan, machine: &Machine, settings: &Settings, all: bool) -> V
     ];
     for agent in AGENTS {
         let title = match agent.scope {
-            Scope::Home => format!("{} (~/{}, linked as from-{})", agent.product, agent.folder, agent.id),
+            Scope::Home | Scope::Plugins => format!("{} (~/{}, linked as from-{})", agent.product, agent.folder, agent.id),
             Scope::Builtin => format!("{} (linked as from-{})", agent.product, agent.id),
             Scope::Repository => {
                 let capitalised = agent.product.replacen("this", "This", 1);

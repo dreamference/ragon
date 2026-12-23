@@ -349,6 +349,8 @@ impl<H: Host + ?Sized> Engine<'_, H> {
             State::Stable => {
                 self.host.open();
                 self.clean_up(&mut record);
+                // Last: no service depends on the old paths any more, so an open one is only reported.
+                self.host.fenced(self.layout)?;
                 Ok(Outcome::Nothing)
             }
             State::Adopting => self.finish_adoption(record),

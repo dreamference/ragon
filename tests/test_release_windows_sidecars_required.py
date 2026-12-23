@@ -21,7 +21,6 @@ SIDECARS = f"ragon-sidecars-{VERSION}-windows-x86_64.zip"
 ENGINE = f"ragon-engine-{VERSION}-windows-gfx1151.zip"
 MAC_ENGINE = f"ragon-engine-macos-arm64-{VERSION}.tar.gz"
 RESCUE = "ragon-rescue-x86_64-pc-windows-msvc.gz"
-WSL = ["ragon-wsl-amd64.tar.gz", "ragon-wsl-arm64.tar.gz"]
 
 
 def _check_script() -> str:
@@ -74,17 +73,17 @@ def _run_step(
 
 @pytest.mark.parametrize("missing", [SIDECARS, RESCUE])
 def test_a_release_without_a_file_the_windows_node_needs_is_refused(tmp_path, missing):
-    names = [name for name in (ENGINE, MAC_ENGINE, SIDECARS, RESCUE, *WSL) if name != missing]
+    names = [name for name in (ENGINE, MAC_ENGINE, SIDECARS, RESCUE) if name != missing]
     done = _run_step(tmp_path, names, prerelease="false")
     assert done.returncode != 0, done.stdout
     assert f"Missing against v0.9.10: {missing}." in done.stdout
 
 
 def test_a_release_carrying_the_archive_passes_the_check(tmp_path):
-    done = _run_step(tmp_path, [ENGINE, MAC_ENGINE, SIDECARS, RESCUE, *WSL], prerelease="false")
+    done = _run_step(tmp_path, [ENGINE, MAC_ENGINE, SIDECARS, RESCUE], prerelease="false")
     assert done.returncode == 0, done.stdout + done.stderr
 
 
 def test_a_build_without_windows_does_not_expect_it(tmp_path):
-    done = _run_step(tmp_path, [MAC_ENGINE, *WSL], prerelease="true", windows="false")
+    done = _run_step(tmp_path, [MAC_ENGINE], prerelease="true", windows="false")
     assert SIDECARS not in done.stdout

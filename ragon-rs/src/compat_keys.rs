@@ -33,6 +33,15 @@ pub fn force_on_this_thread(on: bool) {
     FORCED.with(|forced| forced.set(Some(on)));
 }
 
+/// The directory of a session that takes over Claude Code's project files without the mode.
+static TAKEOVER_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+/// Makes `/name` expand Claude Code's commands for a session working in `dir`: the directory of
+/// `-C`/`--cd` when it was given, which is not the process's own. Called once, at the start.
+pub fn take_over(dir: PathBuf) {
+    let _ = TAKEOVER_DIR.set(dir);
+}
+
 /// Whether this process runs in the mode, read once.
 fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
@@ -79,10 +88,15 @@ pub fn enter(text: &str) -> Option<Enter> {
     if let Some(lines) = crate::worktree::enter(text) {
         return Some(Enter::Say(lines));
     }
-    if !on() {
-        return None;
+    if on() {
+        return enter_in_mode(text, &std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
     }
-    enter_in_mode(text, &std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
+    enter_in_takeover(text, TAKEOVER_DIR.get()?)
+}
+
+/// [`enter`] for a default-mode session that takes over Claude Code's files, working in `dir`.
+fn enter_in_takeover(text: &str, dir: &Path) -> Option<Enter> {
+    crate::compat_commands::expand_takeover_prompt(text, dir).map(Enter::Run)
 }
 
 /// [`enter`] for a session in the mode, working in `dir`.
@@ -302,6 +316,30 @@ mod tests {
         assert_eq!(enter("/branch"), Some(Enter::Run("/fork".into())));
         assert!(double_press_exit() && shift_tab_cycles_approvals());
         assert!(transcript('x', Some("t")).is_none(), "only [ and v");
+    }
+
+    #[test]
+    fn the_takeover_expands_the_commands_of_the_sessions_directory() {
+        let root = tempfile::tempdir().unwrap();
+        for (name, text) in [("asked", "Asked $ARGUMENTS."), ("elsewhere", "Elsewhere.")] {
+            let folder = root.path().join(name).join(".claude/commands");
+            std::fs::create_dir_all(root.path().join(name).join(".git")).unwrap();
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("ca19-probe.md"), text).unwrap();
+        }
+        // Neither is trusted, so neither's commands are read; the process's own directory is not asked.
+        for name in ["asked", "elsewhere"] {
+            assert_eq!(enter_in_takeover("/ca19-probe now", &root.path().join(name)), None);
+        }
+        let expand = |name: &str| {
+            let dir = root.path().join(name);
+            let commands = crate::compat_commands::discover_takeover(&dir, None, true, Path::new("/no-managed-settings"));
+            crate::compat_commands::resolve("ca19-probe", "now", &commands, &dir)
+        };
+        assert_eq!(expand("asked").as_deref(), Some("Asked now."));
+        assert_eq!(expand("elsewhere").as_deref(), Some("Elsewhere.\n\nARGUMENTS: now"));
+        assert_eq!(enter_in_takeover("no slash", root.path()), None);
+        assert_eq!(enter_in_takeover("/model", root.path()), None, "Codex's command wins");
     }
 
     #[test]
