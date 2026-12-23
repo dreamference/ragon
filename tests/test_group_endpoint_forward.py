@@ -782,7 +782,8 @@ def test_a_client_that_reads_slowly_is_not_a_hung_node(links):
     async def scenario():
         async with StandIn(links / NODE, NODE, answers(CREATED, FIRST, LAST)) as node:
             now = [0.0]
-            link = NodeLink(node.node(), ClusterTls.primary_client_context(links), 0.6, lambda: now[0])
+            context = ClusterTls.primary_client_context(links / "primary")
+            link = NodeLink(node.node(), context, 0.6, lambda: now[0])
             await link.open(5)
             await link.send(request())
             now[0] = 40.0
