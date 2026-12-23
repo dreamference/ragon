@@ -103,3 +103,24 @@ def session_key(
         source = "leading:" + _leading(body).decode("utf-8", "replace")
     material = f"{user}\x00{source}".encode()
     return hashlib.sha256(material).hexdigest()
+
+
+def session_group(headers: Mapping[str, str], user: str) -> str | None:
+    """Derive the session group of a request, which only the cap on a user's sessions counts.
+
+    A sub-agent has its own thread id, and so its own history, but sends its parent's
+    ``session-id``: the two are one session of the user.
+
+    Args:
+        headers: Request headers (names matched case-insensitively).
+        user: The user id the group is scoped by.
+
+    Returns:
+        A hex digest, or None when the request names no session.
+    """
+    lower = {str(k).lower(): v for k, v in headers.items()}
+    for name in ("session-id", "session_id"):
+        value = lower.get(name)
+        if isinstance(value, str) and value.strip():
+            return hashlib.sha256(f"{user}\x00session_id:{value.strip()}".encode()).hexdigest()
+    return None

@@ -14,13 +14,15 @@ class PlacementRequest:
     Attributes:
         request_id: The arrival number, which is also ``a(r)``: a retry keeps it.
         user: The user it belongs to.
-        session: The session id, or None.
+        session: The history key, which the session table goes by, or None.
         klass: ``INTERACTIVE`` or ``BACKGROUND``.
         length: Its length in tokens.
         failed: ``F(r)``, the nodes that already failed it.
         home_until: When its wait for a busy home ends; None until it first finds its home full.
         waited_s: Time spent in the queue before the present stay; running time does not count.
         queued_since: Start of the present stay, moved back by ``waited_s``.
+        group: The session group, which only the user cap counts, or None. A sub-agent has its
+            own history key and its parent's group.
     """
 
     request_id: int
@@ -32,3 +34,4 @@ class PlacementRequest:
     home_until: float | None = None
     waited_s: float = 0.0
     queued_since: float = 0.0
+    group: str | None = None
