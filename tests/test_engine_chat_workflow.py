@@ -481,9 +481,18 @@ CHAT = "tests/server/tiny_chat.py::"
         ),
     ],
     ids=[
-        "fewer", "none", "another", "twice", "another file", "only a count", "printed by a test",
-        "another file first", "a second list", "after the closing line", "another count",
-    ],  # fmt: skip
+        "fewer",
+        "none",
+        "another",
+        "twice",
+        "another file",
+        "only a count",
+        "printed by a test",
+        "another file first",
+        "a second list",
+        "after the closing line",
+        "another count",
+    ],
 )
 def test_exactly_the_engines_cases_must_have_passed(
     recorded: HandRun, ran: str, error: str
