@@ -123,7 +123,7 @@ jobs:
     timeout-minutes: 90
     env:
       CARGO_TERM_COLOR: never
-      UNRUN_CRATES: ragon-rs/signal ragon-rs/chat ragon-rs/model-transfer ragon-rs/node-monitor
+      UNRUN_CRATES: ragon-rs/signal ragon-rs/chat ragon-rs/model-transfer ragon-rs/node-monitor ragon-rs/remote-node ragon-rs/node-package
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
