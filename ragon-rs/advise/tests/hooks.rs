@@ -746,3 +746,191 @@ fn advisor_time_limit_keeps_a_complete_answer_before_the_deadline() {
     assert_eq!(stub.completions(), 2);
     assert_eq!(calls(&b)[0]["outcome"], "answered");
 }
+
+fn packets(stub: &Stub) -> Vec<(String, String)> {
+    stub.requests()
+        .into_iter()
+        .filter(|request| request.path == "/v1/chat/completions")
+        .map(|request| {
+            let body: Value = serde_json::from_str(&request.body).unwrap();
+            let text = |i: usize| body["messages"][i]["content"].as_str().unwrap().to_owned();
+            (text(0), text(1))
+        })
+        .collect()
+}
+
+#[test]
+fn short_context_off_matches_the_full_recording_byte_for_byte() {
+    // Capture of turn_lines() using the original full packet renderer.
+    let golden = concat!(
+        "## User messages\n[1] add the flag\n\n## Session\n",
+        "patch:\n*** Begin Patch\n*** Update File: src/cli.py\n@@\n-a\n+b\n*** End Patch\n\n",
+        "$ pytest\nProcess exited with code 0\nOutput:\n1 passed\n\nassistant: Done, the flag works.",
+        "\n\n## Ledger\nledger: src/parser.py changed\n\n## Diff (cap 40000 characters)\n\n\n## Question\n",
+        "Is this turn's work done correctly? Answer accept, revise (with findings, file and line) or unsure.\n",
+    );
+    for config in [
+        "",
+        "[features]\nadvisor_short_context = false",
+        "[features]\nadvisor_short_context = 'true'",
+    ] {
+        let stub = Stub::start(Mode::Normal, vec![]);
+        let mut b = session_box(&stub);
+        b.env.set_short_context(&config.parse().unwrap());
+        hook(&b, Event::Stop, &turn_lines(), false);
+        assert_eq!(
+            packets(&stub),
+            [(ragon_advise::packet::SYSTEM_PROMPT.to_owned(), golden.to_owned())]
+        );
+    }
+}
+
+#[test]
+fn short_context_on_retains_the_current_task_last_steps_and_question_on_retry() {
+    let stub = Stub::start(Mode::Normal, vec!["invalid".into()]);
+    let mut b = session_box(&stub);
+    b.env
+        .set_short_context(&"[features]\nadvisor_short_context = true".parse().unwrap());
+    let long = "🐚".repeat(4_000);
+    let lines = vec![
+        user("superseded task"),
+        assistant("obsolete action"),
+        user(&format!("Fix the parser {long} on empty input")),
+        assistant("discarded early step"),
+        assistant("Inspect the parse result."),
+        patch("src/parser.py"),
+        call("t", "pytest"),
+        output("t", 0, &format!("{long} ALL PASSED")),
+        assistant("Parser fixed."),
+    ];
+    hook(&b, Event::Stop, &lines, false);
+    let sent = packets(&stub);
+    assert_eq!(sent.len(), 2);
+    for (system, packet) in &sent {
+        assert!(system.len() + packet.len() <= 4096);
+        for omitted in [
+            "superseded task",
+            "obsolete action",
+            "discarded early step",
+            "## Ledger",
+            "## Diff",
+        ] {
+            assert!(!packet.contains(omitted), "{omitted}");
+        }
+        let mut rest = packet.as_str();
+        for kept in [
+            "Fix the parser",
+            "on empty input",
+            "Inspect the parse result.",
+            "*** Update File: src/parser.py",
+            "$ pytest",
+            "ALL PASSED",
+            "Parser fixed.",
+            "## Question\n",
+            ragon_advise::packet::QUESTION_VERDICT,
+        ] {
+            rest = rest.split_once(kept).unwrap_or_else(|| panic!("missing {kept}")).1;
+        }
+    }
+    assert!(sent[1].1.starts_with(&sent[0].1));
+
+    // Replay the other hook type on a fresh session to check its dynamic question.
+    let mut b2 = session_box(&stub);
+    b2.env.short_context = true;
+    hook(&b2, Event::PostToolUse, &failing_rollout(3), false);
+    assert!(
+        packets(&stub)
+            .last()
+            .unwrap()
+            .1
+            .ends_with("The command `pytest tests/test_parser.py` has failed three times.\n")
+    );
+}
+
+#[test]
+fn short_context_manual_question_is_verbatim_or_explicitly_too_large() {
+    let stub = Stub::start(Mode::Normal, vec![]);
+    let mut b = session_box(&stub);
+    b.env.short_context = true;
+    let question = format!("Why {} now?", "é".repeat(1550));
+    ragon_advise::ask(&b.env, &question, &b.dir).unwrap();
+    let sent = packets(&stub);
+    assert_eq!(sent.len(), 1);
+    let (system, packet) = &sent[0];
+    assert_eq!(packet, &format!("## Question\n{question}\n"));
+    assert!(system.len() + packet.len() <= 4096);
+    let too_large = "x".repeat(4096);
+    let err = ragon_advise::ask(&b.env, &too_large, &b.dir).unwrap_err();
+    assert!(err.contains("question exceeds short advisor packet budget"));
+    assert_eq!(packets(&stub).len(), 1);
+}
+
+#[test]
+fn short_context_runtime_user_messages_keep_the_real_task_and_prior_steps() {
+    let stub = Stub::start(Mode::Normal, vec![]);
+    let mut b = session_box(&stub);
+    b.env
+        .set_short_context(&"[features]\nadvisor_short_context = true".parse().unwrap());
+    // User-role response items interleave with steps, even in the middle of a turn.
+    let lines = [
+        user("old task"),
+        assistant("old answer"),
+        user("Explain the <skill> tag in the help output."),
+        assistant("Read the help text."),
+        user("# AGENTS.md instructions for docs\n\n<INSTRUCTIONS>runtime only</INSTRUCTIONS>"),
+        user("<environment_context>\n<cwd>docs</cwd>\n</environment_context>"),
+        patch("help.txt"),
+        user("<skill>\n<name>runtime only</name>\n</skill>"),
+        user("<user_shell_command>runtime only</user_shell_command>"),
+        call("t", "pytest"),
+        output("t", 0, "help test passed"),
+        user("<codex_hook_prompt hook_run_id=\"stop-1\">runtime only</codex_hook_prompt>"),
+        user("<user_instructions>runtime only</user_instructions>"),
+        user("<turn_aborted>runtime only</turn_aborted>"),
+        user("<subagent_notification>runtime only</subagent_notification>"),
+        assistant("Done with the help output."),
+    ];
+    hook(&b, Event::Stop, &lines, false);
+    let sent = packets(&stub);
+    assert_eq!(sent.len(), 1);
+    let packet = &sent[0].1;
+    assert!(packet.starts_with("## Task\nExplain the <skill> tag in the help output.\n\n## Last steps\n"));
+    let mut rest = packet.as_str();
+    for kept in [
+        "Read the help text.",
+        "*** Update File: help.txt",
+        "$ pytest",
+        "help test passed",
+        "Done with the help output.",
+        "## Question",
+    ] {
+        rest = rest.split_once(kept).unwrap_or_else(|| panic!("missing {kept}")).1;
+    }
+    assert!(
+        !packet.contains("runtime only") && !packet.contains("environment_context") && !packet.contains("old answer")
+    );
+}
+
+#[test]
+fn short_context_tight_budget_retains_the_evidence_or_returns_an_error() {
+    use ragon_advise::packet::{SHORT_RETRY, SHORT_SYSTEM_PROMPT, short};
+    use ragon_advise::rollout::parse;
+
+    let items = parse(&[user("界"), assistant("Read."), call("t", "test"), output("t", 0, "ok")].join("\n"));
+    let empty = short(&items, "").unwrap();
+    let question = "q".repeat(4096 - SHORT_SYSTEM_PROMPT.len() - SHORT_RETRY.len() - empty.len());
+    let exact = short(&items, &question).unwrap();
+    assert!(
+        exact.contains("## Task\n界")
+            && exact.contains("assistant: Read.")
+            && exact.contains("$ test")
+            && exact.contains("Output:\nok")
+    );
+    assert!(exact.ends_with(&format!("## Question\n{question}\n")));
+    assert_eq!(4096, SHORT_SYSTEM_PROMPT.len() + exact.len() + SHORT_RETRY.len());
+    assert!(
+        short(&items, &(question + "x"))
+            .unwrap_err()
+            .contains("too little room")
+    );
+}

@@ -146,17 +146,19 @@ async fn attachment_node(dir: &Path, speech_addr: Option<String>) -> (Arc<Server
 
 #[tokio::test]
 async fn node_attachment_reads_an_uploaded_png_with_tesseract() {
-    let langs = tokio::process::Command::new("tesseract").arg("--list-langs").output().await;
-    let langs = match langs {
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            eprintln!("OCR test requires Tesseract with English language data");
-            return;
+    let langs = match tokio::process::Command::new("tesseract").arg("--list-langs").output().await {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+        langs => {
+            let langs = langs.expect("could not run Tesseract");
+            assert!(langs.status.success(), "Tesseract could not list its languages");
+            String::from_utf8_lossy(&langs.stdout).into_owned()
         }
-        result => result.expect("could not run Tesseract"),
     };
-    assert!(langs.status.success(), "Tesseract could not list its languages");
-    if !String::from_utf8_lossy(&langs.stdout).lines().any(|line| line.trim() == "eng") {
-        eprintln!("OCR test requires Tesseract with English language data");
+    if !langs.lines().any(|line| line.trim() == "eng") {
+        // A release-gate run (`RAGON_RELEASE_GATE=1`) must have it: fail, never report ok unrun.
+        let gate = std::env::var("RAGON_RELEASE_GATE").is_ok_and(|v| v == "1");
+        assert!(!gate, "RAGON_RELEASE_GATE=1 but Tesseract or its English data is missing: this test would run nothing");
+        eprintln!("skipped: Tesseract with English language data is not installed");
         return;
     }
 

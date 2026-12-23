@@ -1983,6 +1983,21 @@
    "perNode": false
   },
   {
+   "page": "models",
+   "id": "main-model.set",
+   "kind": "action",
+   "action": "main-model.set",
+   "perNode": false
+  },
+  {
+   "page": "models",
+   "id": "main-model.set.modelName",
+   "kind": "field",
+   "action": "main-model.set",
+   "field": "modelName",
+   "perNode": false
+  },
+  {
    "page": "night",
    "id": "night.enable",
    "kind": "action",
@@ -2984,8 +2999,13 @@
     "network": false,
     "root": "none"
    },
-   "pages": [],
-   "controls": [],
+   "pages": [
+    "models"
+   ],
+   "controls": [
+    "models/main-model.set",
+    "models/main-model.set.modelName"
+   ],
    "confirm": {
     "kind": "click",
     "effect": "page",
@@ -2995,7 +3015,7 @@
    "undo": null,
    "proposable": false,
    "helpKey": "main-model.set",
-   "notProposable": "no mounted page presents this action: explain the command, no link and no proposal"
+   "notProposable": "Ask can link to the picker; administrators change the model on the Models page"
   },
   {
    "id": "main-model.inspect",

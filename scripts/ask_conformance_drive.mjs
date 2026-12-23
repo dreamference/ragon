@@ -204,10 +204,11 @@ export async function patiently(ask, sleep = sleepMs) {
 
 const secondsIn = text => Number(/(\d+)/.exec(text ?? "")?.[1]) || THROTTLE_CAP_S;
 
-async function sayOnce(page, words) {
+async function sayOnce(page, words, beforeSend) {
   const turns = () => page.getByTestId("ask-turn").evaluateAll(all => all.map(turn => turn.dataset.turn));
   const before = new Set(await turns());
   await byId(page, "ask-input").fill(words);
+  beforeSend?.();
   await byId(page, "ask-send").click();
   // A new turn with a reply, or a notice that refused the words before they were sent (a secret,
   // or the page's own throttle: no turn is made then).
@@ -226,7 +227,7 @@ async function sayOnce(page, words) {
   return { throttled: secondsIn(await byId(reply, "ask-limit").first().innerText().catch(() => "")) };
 }
 
-const say = (page, words) => patiently(() => sayOnce(page, words));
+const say = (page, words, beforeSend) => patiently(() => sayOnce(page, words, beforeSend));
 
 async function replyOf(page, turn) {
   if (!turn) {
@@ -242,9 +243,8 @@ async function replyOf(page, turn) {
   };
 }
 
-// A destination that names a control lands on that control. One that names only a page (a refusal
-// pointing at the Keys page) carries no data-control and nothing on the page has an id to focus, so
-// it lands when the shell marks that page's area as the current one; the id reported is the page's.
+// A control link lands on that control. A page link lands on the focused, highlighted heading of
+// the requested Admin route. The Areas menu is unmounted on phones after following the link.
 async function follow(page, turn) {
   const link = turn && byId(turn, "ask-destination");
   if (!link || !await link.count()) return null;
@@ -259,8 +259,9 @@ async function follow(page, turn) {
       const at = document.activeElement?.closest(`[data-ask-id=${JSON.stringify(want)}]`);
       return at ? { id: want, highlighted: highlighted() } : null;
     }
-    const current = document.querySelector(`[data-admin-control="area-${area}"][aria-current="page"]`);
-    return current ? { id: area, highlighted: true } : null;
+    const currentArea = new URLSearchParams(location.search).get("admin");
+    const onHeading = document.activeElement?.matches(".admin-shell main > h1.ask-highlight");
+    return currentArea === area && onHeading ? { id: area, highlighted: true } : null;
   }, { want: control, area }, { timeout: 5000 }).catch(() => null);
   return landed ? landed.jsonValue() : { id: null, highlighted: false };
 }
@@ -546,11 +547,11 @@ export async function clarifyFirst(command, turn, { kindOf, reviewsOf, say }) {
   return clarified ? { turn: await say(command.answer), clarified } : { turn, clarified };
 }
 
-async function attempt(page, command, password, previewed, interrupt, sends) {
+async function attempt(page, command, password, previewed, interrupt, sends, beforeSend) {
   const prior = await lead(page, command);
   interrupt = await beforeWords(command, interrupt);
   const from = sends.length;
-  let turn = await say(page, command.words);
+  let turn = await say(page, command.words, beforeSend);
   mustBeTold(command, sends, from);
   let clarified;
   if (command.answer) {
@@ -609,15 +610,17 @@ async function main() {
     };
     for (let command = await next(); command; command = await next()) {
       // A new context per attempt: no conversation, review or draft carries over.
-      const context = await browser.newContext({ viewport: VIEWPORTS.browser, bypassCSP: !!served,
-        ignoreHTTPSErrors: !served, hasTouch: config.surface === "phone" });
-      const page = await context.newPage();
-      page.setDefaultTimeout(Number(config.timeout));
-      let pageToken = process.env.RAGON_ASK_TOKEN;
-      if (!served && config.freshLogin !== undefined && storedLogin(config, pageToken).token === null)
-        pageToken = await freshSession(url, process.env.RAGON_ASK_ADMIN, password);
       const out = { case: command.id, variant: command.variant, surface: config.surface };
+      let context;
+      let preTurn = true;
       try {
+        context = await browser.newContext({ viewport: VIEWPORTS.browser, bypassCSP: !!served,
+          ignoreHTTPSErrors: !served, hasTouch: config.surface === "phone" });
+        const page = await context.newPage();
+        page.setDefaultTimeout(Number(config.timeout));
+        let pageToken = process.env.RAGON_ASK_TOKEN;
+        if (!served && config.freshLogin !== undefined && storedLogin(config, pageToken).token === null)
+          pageToken = await freshSession(url, process.env.RAGON_ASK_ADMIN, password);
         if (served) await mockHost(page, url);
         // A new home shows the welcome page over everything, so a real node starts as welcomed.
         else await page.addInitScript(token => {
@@ -627,7 +630,7 @@ async function main() {
         if (!served && config.login) await page.goto(signInLink(config.login));
         const origin = command.url ?? url;
         if (!served && new URL(origin).origin !== new URL(url).origin) await pairAt(page, origin, config.pair);
-        const sends = record(page);
+        const sends = out.sends = record(page);
         await page.goto(served ? `${origin}/?admin-preview` : origin);
         if (!served) requirePageOrigin(page, origin);
         await page.getByRole("button", { name: "Admin", exact: true }).click();
@@ -642,16 +645,17 @@ async function main() {
           process.stdout.write(`${JSON.stringify({ event: "interrupt", case: command.id, change })}\n`);
           if (!(await next())?.done) throw new Error(`the node change was not made: ${change}`);
         });
-        const seen = await attempt(page, command, password, !!served, interrupt, sends);
+        const beforeSend = () => { preTurn = false; };
+        const seen = await attempt(page, command, password, !!served, interrupt, sends, beforeSend);
         const traces = await leftBehind(page, pageToken);
         if (!served) requirePageOrigin(page, origin);
         Object.assign(out, seen, traces, { sends });
       } catch (error) {
-        // An attempt that broke off carries no evidence, so the judge cannot pass it.
         out.driver_error = errorLines(error);
+        out.driver_pre_turn = preTurn;
       }
       process.stdout.write(`${JSON.stringify(out)}\n`);
-      await context.close();
+      await context?.close();
     }
   } finally {
     await browser.close();

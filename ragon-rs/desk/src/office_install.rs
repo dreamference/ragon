@@ -21,6 +21,8 @@ use crate::setup::SetupLock;
 
 /// The pinned LibreOffice release. A new release is a new pin, never a silent update (§4.3).
 pub const LIBREOFFICE_VERSION: &str = "26.8.3";
+const MAC_APP: &str = "LibreOffice.app";
+const MAC_SOFFICE: &str = "Contents/MacOS/soffice";
 const DOWNLOAD_BASE: &str = "https://download.documentfoundation.org/libreoffice/stable/26.8.3";
 
 /// The operating systems with an installer.
@@ -118,7 +120,7 @@ impl Platform {
             os,
             arch,
             home: var("HOME").or_else(|| var("USERPROFILE"))?,
-            local_app_data: var("LOCALAPPDATA"),
+            local_app_data: var("LOCALAPPDATA").filter(|base| base.is_absolute()),
         })
     }
 }
@@ -213,6 +215,8 @@ pub fn msi_args(msi: &Path, target: &Path) -> Vec<OsString> {
         "/norestart".into(),
         "ALLUSERS=2".into(),
         "MSIINSTALLPERUSER=1".into(),
+        // The MSI can claim unassociated extensions unless registration is explicitly disabled.
+        "REGISTER_NO_MSO_TYPES=1".into(),
         format!("INSTALLLOCATION={}", target.display()).into(),
     ]
 }
@@ -221,7 +225,7 @@ pub fn msi_args(msi: &Path, target: &Path) -> Vec<OsString> {
 pub fn soffice_in(os: Os, root: &Path, home: &Path, local_app_data: Option<&Path>) -> Option<PathBuf> {
     match os {
         Os::Linux => Some(root.join("office/soffice")),
-        Os::Mac => Some(home.join("Applications/LibreOffice.app/Contents/MacOS/soffice")),
+        Os::Mac => Some(home.join("Applications").join(MAC_APP).join(MAC_SOFFICE)),
         Os::Windows => local_app_data.map(|base| base.join("LibreOffice/program/soffice.exe")),
     }
 }
@@ -237,14 +241,19 @@ pub struct OfficeInstaller {
 impl OfficeInstaller {
     /// The installer of this machine and release.
     pub fn official() -> OfficeInstaller {
+        OfficeInstaller::on(Platform::current())
+    }
+
+    /// The installer of `platform`; an unknown one has no download, never another platform's.
+    fn on(platform: Option<Platform>) -> OfficeInstaller {
         OfficeInstaller {
-            platform: Platform::current().unwrap_or(Platform {
+            pins: if platform.is_some() { official_pins() } else { Vec::new() },
+            platform: platform.unwrap_or(Platform {
                 os: Os::Linux,
                 arch: Arch::X86_64,
                 home: PathBuf::new(),
                 local_app_data: None,
             }),
-            pins: official_pins(),
             commands: Box::new(SystemCommands),
             ask: ask_on_terminal,
         }
@@ -318,6 +327,17 @@ impl OfficeInstaller {
         Ok((staged, kind, stage))
     }
 
+    fn confirm(&self, yes: bool, question: impl FnOnce() -> String) -> Result<(), String> {
+        if yes {
+            return Ok(());
+        }
+        match (self.ask)(&question()) {
+            Some(true) => Ok(()),
+            Some(false) => Err("LibreOffice was not installed (you declined)".to_string()),
+            None => Err("installing LibreOffice needs your consent: rerun in a terminal, or add --yes".to_string()),
+        }
+    }
+
     /// Downloads the pinned file into `dir` (consent first) and returns it.
     fn download(&self, env: &Env, request: &OfficeRequest, dir: &Path) -> Result<(PathBuf, Kind), String> {
         if env.airgapped {
@@ -326,18 +346,7 @@ impl OfficeInstaller {
         let pin = self
             .pin()
             .ok_or("there is no LibreOffice download for this platform; install LibreOffice yourself")?;
-        if !request.yes {
-            match (self.ask)(&consent_question(pin)) {
-                Some(true) => {}
-                Some(false) => return Err("LibreOffice was not installed (you declined)".to_string()),
-                None => {
-                    return Err(
-                        "installing LibreOffice needs your consent: run `ragon desk setup --office` in a terminal, or add --yes"
-                            .to_string(),
-                    );
-                }
-            }
-        }
+        self.confirm(request.yes, || consent_question(pin))?;
         bundle::create_private_dir_all(dir).map_err(|error| error.to_string())?;
         let path = dir.join(pin.file_name());
         let mut file = fs::File::create(&path).map_err(|error| format!("{}: {error}", path.display()))?;
@@ -365,7 +374,13 @@ impl OfficeInstaller {
                         fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).map_err(|error| error.to_string())?;
                     }
                 }
-                _ => self.unpack_debs(file, &staging)?,
+                _ => {
+                    self.unpack_debs(file, &staging)?;
+                    // Checked and written before the swap: a bad archive leaves an earlier suite alone.
+                    let real = find_soffice(&staging.join("tree")).ok_or("the archive holds no soffice")?;
+                    let real = real.strip_prefix(&staging).map_err(|error| error.to_string())?;
+                    write_launcher(&staging, &office_dir.join(real))?;
+                }
             }
             Ok::<(), String>(())
         })();
@@ -376,12 +391,11 @@ impl OfficeInstaller {
         if office_dir.exists() {
             fs::rename(&office_dir, &old).map_err(|error| format!("could not replace {}: {error}", office_dir.display()))?;
         }
-        fs::rename(&staging, &office_dir).map_err(|error| format!("could not put {} in place: {error}", office_dir.display()))?;
-        let _ = fs::remove_dir_all(&old);
-        if kind == Kind::DebTarball {
-            let real = find_soffice(&office_dir.join("tree")).ok_or("the archive holds no soffice")?;
-            write_launcher(&office_dir, &real)?;
+        if let Err(error) = fs::rename(&staging, &office_dir) {
+            let _ = fs::rename(&old, &office_dir);
+            return Err(format!("could not put {} in place: {error}", office_dir.display()));
         }
+        let _ = fs::remove_dir_all(&old);
         Ok(())
     }
 
@@ -416,23 +430,26 @@ impl OfficeInstaller {
 
     fn install_mac(&self, root: &Path, dmg: &Path) -> Result<(), String> {
         let apps = self.platform.home.join("Applications");
-        let dest = apps.join("LibreOffice.app");
-        let mount = root.join("office.mount");
-        fs::create_dir_all(&apps).and_then(|()| fs::create_dir_all(&mount)).map_err(|error| error.to_string())?;
-        if fs::symlink_metadata(&dest).is_ok_and(|meta| meta.file_type().is_symlink()) {
-            return Err(format!("{} is a link; remove it first", dest.display()));
+        fs::create_dir_all(&apps).map_err(|error| error.to_string())?;
+        if !fs::symlink_metadata(&apps).is_ok_and(|metadata| metadata.is_dir()) {
+            return Err(format!("{} must be an application directory", apps.display()));
         }
-        self.commands.run("hdiutil", &mac_attach_args(dmg, &mount))?;
-        let copied = (|| {
-            if dest.exists() {
-                fs::remove_dir_all(&dest).map_err(|error| format!("could not replace {}: {error}", dest.display()))?;
-            }
-            self.commands.run("ditto", &[mount.join("LibreOffice.app").into(), (&dest).into()])
-        })();
-        let detached = self.commands.run("hdiutil", &mac_detach_args(&mount));
-        let _ = fs::remove_dir(&mount);
+        // Stage beside the destination so promotion is a single same-filesystem operation.
+        let stage = tempfile::Builder::new().prefix(".ragon-office-").tempdir_in(&apps)
+            .map_err(|error| format!("could not stage LibreOffice in {}: {error}", apps.display()))?;
+        let staged = stage.path().join(MAC_APP);
+        let mount = tempfile::Builder::new().prefix("office.mount-").tempdir_in(root)
+            .map_err(|error| format!("could not prepare a LibreOffice mount point: {error}"))?;
+        self.commands.run("hdiutil", &mac_attach_args(dmg, mount.path()))?;
+        let copied = self.commands.run("ditto", &[mount.path().join(MAC_APP).into(), (&staged).into()]);
+        if let Err(error) = self.commands.run("hdiutil", &mac_detach_args(mount.path())) {
+            let mount = mount.keep();
+            return Err(format!("could not detach {}: {error}", mount.display()));
+        }
         copied?;
-        detached
+        validate_mac_app(&staged)?;
+        let dest = apps.join(MAC_APP);
+        promote_mac_app(&staged, &dest).map_err(|error| format!("could not put {} in place: {error}", dest.display()))
     }
 
     fn install_windows(&self, msi: &Path) -> Result<(), String> {
@@ -452,6 +469,14 @@ impl OfficeSource for OfficeInstaller {
         let outcome = (|| {
             let (file, kind, _local_stage) = match &request.from {
                 Some(from) => {
+                    self.confirm(request.yes, || {
+                        let replacement = if self.platform.os == Os::Mac {
+                            " This may replace LibreOffice in your Applications folder."
+                        } else {
+                            ""
+                        };
+                        format!("Install LibreOffice from the local installer {from:?}?{replacement}")
+                    })?;
                     let (file, kind, stage) = self.local(&env.codex_home, from, request.sha256.as_deref())?;
                     (file, kind, Some(stage))
                 }
@@ -478,6 +503,52 @@ impl OfficeSource for OfficeInstaller {
         })();
         let _ = fs::remove_dir_all(&download_dir);
         outcome
+    }
+}
+
+fn validate_mac_app(app: &Path) -> Result<(), String> {
+    let usable = || -> std::io::Result<bool> {
+        if !fs::symlink_metadata(app)?.is_dir() {
+            return Ok(false);
+        }
+        let program = app.join(MAC_SOFFICE).canonicalize()?;
+        let metadata = program.metadata()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if metadata.permissions().mode() & 0o111 == 0 {
+                return Ok(false);
+            }
+        }
+        Ok(metadata.is_file() && program.starts_with(app.canonicalize()?))
+    };
+    if usable().unwrap_or(false) {
+        Ok(())
+    } else {
+        Err("the staged LibreOffice.app has no usable soffice executable".to_string())
+    }
+}
+
+fn promote_mac_app(staged: &Path, dest: &Path) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind};
+    let replacing = match fs::symlink_metadata(dest) {
+        Ok(metadata) if metadata.is_dir() => true,
+        Ok(_) => return Err(Error::new(ErrorKind::InvalidInput, "existing app is not a directory")),
+        Err(error) if error.kind() == ErrorKind::NotFound => false,
+        Err(error) => return Err(error),
+    };
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        use rustix::fs::{CWD, RenameFlags, renameat_with};
+        // The old app stays at its original path if the exchange fails.
+        let flags = if replacing { RenameFlags::EXCHANGE } else { RenameFlags::NOREPLACE };
+        Ok(renameat_with(CWD, staged, CWD, dest, flags)?)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    if replacing {
+        Err(Error::new(ErrorKind::Unsupported, "atomic app replacement is unavailable"))
+    } else {
+        fs::rename(staged, dest)
     }
 }
 

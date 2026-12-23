@@ -15,6 +15,7 @@ MEMBER = {
     "address": "127.0.0.1",
     "address_fixed": True,
     "ssh_port": 2222,
+    "wipe_token": "fixture-wipe",
 }
 
 

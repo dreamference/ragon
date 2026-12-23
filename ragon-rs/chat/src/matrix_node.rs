@@ -481,9 +481,11 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn homeserver_gets_its_full_start_grace_but_no_second_grace_after_readiness() {
         let address = Ipv4Addr::LOCALHOST;
-        let reserved = TcpListener::bind((address, 0)).await.unwrap();
-        let port = reserved.local_addr().unwrap().port();
-        drop(reserved);
+        // Bound but not listening: every connection is refused, and no other process can take the
+        // port before the homeserver opens it.
+        let homeserver = tokio::net::TcpSocket::new_v4().unwrap();
+        homeserver.bind((address, 0).into()).unwrap();
+        let port = homeserver.local_addr().unwrap().port();
         let args = Args {
             service: Service::Homeserver("server".into()),
             health: port,
@@ -511,12 +513,13 @@ mod tests {
             }
             assert!(start.elapsed() >= Duration::from_secs(120));
             assert!(start.elapsed() < Duration::from_secs(124));
-            let backend = TcpListener::bind((address, port)).await.unwrap();
-            // Under the paused clock the probe's one-second timeout can elapse before the
-            // operating system reports the loopback connect (seen on macOS), so wait for the
-            // first probe that succeeds rather than asking it of the very next one.
+            let backend = homeserver.listen(16).unwrap();
+            // The paused clock jumps over the probe's timeout whenever the operating system has
+            // not reported the connect yet, so on a loaded machine any number of probes can fail.
+            // A probe that has to succeed gets its real second.
+            tokio::time::resume();
             let mut ready = false;
-            for _ in 0..1000 {
+            for _ in 0..30 {
                 reports.changed().await.unwrap();
                 if reports.borrow_and_update().detail == "private homeserver on NetBird" {
                     ready = true;
@@ -524,6 +527,7 @@ mod tests {
                 }
             }
             assert!(ready, "no probe reached the listener");
+            tokio::time::pause();
             drop(backend);
             reports.changed().await.unwrap();
             assert!(!reports.borrow().healthy);

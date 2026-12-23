@@ -3720,6 +3720,26 @@ async fn ask_takes_a_selected_row_the_node_finds_in_its_own_list() {
 }
 
 #[tokio::test]
+async fn ask_answers_a_group_rename_with_the_groups_list_and_changes_nothing() {
+    for (n, words) in ["Rename this group.", "Rename the group eng to Staff.", "Rename this group from eng to Staff."].into_iter().enumerate() {
+        let (model, _) = local_model(r#"{"answer": "Groups cannot be renamed.", "refuse": true, "propose": {"action": "node.group.remove", "node": "11111111-1111-4111-8111-111111111111", "inputs": {"group": "eng"}}}"#).await;
+        let env = env_with_model(&format!("ask-group-rename-{n}"), true, &[], Some(model)).await;
+        with_lists(&env);
+        let (status, body) = send(&env, &ask(ask_body(words))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let reply = json_of(&body);
+        let cited = reply["citations"].as_array().unwrap();
+        assert_eq!((cited.len(), cited[0]["id"].as_str()), (1, Some("node.group.list")), "{words}: {reply}");
+        assert!(cited[0]["observedAt"].as_str().is_some_and(|at| at.ends_with('Z')), "{reply}");
+        assert!(reply["review"].is_null() && reply.get("refused").is_none(), "{words}: {reply}");
+        let doc = json_of(ragon_web_server::admin::openapi::description());
+        declared(&reply, &doc["components"]["schemas"]["Proposal"]).unwrap_or_else(|why| panic!("{why}: {reply}"));
+        // Reads only (`row_reads` refuses any other risk), so nothing was changed.
+        assert_eq!(row_reads(&env), vec![format!("{N1} node.group.list {{}}")], "{words}");
+    }
+}
+
+#[tokio::test]
 async fn ask_answers_no_such_row_for_an_id_the_node_does_not_have_and_asks_no_model() {
     // A deleted or made-up group, a group's name sent as an account (the wrong kind), and a tag no node carries.
     let users = format!("{N1} node.user.list {}", json!({ "sessions": true }));
@@ -4905,6 +4925,65 @@ fn advisor_question(action: &str, page: &str, node: &str) -> Value {
         "forge.on" => json!({ "node": node, "page": page, "question": "Turn on the forge on the second node." }),
         "node.user.invite" => ask_row("group", "night shift"),
         _ => json!({ "node": node, "page": page, "question": "Wipe this node." }),
+    }
+}
+
+const MULTI_ORDERING_QUESTION: &str = "Which action should I prepare first?";
+const MULTI_GROUP_FIRST: &str = "Remove this group, then wipe this node.";
+const MULTI_NODE_FIRST: &str = "Wipe this node, then remove this group.";
+
+async fn replay_advisor_multi(words: &str, acting: bool) -> (Value, bool) {
+    let (model, seen) = local_model(r#"{ "answer": "", "ask": "Which action should I prepare first?" }"#).await;
+    // The three tests run side by side and a scratch directory is removed by whoever takes or
+    // drops its tag, so every replay has a tag of its own.
+    let tag = format!("ask-multi-{acting}-{}", words.bytes().map(u64::from).fold(0u64, |hash, byte| hash.wrapping_mul(31).wrapping_add(byte)));
+    let env = env_with_model(&tag, true, &[], Some(model)).await;
+    env.server.admin.set_parts(move |parts| parts.ask_acting = acting);
+    with_lists(&env);
+    let mut body = ask_row("group", "eng");
+    body["node"] = json!(N2);
+    body["question"] = json!(words);
+    let (status, body) = send(&env, &ask(body)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let reply = json_of(&body);
+    assert_eq!(reply["review"], Value::Null, "{reply}");
+    assert!(env.server.admin.conversations.open_review(&session_key(ANA), "u1", env.server.admin.clock.now()).is_none());
+    assert_eq!(row_reads(&env), [format!("{N1} node.group.list {{}}")]);
+    let actions = env.runs.lock().unwrap().iter().filter(|run| run.risk != "read" || run.job || run.step_up).count();
+    assert_eq!(actions, 0);
+    println!("advisor-multi replay: {}", json!({ "request": words, "acting": acting, "reply": reply, "actions_sent": actions }));
+    let model_called = seen.lock().unwrap().iter().any(|entry| entry.starts_with("POST /v1/chat/completions"));
+    (reply, model_called)
+}
+
+async fn assert_multi_advice(words: &str, first: &str, second: &str) {
+    let (reply, model_called) = replay_advisor_multi(words, false).await;
+    assert_eq!(reply["clarify"], Value::Null, "{reply}");
+    assert!(!model_called);
+    let summary = reply["summary"].as_str().unwrap();
+    assert!(summary.lines().next().unwrap().starts_with(first), "{summary}");
+    assert!(summary.lines().nth(1).unwrap().starts_with(second), "{summary}");
+    assert!(summary.contains("choose Remove group") && summary.contains("enable Wipe"), "{summary}");
+    assert_eq!(reply["referenceIds"], json!(["node.group.remove", "node.remove"]));
+    assert_eq!(reply["destination"], json!({ "node": N1, "page": "accounts", "control": "node.group.list" }));
+}
+
+#[tokio::test]
+async fn ask_advisor_multi_group_first() {
+    assert_multi_advice(MULTI_GROUP_FIRST, "1. In Accounts", "2. In Nodes").await;
+}
+
+#[tokio::test]
+async fn ask_advisor_multi_node_first() {
+    assert_multi_advice(MULTI_NODE_FIRST, "1. In Nodes", "2. In Accounts").await;
+}
+
+#[tokio::test]
+async fn ask_advisor_multi_defers_to_the_model_in_acting_mode_and_on_other_requests() {
+    for (words, acting) in [(MULTI_GROUP_FIRST, true), (MULTI_NODE_FIRST, true), ("Keep this group, then wipe this node.", false)] {
+        let (reply, model_called) = replay_advisor_multi(words, acting).await;
+        assert!(model_called);
+        assert_eq!(reply["clarify"], json!(MULTI_ORDERING_QUESTION), "{reply}");
     }
 }
 

@@ -79,7 +79,19 @@ SUITES: tuple[Suite, ...] = (
         needs=("RAGON_E2E_RAGON", "RAGON_E2E_PLAYWRIGHT_DIR"),
         sets={"RAGON_KEYCLOAK_CONTAINER_TESTS": "1", "RAGON_E2E_REQUIRE": "1"},
     ),
+    Suite(
+        "admin-support-bundle",
+        ("tests/test_admin_support_bundle_browser.py",),
+        needs=("RAGON_E2E_RAGON", "RAGON_E2E_PLAYWRIGHT_DIR"),
+        sets={"RAGON_E2E_REQUIRE": "1"},
+    ),
     Suite("forge-private", ("tests/test_forge_private.py",), sets={"RAGON_FORGE_CONTAINER_TESTS": "1"}),
+    Suite(
+        "refine-exec",
+        ("tests/test_ragon_refine_exec.py",),
+        needs=("RAGON_E2E_RAGON",),
+        sets={"RAGON_E2E_REQUIRE": "1"},
+    ),
     Suite("desktop-parity", ("tests/test_desktop_parity.py",), needs=("RAGON_T9_BINARY",)),
     Suite(
         "memory-sessions",
@@ -90,6 +102,12 @@ SUITES: tuple[Suite, ...] = (
     Suite(
         "launcher-accounts",
         ("tests/test_accounts_cli_binary.py",),
+        needs=("RAGON_E2E_RAGON",),
+        sets={"RAGON_E2E_REQUIRE": "1"},
+    ),
+    Suite(
+        "mcp-flat-tools",
+        ("tests/test_ragon_mcp_flat_tools.py",),
         needs=("RAGON_E2E_RAGON",),
         sets={"RAGON_E2E_REQUIRE": "1"},
     ),

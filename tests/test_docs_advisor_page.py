@@ -1,0 +1,38 @@
+"""The advisor has a user page in the site navigation that names it a preview."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Final
+
+REPO: Final[Path] = Path(__file__).resolve().parents[1]
+
+
+def test_advisor_page_is_listed_says_preview_and_is_not_thin() -> None:
+    """The advisor page is linked from the navigation, says preview and has 250 words or more."""
+    nav = (REPO / "mkdocs.yml").read_text(encoding="utf-8")
+    page = (REPO / "docs" / "terminal" / "advisor.md").read_text(encoding="utf-8")
+
+    assert ": terminal/advisor.md\n" in nav
+    assert page.startswith("# Advisor (preview)\n")
+    assert len(page.split()) >= 250
+
+
+def test_advisor_page_says_setup_is_not_in_this_build_and_what_is_sent() -> None:
+    """The page states what the build does: no engine yet, no hook registration, the diff is sent."""
+    page = (REPO / "docs" / "terminal" / "advisor.md").read_text(encoding="utf-8")
+    engine = (REPO / "dreamference" / "cli" / "advisor_command.py").read_text(encoding="utf-8")
+    launcher = "".join(
+        path.read_text(encoding="utf-8") for path in (REPO / "ragon-rs" / "src").glob("*.rs")
+    )
+    ask = (REPO / "ragon-rs" / "advise" / "src" / "hook.rs").read_text(encoding="utf-8")
+
+    # When the engine or the automatic consultations land, the page has to say so.
+    assert "StubAdvisorEngine()" in engine
+    assert "hook_registration" not in launcher
+    assert 'git_diff(cwd, "HEAD")' in ask and 'command.arg("diff");' in ask
+
+    assert "This release cannot set the advisor up yet" in page
+    assert "ragon-admin advisor setup --half" not in page
+    assert "do not ask the advisor on their own" in page
+    assert "uncommitted changes (`git diff HEAD`" in page

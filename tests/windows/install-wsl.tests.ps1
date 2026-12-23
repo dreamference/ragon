@@ -53,6 +53,12 @@ try {
     Check "a prerelease supports explicit WSL opt-in" (Get-WslReleaseEnabled "v0.9.11-beta.1") $true
     Check "preview without a version shows opted-in WSL" (Get-WslReleaseEnabled "") $true
     Check "a release before the WSL assets is still native" (Get-WslReleaseEnabled "0.9.10") $false
+    Check "a four-part release supports explicit WSL opt-in" (Get-WslReleaseEnabled "v0.9.11.1") $true
+    Check "a four-part prerelease supports explicit WSL opt-in" (Get-WslReleaseEnabled "v0.9.11.1-rc.1") $true
+    Check "a four-part release before the WSL assets is still native" (Get-WslReleaseEnabled "v0.9.10.1") $false
+    foreach ($Name in @("latest", "v0.9", "v0.9.11.1.2", "v0.9.11.", "v0.9.11.x")) {
+        Throws "'$Name' is no version and is refused" { Get-WslReleaseEnabled $Name } "unrecognized release version"
+    }
 } finally {
     $env:RAGON_ENABLE_WSL = $SavedWslOptIn
 }
@@ -276,6 +282,14 @@ try {
     $ProofBundle = Invoke-NodeProofFixture (Resolve-Path $Script).Path (Join-Path $PSScriptRoot "..\fixtures\fit-win\amd395-64") "0.9.12" ""
     $ProofRecord = ($ProofBundle | ConvertTo-Json -Depth 12) | ConvertFrom-Json
     Check "proof harness records imported WSL2 distribution for signed tarball" ((Test-NodeProofRecord $ProofRecord).ok) $true
+    foreach ($Name in @("0.9.11.1", "v0.9.11.1-rc.1")) {
+        $FourPart = Clone-ProofRecord $ProofBundle; $FourPart.version = $Name
+        Check "proof harness accepts the four-part release $Name" (((Test-NodeProofRecord $FourPart).errors -join " ") -match "invalid release version") $false
+    }
+    foreach ($Name in @("0.9", "0.9.11.1.2")) {
+        $NoVersion = Clone-ProofRecord $ProofBundle; $NoVersion.version = $Name
+        Check "proof harness refuses the version $Name" (((Test-NodeProofRecord $NoVersion).errors -join " ") -match "invalid release version") $true
+    }
     $SkippedWsl = Clone-ProofRecord $ProofBundle; $SkippedWsl.install.wsl_import.skipped = $true
     Check "proof harness rejects skipped WSL import" ((Test-NodeProofRecord $SkippedWsl).ok) $false
     $WrongTar = Clone-ProofRecord $ProofBundle

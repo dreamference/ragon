@@ -4,6 +4,7 @@ import secrets
 import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
+from threading import Event
 from typing import Any, Final
 
 from dreamference.accounts.accounts_error import AccountsError
@@ -19,6 +20,7 @@ FEEDBACK_FILE: Final[str] = "feedback.json"
 FEEDBACK_DAYS: Final[int] = 30
 FEEDBACK_LIMIT: Final[int] = 64 * 1024
 FEEDBACK_MAX_ENTRIES: Final[int] = 5000
+FEEDBACK_SWEEP_INTERVAL_S: Final[int] = 60
 
 
 class FeedbackStore:
@@ -38,8 +40,7 @@ class FeedbackStore:
             raise AccountsError("The stored state is damaged; nothing was changed.")
         return data
 
-    def _entries(self) -> list[dict[str, Any]]:
-        data = self._raw()
+    def _entries(self, data: list[Any]) -> list[dict[str, Any]]:
         horizon = self.clock() - FEEDBACK_DAYS * 86400
         return [e for e in data if isinstance(e, dict) and float(e.get("time", 0)) > horizon]
 
@@ -51,7 +52,7 @@ class FeedbackStore:
             raise AccountsError("Feedback is too large.")
         entry_id = secrets.token_hex(8)
         with exclusive(self.path):
-            entries = self._entries()[-(FEEDBACK_MAX_ENTRIES - 1) :]
+            entries = self._entries(self._raw())[-(FEEDBACK_MAX_ENTRIES - 1) :]
             entries.append(
                 {
                     "id": entry_id,
@@ -68,14 +69,28 @@ class FeedbackStore:
         """The kept entries, newest first; an account that is not an admin gets a refusal."""
         if not is_admin(actor):
             raise AccountsError(NOT_ADMIN)
-        return sorted(self._entries(), key=lambda e: e["time"], reverse=True)
+        return sorted(self._entries(self._raw()), key=lambda e: e["time"], reverse=True)
 
     def purge(self) -> int:
         """Drops entries older than 30 days from the file; returns how many went."""
         with exclusive(self.path):
             data = self._raw()
-            kept = self._entries()
+            kept = self._entries(data)
             if len(kept) != len(data):
                 write_json(self.path, kept)
                 return len(data) - len(kept)
             return 0
+
+    def sweep_until_stopped(self, stop: Event, log: Callable[[str], None]) -> None:
+        """Purge at startup and once a minute while the service is running.
+
+        Args:
+            stop: Set when the service shuts down.
+            log: Receives errors without any feedback contents.
+        """
+        while not stop.is_set():
+            try:
+                self.purge()
+            except (AccountsError, OSError, TypeError, ValueError, OverflowError) as error:
+                log(f"feedback retention: {type(error).__name__}")
+            stop.wait(FEEDBACK_SWEEP_INTERVAL_S)
