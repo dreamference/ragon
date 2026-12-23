@@ -87,7 +87,7 @@ describe("the Quick Entry box's window", () => {
     expect(made).toHaveLength(1);
     locked(made[0], "quick");
     expect(made[0].options.webPreferences).toMatchObject({ additionalArguments: ["--ragon-theme=dark"] });
-    expect(made[0].options).toMatchObject({ ...QUICK_SIZE, frame: false, alwaysOnTop: true, skipTaskbar: true, backgroundColor: "#212121" });
+    expect(made[0].options).toMatchObject({ ...QUICK_SIZE, frame: false, alwaysOnTop: true, skipTaskbar: true, backgroundColor: "#181818" });
     expect(made[0].calls).toEqual(["top:true:floating"]);
   });
 
