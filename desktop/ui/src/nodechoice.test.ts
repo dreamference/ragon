@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 
+import launcher from "../../../ragon-rs/queue/src/lib.rs?raw";
 import refusals from "../../../ragon-rs/vectors/node-choice-refusals.txt?raw";
 import type { NodeEntry } from "./bridge";
-import { needsNodeChoice, pickable } from "./nodechoice";
+import { needsNodeChoice, pickable, primaryWait } from "./nodechoice";
 
 describe("the start-up node picker", () => {
   it("asks only when the launcher refused for several nodes", () => {
@@ -26,5 +27,20 @@ describe("the start-up node picker", () => {
   it("offers the nodes that can be chosen by a name", () => {
     const node = (name: string, choice: string | null) => ({ name, id: name, choice }) as NodeEntry;
     expect(pickable([node("a", "a"), node("b", null)]).map((n) => n.name)).toEqual(["a"]);
+  });
+});
+
+describe("the wait for the primary", () => {
+  const waits = "⏳ Waiting for the primary (spark-1), which does not answer; Ragon goes on by itself when it is back.";
+
+  it("is the launcher's sentence until its next progress line", () => {
+    expect(primaryWait([])).toBeNull();
+    expect(primaryWait(["⏳ Waiting for the model server at http://spark-1:8000: 0s"])).toBeNull();
+    expect(primaryWait(["a note", waits, "a hint"])).toBe(waits.slice(2));
+    expect(primaryWait([waits, "⏳ Waiting for the model server at http://spark-1:8000: 0s"])).toBeNull();
+  });
+
+  it("is said in the words the launcher uses", () => {
+    expect(launcher).toContain('format!("⏳ Waiting for the primary ({primary}), {why};');
   });
 });

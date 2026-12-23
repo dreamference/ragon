@@ -6,11 +6,29 @@ import { renderToStaticMarkup as render } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { StartupScreen } from "./App";
 import * as bridge from "./bridge";
+import { initialState, reduce } from "./store";
 
 describe("startup screen", () => {
   it("is the main landmark", () => {
     const html = render(h(StartupScreen, { modes: null, state: "starting", stderr: [], protocolErrors: [], notices: [], onRetry() {} }));
     expect(html).toMatch(/^<main class="startup">[\s\S]*<h1>[\s\S]*<\/main>$/);
+  });
+});
+
+describe("startup screen while the primary is away", () => {
+  const waits = "Waiting for the primary (spark-1), which does not answer; Ragon goes on by itself when it is back.";
+  const screen = (state: string) => render(h(StartupScreen, { modes: null, state, stderr: [`⏳ ${waits}`], protocolErrors: [], notices: [], onRetry() {} }));
+
+  it("says why it waits, and offers another primary", () => {
+    expect(screen("starting")).toContain(`<p>${waits}</p>`);
+    expect(screen("starting")).toContain("Find nodes on this network");
+    expect(screen("exited")).not.toContain(`<p>${waits}</p>`);
+  });
+
+  it("forgets the wait when a new server starts", () => {
+    const told = reduce(initialState, { type: "stderr", line: waits });
+    expect(told.stderr).toEqual([waits]);
+    expect(reduce(told, { type: "server", status: "starting" }).stderr).toEqual([]);
   });
 });
 
