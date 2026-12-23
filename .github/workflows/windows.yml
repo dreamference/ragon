@@ -1025,3 +1025,8 @@ jobs:
       - name: Installer fit preflight against signed fixtures
         shell: powershell
         run: .\tests\windows\install-fit.tests.ps1
+      # install.ps1 against a signed stand-in release whose Setup exe was damaged: refused, nothing
+      # installed. Stand-in programs, a temporary folder, no build needed.
+      - name: A damaged desktop app installer is refused under Windows PowerShell 5.1
+        shell: powershell
+        run: .\tests\windows\install-setup-checksum.tests.ps1
