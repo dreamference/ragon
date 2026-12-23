@@ -4,6 +4,8 @@ Each gate runs as its container runs it: the files `ModelGate.start` copies, iso
 of its own. A primary and two nodes have real certificates; their engines are stand-ins.
 """
 
+import asyncio
+import contextlib
 import http.server
 import json
 import re
@@ -785,6 +787,50 @@ def test_a_request_that_runs_when_the_first_cap_is_saved_counts(tmp_path, primar
         settings.set_node_cap(PRIMARY, None)
         assert machine.turn("s3") == "m", "the caps are gone again, and nothing is left over"
     machine.close()
+
+
+def test_a_request_takes_one_seat_when_placing_begins_as_it_goes_to_the_engine(tmp_path):
+    """The gate remembers it, then looks for a seat; the first cap is saved between the two."""
+    gate = ModelGateService(("127.0.0.1", 0), ("127.0.0.1", 1), str(tmp_path))
+    made, seats = ModelGateNodes(gate, None, tmp_path), []
+
+    class Front:
+        active = False
+        begins = False
+
+        def follow(self):
+            self.active = self.begins
+
+        def runs_already(self, user, _headers):
+            seats.append(user)
+            return 7
+
+        def over(self, number):
+            seats.append(number)
+
+        @contextlib.contextmanager
+        def own_seat(self):
+            seats.append("own")
+            yield
+
+    made.front = front = Front()
+
+    async def request():
+        made.goes_direct(("POST", RESPONSES, []), "alice", "10.0.0.9")
+        front.begins = True
+        with made.seat("POST", RESPONSES):
+            assert seats == ["alice"]
+
+    async def later():
+        with made.seat("POST", RESPONSES):
+            pass
+
+    async def both():
+        await asyncio.create_task(request())
+        await asyncio.create_task(later())
+
+    asyncio.run(both())
+    assert seats == ["alice", 7, "own"]
 
 
 def test_nothing_of_the_front_door_is_loaded_without_nodes(tmp_path):

@@ -185,6 +185,9 @@ class ModelGateNodes:
         if method != POST or not self.active() or path not in self.module("forward_request").PATHS:
             yield
             return
+        if asyncio.current_task() in self.direct:
+            yield  # placing began just now, and `count_direct` gave it its seat
+            return
         with self.front.own_seat():
             yield
 
