@@ -1342,7 +1342,9 @@
 /scripts/coverage_change.py                 @dreamference/quality
 /tests/test_coverage_change.py              @dreamference/quality
 /scripts/coverage_gate.py                   @dreamference/quality
+/scripts/coverage_full.py                   @dreamference/quality
 /tests/test_coverage_gate.py                @dreamference/quality
+/tests/test_coverage_full.py                @dreamference/quality
 /tests/coverage/floors.toml                 @dreamference/quality
 /tests/coverage/exceptions.toml             @dreamference/quality
 /.github/workflows/coverage-change.yml      @dreamference/release @dreamference/quality

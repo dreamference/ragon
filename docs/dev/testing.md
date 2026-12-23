@@ -109,6 +109,27 @@ checkout or worktree fills `.mypy_cache/` and takes about 14 s more.
 A branch opened earlier that adds Python files fails here after its rebase until those
 files are formatted and fixed as above.
 
+## Coverage per component
+
+Every component of `tests/coverage/components.toml` has two numbers, lines and branches covered
+(regions for Rust) and killed mutants, printed by `scripts/coverage.py table`. Two checks use them:
+
+- **A change**: `.github/workflows/coverage-change.yml` runs `scripts/coverage_change.py --gate` on
+  the Python code a pull request touches, base against head, inside five minutes. A lowered number
+  is a warning until the day `blocks_from` in `tests/coverage/floors.toml`, and stays one until
+  `approved` there is true. After that it is a red check: lowered coverage in any component, a
+  lowered mutation score in a safety component (class S), added code below the floor for new code,
+  and changed code of class S or P that no test names. Rust and TypeScript changes are only named.
+- **Everything**: `.venv/bin/python scripts/coverage_full.py --out DIR` on a build host, after
+  `ragon-admin codex build` and with `cargo-llvm-cov` on PATH. It prints the table and every
+  component below its floor; each of those is one tracker issue.
+
+The floors come from a measurement, not from a wish: `scripts/coverage_gate.py floors TABLE.json`
+takes the 25th percentile of a class for its components and the median for new code, both rounded
+down to a multiple of 5. Only the owner approves or lowers them; raise them with each release.
+A change that must lower a number needs an entry in `tests/coverage/exceptions.toml` with a reason,
+a tracker issue, the release lead's approval and its last day.
+
 ## Daily QA on the idle machines
 
 Three machines run a QA pass every morning (owner's decision): the two idle ones and, lightly, the old Mac. None is part of the unit suite: they install real releases, talk to the real node and run on real hardware, which the rules above keep the suite from ever doing. All are started by user timers on the node, never by GitHub's `schedule` trigger, which does not fire in this repository; the timers' commands run in `ragon-batch.slice` at nice 10. The units, the machine names and any address stay on the node, outside the repository.
