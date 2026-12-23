@@ -591,6 +591,8 @@ def test_the_primary_works_its_own_task_and_the_user_reads_the_result(
     """With nodes and on a single box, with a store folder beside the gate and without one."""
     started_units = install_fake_units(monkeypatch, tmp_path)
     set_unit_seams(fake_node_job, None)
+    # The stand-in job needs no container; tests/test_cloud_task_endings.py has the check itself.
+    monkeypatch.setattr(cjc, "before_claim", lambda: ("", None))
 
     async def go():
         async with cluster(tmp_path) as c:

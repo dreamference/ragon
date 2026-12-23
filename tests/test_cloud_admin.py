@@ -193,7 +193,9 @@ def test_cli_cloud_on_refuses_and_names_what_is_missing(tmp_path, monkeypatch, c
     assert missing[0] in doc["error"]
     assert calls == [] and not (tmp_path / "gate").exists()  # nothing was switched
     status = cloud_actions.cloud_status()[1]
-    assert status["enabled"] is False and status["missing"] == missing
+    assert status["enabled"] is False and status["missing"] is None  # off: it does not look
+    cloud_actions.set_cloud_enabled(True)
+    assert cloud_actions.cloud_status()[1]["missing"] == missing
     missing.clear()
     assert cloud_actions.turn_on()[0] == 0 and cloud_actions.cloud_status()[1]["missing"] == []
 

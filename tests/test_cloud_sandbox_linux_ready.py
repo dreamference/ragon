@@ -49,7 +49,7 @@ ALLOWED = {{"--rm", "--interactive", "--cap-drop=all", "--security-opt=no-new-pr
            "--memory-swap=8g", "--cpus=8", "--userns=keep-id", "--pull=never",
            "--network=none", "--log-driver=none", "--http-proxy=false",
            f"--user={{os.getuid()}}:{{os.getgid()}}"}}
-WITH_VALUE = {{"--name", "--volume", "--workdir", "--env"}}
+WITH_VALUE = {{"--name", "--label", "--volume", "--workdir", "--env"}}
 position = 1
 while position < len(argv) and argv[position].startswith("-"):
     flag = argv[position]
