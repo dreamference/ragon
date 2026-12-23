@@ -772,7 +772,8 @@ impl Policy {
                 };
                 let mut out = Map::new();
                 match method {
-                    // Only who the client says it is: its `capabilities` (experimental API, opt-outs) are not its to set.
+                    // Only who the client says it is; its `capabilities` are not its to set. The experimental
+                    // API is on because the app-server refuses a thread with `dynamicTools` without it.
                     "initialize" => {
                         let mut info = Map::new();
                         for field in ["name", "title", "version"] {
@@ -781,6 +782,7 @@ impl Policy {
                             }
                         }
                         out.insert("clientInfo".to_string(), Value::Object(info));
+                        out.insert("capabilities".to_string(), serde_json::json!({"experimentalApi": true}));
                     }
                     "thread/start" => {
                         if params.get(&self.prompt_field).and_then(Value::as_str) != Some(profile.prompt.as_str()) {
