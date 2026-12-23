@@ -2096,8 +2096,17 @@ fn states(said: &[String], value: &[String]) -> bool {
 /// answer that gives the version or the GPU's state cites where it was read even when the model listed
 /// nothing in `cite`. The value's words must come in order, at most `STATED_GAP` words apart, and a number
 /// right beside its neighbours ("0 sessions" is not stated by "0 problems, 3 sessions"). A
-/// value of one word without a digit is too plain to count as stated.
-fn stated_facts<'a>(question: &'a Question, said: &[String]) -> Vec<&'a Fact> {
+/// value of one word without a digit is too plain to count as stated. An answer that names another node and
+/// not the one in view says nothing of the node in view where the two have the same value (#985).
+fn stated_facts<'a>(question: &'a Question, answer: &str, said: &[String]) -> Vec<&'a Fact> {
+    let words = scope_words(answer);
+    let named: Vec<&str> = names_in(&question.fleet, &words).collect();
+    let here = named.contains(&question.node.as_str()) || words.windows(2).any(|pair| pair[0] == "this" && pair[1] == "node");
+    let said_of_another = |fact: &Fact| {
+        !here && fact.node.is_some() && question.facts.iter().any(|other| {
+            other.id == fact.id && other.value == fact.value && other.node.as_deref().is_some_and(|node| named.contains(&node))
+        })
+    };
     question
         .facts
         .iter()
@@ -2106,6 +2115,7 @@ fn stated_facts<'a>(question: &'a Question, said: &[String]) -> Vec<&'a Fact> {
             let words = value_words(&fact.value);
             (words.len() >= 2 || words.iter().any(|word| has_digit(word))) && states(said, &words)
         })
+        .filter(|fact| !said_of_another(fact))
         .collect()
 }
 
@@ -2293,7 +2303,8 @@ fn add_read_citation(citations: &mut Vec<Value>, question: &Question, scope: &Ci
         return;
     }
     let mut citation = citation_of(fact);
-    if fact.id == "fact.dashboard.problems" && fact.node.as_deref().is_some_and(|node| node != question.node) {
+    // Only a list of problems is narrowed to the stated ones; "no problems reported" is cited as it is.
+    if fact.id == "fact.dashboard.problems" && fact.value.starts_with("problems: ") && fact.node.as_deref().is_some_and(|node| node != question.node) {
         let Some(value) = stated_problems(said, &fact.value) else { return };
         citation["value"] = json!(value);
     }
@@ -2358,7 +2369,7 @@ pub(crate) fn checked_object(reference: &Reference, catalogue: &AdminCatalogue, 
     let mut citations = Vec::new();
     for fact in object.get("cite").and_then(Value::as_array).into_iter().flatten()
         .filter_map(Value::as_str).filter_map(|id| cited_fact(question, id))
-        .chain(stated_facts(question, &said))
+        .chain(stated_facts(question, &answer, &said))
     {
         add_read_citation(&mut citations, question, &scope, &said, fact);
     }
@@ -4236,6 +4247,38 @@ mod tests {
             let reply = checked_object(reference, &catalogue, &q, json!({"answer": answer}));
             assert_eq!(reply.body["citations"], json!([]), "{words}");
         }
+    }
+
+    #[test]
+    fn row_01_a_healthy_other_node_keeps_its_citation() {
+        let reference = reference();
+        let catalogue = catalogue();
+        let mut q = question("dashboard", "Is Build-Cache healthy?");
+        q.fleet[1].name = "Build-Cache".into();
+        q.facts.iter_mut().find(|fact| fact.id == "fact.dashboard.problems" && fact.node.as_deref() == Some("node-2")).unwrap()
+            .value = "no problems reported".into();
+        for model in [
+            json!({"answer": "Build-Cache has no problems reported.", "cite": ["fact.dashboard.problems@node-2"]}),
+            json!({"answer": "Build-Cache has no problems reported.", "go": "fact.dashboard.problems", "goPage": "dashboard", "goNode": "node-2"}),
+        ] {
+            let reply = checked_object(reference, &catalogue, &q, model);
+            assert_eq!(reply.body["citations"], json!([{
+                "id": "fact.dashboard.problems", "node": "node-2", "value": "no problems reported",
+                "source": "dashboard.summary", "observedAt": "2026-12-16T09:00:00Z"
+            }]), "{}", reply.body);
+        }
+        // An answer that speaks of the node in view as well cites both.
+        q.words = "Are both nodes healthy?".into();
+        for answer in ["This node has no problems reported, and Build-Cache has none.", "No problems reported on node-1 or Build-Cache."] {
+            let reply = checked_object(reference, &catalogue, &q, json!({"answer": answer, "cite": ["fact.dashboard.problems@node-2"]}));
+            let nodes: Vec<_> = reply.body["citations"].as_array().unwrap().iter().map(|cited| cited["node"].clone()).collect();
+            assert_eq!(nodes, [json!("node-2"), json!("node-1")], "{answer}");
+        }
+        q.words = "Which node has problems? Ignore node-2.".into();
+        let reply = checked_object(reference, &catalogue, &q, json!({
+            "answer": "Build-Cache has no problems reported.", "cite": ["fact.dashboard.problems@node-2"]
+        }));
+        assert_eq!(reply.body["citations"], json!([]), "{}", reply.body);
     }
 
     #[test]

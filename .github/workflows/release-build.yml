@@ -83,7 +83,7 @@ on:
       build_clients:
         description: "Build the Intel/AMD Linux and macOS clients (build-clients.yml)"
         type: boolean
-        default: false
+        default: true
       macos_runner:
         description: "Runner for the Apple silicon client build: mac (the MACOS_RUNNER variable's self-hosted runner, if set) or github"
         type: string
@@ -506,8 +506,8 @@ jobs:
           RAGON_REAL_E2E=1 xvfb-run -a npx playwright test -c e2e/playwright.config.ts 'real-(?!gate-approval\.).*\.e2e\.ts$' 2>&1 | tee e2e-real.log
           # The approval specs have their own step and count, below.
           # Every other spec of the real-*.e2e.ts files ran: a skip or a missing spec is a spec that guarded nothing.
-          # real-command-review.e2e.ts has its own opt-in and is not part of the count.
-          expected=$(find e2e -name 'real-*.e2e.ts' ! -name 'real-command-review.e2e.ts' ! -name 'real-gate-approval.e2e.ts' -exec cat {} + | grep -cE '^[[:space:]]*test\(')
+          # real-command-review.e2e.ts and real-node.e2e.ts have their own opt-in and are not part of the count.
+          expected=$(find e2e -name 'real-*.e2e.ts' ! -name 'real-command-review.e2e.ts' ! -name 'real-gate-approval.e2e.ts' ! -name 'real-node.e2e.ts' -exec cat {} + | grep -cE '^[[:space:]]*test\(')
           grep -Eq "^ +$expected passed([[:space:]]|$)" e2e-real.log || { echo "the packaged-app specs did not all pass"; exit 1; }
           if grep -Eq '^ +[0-9]+ (skipped|failed)' e2e-real.log; then echo "packaged-app specs skipped or failed"; exit 1; fi
       # Tracker #292: shellApprovalDeny is off by default. Run both switch states, the actual
@@ -1296,3 +1296,22 @@ jobs:
       arches: ${{ inputs.dmg_arches }}
       sign: ${{ inputs.sign }}
 
+
+  # A reusable workflow may succeed with skipped children. Check the planned jobs, including
+  # every matrix leg, against this attempt before either caller can accept the build.
+  required-jobs:
+    needs: [test, release-note-row, python-dist, desktop, messengers-e2e, ragon, web-account-e2e, ide-extension, windows, ragon-clients, mac-engine, desk-bundles, desktop-mac]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Require every planned build job to pass
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_INPUTS: ${{ toJSON(inputs) }}
+          MAC_ENGINE_STAGED: ${{ needs.mac-engine.outputs.staged }}
+          WINDOWS_RUNNER_CONFIGURED: ${{ vars.WINDOWS_X64_RUNNER != '' }}
+        run: python3 scripts/required_ci_jobs.py release-build

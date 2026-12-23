@@ -1947,5 +1947,6 @@
   "app.projectText.notAdded": "प्रोजेक्ट तयार झाला, पण {count, plural, one {# फाइल जोडली गेली नाही} other {# फाइल्स जोडल्या गेल्या नाहीत}}.",
   "admin.shell.en.serverResidentSessions": "मेमरीमधील सेशन्स",
   "admin.shell.en.serverActiveRequests": "सक्रिय विनंत्या",
-  "admin.power.powerText.onTheNode": "वेब सर्व्हर मशीन रीस्टार्ट किंवा बंद करू शकत नाही. {node} वरील टर्मिनलमध्ये कमांड टाइप करा; आधी सुरू असलेली कामे पूर्ण होऊ द्या."
+  "admin.power.powerText.onTheNode": "वेब सर्व्हर मशीन रीस्टार्ट किंवा बंद करू शकत नाही. {node} वरील टर्मिनलमध्ये कमांड टाइप करा; आधी सुरू असलेली कामे पूर्ण होऊ द्या.",
+  "admin.placement.placementText.admin.placement.setAside": "जुन्या आवृत्तीने जतन केलेले नोड नियम बाजूला ठेवले आहेत आणि ते लागू नाहीत."
 }

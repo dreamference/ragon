@@ -201,6 +201,13 @@ def _no_passwordless_sudo(monkeypatch):
     from dreamference.vllm_server import HostSafetySetup
 
     monkeypatch.setattr(HostSafetySetup, "passwordless_sudo", classmethod(lambda cls: False))
+
+    from dreamference.node.cluster_authority import ClusterAuthority, ClusterAuthorityError
+
+    def no_helper(cls, *arguments, request=None):
+        raise ClusterAuthorityError("no root helper in tests")
+
+    monkeypatch.setattr(ClusterAuthority, "_ask", classmethod(no_helper))
     monkeypatch.setattr(
         HostSafetySetup, "helper_works", classmethod(lambda cls: False), raising=False
     )

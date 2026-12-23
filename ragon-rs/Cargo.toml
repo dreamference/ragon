@@ -44,6 +44,7 @@ ed25519-dalek = { workspace = true }
 flate2 = { workspace = true }
 # The loop guard wraps Codex's response stream (src/loop_guard.rs).
 futures = { workspace = true, features = ["std"] }
+hmac = { workspace = true }
 # Pure-Rust mDNS browsing, one code path on Linux, macOS and Windows; no async runtime, no logging.
 mdns-sd = { version = "0.21.4", default-features = false }
 codex-login = { workspace = true }
@@ -201,4 +202,9 @@ harness = false
 # The real CommandHost against a compiled fake `ragon` (this test executable), on every platform.
 [[test]]
 name = "node_update_command_host"
+harness = false
+
+# A Mac node's swap and rollback with a daemon that really runs (this test executable again).
+[[test]]
+name = "mac_node_update_daemon"
 harness = false

@@ -6,6 +6,8 @@ restricts to one forced command, `ragon-admin node serve-job`. `ragon-admin node
 sets the key up once; the user never types an SSH command.
 """
 
+import base64
+import hmac
 import ipaddress
 import json
 import os
@@ -844,6 +846,7 @@ class NodePairing:
         if not cls.authorize_on_node(record, public_key, identity):
             print("❌ The node did not authorise the key.")
             return False
+        cls._prepare_certificate()
         cls._save(record)
         answer = cls.run(record, INFO_OPERATION)
         if answer.returncode != 0:
@@ -870,7 +873,22 @@ class NodePairing:
                 f"⚠️  Lingering is off for {record['user']} on {record['name']}: a job would stop when its "
                 f"sender disconnects. On that node: loginctl enable-linger"
             )
+        cls._certify(record)
         return True
+
+    @staticmethod
+    def _prepare_certificate() -> None:
+        """Starts the daily renewal before the pairing is saved, so a cut-off one is finished."""
+        from dreamference.node.node_certificate import NodeCertificate
+
+        NodeCertificate.prepare()
+
+    @staticmethod
+    def _certify(record: dict[str, Any]) -> None:
+        """Gives the node its cluster certificate over the new pairing (FRONTDOOR R39)."""
+        from dreamference.node.node_certificate import NodeCertificate
+
+        NodeCertificate.after_pairing(record)
 
     @classmethod
     def add_by_login(cls, address: str, user: str | None = None, ssh_port: int = 22) -> bool:
@@ -1140,6 +1158,7 @@ class NodePairing:
         if not paired:
             return None
         print(f"✅ Paired with {record['name']}.")
+        cls._certify(record)
         return record
 
     @classmethod
@@ -1219,6 +1238,7 @@ class NodePairing:
             keys = sorted(cls._pinned_host_keys(probe, record["node"]))
             if not cls._append_host_keys(cls.known_hosts(), record["node"], keys):
                 return False
+            cls._prepare_certificate()
             cls._save(record)
             complete = True
         finally:
@@ -1233,6 +1253,7 @@ class NodePairing:
     @classmethod
     def _confirm_pairing(cls, record: dict[str, Any], host: str) -> bool:
         # Older pairings resolve by discovery. Check the original address just this once.
+        cls._prepare_certificate()
         cls._save(record)
         check = cls.run(dict(record, address=host, address_fixed=True), INFO_OPERATION)
         if cls._matches_info(check, record["node"]):
@@ -1295,7 +1316,25 @@ class NodePairing:
     def _pinned_host_keys(cls, path: Path, node_id: str) -> set[str]:
         alias = cls.host_alias(node_id)
         lines = path.read_text().splitlines() if path.is_file() else []
-        return {" ".join(line.split()[1:3]) for line in lines if line.split()[:1] == [alias]}
+        return {
+            " ".join(line.split()[1:3])
+            for line in lines
+            if line.split() and cls._names_alias(line.split()[0], alias)
+        }
+
+    @staticmethod
+    def _names_alias(field: str, alias: str) -> bool:
+        """Whether a known-hosts line names `alias`, also as `HashKnownHosts yes` writes it.
+
+        ssh then stores `|1|<salt>|<HMAC-SHA1 of the name>`, the default on Debian and Ubuntu.
+        """
+        if not field.startswith("|1|"):
+            return field == alias
+        try:
+            salt, digest = (base64.b64decode(part, validate=True) for part in field[3:].split("|"))
+        except ValueError:
+            return False
+        return hmac.compare_digest(hmac.digest(salt, alias.encode(), "sha1"), digest)
 
     @classmethod
     def _host_keys_compatible(cls, path: Path, node_id: str, keys: list[str]) -> bool:
@@ -1487,6 +1526,7 @@ class NodePairing:
         input_text: str | None = None,
         *,
         known_hosts: Path | None = None,
+        timeout: float | None = None,
     ) -> subprocess.CompletedProcess:
         """Sends one request to a paired node.
 
@@ -1496,6 +1536,7 @@ class NodePairing:
             capture: Capture the output (True), or let it stream to this terminal.
             input_text: Text for the request's standard input, if any.
             known_hosts: A private provisional pin file when verifying a push.
+            timeout: Seconds after which a node that says nothing counts as offline; None waits.
 
         Returns:
             subprocess.CompletedProcess: The ssh process's result.
@@ -1517,9 +1558,10 @@ class NodePairing:
                 capture_output=capture,
                 text=True,
                 input=input_text,
+                timeout=timeout,
                 check=False,
             )
-        except (OSError, LookupError) as error:
+        except (OSError, LookupError, subprocess.TimeoutExpired) as error:
             return subprocess.CompletedProcess([], 255, "", str(error))
 
     @classmethod

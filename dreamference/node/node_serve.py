@@ -49,7 +49,7 @@ MODEL_KEY: Final[re.Pattern] = re.compile(r"[a-z0-9][a-z0-9._-]{1,80}")
 REFUSAL: Final[str] = (
     "ragon-admin node serve-job: this key may only ask for Ragon node operations "
     "(info, status, monitor-status, start, stop, set-model <key>, model-receive <key>, "
-    "adapter-receive, unpair, wipe <token>, jobs, night tasks and the forge's)."
+    "adapter-receive, certificate-read, certificate-install, unpair, wipe <token>, jobs, night tasks and the forge's)."
 )
 
 # A size or an offset in a request: ASCII digits that int() takes (str.isdigit also passes "²").
@@ -74,6 +74,8 @@ WIPE_OPERATION: Final[str] = "wipe"
 MODEL_SYNC_VERSION: Final[str] = "model-sync-version"
 MODEL_SYNC_RECEIVE: Final[str] = "model-sync-v2"
 MODEL_RECEIVE_OPERATION: Final[str] = "model-receive"
+# The cluster certificate (node_certificate_receiver.py): the request, and the signed answer.
+CERTIFICATE_OPERATIONS: Final[tuple[str, ...]] = ("certificate-read", "certificate-install")
 MODEL_RECEIVE_ARGUMENTS: Final[int] = 2  # <key> <size>
 JOB_SUBMIT: Final[str] = "job-submit"
 JOB_LIST: Final[str] = "job-list"
@@ -500,8 +502,13 @@ class NodeServe:
             return cls.git_service(operation, arguments[0])
         if operation.startswith("job-"):
             return cls.job_operation(operation, arguments)
-        if operation.startswith(("night-", "forge-", "power-", "admin-")) or (
-            operation == MONITOR_STATUS_OPERATION and len(arguments) <= MONITOR_STATUS_MAX_ARGUMENTS
+        if (
+            operation.startswith(("night-", "forge-", "power-", "admin-"))
+            or (operation in CERTIFICATE_OPERATIONS and not arguments)
+            or (
+                operation == MONITOR_STATUS_OPERATION
+                and len(arguments) <= MONITOR_STATUS_MAX_ARGUMENTS
+            )
         ):
             return cls.subsystem_operation(operation, arguments)
         return None
@@ -534,6 +541,10 @@ class NodeServe:
         Returns:
             int: The subsystem's exit code.
         """
+        if operation in CERTIFICATE_OPERATIONS:
+            from dreamference.node.node_certificate_receiver import NodeCertificateReceiver
+
+            return NodeCertificateReceiver.serve(operation, sys.stdin)
         if operation == MONITOR_STATUS_OPERATION:
             from dreamference.node.node_monitor_status import NodeMonitorStatus
 

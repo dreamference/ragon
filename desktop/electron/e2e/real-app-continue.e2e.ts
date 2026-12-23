@@ -66,7 +66,7 @@ test("a question continued in a project works in the project with its history an
   await page.locator("main .bar").getByRole("button", { name: "More" }).click();
   await page.getByRole("menuitem", { name: "Continue in a project…" }).click();
   await page.getByRole("dialog", { name: "Continue in a project" }).getByRole("button", { name: "Continue in Badges" }).click();
-  await expect(page.locator("header .cwd")).toHaveText(folder, { timeout: 60_000 });
+  await expect(page.locator("header .title-icon")).toHaveAttribute("title", folder, { timeout: 60_000 });
   const copy = page.locator(".server-project", { hasText: "Badges" }).locator(".thread-row");
   await expect(copy).toHaveCount(1);
   const copyId = await copy.getAttribute("data-thread-id");
@@ -84,7 +84,7 @@ test("a question continued in a project works in the project with its history an
   page = app.page;
   await mode("Work");
   await page.locator(".server-project", { hasText: "Badges" }).locator(`.thread-row[data-thread-id="${copyId}"] .thread`).click({ timeout: 60_000 });
-  await expect(page.locator("header .cwd")).toHaveText(folder);
+  await expect(page.locator("header .title-icon")).toHaveAttribute("title", folder);
   await expect(page.getByText(answer, { exact: true })).toBeVisible({ timeout: 60_000 });
   await expect(page.getByText("Saved badge.txt.")).toBeVisible();
 

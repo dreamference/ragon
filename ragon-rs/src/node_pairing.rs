@@ -13,6 +13,8 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::process::Stdio;
 
+use base64::Engine;
+use hmac::Mac;
 use sha2::Digest;
 use sha2::Sha256;
 
@@ -25,6 +27,9 @@ pub const KEY_COMMENT: &str = "ragon-node";
 /// is `%USERPROFILE%`; the path does not come from the state layout (that is the service's
 /// ProgramData tree) but from what OpenSSH reads for a non-administrator account.
 pub const AUTHORIZED_KEYS: &str = ".ssh/authorized_keys";
+
+/// The name a node's host key is stored under until the node has said its id.
+const PENDING_ALIAS: &str = "ragon-node-pending";
 
 /// How long `pair` waits for the node to answer through the new key.
 const PAIR_CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
@@ -154,13 +159,34 @@ pub fn unauthorize(path: &Path, tag: &str) -> bool {
     }
 }
 
+/// Whether a known-hosts line's first field names `alias`: as it is, or as `HashKnownHosts yes` (the
+/// default on Debian and Ubuntu) makes ssh write it, `|1|<salt>|<HMAC-SHA1 of the name>`.
+fn names_alias(field: &str, alias: &str) -> bool {
+    let Some((salt, hash)) = field.strip_prefix("|1|").and_then(|f| f.split_once('|')) else {
+        return field == alias;
+    };
+    let decode = |text: &str| base64::engine::general_purpose::STANDARD.decode(text).ok();
+    let (Some(salt), Some(hash)) = (decode(salt), decode(hash)) else { return false };
+    hmac::Hmac::<sha1::Sha1>::new_from_slice(&salt)
+        .is_ok_and(|mac| mac.chain_update(alias).verify_slice(&hash).is_ok())
+}
+
+/// A known-hosts text without the lines that name `alias`.
+fn without_alias(known_hosts: &str, alias: &str) -> String {
+    known_hosts
+        .lines()
+        .filter(|l| !l.split_whitespace().next().is_some_and(|field| names_alias(field, alias)))
+        .map(|l| format!("{l}\n"))
+        .collect()
+}
+
 /// The host-key lines (`<type> <key>`) pinned under `alias` in a known-hosts text.
 fn pinned(known_hosts: &str, alias: &str) -> Vec<String> {
     known_hosts
         .lines()
         .filter_map(|l| {
             let f: Vec<&str> = l.split_whitespace().collect();
-            (f.first() == Some(&alias) && f.len() >= 3).then(|| format!("{} {}", f[1], f[2]))
+            (f.len() >= 3 && names_alias(f[0], alias)).then(|| format!("{} {}", f[1], f[2]))
         })
         .collect()
 }
@@ -652,6 +678,14 @@ pub fn run_pair(target: &str, port: u16) -> i32 {
     };
     let known = nodes_dir(&home).join("known_hosts");
     let _ = std::fs::create_dir_all(nodes_dir(&home));
+    // An attempt that stopped halfway leaves its pending key, perhaps another machine's: it pins nothing.
+    if let Ok(text) = std::fs::read_to_string(&known) {
+        let rest = without_alias(&text, PENDING_ALIAS);
+        if rest.lines().ne(text.lines()) && let Err(e) = std::fs::write(&known, rest) {
+            eprintln!("{e}");
+            return 1;
+        }
+    }
     // One login: its id and name, then the authorisation, the host key pinned by the first. A
     // Linux or Mac node answers through its `ragon-admin`; a Windows node (no ragon-admin) through
     // its own `ragon node`. Each is tried in turn; the one that reported the id also authorises.
@@ -659,7 +693,7 @@ pub fn run_pair(target: &str, port: u16) -> i32 {
     for (id_command, authorize_command) in PAIR_REMOTE_COMMANDS {
         let probe = Command::new("ssh")
             .args(["-p", &port.to_string(), "-o", &format!("UserKnownHostsFile={}", known.display())])
-            .args(["-o", "StrictHostKeyChecking=accept-new", "-o", "HostKeyAlias=ragon-node-pending"])
+            .args(["-o", "StrictHostKeyChecking=accept-new", "-o", &format!("HostKeyAlias={PENDING_ALIAS}")])
             .arg("-n")
             .arg(target)
             .arg(id_command)
@@ -680,8 +714,8 @@ pub fn run_pair(target: &str, port: u16) -> i32 {
     let (id, name) = (id.as_str(), name.as_str());
     // Move the pending alias to the node's alias, refusing a different key than one pinned earlier.
     let all = std::fs::read_to_string(&known).unwrap_or_default();
-    let keys: Vec<String> = pinned(&all, "ragon-node-pending");
-    let rest: String = all.lines().filter(|l| !l.starts_with("ragon-node-pending ")).map(|l| format!("{l}\n")).collect();
+    let keys = pinned(&all, PENDING_ALIAS);
+    let rest = without_alias(&all, PENDING_ALIAS);
     match pin_host_keys(&rest, id, &keys) {
         Err(e) => {
             eprintln!("{e}");
@@ -862,6 +896,27 @@ mod tests {
         // a key pinned for one node does not refuse another
         assert!(pin_host_keys(&text, "node-b", &other).unwrap().is_some());
         assert!(pin_host_keys("", "node-a", &[]).is_err());
+    }
+
+    /// Lines `ssh-keygen -H` wrote for `ragon-node-pending` and `ragon-node-node-a`.
+    const HASHED: &str = "\
+|1|KZpEoCF431Z5XkcL7AuyHjnRYOU=|JDntz2D/bA5WZii2g/PT5K2DRuw= ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB\n\
+|1|q3BuraATnDm6uBT+iIiDUme1W/I=|mdg8m0pgHbcvxN1Otg1VEEmM9Ls= ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgIC\n";
+
+    #[test]
+    fn hashed_known_hosts_entries_are_found_and_a_different_key_is_still_refused() {
+        let one = vec!["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB".to_string()];
+        let two = vec!["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgIC".to_string()];
+        assert_eq!(pinned(HASHED, PENDING_ALIAS), one);
+        assert_eq!(pinned(HASHED, "ragon-node-node-a"), two);
+        assert!(pinned(HASHED, "ragon-node-node-b").is_empty());
+        assert_eq!(pin_host_keys(HASHED, "node-a", &two), Ok(None));
+        assert!(pin_host_keys(HASHED, "node-a", &one).is_err(), "a changed host key");
+        let rest = without_alias(HASHED, PENDING_ALIAS);
+        assert_eq!(rest, format!("{}\n", HASHED.lines().nth(1).unwrap()));
+        for damaged in ["|1|", "|1|AAAA", "|1|%%|%%", "|1|AAAA|", "|2|AAAA|AAAA"] {
+            assert!(!names_alias(damaged, PENDING_ALIAS), "{damaged}");
+        }
     }
 
     #[test]

@@ -4,22 +4,14 @@
 // so ragon-rs/web/policy.json (which vets those) is not asked; the window's one channel carries
 // only the message type `monitor/status`. No Electron here, so this tests on its own.
 
+import type { WebSession } from "./automations";
+
 export const MONITOR_PATH = "/api/monitor/status";
 /** The status page the chip opens. */
 export const MONITOR_PAGE_PATH = "/status";
 
-/** A signed-in session with `ragon web` on this machine: its port and its session cookie. */
-export interface WebSession {
-  port: number;
-  cookie: string;
-}
 /** Gives the session; `fresh` asks for a new sign-in (the cookie was refused). */
 export type SessionSource = (fresh: boolean) => Promise<WebSession | null>;
-
-/** The URL of the status route on the port `ragon web` serves on. */
-export function monitorUrl(port: number): string {
-  return `http://127.0.0.1:${port}${MONITOR_PATH}`;
-}
 
 export type MonitorState = "ok" | "degraded" | "down" | "off" | "unknown";
 
@@ -69,38 +61,12 @@ function counter(value: unknown): number | undefined {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 }
 
-async function boundedMonitorDocument(response: Response): Promise<unknown> {
-  const body = response.body;
-  if (!response.ok || !body || Number(response.headers.get("content-length")) > maxMonitorBytes) {
-    await body?.cancel();
-    return null;
-  }
-  const reader = body.getReader();
-  const decoder = new TextDecoder();
-  let bytes = 0;
-  let text = "";
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) return JSON.parse(text + decoder.decode());
-      bytes += value.byteLength;
-      if (bytes > maxMonitorBytes) {
-        await reader.cancel();
-        return null;
-      }
-      text += decoder.decode(value, { stream: true });
-    }
-  } finally {
-    reader.releaseLock();
-  }
-}
-
 /**
  * Asks `ragon web` for the monitor's status with a session cookie (the route is signed-in only,
  * ragon-rs/web/src/server.rs): signs in once more when the cookie is refused. Unknown when it
  * does not answer or there is no session, with the reason when `ragon web` refused one.
  */
-export async function monitorChip(fetcher: typeof fetch, session: SessionSource): Promise<MonitorChip> {
+export async function monitorChip(session: SessionSource): Promise<MonitorChip> {
   const unknown: MonitorChip = { state: "unknown", lines: [] };
   try {
     for (const fresh of [false, true]) {
@@ -112,16 +78,10 @@ export async function monitorChip(fetcher: typeof fetch, session: SessionSource)
         return { state: "unknown", lines: [`node monitor: ${err instanceof Error ? err.message : String(err)}`.slice(0, 240)] };
       }
       if (!signedIn) return unknown;
-      const response = await fetcher(monitorUrl(signedIn.port), {
-        headers: { Cookie: signedIn.cookie },
-        signal: AbortSignal.timeout(20_000),
-        redirect: "error",
-      });
-      if (response.status === 401 && !fresh) {
-        await response.body?.cancel();
-        continue;
-      }
-      return chipFrom(await boundedMonitorDocument(response));
+      const response = await signedIn.request("GET", MONITOR_PATH, undefined, 20_000, maxMonitorBytes);
+      if (response.status === 401 && !fresh) continue;
+      if (response.status < 200 || response.status >= 300) return unknown;
+      return chipFrom(JSON.parse(response.body));
     }
     return unknown;
   } catch {
