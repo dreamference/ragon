@@ -29,7 +29,7 @@ use axum::body::Body;
 use axum::extract::Request;
 use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::response::Response;
-use axum::serve::{IncomingStream, Listener};
+use axum::serve::Listener;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::server::{ClientHello, ResolvesServerCert};
@@ -37,7 +37,7 @@ use rustls::sign::CertifiedKey;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Semaphore, mpsc};
 
-use crate::public::{ClientAddr, RouteSecret, is_route_source, read_proxy_header};
+use crate::public::{RouteSecret, is_route_source, read_proxy_header};
 
 /// The file the node's client writes: the private key, then the chain.
 pub const SERVING: &str = "serving.pem";
@@ -317,12 +317,6 @@ impl Listener for PlainListener {
     }
 }
 
-impl axum::extract::connect_info::Connected<IncomingStream<'_, PlainListener>> for ClientAddr {
-    fn connect_info(stream: IncomingStream<'_, PlainListener>) -> Self {
-        ClientAddr(*stream.remote_addr())
-    }
-}
-
 /// A token as the ACME client writes it: 1 to 128 letters, digits, `-` and `_`.
 pub fn token_ok(token: &str) -> bool {
     !token.is_empty() && token.len() <= MAX_TOKEN && token.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
@@ -396,14 +390,13 @@ pub fn challenge_only_router(folder: PathBuf) -> Router {
     })
 }
 
-/// Serves `router` on `listener` until `shutdown` resolves.
+/// Serves `router` on `listener` until `shutdown` resolves, within the limits of §8 (`public_serve`).
 pub async fn serve_plain(
     listener: PlainListener,
     router: Router,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> io::Result<()> {
-    let app = router.into_make_service_with_connect_info::<ClientAddr>();
-    axum::serve(listener, app).with_graceful_shutdown(shutdown).await
+    crate::public_serve::serve(listener, router, crate::public_serve::ServeLimits::default(), shutdown).await
 }
 
 // -- the rules (PW-24) ------------------------------------------------------------------------
