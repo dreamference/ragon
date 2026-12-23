@@ -50,7 +50,12 @@ pub struct ServeLimits {
 
 impl Default for ServeLimits {
     fn default() -> Self {
-        let counts = Config::default();
+        Config::default().into()
+    }
+}
+
+impl From<Config> for ServeLimits {
+    fn from(counts: Config) -> Self {
         Self {
             header: Duration::from_secs(counts.header_secs),
             body: Duration::from_secs(counts.body_secs),

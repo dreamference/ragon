@@ -159,6 +159,27 @@ All numbers are starting values in `~/.config/dreamference/web-public.toml` (set
 | WebSocket frame | 1 MB | the connection closes |
 | Slow requests (headers or body) | 15 seconds to the headers, 60 seconds to a body | closed |
 
+The numbers are set in a `[limits]` table, read once when `ragon web serve` starts:
+
+```toml
+[limits]
+conns_per_addr = 40
+header_secs = 30
+```
+
+| Keys | Default |
+|---|---|
+| `window_secs` (the time in which failed sign-ins are counted) | 900 |
+| `pair_failures`, `pair_delay_start_secs`, `pair_delay_max_secs` | 5, 30, 900 |
+| `addr_failures`, `addr_refuse_secs` | 20, 900 |
+| `account_failures`, `lockout_start_secs`, `lockout_max_secs` | 10, 900, 86400 |
+| `signin_per_addr_per_min`, `api_per_session_per_min` | 30, 120 |
+| `conns_per_addr`, `unauth_conns_total` (PW-46) | 20, 200 |
+| `ws_per_account`, `ws_frame_max` (bytes) | 5, 1048576 |
+| `header_secs`, `body_secs` | 15, 60 |
+
+A key that is unknown, a number out of range or one that contradicts another keeps the page closed, and the service says which. The running turns, the request body and the uploads of the table above are not enforced yet: their keys (`turns_per_account`, `body_max`, `upload_file_max`, `upload_account_day_max`) are refused the same way. `enable`, `disable` and `/airgapped on` keep the table.
+
 - **PW-43. Lockout is a denial of service the attacker can cause** (anyone can lock a known account's internet sign-in). Three things limit the harm: the lockout covers the internet only; the account's owner is told on the next sign-in anywhere ("12 failed internet sign-ins, locked out 15 minutes"); the failures are counted per address first, so an address that guesses many names is refused before it locks them (the 20-per-address row fires first when one address tries many accounts). An admin clears a lockout with `ragon-admin web public unlock <user>`.
 - **PW-44. Uniform answers and timing.** A wrong password, an unknown name, a barred account (PW-6), a short password (PW-4) and a locked account give the same answer and about the same time (the node does the password check against a dummy record when the name does not exist).
 - **PW-45. Limits are clock-driven pure code** in the style of `ragon-rs/web/src/limits.rs` (the caller passes the time), so tests run without waiting. The table of sign-in rates per address has a fixed size; when it is full its oldest entries make room, so a flood from many addresses never closes the sign-in to everyone else.

@@ -682,7 +682,7 @@ async fn the_startup_front_serves_the_sign_in_and_reaches_the_app_only_through_a
     let home = Home::new();
     home.settings(&enabled(true));
     home.certificate(true);
-    let service = ragon_web_server::public_front::service(Arc::new(OneAccount)).unwrap();
+    let service = ragon_web_server::public_front::service(Arc::new(OneAccount), Default::default()).unwrap();
     let app = axum::Router::new().route("/", get(|| async { "the app" })).route("/api/notes", get(|| async { "the notes" }));
     let level = Arc::new(AtomicBool::new(false));
     let gate = level.clone();

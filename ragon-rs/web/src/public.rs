@@ -652,14 +652,15 @@ async fn guard(config: Arc<PublicConfig>, mut request: Request, next: Next) -> R
     response
 }
 
-/// Serves `router` (from `public_router`) on `listener` until `shutdown` resolves, within the
-/// limits of §8 (`public_serve`).
+/// Serves `router` (from `public_router`) on `listener` until `shutdown` resolves, within
+/// `limits` (§8, `public_serve`).
 pub async fn serve_public(
     listener: PublicListener,
     router: Router,
+    limits: crate::public_limits::Config,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> io::Result<()> {
-    crate::public_serve::serve(listener, router, crate::public_serve::ServeLimits::default(), shutdown).await
+    crate::public_serve::serve(listener, router, limits.into(), shutdown).await
 }
 
 #[cfg(test)]
