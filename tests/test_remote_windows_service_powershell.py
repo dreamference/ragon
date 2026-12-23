@@ -1,8 +1,7 @@
-"""The public page's generated Windows script, read by the real PowerShell parser (tracker #12).
+"""The public page's generated Windows scripts, read by the real PowerShell parser (tracker #12).
 
 The golden files pin every byte but were made from the same output, so a script PowerShell cannot
-read passed. Only the uninstall script is generated in this release: the install script and the key
-purge are refused (tests/test_remote_windows_service.py). Parsing runs nothing. With
+read passed. Parsing runs nothing; tests/test_remote_windows_service.py runs the scripts. With
 `RAGON_REQUIRE_PWSH=1` (set in Linux CI) a missing `pwsh` fails the test.
 """
 
@@ -12,6 +11,7 @@ import subprocess
 
 import pytest
 
+from dreamference.node.node_settings import NodeSettings
 from dreamference.remote.remote_windows_service import RemoteWindowsService as Service
 
 PWSH = shutil.which("pwsh")
@@ -43,8 +43,15 @@ def _parse(script: str) -> subprocess.CompletedProcess[str]:
     )
 
 
-def test_powershell_parses_the_uninstall_script():
-    result = _parse(Service.uninstall_script())
+@pytest.mark.parametrize("which", ["install", "uninstall", "purge"])
+def test_powershell_parses_the_script(which, monkeypatch):
+    monkeypatch.setattr(NodeSettings, "public_web", classmethod(lambda cls: True))
+    script = {
+        "install": lambda: Service.install_script("relay.example.org", "tunnel"),
+        "uninstall": Service.uninstall_script,
+        "purge": lambda: Service.uninstall_script(purge_key=True),
+    }[which]()
+    result = _parse(script)
     assert result.returncode == 0, result.stdout + result.stderr
 
 
