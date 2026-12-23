@@ -40,6 +40,15 @@
   "board/read": {
    "ide": "none"
   },
+  "cloud/create": {
+   "ide": "none"
+  },
+  "cloud/environments": {
+   "ide": "none"
+  },
+  "cloud/task": {
+   "ide": "none"
+  },
   "config/open": {
    "ide": "none"
   },
