@@ -7,6 +7,7 @@ fn run(args: &[&str]) -> std::process::Output {
         .arg("notice-add")
         .args(args)
         .env_remove("HOME")
+        .env_remove("USERPROFILE") // the home folder on Windows
         .output()
         .unwrap()
 }
@@ -54,7 +55,7 @@ fn bad_arguments_exit_2_and_store_nothing() {
         assert_eq!(out.status.code(), Some(2), "{args:?}");
     }
     assert!(!db.exists(), "a refused call must not create the database");
-    // no --db and no HOME: a named error, not a panic
+    // no --db and no home folder: a named error, not a panic
     let out = run(&["--text", "t"]);
     assert_eq!(out.status.code(), Some(2));
 }
