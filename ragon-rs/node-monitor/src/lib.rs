@@ -15,6 +15,7 @@ pub mod gpu;
 pub mod health;
 pub mod health_pull;
 pub mod host;
+pub mod instruments;
 pub mod liveness;
 pub mod memory;
 pub mod metrics;

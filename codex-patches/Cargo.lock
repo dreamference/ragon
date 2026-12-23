@@ -13231,6 +13231,7 @@ dependencies = [
  "httparse",
  "libc",
  "openssl",
+ "ragon-log",
  "ragon-monitor",
  "rusqlite",
  "serde",
