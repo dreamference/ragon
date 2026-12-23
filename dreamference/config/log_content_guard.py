@@ -35,6 +35,7 @@ COMPONENTS: Final[frozenset[str]] = frozenset(
         "relay",
         "monitor",
         "code-index",
+        "primary-watchdog",
         "docs-index",
         "search",
         "google",
