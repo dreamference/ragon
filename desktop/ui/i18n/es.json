@@ -1018,6 +1018,7 @@
   "admin.usage.usageText.by_user": "Usuario",
   "admin.usage.usageText.by_group": "Grupo",
   "admin.usage.usageText.countsOnly": "Solo recuentos. No se almacena ni se muestra el texto de los mensajes.",
+  "admin.usage.usageText.since": "Los tokens se cuentan solo desde {time} UTC: las solicitudes anteriores ya no están en el registro.",
   "admin.usage.usageText.none": "No hay uso en este periodo.",
   "admin.usage.usageText.badPeriod": "Elige una fecha de inicio que no sea posterior a la de fin.",
   "admin.usage.usageText.failed": "No se pudo cargar el informe de uso.",
