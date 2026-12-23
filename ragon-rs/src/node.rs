@@ -188,6 +188,12 @@ impl Down {
         Down { node: node.clone(), ..Down::away(label(node), text) }
     }
 
+    /// Whether this id and name are the machine's: by the id, or by the name where its advert had none.
+    fn is(&self, id: &str, name: &str) -> bool {
+        let Node { node, name: own, .. } = &self.node;
+        if node.is_empty() { !own.is_empty() && own.eq_ignore_ascii_case(name) } else { node == id }
+    }
+
     /// The one sentence of a session that waits.
     fn waiting(&self) -> String {
         ragon_queue::waiting(&self.primary, self.why)
@@ -269,11 +275,40 @@ fn still(started: &Inputs, now: Inputs, waited: &Down) -> Inputs {
     }
 }
 
+/// An address to try for a machine that a session waits for and that is not in sight.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Place {
+    node: Node,
+    /// The address was saved without saying whose it is: used only where that machine says it is there.
+    unnamed: bool,
+}
+
+/// The addresses on this network at which `waited` may be, in this order: where it was seen last, and
+/// where this machine remembers it, since before the wait or from another window.
+fn places(inputs: &Inputs, waited: &Down) -> Vec<Place> {
+    let mut places: Vec<Place> = Vec::new();
+    let saved = [inputs.remembered.as_ref(), inputs.instead.as_ref()].into_iter().flatten().filter_map(|node| {
+        if waited.is(&node.node, &node.name) {
+            return Some(Place { node: node.clone(), unnamed: false });
+        }
+        let unnamed = node.node.is_empty() && (node.name.is_empty() || node.name.eq_ignore_ascii_case(&waited.node.name));
+        unnamed.then(|| Place { node: Node { address: node.address.clone(), model_port: node.model_port, ..waited.node.clone() }, unnamed })
+    });
+    for place in std::iter::once(Place { node: waited.node.clone(), unnamed: false }).chain(saved) {
+        let node = &place.node;
+        let known = places.iter().any(|known| known.node.address == node.address && known.node.model_port == node.model_port);
+        if !known && !node.address.is_empty() && !node.overlay_only() {
+            places.push(place);
+        }
+    }
+    places
+}
+
 /// The next look of a session that waits for `waited`: that machine and no other, whatever else is
 /// in sight. `inputs` is what the session was started with ([`still`]). The tiers are asked only
-/// where they lead to that machine without a choice: a configured address, the VPN, and a
-/// remembered address without an id. Elsewhere it is looked for by its id, or by its name when its
-/// advert has none, and then tried at its last address, where [`confirmed`] asks who is there.
+/// where they lead to that machine without a choice: a configured address, and the VPN. Elsewhere it
+/// is looked for by its id, or by its own name when its advert has none, and then tried at its
+/// [`places`], where [`at_a_place`] asks who is there.
 fn look_again(inputs: &Inputs, browser: &dyn Browser, waited: &Down) -> Resolution {
     let id = waited.node.node.as_str();
     let configured = inputs.configured.as_deref().filter(|host| !host.trim().is_empty());
@@ -282,28 +317,20 @@ fn look_again(inputs: &Inputs, browser: &dyn Browser, waited: &Down) -> Resoluti
     let by_the_tiers = if let Some(host) = configured {
         id.is_empty() || overlay_node(host, remembered).is_some_and(|node| node.node == id)
     } else {
-        pinned.is_none()
-            && inputs.primary.is_none()
-            && remembered.is_some_and(|node| node.node == id && (id.is_empty() || inputs.uses_overlay(node)))
+        pinned.is_none() && inputs.primary.is_none() && remembered.is_some_and(|node| node.node == id && inputs.uses_overlay(node))
     };
     if by_the_tiers {
         return resolve(inputs, browser);
     }
-    // Where it was seen last comes before where it is remembered.
-    let on_the_lan = |node: &&Node| !node.address.is_empty() && !node.overlay_only();
-    let record = remembered.filter(|node| !id.is_empty() && node.node == id);
-    let last = Some(&waited.node).filter(on_the_lan).or(record.filter(on_the_lan));
-    let known = last.unwrap_or(&waited.node);
-    // An advert without an id is known by its name only.
-    let wanted = if id.is_empty() { named(&waited.primary) } else { known.clone() };
-    let found = browser.browse(Some(&wanted));
-    let seen = if id.is_empty() {
-        // A cluster may have the same name.
-        the_one(&found, &waited.primary).map(|seen| seen.filter(|advert| matches(advert, &waited.primary)).cloned())
+    let places = places(inputs, waited);
+    // Known by its address alone, it cannot be told from another machine in sight.
+    let found = if id.is_empty() && waited.node.name.is_empty() {
+        Vec::new()
     } else {
-        claimant(&found, id, &known.address, pinned)
+        // An advert without an id is known by its name only.
+        browser.browse(Some(&if id.is_empty() { named(&waited.node.name) } else { places.first().map_or(&waited.node, |place| &place.node).clone() }))
     };
-    let seen = match seen {
+    let seen = match claimant(&found, waited, &places, pinned) {
         Err(message) => return Resolution::Refused(message),
         Ok(seen) => seen,
     };
@@ -316,34 +343,68 @@ fn look_again(inputs: &Inputs, browser: &dyn Browser, waited: &Down) -> Resoluti
             });
         let own = inputs.primary.as_deref() == Some(id);
         let remember = !id.is_empty() && pinned.is_none() && advert.state != "stopped" && (replaces || own);
-        if advert.addresses.contains(&known.address) {
-            advert.node.address.clone_from(&known.address);
+        if let Some(place) = places.iter().find(|place| advert.addresses.contains(&place.node.address)) {
+            advert.node.address.clone_from(&place.node.address);
         }
         let note = if own && now.is_none_or(|node| node.node != id) {
             Some(moved_note("This machine", &advert))
         } else {
+            let record = remembered.filter(|node| !id.is_empty() && node.node == id);
             record.filter(|node| node.address != advert.node.address).map(|_| now_at(&advert))
         };
         return arrive(&found, advert, remember, note);
     }
-    match last.filter(|node| now_a_nodes(&found, node).is_none()) {
-        Some(node) => Resolution::LastAddress { node: node.clone(), note: None },
-        None => Resolution::Down(waited.clone()),
-    }
+    let places: Vec<Place> = places.into_iter().filter(|place| now_a_nodes(&found, &place.node).is_none()).collect();
+    if places.is_empty() { Resolution::Down(waited.clone()) } else { Resolution::Places(places) }
 }
 
-/// The advert of the machine `id` among `found`. Of several that claim the id, the one that is pinned
-/// or that answers at `address` is taken.
-fn claimant(found: &[Advert], id: &str, address: &str, pinned: Option<&str>) -> Result<Option<Advert>, String> {
-    let mut claim: Vec<Advert> = found.iter().filter(|advert| advert.node.node == id).cloned().collect();
+/// The advert of the machine `waited` among `found`. Of several that claim its id, or its name where
+/// it has no id, the one that is pinned or that answers at one of its `places` is taken.
+fn claimant(found: &[Advert], waited: &Down, places: &[Place], pinned: Option<&str>) -> Result<Option<Advert>, String> {
+    let id = waited.node.node.as_str();
+    let mut claim: Vec<Advert> = found.iter().filter(|advert| waited.is(&advert.node.node, &advert.node.name)).cloned().collect();
     if let Some(name) = pinned
         && claim.iter().any(|advert| is_at(advert, name))
     {
         claim.retain(|advert| is_at(advert, name));
     }
-    let seen = the_primary(&claim, id, Some(address))?.cloned();
+    let there = |place: &Place| claim.iter().find(|advert| !advert.behind && advert.addresses.contains(&place.node.address));
+    if let Some(advert) = places.iter().find_map(there) {
+        return Ok(Some(advert.clone()));
+    }
+    if id.is_empty() {
+        return Ok(the_one(&claim, &waited.node.name)?.cloned());
+    }
+    let seen = the_primary(&claim, id, None)?.cloned();
     // It may have become a node meanwhile, and a pin may name a machine that is not paired.
     Ok(seen.or_else(|| claim.into_iter().find(|advert| advert.follows.is_some() || pinned.is_some())))
+}
+
+/// Which of its [`places`] the machine `waited` is at: the first where it says so itself, whoever has
+/// the others now; else the first where something answers that [`confirmed`] lets pass.
+async fn at_a_place<B: Browser>(places: Vec<Place>, inputs: &Inputs, browser: &B, waited: &Down) -> Resolution {
+    let mut others = Vec::new();
+    for Place { node, unnamed } in places {
+        let url = node.model_url();
+        let who = match locator::codex_home() {
+            Some(home) => crate::auth::who_answers(&url, &home).await,
+            None => None,
+        };
+        let there = Resolution::LastAddress { node, note: None };
+        if who.as_ref().is_some_and(|who| waited.is(&who.node_id, &who.name)) {
+            return confirmed(there, inputs, browser, Some(waited)).await;
+        }
+        if !unnamed && (who.is_some() || !silent(&url).await) {
+            others.push(there);
+        }
+    }
+    for there in others {
+        let end = confirmed(there, inputs, browser, Some(waited)).await;
+        if !matches!(end, Resolution::Down(_)) {
+            return end;
+        }
+    }
+    Resolution::Down(waited.clone())
 }
 
 /// What a client says when a cluster's primary is silent.
@@ -642,6 +703,8 @@ pub enum Resolution {
     Found { advert: Advert, remember: bool, note: Option<String> },
     /// The remembered node, by its last address, because no browse reached it.
     LastAddress { node: Node, note: Option<String> },
+    /// Where a machine that a session waits for may be, as no browse found it ([`look_again`]).
+    Places(Vec<Place>),
     /// The remembered node at its overlay name (remote access). Nothing was browsed.
     Overlay { node: Node },
     /// Several nodes and no way to choose without asking; `gone` names a remembered node that
@@ -1232,14 +1295,18 @@ async fn reach<B: Browser>(
 ) -> anyhow::Result<String> {
     let waited = session.flatten();
     let mut resolution = waited.map_or_else(|| resolve(inputs, browser), |waited| look_again(inputs, browser, waited));
-    let missed = browse_missed(&resolution);
+    // A session that waits says one sentence, never why a browse missed.
+    let missed = waited.is_none() && browse_missed(&resolution);
     if let Resolution::Host(host) = &resolution
         && inputs.saved
         && let Some(node) = overlay_node(host, inputs.remembered.as_ref())
     {
         resolution = Resolution::Overlay { node };
     }
-    let resolution = confirmed(resolution, inputs, browser, waited).await;
+    let resolution = match (resolution, waited) {
+        (Resolution::Places(places), Some(waited)) => at_a_place(places, inputs, browser, waited).await,
+        (resolution, _) => confirmed(resolution, inputs, browser, waited).await,
+    };
     let over_overlay = matches!(resolution, Resolution::Overlay { .. });
     let at_last_address = matches!(resolution, Resolution::LastAddress { .. });
     // A last address or an overlay name was not advertised just now: its version may be an old one.
@@ -1279,7 +1346,7 @@ async fn reach<B: Browser>(
             let text = with_hint(down.text.clone(), wifi_hint(missed));
             return Err(Down { text, ..down }.into());
         }
-        Resolution::NoneFound => {
+        Resolution::NoneFound | Resolution::Places(_) => {
             // A machine with a model server on loopback that has not written its node id yet
             // (installed before the split): keep working, as before.
             if answers(own_server).await {
@@ -1371,8 +1438,9 @@ async fn reach<B: Browser>(
         let _ = ADVERTISED_NODE.set(node.clone());
     }
     // A name given for one command, or a machine waited for while another was remembered: the
-    // session's own commands use the node it led to as well.
-    let another = waited.is_some() && !remember && inputs.remembered_now().is_some_and(|known| !same_machine(known, &node));
+    // session's own commands use the node it led to as well, where it was found.
+    let elsewhere = |known: &Node| !same_machine(known, &node) || (at_last_address && known.address != node.address);
+    let another = waited.is_some() && !remember && inputs.remembered_now().is_some_and(elsewhere);
     if another || inputs.pinned.as_deref().is_some_and(|name| !name.trim().is_empty()) {
         hand_on(node);
     }
@@ -3924,7 +3992,8 @@ mod tests {
             let (host, _) = session_between(&on_a_node, &later, vec![vec![], vec![lab.clone()], vec![up.clone()]], &other.model_url(), || {}).await;
             assert_eq!(host.unwrap(), at.model_url(), "{later:?}");
         }
-        assert!(asked.lock().unwrap().is_empty(), "another primary was asked: {asked:?}");
+        // An address that was saved alone is asked who is there, and nothing else.
+        assert!(asked.lock().unwrap().iter().all(|path| path == "/ragon/v1/info"), "another primary was asked: {asked:?}");
     }
 
     #[test]
@@ -4029,6 +4098,141 @@ mod tests {
     }
 
     #[test]
+    async fn a_waiting_session_finds_its_primary_however_it_comes_back() {
+        // With an id or by name; with an advert or none; where it was, or at a new address that nobody
+        // saved, or that another window saved with all it knows or, as without an advert, alone.
+        for (id, advertised, place) in [true, false].into_iter().flat_map(|id| {
+            [true, false].into_iter().flat_map(move |advertised| ["same", "new", "saved", "saved alone"].map(|place| (id, advertised, place)))
+        }) {
+            if !advertised && place == "new" {
+                continue; // Nothing says where it is: the wait goes on.
+            }
+            let case = format!("id {id}, advert {advertised}, {place}");
+            let (other, asked) = machine(serde_json::Value::Null).await;
+            let (lab, _) = up_and_off(&spark2(), &other);
+            let info = serde_json::json!({"node_id": spark1().node.node, "name": "spark-1", "follows": null});
+            let old = Node { address: "127.0.0.1".into(), model_port: free_port(), ..spark1().node };
+            let new = if place == "same" { old.clone() } else { Node { model_port: machine(info.clone()).await.0.model_port, ..old.clone() } };
+            let at = |node: &Node| Advert { addresses: vec![node.address.clone()], node: node.clone(), ..spark1() };
+            let shown = |advert: Advert| if id { advert } else { nameless(&advert) };
+            let later = Inputs {
+                remembered: match place {
+                    "saved" => Some(shown(at(&new)).node),
+                    "saved alone" => Some(Node { address: new.address.clone(), model_port: new.model_port, ..Node::default() }),
+                    _ => None,
+                },
+                ..Inputs::default()
+            };
+            let mut browses = vec![vec![stopped(shown(at(&old)))], vec![lab.clone()]];
+            if advertised {
+                browses.push(vec![lab, shown(at(&new))]);
+            }
+            let back = || {
+                if place == "same" {
+                    drop(machine_at(old.model_port, info.clone()));
+                }
+            };
+            let (host, said) = session_between(&Inputs::default(), &later, browses, NOTHING, back).await;
+            assert_eq!(host.expect(&case), new.model_url(), "{case}");
+            assert_eq!(waits(&said), 1, "{case}: {said:?}");
+            assert!(asked.lock().unwrap().is_empty(), "{case}: another primary was asked: {asked:?}");
+        }
+    }
+
+    #[test]
+    async fn an_address_saved_in_another_window_is_tried_beside_the_last_one() {
+        // tracker #1465: remembered, off, and saved at a new address while the session waits.
+        let id = spark1().node.node;
+        let lab = spark2().node.node;
+        let says = |id: &str, name: &str| serde_json::json!({"node_id": id, "name": name, "primary_id": id, "accounts": name == "spark-2"});
+        let remembers = |node: &Node| Inputs { remembered: Some(node.clone()), ..Inputs::default() };
+        let (new, _) = machine(says(&id, "spark-1")).await;
+        let new = Node { address: new.address, model_port: new.model_port, ..spark1().node };
+        let known = |node: &Node, id: bool| if id { node.clone() } else { Node { node: String::new(), ..node.clone() } };
+        for with_id in [true, false] {
+            // Nothing is at the old address, or another primary, which would be the user's question.
+            for taken in [false, true] {
+                let old = Node { model_port: free_port(), ..new.clone() };
+                let heir = || {
+                    if taken {
+                        drop(machine_at(old.model_port, says(&lab, "spark-2")));
+                    }
+                };
+                let (host, said) = session_between(&remembers(&known(&old, with_id)), &remembers(&known(&new, with_id)), vec![vec![]], NOTHING, heir).await;
+                assert_eq!(host.unwrap(), new.model_url(), "{with_id} {taken}");
+                assert_eq!(waits(&said), 1, "{said:?}");
+            }
+        }
+        // It comes back where it was: the session's own commands are told, as the saved address is dead.
+        HANDED_ON.take();
+        let old = Node { model_port: free_port(), ..new.clone() };
+        let dead = Node { address: "127.0.0.2".into(), model_port: free_port(), ..new.clone() };
+        let back = || drop(machine_at(old.model_port, says(&id, "spark-1")));
+        let (host, _) = session_between(&remembers(&old), &remembers(&dead), vec![vec![]], NOTHING, back).await;
+        assert_eq!((host.unwrap(), HANDED_ON.take()), (old.model_url(), vec![id]));
+    }
+
+    #[test]
+    async fn an_address_saved_alone_is_used_only_where_the_primary_says_it_is_there() {
+        let (at, _) = machine(serde_json::Value::Null).await;
+        let (back, _) = up_and_off(&spark1(), &at);
+        for info in [
+            serde_json::json!({"node_id": spark2().node.node, "name": "spark-2", "accounts": true}),
+            serde_json::json!({"node_id": spark2().node.node, "name": "spark-2", "primary_id": OFFICE}),
+            serde_json::Value::Null,
+        ] {
+            for id in [true, false] {
+                let (other, asked) = machine(info.clone()).await;
+                let old = Node { address: "127.0.0.1".into(), model_port: free_port(), ..spark1().node };
+                let shown = |advert: Advert| if id { advert } else { nameless(&advert) };
+                let off = shown(Advert { addresses: vec![old.address.clone()], node: old, ..spark1() });
+                let later = Inputs { remembered: Some(other), ..Inputs::default() };
+                let browses = vec![vec![stopped(off)], vec![], vec![], vec![shown(back.clone())]];
+                let (host, _) = session_between(&Inputs::default(), &later, browses, NOTHING, || {}).await;
+                assert_eq!(host.unwrap(), at.model_url(), "{info} {id}");
+                let asked = asked.lock().unwrap();
+                assert!(asked.iter().all(|path| path == "/ragon/v1/info"), "{info} {id}: {asked:?}");
+            }
+        }
+    }
+
+    #[test]
+    async fn clusters_named_like_a_primary_without_an_id_do_not_end_the_wait() {
+        // tracker #1466: two unrelated clusters carry the machine's name.
+        let (at, _) = machine(serde_json::Value::Null).await;
+        let (other, asked) = machine(serde_json::Value::Null).await;
+        let (up, off) = up_and_off(&nameless(&spark1()), &at);
+        let (lab, _) = up_and_off(&spark2(), &other);
+        let lab = Advert { cluster: "spark-1".into(), ..lab };
+        let mut attic = lab.clone();
+        attic.node = Node { node: "33333333-3333-4333-8333-333333333333".into(), name: "spark-3".into(), ..attic.node };
+        let browses = vec![vec![off], vec![lab.clone(), attic.clone()], vec![lab, attic, up]];
+        let (host, said) = session(&Inputs::default(), browses, NOTHING, || {}).await;
+        assert_eq!(host.unwrap(), at.model_url());
+        assert_eq!(waits(&said), 1, "{said:?}");
+        assert!(asked.lock().unwrap().is_empty(), "another primary was asked: {asked:?}");
+    }
+
+    #[test]
+    fn of_two_with_its_id_or_name_the_one_at_an_address_known_for_it_is_taken() {
+        let twin = |last: &str| Advert { addresses: vec![last.into()], node: Node { address: last.into(), ..spark1().node }, ..spark1() };
+        for id in [true, false] {
+            let shown = |last: &str| if id { twin(last) } else { nameless(&twin(last)) };
+            let twins = Fixed::new(vec![shown("192.168.50.8"), shown("192.168.50.9")]);
+            let taken = |inputs: &Inputs, last: &str| match look_again(inputs, &twins, &Down::known(&shown(last).node, String::new())) {
+                Resolution::Found { advert, .. } => advert.node.address,
+                other => panic!("{id}: {other:?}"),
+            };
+            // Where it was last, where another window saved it, and the one that is pinned.
+            assert_eq!(taken(&Inputs::default(), "192.168.50.9"), "192.168.50.9");
+            let saved = Inputs { instead: Some(shown("192.168.50.9").node), ..Inputs::default() };
+            assert_eq!(taken(&saved, "192.168.50.7"), "192.168.50.9");
+            let pinned = Inputs { pinned: Some("192.168.50.9".into()), ..Inputs::default() };
+            assert_eq!(taken(&pinned, "192.168.50.7"), "192.168.50.9");
+        }
+    }
+
+    #[test]
     fn a_wait_keeps_the_choice_it_was_started_with() {
         let remembers = |node: Node| Inputs { remembered: Some(node), ..Inputs::default() };
         let waited = Down::known(&spark1().node, String::new());
@@ -4061,7 +4265,7 @@ mod tests {
         assert_eq!(look_again(&up, &lab, &over), Resolution::Overlay { node: node.via_overlay() });
         // The VPN client stops during the wait: this network is looked at, and its last address there.
         let off = Inputs { overlay: false, netbird_connected: false, ..up.clone() };
-        assert_eq!(look_again(&off, &lab, &over), Resolution::LastAddress { node: node.clone(), note: None });
+        assert_eq!(look_again(&off, &lab, &over), Resolution::Places(vec![Place { node: node.clone(), unnamed: false }]));
         // Known by its VPN name only, it has no address here, and that name is not looked up.
         let named_only = Inputs { remembered: Some(node.via_overlay()), ..off };
         assert_eq!(look_again(&named_only, &lab, &over), Resolution::Down(over.clone()));
@@ -4077,10 +4281,12 @@ mod tests {
         let seen = Node { address: "192.168.50.77".into(), ..spark1().node };
         let inputs = Inputs { remembered: Some(spark1().node), ..Inputs::default() };
         let waited = Down::known(&seen, String::new());
-        assert_eq!(look_again(&inputs, &Fixed::new(vec![spark2()]), &waited), Resolution::LastAddress { node: seen.clone(), note: None });
+        let known = [seen.clone(), spark1().node].map(|node| Place { node, unnamed: false });
+        assert_eq!(look_again(&inputs, &Fixed::new(vec![spark2()]), &waited), Resolution::Places(known.to_vec()));
         // That address is now a node's: nothing is asked of it.
+        let only_there = Inputs { remembered: Some(seen.clone()), ..Inputs::default() };
         let heir = Advert { addresses: vec![seen.address.clone()], follows: Some(OFFICE.into()), behind: true, ..spark2() };
-        assert_eq!(look_again(&inputs, &Fixed::new(vec![heir]), &waited), Resolution::Down(waited.clone()));
+        assert_eq!(look_again(&only_there, &Fixed::new(vec![heir]), &waited), Resolution::Down(waited.clone()));
         // Back, it is remembered at its new address, in one line.
         let back = Advert { addresses: vec![seen.address.clone()], node: seen, ..spark1() };
         let note = Some("Node spark-1 is now at 192.168.50.77.".to_string());
