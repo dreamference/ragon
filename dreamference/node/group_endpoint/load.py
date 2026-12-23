@@ -71,8 +71,8 @@ def load_snapshot(state: Mapping[str, Any]) -> dict[str, Any]:
     Args:
         state: engine_health (``ok``/``loading``/``unhealthy``), sessions_total (the cap; None
             when the engine does not tell it),
-            sessions_busy (requests running) and queue (both None when unknown), lru_age_s, mem_available_mib, run (run.json
-            contents with ``heartbeat`` and ``kind``), gpu_lock_held,
+            sessions_busy (requests running) and queue (both None when unknown), lru_age_s,
+            mem_available_mib, run (run.json contents with ``heartbeat`` and ``kind``), gpu_lock_held,
             night_window, operator_drain, now, and the capability fields.
 
     Returns:
