@@ -42,6 +42,8 @@
 /docs/assets/build-route.svg                    @dreamference/docs
 /docs/assets/service-routes.svg                 @dreamference/docs
 /docs/assets/bird.svg                           @dreamference/docs
+/docs/assets/first-task-request.png             @dreamference/docs
+/docs/assets/first-task-review.png              @dreamference/docs
 /docs/overrides/brand.py                        @dreamference/docs
 /docs/overrides/main.html                       @dreamference/docs
 /docs/overrides/partials/header.html            @dreamference/docs
