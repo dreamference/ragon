@@ -3,10 +3,14 @@
 .work.sidebar-hidden.review-open { grid-template-columns: var(--rail) minmax(360px, 1fr) minmax(420px, 48%); }
 /* The rail stays when the chats beside it are away; its menus and tooltips open over the page. A window of one chat has neither. */
 .work { --rail: 52px; }
-.work.popout { --rail: 0px; }
+.work.popout, html[data-host="ide"] .work { --rail: 0px; }
 @media (min-width: 761px) {
   .work.sidebar-hidden .sidebar { position: relative; z-index: 9; overflow: visible; }
   .work.sidebar-hidden .sidebar > .sidebar-body { display: none; }
+  /* Beside Settings only the rail is left of the sidebar, its menus and tooltips over the page; the chats keep their place in the list. */
+  .work:has(> .settings-view) > .sidebar { position: relative; z-index: 26; overflow: visible; background: none; pointer-events: none; }
+  .work:has(> .settings-view) > .sidebar > .sidebar-body { visibility: hidden; }
+  .work:has(> .settings-view) > .sidebar > .rail { pointer-events: auto; }
 }
 @media (max-width: 760px) { .work { --rail: 0px; } }
 .work.popout .sidebar { visibility: hidden; }

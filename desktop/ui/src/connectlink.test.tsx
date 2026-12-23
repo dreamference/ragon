@@ -99,6 +99,43 @@ describe("the link a window was opened with", () => {
   });
 });
 
+describe("the rail beside Settings (tracker #968)", () => {
+  const opened = async () => {
+    desktop({ cwd: null, page: "settings" });
+    await act(async () => root.render(<App />));
+    await vi.waitFor(() => expect(settings()).not.toBeNull());
+  };
+  const tile = (name: string) => act(async () => host.querySelector<HTMLButtonElement>(`.rail [aria-label="${name}"]`)!.click());
+
+  it.each(["Home", "Scheduled", "Customize"])("leaves Settings by the tile %s", async (name) => {
+    await opened();
+    expect(host.querySelector(".rail [aria-current]")).toBeNull();
+    await tile(name);
+    expect(settings()).toBeNull();
+    expect(host.querySelector(".rail [aria-current]")?.getAttribute("aria-label")).toBe(name);
+  });
+
+  it("closes the More menu alone on Escape, then Settings on the next", async () => {
+    await opened();
+    const menu = () => host.querySelector(".rail-menu");
+    await tile("More");
+    expect(menu()).not.toBeNull();
+    const escape = () => act(async () => { document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
+    await escape();
+    expect(menu()).toBeNull();
+    expect(settings()).not.toBeNull();
+    await escape();
+    expect(settings()).toBeNull();
+  });
+
+  it("leaves Settings by a space of the More menu", async () => {
+    await opened();
+    await tile("More");
+    await act(async () => [...host.querySelector(".rail-menu")!.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((entry) => entry.textContent === "Files from answers")!.click());
+    expect(settings()).toBeNull();
+  });
+});
+
 describe("Settings' SSH hosts", () => {
   it("offer a removed host again, not enabled, and read the list afresh for it", async () => {
     const sent = desktop({ cwd: null, page: "settings", settingsPage: "connections" }, [{ alias: "box", enabled: true, endpoint }]);

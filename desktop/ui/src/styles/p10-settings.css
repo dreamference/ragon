@@ -1,5 +1,5 @@
-/* Settings as a page of the main window (R17): its navigation where the sidebar is, the page where the thread is. The left edge leaves room for the rail. */
-.settings-view { position: fixed; top: 0; right: 0; bottom: 0; left: var(--rail-width, 0px); z-index: 25; display: grid; grid-template-columns: 280px 1fr; background: var(--canvas); }
+/* Settings as a page of the main window (R17): its navigation where the sidebar is, the page where the thread is. It starts beside the rail. */
+.settings-view { position: fixed; inset: 0; inset-inline-start: var(--rail, 0px); z-index: 25; display: grid; grid-template-columns: 280px 1fr; background: var(--canvas); }
 .settings-view .settings-sidebar { flex-direction: column; position: static; transform: none; width: auto; box-shadow: none; gap: 6px; padding: 10px 4px 12px; }
 .settings-sidebar h2 { margin: 6px 12px 2px; font-size: 18px; font-weight: 600; }
 .settings-home { margin-bottom: 4px; }
