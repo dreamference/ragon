@@ -6,9 +6,9 @@ run in `tests/test_claude_conformance.py`, and then checks what only a real mode
 forced tool gets a fitting input, a stop sequence and a token limit are reported, a thinking block
 verifies on its way back, and the token count is the engine's own. Nothing on the node is changed.
 
-A row whose effect cannot be seen from outside, or whose answer a healthy node does not give on
-demand (an engine failure, a benchmark run), is counted as "not seen here", with its reason. It is
-never counted as agreeing; the stub run covers it.
+A row whose effect cannot be seen from outside, whose answer a healthy node does not give on demand
+(an engine failure, a benchmark run), or for which the node would fetch an image from the web, is
+counted as "not seen here", with its reason. It is never counted as agreeing; the stub run covers it.
 
     RAGON_API_KEY=... claude_conformance_node.py [--url URL] [--ca FILE] [--counts N] [--out FILE]
 
@@ -33,7 +33,18 @@ from urllib.parse import urlsplit
 TESTS: Final = Path(__file__).resolve().parents[1] / "tests"
 sys.path[:0] = [str(TESTS / "fixtures"), str(TESTS / "claude_api")]
 import conformance  # noqa: E402
-from conformance import ASK, KEY, MODEL, SIGNED, VERSION, Answers, Reply, Row, Rule  # noqa: E402
+from conformance import (  # noqa: E402
+    ASK,
+    KEY,
+    MODEL,
+    PICTURE,
+    SIGNED,
+    VERSION,
+    Answers,
+    Reply,
+    Row,
+    Rule,
+)
 
 LOOPBACK: Final = ("localhost", "127.0.0.1", "::1")
 KEY_FILE: Final = Path("~/.config/dreamference/service-key")
@@ -41,6 +52,7 @@ TIMEOUT_S: Final = 600
 SHORT: Final = 4  # tokens of an answer nobody reads
 UNSEEN: Final = "not seen here"
 EFFECT: Final = "whether the engine got the field cannot be seen from outside"
+WEB: Final = "the node would fetch an image from the web for it"
 UNPROVOKED: Final = "a healthy node does not give this answer on demand"
 # What only a failing engine, a benchmark run or a long silence brings about.
 FAILURES: Final = frozenset(
@@ -148,6 +160,9 @@ class NodeConformance(conformance.Conformance):
 
     def verdict(self, rule: Rule, row: Row) -> str:
         """What the node does with a row, or that this run cannot see it."""
+        if PICTURE in rule.block:
+            self.reasons[WEB] += 1
+            return UNSEEN
         seen = super().verdict(rule, row)
         if seen == UNSEEN:
             self.reasons[EFFECT] += 1
