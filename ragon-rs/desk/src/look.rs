@@ -389,8 +389,27 @@ fn prune(dir: &Path) {
 mod tests {
     use super::*;
 
+    /// A path under the folder these tests work in, absolute on the platform they run on.
+    #[cfg(not(windows))]
+    macro_rules! data {
+        ($rest:literal) => {
+            concat!("/data", $rest)
+        };
+    }
+    #[cfg(windows)]
+    macro_rules! data {
+        ($rest:literal) => {
+            concat!("C:/data", $rest)
+        };
+    }
+
     const TEXT_ONLY: &str = "Looked at as text only: LibreOffice is not installed";
-    const CHECK_OUTPUT: &str = "Report.docx: 2 pages\n\n/data/render/page-1.png\n/data/render/page-2.png\nView each image with `view_image` before answering.\n";
+    const CHECK_OUTPUT: &str = concat!(
+        "Report.docx: 2 pages\n\n",
+        data!("/render/page-1.png\n"),
+        data!("/render/page-2.png\n"),
+        "View each image with `view_image` before answering.\n"
+    );
 
     struct Fixture {
         root: tempfile::TempDir,
@@ -424,7 +443,7 @@ mod tests {
         fn event(&self, name: &str, turn: &str) -> Value {
             json!({
                 "hook_event_name": name, "session_id": "s1", "turn_id": turn,
-                "transcript_path": self.transcript(), "cwd": "/data",
+                "transcript_path": self.transcript(), "cwd": data!(""),
             })
         }
 
@@ -453,7 +472,7 @@ mod tests {
 
     #[test]
     fn rendered_pages_are_read_from_the_checkers_output() {
-        assert_eq!(rendered_pages(CHECK_OUTPUT), ["/data/render/page-1.png", "/data/render/page-2.png"]);
+        assert_eq!(rendered_pages(CHECK_OUTPUT), [data!("/render/page-1.png"), data!("/render/page-2.png")]);
         let line_break = r#"Preview image: "/data/a\nb/page-1.png""#;
         assert_eq!(rendered_pages(line_break), ["/data/a\nb/page-1.png"]);
         assert_eq!(rendered_pages("/data/render/page-1.png\n/data/render/page-1.png"), ["/data/render/page-1.png"]);
@@ -467,7 +486,7 @@ mod tests {
         let answer = fixture.stop("t1").unwrap();
         assert_eq!(answer["decision"], "block");
         let reason = answer["reason"].as_str().unwrap();
-        assert!(reason.contains("/data/render/page-1.png") && reason.contains("/data/render/page-2.png"));
+        assert!(reason.contains(data!("/render/page-1.png")) && reason.contains(data!("/render/page-2.png")));
         assert!(reason.contains("view_image"));
         assert!(answer["systemMessage"].as_str().is_some_and(|text| !text.is_empty()));
     }
@@ -497,8 +516,8 @@ mod tests {
     fn viewing_every_page_after_the_check_satisfies_the_hook() {
         let fixture = Fixture::new();
         fixture.check("t1", "ragon desk check Report.docx", json!(CHECK_OUTPUT));
-        fixture.view("/data/render/page-1.png");
-        fixture.view("/data/render/page-2.png");
+        fixture.view(data!("/render/page-1.png"));
+        fixture.view(data!("/render/page-2.png"));
         assert!(fixture.stop("t1").is_none());
     }
 
@@ -506,7 +525,7 @@ mod tests {
     fn one_unviewed_page_is_named_and_the_viewed_one_is_not() {
         let fixture = Fixture::new();
         fixture.check("t1", "ragon desk check Report.docx", json!(CHECK_OUTPUT));
-        fixture.view("/data/render/page-1.png");
+        fixture.view(data!("/render/page-1.png"));
         let reason = fixture.stop("t1").unwrap()["reason"].as_str().unwrap().to_string();
         assert!(reason.contains("page-2.png") && !reason.contains("page-1.png"));
     }
@@ -514,8 +533,8 @@ mod tests {
     #[test]
     fn a_view_before_the_check_does_not_count() {
         let fixture = Fixture::new();
-        fixture.view("/data/render/page-1.png");
-        fixture.view("/data/render/page-2.png");
+        fixture.view(data!("/render/page-1.png"));
+        fixture.view(data!("/render/page-2.png"));
         fixture.check("t1", "ragon desk check Report.docx", json!(CHECK_OUTPUT));
         assert!(fixture.stop("t1").is_some());
     }
@@ -533,7 +552,7 @@ mod tests {
     fn a_post_tool_use_for_view_image_also_satisfies_the_hook() {
         let fixture = Fixture::new();
         fixture.check("t1", "ragon desk check Report.docx", json!(CHECK_OUTPUT));
-        for page in ["/data/render/page-1.png", "/data/render/page-2.png"] {
+        for page in [data!("/render/page-1.png"), data!("/render/page-2.png")] {
             let mut input = fixture.event("PostToolUse", "t1");
             input["tool_name"] = json!("view_image");
             input["tool_input"] = json!({"path": page});
@@ -617,8 +636,8 @@ mod tests {
 
     #[test]
     fn same_page_is_anchored_at_the_cwd() {
-        let cwd = Some(Path::new("/data"));
-        let rendered = "/data/render/page-1.png";
+        let cwd = Some(Path::new(data!("")));
+        let rendered = data!("/render/page-1.png");
         assert!(same_page(rendered, "render/page-1.png", cwd));
         assert!(same_page(rendered, "./render/../render/page-1.png", cwd));
         assert!(same_page(rendered, rendered, cwd));

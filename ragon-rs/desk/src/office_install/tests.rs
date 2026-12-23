@@ -137,7 +137,7 @@ fn linux_downloads_after_consent_checks_the_digest_and_installs_without_root() {
     assert_eq!(run(&env(home.path(), false, &server.base), &installer, &OfficeRequest::default()), 0);
     let office = home.path().join("desk/office");
     let launcher = fs::read_to_string(office.join("soffice")).unwrap();
-    assert!(launcher.starts_with("#!/bin/sh\nexec '") && launcher.contains("opt/libreoffice26.8/program/soffice"));
+    assert!(launcher.starts_with("#!/bin/sh\nexec '") && launcher.replace('\\', "/").contains("opt/libreoffice26.8/program/soffice"), "{launcher}");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -402,14 +402,18 @@ fn install_over_an_app(home: &Path, ditto: fn(&Path) -> Result<(), String>) -> (
 
 #[test]
 fn macos_replaces_an_earlier_app_only_with_a_complete_one() {
-    let home = tempfile::tempdir().unwrap();
-    let (code, apps) = install_over_an_app(home.path(), |new| {
-        write_mac_executable(&new.join("Contents/MacOS/soffice"), b"x");
-        Ok(())
-    });
-    assert_eq!(code, 0);
-    assert_eq!(names_in(&apps), ["LibreOffice.app"]);
-    assert_eq!(names_in(&apps.join("LibreOffice.app")), ["Contents"]);
+    // The exchange of two application folders is a system call of macOS (and Linux); Windows has none.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        let home = tempfile::tempdir().unwrap();
+        let (code, apps) = install_over_an_app(home.path(), |new| {
+            write_mac_executable(&new.join("Contents/MacOS/soffice"), b"x");
+            Ok(())
+        });
+        assert_eq!(code, 0);
+        assert_eq!(names_in(&apps), ["LibreOffice.app"]);
+        assert_eq!(names_in(&apps.join("LibreOffice.app")), ["Contents"]);
+    }
 
     // The copy stops half way, and an image without the program.
     let half: fn(&Path) -> Result<(), String> = |new| {

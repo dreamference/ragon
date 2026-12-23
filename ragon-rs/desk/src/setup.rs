@@ -104,9 +104,12 @@ pub fn parse_memory_cap(text: &str, linux: bool) -> Result<String, String> {
     Ok(format!("{number}{}", unit.map(String::from).unwrap_or_default()))
 }
 
+/// The bundled Python inside the desk environment, as each platform's bundle lays it out.
+pub const BUNDLED_PYTHON: &str = if cfg!(windows) { "python/python.exe" } else { "python/bin/python3" };
+
 /// Whether the desk environment is installed: its Python and its dispatcher are there.
 pub fn is_installed(desk_root: &Path) -> bool {
-    let python = desk_root.join(if cfg!(windows) { "python/python.exe" } else { "python/bin/python3" });
+    let python = desk_root.join(BUNDLED_PYTHON);
     python.is_file() && desk_root.join("bin/desk_tool.py").is_file()
 }
 
@@ -370,7 +373,7 @@ mod tests {
             Item::File("bin/desk_tool.py", b"x", 0o644),
             Item::Dir("python"),
             Item::Dir("python/bin"),
-            Item::File("python/bin/python3", b"x", 0o755),
+            Item::File(BUNDLED_PYTHON, b"x", 0o755),
             Item::Dir("extra"),
             Item::File(".conversion.lock", b"", 0o644),
         ])
@@ -642,7 +645,7 @@ mod tests {
         fs::create_dir_all(home.path().join("desk/bin")).unwrap();
         fs::create_dir_all(home.path().join("desk/python/bin")).unwrap();
         fs::write(home.path().join("desk/bin/desk_tool.py"), b"").unwrap();
-        fs::write(home.path().join("desk/python/bin/python3"), b"").unwrap();
+        fs::write(home.path().join("desk").join(BUNDLED_PYTHON), b"").unwrap();
         let from = ["--office", "--from", file.to_str().unwrap()];
         assert_eq!(run_setup(&env, &args(&from), &NotYetAvailable), 1);
     }
