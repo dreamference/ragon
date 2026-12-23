@@ -2,6 +2,7 @@
 // that prints what the test wrote (fake-tests audit rows 102 and 104). Opt in with RAGON_REAL_BIN=<path
 // to a ragon>; the release build sets it to the binary it bundles, where a failure here is a failed
 // build. RAGON_REAL_DOCS=1 adds the cases that need `ragon-docs` beside it (a release installs it).
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -9,7 +10,8 @@ import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { startStub, type Stub } from "../e2e/real-stub";
-import { accountState, runRagon, signOut } from "./account";
+import { startPrimary, type Primary } from "../e2e/replaced-primary";
+import { accountState, runRagon, signOut, trustPrimary } from "./account";
 import { docsAdd, docsReindex, docsRemove, docsStatus, locate, syncKnowledge } from "./docs";
 import { binName, readConfigFromRealAppServer, writeBin } from "../e2e/node-bin";
 
@@ -64,6 +66,76 @@ real("the account the window draws, from the real ragon login status --json", ()
     const missing = await signOut(dead as never, path.join(env.HOME!, "no-such-ragon"), runRagon, env);
     expect(missing.ok).toBe(false);
   }, 60_000);
+});
+
+// Tracker #1108: one pin store behind the terminal, this app and the editor extension. The app-server
+// is what both windows start; the status and the answer are what their question is drawn from.
+real("a primary's certificate, from the first connect to a replaced primary", () => {
+  it.skipIf(process.platform === "win32")("is remembered silently, renewed silently, and asked about once when another primary holds the name", async () => {
+    const { home, env: base } = scratch();
+    const at = (primary: Primary) => ({ ...base, CODEX_HOME: path.join(home, ".ragon"), LANG: "en_US.UTF-8", LANGUAGE: "en", DREAMFERENCE_VLLM_HOST: primary.url }) as NodeJS.ProcessEnv;
+    const status = (primary: Primary) => accountState(RAGON, "en-US", runRagon, at(primary));
+    fs.mkdirSync(path.join(home, ".ragon"));
+    const QUESTION = /Trust the new one\? \[y\/N\]/g;
+    /** `ragon login status` at a terminal (util-linux `script`), its question answered. Not spawnSync: this process serves the primary. */
+    const atTerminal = async (primary: Primary, answer: string) => {
+      const terminal = spawn("script", ["-qec", `'${RAGON}' login status`, "/dev/null"], { env: at(primary), timeout: 60_000 });
+      let said = "";
+      terminal.stdout.on("data", (chunk) => {
+        const before = said.includes("[y/N]");
+        said += String(chunk);
+        if (!before && said.includes("[y/N]")) terminal.stdin.write(`${answer}\n`);
+      });
+      return { code: await new Promise<number | null>((resolve) => terminal.once("close", resolve)), said };
+    };
+
+    // The first connect, a second one, and one after a renewal by the same authority.
+    let primary = await startPrimary(path.join(home, "first"), "t-first");
+    await readConfigFromRealAppServer(RAGON, home, primary.url);
+    expect(await status(primary)).toMatchObject({ reachable: true, replaced: null });
+    await readConfigFromRealAppServer(RAGON, home, primary.url);
+    await primary.close();
+    primary = await startPrimary(path.join(home, "first"), "t-first");
+    await readConfigFromRealAppServer(RAGON, home, primary.url);
+    expect((await status(primary)).replaced).toBeNull();
+    await primary.close();
+
+    // Another primary at the name: the app-server ends at once and says so, the window has its question.
+    primary = await startPrimary(path.join(home, "second"), "t-second");
+    try {
+      const before = Date.now();
+      await expect(readConfigFromRealAppServer(RAGON, home, primary.url)).rejects.toThrow(/exited[^]*localhost was replaced/);
+      expect(Date.now() - before).toBeLessThan(30_000);
+      const asked = (await status(primary)).replaced;
+      expect(asked).toMatchObject({ name: "localhost" });
+
+      // The terminal asks the same, once; a no changes nothing.
+      if (process.platform === "linux") {
+        const { said, code } = await atTerminal(primary, "n");
+        expect(said.match(QUESTION), said).toHaveLength(1);
+        expect(code).not.toBe(0);
+        expect((await status(primary)).replaced).toEqual(asked);
+      }
+
+      // Another certificate than the one shown is not trusted; the one shown is, for every client.
+      expect(await trustPrimary(RAGON, "0".repeat(64), "en-US", runRagon, at(primary))).toMatchObject({ ok: false, message: expect.stringContaining("another certificate") });
+      expect(await trustPrimary(RAGON, asked!.certificate, "en-US", runRagon, at(primary))).toEqual({ ok: true, message: null });
+      expect(await status(primary)).toMatchObject({ reachable: true, replaced: null });
+      await readConfigFromRealAppServer(RAGON, home, primary.url);
+
+      // Replaced once more, and a yes at the terminal: one question, and none in any client afterwards.
+      if (process.platform === "linux") {
+        await primary.close();
+        primary = await startPrimary(path.join(home, "third"), "t-third");
+        expect((await atTerminal(primary, "y")).said.match(QUESTION)).toHaveLength(1);
+        expect((await atTerminal(primary, "n")).said).not.toMatch(QUESTION);
+        expect(await status(primary)).toMatchObject({ reachable: true, replaced: null });
+        await readConfigFromRealAppServer(RAGON, home, primary.url);
+      }
+    } finally {
+      await primary.close();
+    }
+  }, 300_000);
 });
 
 withDocs("project knowledge and cited documents, through the real ragon docs", () => {

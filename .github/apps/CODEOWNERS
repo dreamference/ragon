@@ -501,6 +501,7 @@
 /desktop/ui/src/RemoteSessions.tsx              @dreamference/desktop
 /desktop/ui/src/RemoteSessions.test.tsx         @dreamference/desktop
 /desktop/electron/e2e/remote-control-pair.e2e.ts @dreamference/desktop
+/desktop/electron/e2e/replaced-primary.ts        @dreamference/desktop
 /ragon-rs/vectors/desktop/                       @dreamference/desktop
 /desktop/electron/src/main-router.test.ts       @dreamference/desktop
 /desktop/ui/src/admin/CheckStatus.test.ts        @dreamference/desktop

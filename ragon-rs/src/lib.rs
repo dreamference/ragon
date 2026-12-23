@@ -439,7 +439,6 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         && matches!(user_args[index].as_str(), "login" | "logout" | "sessions")
         && std::env::var_os(UPSTREAM_TESTS_ENV).is_none()
     {
-        let host = node::resolve_host(false).await?;
         let codex_home = codex_utils_home_dir::find_codex_home()
             .context("could not resolve CODEX_HOME")?
             .as_path()
@@ -449,7 +448,16 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         let mut input = stdin.lock();
         let mut out = std::io::stdout();
         let mut io = auth::commands::Io { input: &mut input, out: &mut out, tty };
-        let outcome = auth::commands::run(&user_args[index], &user_args[index + 1..], &host, &codex_home, &mut io).await?;
+        let (which, rest) = (user_args[index].as_str(), &user_args[index + 1..]);
+        let mut found = login_command(which, rest, &codex_home, &mut io).await;
+        if let Err(error) = found {
+            match auth::commands::met_replaced(which, rest, error, &codex_home, &mut io)? {
+                auth::commands::Met::Done(code) => std::process::exit(code),
+                // Asked once: a second change ends the command with its line.
+                auth::commands::Met::Trusted => found = login_command(which, rest, &codex_home, &mut io).await,
+            }
+        }
+        let (host, outcome) = found?;
         let Some(forward) = outcome.forward else { std::process::exit(outcome.code) };
         let _ = auth::start(&host, &codex_home, false).await?;
         let mut forwarded: Vec<OsString> = args.first().cloned().into_iter().collect();
@@ -921,14 +929,27 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
 
     // Where the model server is: configuration, this machine if it is a node, or a node found on
     // the network (node.rs; specs/DREAMFERENCE_RAGON_NODE.md §6.1).
-    let host = node::resolve_host(interactive).await?;
+    // An HTTPS gate is asked with the node's pinned CA, or this machine's own CA on a node, from
+    // the first request on: the wait trusts nothing else (auth::trust_pinned_ca; AUTH §6).
     let codex_home = codex_utils_home_dir::find_codex_home()
         .context("could not resolve CODEX_HOME")?
         .as_path()
         .to_path_buf();
-    // An HTTPS gate is asked with the node's pinned CA, or this machine's own CA on a node, from
-    // the first request on: the wait trusts nothing else (auth::trust_pinned_ca; AUTH §6).
-    let _ = auth::trust_pinned_ca(&host, &codex_home).await;
+    let host = match reach_primary(interactive, &codex_home).await {
+        Ok(host) => host,
+        // A certificate that changed is one question, only at a terminal: an app-server's stdin is
+        // its protocol, and the desktop app and the editor extension ask in their own window.
+        Err(error) => {
+            let Some(replaced) = error.downcast_ref::<auth::pin::Replaced>() else { return Err(error) };
+            if !interactive
+                || !std::io::IsTerminal::is_terminal(&std::io::stdin())
+                || !auth::commands::ask_replaced(replaced, &codex_home, &mut std::io::stdin().lock(), &mut std::io::stderr())?
+            {
+                return Err(error);
+            }
+            reach_primary(interactive, &codex_home).await?
+        }
+    };
     let (model, adapters) =
         wait_for_model_within(&host, model_wait_limit(bare_remote.is_some()), Duration::from_secs(1)).await?;
     // The session's adapter (adapter.rs; specs/DREAMFERENCE_RAGON_ADAPTERS.md §10.3): one the
@@ -1856,6 +1877,21 @@ async fn resolved_probe_client<I: Iterator<Item = std::net::SocketAddr>>(
         bail!("could not resolve {name}: no addresses returned");
     }
     Ok(proxy::direct_client_builder(Duration::from_secs(1)).resolve_to_addrs(name, &addresses).build()?)
+}
+
+/// Where the primary is, with its certificate remembered or refused before anything waits for it.
+async fn reach_primary(interactive: bool, codex_home: &std::path::Path) -> anyhow::Result<String> {
+    let host = node::resolve_host(interactive).await?;
+    auth::trust_pinned_ca(&host, codex_home).await?;
+    Ok(host)
+}
+
+/// One run of `login`, `logout` or `sessions`: the gate it used and what it came to. Nothing is
+/// read from `io` before the gate's certificate was compared.
+async fn login_command(which: &str, args: &[String], codex_home: &std::path::Path, io: &mut auth::commands::Io<'_>) -> anyhow::Result<(String, auth::commands::Outcome)> {
+    let host = node::resolve_host(false).await?;
+    let outcome = auth::commands::run(which, args, &host, codex_home, io).await?;
+    Ok((host, outcome))
 }
 
 /// Waits up to `limit` for the server, one progress line every ten seconds, then names the

@@ -133,7 +133,7 @@ import { PathMenu, pathOf, type PathAction, type PathMenuState } from "./PathMen
 import { QuestionCard } from "./QuestionCard";
 import { showsWelcome, WelcomeDialog, type WelcomeChoice } from "./WelcomeDialog";
 import { accountView, chipText, isGate, type AccountState } from "./account";
-import { AccountGate } from "./AccountGate";
+import { AccountGate, ReplacedDialog } from "./AccountGate";
 import { usePromptEstimate } from "./contextRing";
 import { StatusButton, statusLines } from "./StatusButton";
 import { DOCS_URL } from "./docslink";
@@ -877,6 +877,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         client.fail(`${SERVER_EXITED}${code === null ? "" : ` with code ${code}`}`);
         loader.reset();
         dispatch({ type: "server", status: "exited" });
+        // A replaced primary ends the server: the question then stands over the screen that says so.
+        void readAccountRef.current(true);
       },
     }).then((unlisten) => {
       stop = unlisten;
@@ -3389,9 +3391,17 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     return <AdminShell key={principal} session={adminSession} transport={adminTransport} modes={modes} ask={adminAsk} />;
   }
 
+  const replacedDialog = accountGate && accountFace.kind === "replaced" ? (
+    <ReplacedDialog key={accountFace.certificate} state={accountGate} view={accountFace} trust={bridge.account.trustPrimary}
+      onTrusted={() => { void readAccount(); void connect(); }} onDismiss={() => setAccountPutAway(true)} />
+  ) : null;
   if (state.server !== "ready" && !lost) {
-    return <StartupScreen state={state.server} stderr={state.stderr} protocolErrors={state.protocolErrors} notices={state.notices} onRetry={connect}
-      modes={canOpenAdmin ? <ModeSwitch view={view} admin select={selectMode} /> : null} />;
+    return <>
+      <StartupScreen state={state.server} stderr={state.stderr} protocolErrors={state.protocolErrors} notices={state.notices}
+        onRetry={() => { void readAccount(); void connect(); }}
+        modes={canOpenAdmin ? <ModeSwitch view={view} admin select={selectMode} /> : null} />
+      {replacedDialog}
+    </>;
   }
 
   // The latest /review's findings, shown on their lines in the review pane (DESKTOP §16 B12).
@@ -4360,7 +4370,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             void openThread(thread).then(() => openFile(path));
           }} />
       ) : null}
-      {accountGate ? (
+      {replacedDialog}
+      {accountGate && !replacedDialog ? (
         <AccountGate key={accountFace.kind} state={accountGate} view={accountFace} submit={bridge.account.signIn}
           company={HOST === "electron" ? { start: bridge.account.companyStart, cancel: bridge.account.companyCancel } : undefined} companyEnded={companyEnded}
           replacePassword={HOST === "electron" ? bridge.account.replacePassword : undefined}
