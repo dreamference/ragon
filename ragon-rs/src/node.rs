@@ -182,6 +182,11 @@ impl Down {
         Down { primary: primary.into(), id: String::new(), why: AWAY, text }
     }
 
+    /// [`Down::away`] for a node this machine knows.
+    fn known(node: &Node, text: String) -> Down {
+        Down { id: node.node.clone(), ..Down::away(label(node), text) }
+    }
+
     /// The one sentence of a session that waits.
     fn waiting(&self) -> String {
         ragon_queue::waiting(&self.primary, self.why)
@@ -239,21 +244,63 @@ fn no_answer(who: &str, id: &str) -> Down {
     Down { id: id.to_string(), ..Down::away(primary, text) }
 }
 
-/// What a session does that waits for a primary nobody chose, one that a node named or the only one
-/// in sight: it goes on with that one, and with no other cluster's that is found meanwhile. A
-/// machine chosen since then is used.
-fn still_for(resolution: Resolution, inputs: &Inputs, waited: Option<&Down>) -> Resolution {
-    let chosen = inputs.remembered.is_some() || inputs.pinned.is_some();
-    let Some(waited) = waited.filter(|waited| !waited.id.is_empty() && !chosen) else { return resolution };
-    let found = match &resolution {
-        Resolution::Found { advert, .. } => std::slice::from_ref(advert),
-        Resolution::Least { adverts } | Resolution::Choose { adverts, .. } => adverts,
-        // Only a node is in sight, maybe another cluster's.
-        Resolution::Down(_) => return Resolution::Down(waited.clone()),
-        _ => return resolution,
+/// The next look of a session that waits for `waited`: that machine and no other, whoever chose it and
+/// whatever else is in sight or was remembered since. The tiers are asked only where they lead to it
+/// by themselves; elsewhere its id is looked for first, since they would take another machine that
+/// serves, or refuse a name that is out of sight.
+fn look_again(inputs: &Inputs, browser: &dyn Browser, waited: &Down) -> Resolution {
+    let id = waited.id.as_str();
+    let configured = inputs.configured.as_deref().filter(|host| !host.trim().is_empty());
+    let pinned = inputs.pinned.as_deref().filter(|name| configured.is_none() && !name.trim().is_empty());
+    let by_the_tiers = if let Some(host) = configured {
+        // A saved name on the VPN is tried there again: no browse would find it.
+        id.is_empty() || overlay_node(host, inputs.remembered.as_ref()).is_some()
+    } else if pinned.is_some() {
+        false
+    } else if let Some(primary) = &inputs.primary {
+        id.is_empty() || primary == id
+    } else {
+        inputs.serves_itself() || inputs.remembered.as_ref().is_some_and(|node| id.is_empty() || node.node == id)
     };
-    match found.iter().find(|advert| advert.node.node == waited.id) {
-        Some(advert) => checked(advert.clone(), advert.state != "stopped", None),
+    if by_the_tiers {
+        return resolve(inputs, browser);
+    }
+    // An advert without an id is known by its name only.
+    if id.is_empty() {
+        let name = pinned.unwrap_or(&waited.primary);
+        let found = browser.browse(Some(&named(name)));
+        return match the_one(&found, name) {
+            Ok(Some(advert)) => arrive(&found, advert.clone(), false, None),
+            Ok(None) => Resolution::Down(waited.clone()),
+            Err(message) => Resolution::Refused(message),
+        };
+    }
+    let known = inputs.remembered.as_ref().filter(|node| pinned.is_none() && node.node == id);
+    let wanted = known.cloned().unwrap_or_else(|| Node { node: id.to_string(), ..Node::default() });
+    let found = browser.browse(Some(&wanted));
+    let mut claim: Vec<Advert> = found.iter().filter(|advert| advert.node.node == id).cloned().collect();
+    // Of several that claim the id, the pin may name one.
+    if let Some(name) = pinned
+        && claim.iter().any(|advert| matches(advert, name))
+    {
+        claim.retain(|advert| matches(advert, name));
+    }
+    let seen = match the_primary(&claim, id, known.map(|node| node.address.as_str()).or(pinned)) {
+        Err(message) => return Resolution::Refused(message),
+        // It may have become a node meanwhile, and a pin may name a machine that is not paired.
+        Ok(seen) => seen.or_else(|| claim.iter().find(|advert| advert.follows.is_some() || pinned.is_some())),
+    };
+    if let Some(advert) = seen {
+        // Never written over a machine that was chosen during the wait.
+        let replaces = inputs.remembered.as_ref().is_none_or(|node| {
+            node.node == id || found.iter().any(|seen| seen.node.node == node.node && seen.follows.as_deref() == Some(id))
+        });
+        let remember = pinned.is_none() && advert.state != "stopped" && (replaces || inputs.primary.as_deref() == Some(id));
+        return arrive(&found, advert.clone(), remember, None);
+    }
+    match known.filter(|node| !node.address.is_empty() && !node.overlay_only()) {
+        Some(node) => now_a_nodes(&found, node)
+            .map_or_else(|| Resolution::LastAddress { node: node.clone(), note: None }, Resolution::Down),
         None => Resolution::Down(waited.clone()),
     }
 }
@@ -301,7 +348,7 @@ fn now_a_nodes(found: &[Advert], silent: &Node) -> Option<Down> {
         silent.address,
         label(&node.node)
     );
-    Some(Down::away(label(silent), text))
+    Some(Down::known(silent, text))
 }
 
 fn moved_note(node: &Advert, primary: &Advert) -> String {
@@ -399,7 +446,7 @@ async fn confirmed<B: Browser>(mut resolution: Resolution, inputs: &Inputs, brow
                 expected.address,
                 who.name
             );
-            return Resolution::Down(Down::away(label(&expected), text));
+            return Resolution::Down(Down::known(&expected, text));
         }
         let Some(id) = who.follows else { return resolution };
         resolution = primary_of(&who.name, &id, inputs, browser);
@@ -624,7 +671,7 @@ pub fn resolve(inputs: &Inputs, browser: &dyn Browser) -> Resolution {
                     inputs.network_error.as_deref().unwrap_or_else(|| overlay_silence(inputs.netbird_connected))
                 );
                 // With this machine's own VPN client up, it is the primary that is away.
-                return if inputs.netbird_connected { Resolution::Down(Down::away(label(remembered), text)) } else { Resolution::Refused(text) };
+                return if inputs.netbird_connected { Resolution::Down(Down::known(remembered, text)) } else { Resolution::Refused(text) };
             }
             if let Some(down) = now_a_nodes(&every, remembered) {
                 return Resolution::Down(down);
@@ -1105,7 +1152,7 @@ async fn reach<B: Browser>(
     told: &mut Told,
 ) -> anyhow::Result<String> {
     let waited = session.flatten();
-    let mut resolution = resolve(inputs, browser);
+    let mut resolution = waited.map_or_else(|| resolve(inputs, browser), |waited| look_again(inputs, browser, waited));
     let missed = browse_missed(&resolution);
     if let Resolution::Host(host) = &resolution
         && inputs.saved
@@ -1113,7 +1160,7 @@ async fn reach<B: Browser>(
     {
         resolution = Resolution::Overlay { node };
     }
-    let resolution = still_for(confirmed(resolution, inputs, browser).await, inputs, waited);
+    let resolution = confirmed(resolution, inputs, browser).await;
     let over_overlay = matches!(resolution, Resolution::Overlay { .. });
     // A last address or an overlay name was not advertised just now: its version may be an old one.
     let browsed = matches!(resolution, Resolution::Found { .. } | Resolution::Choose { .. } | Resolution::Least { .. });
@@ -1174,7 +1221,7 @@ async fn reach<B: Browser>(
         // the pick holds for the whole session.
         Resolution::Least { adverts } => match session_pick(&adverts, &answer_times(&adverts).await) {
             Some(Resolution::Found { advert, remember, note }) => {
-                let _ = SESSION_NODE.set(advert.node.clone());
+                hand_on(advert.node.clone());
                 (advert.node, advert.state, remember, note)
             }
             // None answered in time: ask, as before the pick, and remember the answer.
@@ -1244,9 +1291,11 @@ async fn reach<B: Browser>(
     if browsed {
         let _ = ADVERTISED_NODE.set(node.clone());
     }
-    // A name given for one command: the session's own commands use the node it led to as well.
-    if inputs.pinned.as_deref().is_some_and(|name| !name.trim().is_empty()) {
-        let _ = SESSION_NODE.set(node);
+    // A name given for one command, or a machine waited for while another was remembered: the
+    // session's own commands use the node it led to as well.
+    let another = waited.is_some() && !remember && inputs.remembered.as_ref().is_some_and(|known| known.node != node.node);
+    if another || inputs.pinned.as_deref().is_some_and(|name| !name.trim().is_empty()) {
+        hand_on(node);
     }
     Ok(host)
 }
@@ -1493,6 +1542,14 @@ async fn answers(host: &str) -> bool {
 /// The node this session picked as the least loaded of several, set once by [`resolve_host`]. It
 /// is not remembered in `node.json`; the session's commands learn it from [`with_session_node`].
 static SESSION_NODE: std::sync::OnceLock<Node> = std::sync::OnceLock::new();
+
+/// Makes `node` the [`SESSION_NODE`]. The tests share one process, so there it is noted per test.
+fn hand_on(node: Node) {
+    #[cfg(not(test))]
+    let _ = SESSION_NODE.set(node);
+    #[cfg(test)]
+    tests::HANDED_ON.with(|handed| handed.borrow_mut().push(node.node));
+}
 
 /// The node this process found by its advertisement, with the release it said it runs.
 static ADVERTISED_NODE: std::sync::OnceLock<Node> = std::sync::OnceLock::new();
@@ -3678,6 +3735,88 @@ mod tests {
         assert_eq!(host.unwrap(), at.model_url());
         assert_eq!(said[0], waits_for("spark-1", STOPPED));
         assert!(asked.lock().unwrap().is_empty(), "another cluster was asked: {asked:?}");
+    }
+
+    thread_local! {
+        /// The ids that [`hand_on`] was given in this test.
+        pub(super) static HANDED_ON: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// `advert` at the address of `at`, and the same machine with its model server stopped.
+    fn up_and_off(advert: &Advert, at: &Node) -> (Advert, Advert) {
+        let node = Node { address: at.address.clone(), model_port: at.model_port, ..advert.node.clone() };
+        let up = Advert { addresses: vec![at.address.clone()], node, ..advert.clone() };
+        let mut off = stopped(up.clone());
+        off.node.model_port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        (up, off)
+    }
+
+    #[test]
+    async fn a_pinned_primary_that_goes_out_of_sight_during_the_wait_is_waited_for() {
+        let (at, _) = machine(serde_json::Value::Null).await;
+        let (up, off) = up_and_off(&spark1(), &at);
+        let nameless = |advert: &Advert| Advert { node: Node { node: String::new(), ..advert.node.clone() }, ..advert.clone() };
+        for (name, up, off) in [("spark-1", up.clone(), off.clone()), (OFFICE, up.clone(), off.clone()), ("spark-1", nameless(&up), nameless(&off))] {
+            let inputs = Inputs { pinned: Some(name.into()), ..Inputs::default() };
+            // Stopped, switched off, another machine alone in sight, back.
+            let browses = vec![vec![off], vec![], vec![spark2()], vec![spark2(), up]];
+            let (host, said) = session(&inputs, browses, NOTHING, || {}).await;
+            assert_eq!(host.unwrap(), at.model_url(), "{name}");
+            assert_eq!(said[0], waits_for("spark-1", STOPPED), "{name}");
+            assert_eq!(said.iter().filter(|line| line.contains("Waiting for the primary")).count(), 1, "{said:?}");
+        }
+    }
+
+    #[test]
+    async fn the_machine_waited_for_is_seen_beside_the_only_one_with_a_main_model() {
+        let (at, _) = machine(serde_json::Value::Null).await;
+        let (other, asked) = machine(serde_json::Value::Null).await;
+        let (up, off) = up_and_off(&spark1(), &at);
+        let (up, off) = (Advert { main: false, ..up }, Advert { main: false, ..off });
+        let (lab, _) = up_and_off(&spark2(), &other);
+        let (host, _) = session(&Inputs::default(), vec![vec![off], vec![lab.clone()], vec![lab, up]], NOTHING, || {}).await;
+        assert_eq!(host.unwrap(), at.model_url());
+        assert!(asked.lock().unwrap().is_empty(), "another primary was asked: {asked:?}");
+    }
+
+    #[test]
+    async fn a_primary_that_a_node_named_is_waited_for_when_that_node_goes_too() {
+        let every = two_clusters();
+        let (at, _) = machine(serde_json::Value::Null).await;
+        let (office, _) = up_and_off(&every[0], &at);
+        let away = Node { address: "192.0.2.2".into(), ..every[1].node.clone() };
+        let member = Advert { addresses: vec![away.address.clone()], node: away, ..every[1].clone() };
+        let saved = Inputs { configured: Some(member.node.model_url()), saved: true, is_node: true, primary: Some(OFFICE.into()), ..Inputs::default() };
+        for inputs in [Inputs { remembered: Some(member.node.clone()), ..Inputs::default() }, saved] {
+            HANDED_ON.take();
+            let (host, said) = session(&inputs, vec![vec![member.clone()], vec![], vec![office.clone()]], NOTHING, || {}).await;
+            assert_eq!(host.unwrap(), at.model_url(), "{said:?}");
+            assert_eq!(said.iter().filter(|line| line.contains("Waiting for the primary")).count(), 1, "{said:?}");
+            // Where another machine stays remembered, the session's own commands are told of this one.
+            let handed: &[&str] = if inputs.remembered.is_some() { &[OFFICE] } else { &[] };
+            assert_eq!(HANDED_ON.take(), handed);
+        }
+    }
+
+    #[test]
+    fn a_machine_remembered_during_the_wait_does_not_take_its_place() {
+        let waited = Down { id: OFFICE.into(), ..Down::away("spark-1", String::new()) };
+        let inputs = Inputs { remembered: Some(spark2().node), ..Inputs::default() };
+        assert_eq!(look_again(&inputs, &Fixed::new(vec![spark2()]), &waited), Resolution::Down(waited.clone()));
+        // Back, it is used, and what was remembered meanwhile stays.
+        let back = look_again(&inputs, &Fixed::new(vec![spark2(), spark1()]), &waited);
+        assert_eq!(back, Resolution::Found { advert: spark1(), remember: false, note: None });
+    }
+
+    #[test]
+    fn a_saved_name_on_the_vpn_is_tried_there_again_at_each_look() {
+        let node = Node { remote: "ragon-office.example".into(), ..spark1().node };
+        let host = format!("https://{}:8000", node.remote);
+        let waited = Down::known(&node, String::new());
+        let inputs = Inputs { configured: Some(host.clone()), saved: true, remembered: Some(node), ..Inputs::default() };
+        let silent = Fixed::new(Vec::new());
+        assert_eq!(look_again(&inputs, &silent, &waited), Resolution::Host(host));
+        assert!(silent.asked.borrow().is_empty(), "nothing is browsed");
     }
 
     #[test]
