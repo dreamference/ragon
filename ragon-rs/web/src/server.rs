@@ -1254,12 +1254,16 @@ async fn read_monitor_notices(server: &Server, after: i64, recipient: String) ->
                 .and_then(|p| p.parent()?.parent()?.parent())
                 .or_else(|| server.config.codex_home.parent());
             if let Some(alert_settings) = alert_home.and_then(crate::admin::alerts::Settings::load_from_home) {
-                let now_min = ((now_secs() / 60) % 1440) as u32;
+                let now = now_secs();
+                let now_min = ((now / 60) % 1440) as u32;
                 batch.notices.retain(|notice| {
-                    notice
-                        .events
-                        .iter()
-                        .any(|ev| alert_settings.allows_component(&ev.component, now_min))
+                    notice.events.iter().any(|ev| match ev.repair {
+                        Some(urgency) => {
+                            let urgent = urgency == ragon_node_monitor::fleet_alerts::Urgency::Now;
+                            alert_settings.allows_repair(urgent, notice.ts, now as i64)
+                        }
+                        None => alert_settings.allows_component(&ev.component, now_min),
+                    })
                 });
             }
             let heartbeat_age_secs = last_sample.map(|ts| now_secs().saturating_sub(ts));

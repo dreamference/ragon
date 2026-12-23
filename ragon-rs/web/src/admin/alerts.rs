@@ -203,6 +203,17 @@ impl Settings {
             None => true,
         }
     }
+
+    /// Whether a notice about a service that Ragon repairs may go to the phone at `now`, when the
+    /// monitor stored it at `stored` (both Unix seconds). With every kind on the dashboard alone the
+    /// phone is muted. A failed repair (`urgent`) does not wait for the end of the quiet hours. The
+    /// monitor holds the others back itself, so one from just before they began still goes out.
+    pub fn allows_repair(&self, urgent: bool, stored: i64, now: i64) -> bool {
+        let quiet = |at: i64| self.is_quiet(at.div_euclid(60).rem_euclid(24 * 60) as u32);
+        let just_before = !quiet(stored) && (0..=300).contains(&(now - stored));
+        self.channels.contains(&Channel::DashboardAndPhone)
+            && (urgent || !quiet(now) || just_before)
+    }
 }
 
 /// Maps a `ragon-node-monitor` component name to one of the five Admin alert kinds, if applicable.
@@ -346,5 +357,29 @@ mod tests {
             assert!(s.set(&bad).is_err(), "{bad}");
             assert_eq!(s, before);
         }
+    }
+
+    #[test]
+    fn repair_notices_keep_to_the_mute_and_only_a_failed_repair_breaks_the_quiet_hours() {
+        let mut settings = Settings::default();
+        settings
+            .set(&json!({"quietFrom": "22:00", "quietTo": "07:00"}))
+            .unwrap();
+        let at = |hour: i64, minute: i64| 20_000 * 86_400 + hour * 3600 + minute * 60;
+        assert!(
+            !settings.allows_repair(true, at(12, 0), at(12, 0)),
+            "a muted phone hears nothing"
+        );
+        settings
+            .set(&json!({"disk-full": "dashboard and phone"}))
+            .unwrap();
+        assert!(settings.allows_repair(false, at(12, 0), at(12, 0)));
+        assert!(!settings.allows_repair(false, at(23, 0), at(23, 0)));
+        assert!(settings.allows_repair(true, at(23, 0), at(23, 0)));
+        assert!(
+            settings.allows_repair(false, at(21, 59), at(22, 1)),
+            "stored just before"
+        );
+        assert!(!settings.allows_repair(false, at(21, 0), at(22, 1)));
     }
 }
