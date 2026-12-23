@@ -64,6 +64,7 @@ import * as mcpb from "./mcpb";
 import { Nodes, statusText } from "./nodes";
 import { RemoteAwake, watchExternalPower } from "./remote-awake";
 import { SshConnections } from "./ssh-connections";
+import { createCloudTask, listCloudEnvironments, readCloudTask } from "./cloud-tasks";
 import { docsAdd, docsReindex, docsRemove, docsStatus, locate, syncKnowledge } from "./docs";
 import { Tasks } from "./tasks";
 import { WindowHub, type WindowKind } from "./windows";
@@ -790,6 +791,23 @@ export async function main(options: MainOptions): Promise<void> {
       case "ssh/update":
         if (!remoteSessionsEnabled(codexHome())) throw new Error("Remote sessions are switched off.");
         return sshConnections.update(message.alias, message.choice);
+      case "cloud/environments":
+        return listCloudEnvironments(codexHome(), app.getPath("home"));
+      case "cloud/create":
+        return createCloudTask(codexHome(), app.getPath("home"), {
+          environmentId: message.environmentId,
+          environmentLabel: message.environmentLabel,
+          branch: message.branch,
+          prompt: message.prompt,
+        });
+      case "cloud/task":
+        return readCloudTask(codexHome(), app.getPath("home"), {
+          id: message.id,
+          environmentId: message.environmentId,
+          environmentLabel: message.environmentLabel,
+          branch: message.branch,
+          prompt: message.prompt,
+        });
       case "status/text": {
         const ragon = findRagon(resourcesPath());
         if (!ragon) throw new Error("ragon is not installed");

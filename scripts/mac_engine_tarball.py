@@ -17,8 +17,8 @@ So the archive holds, at its root:
 
 Run on a Mac with the engine's build dependencies (cmake, nlohmann-json, pcre2, icu4c, pkg-config):
 
-    mac_engine_tarball.py build --engine-src ENGINE_CHECKOUT --version 0.9.10 --out DIR
-    mac_engine_tarball.py pack --serve BUILT_RAGON_SERVE --version 0.9.10 --out DIR
+    mac_engine_tarball.py build --engine-src ENGINE_CHECKOUT --sidecars SIDECARS --version 0.9.10 --out DIR
+    mac_engine_tarball.py pack --serve BUILT_RAGON_SERVE --sidecars SIDECARS --version 0.9.10 --out DIR
     mac_engine_tarball.py verify DIR/ragon-engine-macos-arm64-0.9.10.tar.gz
 
 `build` configures and builds the `ragon-serve` target with RAGON_BACKEND=metal, then packs;

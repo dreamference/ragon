@@ -1,0 +1,41 @@
+// Node-backed cloud execution environments and tasks (specs/DREAMFERENCE_RAGON_REMOTE_SESSIONS.md
+// §7.5; tracker #896), shared between Electron main (`desktop/electron/src/cloud-tasks.ts`) and the
+// Work UI (`desktop/ui/src/bridge.ts`, `CloudTaskView.tsx`).
+
+export interface CloudEnvironment {
+  id: string;
+  label: string;
+  isPinned: boolean;
+  taskCount: number;
+}
+
+export interface CloudEnvironmentsAnswer {
+  enabled: boolean;
+  environments: CloudEnvironment[];
+  error: string | null;
+}
+
+export type CloudTaskStatus = "pending" | "in_progress" | "completed" | "failed";
+
+export interface CloudCreateInput {
+  environmentId: string;
+  environmentLabel: string;
+  branch: string;
+  prompt: string;
+}
+
+export interface CloudTaskRef {
+  id: string;
+  environmentId: string;
+  environmentLabel: string;
+  branch: string;
+  prompt: string;
+}
+
+export interface CloudTaskSnapshot extends CloudTaskRef {
+  title: string;
+  status: CloudTaskStatus;
+  assistantMessages: string[];
+  diff: string;
+  error: string | null;
+}
