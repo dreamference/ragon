@@ -462,6 +462,7 @@ const cases = {
     stubRagon(home, [["login", "status", "--json"], '{"reachable":true,"signedIn":true,"user":"fixture"}']);
     return [{}, value(expect.objectContaining({ reachable: true, signedIn: true, user: "fixture" }))];
   },
+  "account/replacePassword": () => [{ username: "fixture", password: "fixture-only", newPassword: "fixture-next" }, value(expect.objectContaining({ ok: false }))],
   "account/signIn": () => [{ mode: "signIn", username: "fixture", password: "fixture-only" }, value(expect.objectContaining({ ok: false }))],
   "account/signOut": () => [{}, value(expect.objectContaining({ ok: false }))],
   "account/companyStart": () => [{}, value(expect.objectContaining({ ok: false }))],
