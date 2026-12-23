@@ -379,7 +379,15 @@ def test_a_long_debug_record_keeps_its_end(tmp_path):
 
 @pytest.mark.usefixtures("_quiet_probes")
 @pytest.mark.parametrize(
-    "name", ["on", "../../elsewhere", "1798000000000-00000009", "", "1798000000002-00000003"]
+    "name",
+    [
+        "on",
+        "../../elsewhere",
+        "HOME/elsewhere",
+        "1798000000000-00000009",
+        "",
+        "1798000000002-00000003",
+    ],
 )
 def test_a_record_that_is_none_writes_no_bundle(tmp_path, name):
     _node(tmp_path, on=True)
@@ -388,7 +396,7 @@ def test_a_record_that_is_none_writes_no_bundle(tmp_path, name):
     secret.write_text("the marigold plan\n")
     (tmp_path / ".ragon" / "content-debug" / "1798000000002-00000003.jsonl").symlink_to(secret)
     with pytest.raises(SupportBundleError):
-        _bundle(tmp_path, records=(RECORDS[0], name))
+        _bundle(tmp_path, records=(RECORDS[0], name.replace("HOME", str(tmp_path))))
     assert not list((tmp_path / "out").iterdir())
 
 
