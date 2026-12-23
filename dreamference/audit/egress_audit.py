@@ -27,12 +27,12 @@ import subprocess
 import sys
 import tempfile
 import time
-import tomllib
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Final
 from urllib.parse import urlparse
 
+from dreamference import toml_reader
 from dreamference.audit.compat_print_session import CompatPrintSession
 from dreamference.audit.egress_trace import EgressTrace
 from dreamference.audit.egress_verdict import FAIL, PASS, TRACE_FAILED, EgressVerdict
@@ -241,11 +241,11 @@ class EgressAudit:
         path = Path.home() / ".config" / "dreamference" / "config.toml"
         try:
             names = (
-                tomllib.loads(path.read_text(encoding="utf-8"))
+                toml_reader.loads(path.read_text(encoding="utf-8"))
                 .get("search", {})
                 .get("backends", [])
             )
-        except (OSError, tomllib.TOMLDecodeError, AttributeError):
+        except (OSError, toml_reader.TOMLDecodeError, AttributeError):
             names = []
         if not isinstance(names, list):
             names = []

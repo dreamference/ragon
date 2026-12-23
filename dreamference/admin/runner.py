@@ -4935,9 +4935,9 @@ class AdminRunner:
             return ON, False
         try:
             if user_path.suffix == TOML_SUFFIX:
-                import tomllib
+                from dreamference import toml_reader
 
-                tomllib.loads(user_path.read_text(encoding="utf-8-sig"))
+                toml_reader.loads(user_path.read_text(encoding="utf-8-sig"))
             parsed = ConfigFileStorageManager.parse_config_file(user_path)
             stored = cls._normalize_airgap_value(parsed.get("ragon_airgapped"))
             return (stored if stored is not None else OFF), True
@@ -5008,7 +5008,7 @@ class AdminRunner:
     @classmethod
     def _splice_top_level_airgap(cls, existing: str, level: str) -> str:
         """Updates or inserts top-level `ragon_airgapped` before the first TOML table header."""
-        import tomllib
+        from dreamference import toml_reader
 
         stripped = existing.lstrip("\ufeff")
         lines = stripped.splitlines(keepends=True)
@@ -5033,7 +5033,7 @@ class AdminRunner:
                 new_head[-1] += "\n"
             new_head.insert(0, f'ragon_airgapped = "{level}"\n')
         rendered = "".join([*new_head, *tail])
-        loaded = tomllib.loads(rendered)
+        loaded = toml_reader.loads(rendered)
         if loaded.get("ragon_airgapped") != level:
             raise ValueError("top-level ragon_airgapped verification failed")
         return rendered
@@ -5076,9 +5076,9 @@ class AdminRunner:
             raise OSError("missing writable user config path")
         if user_path.exists():
             if user_path.suffix == TOML_SUFFIX:
-                import tomllib
+                from dreamference import toml_reader
 
-                tomllib.loads(user_path.read_text(encoding="utf-8-sig"))
+                toml_reader.loads(user_path.read_text(encoding="utf-8-sig"))
             ConfigFileStorageManager.parse_config_file(user_path)
         if user_path.suffix == TOML_SUFFIX and optional_module("toml") is not None:
             ConfigFileStorageManager.save_config_dict(

@@ -263,6 +263,7 @@ mod tests {
                 (Some("[features]\ndesk_office = \"true\"\n"), false),
                 (Some("[features]\ndesk_office = true\n["), false),
                 (Some("[features]\ndesk_office = true\n"), true),
+                (Some("[features]\ndesk_office = true\nother = { enabled = true, }\n"), true),
             ] {
                 if let Some(text) = config {
                     fs::write(&config_path, text).unwrap();

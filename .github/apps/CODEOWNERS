@@ -434,6 +434,8 @@
 /sidecars/voice/service.cpp                     @dreamference/web
 /sidecars/voice/vcpkg.json                      @dreamference/web
 /dreamference/web_canvas.py                     @dreamference/web
+/dreamference/toml_reader.py                    @dreamference/agent
+/tests/test_toml_reader.py                      @dreamference/agent
 /ragon-rs/src/web.rs                             @dreamference/web
 /ragon-rs/src/images.rs                          @dreamference/web
 
@@ -769,6 +771,7 @@
 /ragon-rs/src/metal_recipe.rs                   @dreamference/nodes
 /ragon-rs/src/mac_engine.rs                     @dreamference/nodes
 /ragon-rs/vectors/metal-recipes.json             @dreamference/nodes
+/ragon-rs/vectors/toml-1-1.json                  @dreamference/agent
 /ragon-rs/src/model_registry.rs                   @dreamference/nodes
 /ragon-rs/vectors/model-registry.json            @dreamference/nodes
 /ragon-rs/vectors/model-sync-folders.json        @dreamference/nodes
