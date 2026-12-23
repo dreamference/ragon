@@ -19,6 +19,7 @@ remote
 relay
 monitor
 primary-watchdog
+automations
 code-index
 docs-index
 search
