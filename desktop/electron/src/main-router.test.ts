@@ -1046,6 +1046,7 @@ const cases = {
       expect(asked).toEqual([{ call: "GET /backend-api/wham/tasks/task-fixture", key: "Bearer fixture", body: null }]);
     })];
   },
+  "remote-sessions": () => [{ action: "pair" }, refusal("Remote sessions are switched off.")],
 } satisfies Cases;
 
 it.each(Object.entries(cases))("routes %s", async (type, scenario) => {
