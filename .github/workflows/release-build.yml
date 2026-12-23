@@ -857,6 +857,11 @@ jobs:
       - name: Test the web commands
         working-directory: ragon-web-rs
         run: ~/.cargo/bin/cargo test --release --locked
+      # Symbol, text and graph queries through the router, the index and submodules (tracker #134).
+      # Windows runs only the library's tests.
+      - name: Test the code index router
+        working-directory: ragon-code-rs
+        run: ~/.cargo/bin/cargo test --release --locked
       # Use the pinned, checksum-verified PDFium from Build ragon. That build can succeed
       # even if the runtime download fails, so verify the install stamp before testing. The
       # model-backed retrieval cases use the release build's pinned model.
