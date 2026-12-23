@@ -8,9 +8,9 @@
 //! compares the two displayed codes before approving, which is what catches a wrong first contact.
 
 use std::io::{self, Read, Write};
-use std::net::{IpAddr, TcpStream, ToSocketAddrs};
-use std::sync::Arc;
+use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
@@ -30,6 +30,8 @@ pub const COMPLETE_PATH: &str = "/ragon/v1/nodes/pairing/complete";
 pub const DEFAULT_PORT: u16 = 8000;
 
 const TIMEOUT: Duration = Duration::from_secs(10);
+/// How long an address may take to connect while the name has another one to try.
+const NEXT_ADDRESS: Duration = Duration::from_secs(4);
 /// The primary finds this node, logs in to it over SSH and signs its certificate before it answers.
 const COMPLETE_TIMEOUT: Duration = Duration::from_secs(60);
 /// How often a waiting call looks whether the person pressed Ctrl-C.
@@ -229,6 +231,36 @@ fn fault(error: io::Error) -> Fault {
     if error.get_ref().is_some_and(|inner| inner.is::<Halt>()) { Fault::Stopped } else { Fault::Network(error.to_string()) }
 }
 
+/// What `work` answers, or [`Halt`] as soon as the person stops the call. The system cannot break
+/// off a name lookup or a connect, so a stopped one ends by itself on its own thread.
+fn unless_stopped<T: Send + 'static>(stop: &AtomicBool, work: impl FnOnce() -> io::Result<T> + Send + 'static) -> io::Result<T> {
+    let (done, answer) = mpsc::channel();
+    std::thread::Builder::new().spawn(move || done.send(work()))?;
+    loop {
+        if stop.load(Ordering::SeqCst) {
+            return Err(io::Error::other(Halt));
+        }
+        match answer.recv_timeout(LOOK) {
+            Ok(result) => return result,
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Err(io::Error::other("the connection attempt broke off")),
+        }
+    }
+}
+
+/// A connection to the first of `addresses` that takes one.
+fn open(addresses: &[SocketAddr], stop: &AtomicBool) -> Result<TcpStream, Fault> {
+    let mut last = Fault::Network("the name has no address".into());
+    for (index, &address) in addresses.iter().enumerate() {
+        let patience = if index + 1 < addresses.len() { NEXT_ADDRESS } else { TIMEOUT };
+        match unless_stopped(stop, move || TcpStream::connect_timeout(&address, patience)).map_err(fault) {
+            Err(Fault::Network(why)) => last = Fault::Network(why),
+            other => return other,
+        }
+    }
+    Err(last)
+}
+
 /// One request over a connection of its own: no redirect is followed and no proxy setting is read.
 fn send(
     address: &str,
@@ -238,24 +270,24 @@ fn send(
     fields: Option<&Value>,
     stop: &AtomicBool,
 ) -> Result<(u16, Vec<u8>), Fault> {
-    let timeout = if path == COMPLETE_PATH { COMPLETE_TIMEOUT } else { TIMEOUT };
-    let deadline = Instant::now() + timeout;
-    let addresses = (address, port).to_socket_addrs().map_err(fault)?;
-    let mut last = Fault::Network("the name has no address".into());
-    let mut socket = None;
-    for candidate in addresses {
-        if stop.load(Ordering::SeqCst) {
-            return Err(Fault::Stopped);
-        }
-        match TcpStream::connect_timeout(&candidate, TIMEOUT) {
-            Ok(open) => {
-                socket = Some(open);
-                break;
-            }
-            Err(error) => last = fault(error),
-        }
-    }
-    let Some(socket) = socket else { return Err(last) };
+    let named = (address.to_string(), port);
+    let addresses = unless_stopped(stop, move || named.to_socket_addrs().map(Vec::from_iter)).map_err(fault)?;
+    exchange(&addresses, address, port, config, (method, path), fields, stop)
+}
+
+/// [`send`] to the primary's looked-up `addresses`.
+fn exchange(
+    addresses: &[SocketAddr],
+    address: &str,
+    port: u16,
+    config: Arc<rustls::ClientConfig>,
+    (method, path): (&str, &str),
+    fields: Option<&Value>,
+    stop: &AtomicBool,
+) -> Result<(u16, Vec<u8>), Fault> {
+    let socket = open(addresses, stop)?;
+    // From the open connection on: an address that did not answer takes nothing from the next one.
+    let deadline = Instant::now() + if path == COMPLETE_PATH { COMPLETE_TIMEOUT } else { TIMEOUT };
     socket.set_read_timeout(Some(LOOK)).and_then(|()| socket.set_write_timeout(Some(LOOK))).map_err(fault)?;
     let mut socket = Patient { socket, deadline, stop };
     // A scope names an interface of this machine; the primary has no use for it.
@@ -508,5 +540,85 @@ mod tests {
         assert_eq!(read(&format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", ANSWER_MAX + 1)), oversize);
         assert_eq!(read(&format!("HTTP/1.1 200 OK\r\n\r\n{}", "x".repeat(ANSWER_MAX + 1))), oversize);
         assert_eq!(read("SSH-2.0-OpenSSH\r\n\r\n"), Err(Fault::Invalid("invalid pairing response".into())));
+    }
+
+    /// An address that never answers a connect: its listener's queue is full, so the system drops
+    /// every further attempt. (Windows refuses those at once, so there is no such address there.)
+    #[cfg(unix)]
+    fn silent_address() -> (SocketAddr, impl Sized) {
+        use std::os::fd::AsRawFd;
+        unsafe extern "C" {
+            fn listen(socket: i32, backlog: i32) -> i32;
+        }
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        // SAFETY: `listener` owns this descriptor and outlives the call.
+        assert_eq!(unsafe { listen(listener.as_raw_fd(), 1) }, 0);
+        let address = listener.local_addr().unwrap();
+        let mut queued = Vec::new();
+        while let Ok(open) = TcpStream::connect_timeout(&address, Duration::from_millis(300)) {
+            queued.push(open);
+            assert!(queued.len() < 64, "the queue never fills");
+        }
+        (address, (listener, queued))
+    }
+
+    /// A primary's gate that answers one request with `{}` after `delay`.
+    #[cfg(unix)]
+    fn gate(delay: Duration) -> SocketAddr {
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+        let certificate = rcgen::CertificateParams::new(vec!["primary".to_string()]).unwrap().self_signed(&key).unwrap();
+        let private = rustls::pki_types::PrivateKeyDer::Pkcs8(key.serialize_der().into());
+        let config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![certificate.der().clone()], private)
+            .unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let (socket, _) = listener.accept().unwrap();
+            let mut link = rustls::StreamOwned::new(rustls::ServerConnection::new(Arc::new(config)).unwrap(), socket);
+            let _ = link.read(&mut [0u8; 4096]).unwrap();
+            std::thread::sleep(delay);
+            link.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}").unwrap();
+        });
+        address
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_primary_is_reached_when_its_first_address_never_answers() {
+        let (silent, _held) = silent_address();
+        // The gate's answer takes longer than what the first address would have left of one deadline.
+        let addresses = [silent, gate(TIMEOUT - NEXT_ADDRESS + Duration::from_secs(1))];
+        let answer = exchange(&addresses, "primary", 8000, tls_config(None).unwrap(), ("GET", CA_PATH), None, &AtomicBool::new(false));
+        assert_eq!(answer, Ok((200, b"{}".to_vec())));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ctrl_c_ends_a_connect_that_waits() {
+        let (silent, _held) = silent_address();
+        let stop = AtomicBool::new(false);
+        let took = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(300));
+                stop.store(true, Ordering::SeqCst);
+            });
+            let started = Instant::now();
+            let answer = exchange(&[silent, silent], "primary", 8000, tls_config(None).unwrap(), ("GET", CA_PATH), None, &stop);
+            assert_eq!(answer, Err(Fault::Stopped));
+            started.elapsed()
+        });
+        assert!(took < Duration::from_secs(2), "{took:?}");
+    }
+
+    #[test]
+    fn the_last_address_says_why_nobody_was_reached() {
+        let unused = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        let go = AtomicBool::new(false);
+        assert!(matches!(open(&[unused, unused], &go), Err(Fault::Network(why)) if why != "the name has no address"));
+        assert!(matches!(open(&[], &go), Err(Fault::Network(why)) if why == "the name has no address"));
     }
 }
