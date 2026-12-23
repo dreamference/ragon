@@ -6,6 +6,7 @@ import sys
 
 import pytest
 
+from dreamference.node.group_endpoint import node_state
 from dreamference.node.group_endpoint.door_nodes import NODES_FILE, DoorNode, read_door_nodes
 from dreamference.node.group_endpoint.door_request import DoorRequest, anonymous
 from dreamference.node.group_endpoint.own_model import OwnModel
@@ -126,5 +127,42 @@ def test_the_own_model_is_in_the_pool_while_it_answers():
         assert pool.largest() == sys.maxsize, "an engine that answered with an error is there"
         own.failed("unreachable")
         assert pool.largest() is None
+
+    asyncio.run(scenario())
+
+
+def test_the_own_models_requests_end_when_it_is_gone_or_hangs(monkeypatch):
+    monkeypatch.setattr(node_state, "HUNG_S", 0.0)
+    said = report()
+
+    async def ask(_seen):
+        if not said:
+            raise OSError("nobody there")
+        return said
+
+    async def scenario():
+        seen = []
+        own = OwnModel(Placement("p"), "p", ask, lambda _step: seen.append(own.lost.is_set()))
+
+        async def checks(count, **fields):
+            said.clear()
+            said.update(fields)
+            for _ in range(count):
+                await own.check()
+            return own.lost.is_set(), own.hung.is_set()
+
+        frozen = report(state="unhealthy", sessions_total=None, max_context=None)
+        assert await checks(1, **report()) == (False, False)
+        assert await checks(1, **frozen) == (False, False), "one missed check says nothing"
+        assert await checks(1, **frozen) == (False, True)
+        assert await checks(1, **report()) == (False, False)
+        held = {**frozen, "hold": {"kind": "benchmark"}}
+        assert await checks(3, **held) == (False, False), "a held engine may be stopped on purpose"
+        assert await checks(1, **report()) == (False, False)
+        before = own.lost
+        assert (await checks(2))[0]
+        assert await checks(1, **report()) == (False, False)
+        assert before.is_set() and own.lost is not before, "the next requests have a new one"
+        assert seen[-1] is False, "also those that are sent as it enters the pool"
 
     asyncio.run(scenario())

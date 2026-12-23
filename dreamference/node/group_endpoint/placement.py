@@ -265,6 +265,18 @@ class Placement:
         request = self._queue.get(request_id)
         return request is not None and any(self._fits(node, request) for node in self._pool)
 
+    def waiting(self) -> tuple[int, ...]:
+        """Return the ids of the waiting requests, oldest first."""
+        return tuple(sorted(request.request_id for request in self._queue))
+
+    def measured(self, request_id: int, length: int) -> PlacementStep:
+        """A waiting request counts as `length` tokens long from now on; else nothing changes."""
+        request = self._queue.get(request_id)
+        if request is None or request.length == length:
+            return PlacementStep()
+        request.length = length
+        return self._run(self._read_clock())
+
     def _read_clock(self) -> float:
         self._now = max(self._now, self._clock())
         return self._now

@@ -13,7 +13,7 @@ import time
 
 import pytest
 
-from dreamference.node.group_endpoint import front_door
+from dreamference.node.group_endpoint import front_door, node_state, own_model
 from dreamference.node.group_endpoint.door_nodes import NODES_FILE
 from dreamference.node.group_endpoint.door_request import DoorRequest
 from dreamference.node.group_endpoint.forward_client import ForwardClient
@@ -66,6 +66,8 @@ class Node(StandIn):
         self.status = 200
         self.running = 0
         self.checks = 0
+        self.tells = asyncio.Event()
+        self.tells.set()
 
     async def local(self):
         self.server = await asyncio.start_server(self._serve, "127.0.0.1", 0)
@@ -76,6 +78,7 @@ class Node(StandIn):
         head = await reader.readuntil(b"\r\n\r\n")
         if head.startswith(b"GET /ragon/v1/load "):
             self.checks += 1
+            await self.tells.wait()
             body = json.dumps(report(**self.said)).encode()
             writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n%b" % (len(body), body))
             await writer.drain()
@@ -635,5 +638,120 @@ def test_a_waiting_request_that_no_node_has_room_for_any_more_hears_the_length(
                 status, code, message, _ = await waits
                 assert (status, code) == (400, "context_length_exceeded")
                 assert "700 tokens" in message
+
+    run(scenario())
+
+
+FROZEN = {"state": "unhealthy", "cap": None, "longest": None}
+LONG = "word " * 540  # 135 tokens at least, 900 as it is usually counted
+
+
+@pytest.mark.parametrize("left", [0, 1])
+def test_the_primarys_own_engine_that_freezes_keeps_no_request(cluster, monkeypatch, left):
+    monkeypatch.setattr(node_state, "HUNG_S", 0.3)
+    monkeypatch.setattr(own_model, "EVERY_S", 0.1)
+
+    async def scenario():
+        async with cluster(listed=1) as made:
+            await soon(made.ready(NODE, PRIMARY))
+            made.door._forwarder._stall_s = 0.3
+            made.follow()
+            assert await made.where("s1") == PRIMARY
+            made.own.hold.clear()
+            async with Browser() as browser:
+                work = made.ask(browser, "s1")
+                while not made.own.running:
+                    await asyncio.sleep(0.01)
+                if left:
+                    made.follow(made.a)
+                    await soon(made.ready(NODE, PRIMARY))
+                await asyncio.sleep(0.5)
+                assert not work.done(), "a slow answer of an engine that is well goes on"
+                made.own.said = FROZEN  # its gate still answers, and names no model
+                status, _ = await asyncio.wait_for(browser.head(), 5)
+                body = await browser.body()
+                assert status == (200 if left else 502)
+                assert body == ANSWER if left else error_of(body) == "node_unreachable"
+                assert (await work).failures == [(PRIMARY, "lost")]
+            assert made.door._placement._running == {}
+
+    run(scenario())
+
+
+def test_a_retry_whose_last_node_goes_away_gets_the_first_nodes_answer(cluster):
+    async def scenario():
+        async with cluster() as made:
+            made.own_up = False
+            await soon(made.ready(NODE, OTHER))
+            await soon(made.door._known.wait())
+            home = await made.where("s1")
+            first, second = (made.a, made.b) if home == NODE else (made.b, made.a)
+            assert await made.where("s2") == second.node_id
+            async with made.running(second, "s2"), made.running(second, "s2"), Browser() as browser:
+                first.status = 503
+                work = made.ask(browser, "s1")
+                while not len(made.door._placement._queue):
+                    await asyncio.sleep(0.01)
+                made.follow(first)
+                status, head = await asyncio.wait_for(browser.head(), 2)
+                assert (status, await browser.body()) == (503, b"full")
+                assert "retry-after: 9" in head
+                assert (await work).failures == [(home, "node-error")]
+
+    run(scenario())
+
+
+def test_a_prompt_too_long_for_all_hears_it_once_the_nodes_are_known(cluster):
+    async def scenario():
+        async with cluster() as made, Browser() as browser:
+            work = made.ask(browser, text="x " * 1000 * 17)
+            await asyncio.sleep(0)
+            assert made.door._placement._pool == {}, "the gate has just started"
+            status, _ = await asyncio.wait_for(browser.head(), 3)
+            assert (status, error_of(await browser.body())) == (400, "context_length_exceeded")
+            assert (await work).outcome == "refused"
+            assert not len(made.door._placement._queue)
+
+    run(scenario())
+
+
+def test_a_long_prompt_waits_for_a_node_that_has_not_been_asked_yet(cluster):
+    async def scenario():
+        made = cluster()
+        made.a.said["longest"] = 500
+        made.b.tells.clear()
+        async with made:
+            made.own_up = False
+            await soon(made.ready(NODE))
+            async with Browser() as browser:
+                work = made.ask(browser, text="x" * 16 * 600)
+                await asyncio.sleep(0.2)
+                assert not work.done()
+                made.b.tells.set()
+                assert (await asyncio.wait_for(browser.head(), 3))[0] == 200
+                assert (await work).node_id == OTHER
+
+    run(scenario())
+
+
+def test_a_request_that_waits_for_the_largest_node_goes_on_without_it(cluster):
+    async def scenario():
+        made = cluster()
+        made.a.said["longest"] = 500
+        async with made:
+            made.own_up = False
+            await soon(made.ready(NODE, OTHER))
+            await soon(made.door._known.wait())
+            async with (
+                made.running(made.b, text=LONG),
+                made.running(made.b, text=LONG),
+                Browser() as browser,
+            ):
+                work = made.ask(browser, text=LONG)
+                while not len(made.door._placement._queue):
+                    await asyncio.sleep(0.01)
+                made.follow(made.a)
+                assert (await asyncio.wait_for(browser.head(), 3))[0] == 200
+                assert (await work).node_id == NODE
 
     run(scenario())

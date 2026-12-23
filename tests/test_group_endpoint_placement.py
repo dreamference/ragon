@@ -328,3 +328,15 @@ def test_a_waiting_request_knows_whether_a_node_is_left_for_it() -> None:
     assert door.policy.has_node(request_id)  # it only waits for a seat
     door.policy.end(request_id)
     assert not door.policy.has_node(request_id)
+
+
+def test_a_waiting_request_can_be_measured_again() -> None:
+    door = Door(a=1)
+    first, *_ = door.send()
+    door.ready("b", 1, max_length=5)
+    second = door.ask(length=6)
+    assert door.policy.waiting() == (second,)
+    assert door.policy.measured(second, 6) == PlacementStep()
+    assert [sent.node_id for sent in door.policy.measured(second, 5).sent] == ["b"]
+    assert door.policy.waiting() == ()
+    assert door.policy.measured(first, 99) == PlacementStep(), "it runs"

@@ -3,18 +3,23 @@
 It is asked for the same report as a node, on this machine and without TLS, every 3 s. It is in the
 pool while it lists its model. It takes requests last (rule 4 of §2.4.2), so its rules are simpler
 than a node's: one good check brings it in, and an engine that does not tell its load stays in.
+
+Its requests end as a node's do (`lost`, `hung`). An engine that froze still gets a report from its
+gate, one without a model. That is `hung` after `HUNG_S` and ends only what does not move; `lost`
+needs two checks in a row without any report.
 """
 
 import asyncio
 import contextlib
 import logging
 import sys
+import time
 from collections.abc import Callable
 from typing import Final
 
 from dreamference.node.group_endpoint.node_report import READY, NodeReport
 from dreamference.node.group_endpoint.node_report_error import NodeReportError
-from dreamference.node.group_endpoint.node_state import MISSES_TO_DOWN
+from dreamference.node.group_endpoint.node_state import MISSES_TO_DOWN, NodeState
 from dreamference.node.group_endpoint.node_states import EVERY_S, GONE, LIMIT_S
 from dreamference.node.group_endpoint.own_reader import Ask, OwnReader
 from dreamference.node.group_endpoint.placement import Placement
@@ -24,7 +29,12 @@ LOG: Final[logging.Logger] = logging.getLogger(__name__)
 
 
 class OwnModel:
-    """Puts the primary's model into the pool and takes it out."""
+    """Puts the primary's model into the pool and takes it out.
+
+    Attributes:
+        lost: As `WatchedNode.lost`: take it anew for each request.
+        hung: As `WatchedNode.hung`.
+    """
 
     def __init__(
         self,
@@ -47,6 +57,10 @@ class OwnModel:
         self._on_step = on_step
         self._wake = asyncio.Event()
         self._misses = 0
+        # Only for `lost` and `hung`: the pool has the simpler rules above.
+        self._state = NodeState(tested=True)
+        self.lost = asyncio.Event()
+        self.hung = asyncio.Event()
         self._room: tuple[int, int] | None = None
 
     async def watch(self) -> None:
@@ -59,18 +73,39 @@ class OwnModel:
 
     async def check(self) -> None:
         """Ask once and bring the pool in line with the answer."""
-        report = None
+        report, silent = None, False
         try:
             report, step = await self._reader.read(self._primary, "", 0, LIMIT_S)
             self._on_step(step)
         except (NodeReportError, TimeoutError):
             pass
+        except OSError:
+            silent = True
         except Exception:  # a watch that ends for good would leave the model in the pool
             LOG.exception("the check of the primary's own model failed")
         room = None if report is None else self._seats(report)
+        # First, because a request that waits is sent as soon as the model is in the pool.
+        self._tell(report, serves=room is not None, silent=silent)
         self._misses = 0 if room is not None else self._misses + 1
         if room is not None or self._misses >= MISSES_TO_DOWN:
             self._enter(room)
+
+    def _tell(self, report: NodeReport | None, *, serves: bool, silent: bool) -> None:
+        """Bring `lost` and `hung` in line with a check."""
+        now = time.monotonic()
+        hold = str(report.hold.get("kind")) if report is not None and report.hold else ""
+        if serves:
+            self._state.good(hold)
+            if self.lost.is_set():
+                self.lost = asyncio.Event()
+        else:
+            self._state.missed("", now, hold, silent=silent)
+        if self._state.dead:
+            self.lost.set()
+        if self._state.hung(now):
+            self.hung.set()
+        else:
+            self.hung.clear()
 
     def failed(self, kind: str) -> None:
         """A request failed on it; `kind` is `NodeFailedError.kind`."""

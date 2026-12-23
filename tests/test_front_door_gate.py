@@ -323,6 +323,37 @@ def test_the_answers_of_a_node_have_what_the_gate_adds_to_its_own(machines):
     assert front.engine.bodies == [b"[1]"]
 
 
+def tool_call(call, body):
+    """An engine's answer that calls a tool, to a request with `tools`."""
+    assert "functions" not in json.loads(body)
+    made = {"id": "c", "type": "function", "function": {"name": "look", "arguments": "{}"}}
+    choice = {"index": 0, "finish_reason": "tool_calls"}
+    if json.loads(body).get("stream"):
+        row = {"choices": [{**choice, "delta": {"tool_calls": [{**made, "index": 0}]}}]}
+        text = f"data: {json.dumps(row)}\n\ndata: [DONE]\n\n"
+        call.reply(200, text.encode(), "text/event-stream")
+    else:
+        message = {"role": "assistant", "content": None, "tool_calls": [made]}
+        call.reply(200, json.dumps({"choices": [{**choice, "message": message}]}).encode())
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_a_client_that_sends_functions_gets_a_function_call(machines, stream):
+    front, a, b = machines
+    known = {"node_id": PRIMARY, "openai_api_gaps": True}
+    (front.folder / "node.json").write_text(json.dumps(known))
+    for machine in machines:
+        machine.engine.answer = tool_call
+    ask = {"model": "m", "messages": [{"role": "user", "content": "hi"}], "stream": stream}
+    answer = front.post({**ask, "functions": [{"name": "look"}]}, path=CHAT)
+    assert answer.startswith(b"HTTP/1.1 200 "), answer
+    assert b'"function_call"' in answer and b"tool_calls" not in answer, answer
+    assert len(front.engine.bodies) == 1 and a.engine.bodies + b.engine.bodies == []
+    tools = [{"type": "function", "function": {"name": "look"}}]
+    assert b"tool_calls" in front.post({**ask, "tools": tools}, path=CHAT)
+    assert len(a.engine.bodies + b.engine.bodies) == 1, "a request with tools goes to a node"
+
+
 def link(node, path=RESPONSES, model="m"):
     """The raw answer of a node's own port to its primary."""
     body = json.dumps({"model": model, "input": "hi"}).encode()
@@ -396,7 +427,12 @@ def test_nothing_of_the_front_door_is_loaded_without_nodes(tmp_path):
     said = []
     gate.log = said.append
     made.load = lambda: 1 / 0
-    (tmp_path / NODES_FILE).write_text("{}", encoding="utf-8")
+    for text in ('{"version": 1, "nodes": {}}', "{}", "[]", "half a li"):
+        (tmp_path / NODES_FILE).write_text(text, encoding="utf-8")
+        assert not made.active()
+        assert said == [], "a list with no node in it starts nothing"
+    rows = {NODE: {"host": "127.0.0.1", "port": 1, "tested": True}}
+    (tmp_path / NODES_FILE).write_text(json.dumps({"version": 1, "nodes": rows}), encoding="utf-8")
     assert not made.active() and not made.active()
     assert len(said) == 1, "a fault is told once, and the machine works on as a single box"
 

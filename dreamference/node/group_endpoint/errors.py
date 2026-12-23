@@ -120,7 +120,7 @@ class GroupEndpointError:
             400,
             TYPE_INVALID,
             "context_length_exceeded",
-            f"This request is too long. The longest that fits now is {largest_context} tokens. "
+            f"This request is too long. It and its answer must fit in {largest_context} tokens now. "
             "Shorten it or start a new session.",
             param="messages",
         )
