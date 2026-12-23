@@ -27,6 +27,7 @@ function setup() {
     locale: () => "en-US",
     session: { signIn, clear },
     companyLogin: new CompanyLogin(async (url) => void opened.push(url)),
+    stopServer: vi.fn(),
   };
   return { calls, opened, signIn, clear, ipc };
 }
@@ -42,6 +43,14 @@ describe("the account router", () => {
     await expect(accountMessage({ type: "account/companyCancel" }, ipc)).resolves.toEqual({ ok: true });
     expect(calls.at(-1)).toEqual({ method: "account/login/cancel", params: { loginId: "login-1" } });
     expect(ipc.companyLogin.waiting).toBe(false);
+  });
+
+  it("keeps the server when a replaced primary was not trusted", async () => {
+    const { ipc } = setup();
+    // No ragon here, so nothing can be trusted; main-router.test.ts runs the yes.
+    await expect(accountMessage({ type: "account/trustPrimary", certificate: "a".repeat(64) }, ipc)).resolves.toMatchObject({ ok: false });
+    await expect(accountMessage({ type: "account/trustPrimary" }, ipc)).rejects.toThrow();
+    expect(ipc.stopServer).not.toHaveBeenCalled();
   });
 
   it("signs out: forgets the admin session, ends a waiting company login, asks the server to log out", async () => {

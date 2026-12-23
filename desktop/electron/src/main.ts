@@ -659,7 +659,7 @@ export async function main(options: MainOptions): Promise<void> {
   const tasks = new Tasks((event) => deliver({ channel: "task://event", payload: event }));
   const adminSession = new AdminSession(codexHome, app.getPath("home"));
   const adminForwarder = new AdminForwarder(() => adminSession.target(), undefined, (nodeId) => adminSession.caFor(nodeId));
-  const accountIpc: AccountIpc = { server, ragon: () => findRagon(resourcesPath()), locale: () => app.getLocale(), session: adminSession, companyLogin };
+  const accountIpc: AccountIpc = { server, ragon: () => findRagon(resourcesPath()), locale: () => app.getLocale(), session: adminSession, companyLogin, stopServer: () => server.stop() };
   const handle = createMessageHandler({
     accountIpc, adminForwarder, adminSession, appWindows, hub, offline, openWindow, newWindow,
     paintTheme, petStatus, prefs, previews, nodes, server, session, showThread, syncHost, tasks, terminals,

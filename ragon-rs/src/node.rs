@@ -864,6 +864,27 @@ fn remember_node(node: &Node) {
     }
 }
 
+/// The user trusted the primary that replaced node `former` (auth::trust_replaced): when that is
+/// the remembered node, its record becomes the new one's, so the next start does not ask again.
+/// What only the old node had, its VPN name, is dropped.
+pub(crate) fn follow_replaced(home: &Path, former: &str, id: &str, name: &str) -> std::io::Result<()> {
+    let path = home.join("node.json");
+    if former == id || locator::remembered_at(&path).is_none_or(|node| node.node != former) {
+        return Ok(());
+    }
+    crate::destination::update_record(&path, |record| {
+        if record["node"].as_str() == Some(former)
+            && let Some(fields) = record.as_object_mut()
+        {
+            fields.insert("node".into(), id.into());
+            fields.insert("name".into(), name.into());
+            fields.remove("remote");
+            fields.remove("remote_management");
+        }
+        Ok(())
+    })
+}
+
 /// Remembers an enrolled node in the active client home.
 pub fn remember_enrolled(node: &Node) -> Result<(), String> {
     let path = locator::node_file().ok_or("could not resolve CODEX_HOME")?;

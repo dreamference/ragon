@@ -969,6 +969,8 @@ export const account = {
   replacePassword: (username: string, password: string, newPassword: string) =>
     send<SignInAnswer>({ type: "account/replacePassword", username, password, newPassword }),
   signOut: () => send<{ ok: boolean; message: string | null }>({ type: "account/signOut" }),
+  /** Trusts the primary that replaced the remembered one; the host then stops the server, which holds the old certificate. */
+  trustPrimary: (certificate: string) => send<{ ok: boolean; message: string | null }>({ type: "account/trustPrimary", certificate }),
   /** The company-account sign-in: the code to compare, with the page already opened in the system browser. */
   companyStart: () => send<CompanyStartAnswer>({ type: "account/companyStart" }),
   companyCancel: () => send<{ ok: boolean }>({ type: "account/companyCancel" }),

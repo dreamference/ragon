@@ -48,6 +48,8 @@ export type FromView =
   | { type: "account/signIn"; mode: "signIn" | "create"; username: string; password: string }
   | { type: "account/replacePassword"; username: string; password: string; newPassword: string }
   | { type: "account/signOut" }
+  /** Trust the primary that replaced the remembered one: the fingerprint `account/state` named in `replaced`. */
+  | { type: "account/trustPrimary"; certificate: string }
   /** The company-account sign-in (company-login.ts): the server's device-code login, then its cancel. */
   | { type: "account/companyStart" }
   | { type: "account/companyCancel" }
