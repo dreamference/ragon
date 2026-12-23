@@ -497,7 +497,7 @@ pub fn guard_command_for(exe: &Path, extra: &[(Kind, String)], windows: bool) ->
         let refusal = powershell_literal(&refusal);
         // Keep stdin inherited and hold stdout until the child succeeds. A crash or error must
         // leave only the refusal on stdout, even if the child already wrote part of an answer.
-        windows_hook_script_command(&format!(
+        let script = format!(
             "$ErrorActionPreference='Stop'; try {{ \
              $start=New-Object Diagnostics.ProcessStartInfo; $start.FileName={program}; $start.Arguments={args}; \
              $start.UseShellExecute=$false; $start.RedirectStandardOutput=$true; \
@@ -505,7 +505,8 @@ pub fn guard_command_for(exe: &Path, extra: &[(Kind, String)], windows: bool) ->
              $child.StandardOutput.BaseStream.CopyTo($output); $child.WaitForExit(); \
              if ($child.ExitCode -eq 0) {{ $output.WriteTo([Console]::OpenStandardOutput()); exit 0 }} \
              }} catch {{}}; [Console]::WriteLine({refusal}); exit 0"
-        ))
+        );
+        windows_hook_script_command(&script, true)
     } else {
         let program = crate::compat_hooks::shell_word(&exe.display().to_string());
         format!("{program} {args} || printf '%s\\n' '{refusal}'")
