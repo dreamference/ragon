@@ -15,7 +15,7 @@ from dreamference.cli.dreamference_cli_controller import DreamferenceCLIControll
 def test_ragon_admin_still_reads_sys_argv():
     with patch.object(DreamferenceCLIController, "run_cli") as run_cli:
         main()
-    run_cli.assert_called_once_with(None)
+    run_cli.assert_called_once_with(None, log_startup=True)
 
 
 def test_there_is_no_python_ragon_entry_point():
