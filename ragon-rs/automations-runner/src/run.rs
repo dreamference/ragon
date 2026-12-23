@@ -462,7 +462,7 @@ where
 
     let limit = input.deadline_override.unwrap_or_else(|| input.limits.deadline());
     let clock = TurnClock::new(limit, SEAT_WAIT, started_at.elapsed(), Instant::now());
-    let mut end = wait_for_turn(&mut ctx, &mut client, &thread_id, turn_id.as_deref(), clock, sent_never.is_some(), false);
+    let mut end = wait_for_turn(&mut ctx, &mut client, &thread_id, turn_id.as_deref(), clock, sent_never.is_some(), None);
 
     // Steps 7 and 8: the record, the diff stat, the findings.
     // A run changed something when the working copy or `HEAD` differs from the start.
@@ -851,11 +851,12 @@ where
         memory_bytes,
     });
 
+    let message_id = format!("{HEARTBEAT_CLIENT_ID_PREFIX}{}", input.run_id);
     let mut turn = json!({
         "threadId": tid,
         "input": [{"type": "text", "text": envelope, "text_elements": []}],
         "turnTrigger": TURN_TRIGGER_HEARTBEAT,
-        "clientUserMessageId": format!("{HEARTBEAT_CLIENT_ID_PREFIX}{}", input.run_id),
+        "clientUserMessageId": message_id,
         // For this turn only: the user's own turns in the thread stay interactive.
         "responsesapiClientMetadata": {CLASS_KEY: BACKGROUND},
         "additionalContext": {ADDITIONAL_CONTEXT_KEY: {"value": info, "kind": "application"}},
@@ -866,17 +867,31 @@ where
     if let Some(effort) = &file.reasoning_effort {
         turn["effort"] = json!(effort);
     }
+    // Somebody may have written in the chat since it was resumed.
+    match client.request("thread/read", json!({"threadId": tid}), SETUP_WAIT) {
+        Ok(v) if v.pointer("/thread/status/type").and_then(Value::as_str) == Some("active") => {
+            return ctx.skip("the target thread is mid-turn");
+        }
+        Ok(_) => {}
+        Err(e) => return ctx.fail(format!("thread/read: {e}")),
+    }
     let turn_id = match client.request("turn/start", turn, SETUP_WAIT) {
-        Ok(v) => v.pointer("/turn/id").and_then(Value::as_str).map(str::to_owned),
+        Ok(v) => match v.pointer("/turn/id").and_then(Value::as_str) {
+            Some(id) => id.to_owned(),
+            None => return ctx.fail("turn/start named no turn"),
+        },
         Err(e) => return ctx.fail(format!("turn/start: {e}")),
     };
-    ctx.rec.turn_id = turn_id.clone();
+    // The record names the turn only once it is known to be the heartbeat's.
     ctx.rec.state = RunState::Running;
     ctx.save();
 
     let limit = input.deadline_override.unwrap_or_else(|| input.limits.deadline());
     let clock = TurnClock::new(limit, SEAT_WAIT, started_at.elapsed(), Instant::now());
-    let end = wait_for_turn(&mut ctx, &mut client, tid, turn_id.as_deref(), clock, true, true);
+    let end = wait_for_turn(&mut ctx, &mut client, tid, Some(&turn_id), clock, true, Some(&message_id));
+    if end.state == RunState::Skipped {
+        return ctx.skip(end.error.as_deref().unwrap_or_default());
+    }
 
     let snapshot_changed = match &before {
         BeforeSnapshot::Git(b) => match (b, worktree::snapshot(&thread_cwd)) {
@@ -1314,13 +1329,15 @@ fn needs_user(method: &str) -> bool {
         || matches!(method, "execCommandApproval" | "applyPatchApproval")
 }
 
-/// The helper chats a completed item says this turn started or used. They ask under their own id.
-fn helper_threads(item: &Value) -> Vec<String> {
-    let named = match item.get("type").and_then(Value::as_str) {
-        Some("collabAgentToolCall") => item.get("receiverThreadIds").and_then(Value::as_array).cloned(),
-        Some("subAgentActivity")
-            if matches!(item.get("kind").and_then(Value::as_str), Some("started" | "interacted")) =>
-        {
+/// The helper chats a completed item says its turn started. They ask under their own id. One that a
+/// turn only writes to or waits for stays with whoever started it.
+fn started_helpers(item: &Value) -> Vec<String> {
+    let text = |key: &str| item.get(key).and_then(Value::as_str);
+    let named = match text("type") {
+        Some("collabAgentToolCall") if text("tool") == Some("spawnAgent") => {
+            item.get("receiverThreadIds").and_then(Value::as_array).cloned()
+        }
+        Some("subAgentActivity") if text("kind") == Some("started") => {
             item.get("agentThreadId").map(|id| vec![id.clone()])
         }
         _ => None,
@@ -1328,12 +1345,80 @@ fn helper_threads(item: &Value) -> Vec<String> {
     named.unwrap_or_default().iter().filter_map(Value::as_str).map(str::to_owned).collect()
 }
 
-fn decline<T: Transport>(client: &mut Client<T>, id: &Value) {
-    let _ = client.respond_error(id, -32000, "no one is available to answer");
+/// A request on a shared app-server that this run has not answered.
+struct Asked {
+    thread: String,
+    turn: Option<String>,
+    id: Value,
+    method: String,
+    params: Value,
 }
 
-/// `unattended`: nobody answers for this turn, so what it asks is declined at once. `shared`: the
-/// app-server also serves other clients and their chats.
+/// How many of them a heartbeat keeps in view.
+const MAX_ASKED: usize = 64;
+
+const SKIP_JOINED_A_TURN: &str = "the heartbeat's message joined the turn that was running in the chat";
+
+/// What of a shared app-server is this heartbeat's. Its message may have entered a turn that was
+/// already running: `turn/start` then names that turn, and it stays with whoever started it.
+struct Mine<'a> {
+    thread_id: &'a str,
+    turn_id: Option<&'a str>,
+    message_id: &'a str,
+    turn_is_mine: bool,
+    helpers: HashSet<String>,
+    asked: Vec<Asked>,
+}
+
+impl Mine<'_> {
+    fn in_turn(&self, thread: &str, turn: Option<&str>) -> bool {
+        thread == self.thread_id && turn.is_none_or(|t| Some(t) == self.turn_id)
+    }
+
+    fn owns(&self, thread: &str, turn: Option<&str>) -> bool {
+        self.turn_is_mine && (self.in_turn(thread, turn) || self.helpers.contains(thread))
+    }
+
+    /// Takes in a notification; `Err` when the turn turns out to be somebody else's.
+    fn observe(&mut self, method: &str, params: &Value) -> Result<(), ()> {
+        let text = |path: &str| params.pointer(path).and_then(Value::as_str);
+        let Some(thread) = text("/threadId") else { return Ok(()) };
+        match method {
+            "serverRequest/resolved" => self.asked.retain(|a| Some(&a.id) != params.get("requestId")),
+            "turn/completed" => {
+                let turn = text("/turn/id");
+                self.asked.retain(|a| a.thread != thread || a.turn.as_deref() != turn);
+            }
+            "item/started" | "item/completed" => {
+                let turn = text("/turnId");
+                if !self.turn_is_mine && self.in_turn(thread, turn) {
+                    match text("/item/type") {
+                        // A new turn may shorten the chat or run a hook before its message shows.
+                        Some("contextCompaction" | "hookPrompt") => {}
+                        Some("userMessage") if text("/item/clientId") == Some(self.message_id) => self.turn_is_mine = true,
+                        _ => return Err(()),
+                    }
+                }
+                if method == "item/completed" && self.owns(thread, turn) {
+                    self.helpers.extend(params.get("item").map(started_helpers).unwrap_or_default());
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// The requests kept so far that are now known to be the heartbeat's.
+    fn take_owned(&mut self) -> Vec<Asked> {
+        let (mine, rest) = std::mem::take(&mut self.asked).into_iter()
+            .partition(|a| self.owns(&a.thread, a.turn.as_deref()));
+        self.asked = rest;
+        mine
+    }
+}
+
+/// `unattended`: nobody answers for this turn, so what it asks is declined at once. `shared_as`: the
+/// app-server also serves other clients and their chats, and the message was sent under this id.
 fn wait_for_turn<T: Transport>(
     ctx: &mut Ctx<'_>,
     client: &mut Client<T>,
@@ -1341,14 +1426,19 @@ fn wait_for_turn<T: Transport>(
     turn_id: Option<&str>,
     mut clock: TurnClock,
     unattended: bool,
-    shared: bool,
+    shared_as: Option<&str>,
 ) -> TurnEnd {
     let mut final_message = String::new();
     let mut file_changed = false;
     let mut waiting_for_approval = false;
-    let mut helpers = HashSet::new();
-    // What other chats asked, in case one turns out to be a helper of this turn.
-    let mut foreign: Vec<(String, Value)> = Vec::new();
+    let mut shared = shared_as.map(|message_id| Mine {
+        thread_id,
+        turn_id,
+        message_id,
+        turn_is_mine: false,
+        helpers: HashSet::new(),
+        asked: Vec::new(),
+    });
     let end = |state, error: Option<String>, final_message: String, file_changed: bool| TurnEnd {
         state,
         error,
@@ -1358,7 +1448,9 @@ fn wait_for_turn<T: Transport>(
     loop {
         let left = clock.left(Instant::now());
         if left.is_zero() {
-            interrupt(client, thread_id, turn_id);
+            if shared.as_ref().is_none_or(|mine| mine.turn_is_mine) {
+                interrupt(client, thread_id, turn_id);
+            }
             let note = if waiting_for_approval { "needs approval at the time limit" } else { "time limit reached" };
             return end(RunState::TimedOut, Some(note.to_owned()), final_message, file_changed);
         }
@@ -1377,25 +1469,36 @@ fn wait_for_turn<T: Transport>(
                 if let Some(report) = &mut ctx.browser_report {
                     report.observe(&method, &params, thread_id, turn_id);
                 }
-                if params.get("threadId").and_then(Value::as_str).is_none_or(|t| t == thread_id) {
+                let from = params.get("threadId").and_then(Value::as_str);
+                if from.is_none_or(|t| t == thread_id) {
                     clock.observe(Instant::now(), &method, &params);
                 }
-                if shared
-                    && method == "item/completed"
-                    && let Some(from) = params.get("threadId").and_then(Value::as_str)
-                    && (from == thread_id || helpers.contains(from))
-                {
-                    helpers.extend(params.get("item").map(helper_threads).unwrap_or_default());
-                    foreign.retain(|(asked_by, id)| {
-                        let ours = helpers.contains(asked_by);
-                        if ours {
-                            decline(client, id);
+                if let Some(mine) = &mut shared {
+                    let known = mine.turn_is_mine;
+                    if mine.observe(&method, &params).is_err() {
+                        return end(RunState::Skipped, Some(SKIP_JOINED_A_TURN.to_owned()), String::new(), false);
+                    }
+                    if mine.turn_is_mine && !known {
+                        // A message too large to read may have been the first one of this turn.
+                        if client.skipped_frame() {
+                            let error = "could not tell whether the turn is the heartbeat's own";
+                            return end(RunState::Failed, Some(error.to_owned()), final_message, file_changed);
                         }
-                        !ours
-                    });
+                        ctx.rec.turn_id = turn_id.map(str::to_owned);
+                        ctx.save();
+                    }
+                    for asked in mine.take_owned() {
+                        let own_chat = asked.thread == thread_id;
+                        answer(ctx, client, &asked, own_chat, unattended, &mut waiting_for_approval);
+                    }
                 }
+                let turn = params.get("turnId").and_then(Value::as_str);
+                let own_item = match &shared {
+                    Some(mine) => mine.turn_is_mine && from.is_some_and(|t| mine.in_turn(t, turn)),
+                    None => from.is_none_or(|t| t == thread_id),
+                };
                 match method.as_str() {
-                    "item/completed" if params.get("threadId").and_then(Value::as_str).is_none_or(|t| t == thread_id) => {
+                    "item/completed" if own_item => {
                         match params.pointer("/item/type").and_then(Value::as_str) {
                             Some("agentMessage") => {
                                 if let Some(t) = params.pointer("/item/text").and_then(Value::as_str) {
@@ -1411,9 +1514,13 @@ fn wait_for_turn<T: Transport>(
                             _ => {}
                         }
                     }
-                    "turn/completed" if params.get("threadId").and_then(Value::as_str) == Some(thread_id)
+                    "turn/completed" if from == Some(thread_id)
                         && turn_id.is_none_or(|id| params.pointer("/turn/id").and_then(Value::as_str) == Some(id)) => {
                         let message = params.pointer("/turn/error/message").and_then(Value::as_str).map(str::to_owned);
+                        if shared.as_ref().is_some_and(|mine| !mine.turn_is_mine) {
+                            let error = message.unwrap_or_else(|| "the turn ended without the heartbeat's message".to_owned());
+                            return end(RunState::Failed, Some(error), final_message, file_changed);
+                        }
                         return match params.pointer("/turn/status").and_then(Value::as_str) {
                             Some("completed") => end(RunState::Done, None, final_message, file_changed),
                             Some("interrupted") => end(RunState::Failed, Some(message.unwrap_or_else(|| "interrupted".to_owned())), final_message, file_changed),
@@ -1424,41 +1531,67 @@ fn wait_for_turn<T: Transport>(
                 }
             }
             Ok(Incoming::Request { id, method, params }) => {
-                // On a shared app-server another thread's requests are not ours to answer or deny.
-                // A heartbeat shares the server with every client, so a request that names no thread
-                // (a token refresh, a v1 approval) is a broadcast for someone else: ignore it too.
-                let named = params.get("threadId").and_then(Value::as_str);
-                if named.is_some_and(|t| t != thread_id) || (shared && named != Some(thread_id)) {
-                    if let Some(asked_by) = named
-                        && shared
-                        && needs_user(&method)
-                    {
-                        if helpers.contains(asked_by) {
-                            decline(client, &id);
-                        } else if foreign.len() < 64 {
-                            foreign.push((asked_by.to_owned(), id));
+                let text = |key: &str| params.get(key).and_then(Value::as_str).map(str::to_owned);
+                let (named, turn) = (text("threadId"), text("turnId"));
+                let Some(mine) = &mut shared else {
+                    if named.as_deref().is_none_or(|t| t == thread_id) {
+                        let asked = Asked { thread: thread_id.to_owned(), turn, id, method, params };
+                        let waited = waiting_for_approval;
+                        answer(ctx, client, &asked, true, unattended, &mut waiting_for_approval);
+                        if waiting_for_approval && !waited {
+                            clock.asks_approval(Instant::now());
                         }
                     }
                     continue;
-                }
-                if method == "item/tool/call" {
-                    let result = handle_in_run_tool_call(ctx, &params);
-                    let _ = client.respond(&id, result);
-                } else if needs_user(&method) {
-                    if unattended {
-                        decline(client, &id);
-                    } else if !waiting_for_approval {
-                        // Q10: the run waits, as an interactive thread in that mode would.
-                        waiting_for_approval = true;
-                        clock.asks_approval(Instant::now());
-                        ctx.rec.state = RunState::NeedsApproval;
-                        ctx.save();
+                };
+                // On a shared app-server another turn's requests are not ours to answer or deny, and one
+                // that names no thread (a token refresh, a v1 approval) is a broadcast for someone else.
+                let Some(thread) = named else { continue };
+                let asked = Asked { thread, turn, id, method, params };
+                let own_chat = asked.thread == thread_id;
+                let may_be_ours = if own_chat { mine.in_turn(thread_id, asked.turn.as_deref()) } else { needs_user(&asked.method) };
+                if mine.owns(&asked.thread, asked.turn.as_deref()) {
+                    answer(ctx, client, &asked, own_chat, unattended, &mut waiting_for_approval);
+                } else if may_be_ours {
+                    if mine.asked.len() >= MAX_ASKED {
+                        if mine.turn_is_mine {
+                            interrupt(client, thread_id, turn_id);
+                        }
+                        let error = format!("more than {MAX_ASKED} requests of other chats are waiting for an answer");
+                        return end(RunState::Failed, Some(error), final_message, file_changed);
                     }
-                } else {
-                    let _ = client.respond_error(&id, -32601, "method not supported by the runner");
+                    mine.asked.push(asked);
                 }
             }
         }
+    }
+}
+
+/// Answers what this run's own turn (`own_chat`) or one of its helper chats asked.
+fn answer<T: Transport>(
+    ctx: &mut Ctx<'_>,
+    client: &mut Client<T>,
+    asked: &Asked,
+    own_chat: bool,
+    unattended: bool,
+    waiting_for_approval: &mut bool,
+) {
+    if needs_user(&asked.method) {
+        if unattended {
+            let _ = client.respond_error(&asked.id, -32000, "no one is available to answer");
+        } else if !*waiting_for_approval {
+            // Q10: the run waits, as an interactive thread in that mode would.
+            *waiting_for_approval = true;
+            ctx.rec.state = RunState::NeedsApproval;
+            ctx.save();
+        }
+    } else if !own_chat {
+        // Only what needs a person is answered for a helper chat.
+    } else if asked.method == "item/tool/call" {
+        let result = handle_in_run_tool_call(ctx, &asked.params);
+        let _ = client.respond(&asked.id, result);
+    } else {
+        let _ = client.respond_error(&asked.id, -32601, "method not supported by the runner");
     }
 }
 
