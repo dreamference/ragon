@@ -32,7 +32,7 @@ jobs:
         run: |
           npm ci
           node node_modules/electron/install.js
-          node node_modules/typescript/bin/tsc --ignoreConfig --module Node16 --target ES2022 \
+          node node_modules/typescript/bin/tsc --ignoreConfig --module Node20 --target ES2022 \
             --esModuleInterop --resolveJsonModule --skipLibCheck --rootDir ../.. --outDir .native-awake \
             src/remote-awake.ts src/bridge.ts
       - name: Run remote-awake-native.cjs
