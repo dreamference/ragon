@@ -35,6 +35,11 @@ export function workBlocks(all: Block[], answerId: string): Set<string> {
   return new Set(all.slice(start, Math.max(end, 0)).map(id));
 }
 
+const RESULTS: ReadonlySet<ThreadItem["type"]> = new Set(["fileChange", "imageGeneration", "plan", "exitedReviewMode"]);
+
+/** What a turn made for the user, not only did: files, pictures, a plan, a review. The "Worked for" row never hides it. */
+export const isResult = (block: Block): boolean => block.kind === "item" && RESULTS.has(block.item.type);
+
 /** The folded row's words: what is running, or how many commands ran. */
 export function stepsLabel(items: { command: string; status: string }[]): { text: string; command: string | null } {
   const running = items.filter((item) => item.status === "inProgress");
