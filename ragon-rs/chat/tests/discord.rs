@@ -405,6 +405,121 @@ async fn a_rate_limit_is_waited_out_and_retried() {
     assert_eq!(stand.calls().len(), 2);
 }
 
+/// Discord answers the first message of `out` with a rate limit, and the air gap comes on during
+/// that wait. Returns the calls Discord saw: with the gap on, and after it went off again.
+async fn calls_around_the_gap(tag: &str, command: bool, out: Outbound) -> (Vec<(String, Value)>, Vec<(String, Value)>) {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::Ordering::SeqCst;
+    const LAST: &str = "The air gap is on, so desk work from the phone is off";
+    let gap = Arc::new(AtomicBool::new(false));
+    let (limited, on) = (AtomicBool::new(false), gap.clone());
+    fn sends(call: &str) -> bool {
+        (call.starts_with("POST /channels/") && call.ends_with("/messages")) || call.starts_with("PATCH /webhooks/")
+    }
+    // The Gateway brings one slash command, whose "thinking…" answer then waits for the hub.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gateway_url = format!("ws://{}", listener.local_addr().unwrap());
+    let events = async |mut socket: WebSocket| {
+        let slash = interaction("111", "222", 2, json!({ "name": "status" }));
+        let ready = json!({ "session_id": "sess-1", "resume_gateway_url": "ws://127.0.0.1:9" });
+        let _ = socket.send(Message::Text(json!({ "op": 10, "d": { "heartbeat_interval": 45000 } }).to_string().into())).await;
+        let _ = socket.recv().await;
+        let _ = socket.send(Message::Text(json!({ "op": 0, "s": 1, "t": "READY", "d": ready }).to_string().into())).await;
+        let _ = socket.send(Message::Text(json!({ "op": 0, "s": 2, "t": "INTERACTION_CREATE", "d": slash }).to_string().into())).await;
+        while let Some(Ok(_)) = socket.recv().await {}
+    };
+    let app = Router::new().route("/", axum::routing::get(async move |upgrade: WebSocketUpgrade| upgrade.on_upgrade(events)));
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let answer: Answer = Arc::new(move |call, _| match call {
+        "GET /users/@me" => (StatusCode::OK, json!({ "id": "123", "username": "fixture-bot" })),
+        "GET /applications/@me" => (StatusCode::OK, json!({ "id": "123" })),
+        "GET /channels/222" => (StatusCode::OK, json!({ "type": 1, "recipients": [{ "id": "111" }] })),
+        "GET /gateway/bot" if command => (StatusCode::OK, json!({ "url": gateway_url })),
+        "GET /gateway/bot" => (StatusCode::UNAUTHORIZED, json!({})),
+        call if sends(call) && !limited.swap(true, SeqCst) => {
+            on.store(true, SeqCst);
+            (StatusCode::TOO_MANY_REQUESTS, json!({ "retry_after": 0.2 }))
+        }
+        _ => (StatusCode::OK, json!({ "id": "900" })),
+    });
+    let (stand, api) = stand_in(answer).await;
+    let dir = scratch(&format!("gap-{tag}"));
+    let (hub, mut inbound) = mpsc::unbounded_channel();
+    let (to_chat, outbound) = mpsc::unbounded_channel();
+    let read = gap.clone();
+    let airgapped: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(move || read.load(SeqCst));
+    ragon_chat::discord::start(api, dir.clone(), hub, outbound, ragon_chat::discord::Options::default(), airgapped).await.unwrap();
+    if command {
+        tokio::time::timeout(Duration::from_secs(10), inbound.recv()).await.unwrap().unwrap();
+    }
+    let sent = || -> Vec<(String, Value)> { stand.calls.lock().unwrap().iter().filter(|(call, _)| sends(call)).cloned().collect() };
+    let seen = async |text: &str| {
+        for _ in 0..500 {
+            if sent().iter().any(|(_, body)| body.to_string().contains(text)) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("{tag}: {text:?} never came: {:?}", sent());
+    };
+    let chat = || "discord:222".to_string();
+    for out in [
+        out,
+        // What waited behind it, and then what the hub sends when it sees the gap itself.
+        Outbound::Message { chat: chat(), markdown: "SECRET, the next one".into() },
+        Outbound::File { chat: chat(), name: "SECRET.txt".into(), bytes: b"SECRET".to_vec() },
+        Outbound::Approval { chat: chat(), id: "cd34".into(), text: "SECRET command".into(), options: vec!["Approve".into(), "Decline".into()] },
+        Outbound::TurnEnded { chat: chat() },
+        Outbound::Notice { chat: chat(), text: ragon_chat::hub::airgap_withheld("discord") },
+        Outbound::Notice { chat: chat(), text: LAST.into() },
+    ] {
+        to_chat.send(out).unwrap();
+    }
+    seen(LAST).await;
+    let with_the_gap = sent();
+    gap.store(false, SeqCst);
+    to_chat.send(Outbound::Message { chat: chat(), markdown: "The next answer.".into() }).unwrap();
+    seen("The next answer.").await;
+    std::fs::remove_dir_all(dir).unwrap();
+    (with_the_gap.clone(), sent().split_off(with_the_gap.len()))
+}
+
+#[tokio::test]
+async fn a_rate_limited_send_is_withheld_when_the_air_gap_comes_on_during_the_wait() {
+    const MESSAGES: &str = "POST /channels/222/messages";
+    const ANSWER: &str = "PATCH /webhooks/123/tok-en.1/messages/@original";
+    let chat = || "discord:222".to_string();
+    let long = || format!("SECRET {}", "word ".repeat(1500));
+    let answer = || Outbound::Message { chat: chat(), markdown: long() };
+    let approval = |text: String| Outbound::Approval { chat: chat(), id: "ab12".into(), text, options: vec!["Approve".into(), "Decline".into()] };
+    let pairing = Outbound::NodePairApproval { chat: chat(), id: "ab12".into(), identity: "111".into(), text: "SECRET node".into() };
+    let (stopped, paused) = (ragon_chat::hub::airgap_withheld("discord"), ragon_chat::hub::airgap_pause("discord"));
+    let cases = [
+        ("answer", None, answer(), &stopped),
+        ("command", Some(ANSWER), answer(), &stopped),
+        ("status", None, Outbound::Draft { chat: chat(), text: "SECRET so far".into() }, &stopped),
+        ("approval", None, approval("SECRET command".into()), &stopped),
+        ("long-approval", None, approval(long()), &stopped),
+        ("node-pairing", None, pairing, &stopped),
+        ("notice", None, Outbound::Notice { chat: chat(), text: "SECRET threads".into() }, &paused),
+    ];
+    let runs = cases.map(|(tag, command, out, line)| {
+        let line = line.clone();
+        tokio::spawn(async move { (tag, command, line, calls_around_the_gap(tag, command.is_some(), out).await) })
+    });
+    for run in runs {
+        let (tag, command, line, (during, after)) = run.await.unwrap();
+        // The attempt Discord refused, one line about the gap, and the hub's own last line. A slash
+        // command's "thinking…" answer gets the line, so it does not think for ever.
+        assert_eq!(during.len(), 3, "{tag}: {during:?}");
+        assert_eq!(during.iter().map(|(call, _)| call.as_str()).collect::<Vec<_>>(), [command.unwrap_or(MESSAGES), command.unwrap_or(MESSAGES), MESSAGES], "{tag}");
+        assert!(tag == "status" || during[0].1.to_string().contains("SECRET"), "{tag}: {during:?}");
+        assert_eq!(during[1].1["content"], json!(line), "{tag}");
+        assert!(!json!(during[1..]).to_string().contains("SECRET"), "{tag}: {during:?}");
+        assert_eq!(after.len(), 1, "{tag}: what was withheld is not sent later: {after:?}");
+    }
+}
+
 /// The Gateway stand-in: each connection plays its script and records the frames it is sent.
 #[derive(Clone)]
 struct Gateway {
@@ -682,7 +797,7 @@ mod v10 {
 
         let production_root = reqwest::Url::parse(ragon_chat::discord::API_ROOT).unwrap();
         let api = DiscordApi::new(&format!("http://{discord_addr}{}", production_root.path()), TOKEN);
-        let bot = ragon_chat::discord::start(api, dir.clone(), inbound, rendered, ragon_chat::discord::Options::default()).await.unwrap();
+        let bot = ragon_chat::discord::start(api, dir.clone(), inbound, rendered, ragon_chat::discord::Options::default(), Arc::new(|| false)).await.unwrap();
         assert_eq!(bot, "fixture-bot");
         accepted(&mut requests, "GET /api/v10/users/@me", ok).await;
         accepted(&mut requests, "GET /api/v10/applications/@me", ok).await;
