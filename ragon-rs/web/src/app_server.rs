@@ -338,15 +338,37 @@ impl AppServer {
 /// Keeps the child's stderr, redacted at the writer (specs/DREAMFERENCE_LOGGING.md §7: the file,
 /// every tab and the exit message only ever see the masked line): appended to `log`, or written to
 /// this process's stderr when `log` is empty (supervised). Returns the last line.
+///
+/// With `[features] telemetry` on, read when the child starts, neither place gets the text
+/// (specs/DREAMFERENCE_OBSERVABILITY.md O4): one line with its size stands for each of the child's.
+/// The tabs and the exit message are shown, not stored, and stay as they are.
 pub async fn keep_stderr<R: tokio::io::AsyncRead + Unpin>(stderr: R, log: PathBuf, sender: broadcast::Sender<String>) -> Option<String> {
+    let content_free = ragon_log::telemetry::default_config().is_some_and(|config| ragon_log::telemetry::enabled_in(&config));
+    keep_stderr_as(stderr, log, sender, content_free).await
+}
+
+async fn keep_stderr_as<R: tokio::io::AsyncRead + Unpin>(
+    stderr: R,
+    log: PathBuf,
+    sender: broadcast::Sender<String>,
+    content_free: bool,
+) -> Option<String> {
     let to_stderr = log.as_os_str().is_empty();
-    let mut file = if to_stderr { None } else { tokio::fs::OpenOptions::new().create(true).append(true).open(&log).await.ok() };
+    let mut sizes = content_free.then(|| size_sink(&log));
+    let mut file = if to_stderr || content_free { None } else { tokio::fs::OpenOptions::new().create(true).append(true).open(&log).await.ok() };
     let redactor = ragon_log::Redactor::new(ragon_log::SECRETS_TXT, ragon_log::Env::from_system());
     let mut lines = tokio::io::BufReader::new(stderr).lines();
     let mut last = None;
     while let Ok(Some(line)) = lines.next_line().await {
+        if let Some(sink) = sizes.as_mut() {
+            use ragon_log::Sink as _;
+            let now = ragon_log::now_ms();
+            sink.write(ragon_log::Level::Info, &ragon_log::output_line(now, "app-server", line.len()), now);
+        }
         let line = redactor.redact(&line, true);
-        if to_stderr {
+        if content_free {
+            // Written above, as its size.
+        } else if to_stderr {
             eprintln!("app-server: {line}");
         } else if let Some(file) = file.as_mut() {
             let _ = file.write_all(format!("{line}\n").as_bytes()).await;
@@ -360,10 +382,51 @@ pub async fn keep_stderr<R: tokio::io::AsyncRead + Unpin>(stderr: R, log: PathBu
     last
 }
 
+/// Where the sizes of the child's lines go: the file `log` names, rotated, or this process's stderr.
+fn size_sink(log: &Path) -> ragon_log::ContentFree {
+    use ragon_log::{ContentFree, FileSink, JournaldSink, Rotation, Sink, StderrSink, under_journald};
+    let sink: Box<dyn Sink> = match (log.parent(), log.file_stem().and_then(|stem| stem.to_str())) {
+        (Some(dir), Some(stem)) => Box::new(FileSink::new(dir, stem, Rotation::default())),
+        _ if under_journald() => Box::new(JournaldSink),
+        _ => Box::new(StderrSink),
+    };
+    ContentFree::new("app-server", sink)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::Mutex as StdMutex;
+
+    /// Tracker #181: a child that prints the prompt, the code and the file of the shared vectors.
+    /// With telemetry on `app-server.log` has their sizes; off, the default, it is today's file.
+    #[tokio::test]
+    async fn the_childs_lines_are_kept_as_sizes_while_telemetry_is_on() {
+        let vectors: serde_json::Value =
+            serde_json::from_str(include_str!("../../vectors/logging/telemetry-v1.json")).unwrap();
+        let texts: Vec<&str> = vectors["content"].as_array().unwrap().iter().map(|c| c["input"].as_str().unwrap()).collect();
+        let printed = texts.join("\n") + "\n";
+        let words = ["marigold", "maple", "sequoia"];
+        for content_free in [true, false] {
+            let state = scratch(if content_free { "sizes" } else { "text" });
+            let log = state.join("app-server.log");
+            let (sender, mut tabs) = broadcast::channel(16);
+            let last = keep_stderr_as(printed.as_bytes(), log.clone(), sender, content_free).await;
+            assert_eq!(last.as_deref(), Some("\u{3c0}"));
+            assert_eq!(tabs.recv().await.unwrap(), printed.lines().next().unwrap());
+            let kept = std::fs::read_to_string(&log).unwrap();
+            let held: Vec<&str> = words.into_iter().filter(|word| kept.contains(word)).collect();
+            if content_free {
+                assert_eq!(held, Vec::<&str>::new(), "{kept}");
+                let sizes: Vec<&str> = kept.lines().filter_map(|line| line.split_once(" bytes=")).map(|(_, n)| n).collect();
+                assert_eq!(sizes, ["32", "9", "34", "27", "2"], "{kept}");
+                assert!(kept.lines().all(ragon_log::content_free), "{kept}");
+            } else {
+                assert_eq!((held, kept), (words.to_vec(), printed.clone()));
+            }
+            let _ = std::fs::remove_dir_all(state);
+        }
+    }
 
     static ENV: StdMutex<()> = StdMutex::new(());
 
