@@ -108,7 +108,7 @@ impl ragon_log::Sink for Collect {
     }
 }
 
-/// The readable log is the same byte for byte while telemetry is on beside it.
+/// A telemetry writer and producer in the same process change nothing in a readable log.
 #[test]
 fn the_readable_log_is_unchanged_with_telemetry_on() {
     use ragon_log::telemetry::{Operation, Producer, Record, Severity, Writer};

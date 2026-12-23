@@ -66,6 +66,8 @@ def setup_logging(
 ) -> LogWriter:
     """Configure the process's writer and write its `start` line; never raises.
 
+    With `[features] telemetry` on, read here once, its lines hold no text from outside.
+
     Args:
         component: The component name (`ragon-rs/vectors/logging/components.txt`).
         spec: The level spec; the config's `log_level` (and `RAGON_LOG`) when None.
@@ -86,7 +88,13 @@ def setup_logging(
         directory = state_logs_dir(env)
         redactor = LogRedactor.for_machine(log_salt(directory))
         chosen = sink or choose_sink(component, directory, env)
-        ragon_log.configure(component, LogLevelSpec.parse(spec), chosen, redactor)
+        ragon_log.configure(
+            component,
+            LogLevelSpec.parse(spec),
+            chosen,
+            redactor,
+            content_free=telemetry_enabled(env),
+        )
         try:
             version = metadata.version("dreamference")
         except metadata.PackageNotFoundError:
