@@ -844,6 +844,7 @@ class NodePairing:
         if not cls.authorize_on_node(record, public_key, identity):
             print("❌ The node did not authorise the key.")
             return False
+        cls._prepare_certificate()
         cls._save(record)
         answer = cls.run(record, INFO_OPERATION)
         if answer.returncode != 0:
@@ -872,6 +873,13 @@ class NodePairing:
             )
         cls._certify(record)
         return True
+
+    @staticmethod
+    def _prepare_certificate() -> None:
+        """Starts the daily renewal before the pairing is saved, so a cut-off one is finished."""
+        from dreamference.node.node_certificate import NodeCertificate
+
+        NodeCertificate.prepare()
 
     @staticmethod
     def _certify(record: dict[str, Any]) -> None:
@@ -1228,6 +1236,7 @@ class NodePairing:
             keys = sorted(cls._pinned_host_keys(probe, record["node"]))
             if not cls._append_host_keys(cls.known_hosts(), record["node"], keys):
                 return False
+            cls._prepare_certificate()
             cls._save(record)
             complete = True
         finally:
@@ -1242,6 +1251,7 @@ class NodePairing:
     @classmethod
     def _confirm_pairing(cls, record: dict[str, Any], host: str) -> bool:
         # Older pairings resolve by discovery. Check the original address just this once.
+        cls._prepare_certificate()
         cls._save(record)
         check = cls.run(dict(record, address=host, address_fixed=True), INFO_OPERATION)
         if cls._matches_info(check, record["node"]):
@@ -1496,6 +1506,7 @@ class NodePairing:
         input_text: str | None = None,
         *,
         known_hosts: Path | None = None,
+        timeout: float | None = None,
     ) -> subprocess.CompletedProcess:
         """Sends one request to a paired node.
 
@@ -1505,6 +1516,7 @@ class NodePairing:
             capture: Capture the output (True), or let it stream to this terminal.
             input_text: Text for the request's standard input, if any.
             known_hosts: A private provisional pin file when verifying a push.
+            timeout: Seconds after which a node that says nothing counts as offline; None waits.
 
         Returns:
             subprocess.CompletedProcess: The ssh process's result.
@@ -1526,9 +1538,10 @@ class NodePairing:
                 capture_output=capture,
                 text=True,
                 input=input_text,
+                timeout=timeout,
                 check=False,
             )
-        except (OSError, LookupError) as error:
+        except (OSError, LookupError, subprocess.TimeoutExpired) as error:
             return subprocess.CompletedProcess([], 255, "", str(error))
 
     @classmethod

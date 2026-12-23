@@ -454,6 +454,7 @@ ca_init() {
         mv -f ca.new ca.pem
     fi
     [ -s crl.pem ] || ca_crl
+    [ ! -s revoke.due ] || ca_revoke "$(cat revoke.due)"
 }
 ca_sign() {
     head -c 16384 > "$work/request"
@@ -475,12 +476,16 @@ ca_sign() {
     cat "$work/certificate"
 }
 ca_revoke() {
+    # Noted until the new list is out: a run that is cut off is finished by the next one, whatever
+    # that one was asked to do.
+    printf '%s\n' "$1" > revoke.new
+    mv -f revoke.new revoke.due
     awk -F '\t' -v s="$1" '$1 == "V" && $6 == s { print $4 }' index.txt > "$work/serials"
     while read -r serial; do
         ca_openssl ca -config "$work/conf" -revoke "issued/$serial.pem"
     done < "$work/serials"
-    # Always, so a run that stopped between the two steps is finished by the next one.
     ca_crl
+    rm -f revoke.due
 }
 
 # Pinned by `sudo ragon-admin host root-helper install` (spec §6.2 rule 1): the only copies of

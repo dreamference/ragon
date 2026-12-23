@@ -385,6 +385,9 @@ class PairingRequests:
         verified = existing is None
         if verified and not NodePairing.verify_approved_peer(record, host_key):
             return HTTPStatus.CONFLICT
+        from dreamference.node.node_certificate import NodeCertificate
+
+        NodeCertificate.prepare()
         return self._commit_completion(fields, record if verified else None, host_key)
 
     @staticmethod
