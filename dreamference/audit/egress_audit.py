@@ -1152,10 +1152,8 @@ class EgressAudit:
         """
         from dreamference.remote.remote_public_route_error import PublicRouteError
         from dreamference.remote.remote_public_web_settings import PublicWebSettings
-        from dreamference.remote.remote_public_web_tunnel import (
-            PUBLIC_TUNNEL_UNIT,
-            PublicWebTunnel,
-        )
+        from dreamference.remote.remote_public_web_timer import PublicWebTimer
+        from dreamference.remote.remote_public_web_tunnel import PublicWebTunnel
 
         try:
             current = PublicWebSettings().read()
@@ -1167,7 +1165,7 @@ class EgressAudit:
                 "" if current else "; the page is off, `ragon-admin web public disable` removes it"
             )
             tunnel = [
-                f"Public page's route: {PUBLIC_TUNNEL_UNIT} keeps one ssh connection to your box, "
+                f"Public page's route: {PublicWebTunnel.name()} keeps one ssh connection to your box, "
                 f"outside this trace; closed and removed at `/airgapped on`{left}."
             ]
         if current is None:
@@ -1176,7 +1174,7 @@ class EgressAudit:
         authority = "Let's Encrypt's staging service" if staging else "Let's Encrypt"
         return [
             f"Public page enabled ({name}): `ragon-admin web public enable` and the renewal timer "
-            f"(ragon-web-public-renew.timer) reach {authority} to obtain and renew its certificate, "
+            f"({PublicWebTimer.name()}) reach {authority} to obtain and renew its certificate, "
             "one declared outbound connection, outside this trace; refused at `/airgapped on`. "
             "`ragon-admin web public status` shows it.",
             *tunnel,

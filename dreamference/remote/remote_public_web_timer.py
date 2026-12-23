@@ -2,7 +2,8 @@
 
 A user timer runs `ragon-admin web public renew` every six hours, so a notice due "once a day" after expiry
 goes out within a day and a quarter at the latest; a failing run starts the alert unit, as the control
-plane's renewal does. Every `systemctl` call goes through `_run`, the seam the tests replace.
+plane's renewal does. On macOS a launch agent runs it as often. Every `systemctl`
+call goes through `_run`, the seam the tests replace.
 """
 
 import os
@@ -12,16 +13,28 @@ from pathlib import Path
 from typing import Final
 
 from dreamference.config.unit_log_directives import UnitLogDirectives
+from dreamference.remote.remote_public_web_launchd import RENEW_LABEL, PublicWebLaunchd
 
 SERVICE_UNIT: Final[str] = "ragon-web-public-renew.service"
 ALERT_UNIT: Final[str] = "ragon-web-public-renew-alert.service"
 TIMER_UNIT: Final[str] = "ragon-web-public-renew.timer"
 HEADER: Final[str] = "# Written by `ragon-admin web public enable` (PUBLIC_WEB PW3).\n"
 TIMEOUT_S: Final[int] = 60
+AGENT_EVERY_S: Final[int] = 6 * 3600
+# `sh -c` with the two programs as $0 and $1: the alert the unit's OnFailure sends on Linux.
+AGENT_SCRIPT: Final[str] = (
+    '"$0" web public renew || "$1" "Public page: the certificate renewal failed. '
+    'See: ragon-admin web public status."'
+)
 
 
 class PublicWebTimer:
     """The three user units and the systemd calls that install them."""
+
+    @staticmethod
+    def name() -> str:
+        """What this node's service manager calls the timer."""
+        return RENEW_LABEL if PublicWebLaunchd.here() else TIMER_UNIT
 
     @staticmethod
     def unit_dir() -> Path:
@@ -67,6 +80,15 @@ class PublicWebTimer:
     @classmethod
     def install(cls) -> bool:
         """Writes the units and enables the timer; True when systemd took them."""
+        if PublicWebLaunchd.here():
+            programs = Path.home() / ".local" / "bin"
+            names = [str(programs / name) for name in ("ragon-admin", "owner-notify")]
+            job = {
+                "ProgramArguments": ["/bin/sh", "-c", AGENT_SCRIPT, *names],
+                "StartInterval": AGENT_EVERY_S,
+                "Nice": 10,
+            }
+            return PublicWebLaunchd.install(RENEW_LABEL, job)
         folder = cls.unit_dir()
         folder.mkdir(parents=True, exist_ok=True)
         for name, text in cls.units().items():
@@ -86,6 +108,8 @@ class PublicWebTimer:
     @classmethod
     def state(cls) -> str:
         """`systemctl --user is-active`'s word for the timer, `unknown` when it says none."""
+        if PublicWebLaunchd.here():
+            return PublicWebLaunchd.state(RENEW_LABEL)
         return (
             cls._run(["systemctl", "--user", "is-active", TIMER_UNIT]).stdout.strip() or "unknown"
         )
