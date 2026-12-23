@@ -32,13 +32,15 @@ def test_fail():
 def _change(monkeypatch):
     monkeypatch.syspath_prepend(str(ROOT / "scripts"))
     # The script's own `coverage` is scripts/coverage.py; pytest may run under the real package.
-    for name in ("coverage", "coverage_change"):
-        monkeypatch.delitem(sys.modules, name, raising=False)
+    names = ("coverage", "coverage_change")
+    kept = {name: sys.modules.pop(name) for name in names if name in sys.modules}
     import coverage_change
 
     yield coverage_change
-    for name in ("coverage", "coverage_change"):
-        monkeypatch.delitem(sys.modules, name, raising=False)
+    # Not by monkeypatch: its undo would put scripts/coverage.py back in place of the package.
+    for name in names:
+        sys.modules.pop(name, None)
+    sys.modules.update(kept)
 
 
 def record(covered, missing, arcs=(), missing_arcs=()):
@@ -126,6 +128,12 @@ def test_a_changed_test_brings_in_its_source_and_that_source_its_other_tests(cha
     assert left_out == 0
 
 
+def test_the_scripts_own_coverage_module_does_not_outlive_its_test():
+    # The tests above imported it; under it, "is the package there" would always be yes.
+    left = sys.modules.get("coverage")
+    assert left is None or Path(left.__file__) != ROOT / "scripts/coverage.py"
+
+
 def test_only_the_functions_with_a_changed_line_are_mutated(change):
     text = "def a():\n    return 1\n\n\nclass C:\n    def b(self):\n        return 2\n"
     assert change.changed_functions(text, {1, 2, 3, 4, 5, 6}) == {"xǁCǁb"}
@@ -172,7 +180,10 @@ def compare_last_commit(repo):
 
 
 def test_only_the_change_that_lowers_coverage_warns(tmp_path, monkeypatch):
-    pytest.importorskip("coverage", reason="the coverage package measures the scratch repository")
+    # Asked of the Python that runs the check: here `coverage` may be scripts/coverage.py.
+    package = [sys.executable, "-c", "import coverage; coverage.Coverage"]
+    if subprocess.run(package, cwd=tmp_path, capture_output=True, check=False).returncode:
+        pytest.skip("the coverage package measures the scratch repository")
     if shutil.which("git") is None:
         pytest.skip("needs git")
     for name in ("GIT_AUTHOR", "GIT_COMMITTER"):
