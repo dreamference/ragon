@@ -712,6 +712,7 @@ ODD: dict[str, tuple[str, str, str, str | None]] = {
         "truncated CTest output",
     ),
     "a pytest in a case": (
+        "def test_last():\n"
         "    subprocess.run([sys.executable, '-B', '-m', 'pytest', __file__, '-k', 'first'], check=True)\n",
         "",
         "",
