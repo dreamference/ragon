@@ -1,7 +1,7 @@
 // External agent import (DESKTOP_PARITY Phase 3 item 8): what starts ticked, what is refused, how results read.
 import { describe, expect, it } from "vitest";
 
-import { caveat, resultLines, scopeOf, startsTicked } from "./imports";
+import { caveat, itemTitle, resultLines, startsTicked } from "./imports";
 
 describe("importing another agent's configuration", () => {
   it("ticks what is cheap and local; leaves past sessions and plugins to the user", () => {
@@ -14,8 +14,8 @@ describe("importing another agent's configuration", () => {
   });
 
   it("says where an item applies and what an import did", () => {
-    expect(scopeOf({ cwd: null })).toBe("for every project");
-    expect(scopeOf({ cwd: "/home/u/src/fetcher" })).toBe("for fetcher");
+    expect(itemTitle({ itemType: "SKILLS", cwd: null })).toBe("Skills for every project");
+    expect(itemTitle({ itemType: "SKILLS", cwd: "/home/u/src/fetcher" })).toBe("Skills for fetcher");
     expect(resultLines([
       { itemType: "SKILLS", successes: [{}, {}] as never, failures: [] },
       { itemType: "HOOKS", successes: [], failures: [{ message: "unknown event" }] as never },
