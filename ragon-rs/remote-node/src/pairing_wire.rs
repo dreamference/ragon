@@ -542,24 +542,30 @@ mod tests {
         assert_eq!(read("SSH-2.0-OpenSSH\r\n\r\n"), Err(Fault::Invalid("invalid pairing response".into())));
     }
 
-    /// An address that never answers a connect: its listener's queue is full, so the system drops
-    /// every further attempt. (Windows refuses those at once, so there is no such address there.)
+    /// An address that never answers a connect. A Mac says nothing for a port that is bound and does not
+    /// listen. Linux refuses there, but drops every attempt once a listener's queue is full, which newer
+    /// Macs reset. (Windows refuses both at once, so there is no such address there.)
     #[cfg(unix)]
     fn silent_address() -> (SocketAddr, impl Sized) {
-        use std::os::fd::AsRawFd;
-        unsafe extern "C" {
-            fn listen(socket: i32, backlog: i32) -> i32;
-        }
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        // SAFETY: `listener` owns this descriptor and outlives the call.
-        assert_eq!(unsafe { listen(listener.as_raw_fd(), 1) }, 0);
-        let address = listener.local_addr().unwrap();
+        use socket2::{Domain, Socket, Type};
+        let socket = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
+        socket.bind(&SocketAddr::from(([127, 0, 0, 1], 0)).into()).unwrap();
+        let address = socket.local_addr().unwrap().as_socket().unwrap();
+        let attempt = || TcpStream::connect_timeout(&address, Duration::from_millis(300));
         let mut queued = Vec::new();
-        while let Ok(open) = TcpStream::connect_timeout(&address, Duration::from_millis(300)) {
-            queued.push(open);
-            assert!(queued.len() < 64, "the queue never fills");
+        let mut last = attempt();
+        if last.as_ref().is_err_and(|error| error.kind() == io::ErrorKind::ConnectionRefused) {
+            socket.listen(1).unwrap();
+            last = attempt();
+            while let Ok(open) = last {
+                queued.push(open);
+                assert!(queued.len() < 64, "the queue never fills");
+                last = attempt();
+            }
         }
-        (address, (listener, queued))
+        let why = last.expect_err("a port that does not listen took a connection").kind();
+        assert_eq!(why, io::ErrorKind::TimedOut, "the address answers");
+        (address, (socket, queued))
     }
 
     /// A primary's gate that answers one request with `{}` after `delay`.
