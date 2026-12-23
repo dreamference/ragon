@@ -114,8 +114,23 @@ start of the turn to its end, made in the process that runs the turn. Below it, 
 `attempt`. An attempt that was dropped without an error gets its outcome from what followed. Repeats
 the HTTP client makes before it has an answer are inside one attempt. Each `tool.call` is one call
 with its outcome, without the tool's name. The trace stays in the process: it is on no request to the
-model server yet (#178) and never in the environment of a child process. Turns of subagents, `review`,
+model server yet and never in the environment of a child process. Turns of subagents, `review`,
 and a terminal session attached to another app-server start no trace.
+
+The model gate records `gate.request` for each generation request in the OpenAI format, from its head
+to its end, with `gate.route` (admission and routing) and `gate.forward` (the engine's connection and
+answer) below it. It continues the trace of a `traceparent` only when the caller's socket belongs, in
+the kernel's socket table, to the account the gate runs as on the same machine (Linux); any other
+caller starts a new trace. To the engine it sends one `traceparent` of its own, naming `gate.forward`,
+and drops the caller's `traceparent`, `tracestate` and `baggage`. When the cluster's nodes
+answer, `gate.forward` covers the choice of a node, the wait and the answer; no node is sent a
+`traceparent`, as headers pass to a node by a fixed list only (FRONTDOOR R17). The random IDs of the compatibility
+headers are unrelated and unchanged. While telemetry is on, the gate's container gets the writer's
+directory read-only, with an empty file system over the stored traces. The gate reads the switch when
+its container is made. An error inside an answer that began well is not seen, and the Claude format
+(`/v1/messages`) starts no trace yet. Each `ragon-admin` command is one root span `admin.command`,
+without its name or arguments. Both use a producer of the Python standard library; no OpenTelemetry
+package is loaded.
 
 Phone browser submits use `web.submit`. The same gate operations apply on primary and
 secondary nodes. O-B7 exercises these registered pairs across platforms.

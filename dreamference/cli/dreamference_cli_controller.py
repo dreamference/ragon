@@ -23,7 +23,7 @@ from dreamference.cli.peer_command import PEER_COMMAND, PeerCommand
 from dreamference.config import DreamferenceConfig, ProxyBypass
 from dreamference.config.dreamference_config import DEFAULT_DIFFUSION_MODEL, DEFAULT_MODEL
 from dreamference.config.ports import DEFAULT_MODEL_PORT
-from dreamference.config.setup_logging import setup_logging
+from dreamference.config.setup_logging import command_span, setup_logging
 from dreamference.forge.forge_command import ForgeCommand
 from dreamference.hardware import (
     clear_model_cache,
@@ -6200,10 +6200,11 @@ def main(argv: list[str] | None = None) -> None:
     if not matrix_start:
         setup_logging("admin")
     try:
-        if matrix_start:
-            DreamferenceCLIController.run_cli(raw_argv, log_startup=True)
-        else:
-            DreamferenceCLIController.run_cli(argv)
+        with command_span():
+            if matrix_start:
+                DreamferenceCLIController.run_cli(raw_argv, log_startup=True)
+            else:
+                DreamferenceCLIController.run_cli(argv)
     except KeyboardInterrupt:
         print("\nGoodbye!")
         sys.exit(0)
