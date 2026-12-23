@@ -41,6 +41,8 @@ interface CloudFixture {
   executedJobs: ExecutedRemoteJob[];
   releaseJobExecution: () => void;
   sawRunningPoll: () => boolean;
+  /** Answers every request with this error from now on; null: works again. */
+  refuse: (message: string | null) => void;
   close: () => Promise<void>;
 }
 
@@ -149,6 +151,7 @@ async function createCloudFixture(scratchRoot: string): Promise<CloudFixture> {
   const requests: { method: string; url: string }[] = [];
   const executedJobs: ExecutedRemoteJob[] = [];
   let runningPolled = false;
+  let refusal: string | null = null;
   let releaseGate!: () => void;
   const gatePromise = new Promise<void>((resolve) => {
     releaseGate = resolve;
@@ -202,6 +205,23 @@ async function createCloudFixture(scratchRoot: string): Promise<CloudFixture> {
     if (req.headers.authorization !== "Bearer cloud-e2e-token") {
       res.writeHead(401, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ error: { message: "Unauthorized", code: "unauthorized" } }));
+      return;
+    }
+    if (refusal !== null) {
+      res.writeHead(503, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: { message: refusal, code: "unavailable" } }));
+      return;
+    }
+    if (method === "GET" && url === "/backend-api/wham/tasks/list?limit=20") {
+      // As model_gate_cloud.py `listing`: newest first, no environment id and no branch.
+      const items = [...tasks.values()].reverse().map((task) => ({
+        id: task.id,
+        title: task.prompt.split("\n")[0].slice(0, 80),
+        archived: false,
+        task_status_display: { environment_label: task.environmentLabel, latest_turn_status_display: { turn_status: task.status } },
+      }));
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ items, cursor: null }));
       return;
     }
     if (method === "GET" && url === "/backend-api/wham/environments") {
@@ -311,6 +331,7 @@ async function createCloudFixture(scratchRoot: string): Promise<CloudFixture> {
     executedJobs,
     releaseJobExecution: releaseGate,
     sawRunningPoll: () => runningPolled,
+    refuse: (message) => { refusal = message; },
     close: () => new Promise<void>((resolve) => server.close(() => resolve())),
   };
 }
@@ -319,8 +340,10 @@ async function openDesktop(
   port: number,
   caPem: string,
   remoteSessionsSwitch: "on" | "off" | "omitted",
-): Promise<{ app: ElectronApplication; page: Page; home: string; close: () => Promise<void> }> {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-app-896-"));
+  /** The home of an earlier window, to open the app again as after a restart. */
+  earlierHome?: string,
+): Promise<{ app: ElectronApplication; page: Page; home: string; close: (keepHome?: boolean) => Promise<void> }> {
+  const home = earlierHome ?? fs.mkdtempSync(path.join(os.tmpdir(), "ragon-app-896-"));
   const codexHome = path.join(home, ".ragon");
   const askRoot = path.join(codexHome, "ask");
   const { fetcher, website } = projectFolders(home);
@@ -374,9 +397,9 @@ async function openDesktop(
     app,
     page,
     home,
-    close: async () => {
+    close: async (keepHome = false) => {
       await closeApp(app);
-      fs.rmSync(home, { recursive: true, force: true });
+      if (!keepHome) fs.rmSync(home, { recursive: true, force: true });
     },
   };
 }
@@ -461,6 +484,69 @@ test("896 switch on: choose cloud environment and branch in a real desktop windo
     expect(fs.existsSync(path.join(session.home, ".ragon", "worktrees"))).toBe(false);
     expect(received(session.home).filter((m) => m.method === "thread/start" && !m.params?.ephemeral)).toEqual([]);
     expect(received(session.home).filter((m) => m.method === "turn/start")).toEqual([]);
+  } finally {
+    fixture.releaseJobExecution();
+    await session.close();
+    await fixture.close();
+    fs.rmSync(scratchRoot, { recursive: true, force: true });
+  }
+});
+
+test("1162 a started cloud task opens again after New chat and a restart, and a lost primary is named in the view and the menu", async () => {
+  const scratchRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-1162-fixture-"));
+  const fixture = await createCloudFixture(scratchRoot);
+  let session = await openDesktop(fixture.port, fixture.caPem, "on");
+  const view = () => session.page.getByRole("region", { name: "Cloud task" });
+  const status = () => session.page.getByRole("status", { name: "Cloud task status" });
+  const menu = () => session.page.getByRole("menu", { name: "Work in" });
+  const openMenu = () => session.page.locator(".location-chip").click();
+  try {
+    await mode(session.page, "Work");
+    await workIn(session.app, session.page, fixture.localRepo);
+    await openMenu();
+    await expect(menu().getByRole("menuitemradio", { name: "Cloud: Beta Cloud" })).toBeVisible();
+    await expect(menu()).not.toContainText("Cloud tasks");
+    await menu().getByRole("menuitemradio", { name: "Cloud: Beta Cloud" }).click();
+    const composer = session.page.getByRole("textbox", { name: "Message", exact: true });
+    await composer.fill("Keep this task in reach");
+    await composer.press("Enter");
+    await expect(status()).toHaveText(/Pending|Running/);
+
+    // The primary goes away: the view says so, and stops once it is back.
+    fixture.refuse("Cloud tasks are unavailable.");
+    const refresh = session.page.getByRole("status", { name: "Cloud task refresh" });
+    await expect(refresh).toContainText("Could not refresh this task: Cloud tasks are unavailable.");
+    await expect(status()).toHaveText(/Pending|Running/);
+    fixture.refuse(null);
+    await expect(refresh).toHaveCount(0);
+
+    // Another chat drops the view; the location menu brings the task back while it still runs.
+    await view().getByRole("button", { name: "New chat" }).click();
+    await expect(view()).toHaveCount(0);
+    await openMenu();
+    await menu().getByRole("menuitem", { name: "Keep this task in reach" }).click();
+    await expect(view()).toContainText("Cloud: Beta Cloud");
+    await expect(status()).toHaveText(/Pending|Running/);
+    fixture.releaseJobExecution();
+    await expect(status()).toHaveText("Completed", { timeout: 15_000 });
+
+    // The app is closed and opened again.
+    await session.close(true);
+    session = await openDesktop(fixture.port, fixture.caPem, "on", session.home);
+    await mode(session.page, "Work");
+    fixture.refuse("Cloud tasks are unavailable.");
+    await openMenu();
+    await expect(menu().getByRole("status")).toHaveText("Cloud is not available: Cloud tasks are unavailable.");
+    await expect(menu().getByRole("menuitemradio", { name: /^Cloud:/ })).toHaveCount(0);
+    fixture.refuse(null);
+    await openMenu(); // closes it
+    await openMenu();
+    await expect(menu().getByRole("menuitem", { name: "Keep this task in reach" })).toContainText("Beta Cloud · Completed");
+    await expect(menu().getByRole("status")).toHaveCount(0);
+    await menu().getByRole("menuitem", { name: "Keep this task in reach" }).click();
+    await expect(view()).toContainText("Completed in Beta Cloud on main.");
+    await expect(session.page.getByRole("region", { name: "Resulting diff" })).toContainText("+executed in Beta Cloud on main (branch:main)");
+    expect(fixture.executedJobs).toHaveLength(1);
   } finally {
     fixture.releaseJobExecution();
     await session.close();

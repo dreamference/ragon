@@ -55,6 +55,9 @@
   "cloud/task": {
    "ide": "none"
   },
+  "cloud/tasks": {
+   "ide": "none"
+  },
   "config/open": {
    "ide": "none"
   },

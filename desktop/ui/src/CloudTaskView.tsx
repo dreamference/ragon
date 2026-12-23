@@ -112,9 +112,11 @@ export function CloudTaskView(props: {
           <span className="chip location cloud" data-environment-id={task.environmentId}>
             <Icon name="globe" size={12} /> Cloud: {task.environmentLabel}
           </span>
-          <span className="chip cloud-branch" aria-label="Cloud branch">
-            <Icon name="gitFork" size={12} /> {task.branch}
-          </span>
+          {task.branch ? (
+            <span className="chip cloud-branch" aria-label="Cloud branch">
+              <Icon name="gitFork" size={12} /> {task.branch}
+            </span>
+          ) : null}
           <span
             className={`chip cloud-status cloud-status-${task.status}`}
             role="status"
@@ -166,7 +168,7 @@ export function CloudTaskView(props: {
           ))
         ) : running ? (
           <p className="empty small">
-            Running remotely in {task.environmentLabel} on branch {task.branch}…
+            Running remotely in {task.environmentLabel}{task.branch ? ` on branch ${task.branch}` : ""}…
           </p>
         ) : (
           <p className="empty small">The remote task left no message.</p>
