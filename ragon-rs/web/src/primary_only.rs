@@ -22,6 +22,10 @@
 //! A node that is not paired yet (`"unpaired": true` and neither key; FRONTDOOR R4) serves nothing at
 //! all: every request gets one plain line that says how to pair it.
 //!
+//! On a node whose service keeps the pin and the certificate itself (Windows), pairing writes nothing
+//! into this server's home. A server that such a service started also looks in the service's folder:
+//! a pin and a certificate there make it a secondary, whatever its settings say.
+//!
 //! All three are one check in front of every route of the server ([`before_routes`]). The settings and
 //! the certificate are read at each request, so pairing, and leaving the cluster, change a server that
 //! is already running.
@@ -36,8 +40,12 @@ use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderValue, Method, Request, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::Response;
-use ragon_remote_node::cluster_certificate::{self, NODE_FILE, TRUST_FILE};
+use ragon_remote_node::node_account::InstalledNode;
+use ragon_remote_node::primary_only::certified;
+use ragon_remote_node::primary_pin::{self, Pin};
 use serde_json::{Value, json};
+
+use crate::node_sidecars;
 
 /// How long one browse's answer is reused for the requests that follow it (memory only).
 pub const FRESH: Duration = Duration::from_secs(5);
@@ -56,8 +64,39 @@ pub enum Role {
     Unpaired,
 }
 
-/// The role in `<home>/.config/dreamference/node-advertise.json`.
+/// This machine's role: a node that its service paired follows the pinned primary, any other has
+/// the role in `<home>/.config/dreamference/node-advertise.json`.
 pub fn role(home: &Path) -> Role {
+    service_primary().map_or_else(|| settings_role(home), Role::Secondary)
+}
+
+/// The primary's id (empty in a pin from before the id was kept) when the service that started this
+/// server keeps a pin and a certificate; asked for at each request.
+fn service_primary() -> Option<String> {
+    static FOLDER: OnceLock<Option<PathBuf>> = OnceLock::new();
+    let folder = FOLDER.get_or_init(service_folder).as_ref()?;
+    let pin = Pin::read(&primary_pin::path(folder))?;
+    certified(folder).then_some(pin.primary)
+}
+
+/// The state folder of the service that started this server; None for a server that no supervisor
+/// started. It is in the folder the supervisor names to its sidecars.
+fn service_folder() -> Option<PathBuf> {
+    let root = node_sidecars::node_dir_from(std::env::var_os(node_sidecars::NODE_DIR_VAR))?;
+    let installed = InstalledNode::find().unwrap_or_else(|reason| {
+        eprintln!("ragon web: the node's service was not found, so its folder is taken for {}: {reason}", root.join("node").display());
+        None
+    });
+    Some(state_folder(&root, installed.map(|node| node.state)))
+}
+
+/// The installed service's folder when it is the one in `root`, whatever its name; else the folder a
+/// service has there by default.
+fn state_folder(root: &Path, installed: Option<PathBuf>) -> PathBuf {
+    installed.filter(|state| state.parent() == Some(root)).unwrap_or_else(|| root.join("node"))
+}
+
+fn settings_role(home: &Path) -> Role {
     let Ok(bytes) = std::fs::read(home.join(".config/dreamference/node-advertise.json")) else {
         return Role::Single;
     };
@@ -83,9 +122,11 @@ pub fn role(home: &Path) -> Role {
 /// certificate is here. The same rule as `NodePrimaryOnly.on` (dreamference/node/node_primary_only.py).
 /// A node paired before 0.9.12 has no certificate and stays as it was until it gets one (R57).
 pub fn only_primary(home: &Path) -> Option<String> {
-    let Role::Secondary(primary) = role(home) else { return None };
-    let folder = cluster_certificate::directory(home);
-    [NODE_FILE, TRUST_FILE].iter().all(|name| folder.join(name).is_file()).then_some(primary)
+    if let Some(primary) = service_primary() {
+        return Some(primary);
+    }
+    let Role::Secondary(primary) = settings_role(home) else { return None };
+    certified(home).then_some(primary)
 }
 
 /// What an unpaired node says, in the words of `dreamference/node/unpaired_node.py`.
@@ -344,6 +385,7 @@ pub fn kept(path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ragon_remote_node::cluster_certificate::{self, NODE_FILE, TRUST_FILE};
 
     fn home_with(text: Option<&str>) -> tempfile::TempDir {
         let home = tempfile::tempdir().unwrap();
@@ -353,6 +395,14 @@ mod tests {
             std::fs::write(dir.join("node-advertise.json"), text).unwrap();
         }
         home
+    }
+
+    #[test]
+    fn the_services_folder_is_found_whatever_its_name() {
+        let root = Path::new("/srv/ragon");
+        assert_eq!(state_folder(root, Some(root.join("other-node"))), root.join("other-node"));
+        assert_eq!(state_folder(root, None), root.join("node"));
+        assert_eq!(state_folder(root, Some("/elsewhere/node".into())), root.join("node"), "not the service that started this server");
     }
 
     #[test]

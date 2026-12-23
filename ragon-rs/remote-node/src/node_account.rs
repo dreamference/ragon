@@ -6,7 +6,7 @@
 //! authorize`, `ragon node request` and `ragon node serve-job` need of them goes to it over a local
 //! socket, or on Windows a named pipe ([`ServiceNode`]). The key never leaves the service's
 //! account. A node whose service runs as the paired account needs none of this; [`NodeFiles`] is
-//! either.
+//! either. [`InstalledNode`] says which service it is and where it keeps them, whatever its name.
 //!
 //! One request is one line, a word and what came on standard input ([`encode`]); the answer is one
 //! line with the exit code and what the caller prints on standard output and on standard error.
@@ -34,7 +34,9 @@ use ragon_supervisor::job_socket::{current_uid, peer_uid};
 use ragon_supervisor::json::{self, Value};
 use ragon_supervisor::line_word::{decode, encode};
 
-use crate::cluster_certificate::{ClusterNode, MAX_BYTES, OPERATIONS, READ_OPERATION};
+use crate::cluster_certificate::{ClusterNode, MAX_BYTES, NODE_FILE, OPERATIONS, PENDING_KEY, READ_OPERATION, TRUST_FILE, directory};
+use crate::pairing_request::CERTIFICATE_COMES;
+use crate::primary_only::certified;
 use crate::primary_pin::{self, Pin};
 
 /// The socket in the service's state folder.
@@ -48,6 +50,10 @@ const UNFOLLOW: &str = "unfollow";
 const FOLLOWS: &str = "follows";
 /// Whether the node may follow the primary whose key this is.
 const ADMISSIBLE: &str = "admissible";
+/// Ends the pairing with the primary that is removing the node ([`primary_pin::leave`]).
+const LEAVE: &str = "leave";
+/// Takes in the pairing that the asking account kept itself ([`ServiceNode::take_over`]).
+const TAKE_OVER: &str = "take-over";
 /// What [`FOLLOW`] answers when the node had no pin before.
 const NEW: &str = "new";
 /// [`encode`] makes three characters of one at most.
@@ -189,6 +195,8 @@ impl NodeKeeper {
             FOLLOW => primary_pin::follow(&pin, input, id.as_deref()).map(|new| if new { NEW.to_string() } else { String::new() }),
             UNFOLLOW => primary_pin::unfollow(&pin, input, id.as_deref()).map(|()| String::new()),
             FOLLOWS => Ok(follows(&pin).map(|primary| format!("={primary}")).unwrap_or_default()),
+            LEAVE => primary_pin::leave(&pin).map(|()| String::new()),
+            TAKE_OVER => self.take_over(&pin, input, id),
             ADMISSIBLE => primary_pin::admissible(&pin, input, id.as_deref()).map(|pin| pin.primary),
             _ => {
                 let (mut out, mut err) = (Vec::new(), Vec::new());
@@ -198,6 +206,23 @@ impl NodeKeeper {
             }
         };
         done.map_or_else(|error| (1, String::new(), error), |out| (0, out, String::new()))
+    }
+}
+
+impl NodeKeeper {
+    /// Takes in the pin and the certificate that the paired account kept itself, when this service
+    /// has no pin. The account could pin any primary then, so it decides nothing more by this. What
+    /// is printed: why the certificate was refused; the primary sends another one.
+    fn take_over(&self, pin: &Path, input: &str, id: Option<String>) -> Result<String, String> {
+        let sent = json::parse(input)?;
+        let field = |name: &str| sent.get(name).and_then(Value::as_str).unwrap_or_default();
+        let mut said = String::new();
+        primary_pin::take_over(pin, field("pin"), id.as_deref(), || {
+            if !field("own").is_empty() {
+                said = ClusterNode::new(&self.home, id.clone()).take_over(field("own"), field("trust")).err().unwrap_or_default();
+            }
+        })?;
+        Ok(said)
     }
 }
 
@@ -218,6 +243,158 @@ pub fn paired_accounts() -> io::Result<Vec<String>> {
     let machine = std::env::var("COMPUTERNAME").unwrap_or_default();
     let paired = ragon_supervisor::sidecar_run::account_sid(&format!(r"{machine}\{PAIRED_ACCOUNT}")).ok();
     Ok([own].into_iter().chain(paired).collect())
+}
+
+/// The installed node on this machine whose service has an account of its own.
+#[derive(Clone, Debug)]
+pub struct InstalledNode {
+    /// How the paired account asks the service.
+    pub service: ServiceNode,
+    /// The service's state folder, which holds the key, the certificate and the pin.
+    pub state: PathBuf,
+}
+
+impl InstalledNode {
+    /// Looks it up in what the system starts, whatever its `--name` and `--state-dir`. None when
+    /// there is none, and on a system whose node runs as the paired account.
+    ///
+    /// # Errors
+    /// It cannot be found out, or two nodes are installed.
+    pub fn find() -> Result<Option<InstalledNode>, String> {
+        #[cfg(target_os = "macos")]
+        return InstalledNode::in_plists(Path::new(ragon_supervisor::macos_launchd::DAEMONS_DIR));
+        #[cfg(windows)]
+        return Ok(among(&services::command_lines()?)?.map(|(name, state)| InstalledNode { service: ServiceNode::new(&name), state }));
+        #[cfg(not(any(target_os = "macos", windows)))]
+        Ok(None)
+    }
+
+    /// The node among the services of a Mac, whose files are in `daemons`.
+    ///
+    /// # Errors
+    /// As [`InstalledNode::find`].
+    #[cfg(unix)]
+    pub fn in_plists(daemons: &Path) -> Result<Option<InstalledNode>, String> {
+        let state = ragon_supervisor::macos_launchd::daemon_state_dir(daemons)?;
+        Ok(state.map(|state| InstalledNode { service: ServiceNode::new(&state), state }))
+    }
+}
+
+/// The node among Windows services (name, command line): the name and state folder of the one that
+/// `server install` made.
+#[cfg(any(windows, test))]
+fn among(services: &[(String, String)]) -> Result<Option<(String, PathBuf)>, String> {
+    let mut found: Option<(String, PathBuf)> = None;
+    for (name, line) in services {
+        let words = split_windows(line);
+        let Some(at) = words.windows(3).position(|three| three == ["server", "run", "--service"]) else { continue };
+        let state = ragon_supervisor::cli::parse(&words[at + 1..]).map_err(|error| format!("the service {name}: {error}"))?.state_dir;
+        if let Some((other, _)) = &found {
+            return Err(format!("two nodes are installed on this PC, the services {other} and {name}; keep one"));
+        }
+        found = Some((name.clone(), state));
+    }
+    Ok(found)
+}
+
+/// The words of a Windows command line, as `CommandLineToArgvW` reads what
+/// `ragon_supervisor::cli::quote_windows_arg` wrote.
+#[cfg(any(windows, test))]
+fn split_windows(line: &str) -> Vec<String> {
+    let (mut words, mut word, mut quoted, mut slashes) = (Vec::new(), None::<String>, false, 0);
+    for c in line.chars() {
+        if c == '\\' {
+            slashes += 1;
+            continue;
+        }
+        let before = std::mem::take(&mut slashes);
+        if before > 0 {
+            // Before a quote, two are one.
+            word.get_or_insert_default().push_str(&"\\".repeat(if c == '"' { before / 2 } else { before }));
+        }
+        match c {
+            '"' if before % 2 == 1 => word.get_or_insert_default().push('"'),
+            '"' => {
+                quoted = !quoted;
+                word.get_or_insert_default();
+            }
+            ' ' | '\t' if !quoted => words.extend(word.take()),
+            _ => word.get_or_insert_default().push(c),
+        }
+    }
+    if slashes > 0 {
+        word.get_or_insert_default().push_str(&"\\".repeat(slashes));
+    }
+    words.extend(word);
+    words
+}
+
+/// The command lines of the installed services, from the registry: every account may read them
+/// there, while the service manager lists its services to nobody who came over SSH.
+#[cfg(windows)]
+mod services {
+    use std::ffi::c_void;
+    use std::ptr::{null, null_mut};
+
+    type Key = isize;
+    const LOCAL_MACHINE: Key = 0x8000_0002_u32 as i32 as Key;
+    const READ: u32 = 0x0002_0019;
+    /// A plain or an expandable text, given as it is written.
+    const TEXT: u32 = 0x1000_0000 | 0x2 | 0x4;
+    const DONE: i32 = 0;
+    const NO_MORE: i32 = 259;
+    const NAME_MAX: usize = 256;
+    /// Characters of the longest command line Windows takes.
+    const LINE_MAX: usize = 32_768;
+
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn RegOpenKeyExW(key: Key, path: *const u16, options: u32, access: u32, opened: *mut Key) -> i32;
+        fn RegEnumKeyExW(key: Key, index: u32, name: *mut u16, length: *mut u32, reserved: *const u32, class: *mut u16, class_length: *mut u32, written: *mut c_void) -> i32;
+        fn RegGetValueW(key: Key, path: *const u16, value: *const u16, flags: u32, kind: *mut u32, data: *mut c_void, size: *mut u32) -> i32;
+        fn RegCloseKey(key: Key) -> i32;
+    }
+
+    fn wide(text: &str) -> Vec<u16> {
+        text.encode_utf16().chain([0]).collect()
+    }
+
+    /// (name, command line) of each service that has one this account may read.
+    pub fn command_lines() -> Result<Vec<(String, String)>, String> {
+        let failed = |code: i32| format!("the installed services cannot be read: {}", std::io::Error::from_raw_os_error(code));
+        let (path, value) = (wide(r"SYSTEM\CurrentControlSet\Services"), wide("ImagePath"));
+        let mut services: Key = 0;
+        // SAFETY: the path ends in a NUL; the key is written before it is used and closed once.
+        let opened = unsafe { RegOpenKeyExW(LOCAL_MACHINE, path.as_ptr(), 0, READ, &mut services) };
+        if opened != DONE {
+            return Err(failed(opened));
+        }
+        let (mut lines, mut line) = (Vec::new(), vec![0u16; LINE_MAX]);
+        let ended = (0u32..).find_map(|index| {
+            let mut name = [0u16; NAME_MAX];
+            let (mut length, mut size) = (NAME_MAX as u32, (LINE_MAX * 2) as u32);
+            // SAFETY: each buffer lives through the call, which gets its true size and keeps to it;
+            // the name ends in a NUL.
+            let read = unsafe {
+                let listed = RegEnumKeyExW(services, index, name.as_mut_ptr(), &mut length, null(), null_mut(), null_mut(), null_mut());
+                if listed != DONE {
+                    return Some(listed);
+                }
+                RegGetValueW(services, name.as_ptr(), value.as_ptr(), TEXT, null_mut(), line.as_mut_ptr().cast(), &mut size)
+            };
+            if read == DONE {
+                let text = String::from_utf16_lossy(&line[..size as usize / 2]);
+                lines.push((String::from_utf16_lossy(&name[..length as usize]), text.trim_end_matches('\0').to_string()));
+            }
+            None
+        });
+        // SAFETY: opened above.
+        unsafe { RegCloseKey(services) };
+        match ended {
+            Some(NO_MORE) => Ok(lines),
+            other => Err(failed(other.unwrap_or_default())),
+        }
+    }
 }
 
 /// The paired account's side: the node whose files the service keeps.
@@ -280,6 +457,32 @@ impl ServiceNode {
                 let _ = self.ask(UNFOLLOW, public_key);
             }
         })
+    }
+
+    /// Hands the service the pairing that this account, whose home is `home`, kept itself before
+    /// the service did: the pin, when it names its primary, and the key with its certificate. The
+    /// service takes them only while it has no pin; either way nothing of them stays here, so a
+    /// pairing that ended does not come back. Returns why the certificate was not taken, if so.
+    ///
+    /// # Errors
+    /// The service did not take the pairing, and it stays here; or it could not be deleted here.
+    pub fn take_over(&self, home: &Path) -> Result<String, String> {
+        let (pin, folder) = (primary_pin::path(home), directory(home));
+        if follows(&pin).is_none_or(|primary| primary.is_empty()) {
+            return Ok(String::new());
+        }
+        let read = |path: &Path| fs::read_to_string(path).unwrap_or_default();
+        let fields = [("pin", read(&pin)), ("own", read(&folder.join(NODE_FILE))), ("trust", read(&folder.join(TRUST_FILE)))];
+        let sent = Value::Object(fields.into_iter().map(|(name, text)| (name.to_string(), Value::str(text))).collect());
+        let said = self.said(TAKE_OVER, &sent.to_json())?;
+        // The pin last: while it is here, the next call goes on.
+        for file in [folder.join(NODE_FILE), folder.join(PENDING_KEY), pin] {
+            match fs::remove_file(&file) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(format!("could not delete {}: {error}", file.display())),
+                _ => {}
+            }
+        }
+        Ok(said)
     }
 
     /// What the service answers, when it does what it is asked.
@@ -374,6 +577,32 @@ impl NodeFiles {
         }
     }
 
+    /// Whether this node holds its cluster's certificate. Without it the primary does not reach it,
+    /// and its ports stay open to the network.
+    ///
+    /// # Errors
+    /// The service does not say.
+    pub fn certified(&self) -> Result<bool, String> {
+        match self {
+            NodeFiles::Own(home, _) => Ok(certified(home)),
+            NodeFiles::Service(service) => {
+                let held = json::parse(&service.said(READ_OPERATION, "")?)?;
+                Ok(held.get("certificate").and_then(Value::as_str).is_some_and(|certificate| !certificate.is_empty()))
+            }
+        }
+    }
+
+    /// Ends the pairing with the primary that is removing this node ([`primary_pin::leave`]).
+    ///
+    /// # Errors
+    /// The pin could not be deleted, or the service does not answer.
+    pub fn leave(&self) -> Result<(), String> {
+        match self {
+            NodeFiles::Own(home, _) => primary_pin::leave(&primary_pin::path(home)),
+            NodeFiles::Service(service) => service.said(LEAVE, "").map(|_| ()),
+        }
+    }
+
     /// The primary whose pairing key this is, when this node may follow it
     /// ([`primary_pin::admissible`]).
     ///
@@ -408,7 +637,7 @@ impl NodeFiles {
     pub fn install_paired(&self, certificate: &str, trust: &str) -> Result<(), String> {
         match self {
             NodeFiles::Own(home, id) => NodeFiles::own(home, id).install_paired(certificate, trust),
-            NodeFiles::Service(_) => Err("the node's service takes it from the primary only, which sends it within a day; at once with: ragon-admin node certificates --renew (on the primary)".into()),
+            NodeFiles::Service(_) => Err(format!("the node's service takes it from the primary only; {CERTIFICATE_COMES}")),
         }
     }
 }
@@ -475,6 +704,52 @@ mod files_tests {
         assert!(ask(format!("{FOLLOW} {}\n", encode("ssh-ed25519 AAAA somebody"))).starts_with("1 "));
         assert!(!ask("delete-everything \n".into()).starts_with("0 "));
         fs::remove_dir_all(home).unwrap();
+    }
+
+    /// As `server install` registers the service.
+    fn service_line(name: &str, state: &str) -> String {
+        let run = ["run", "--service", "--name", name, "--state-dir", state, "--", r"C:\x y\ragon-serve.exe", "--state-dir", "no"];
+        let opts = ragon_supervisor::cli::parse(&run.map(String::from)).unwrap();
+        let words = ragon_supervisor::cli::run_args(&opts, true);
+        let words = std::iter::once(r"C:\Program Files\Ragon\ragon.exe".to_string()).chain(words);
+        words.map(|word| ragon_supervisor::cli::quote_windows_arg(&word)).collect::<Vec<_>>().join(" ")
+    }
+
+    #[test]
+    fn the_installed_service_is_found_by_what_it_runs_whatever_its_name() {
+        let other = |name: &str, line: &str| (name.to_string(), line.to_string());
+        let others = [
+            other("EventLog", r"%SystemRoot%\System32\svchost.exe -k LocalServiceNetworkRestricted -p"),
+            other("db", r#""C:\db\db.exe" server run --config C:\db"#),
+        ];
+        assert_eq!(among(&others), Ok(None));
+        let node = |name: &str, state: &str| (name.to_string(), service_line(name, state));
+        for (name, state) in [("ragon-node", r"C:\ProgramData\Ragon\node"), ("custom-node", r"D:\my nodes\one\")] {
+            let services = [&others[..], &[node(name, state)]].concat();
+            assert_eq!(among(&services), Ok(Some((name.to_string(), PathBuf::from(state)))));
+        }
+        let two = [node("ragon-node", r"C:\a"), node("custom-node", r"C:\b")];
+        assert!(among(&two).is_err_and(|reason| reason.contains("ragon-node") && reason.contains("custom-node")));
+        let newer = [other("ragon-node", "ragon.exe server run --service --unheard-of")];
+        assert!(among(&newer).is_err(), "never the login account instead");
+    }
+
+    #[test]
+    fn a_windows_command_line_is_split_as_it_was_quoted() {
+        let words = ["plain", "", "two words", r"C:\end\", r"C:\an end\", r#"a "quoted" word"#, r#"slash\"quote"#, r"\\host\share", "tab\there"];
+        let line = words.map(ragon_supervisor::cli::quote_windows_arg).join(" ");
+        assert_eq!(split_windows(&line), words);
+        assert_eq!(split_windows("  a   b  "), ["a", "b"]);
+    }
+
+    /// Needs no administrator: any account may read them.
+    #[cfg(windows)]
+    #[test]
+    fn the_command_lines_of_this_pcs_services_are_read() {
+        let services = services::command_lines().unwrap();
+        let log = services.iter().find(|(name, _)| name.eq_ignore_ascii_case("EventLog")).expect("every Windows has it");
+        assert!(log.1.to_ascii_lowercase().contains("svchost.exe"), "{log:?}");
+        assert_eq!(InstalledNode::find().unwrap().is_some(), services.iter().any(|(_, line)| line.contains("server run --service")));
     }
 
     struct Both(io::Cursor<Vec<u8>>, Vec<u8>);

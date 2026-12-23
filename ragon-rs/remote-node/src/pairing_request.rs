@@ -37,6 +37,8 @@ const CANCELLED: &str = "Pairing request cancelled.";
 const NOT_CANCELLED: &str = "Stopped waiting. The primary did not confirm cancellation.";
 const UNREADABLE: &str = "Could not read the pairing request. Any pending request will expire on the primary.";
 const RUN_AGAIN: &str = "run `ragon node request` again to finish it.";
+/// How a node that has a primary gets its certificate.
+pub(crate) const CERTIFICATE_COMES: &str = "the primary sends one within a day; at once with: ragon-admin node certificates --renew (on the primary)";
 const STOPPED: i32 = 130;
 
 /// A primary that advertises itself on this network.
@@ -241,11 +243,13 @@ pub struct Flow<'a> {
     console: Console<'a>,
     poll: Duration,
     pending_ttl: Duration,
+    /// Why this node did not take the certificate that a finished pairing gave it.
+    declined: Option<String>,
 }
 
 impl<'a> Flow<'a> {
     pub fn new(node: &'a dyn ThisNode, console: Console<'a>) -> Flow<'a> {
-        Flow { node, files: node.files(), console, poll: POLL, pending_ttl: PENDING_TTL }
+        Flow { node, files: node.files(), console, poll: POLL, pending_ttl: PENDING_TTL, declined: None }
     }
 
     fn files(&self) -> Result<&NodeFiles, String> {
@@ -496,6 +500,9 @@ impl<'a> Flow<'a> {
     /// The primary keeps the request no longer: this node joined earlier, or it expired.
     fn over(&mut self, link: &dyn Wire, record: Record) -> Option<i32> {
         if self.follows().is_ok_and(|primary| primary.as_ref() == Some(&record.primary_id)) {
+            if let Some(reason) = self.uncertified() {
+                return Some(self.console.said(&not_complete(&record, &reason), 1));
+            }
             Record::clear(self.node.home());
             return Some(self.console.said(&joined(&record), 0));
         }
@@ -528,7 +535,10 @@ impl<'a> Flow<'a> {
     fn finish(&mut self, link: &dyn Wire, mut record: Record, quiet: bool) -> i32 {
         let mut last: LastAnswer = None;
         let (message, code) = match self.complete(link, &mut record, &mut last) {
-            Ok(true) => (joined(&record), 0),
+            Ok(true) => match self.declined.take() {
+                None => (joined(&record), 0),
+                Some(reason) => (not_complete(&record, &reason), 1),
+            },
             Ok(false) => (unfinished(last, &record), 1),
             Err(Fault::Stopped) => (format!("\nStopped. The approval stands: {RUN_AGAIN}"), STOPPED),
             Err(fault) => (format!("The pairing is not finished ({}). Please {RUN_AGAIN}", printable(&fault.to_string())), 1),
@@ -588,6 +598,7 @@ impl<'a> Flow<'a> {
         if key.split_whitespace().count() < 3 || admissible.as_ref() != Ok(&record.primary_id) {
             return Ok(false);
         }
+        let earlier = text(&answer, "status") == COMPLETED;
         if text(&answer, "status") == APPROVED {
             let Ok(tag) = self.node.key_tag(&key) else { return Ok(false) };
             record.probe_tag = format!("{PROBE_PREFIX}{tag}");
@@ -613,12 +624,23 @@ impl<'a> Flow<'a> {
         if self.files().and_then(|files| files.keep(&key, || self.node.promote(&key))).is_err() {
             return Ok(false);
         }
-        self.install_certificate(&answer);
+        // An answer from an earlier run brought the certificate; this one brings none.
+        self.declined = if earlier { self.uncertified() } else { self.install_certificate(&answer) };
         Ok(true)
     }
 
-    /// Installs the certificate that came with the answer; the pairing stands without one.
-    fn install_certificate(&mut self, answer: &Value) {
+    /// Why this node, which follows its primary, is not its member yet; None when it is.
+    fn uncertified(&self) -> Option<String> {
+        match self.files().and_then(|files| files.certified()) {
+            Ok(true) => None,
+            Ok(false) => Some(format!("it holds no cluster certificate; {CERTIFICATE_COMES}")),
+            Err(reason) => Some(reason),
+        }
+    }
+
+    /// Installs the certificate that came with the answer. Returns why this node did not take it;
+    /// an answer without one is no fault of the node, and the pairing stands.
+    fn install_certificate(&mut self, answer: &Value) -> Option<String> {
         let warning = text(answer, "warning");
         if !warning.is_empty() {
             self.console.say(&format!("Paired, but on the primary: {}", printable(warning)));
@@ -626,9 +648,9 @@ impl<'a> Flow<'a> {
         let (certificate, trust) = (text(answer, "certificate"), text(answer, "trust"));
         if certificate.is_empty() || trust.is_empty() {
             self.console.say("Paired without a cluster certificate; the primary tries again every day.");
-        } else if let Err(reason) = self.files().and_then(|files| files.install_paired(certificate, trust)) {
-            self.console.say(&format!("The cluster certificate was not installed: {reason}"));
+            return None;
         }
+        self.files().and_then(|files| files.install_paired(certificate, trust)).err()
     }
 }
 
@@ -654,6 +676,16 @@ fn receipt() -> Option<String> {
 
 fn joined(record: &Record) -> String {
     format!("This machine is now a member. Its primary is {}.", printable(&record.address))
+}
+
+/// The primary counts this machine as its node, which has no certificate to serve it with.
+fn not_complete(record: &Record, reason: &str) -> String {
+    format!(
+        "The pairing is not complete. This machine follows {}, but its cluster certificate is not installed: {}. \
+         Until it is, the primary cannot use this machine, and its ports stay open to the network. Then {RUN_AGAIN}",
+        printable(&record.address),
+        printable(reason)
+    )
 }
 
 /// Names what failed and how to go on, from the last answer of the primary.

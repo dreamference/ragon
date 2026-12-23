@@ -65,6 +65,8 @@ struct Node {
     log: PathBuf,
     child: Option<Child>,
     port: u16,
+    /// The folder of the supervisor that starts this server, if one does.
+    node_dir: Option<PathBuf>,
 }
 
 impl Drop for Node {
@@ -85,7 +87,7 @@ impl Node {
             std::fs::write(home.join(".config/dreamference/node-advertise.json"), text).unwrap();
         }
         let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        Node { log: dir.join(format!("{name}.log")), home, child: None, port }
+        Node { log: dir.join(format!("{name}.log")), home, child: None, port, node_dir: None }
     }
 
     fn command(&self, args: &str, pages: &str) -> Command {
@@ -99,6 +101,9 @@ impl Node {
             .env("USERPROFILE", &self.home)
             .env_remove("RAGON_NODE_DIR")
             .stdin(Stdio::null());
+        if let Some(dir) = &self.node_dir {
+            command.env("RAGON_NODE_DIR", dir);
+        }
         command
     }
 
@@ -447,6 +452,50 @@ async fn a_node_with_the_clusters_certificate_refuses_every_other_machine_signed
     std::fs::remove_file(cluster_certificate::directory(&home).join(NODE_FILE)).unwrap();
     std::fs::write(home.join(".config/dreamference/node-advertise.json"), r#"{"advertise": true}"#).unwrap();
     assert_eq!(call("GET", "/api/airgapped", "192.0.2.9", &signed_in).await.0, StatusCode::OK, "it left the cluster");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A Windows node: its service keeps the pin and the certificate, and pairing changes nothing in the
+/// home of the web server, whose settings name no primary.
+#[test]
+fn a_node_that_its_service_paired_is_closed_too() {
+    use ragon_remote_node::primary_pin;
+    let dir = scratch("service");
+    let mut node = Node::new(&dir, "web", Some(r#"{"advertise": true, "web": true}"#));
+    let state = dir.join("node");
+    let (pin, folder) = (primary_pin::path(&state), cluster_certificate::directory(&state));
+    std::fs::create_dir_all(pin.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(&folder).unwrap();
+    node.node_dir = Some(dir.clone());
+    node.serve("");
+    node.wait_serving();
+    let open = |node: &Node| assert_eq!(request(node.port, "GET", "/").status, 401, "it shows its sign-in page");
+    open(&node);
+    std::fs::write(&pin, format!("Primary-Node: {PRIMARY_ID}\nkey")).unwrap();
+    open(&node);
+    std::fs::write(folder.join(TRUST_FILE), "x").unwrap();
+    std::fs::write(folder.join(NODE_FILE), "x").unwrap();
+    let closed = |node: &Node| {
+        for (method, path) in [("GET", "/"), ("GET", "/api/threads"), ("POST", "/login")] {
+            let answer = request(node.port, method, path);
+            assert!(answer.status == 403 && answer.body.contains("primary_only") && answer.body.contains("node-7c1e0c7a"), "{method} {path}: {} {}", answer.status, answer.body);
+        }
+        let page = request_with(node.port, "GET", "/", &format!("Accept: {PAGE}\r\n"));
+        assert!(page.status == 503 && page.body.contains("node-7c1e0c7a"), "{}", page.body);
+    };
+    closed(&node);
+    // The primary removed the node.
+    std::fs::remove_file(folder.join(NODE_FILE)).unwrap();
+    open(&node);
+    drop(node);
+
+    std::fs::write(folder.join(NODE_FILE), "x").unwrap();
+    let mut later = Node::new(&dir, "web", None);
+    later.node_dir = Some(dir.clone());
+    later.serve("");
+    later.wait_serving();
+    closed(&later);
+    drop(later);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

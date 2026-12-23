@@ -211,6 +211,10 @@ the node installer offers it at the end. To run it yourself:
 - **Windows:** the primary logs in as the account `RagonJob`, so that account makes the request. The
   command asks for its password: `runas /user:RagonJob "cmd /k ragon node request --switched-on"`.
 
+When the node runs as an installed service, the command can end with "The pairing is not complete": the
+service takes its certificate only from the primary, which sends it within a day. To send it at once, run
+`ragon-admin node certificates --renew` on the primary, then `ragon node request` again on the node.
+
 The installer can also switch SSH on for you, which the pairing needs. It asks first, and the answer is no
 unless you agree; saying no leaves your SSH settings as they are.
 

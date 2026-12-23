@@ -16,7 +16,7 @@ use std::process::Stdio;
 use base64::Engine;
 use hmac::Mac;
 use ragon_remote_node::cluster_certificate;
-use ragon_remote_node::node_account::NodeFiles;
+use ragon_remote_node::node_account::{InstalledNode, NodeFiles};
 use sha2::Digest;
 use sha2::Sha256;
 
@@ -235,6 +235,18 @@ fn report_unpair(path: &Path, tag: &str) -> i32 {
 
 /// Unpairs and answers as node_serve.py does; a failed write is never taken for a missing key.
 pub(crate) fn answer_unpair(path: &Path, tag: &str, out: &mut dyn std::io::Write, err: &mut dyn std::io::Write) -> i32 {
+    unpair(path, tag, node_files, out, err)
+}
+
+/// [`answer_unpair`], where `files` finds the node's pin. When the primary it names is removing this
+/// node, the pin goes first: after the key nothing could be asked for again. A staged key pinned
+/// nothing. A service that is not running keeps the pin, and holds up nobody else's key.
+fn unpair(path: &Path, tag: &str, files: impl FnOnce() -> Result<NodeFiles, String>, out: &mut dyn std::io::Write, err: &mut dyn std::io::Write) -> i32 {
+    if !tag.starts_with(PROBE_PREFIX)
+        && let Err(reason) = files().and_then(|files| files.leave())
+    {
+        let _ = writeln!(err, "The pin of this node's primary was not looked at: {reason}");
+    }
     match unauthorize(path, tag) {
         Ok(true) => {
             let _ = writeln!(out, "unpaired");
@@ -701,32 +713,26 @@ fn serve_info() -> i32 {
     }
 }
 
-/// The installed Mac node, whose service keeps the certificate and the pin; None for a node whose
-/// service runs as the account that is paired. Its plist says where it keeps its files.
-#[cfg(any(target_os = "macos", all(test, unix)))]
-fn service_node(daemons: &Path) -> Result<Option<ragon_remote_node::node_account::ServiceNode>, String> {
-    let state = ragon_supervisor::macos_launchd::daemon_state_dir(daemons)?;
-    Ok(state.map(|state| ragon_remote_node::node_account::ServiceNode::new(&state)))
-}
-
 /// The key, certificate and pin of the node this account pairs: with the installed service, when that
 /// has an account of its own, else in this account's home. A service that cannot be looked up is an
 /// error, never the home instead: what is written there is read by nobody.
+///
+/// A Windows node paired before its service kept these files has them in the profile of the paired
+/// account, which alone can read them: the first of its commands hands them over.
 pub(crate) fn node_files() -> Result<NodeFiles, String> {
-    #[cfg(target_os = "macos")]
-    let service = service_node(Path::new(ragon_supervisor::macos_launchd::DAEMONS_DIR))?;
-    #[cfg(windows)]
-    let service = {
-        use ragon_supervisor::{cli::DEFAULT_SERVICE_NAME, windows_service::query};
-        let installed = query(DEFAULT_SERVICE_NAME).map_err(|error| error.to_string())?;
-        installed.map(|_| ragon_remote_node::node_account::ServiceNode::new(DEFAULT_SERVICE_NAME))
+    let Some(InstalledNode { service, .. }) = InstalledNode::find()? else {
+        return home().map(|home| NodeFiles::Own(home, own_node_id())).ok_or_else(|| "no profile directory".into());
     };
-    #[cfg(not(any(target_os = "macos", windows)))]
-    let service = None;
-    match service {
-        Some(service) => Ok(NodeFiles::Service(service)),
-        None => home().map(|home| NodeFiles::Own(home, own_node_id())).ok_or_else(|| "no profile directory".into()),
+    if cfg!(windows)
+        && let Some(home) = home()
+    {
+        match service.take_over(&home) {
+            Ok(said) if said.is_empty() => {}
+            Ok(refused) => eprintln!("The earlier cluster certificate was not taken over; the primary sends another: {refused}"),
+            Err(reason) => eprintln!("The earlier pairing was not taken over: {reason}"),
+        }
     }
+    Ok(NodeFiles::Service(service))
 }
 
 fn serve_certificate(operation: &str) -> i32 {
@@ -1012,18 +1018,18 @@ mod tests {
         // Short: a socket's address has room for about 100 characters.
         let state = Path::new("/tmp").join(format!("ragon-own-{}", std::process::id()));
         std::fs::create_dir_all(&state).unwrap();
-        assert!(service_node(&daemons).unwrap().is_none(), "nothing is installed");
+        assert!(InstalledNode::in_plists(&daemons).unwrap().is_none(), "nothing is installed");
         let words = ["server", "run", "--name", "my-node", "--state-dir", state.to_str().unwrap(), "--", "/x/ragon-serve"];
         let words = words.map(String::from);
         let job = Daemon::new("my-node", words.to_vec(), state.to_str().unwrap());
         std::fs::write(daemons.join(format!("{}.plist", label_for("my-node"))), plist(&job)).unwrap();
         let opts = ragon_supervisor::cli::parse(&words[1..]).unwrap();
         crate::node_link::keep_for_paired_account(Path::new(NODE_HOME), &opts);
-        let service = service_node(&daemons).unwrap().expect("the installed service");
+        let service = InstalledNode::in_plists(&daemons).unwrap().expect("the installed service").service;
         assert_eq!(service.serve("certificate-read", &mut std::io::empty(), &mut Vec::new(), &mut Vec::new()), 0);
         assert!(cluster_certificate::directory(&state).join("node.key").is_file());
         std::fs::write(daemons.join("ai.dreamference.my-node.plist"), "bplist00").unwrap();
-        assert!(service_node(&daemons).is_err_and(|reason| reason.contains("my-node.plist")), "never the login account instead");
+        assert!(InstalledNode::in_plists(&daemons).is_err_and(|reason| reason.contains("my-node.plist")), "never the login account instead");
         for folder in [daemons, state] {
             std::fs::remove_dir_all(folder).unwrap();
         }
@@ -1070,6 +1076,42 @@ mod tests {
         assert!(unauthorize(&path, &key_tag(KEY).unwrap()).unwrap());
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(!text.contains("AAAAfirst") && text.contains("AAAAsecond"));
+    }
+
+    /// The primary took the certificate back before it asks for its key's removal.
+    #[test]
+    fn only_a_primary_that_removes_this_node_takes_its_pin_along() {
+        use ragon_remote_node::primary_pin;
+        let home = dir("unpair-pin");
+        let (path, pin) = (authorized_keys_path(&home), primary_pin::path(&home));
+        std::fs::create_dir_all(pin.parent().unwrap()).unwrap();
+        std::fs::write(&pin, "Primary-Node: primary-p\nkey").unwrap();
+        let asked = |tag: &str, files: Result<NodeFiles, String>| {
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let code = unpair(&path, tag, || files, &mut out, &mut err);
+            (code, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
+        };
+        let own = || Ok(NodeFiles::Own(home.clone(), None));
+        let laptop = "ssh-ed25519 AAAAlaptop b";
+        let (tag, unpaired) = (key_tag(KEY).unwrap(), (0, "unpaired\n".to_string(), String::new()));
+
+        authorize(&path, laptop, &command).unwrap();
+        assert_eq!(asked(&key_tag(laptop).unwrap(), own()), unpaired);
+        assert!(pin.exists(), "a laptop that only ran jobs here");
+
+        std::fs::write(pin.with_extension("withdrawn"), "").unwrap();
+        stage(&path, KEY).unwrap();
+        assert_eq!(asked(&format!("{PROBE_PREFIX}{tag}"), own()), unpaired);
+        assert!(pin.exists(), "a primary that was never confirmed");
+
+        authorize(&path, KEY, &command).unwrap();
+        assert_eq!(asked(&tag, own()), unpaired);
+        assert!(!pin.exists());
+
+        authorize(&path, KEY, &command).unwrap();
+        let (code, _, err) = asked(&tag, Err("the service does not answer".into()));
+        assert!(code == 0 && err.contains("does not answer"), "the key goes all the same: {err}");
+        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[test]
