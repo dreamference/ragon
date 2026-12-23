@@ -635,7 +635,7 @@ mod v10 {
             Fixture::exact("POST /api/v10/channels/222/messages", message("Stopped."), ok, json!({ "id": "901", "channel_id": "222" })),
             Fixture::exact("POST /api/v10/interactions/32/tok-en.2/callback", json!({ "type": 5 }), no_content, null),
             Fixture::exact(
-                "POST /api/v10/channels/222/messages",
+                "PATCH /api/v10/webhooks/123/tok-en.2/messages/@original",
                 message("The next message starts a new thread."),
                 ok,
                 json!({ "id": "902", "channel_id": "222" }),
@@ -733,7 +733,7 @@ mod v10 {
         command["token"] = json!("tok-en.2");
         send(&mut gateway, json!({ "op": 0, "s": 5, "t": "INTERACTION_CREATE", "d": command })).await;
         accepted(&mut requests, "POST /api/v10/interactions/32/tok-en.2/callback", no_content).await;
-        accepted(&mut requests, "POST /api/v10/channels/222/messages", ok).await;
+        accepted(&mut requests, "PATCH /api/v10/webhooks/123/tok-en.2/messages/@original", ok).await;
         assert!(fixtures.lock().unwrap().is_empty());
         assert!(requests.try_recv().is_err());
     }
