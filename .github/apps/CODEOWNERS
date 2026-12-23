@@ -1111,6 +1111,12 @@
 /tests/test_node_model_sync_native_probe.py   @dreamference/nodes
 /tests/test_model_gate_share_scope.py @dreamference/models @dreamference/nodes
 /tests/test_advisor_windows_pair*.py             @dreamference/nodes
+/tests/test_advisor_real.py                     @dreamference/nodes
+/tests/test_advisor_shipped.py                  @dreamference/nodes
+/tests/advisor_stage_peer.py                    @dreamference/nodes
+/tests/fixtures/advisor/release_manifest.json     @dreamference/nodes
+/ragon-rs/advise/src/setup.rs                    @dreamference/agent
+/ragon-rs/advise/tests/setup.rs                  @dreamference/agent
 /tests/test_gmail_service_ascii_digits.py       @dreamference/web
 /tests/test_gmail_service_body.py              @dreamference/web
 /tests/test_audit_config_gaps_0911.py        @dreamference/quality
