@@ -289,10 +289,8 @@ pub fn chat_flag(text: &str, key: &str) -> Option<bool> {
     None
 }
 
-fn kakao_images_enabled(text: &str) -> bool {
-    toml::from_str::<toml::Table>(text).ok()
-        .and_then(|document| document.get("features")?.get("chat_kakao_images")?.as_bool())
-        .unwrap_or(false)
+fn kakao_images_enabled(config: &Path) -> bool {
+    feature_on_in(config, "chat_kakao_images")
 }
 
 /// The hub's settings: the defaults, with the user's `[chat]` values over them.
@@ -849,7 +847,7 @@ pub async fn serve_with_dirs(
     let mut kakao_images = false;
     if kakao_config.is_some() {
         let text = std::fs::read_to_string(&user_config).unwrap_or_default();
-        kakao_images = kakao_images_enabled(&text);
+        kakao_images = kakao_images_enabled(&user_config);
         settings.kakao_image_delivery = kakao_images && hooks_config.as_ref().is_some_and(|hooks| hooks.media_origin.is_some());
         settings.adapter_answer.insert(crate::kakao::ADAPTER.to_string(), kakao_answer_bound(&text));
     }
@@ -2655,12 +2653,27 @@ approval_timeout_s = 81
     }
 
     #[test]
-    fn kakao_image_switch_requires_an_explicit_true_in_features() {
-        assert!(kakao_images_enabled("[features]\nchat_kakao_images = true\n"));
-        assert!(!kakao_images_enabled(""));
-        assert!(!kakao_images_enabled("[features]\nchat_kakao_images = false\n"));
-        assert!(!kakao_images_enabled("[chat]\nchat_kakao_images = true\n"));
-        assert!(!kakao_images_enabled("[features]\nchat_kakao_images = 'true'\n"));
+    fn kakao_images_are_on_unless_features_turns_them_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.toml");
+        assert!(kakao_images_enabled(&config), "no file");
+        for (bytes, expected) in [
+            (&b""[..], true),
+            (b"[features]\nchat_kakao_images = true\n", true),
+            (b"[chat]\nchat_kakao_images = false\n", true),
+            (b"\xef\xbb\xbf[features]\nchat_kakao_images = true\n", true),
+            (b"\xef\xbb\xbf[features]\nchat_kakao_images = false\n", false),
+            (b"[features]\nchat_kakao_images = false\n", false),
+            (b"[features]\nchat_kakao_images = 'true'\n", false),
+            (b"[features]\nchat_kakao_images = true\n[", false),
+            (b"[features]\nchat_kakao_images = true\n# \xff", false),
+        ] {
+            std::fs::write(&config, bytes).unwrap();
+            assert_eq!(kakao_images_enabled(&config), expected, "{}", String::from_utf8_lossy(bytes));
+        }
+        std::fs::remove_file(&config).unwrap();
+        std::fs::create_dir(&config).unwrap();
+        assert!(!kakao_images_enabled(&config), "a folder cannot be read");
     }
 
     #[test]

@@ -26,4 +26,4 @@ Use `ragon chat kakao users` to list pairings, `ragon chat kakao remove <key>` t
 
 ## Images
 
-Images are off by default. Set `chat_kakao_images = true` under `[features]` in the chat service's `config.toml` and run `ragon chat start` again. You can then send PNG, JPEG, GIF or WebP images up to 20 MB, and approve an image Ragon offers to send back, up to 10 MB. Kakao fetches it once through the public callback address before the link expires.
+You can send PNG, JPEG, GIF or WebP images up to 20 MB, and approve an image Ragon offers to send back, up to 10 MB. Kakao fetches it once through the public callback address before the link expires. To turn images off, set `chat_kakao_images = false` under `[features]` in the chat service's `config.toml` and run `ragon chat start` again.
