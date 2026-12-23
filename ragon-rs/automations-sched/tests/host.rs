@@ -456,6 +456,9 @@ fn probing_a_free_lock_leaves_it_free_for_a_real_holder() {
         let holder = std::fs::File::open(&path).unwrap();
         // SAFETY: flock on a descriptor this test owns.
         assert_eq!(unsafe { libc::flock(holder.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }, 0, "a probe must never make a real `flock -n` fail");
+        // Closing is not enough: a child another test starts right now has a copy of the descriptor until its exec.
+        // SAFETY: as above.
+        assert_eq!(unsafe { libc::flock(holder.as_raw_fd(), libc::LOCK_UN) }, 0);
     }
 }
 
