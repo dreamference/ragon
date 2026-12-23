@@ -23,12 +23,13 @@ Phone messenger chats use the bridge's account binding. On a shared node, pair t
 
 ## WeCom and the shared KakaoTalk relay
 
-These integrations require `messenger_groups` in the node's user configuration at
-`~/.config/dreamference/config.toml`. It defaults to off.
+Both are available without a switch, and stay off until you set them up. To turn them off on a node,
+together with groups on every messenger except Signal, add this to its user configuration at
+`~/.config/dreamference/config.toml`. Signal groups have [their own list](signal.md#signal-groups).
 
 ```toml
 [features]
-messenger_groups = true
+messenger_groups = false
 ```
 
 - For WeCom, run `ragon chat wecom setup` and then `ragon chat start`. Tencent can read the bot's

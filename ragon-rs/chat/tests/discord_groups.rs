@@ -291,12 +291,12 @@ fn the_gateway_asks_for_server_messages_but_never_the_message_content_intent() {
 }
 
 #[test]
-fn server_channels_need_both_switches_on() {
+fn server_channels_need_their_own_switch_and_groups_not_switched_off() {
     use ragon_chat::cli::discord_options;
     let groups = |features: &str, chat: &str| discord_options(&format!("[features]\n{features}\n[chat]\n{chat}\n")).groups;
     assert!(!discord_options("").groups);
     assert!(!groups("messenger_groups = true", ""), "WeCom groups alone do not keep the Discord bot in servers");
-    assert!(!groups("", "discord_groups = true"));
+    assert!(groups("", "discord_groups = true"), "groups are on by default");
     assert!(!groups("messenger_groups = false", "discord_groups = true"));
     assert!(!groups("messenger_groups = true", "discord_groups = \"true\""));
     assert!(groups("messenger_groups = true", "discord_groups = true"));

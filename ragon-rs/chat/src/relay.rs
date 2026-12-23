@@ -363,9 +363,10 @@ pub struct RelayConfig {
 impl RelayConfig {
     pub fn load(path: &Path) -> Result<Self, String> {
         let text = read_settings(path, 64 * 1024, false).map_err(|e| e.to_string())?;
-        let (settings, features) = text.split_once("\n[features]").ok_or("messenger_groups is off")?;
+        let Some((settings, features)) = text.split_once("\n[features]") else { return Self::parse(&text) };
         let features = format!("[features]{features}").parse::<toml::Table>().map_err(|err| err.to_string())?;
-        if features.get("features").and_then(|table| table.get("messenger_groups")).and_then(toml::Value::as_bool) != Some(true) {
+        let switch = features.get("features").and_then(|table| table.get("messenger_groups"));
+        if switch.is_some_and(|value| value.as_bool() != Some(true)) {
             return Err("messenger_groups is off".to_string());
         }
         Self::parse(settings)
@@ -759,17 +760,19 @@ where
 #[cfg(test)]
 mod tests {
     #[test]
-    fn relay_service_requires_an_explicit_messenger_groups_opt_in() {
+    fn relay_service_runs_unless_messenger_groups_is_off() {
         let fixture = tempfile::tempdir().unwrap();
         let config = fixture.path().join("relay.conf");
         let settings = include_str!("../deploy/relay.conf.example")
             .replace("<bind-address>", &std::net::Ipv4Addr::LOCALHOST.to_string());
         std::fs::write(&config, &settings).unwrap();
-        assert!(super::RelayConfig::load(&config).is_err());
-        std::fs::write(&config, settings.split_once("[features]").unwrap().0).unwrap();
-        assert!(super::RelayConfig::load(&config).is_err());
-        std::fs::write(&config, settings.replace("= false", "= true")).unwrap();
         assert!(super::RelayConfig::load(&config).is_ok());
+        std::fs::write(&config, settings.split_once("[features]").unwrap().0).unwrap();
+        assert!(super::RelayConfig::load(&config).is_ok());
+        for off in ["= false", "= \"true\""] {
+            std::fs::write(&config, settings.replace("= true", off)).unwrap();
+            assert_eq!(super::RelayConfig::load(&config).unwrap_err(), "messenger_groups is off");
+        }
     }
 
     use super::*;

@@ -14,8 +14,7 @@ answers. Add members by their messenger user ID so a display-name change cannot 
 
 ## Allow a WeCom group
 
-Set `messenger_groups = true` under `[features]` in the node's configuration. Run
-`ragon chat wecom setup`, enter the name members use to mention the bot, and start or restart the
+Run `ragon chat wecom setup`, enter the name members use to mention the bot, and start or restart the
 bridge with `ragon chat start`. Leaving the bot name empty keeps the bridge in direct-message mode.
 
 On the primary, run:

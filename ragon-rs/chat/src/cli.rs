@@ -166,14 +166,26 @@ impl SupervisedDirs {
     }
 }
 
-/// Whether the early WeCom and shared KakaoTalk relay integrations are enabled.
+/// Whether a `[features]` switch that is on by default is on in the text of a configuration: off when
+/// it is set to anything but `true`, or when the text does not parse.
+fn feature_on(text: &str, name: &str) -> bool {
+    let Ok(table) = text.parse::<toml::Table>() else { return false };
+    table.get("features").and_then(|features| features.get(name)).is_none_or(|value| value.as_bool() == Some(true))
+}
+
+/// [`feature_on`] for a configuration file: on when there is none, off when it cannot be read. Links
+/// and size are treated as for the rest of the bridge's settings and in the accounts service.
+fn feature_on_in(config: &Path, name: &str) -> bool {
+    match std::fs::read_to_string(config) {
+        Ok(text) => feature_on(&text, name),
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
+/// Whether groups, WeCom and the shared KakaoTalk relay are on: the default, unless the configuration
+/// switches `messenger_groups` off or cannot be read.
 pub fn messenger_groups_enabled(config: &Path) -> bool {
-    crate::hooks::read_regular(config, 1024 * 1024, false)
-        .ok()
-        .and_then(|bytes| String::from_utf8(bytes).ok())
-        .and_then(|text| text.parse::<toml::Table>().ok())
-        .and_then(|table| table.get("features")?.get("messenger_groups")?.as_bool())
-        .unwrap_or(false)
+    feature_on_in(config, "messenger_groups")
 }
 
 fn requires_messenger_groups(args: &[String]) -> bool {
@@ -293,9 +305,7 @@ pub fn hub_config_in(user_config_path: &Path, dir: &Path) -> HubConfig {
     let mut config = HubConfig::new(dir.to_path_buf());
     config.pair_interval = Duration::from_secs(2);
     let text = std::fs::read_to_string(user_config_path).unwrap_or_default();
-    config.messenger_groups = text.parse::<toml::Table>().ok()
-        .and_then(|table| table.get("features")?.get("messenger_groups")?.as_bool())
-        .unwrap_or(false);
+    config.messenger_groups = messenger_groups_enabled(user_config_path);
     if let Some(seconds) = chat_setting(&text, "approval_timeout_s") {
         config.approval_timeout = Duration::from_secs(seconds.max(30));
     }
@@ -548,7 +558,7 @@ pub async fn run_cli_with_browse_supervised(
         return 2;
     }
     if requires_messenger_groups(args) && !messenger_groups_enabled(&dirs.user_config_for(&environment)) {
-        eprintln!("Enable messenger_groups under [features] to use WeCom or the shared KakaoTalk relay.");
+        eprintln!("messenger_groups is off under [features]: remove that line to use WeCom or the shared KakaoTalk relay.");
         return 2;
     }
     if let Err(refusal) = check_primary_role(args, &environment.home, browse) {
@@ -1404,12 +1414,12 @@ pub fn discord_options(text: &str) -> discord::Options {
 }
 
 /// Whether a messenger's bot serves groups: its own `[chat]` switch (`discord_groups`,
-/// `telegram_groups`), and only while `[features] messenger_groups` is on. Groups on another
-/// messenger never keep a bot in a server or a group.
+/// `telegram_groups`), off by default, and only while `[features] messenger_groups` is on. Groups on
+/// another messenger never keep a bot in a server or a group.
 pub fn groups_on(text: &str, switch: &str) -> bool {
     let Ok(table) = text.parse::<toml::Table>() else { return false };
-    let on = |section: &str, key: &str| table.get(section).and_then(|part| part.get(key)).and_then(toml::Value::as_bool) == Some(true);
-    on("features", "messenger_groups") && on("chat", switch)
+    let own = table.get("chat").and_then(|part| part.get(switch)).and_then(toml::Value::as_bool) == Some(true);
+    own && feature_on(text, "messenger_groups")
 }
 
 /// `[chat] discord_test_peer` (the test bot's id) and `discord_test_channel`: both, or no test peer.
@@ -2539,7 +2549,7 @@ approval_timeout_s = 81
             vec!["kakao".to_string(), "relay".to_string(), "status".to_string()],
         ];
         for args in &commands {
-            assert_eq!(run_cli_with_browse(args, environment.clone(), &no_browse).await, 2);
+            assert_eq!(run_cli_with_browse(args, environment.clone(), &no_browse).await, 0, "on without a configuration");
         }
         std::fs::write(&config, "[features]\nmessenger_groups = false\n").unwrap();
         for args in &commands {

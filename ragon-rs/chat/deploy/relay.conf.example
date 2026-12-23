@@ -9,4 +9,4 @@ key = /etc/ragon-kakao-relay/key.pem
 state = /var/lib/ragon-kakao-relay/names.json
 
 [features]
-messenger_groups = false
+messenger_groups = true

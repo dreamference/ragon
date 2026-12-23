@@ -144,12 +144,12 @@ fn rig_tweaked(tag: &str, accounts: bool, airgapped: bool, tweak: impl FnOnce(&m
 }
 
 #[tokio::test]
-async fn messenger_groups_require_an_explicit_opt_in_before_starting_a_turn() {
+async fn messenger_groups_start_a_turn_unless_switched_off() {
     use ragon_chat::cli::hub_config_in;
     let config_dir = tempfile::tempdir().unwrap();
     let config_path = config_dir.path().join("config.toml");
     for (tag, text, enabled) in [
-        ("missing", None, false),
+        ("missing", None, true),
         ("off", Some("[features]\nmessenger_groups = false"), false),
         ("bad", Some("[features]\nmessenger_groups = \"true\""), false),
         ("on", Some("[features]\nmessenger_groups = true"), true),
@@ -167,6 +167,43 @@ async fn messenger_groups_require_an_explicit_opt_in_before_starting_a_turn() {
         if !enabled {
             assert!(rig.shown().is_empty(), "disabled group emitted a reply");
             assert!(!rig.dir.join("threads.json").exists(), "disabled group saved a thread");
+        }
+    }
+}
+
+/// The switch as the bridge's settings and the command line read it, for files that are hard to read.
+#[test]
+fn messenger_groups_read_the_same_everywhere() {
+    use ragon_chat::cli::{hub_config_in, messenger_groups_enabled};
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config.toml");
+    let check = |expected: bool, case: &str| {
+        assert_eq!(hub_config_in(&config, dir.path()).messenger_groups, expected, "settings: {case}");
+        assert_eq!(messenger_groups_enabled(&config), expected, "command line: {case}");
+    };
+    check(true, "no file");
+    for (bytes, expected, case) in [
+        (&b"[features]\nmessenger_groups = true\n["[..], false, "does not parse"),
+        (b"[features]\nmessenger_groups = true\n# \xff", false, "not UTF-8"),
+        (b"\xef\xbb\xbf[features]\nmessenger_groups = false\n", false, "byte order mark, off"),
+        (b"\xef\xbb\xbf[features]\nmessenger_groups = true\n", true, "byte order mark, on"),
+    ] {
+        std::fs::write(&config, bytes).unwrap();
+        check(expected, case);
+    }
+    std::fs::write(&config, format!("[features]\nmessenger_groups = true\n#{}\n", "x".repeat(1 << 20))).unwrap();
+    check(true, "over a mebibyte");
+    std::fs::remove_file(&config).unwrap();
+    std::fs::create_dir(&config).unwrap();
+    check(false, "a folder");
+    #[cfg(unix)]
+    {
+        std::fs::remove_dir(&config).unwrap();
+        let target = dir.path().join("elsewhere.toml");
+        std::os::unix::fs::symlink(&target, &config).unwrap();
+        for (value, expected) in [("false", false), ("true", true)] {
+            std::fs::write(&target, format!("[features]\nmessenger_groups = {value}\n")).unwrap();
+            check(expected, "a linked file");
         }
     }
 }

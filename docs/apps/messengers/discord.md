@@ -22,13 +22,10 @@ On a node without accounts, issue the code on the node with `ragon chat discord 
 
 ## Server channels
 
-Server channels are off by default. To use the bot in one, add both lines to the node's
+Server channels are off by default. To use the bot in one, add this to the node's
 configuration and restart the bridge with `ragon chat start`:
 
 ```toml
-[features]
-messenger_groups = true
-
 [chat]
 discord_groups = true
 ```

@@ -226,15 +226,22 @@ def test_bindings_wechat_is_a_chat_kind_the_bridge_can_redeem(oauth, world):
     assert status == 200 and bound["chat_kind"] == "wechat" and bound["key"]
 
 
-def test_wecom_pairing_requires_the_messenger_groups_switch(oauth, world, monkeypatch, tmp_path):
-    """The primary issues and redeems WeCom codes only after the owner enables the switch."""
+def test_wecom_pairing_follows_the_messenger_groups_switch(oauth, world, monkeypatch, tmp_path):
+    """The primary issues and redeems WeCom codes unless the owner turns the switch off."""
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
     alice, _, service = world
     fields = {"chat_kind": "wecom"}
-    assert call(oauth, "POST", "/ragon/v1/bindings", alice, fields)[0] == 400
+    assert call(oauth, "POST", "/ragon/v1/bindings", alice, fields)[0] == 200
     config = tmp_path / ".config" / "dreamference" / "config.toml"
     config.parent.mkdir(parents=True)
+    for off in ("false", '"true"', "true\n["):
+        config.write_text(f"[features]\nmessenger_groups = {off}\n")
+        assert call(oauth, "POST", "/ragon/v1/bindings", alice, fields)[0] == 400, off
+    for value, status in (("false", 400), ("true", 200)):
+        text = f"\ufeff[features]\nmessenger_groups = {value}\n"
+        config.write_text(text, encoding="utf-8")
+        assert call(oauth, "POST", "/ragon/v1/bindings", alice, fields)[0] == status, value
     config.write_text("[features]\nmessenger_groups = true\n")
     status, _, made = call(oauth, "POST", "/ragon/v1/bindings", alice, fields)
     assert status == 200 and made["chat_kind"] == "wecom"

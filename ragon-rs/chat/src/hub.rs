@@ -284,7 +284,7 @@ impl HubConfig {
             draft_interval: Duration::from_millis(1000),
             draft_refresh: Duration::from_secs(20),
             max_threads: 10,
-            messenger_groups: false,
+            messenger_groups: true,
             airgap_interval: Duration::from_secs(60),
             settings: ChatSettings::default(),
             settings_file: None,

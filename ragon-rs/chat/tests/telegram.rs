@@ -2634,10 +2634,11 @@ fn group_answer() -> Answer {
 }
 
 #[test]
-fn telegram_groups_need_both_switches_on() {
+fn telegram_groups_need_their_own_switch_and_groups_not_switched_off() {
     let groups = |features: &str, chat: &str| ragon_chat::cli::groups_on(&format!("[features]\n{features}\n[chat]\n{chat}\n"), "telegram_groups");
     assert!(!ragon_chat::telegram::Options::default().groups);
     assert!(!ragon_chat::cli::groups_on("", "telegram_groups"));
+    assert!(groups("", "telegram_groups = true"), "groups are on by default");
     assert!(!groups("messenger_groups = true", ""));
     assert!(!groups("messenger_groups = true", "discord_groups = true"), "another messenger's groups keep the bot in none here");
     assert!(!groups("messenger_groups = false", "telegram_groups = true"));

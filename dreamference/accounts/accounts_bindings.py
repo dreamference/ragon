@@ -100,17 +100,16 @@ class AccountsBindings:
 
     @staticmethod
     def _wecom_pairing_enabled() -> bool:
-        """Read the primary owner's messenger switch and fail closed."""
+        """Whether the primary owner's messenger switch is on: the default; closed if unreadable."""
         config = Path.home() / ".config" / "dreamference" / "config.toml"
         try:
-            with config.open("rb") as stream:
-                text = stream.read(1024 * 1024 + 1)
-            if len(text) > 1024 * 1024:
-                return False
-            features = tomllib.loads(text.decode()).get("features")
+            text = config.read_text(encoding="utf-8-sig")
+            features = tomllib.loads(text).get("features", {})
+        except FileNotFoundError:
+            return True
         except (OSError, ValueError):
             return False
-        return isinstance(features, dict) and features.get("messenger_groups") is True
+        return not isinstance(features, dict) or features.get("messenger_groups", True) is True
 
     @classmethod
     def normalize(cls, code: str) -> str:

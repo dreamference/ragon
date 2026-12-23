@@ -36,9 +36,6 @@ The bot leaves every group it is added to. To let it stay, add this to the node'
 restart the bridge with `ragon chat start`:
 
 ```toml
-[features]
-messenger_groups = true
-
 [chat]
 telegram_groups = true
 ```
