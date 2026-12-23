@@ -23,6 +23,7 @@ from dreamference.remote import RemoteBox, RemotePublicRoute
 
 HAPROXY = shutil.which("haproxy")
 SECRET = "0123456789abcdef" * 4
+PUBLIC_RS = Path(__file__).resolve().parents[1] / "ragon-rs" / "web" / "tests" / "public.rs"
 
 pytestmark = pytest.mark.skipif(
     not HAPROXY and not os.environ.get("RAGON_REQUIRE_HAPROXY"),
@@ -120,6 +121,16 @@ def _assert_shared_cap(
                 assert client.recv(1) == b"", f"connection {number} was not closed"
 
 
+def _recorded_route_field(family: str) -> bytes:
+    """What follows the addresses in the PROXY header that the Rust listener's test replays."""
+    text = PUBLIC_RS.read_text(encoding="utf-8")
+    literal = re.search(rf'const RECORDED_UNIQUE_ID_{family}: &\[u8\] = b"([^"]*)";', text)
+    assert literal, f"no recorded {family} header in {PUBLIC_RS.name}"
+    joined = re.sub(r"\\\n\s*", "", literal[1])
+    recorded = joined.encode().decode("unicode_escape").encode("latin-1")
+    return recorded[16 + {"V4": 12, "V6": 36}[family] :]
+
+
 @pytest.mark.parametrize("over_tls", [True, False], ids=["tls", "http"])
 def test_the_header_the_real_haproxy_sends_carries_the_route_secret(tmp_path, over_tls: bool):
     """The bytes on the tunnel, read by the reference of the node's listener."""
@@ -151,6 +162,9 @@ def test_the_header_the_real_haproxy_sends_carries_the_route_secret(tmp_path, ov
         header, rest = RemotePublicRoute.read_proxy_v2(received, "127.0.0.1", SECRET)
         assert (header.source, header.source_port) == client.getsockname()
         assert rest == request
+        # The node's Rust listener replays this same field (ragon-rs/web/tests/public.rs).
+        head = received[: len(received) - len(request)]
+        assert head[16 + 12 :] == _recorded_route_field("V4") == _recorded_route_field("V6")
 
 
 @pytest.mark.parametrize("http_first", [False, True], ids=["tls-overflow", "http-overflow"])
