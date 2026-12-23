@@ -498,21 +498,26 @@ fn import_by_command(
 }
 
 /// A new folder with mode 0700 in the first of `places` where no other account can put another in
-/// its place: one that is this user's or root's, and that others cannot write in unless it keeps
-/// each user's entries apart (the sticky bit).
+/// its place: that folder and every one above it is this user's or root's, and others cannot write
+/// in it unless it keeps each user's entries apart (the sticky bit). One that cannot be read counts
+/// as unsafe.
 #[cfg(not(windows))]
 fn private_folder(places: &[&Path]) -> anyhow::Result<tempfile::TempDir> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     // SAFETY: always succeeds and touches no memory.
     let user = unsafe { libc::geteuid() };
+    let safe = |folder: &Path| {
+        std::fs::symlink_metadata(folder).is_ok_and(|about| {
+            let kept_apart = about.mode() & 0o022 == 0 || about.mode() & 0o1000 != 0;
+            about.is_dir() && (about.uid() == user || about.uid() == 0) && kept_apart
+        })
+    };
     places
         .iter()
         .filter_map(|place| {
             // The place itself, not a link to it that could lead elsewhere later.
             let place = place.canonicalize().ok()?;
-            let about = std::fs::metadata(&place).ok()?;
-            let kept_apart = about.mode() & 0o022 == 0 || about.mode() & 0o1000 != 0;
-            if !about.is_dir() || !(about.uid() == user || about.uid() == 0) || !kept_apart {
+            if !place.ancestors().all(safe) {
                 return None;
             }
             tempfile::Builder::new().prefix("ragon-trust-").permissions(std::fs::Permissions::from_mode(0o700)).tempdir_in(place).ok()
@@ -765,6 +770,7 @@ mod bundle_tests {
     #[test]
     fn a_folder_others_can_change_never_holds_the_certificate() {
         let home = tempfile::tempdir().unwrap();
+        set_mode(home.path(), 0o700);
         let shared = home.path().join("shared");
         let cache = home.path().join(".cache");
         for folder in [&shared, &cache] {
@@ -793,6 +799,26 @@ mod bundle_tests {
         assert!(import().unwrap_err().to_string().contains("safe from other accounts"));
         for folder in [&shared, &cache] {
             assert_eq!(std::fs::read_dir(folder).unwrap().count(), 0);
+        }
+    }
+
+    /// Nor is a folder of the user's own that others can move, because they can write above it.
+    #[cfg(not(windows))]
+    #[test]
+    fn a_private_folder_below_one_others_can_change_never_holds_the_certificate() {
+        let home = tempfile::tempdir().unwrap();
+        set_mode(home.path(), 0o700);
+        let above = home.path().join("above");
+        let own = above.join("between").join("own");
+        std::fs::create_dir_all(&own).unwrap();
+        set_mode(&above.join("between"), 0o755);
+        set_mode(&own, 0o700);
+        for (mode_above, taken) in [(0o1777, true), (0o755, true), (0o777, false), (0o775, false)] {
+            set_mode(&above, mode_above);
+            let folder = private_folder(&[&own]);
+            assert_eq!(folder.is_ok(), taken, "{mode_above:o}");
+            // The cache folder keeps the same rule.
+            assert_eq!(private_folder(&[&home.path().join("none"), &own]).is_ok(), taken, "{mode_above:o}");
         }
     }
 
