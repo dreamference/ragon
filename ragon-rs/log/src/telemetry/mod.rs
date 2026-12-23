@@ -97,6 +97,13 @@ pub fn private_dir(dir: &Path) -> std::io::Result<()> {
     ipc::private_dir(dir)
 }
 
+/// Whether nobody but this account, the system and the administrators gets at `path`, by the access
+/// list Windows applies to it.
+#[cfg(windows)]
+pub fn only_this_account(path: &Path) -> std::io::Result<()> {
+    ipc::only_this_account(path)
+}
+
 fn home() -> Option<PathBuf> {
     let name = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
     std::env::var_os(name)
