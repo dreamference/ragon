@@ -1,4 +1,4 @@
-// The parity backlog's B5 end to end (specs/DREAMFERENCE_RAGON_DESKTOP.md §16): Night Shift's status, and a task queued on a node or with a number of attempts.
+// The parity backlog's B5 end to end (specs/DREAMFERENCE_RAGON_DESKTOP.md §16): Night Shift's status, and a task queued on the primary or with a number of attempts.
 // Needs a display and the Vite build (`npm run package` first).
 //   npm run e2e -- backlog-5
 import { execFileSync } from "node:child_process";
@@ -47,7 +47,7 @@ function setRealNightTimer(home: string, window: string | null): void {
     ],
     {
       cwd: home,
-      env: { ...process.env, HOME: home, USERPROFILE: home, CODEX_HOME: codexHome },
+      env: { ...process.env, HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: path.join(home, ".config"), CODEX_HOME: codexHome },
       stdio: ["ignore", "pipe", "pipe"],
       timeout: 30_000,
     },
@@ -95,7 +95,7 @@ test("B5: Scheduled shows Night Shift timer changes from real ragon-admin", asyn
   }
 });
 
-test("B5: Scheduled queues a task on a node or with a number of attempts", async () => {
+test("B5: Scheduled queues a task on the primary or with a number of attempts", async () => {
   const { page, home, close } = await open();
   try {
     await mode(page, "Work");
@@ -106,9 +106,9 @@ test("B5: Scheduled queues a task on a node or with a number of attempts", async
     await (await taskForm(page)).getByRole("combobox", { name: "Attempts" }).selectOption("3");
     await (await taskForm(page)).getByRole("button", { name: "Create" }).click();
     await expect(view.locator(".notice")).toContainText("Queued");
-    // On a node: the attempts are not offered, since a node works a task once.
+    // On the primary: the attempts are not offered, since it works a task once.
     await (await taskForm(page)).getByRole("textbox", { name: "Task" }).fill("Bump the lock file");
-    await (await taskForm(page)).getByRole("textbox", { name: "Node" }).fill("second-node");
+    await (await taskForm(page)).getByRole("textbox", { name: "Primary" }).fill("second-node");
     await expect((await taskForm(page)).getByRole("combobox", { name: "Attempts" })).toBeDisabled();
     await (await taskForm(page)).getByRole("button", { name: "Create" }).click();
     await expect.poll(() => runs(home).filter((args) => args[0] === "night" && args[1] === "add").map((args) => args.join(" "))).toEqual([
@@ -116,7 +116,7 @@ test("B5: Scheduled queues a task on a node or with a number of attempts", async
     ]);
     // An address is refused before anything runs.
     await (await taskForm(page)).getByRole("textbox", { name: "Task" }).fill("Anything");
-    await (await taskForm(page)).getByRole("textbox", { name: "Node" }).fill("10.0.0.7");
+    await (await taskForm(page)).getByRole("textbox", { name: "Primary" }).fill("10.0.0.7");
     await (await taskForm(page)).getByRole("button", { name: "Create" }).click();
     await expect(page.getByText(/not an address/)).toBeVisible();
     expect(runs(home).filter((args) => args[0] === "night" && args[1] === "add")).toHaveLength(2);
