@@ -430,6 +430,7 @@ test.describe("packaged desktop languages", () => {
     await expect(work.locator(".new-thread-button")).toHaveText("New chat");
     await appearance(page);
     const languages = languagePicker(page);
+    await expect(languages).toHaveCount(1);
     await expect(languages.locator("option")).toHaveCount(21, { timeout: 5_000 });
     expect(await languages.locator("option").evaluateAll(options =>
       options.slice(0, 3).map(option => (option as HTMLOptionElement).value))).toEqual(["", "en", "pt"]);
@@ -473,6 +474,55 @@ test.describe("packaged desktop languages", () => {
       await expect(steer).toHaveCount(0, { timeout: 60_000 });
     } finally {
       finish();
+    }
+  });
+
+  test("translates the start screens of Ask and Work with their menus and tooltips", async () => {
+    const running = await start(true);
+    const { page } = running;
+    await page.evaluate(() => localStorage.setItem("ragon.language", "pt"));
+    await page.reload();
+    await expect(page.locator(".new-question")).toHaveText("Nova pergunta");
+    const work = await openWork(running);
+    await expect(work.locator(".new-thread-button")).toHaveText("Nova conversa");
+
+    for (const window of [page, work]) {
+      await expect(window.locator(".sidebar-toggle")).toHaveAttribute("title", /^Ocultar barra lateral \(/);
+      await expect(window.locator(".nav-button").first()).toHaveAttribute("title", /^Voltar \(/);
+      const steps = window.getByRole("region", { name: "Primeiros passos" });
+      await expect(steps).toContainText("0 de 3");
+      await expect(steps).toContainText("Deixe o Ragon trabalhar numa pasta");
+      await expect(window.locator(".sidebar-foot")).toHaveAttribute("aria-label", "Estado do nó");
+      await window.locator(".add-button").click();
+      await expect(window.getByRole("menuitem", { name: "Arquivos e pastas" })).toBeVisible();
+      await window.keyboard.press("Escape");
+      await window.locator(".model-chip").click();
+      await expect(window.getByRole("menu", { name: "Modelo e esforço" })).toContainText("Selecionar modelo");
+      await window.keyboard.press("Escape");
+    }
+
+    await expect(page.locator(".quick-ask")).toHaveAttribute("title", /^Perguntar sem guardar a conversa \(/);
+    await expect(work.locator(".new-tab > button")).toHaveAttribute("title", "Nova aba");
+    await expect(work.locator(".quick-ask")).toHaveAttribute("title", /^Pergunta rápida \(/);
+    await work.locator(".project-chip").click();
+    await expect(work.getByRole("searchbox", { name: "Pesquisar projetos" })).toBeVisible();
+    await expect(work.getByRole("menuitem", { name: "Novo projeto" })).toBeVisible();
+    await work.keyboard.press("Escape");
+    await expect(work.locator(".project-chip")).toHaveText("Escolher projeto");
+    await work.locator(".location-chip").click();
+    await expect(work.getByRole("menu", { name: "Trabalhar em" })).toContainText("Este computador");
+    await work.keyboard.press("Escape");
+    await expect(work.locator(".permission-chip")).toHaveText("Pedir aprovação");
+    await work.locator(".permission-chip").click();
+    const permissions = work.getByRole("menu", { name: "Alterar permissões" });
+    await expect(permissions).toContainText("O que o agente pode fazer?");
+    await expect(permissions.getByRole("menuitemradio")).toHaveText([/^Pedir aprovação/, /^Acesso total/, /^Somente leitura/]);
+    await work.keyboard.press("Escape");
+
+    const english = /Hide sidebar|First steps|Choose project|Ask for approval|Add files|Quick question|Node status|Model and effort|Change permissions/;
+    for (const window of [page, work]) {
+      const shown = await window.locator("body").evaluate((body) => (body as HTMLElement).innerText + [...body.querySelectorAll("[title], [aria-label]")].map((node) => `\n${node.getAttribute("title")}\n${node.getAttribute("aria-label")}`).join(""));
+      expect(shown).not.toMatch(english);
     }
   });
 
