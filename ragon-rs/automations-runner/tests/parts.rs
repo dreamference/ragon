@@ -10,10 +10,11 @@ use serde_json::json;
 
 #[test]
 fn the_scope_has_night_shifts_limits_and_node_jobs_task_limit() {
+    // 30 minutes of work, 30 of waiting for a seat (ragon-tracker #1111) and the grace.
     let argv = Limits::new(None, None).scope_prefix("ragon-automation-r1");
     assert_eq!(&argv[..5], ["systemd-run", "--user", "--scope", "--quiet", "--collect"]);
     assert!(argv.contains(&"--unit=ragon-automation-r1".to_owned()));
-    for prop in ["MemoryMax=8G", "MemorySwapMax=0", "CPUQuota=400%", "TasksMax=4096", "RuntimeMaxSec=1920"] {
+    for prop in ["MemoryMax=8G", "MemorySwapMax=0", "CPUQuota=400%", "TasksMax=4096", "RuntimeMaxSec=3720"] {
         assert!(argv.windows(2).any(|w| w[0] == "-p" && w[1] == prop), "{prop} in {argv:?}");
     }
     assert_eq!(argv.last().unwrap(), "--");
@@ -35,7 +36,7 @@ fn the_command_is_wrapped_only_where_a_scope_exists() {
     let limits = Limits::new(Some(5), None);
     let program = Path::new("install/ragon");
     let wrapped = app_server_command(program, &limits, Some("ragon-automation-r"));
-    assert!(wrapped.iter().any(|arg| arg == "RuntimeMaxSec=420"));
+    assert!(wrapped.iter().any(|arg| arg == "RuntimeMaxSec=2220"));
     let bare = app_server_command(program, &limits, None);
     assert_eq!(bare.len(), 2);
     assert_eq!(bare[0], program.as_os_str());

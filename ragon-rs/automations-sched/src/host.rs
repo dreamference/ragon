@@ -4,7 +4,7 @@
 
 use std::ffi::OsString;
 use std::io::Read as _;
-use std::net::{Ipv4Addr, Ipv6Addr, TcpStream, ToSocketAddrs as _};
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -263,13 +263,6 @@ pub fn model_answers(host: &str, port: u16) -> bool {
         .is_ok_and(|response| response.status().as_u16() < 500)
 }
 
-/// Whether a node's LAN address takes a connection on its model port, within a moment.
-fn accepts(node: &Node) -> bool {
-    (node.address.as_str(), node.model_port)
-        .to_socket_addrs()
-        .is_ok_and(|mut found| found.any(|address| TcpStream::connect_timeout(&address, Duration::from_millis(300)).is_ok()))
-}
-
 /// Reads at most `limit` bytes of `body` as UTF-8 text. `None` when it is longer than `limit`, not
 /// text, or unreadable.
 pub fn read_bounded(body: impl std::io::Read, limit: usize) -> Option<String> {
@@ -353,20 +346,18 @@ impl HostMachine {
     }
 
     /// Where the runs' model calls go, read again for each run: the configured server, else on a
-    /// client the primary it remembers, else loopback, which on the primary is the door itself.
+    /// client its session's primary or the one it remembers, else loopback, which on the primary is the door itself.
     fn model_url(&self) -> String {
         self.model_host.clone().unwrap_or_else(|| {
-            self.remembered_primary()
+            self.known_primary()
                 .map_or_else(|| format!("http://{}:{}", Ipv4Addr::LOCALHOST, self.model_port), |node| node.model_url())
         })
     }
 
-    /// The node this client remembers (`ragon node use`, or the last browse); `None` on a node.
-    fn remembered_primary(&self) -> Option<Node> {
-        let pin = std::env::var(locator::PIN_ENV).ok();
-        let remembered = locator::remembered_at(&self.codex_home.join(locator::NODE_FILE));
-        let node = locator::remote_node_in_session(pin.as_deref(), locator::is_node(), None, remembered)?;
-        Some(locator::reachable(node, accepts, locator::overlay_up))
+    /// The primary of this client: the one of the session that started the scheduler, else the one
+    /// this client remembers (`ragon node use`, or the last browse); `None` on a primary.
+    fn known_primary(&self) -> Option<Node> {
+        locator::remote_node_beside(locator::remembered_at(&self.codex_home.join(locator::NODE_FILE)))
     }
 
     /// Replaces the runner's command line (tests, and a build that names `ragon` by path).
@@ -780,7 +771,7 @@ impl Machine for HostMachine {
     fn model_up(&self) -> bool {
         // A node at its overlay name is asked nothing before `ragon` has proved it is that node.
         if self.model_host.is_none()
-            && self.remembered_primary().is_some_and(|node| node.address.eq_ignore_ascii_case(&node.remote))
+            && self.known_primary().is_some_and(|node| node.address.eq_ignore_ascii_case(&node.remote))
         {
             return true;
         }

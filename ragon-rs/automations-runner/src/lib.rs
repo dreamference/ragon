@@ -8,6 +8,7 @@
 //! - [`desk`]: the undo snapshot of a scheduled desk task (DK-6);
 //! - [`env`]: the environment of the run (step 6);
 //! - [`run`]: the run itself, its record and its findings (steps 7 and 8);
+//! - [`turn_clock`]: the time limit of a turn, which a wait for the model does not use up;
 //! - [`cli`]: `ragon automations run-one <run id>`.
 
 mod browser_report;
@@ -18,4 +19,5 @@ pub mod env;
 pub mod limits;
 pub mod permissions;
 pub mod run;
+pub mod turn_clock;
 pub mod worktree;

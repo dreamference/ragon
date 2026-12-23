@@ -69,7 +69,7 @@ fn the_model_probe_uses_the_port_in_the_configured_url() {
 #[cfg(target_os = "linux")]
 #[test]
 fn the_launched_scheduler_retains_a_due_occurrence_until_the_sibling_is_executable() {
-    the_launched_scheduler_runs_a_due_occurrence(false);
+    the_launched_scheduler_runs_a_due_occurrence(Primary::Configured);
 }
 
 /// A client with nothing configured: its automations call the primary it remembers, by address
@@ -77,11 +77,28 @@ fn the_launched_scheduler_retains_a_due_occurrence_until_the_sibling_is_executab
 #[cfg(target_os = "linux")]
 #[test]
 fn a_clients_automations_call_the_primary_it_remembers() {
-    the_launched_scheduler_runs_a_due_occurrence(true);
+    the_launched_scheduler_runs_a_due_occurrence(Primary::Remembered);
+}
+
+/// A client that remembers none, started from a session of `ragon`: the launcher picked the primary
+/// for that session, and nothing else names it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_clients_automations_call_the_primary_of_the_session() {
+    the_launched_scheduler_runs_a_due_occurrence(Primary::OfTheSession);
+}
+
+/// What tells the scheduler where the model is.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, PartialEq)]
+enum Primary {
+    Configured,
+    Remembered,
+    OfTheSession,
 }
 
 #[cfg(target_os = "linux")]
-fn the_launched_scheduler_runs_a_due_occurrence(remembered: bool) {
+fn the_launched_scheduler_runs_a_due_occurrence(primary: Primary) {
     use std::io::{BufRead, BufReader, Write};
     use std::net::{Ipv4Addr, TcpListener};
     use std::os::unix::fs::PermissionsExt;
@@ -148,8 +165,14 @@ mv "$run_file.tmp" "$run_file"
     listener.set_nonblocking(true).unwrap();
     let address = listener.local_addr().unwrap();
     let node = format!(r#"{{"node": "n", "address": "{}", "model_port": {}}}"#, address.ip(), address.port());
-    std::fs::write(codex_home.join("node.json"), node).unwrap();
-    let configured = (!remembered).then(|| ("DREAMFERENCE_VLLM_HOST", format!("http://{address}/")));
+    let named = match primary {
+        Primary::Configured => Some(("DREAMFERENCE_VLLM_HOST", format!("http://{address}/"))),
+        Primary::Remembered => {
+            std::fs::write(codex_home.join("node.json"), node).unwrap();
+            None
+        }
+        Primary::OfTheSession => Some(("RAGON_SESSION_NODE", node)),
+    };
     // The copy above leaves a write descriptor open for a moment; a fork in a sibling test thread
     // can carry it across exec, so a spawn of the fresh binary may see ETXTBSY. Retry briefly.
     let launch = || {
@@ -159,7 +182,7 @@ mv "$run_file.tmp" "$run_file"
                 .env_clear()
                 .env("HOME", dir.path())
                 .env("CODEX_HOME", &codex_home)
-                .envs(configured.clone())
+                .envs(named.clone())
                 .env("PATH", "/usr/bin:/bin")
                 .spawn()
             {
@@ -228,7 +251,8 @@ mv "$run_file.tmp" "$run_file"
     assert_eq!(runs.len(), 1, "{runs:?}");
     assert_eq!(runs[0].state, RunState::Done);
     assert_eq!(runs[0].scheduled_at_ms, due);
-    let expected = configured.map_or_else(|| format!("http://{address}"), |(_, host)| host);
+    let slash = if primary == Primary::Configured { "/" } else { "" };
+    let expected = format!("http://{address}{slash}");
     assert_eq!(std::fs::read_to_string(codex_home.join("called")).unwrap(), expected);
 }
 

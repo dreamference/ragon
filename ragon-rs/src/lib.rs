@@ -4100,6 +4100,12 @@ args = ["apps", "serve", "gmail"]
         // SAFETY: this process runs this test alone.
         unsafe { std::env::set_var("DREAMFERENCE_VLLM_HOST", &address) };
         assert_eq!(node::resolve_host(false).await.unwrap(), gate);
+        // The session's primary instead of a remembered one, as the scheduler of a session passes it on.
+        let node = std::fs::read_to_string(home.join("node.json")).unwrap();
+        std::fs::remove_file(home.join("node.json")).unwrap();
+        // SAFETY: as above.
+        unsafe { std::env::set_var("RAGON_SESSION_NODE", node) };
+        assert_eq!(node::resolve_host(false).await.unwrap(), gate);
         let (model, _) = wait_for_model_within(&gate, MAX_WAIT, Duration::from_secs(1)).await.unwrap();
         assert_eq!(model.id, "stub");
         assert!(auth::start(&gate, &home, true).await.unwrap());
