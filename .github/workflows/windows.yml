@@ -1085,3 +1085,8 @@ jobs:
       - name: A damaged desktop app installer is refused under Windows PowerShell 5.1
         shell: powershell
         run: .\tests\windows\install-setup-checksum.tests.ps1
+      # The same stand-in release: unsigned or swapped it is refused, -Source installs it offline,
+      # -NoPath and -NoApp leave PATH and the app alone, and wrong arguments change nothing.
+      - name: install.ps1's refusals and parameters under Windows PowerShell 5.1
+        shell: powershell
+        run: .\tests\windows\install-refusals.tests.ps1
