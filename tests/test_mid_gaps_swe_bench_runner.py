@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 
 import pytest
 
+from dreamference.node.door_node_list import DoorNodeList
 from dreamference.node.node_lanes import NodeLanes
 from dreamference.node.node_pairing import NodePairing
 from dreamference.swe_bench.swe_bench_runner import SweBenchRunner
@@ -47,6 +49,23 @@ def test_a_paired_nodes_lane_follows_this_machines_with_a_note_and_the_skipped_r
     assert "second's model server (http://n:1): up to 3" in notes[0]
     assert notes[1] == "third skipped"
     assert seen["budget"](5)[1] is None
+
+
+@pytest.mark.parametrize("version", [1, 2], ids=["listed", "a newer release's list"])
+def test_a_primary_that_forwards_to_nodes_is_the_only_address_of_a_run(
+    monkeypatch, tmp_path, version
+):
+    # ragon-tracker #1111: with nodes behind the gate no lane calls one of them directly.
+    listed = {"version": version, "nodes": {"n-1": {"host": "192.0.2.7", "port": 1}}}
+    path = tmp_path / "nodes.json"
+    path.write_text(json.dumps(listed), encoding="utf-8")
+    monkeypatch.setattr(DoorNodeList, "path", classmethod(lambda cls: path))
+    monkeypatch.setattr(NodePairing, "paired", classmethod(lambda cls: [{"node": "n-1"}]))
+    monkeypatch.setattr(NodeLanes, "wanted", classmethod(lambda cls, nodes: None))
+    monkeypatch.setattr(NodeLanes, "lanes", classmethod(lambda cls, *_: pytest.fail("a lane")))
+    lanes, notes = SweBenchRunner.lanes("http://127.0.0.1:8000", ("m", 10), settings(), 2)
+    assert [(lane["host"], lane["parallel"]) for lane in lanes] == [("http://127.0.0.1:8000", 2)]
+    assert "through this machine" in notes[0]
 
 
 def test_the_interrupt_handler_raises_a_keyboard_interrupt():
