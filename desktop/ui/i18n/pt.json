@@ -1124,6 +1124,7 @@
   "admin.shell.en.connecting": "Conectando à Administração…",
   "admin.shell.en.connectFailed": "A Administração não conseguiu se conectar ao nó principal.",
   "admin.ask.title": "Perguntar ao Ragon",
+  "admin.ask.testedEnglish": "Ask foi testado em inglês.",
   "admin.ask.shortcut": "Atalho: {keys}",
   "admin.ask.close": "Fechar Perguntar ao Ragon",
   "admin.ask.back": "Voltar à página",

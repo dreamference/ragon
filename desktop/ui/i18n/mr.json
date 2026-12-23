@@ -1124,6 +1124,7 @@
   "admin.shell.en.connecting": "प्रशासनाशी जोडले जात आहे…",
   "admin.shell.en.connectFailed": "प्रशासन प्राथमिक नोडशी जोडू शकले नाही.",
   "admin.ask.title": "Ragon ला विचारा",
+  "admin.ask.testedEnglish": "Ask ची चाचणी इंग्रजीत केली गेली आहे.",
   "admin.ask.shortcut": "शॉर्टकट: {keys}",
   "admin.ask.close": "Ragon ला विचारा बंद करा",
   "admin.ask.back": "पानावर परत जा",

@@ -60,7 +60,7 @@ it("carries no Preview label on desktop and phone and shows the notice once per 
   const click = (id: string) => act(() => host.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)!.click());
   const notice = () => host.querySelector(".ask-first-use")?.textContent;
   // An acting node's notice: Ask prepares changes there, so it never promises that it does not (review ask-advisor-mode, P2).
-  const exactNotice = "Ask can be wrong. It never acts without your confirmation. Check what it proposes before you confirm. Ask was tested in English.";
+  const exactNotice = "Ask can be wrong. It never acts without your confirmation. Check what it proposes before you confirm. Ask a été testé en anglais.";
 
   try {
     render(false, "sample-account");
@@ -106,7 +106,7 @@ it("shows no Preview badge in advisor mode, the default, and still says once wha
       expect(host.querySelector('[data-testid="ask-open"]')?.getAttribute("aria-describedby")).toBeNull();
       click("ask-open");
       expect(host.querySelector(".ask-preview-tag")).toBeNull();
-      expect(notice()).toContain("tested in English");
+      expect(notice()).toContain("Ask a été testé en anglais.");
       expect(notice()).toContain("it does not change settings itself");
       expect(notice()).not.toMatch(/preview/i);
       click("ask-close");

@@ -1124,6 +1124,7 @@
   "admin.shell.en.connecting": "Подключение к Админ-панели…",
   "admin.shell.en.connectFailed": "Админ-панели не удалось подключиться к основному узлу.",
   "admin.ask.title": "Спросить Ragon",
+  "admin.ask.testedEnglish": "Ask был протестирован на английском языке.",
   "admin.ask.shortcut": "Сочетание клавиш: {keys}",
   "admin.ask.close": "Закрыть «Спросить Ragon»",
   "admin.ask.back": "Назад к странице",

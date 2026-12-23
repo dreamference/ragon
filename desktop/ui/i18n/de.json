@@ -1124,6 +1124,7 @@
   "admin.shell.en.connecting": "Verbindung zur Verwaltung wird hergestellt…",
   "admin.shell.en.connectFailed": "Die Verwaltung konnte keine Verbindung zum primären Knoten herstellen.",
   "admin.ask.title": "Ragon fragen",
+  "admin.ask.testedEnglish": "Ask wurde auf Englisch getestet.",
   "admin.ask.shortcut": "Tastenkürzel: {keys}",
   "admin.ask.close": "Ragon fragen schließen",
   "admin.ask.back": "Zurück zur Seite",

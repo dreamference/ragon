@@ -1124,6 +1124,7 @@
   "admin.shell.en.connecting": "جارٍ الاتصال بالإدارة…",
   "admin.shell.en.connectFailed": "تعذّر على الإدارة الاتصال بالعقدة الأساسية.",
   "admin.ask.title": "اسأل Ragon",
+  "admin.ask.testedEnglish": "تم اختبار Ask باللغة الإنجليزية.",
   "admin.ask.shortcut": "الاختصار: {keys}",
   "admin.ask.close": "إغلاق اسأل Ragon",
   "admin.ask.back": "العودة إلى الصفحة",

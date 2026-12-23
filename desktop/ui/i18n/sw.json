@@ -1124,6 +1124,7 @@
   "admin.shell.en.connecting": "Inaunganisha na Usimamizi…",
   "admin.shell.en.connectFailed": "Usimamizi haukuweza kuungana na nodi kuu.",
   "admin.ask.title": "Uliza Ragon",
+  "admin.ask.testedEnglish": "Ask imejaribiwa kwa Kiingereza.",
   "admin.ask.shortcut": "Njia ya mkato: {keys}",
   "admin.ask.close": "Funga Uliza Ragon",
   "admin.ask.back": "Rudi kwenye ukurasa",

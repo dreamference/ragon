@@ -1124,6 +1124,7 @@
   "admin.shell.en.connecting": "管理に接続しています…",
   "admin.shell.en.connectFailed": "管理がプライマリに接続できませんでした。",
   "admin.ask.title": "Ragon に質問",
+  "admin.ask.testedEnglish": "Ask は英語でテストされました。",
   "admin.ask.shortcut": "ショートカット: {keys}",
   "admin.ask.close": "Ragon に質問を閉じる",
   "admin.ask.back": "ページに戻る",
