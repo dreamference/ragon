@@ -554,7 +554,7 @@ def test_managed_config_changes_on_remote_session_restart(live, tmp_path, monkey
     sessions = {}
     for username in ("t-managed", "t-unmanaged"):
         home = tmp_path / username
-        home.mkdir()
+        (home / ".ragon").mkdir(parents=True)
         env = _managed_client_env(home, live["port"])
         result = subprocess.run(
             [binary, "login", "--username", username, "--password-stdin"],
