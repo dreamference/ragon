@@ -334,6 +334,20 @@ def test_pairing_without_the_root_helper_still_pairs_and_says_what_is_missing(
     assert row["not_after"] is None and "root helper" in row["problem"]
 
 
+def test_a_node_that_cannot_write_its_certificates_is_repaired_by_renew(
+    nodes, primary, pairing_key, capsys
+):
+    folder = nodes[NODE].folder
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    folder.write_text("in the way")
+    session = Session(answer(out=f"{NODE}\nspark-1\n"))
+    assert NodePairing.pair_over_session(session) is not None
+    assert "no cluster certificate" in capsys.readouterr().out
+    folder.unlink()
+    assert NodeCertificate.run(renew=True, replace_primary=False) == 0
+    assert (folder / "node.pem").is_file()
+
+
 def test_a_sender_that_is_no_primary_pairs_as_before(pairing_key, monkeypatch, capsys):
     monkeypatch.setattr(
         NodePairing,
@@ -531,7 +545,37 @@ def test_the_timer_renews_daily_and_a_failed_run_alerts(primary):
     assert "TimeoutStartSec=1h" in service
     primary.clear()
     assert ClusterCertificateTimer.install()
-    assert primary == [("is-enabled", TIMER_UNIT)]
+    assert primary == [("is-enabled", TIMER_UNIT), ("is-active", TIMER_UNIT)]
+
+
+def _inactive_timer(monkeypatch, *, starts):
+    """An enabled timer that is not running; returns what was asked of systemd."""
+    calls = []
+
+    def systemctl(*arguments):
+        calls.append(arguments)
+        failed = arguments[0] == "is-active" or (arguments[0] == "enable" and not starts)
+        return subprocess.CompletedProcess(arguments, int(failed), "", "")
+
+    monkeypatch.setattr(NodeMonitorService, "systemctl", staticmethod(systemctl))
+    return calls
+
+
+def test_an_enabled_timer_that_is_not_running_is_started(primary, monkeypatch):
+    assert ClusterCertificateTimer.install()
+    calls = _inactive_timer(monkeypatch, starts=True)
+    assert ClusterCertificateTimer.install()
+    assert ("enable", "--now", TIMER_UNIT) in calls
+
+
+def test_pairing_says_when_the_daily_renewal_does_not_run(
+    nodes, pairing_key, monkeypatch, capsys
+):
+    assert ClusterCertificateTimer.install()
+    _inactive_timer(monkeypatch, starts=False)
+    session = Session(answer(out=f"{NODE}\nspark-1\n"))
+    assert NodePairing.pair_over_session(session) is not None
+    assert "daily renewal of the certificates is not running" in capsys.readouterr().err
 
 
 def test_a_primary_that_became_a_node_stops_its_renewal_and_alerts_nobody(
@@ -620,7 +664,8 @@ def test_a_node_that_hangs_counts_as_offline_and_the_next_one_is_served(nodes, m
     for node_id in (NODE, OTHER):
         NodePairing._save(nodes[node_id].record)
     nodes["offline"].add(NODE)
-    assert NodeCertificate.renew_all() == []
+    [alert] = NodeCertificate.renew_all()
+    assert alert.startswith("box-1111: it has not got the latest revocations")
     rows = {row["node"]: row["problem"] for row in NodeCertificate.nodes()}
     assert rows[NODE] and rows[OTHER] == ""
     monkeypatch.setattr(NodePairing, "ssh_command", classmethod(lambda *_, **__: ["sleep", "30"]))
@@ -636,9 +681,28 @@ def test_a_node_that_missed_a_revocation_is_named_until_it_has_it(nodes, capsys)
     nodes["offline"].add(NODE)
     for replace in (True, False):
         assert NodeCertificate.run(renew=not replace, replace_primary=replace) == 1
-        assert "box-1111: it still accepts what was revoked" in capsys.readouterr().err
+        assert "box-1111: it has not got the latest revocations" in capsys.readouterr().err
     nodes["offline"].clear()
     assert NodeCertificate.run(renew=True, replace_primary=False) == 0
+
+
+def test_a_node_whose_delivery_was_never_recorded_is_named(nodes, monkeypatch, capsys):
+    NodePairing._save(nodes[NODE].record)
+    send = NodeCertificate._send
+
+    def cut_off(record, certificate, trust):
+        send(record, certificate, trust)
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(NodeCertificate, "_send", staticmethod(cut_off))
+        with pytest.raises(KeyboardInterrupt):
+            NodeCertificate.ensure(nodes[NODE].record)
+    assert (nodes[NODE].folder / "trust.pem").is_file()
+    nodes["offline"].add(NODE)
+    for replace in (True, False):
+        assert NodeCertificate.run(renew=not replace, replace_primary=replace) == 1
+        assert "box-1111: it has not got the latest revocations" in capsys.readouterr().err
 
 
 def test_a_revocation_that_was_cut_off_is_finished_by_the_next_run(nodes, authority):
@@ -667,6 +731,7 @@ def test_a_pairing_the_node_asked_for_answers_its_request(nodes, monkeypatch):
     # The answer may be lost: no end is claimed before the node shows its certificate.
     [row] = NodeCertificate.nodes()
     assert row["not_after"] is None and "confirms" in row["problem"]
+    assert row["list_number"] is None
     NodeCertificateReceiver.check(signed["certificate"], signed["trust"], NODE)
     assert NodeCertificate.renew_all() == []
     [row] = NodeCertificate.nodes()

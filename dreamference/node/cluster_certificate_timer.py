@@ -46,18 +46,19 @@ class ClusterCertificateTimer:
 
     @classmethod
     def install(cls) -> bool:
-        """Writes the units and starts the timer; does nothing when they are already as written.
+        """Writes the units and starts the timer; does nothing when they are as written and it runs.
 
         Returns:
-            bool: Whether the timer is in place.
+            bool: Whether the timer is in place and running.
         """
         folder = NodeMonitorService.unit_dir()
         texts = {folder / name: text.encode() for name, text in cls.units().items()}
         try:
             if all(path.is_file() and path.read_bytes() == text for path, text in texts.items()):
-                return NodeMonitorService.systemctl("is-enabled", TIMER_UNIT).returncode == 0 or (
-                    cls._start()
-                )
+                return all(
+                    NodeMonitorService.systemctl(state, TIMER_UNIT).returncode == 0
+                    for state in ("is-enabled", "is-active")
+                ) or (cls._start())
             folder.mkdir(parents=True, exist_ok=True)
             for path, text in texts.items():
                 staging = path.with_name(f".{path.name}.tmp")
