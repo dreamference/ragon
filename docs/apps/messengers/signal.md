@@ -32,7 +32,7 @@ you to type `yes`:
 
 - The bridge sees every message of every Signal group you are in, not only the allowed ones and not only the tagged ones. Signal gives a linked device the whole account; there is no per-group or mention-only filter on the account's side. The bridge drops a message of a group that is not allowed, or that does not tag you, without storing or forwarding it, but it has read it.
 - The bot speaks as you. Its answers appear in the group under your own name and number, marked only by the "Ragon:" prefix; other members cannot tell a reply you typed from one the model wrote except by that prefix.
-- A mention of you is the tag. In an allowed group, a named member who mentions you for a human reason also reaches the bot. The bridge drops tags from other members.
+- A mention of you is the tag. In an allowed group, a member who mentions you for a human reason also reaches the bot. Members you have not named are answered only if you turn on `messenger_groups`: they get answers and web search, with no files, commands or approvals. While it is off, the bridge drops their tags.
 
 In an allowed group, the bridge answers a tag from you or a member you named with
 `ragon signal group member add GROUP-ID USER-ID`. A mention of your account or a quote of
@@ -40,7 +40,21 @@ a bridge answer counts as a tag. Each part of the reply goes into the group with
 "Ragon:" prefix. Group turns are
 plain Ask turns; every approval in a group is declined. `ragon signal group disallow GROUP-ID`
 stops the bridge answering in a group from its next message, and `ragon signal group list` shows
-what is allowed. Groups need the linked mode; a bridge with a number of its own is in none of your
+what is allowed.
+
+To let the other members of your allowed groups ask questions too, set this in
+`~/.config/dreamference/config.toml` on the primary:
+
+```toml
+[features]
+messenger_groups = true
+```
+
+It is off by default and takes effect within a minute, in every group you have allowed. Such a
+question gets a conversation of its own, which cannot see your files, your other conversations or
+what named members asked. Each person gets up to 10 answers an hour, and each group up to 60.
+
+Groups need the linked mode; a bridge with a number of its own is in none of your
 groups.
 
 ## Check or remove the bridge
