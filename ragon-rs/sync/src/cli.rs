@@ -679,12 +679,31 @@ mod tests {
             }
         }
 
-        let root = std::env::temp_dir().join(format!("ragon-sync-enable-no-unit-{}", auth::random_hex(8)));
-        std::fs::create_dir(&root).unwrap();
-        let scratch = Scratch(root);
-        let home = scratch.0.join("home");
+        // Run in a child so a regression can't reach the developer's user service manager.
+        const CHILD_HOME: &str = "RAGON_SYNC_ENABLE_TEST_HOME";
+        let Some(home) = std::env::var_os(CHILD_HOME).map(PathBuf::from) else {
+            let root = std::env::temp_dir().join(format!("ragon-sync-enable-no-unit-{}", auth::random_hex(8)));
+            std::fs::create_dir(&root).unwrap();
+            let scratch = Scratch(root);
+            let home = scratch.0.join("home");
+            std::fs::create_dir(&home).unwrap();
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "cli::tests::enable_with_no_unit_writes_the_three_files_the_hub_and_host_read_without_installing_a_unit",
+                ])
+                .env(CHILD_HOME, &home)
+                .env("HOME", &home)
+                .env("USERPROFILE", &home)
+                .env("XDG_CONFIG_HOME", home.join(".config"))
+                .env("PATH", &scratch.0)
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&result.stdout);
+            assert!(result.status.success() && stdout.contains("1 passed"), "{stdout}");
+            return;
+        };
         let codex_home = home.join(".ragon");
-        std::fs::create_dir_all(&home).unwrap();
         let environment = Environment {
             codex_home: codex_home.clone(),
             home: home.clone(),
