@@ -2063,6 +2063,11 @@
   "admin.nodes.tableText.states.draining": "Draining",
   "admin.nodes.tableText.states.certificate": "Certificate not accepted",
   "admin.nodes.tableText.states.unpaired": "Not paired",
+  "admin.nodes.tableText.states.old-way": "Not paired yet",
+  "admin.nodes.tableText.oldWay": "It works as before the update. After you pair it, it accepts only the primary.",
+  "admin.nodes.tableText.pair": "Pair",
+  "admin.nodes.tableText.pairNode": "Pair {node}",
+  "admin.nodes.tableText.pairStarted": "Pairing {node} has started. The table shows it once it is paired.",
   "admin.nodes.tableText.reasonVersion": "It has another version than the primary. Update this node to bring it back.",
   "admin.nodes.tableText.reasonNodeExpired": "The node's certificate has expired.",
   "admin.nodes.tableText.reasonNodeRevoked": "The node's certificate was revoked.",
@@ -2079,5 +2084,6 @@
   "admin.nodes.tableText.notSaved": "The change was not saved.",
   "admin.nodes.tableText.secretsLeft": "{node} was removed, but the cluster's secrets are still on it. Switch it on and connect it, so that the primary can delete them.",
   "admin.nodes.tableText.failed": "The nodes could not be read. Rows shown are from the last answer. Refresh to try again.",
-  "admin.nodes.tableText.undrainNode": "Undrain {node}"
+  "admin.nodes.tableText.undrainNode": "Undrain {node}",
+  "admin.shell.catalogueText.actions.node.upgrade": "Pair a node of an older release"
 }
