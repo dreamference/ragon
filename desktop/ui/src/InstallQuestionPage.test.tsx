@@ -15,7 +15,7 @@ import { INSTALL_WORDS as WORDS } from "./installWords";
 const COMMAND = "ragon-admin node add 33333333-cccc --user someone";
 const QUESTION = { ask: true, self: "33333333-cccc", command: COMMAND };
 const entry = (name: string, id: string): NodeEntry =>
-  ({ name, id, choice: name, inUse: false, model: null, contextTokens: null, state: "ready", version: "0.9.12", coding: true });
+  ({ name, id, choice: name, inUse: false, model: null, contextTokens: null, state: "ready", version: "0.9.12", coding: true, takesNodes: true });
 const listOf = (...nodes: NodeEntry[]): NodeList => ({ thisMachine: "node", nodes, rememberedAway: null, hint: null });
 const SELF = entry("desk-mac", "33333333-cccc");
 const OFFICE = entry("office", "11111111-aaaa");
@@ -43,10 +43,12 @@ it("uses the words of every installer", () => {
 describe("the page", () => {
   const save = vi.fn(async (_kind: InstallKind) => undefined);
   const done = vi.fn();
+  const join = vi.fn();
   const show = async (list: () => Promise<NodeList>) => {
     save.mockClear();
     done.mockClear();
-    await act(async () => root.render(<InstallQuestionPage question={QUESTION} list={list} save={save} onDone={done} />));
+    join.mockClear();
+    await act(async () => root.render(<InstallQuestionPage question={QUESTION} list={list} save={save} onDone={done} onJoin={join} />));
   };
 
   it("asks the one question with two answers, and says these machines cannot have others yet", async () => {
@@ -71,9 +73,29 @@ describe("the page", () => {
     expect(host.textContent).toContain("run this on office");
     expect(host.querySelector("pre")?.textContent).toBe(COMMAND);
     expect(host.textContent).not.toMatch(/paired/i);
+  });
+
+  it("keeps no answer when a primary was only chosen: nothing is paired yet (#1410)", async () => {
+    await show(async () => listOf(OFFICE));
+    await click(WORDS.join);
+    await click("office");
     await click("Continue");
-    expect(save.mock.calls).toEqual([["join"]]);
-    expect(done).toHaveBeenCalledOnce();
+    expect(save).not.toHaveBeenCalled();
+    expect(done).not.toHaveBeenCalled();
+    expect(join).toHaveBeenCalledOnce();
+  });
+
+  it("offers only machines that can take a node in (#1413)", async () => {
+    const alone = { ...entry("other-mac", "22222222-bbbb"), takesNodes: false };
+    await show(async () => listOf(alone, OFFICE, { ...entry("", "44444444-dddd") }, { ...entry("nameless", ""), choice: null }));
+    await click(WORDS.join);
+    expect([...host.querySelectorAll('[role="radio"]')].map((each) => each.textContent)).toEqual(["office", "44444444-dddd"]);
+    act(() => root.unmount());
+    root = createRoot(host);
+    await show(async () => listOf(alone));
+    await click(WORDS.join);
+    expect(host.textContent).toContain(WORDS.none_found);
+    expect(host.querySelectorAll('[role="radio"]')).toHaveLength(0);
   });
 
   it("offers to be a first machine when none is found, also when only this one answers", async () => {
@@ -106,7 +128,7 @@ describe("the page", () => {
 });
 
 describe("the app's first start", () => {
-  const sent: { type: string; kind?: string }[] = [];
+  const sent: { type: string; kind?: string; values?: object }[] = [];
   const start = async (question: unknown, prefs = {}) => {
     sent.length = 0;
     window.electronBridge = {
@@ -116,6 +138,7 @@ describe("the app's first start", () => {
           if (question instanceof Error) throw question;
           return question;
         }
+        if (message.type === "node/list") return listOf(OFFICE);
         if (message.type === "work/start") return { served_model: "test-model", started: true };
         if (message.type === "work/target") return { cwd: null, thread: null };
         if (message.type === "work/airgapped") return { level: "off", source: "the test" };
@@ -167,5 +190,35 @@ describe("the app's first start", () => {
     await vi.waitFor(() => expect(host.querySelector(".composer textarea")).not.toBeNull());
     expect(dialog(WORDS.question)).toBeNull();
     expect(sent.some((message) => message.type === "node/install-question")).toBe(false);
+  });
+
+  const again = () => { act(() => root.unmount()); root = createRoot(host); };
+  const wrote = (installJoin: boolean) => sent.some((message) => message.type === "prefs/write" && JSON.stringify(message).includes(`"installJoin":${installJoin}`));
+
+  it("brings the question back at each start after a join was chosen, until the machine is paired (#1410)", async () => {
+    await start(QUESTION);
+    await vi.waitFor(() => expect(dialog(WORDS.question)).not.toBeNull());
+    await click(WORDS.join);
+    await click("office");
+    await click("Continue");
+    await vi.waitFor(() => expect(dialog("Welcome to Ragon")).not.toBeNull());
+    expect(sent.some((message) => message.type === "node/install-kind")).toBe(false);
+    expect(wrote(true)).toBe(true);
+    // The next start: the welcome page was seen, the primary has not added this machine.
+    again();
+    await start(QUESTION, { welcomed: true, installJoin: true });
+    await vi.waitFor(() => expect(dialog(WORDS.question)).not.toBeNull());
+    expect(wrote(false)).toBe(false);
+    // Another answer ends it.
+    await click(WORDS.first);
+    await vi.waitFor(() => expect(dialog(WORDS.question)).toBeNull());
+    expect(dialog("Welcome to Ragon")).toBeNull();
+    expect(sent).toContainEqual({ type: "node/install-kind", kind: "first" });
+    expect(wrote(false)).toBe(true);
+    // Paired in the meantime: no question, and it is not looked for again.
+    again();
+    await start({ ask: false, self: null, command: null }, { welcomed: true, installJoin: true });
+    await vi.waitFor(() => expect(wrote(false)).toBe(true));
+    expect(dialog(WORDS.question)).toBeNull();
   });
 });

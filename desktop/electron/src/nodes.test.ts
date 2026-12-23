@@ -29,6 +29,11 @@ describe("Settings › Node", () => {
     expect(() => parseList("No Ragon node answered on this network.\n")).toThrow("older than the app");
   });
 
+  it("says which machines can take a node in, and none when ragon does not say (#1413)", () => {
+    const nodes = [{ ...LIST.nodes[0], takesNodes: true }, { ...LIST.nodes[1], takesNodes: false }, LIST.nodes[2]];
+    expect(parseList(JSON.stringify({ ...LIST, nodes })).nodes.map((node) => node.takesNodes)).toEqual([true, false, false]);
+  });
+
   it("runs ragon node list --json and ragon node use <name>, and refuses what the list did not offer", async () => {
     const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "ragon-nodes-")));
     const log = path.join(home, "calls.txt");
@@ -84,39 +89,92 @@ describe("the installer's question at the first start (FRONTDOOR R2, OP25, OP26)
       write(path.join(root, "Library/LaunchDaemons/ai.dreamference.ragon-node.plist"), "<plist/>");
       if (advertised) write(path.join(root, "Library/Application Support/Ragon/.config/dreamference/node-id"), `${ID}\n`);
       write(path.join(programData, "Ragon", "node-id"), `${ID}\r\n`);
+      write(path.join(root, "Program Files/Ragon/node-install"), "tag=v0.9.12\r\nservice=ragon-node\r\n");
+      write(path.join(root, "Program Files/Ragon/current/bin/ragon.exe"), "");
     }
-    return { platform, home: path.join(root, "home"), hostname: "desk-mac.local", user: "someone", env: { ProgramData: programData }, root };
+    return {
+      platform, home: path.join(root, "home"), hostname: "desk-mac.local", user: "someone",
+      env: { ProgramData: programData, ProgramFiles: path.join(root, "Program Files") }, root,
+      jobProfile: async () => path.join(root, "Users/RagonJob"),
+    };
   };
 
-  it("asks on a Mac and a Windows node, and names what the primary runs", () => {
-    expect(installQuestion(machine("darwin", true))).toEqual({ ask: true, self: ID, command: `ragon-admin node add ${ID} --user someone` });
-    expect(installQuestion(machine("win32", true))).toEqual({ ask: true, self: ID, command: `ragon-admin node add ${ID} --user RagonJob` });
+  it("asks on a Mac and a Windows node, and names what the primary runs", async () => {
+    expect(await installQuestion(machine("darwin", true))).toEqual({ ask: true, self: ID, command: `ragon-admin node add ${ID} --user someone` });
+    expect(await installQuestion(machine("win32", true))).toEqual({ ask: true, self: ID, command: `ragon-admin node add ${ID} --user RagonJob` });
   });
 
-  it("asks no client and no Linux machine", () => {
+  it("asks no client and no Linux machine", async () => {
     for (const each of [machine("darwin", false), machine("win32", false), machine("linux", true), { ...machine("win32", true), env: {} }]) {
-      expect(installQuestion(each)).toEqual({ ask: false, self: null, command: null });
+      expect(await installQuestion(each)).toEqual({ ask: false, self: null, command: null });
     }
   });
 
-  it("names a Mac that is not advertised by its host name, and keeps shell characters out of the command", () => {
+  it("names a Mac that is not advertised by its host name, and keeps shell characters out of the command", async () => {
     const quiet = machine("darwin", true, false);
-    expect(installQuestion(quiet)).toMatchObject({ self: null, command: "ragon-admin node add desk-mac.local --user someone" });
-    expect(installQuestion({ ...quiet, hostname: "a; rm", user: "$(id)" }).command).toBe("ragon-admin node add <this machine> --user <account>");
+    expect(await installQuestion(quiet)).toMatchObject({ self: null, command: "ragon-admin node add desk-mac.local --user someone" });
+    expect((await installQuestion({ ...quiet, hostname: "a; rm", user: "$(id)" })).command).toBe("ragon-admin node add <this machine> --user <account>");
   });
 
-  it("asks once: a saved answer, the installer's or the app's, ends it, and a damaged one does not", () => {
+  it("asks once: a saved answer, the installer's or the app's, ends it, and a damaged one does not", async () => {
     const mac = machine("darwin", true);
     // The installer was answered "Add to my cluster" and goes on with it: the app does not ask again.
     const joining = path.join(path.dirname(installKindFile(mac.home)), "joins-cluster");
     write(joining, "");
-    expect(installQuestion(mac).ask).toBe(false);
+    expect((await installQuestion(mac)).ask).toBe(false);
     fs.rmSync(joining);
     write(installKindFile(mac.home), "both\n");
-    expect(installQuestion(mac).ask).toBe(true);
+    expect((await installQuestion(mac)).ask).toBe(true);
     saveInstallKind(mac.home, "join");
     expect(fs.readFileSync(installKindFile(mac.home), "utf8")).toBe("join\n");
-    expect(installQuestion(mac).ask).toBe(false);
+    expect((await installQuestion(mac)).ask).toBe(false);
     expect(() => saveInstallKind(mac.home, "both")).toThrow("unknown kind of install");
+  });
+
+  const KEY = ".config/dreamference/primary-jwt.pub.pem";
+  const NOTHING = { ask: false, self: null, command: null };
+
+  it("does not ask a node that was paired before the installers kept an answer (#1411)", async () => {
+    const mac = machine("darwin", true);
+    write(path.join(mac.home, KEY), "Primary-Node: 11111111-aaaa\n");
+    expect(await installQuestion(mac)).toEqual(NOTHING);
+    const pc = machine("win32", true);
+    write(path.join(pc.root!, "Users/RagonJob", KEY), "Primary-Node: 11111111-aaaa\n");
+    expect(await installQuestion(pc)).toEqual(NOTHING);
+    // No such account, or it never logged in: not paired.
+    expect((await installQuestion({ ...machine("win32", true), jobProfile: async () => null })).ask).toBe(true);
+  });
+
+  it("knows a Mac that its primary added by the key the service keeps (#1411)", async () => {
+    const mac = machine("darwin", true);
+    const kept = path.join(mac.root!, "Library/Application Support/Ragon/node", KEY);
+    // A refused pairing leaves the folder, open and with its lock only.
+    write(kept.replace(/pem$/, "lock"), "");
+    expect((await installQuestion(mac)).ask).toBe(true);
+    write(kept, "Primary-Node: 11111111-aaaa\n");
+    expect(await installQuestion(mac)).toEqual(NOTHING);
+  });
+
+  // Another account's key: the system says no more than that it may not be read. Root may read everything.
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("takes a key it may not read for a key (#1411)", async () => {
+    const mac = machine("darwin", true);
+    const folder = path.join(mac.root!, "Library/Application Support/Ragon/node", path.dirname(KEY));
+    write(path.join(folder, path.basename(KEY)), "Primary-Node: 11111111-aaaa\n");
+    fs.chmodSync(folder, 0o000);
+    try {
+      expect(await installQuestion(mac)).toEqual(NOTHING);
+    } finally {
+      fs.chmodSync(folder, 0o700);
+    }
+  });
+
+  it("does not ask on a PC whose node was uninstalled and left its id behind (#1414)", async () => {
+    const pc = machine("win32", true);
+    fs.rmSync(path.join(pc.root!, "Program Files/Ragon"), { recursive: true });
+    expect(fs.existsSync(path.join(pc.root!, "ProgramData/Ragon/node-id"))).toBe(true);
+    expect(await installQuestion(pc)).toEqual(NOTHING);
+    // Half of an install is no node either.
+    write(path.join(pc.root!, "Program Files/Ragon/node-install"), "tag=v0.9.12\r\n");
+    expect(await installQuestion(pc)).toEqual(NOTHING);
   });
 });

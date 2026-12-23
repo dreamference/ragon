@@ -24,6 +24,8 @@ export interface NodeEntry {
   state: string;
   version: string;
   coding: boolean;
+  /** Whether it is a primary with accounts, which can take a node in: the rule of `ragon node request`. */
+  takesNodes: boolean;
 }
 
 export interface NodeList {
@@ -72,6 +74,7 @@ export function parseList(stdout: string): NodeList {
       state: String(node.state ?? ""),
       version: String(node.version ?? ""),
       coding: node.coding === true,
+      takesNodes: node.takesNodes === true,
     })),
     rememberedAway: parsed.rememberedAway && typeof parsed.rememberedAway === "object"
       ? { name: String(parsed.rememberedAway.name ?? ""), id: String(parsed.rememberedAway.id ?? "") }
@@ -145,21 +148,66 @@ export interface Machine {
   env: NodeJS.ProcessEnv;
   /** The root the system paths hang from; the tests point it at their own folder. */
   root?: string;
+  /** The profile folder of the account a primary logs in to on a Windows node, null without one. */
+  jobProfile?: () => Promise<string | null>;
 }
 
-/** Where the installers of the Mac and Windows nodes leave their mark, and the node's id. */
-function nodeFiles({ platform, env, root = "/" }: Machine): { installed: string; id: string } | null {
+/**
+ * What is there while the node of a Mac or a Windows machine is installed, and the node's id. The id
+ * is no mark of it: the uninstall of a Windows node keeps it with the data. There the record and the
+ * program go with the service (`Uninstall-RagonNode` in install.ps1).
+ */
+function nodeFiles({ platform, env, root = "/" }: Machine): { installed: string[]; id: string } | null {
   if (platform === "darwin") {
     return {
-      installed: path.join(root, "Library/LaunchDaemons/ai.dreamference.ragon-node.plist"),
+      installed: [path.join(root, "Library/LaunchDaemons/ai.dreamference.ragon-node.plist")],
       id: path.join(root, "Library/Application Support/Ragon/.config/dreamference/node-id"),
     };
   }
-  if (platform === "win32" && env.ProgramData) {
-    const id = path.join(env.ProgramData, "Ragon", "node-id");
-    return { installed: id, id };
+  if (platform === "win32" && env.ProgramData && env.ProgramFiles) {
+    const programs = path.join(env.ProgramFiles, "Ragon");
+    return {
+      installed: [path.join(programs, "node-install"), path.join(programs, "current", "bin", "ragon.exe")],
+      id: path.join(env.ProgramData, "Ragon", "node-id"),
+    };
   }
   return null;
+}
+
+/** The key of the primary a node follows, below the home of the account that keeps it (`primary_pin.rs`). */
+const PRIMARY_KEY = path.join(".config", "dreamference", "primary-jwt.pub.pem");
+
+/** Whether `file` is there, also in another account's folder: only a missing file is said to be missing. */
+function isThere(file: string): boolean {
+  try {
+    fs.statSync(file);
+    return true;
+  } catch (error) {
+    return ["EACCES", "EPERM"].includes((error as NodeJS.ErrnoException).code ?? "");
+  }
+}
+
+/** Whether this node follows a primary, whichever way it was paired and whichever installer it is from. */
+async function isPaired({ platform, home, root = "/", jobProfile = windowsJobProfile }: Machine): Promise<boolean> {
+  if (platform === "win32") {
+    const profile = await jobProfile();
+    return profile !== null && isThere(path.join(profile, PRIMARY_KEY));
+  }
+  // `ragon node request` keeps the key with the person here, `ragon-admin node add` with the service.
+  // The service makes the key's folder for its first pairing and closes it as it writes the key.
+  const kept = path.join(root, "Library/Application Support/Ragon/node", PRIMARY_KEY);
+  return fs.existsSync(path.join(home, PRIMARY_KEY)) || (fs.existsSync(path.dirname(kept)) && isThere(kept));
+}
+
+/** By the account's SID, as install.ps1 finds it: an account removed earlier can leave a folder of the same name. */
+function windowsJobProfile(): Promise<string | null> {
+  const script = `$u = Get-LocalUser -Name ${WINDOWS_JOB_ACCOUNT} -ErrorAction Stop; `
+    + "(Get-ItemProperty -LiteralPath ('HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList\\' + $u.SID.Value) -ErrorAction Stop).ProfileImagePath";
+  const powershell = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  return new Promise((resolve) => {
+    execFile(powershell, ["-NoProfile", "-NonInteractive", "-Command", script], { timeout: 10_000, windowsHide: true },
+      (error, stdout) => resolve(error ? null : String(stdout).trim() || null));
+  });
 }
 
 const NODE_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$/;
@@ -180,15 +228,16 @@ function readWord(file: string): string {
 
 /**
  * Whether this first start asks the installer's question: only on a Mac or Windows machine with the
- * node installed (OP26: a client is never asked) whose installer has no answer saved. Reads files
- * only: a browse at start-up would be a finding of the egress audit.
+ * node installed (OP26: a client is never asked) that follows no primary and whose installer has no
+ * answer saved. It asks nothing of the network: a browse at start-up would be a finding of the egress
+ * audit.
  */
-export function installQuestion(machine: Machine): InstallQuestion {
+export async function installQuestion(machine: Machine): Promise<InstallQuestion> {
   const files = nodeFiles(machine);
   // The installers keep "Add to my cluster" in a file of its own until the machine is paired.
   const joining = path.join(path.dirname(installKindFile(machine.home)), "joins-cluster");
   const answered = ["first", "join"].includes(readWord(installKindFile(machine.home))) || fs.existsSync(joining);
-  if (!files || answered || !fs.existsSync(files.installed)) return { ask: false, self: null, command: null };
+  if (!files || answered || !files.installed.every((file) => fs.existsSync(file)) || await isPaired(machine)) return { ask: false, self: null, command: null };
   const id = readWord(files.id);
   const self = NODE_ID.test(id) ? id : null;
   const user = machine.platform === "win32" ? WINDOWS_JOB_ACCOUNT : machine.user;

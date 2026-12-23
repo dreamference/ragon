@@ -678,6 +678,8 @@ export interface NodeEntry {
   state: string;
   version: string;
   coding: boolean;
+  /** Whether it can take a node in: a primary with accounts. */
+  takesNodes?: boolean;
 }
 
 export interface NodeList {

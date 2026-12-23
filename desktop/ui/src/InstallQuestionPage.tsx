@@ -8,9 +8,11 @@ import type { InstallKind, InstallQuestion, NodeEntry, NodeList } from "./bridge
 import { RagonMark } from "./icons";
 import { INSTALL_WORDS as WORDS } from "./installWords";
 
-/** The primaries to offer: what answered, without this machine. */
+/** The primaries to offer, by the rule of `ragon node request`: they can take a node in, and are not this machine. */
 export const primariesOf = (list: NodeList, self: string | null): NodeEntry[] =>
-  list.nodes.filter((node) => node.name !== "" && (self === null || node.id !== self));
+  list.nodes.filter((node) => node.takesNodes === true && node.id !== "" && node.id !== self);
+
+const title = (node: NodeEntry) => node.name || node.id;
 
 type Found = { state: "asking" | "looking" } | { state: "found"; primaries: NodeEntry[] } | { state: "failed"; why: string };
 
@@ -20,6 +22,8 @@ export function InstallQuestionPage(props: {
   /** Saves the answer; it reports its own failure, which never keeps anybody out of the app. */
   save: (kind: InstallKind) => Promise<void>;
   onDone: () => void;
+  /** Goes on with a primary chosen: no answer yet, for this machine is not paired before that primary adds it. */
+  onJoin: () => void;
 }) {
   const [found, setFound] = useState<Found>({ state: "asking" });
   const [chosen, setChosen] = useState<NodeEntry | null>(null);
@@ -42,8 +46,8 @@ export function InstallQuestionPage(props: {
       setFound({ state: "failed", why: error instanceof Error ? error.message : String(error) });
     }
   });
-  const finish = (kind: InstallKind) => once(async () => {
-    await props.save(kind);
+  const finish = () => once(async () => {
+    await props.save("first");
     props.onDone();
   });
   const none = found.state === "found" && found.primaries.length === 0;
@@ -54,7 +58,7 @@ export function InstallQuestionPage(props: {
         <h2>{WORDS.question}</h2>
         {found.state === "asking" ? (
           <div className="welcome-choices">
-            <button className="welcome-choice" onClick={() => void finish("first")}>
+            <button className="welcome-choice" onClick={() => void finish()}>
               <span><strong>{WORDS.first}</strong><span className="welcome-body">{WORDS.alone_note}</span></span>
             </button>
             <button className="welcome-choice" onClick={() => void look()}>
@@ -70,9 +74,9 @@ export function InstallQuestionPage(props: {
             <p id="install-primaries">{WORDS.found}</p>
             <div className="welcome-choices" role="radiogroup" aria-labelledby="install-primaries">
               {found.primaries.map((node) => (
-                <button key={node.id || node.name} role="radio" aria-checked={chosen === node}
+                <button key={node.id} role="radio" aria-checked={chosen === node}
                   className={`welcome-choice${chosen === node ? " selected" : ""}`} onClick={() => setChosen(node)}>
-                  <strong>{node.name}</strong>
+                  <strong>{title(node)}</strong>
                 </button>
               ))}
             </div>
@@ -80,7 +84,7 @@ export function InstallQuestionPage(props: {
         ) : null}
         {chosen ? (
           <>
-            <p>{WORDS.finish.replace("{primary}", chosen.name)}</p>
+            <p>{WORDS.finish.replace("{primary}", title(chosen))}</p>
             <pre><code>{props.question.command}</code></pre>
           </>
         ) : null}
@@ -88,8 +92,8 @@ export function InstallQuestionPage(props: {
           <div className="buttons welcome-buttons">
             <button onClick={() => { setChosen(null); void look(); }}>Look again</button>
             {chosen
-              ? <button className="primary" onClick={() => void finish("join")}>Continue</button>
-              : <button className={none ? "primary" : ""} onClick={() => void finish("first")}>{WORDS.first}</button>}
+              ? <button className="primary" onClick={props.onJoin}>Continue</button>
+              : <button className={none ? "primary" : ""} onClick={() => void finish()}>{WORDS.first}</button>}
           </div>
         )}
       </section>

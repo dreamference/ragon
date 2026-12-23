@@ -467,6 +467,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   /** The first-run page (DESKTOP §16 B6), decided once the threads and preferences are read. */
   const [welcome, setWelcome] = useState(false);
   const [installAsk, setInstallAsk] = useState<bridge.InstallQuestion | null>(null);
+  /** Its page was left with a primary chosen: not again before the next start, whatever reconnects. */
+  const installPutOff = useRef(false);
   /** Files from answers (DESKTOP §16 B30): the list of what Ask's questions' folders hold. */
   const [askFilesOpen, setAskFilesOpen] = useState(false);
   /** The plugin a `ragon://plugins/<id>` link named, shown first in Skills and tools › Plugins (DESKTOP §16 B19). */
@@ -772,11 +774,14 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       ]);
       dispatch({ type: "threads", list: list.data });
       setChatsRead(true);
-      if (showsWelcome(stored.welcomed, list.data.length, !POPOUT)) {
+      const firstStart = showsWelcome(stored.welcomed, list.data.length, !POPOUT);
+      if (firstStart || (stored.installJoin && !POPOUT && !installPutOff.current)) {
         // A Mac or Windows node whose installer had nobody to ask (FRONTDOOR R2): its question comes first.
         const question = HOST === "electron" ? await bridge.nodes.installQuestion().catch(() => null) : null;
+        // A join chosen earlier brings it back at each start until the machine is paired.
         if (question?.ask) setInstallAsk(question);
-        setWelcome(true);
+        else if (question && stored.installJoin) void savePrefs(stored, { installJoin: false }).catch(notice);
+        if (firstStart) setWelcome(true);
       }
       // The rest of the list, page by page (DESKTOP §16 B10): an older project no longer vanishes.
       if (list.nextCursor) {
@@ -4466,9 +4471,11 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           replacePassword={HOST === "electron" ? bridge.account.replacePassword : undefined}
           onSignedIn={() => void readAccountRef.current()} onRetry={() => void readAccountRef.current()} onDismiss={() => setAccountPutAway(true)} />
       ) : null}
-      {welcome && !accountGate && installAsk ? (
+      {!accountGate && installAsk ? (
         <InstallQuestionPage question={installAsk} list={bridge.nodes.list}
-          save={(kind) => bridge.nodes.saveInstallKind(kind).then(() => undefined, notice)} onDone={() => setInstallAsk(null)} />
+          save={(kind) => bridge.nodes.saveInstallKind(kind).then(() => undefined, notice)}
+          onDone={() => { setInstallAsk(null); if (prefs.installJoin) updatePrefs({ installJoin: false }); }}
+          onJoin={() => { installPutOff.current = true; setInstallAsk(null); updatePrefs({ installJoin: true }); }} />
       ) : null}
       {welcome && !accountGate && !installAsk ? <WelcomeDialog quickShortcut={keyLabel(prefs.quickEntryShortcut)} onChoose={chooseWelcome} /> : null}
       {pathMenu ? (
