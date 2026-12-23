@@ -67,6 +67,7 @@ pub mod compat_print;
 pub mod compat_tui;
 pub mod compaction;
 pub mod daemon_env;
+mod daemon_update;
 pub mod delegate;
 pub mod desk_path;
 pub mod desk_release;
@@ -451,15 +452,19 @@ pub fn implicit_daemon_allowed() -> bool {
     IMPLICIT_DAEMON.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// The original argument parse distinguishes user settings from the launcher's injected -c
-/// arguments, even when the user explicitly supplied the same key and value as the launcher.
-fn ordinary_daemon_launch(command: &Command, args: &[OsString], home: &Path) -> bool {
-    let enabled = std::fs::read_to_string(home.join("config.toml"))
+/// `[features] remote_sessions` in this computer's `config.toml`.
+fn remote_sessions_on(home: &Path) -> bool {
+    std::fs::read_to_string(home.join("config.toml"))
         .ok()
         .and_then(|text| text.parse::<toml::Table>().ok())
         .and_then(|config| config.get("features")?.get("remote_sessions")?.as_bool())
-        .unwrap_or(false);
-    enabled
+        .unwrap_or(false)
+}
+
+/// The original argument parse distinguishes user settings from the launcher's injected -c
+/// arguments, even when the user explicitly supplied the same key and value as the launcher.
+fn ordinary_daemon_launch(command: &Command, args: &[OsString], home: &Path) -> bool {
+    remote_sessions_on(home)
         && command.clone().try_get_matches_from(args).is_ok_and(|matches| {
             matches.subcommand_name().is_none()
                 && [
@@ -873,6 +878,18 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         && claude::on()
     {
         std::process::exit(claude::run_cli(&user_args[index + 1..]).await);
+    }
+    // `app-server daemon update` goes through the primary and `ragon update`; the daemon's next
+    // start finishes what an update had to leave (daemon_update.rs).
+    if std::env::var_os(UPSTREAM_TESTS_ENV).is_none()
+        && let Ok(home) = codex_utils_home_dir::find_codex_home()
+        && remote_sessions_on(home.as_path())
+    {
+        let words = subcommand.map_or(&[][..], |index| &user_args[index..]);
+        if daemon_update::asked(words) {
+            std::process::exit(daemon_update::run_cli(home.as_path()).await);
+        }
+        daemon_update::settle(home.as_path(), words).await;
     }
     // `sync` is one set of threads on every device, through the node's `ragon web` (sync.rs;
     // specs/DREAMFERENCE_RAGON_SYNC.md).
