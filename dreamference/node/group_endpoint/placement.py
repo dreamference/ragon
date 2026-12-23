@@ -12,6 +12,7 @@ The symbols in the comments (``P``, ``R(n)``, ``Q(n)``, ``W_home``) are those of
 
 from __future__ import annotations
 
+import math
 import time
 from collections import Counter
 from collections.abc import Callable, Collection, Mapping
@@ -66,6 +67,8 @@ class Placement:
         self._now = clock()
         # P: node id to its seats C(n) and the longest request it accepts.
         self._pool: dict[str, tuple[int, int]] = {}
+        # v(n): the speed readings that are known, also of nodes outside the pool.
+        self._speeds: dict[str, float] = {}
         self._table = StickyTable()
         self._queue = WaitQueue(self._limits)
         self._running: dict[int, tuple[PlacementRequest, str]] = {}
@@ -164,6 +167,26 @@ class Placement:
         self._pool[node_id] = (seats, max_length)
         return self._run(self._read_clock())
 
+    def set_speed(self, node_id: str, speed: float | None) -> None:
+        """Take over a node's speed reading, which weights its load in rule 3 (OP42).
+
+        No waiting request can be sent because of it: it only ranks the nodes with a free seat, and
+        a request that waits has none. The primary's own model is used last whatever its speed.
+
+        Args:
+            node_id: The node, in the pool or not yet.
+            speed: ``v(n)`` in tokens per second; None when there is no reading.
+
+        Raises:
+            ValueError: The speed is not a positive number.
+        """
+        if speed is None:
+            self._speeds.pop(node_id, None)
+            return
+        if not 0 < speed < math.inf:
+            raise ValueError(f"a node cannot have the speed {speed}")
+        self._speeds[node_id] = speed
+
     def node_out(self, node_id: str) -> PlacementStep:
         """A node is not Ready any more: down, draining or held out.
 
@@ -177,6 +200,7 @@ class Placement:
         """A node was removed from the cluster: its sessions have no home any more (R66)."""
         self._pool.pop(node_id, None)
         self._given.pop(node_id, None)
+        self._speeds.pop(node_id, None)
         self._table.drop_node(node_id)
         return self._run(self._read_clock())
 
@@ -335,7 +359,9 @@ class Placement:
         free = [n for n in self._pool if self._fits(n, request) and self._has_seat(n, request, now)]
         backends = [n for n in free if n != self._primary]
         if backends:
-            return min(backends, key=lambda n: self._rank(n, queued)), LEAST_LOADED
+            # A node without a reading counts as fast as the slowest one that has one.
+            slowest = min((self._speeds[n] for n in backends if n in self._speeds), default=1.0)
+            return min(backends, key=lambda n: self._rank(n, queued, slowest)), LEAST_LOADED
         return (self._primary, PRIMARY) if free else None
 
     def _home(self, request: PlacementRequest) -> str | None:
@@ -349,14 +375,18 @@ class Placement:
         home = self._table.get(request.user, request.session)
         return home if home is not None and self._fits(home, request) else None
 
-    def _rank(self, node_id: str, queued: Mapping[str, int]) -> tuple[float, int, int, str]:
+    def _rank(
+        self, node_id: str, queued: Mapping[str, int], unread: float
+    ) -> tuple[float, int, int, str]:
         """The order of rule 3, smallest first: load, free seats, longest without work, id (OP4).
 
-        A weight for the node's speed (stage 3, OP42) would change the first value.
+        The load is ``(L(n) + 1) / v(n)`` (OP42), so among equal speeds the least loaded is first.
+        `unread` is the speed of a node without a reading.
         """
         running = self._running_on[node_id]
         free = self._pool[node_id][0] - running
-        return running + queued.get(node_id, 0), -free, self._given.get(node_id, 0), node_id
+        load = (running + queued.get(node_id, 0) + 1) / self._speeds.get(node_id, unread)
+        return load, -free, self._given.get(node_id, 0), node_id
 
     def _fits(self, node_id: str, request: PlacementRequest) -> bool:
         node = self._pool.get(node_id)

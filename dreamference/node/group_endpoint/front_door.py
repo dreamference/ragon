@@ -351,6 +351,7 @@ class FrontDoor:
             judged = node.tested or bool(node.problem)
             if was is not None and not known and not judged:  # removed and paired again
                 self._states.remove(node_id)
+            self._placement.set_speed(node_id, node.speed)
             self._states.add(node_id, node.host, node.port, tested=node.tested)
             if judged and not known:
                 self._states.tested(node_id, node.problem, node.passed)
