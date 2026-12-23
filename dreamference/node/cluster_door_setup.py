@@ -80,19 +80,22 @@ class ClusterDoorSetup:
         for word in (user, sys.executable):
             if any(sign in word for sign in FORBIDDEN_IN_UNIT):
                 raise ValueError(f"cannot stand in a unit file: {word!r}")
-        # Once Ragon is gone, neither unit may hold the port or start again and again.
-        program = f"ConditionPathExists={sys.executable}\n"
+        # Units an uninstall could not remove: the socket does not take the port at a boot, and the
+        # service ends. `ConditionPathExists` would not end it: a service that systemd is restarting
+        # is only tried again later, while a failed `ExecCondition` stops `Restart=always`.
         return {
             SOCKET_UNIT: HEADER
-            + f"[Unit]\nDescription=Ragon: the cluster's door, port 443\n{program}\n"
+            + "[Unit]\nDescription=Ragon: the cluster's door, port 443\n"
+            + f"ConditionPathExists={sys.executable}\n\n"
             + f"[Socket]\nListenStream={DOOR_PORT}\nBindIPv6Only=both\nNoDelay=true\n"
             + "KeepAlive=true\nKeepAliveTimeSec=60\n"
             + "Backlog=1024\n\n[Install]\nWantedBy=sockets.target\n",
             SERVICE_UNIT: HEADER
             + "[Unit]\nDescription=Ragon: the cluster's door\n"
             + f"Requires={SOCKET_UNIT}\nAfter={SOCKET_UNIT} network.target\n"
-            + f"StartLimitIntervalSec=0\n{program}\n"
+            + "StartLimitIntervalSec=0\n\n"
             + f"[Service]\n{UnitLogDirectives.block('fleet', system=True)}User={user}\n"
+            + f'ExecCondition=/usr/bin/test -x "{sys.executable}"\n'
             # Never without -P: the service must not import what lies in its working folder.
             + f'ExecStart="{sys.executable}" -P -m {MODULE}\n'
             + "Environment=PYTHONUNBUFFERED=1\nRestart=always\nRestartSec=2\nUMask=0077\n"

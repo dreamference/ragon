@@ -778,11 +778,15 @@ def test_a_door_that_cannot_start_leaves_nothing_for_the_next_boot(
     assert ("shows what holds the port" in capsys.readouterr().out) is (failing == "start")
 
 
-def test_units_without_ragon_do_not_start(monkeypatch):
+def test_units_without_ragon_do_not_start():
     """After an uninstall without sudo they stay, and must not hold 443 or restart for ever."""
-    for text in ClusterDoorSetup.units("ann").values():
-        unit = text.partition("[Unit]")[2].partition("\n\n")[0]
-        assert f"\nConditionPathExists={sys.executable}" in unit
+    texts = ClusterDoorSetup.units("ann")
+    unit = texts[SOCKET_UNIT].partition("[Unit]")[2].partition("\n\n")[0]
+    assert f"\nConditionPathExists={sys.executable}" in unit
+    # Measured on systemd 255: only this ends a service with `Restart=always`; with the other
+    # condition beside it systemd counts restarts for ever.
+    assert f'\nExecCondition=/usr/bin/test -x "{sys.executable}"\n' in texts[SERVICE_UNIT]
+    assert "ConditionPathExists" not in texts[SERVICE_UNIT]
 
 
 def test_the_door_is_removed_with_commands_that_need_nothing_of_ragons(
