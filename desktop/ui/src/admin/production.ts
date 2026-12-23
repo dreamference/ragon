@@ -49,6 +49,7 @@ import {
   keysActions,
   registerKeysHelp,
 } from "./pages/keys/keys";
+import { tagActions } from "./pages/dashboard/tagActions";
 import { jobsText } from "./pages/jobs/english";
 import {
   humanActionLabel,
@@ -994,7 +995,7 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
       ? String(nextInventory.primary)
       : nextNodes[0].id;
     actions = object(nextCatalogue.actions);
-    available = [...presentedActions(), ...(accounts ? [adminKeyMintAction] : [])].filter(
+    available = [...presentedActions(), ...tagActions, ...(accounts ? [adminKeyMintAction] : [])].filter(
       action => Object.hasOwn(actions, action.id) && object(actions[action.id]).risk === action.risk
         && (SERVER_RUNS_POWER || !powerIds.has(action.id)),
     );
