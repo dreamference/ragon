@@ -236,20 +236,24 @@ impl Store {
     /// The live session of a cookie id, with its idle time restarted. An expired session is ended
     /// and its tokens queued for revocation.
     pub fn lookup(&mut self, id: &str, now: u64) -> Option<View> {
-        let now = self.tick(now);
+        let key = self.peek(id, now)?.key;
+        self.touch(&key, now)
+    }
+
+    /// The live session of a cookie id, its idle time NOT restarted: for a request that may still
+    /// be refused. An expired session is ended, as in `lookup`.
+    pub fn peek(&mut self, id: &str, now: u64) -> Option<View> {
         if !id_shape_ok(id) {
             return None;
         }
-        let key = key_of(id);
-        let dead = match self.sessions.get(&key) {
-            None => return None,
-            Some(e) => self.over(&e.view, now),
-        };
-        if dead {
-            self.drop_key(&key);
-            return None;
-        }
-        let e = self.sessions.get_mut(&key)?;
+        self.live(&key_of(id), now)
+    }
+
+    /// Restarts the idle time of the live session with this store key.
+    pub fn touch(&mut self, key: &str, now: u64) -> Option<View> {
+        self.live(key, now)?;
+        let now = self.tick(now);
+        let e = self.sessions.get_mut(key)?;
         e.view.last_seen = now;
         Some(e.view.clone())
     }

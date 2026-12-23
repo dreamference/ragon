@@ -13,7 +13,8 @@
 //! - the clock is made monotonic (`now` below the highest time seen is taken as that time), so a
 //!   clock stepped backwards never ends a wait or a lockout early;
 //! - every table is bounded; when one is full and cannot be pruned, a key it does not yet track is
-//!   refused, never allowed;
+//!   refused, never allowed (only the per-address request rate, which counts no failure, drops its
+//!   oldest entries instead, so a flood of invented addresses does not close the sign-in to all);
 //! - an address is reduced to its /64 for IPv6 (an attacker owns a whole /64), and an IPv4-mapped
 //!   IPv6 address to its IPv4 form;
 //! - an account name is counted as typed (trimmed, lowercased, cut at 64 characters) whether or not
@@ -266,7 +267,9 @@ pub fn addr_key(ip: IpAddr) -> IpAddr {
 
 /// The name a counter is kept for: trimmed, lowercased, cut at [`NAME_CHARS`] characters.
 pub fn name_key(name: &str) -> String {
-    name.trim().to_lowercase().chars().take(NAME_CHARS).collect()
+    // Trimmed again after the cut, which can end on a space: the key of a key is the key itself.
+    let cut: String = name.trim().to_lowercase().chars().take(NAME_CHARS).collect();
+    cut.trim_end().to_string()
 }
 
 /// True when `name` is already the key it counts under (not empty, not changed by [`name_key`]).
@@ -489,6 +492,16 @@ impl Limiter {
         last.saturating_add(delay)
     }
 
+    /// Drops the sixteenth of the per-address request rates that was used longest ago.
+    fn evict_oldest_rates(&mut self) {
+        let mut by_age: Vec<(u64, IpAddr)> =
+            self.signin_rate.iter().map(|(addr, log)| (log.times.back().copied().unwrap_or(0), *addr)).collect();
+        by_age.sort_unstable();
+        for (_, addr) in by_age.into_iter().take(MAX_TRACKED / 16) {
+            self.signin_rate.remove(&addr);
+        }
+    }
+
     /// May a sign-in attempt from `addr` for `name` look at its password now? Counts the request
     /// against the per-address request rate whatever the answer.
     pub fn check_signin(&mut self, addr: IpAddr, name: &str, now: u64) -> Decision {
@@ -499,7 +512,10 @@ impl Limiter {
         if !self.signin_rate.contains_key(&a) && self.signin_rate.len() >= MAX_TRACKED {
             self.prune(now);
             if self.signin_rate.len() >= MAX_TRACKED {
-                return busy();
+                // This table only slows an address down; the failures are counted in `addrs`,
+                // `pairs` and `accts`, which stay closed when full. So many invented addresses
+                // cost the oldest entries here, and never the sign-in of everyone else.
+                self.evict_oldest_rates();
             }
         }
         let max = self.cfg.signin_per_addr_per_min;
@@ -1413,18 +1429,19 @@ mod tests {
     }
 
     #[test]
-    fn a_full_table_refuses_new_addresses_and_still_serves_known_ones() {
+    fn a_full_rate_table_drops_its_oldest_entries_and_serves_every_address() {
         let mut l = lim();
         for i in 0..MAX_TRACKED as u32 {
             let a = IpAddr::V4(std::net::Ipv4Addr::from(0x0a00_0000u32 + i));
             l.signin_rate.insert(a, Log { times: VecDeque::from([1000]) });
         }
-        // known key still served
-        assert!(l.check_signin(ip("10.0.0.1"), "n", 1000) == Decision::Allow);
-        // new key refused while every entry is fresh
-        assert_eq!(reason(&mut l, "198.51.100.1", "n", 1001), Some(Reason::Busy));
-        // after the entries age out, pruning frees the table
-        assert!(allowed(&mut l, "198.51.100.1", "n", 1100));
+        // An address at its rate keeps its entry, being the newest, and stays refused.
+        for _ in 0..lim().cfg.signin_per_addr_per_min {
+            l.check_signin(ip("10.0.0.1"), "n", 1001);
+        }
+        assert!(allowed(&mut l, "198.51.100.1", "n", 1001));
+        assert_eq!(l.signin_rate.len(), MAX_TRACKED - MAX_TRACKED / 16 + 1);
+        assert_eq!(reason(&mut l, "10.0.0.1", "n", 1001), Some(Reason::TooManyRequests));
     }
 
     fn small(cap: usize) -> Limiter {
