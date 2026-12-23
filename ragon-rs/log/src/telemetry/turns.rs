@@ -23,7 +23,7 @@ const OPEN_MAX: usize = 256;
 type Ending = (Outcome, Option<ErrorKind>);
 
 /// Whether what is known of a turn may leave the machine, asked at each of its records.
-type Exportable = Box<dyn Fn() -> bool + Send>;
+type Exportable = Box<dyn Fn() -> bool + Send + Sync>;
 
 /// One component's way to the writer, open while telemetry is on and shared by its connections.
 pub struct Channel {
@@ -178,7 +178,7 @@ impl TurnTraces {
     }
 
     /// Says of the turn that [`TurnTraces::begin`] took in last when its records may leave.
-    pub fn exportable_while(&mut self, may: impl Fn() -> bool + Send + 'static) {
+    pub fn exportable_while(&mut self, may: impl Fn() -> bool + Send + Sync + 'static) {
         if let Some(turn) = self.open.back_mut() {
             turn.exportable = Some(Box::new(may));
         }
