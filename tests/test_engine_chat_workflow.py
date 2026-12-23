@@ -759,6 +759,24 @@ def leaves_out_a_case(folder: Path, conftest: str) -> None:
     assert all(f"tests/server/{name}.py::test_contract" in listed[name] for name in CONTRACTS)
 
 
+# A conftest.py that registers its selector last of all, so that its wrapper is the first to see the list.
+LATE_SELECTOR = """class Selector:
+    def __init__(self, config):
+        self.config = config
+
+    @pytest.hookimpl(hookwrapper=True, tryfirst=True)
+    def pytest_collection_modifyitems(self, items):
+        dropped = cut(items)
+        {told}
+        yield
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_configure(config):
+    config.pluginmanager.register(Selector(config))
+"""
+
+
 @needs_ctest
 def test_a_case_that_the_engines_own_conftest_leaves_out_is_missed(tmp_path: Path) -> None:
     """The listing reads that conftest.py too, so it must not lose the case with the run."""
@@ -780,8 +798,10 @@ def test_a_case_that_the_engines_own_conftest_leaves_out_is_missed(tmp_path: Pat
         "def pytest_collection_modifyitems(items):\n    cut(items)\n    yield\n",
         "@pytest.hookimpl(trylast=True)\n"
         "def pytest_collection_finish(session):\n    cut(session.items)\n",
+        LATE_SELECTOR.format(told=""),
+        LATE_SELECTOR.format(told="self.config.hook.pytest_deselected(items=dropped)"),
     ],
-    ids=["plain", "trylast", "outer wrapper", "after collection"],
+    ids=["plain", "trylast", "outer wrapper", "after collection", "late plugin", "late and told"],
 )
 def test_a_case_that_the_engines_own_conftest_drops_silently_is_missed(
     tmp_path: Path, hook: str

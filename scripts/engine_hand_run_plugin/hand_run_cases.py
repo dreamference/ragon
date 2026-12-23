@@ -48,14 +48,9 @@ class Cases:
         self.file.write(json.dumps(line) + "\n")
         self.file.flush()
 
-    @pytest.hookimpl(hookwrapper=True, tryfirst=True)
-    def pytest_collection_modifyitems(self, items: list[pytest.Item]):
-        """Keep the list as it was before an option or a conftest.py could change it.
-
-        This hook is the outermost, because pytest_configure registers it after the engine's conftest.py files.
-        """
-        self.found = list(items)
-        yield
+    def pytest_itemcollected(self, item: pytest.Item) -> None:
+        """Keep each case as pytest makes it, before any option, conftest.py or plugin can select among them."""
+        self.found.append(item)
 
     @pytest.hookimpl(trylast=True)
     def pytest_collection_finish(self, session: pytest.Session) -> None:
