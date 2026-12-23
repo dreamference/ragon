@@ -954,6 +954,7 @@
 /.github/workflows/rel11-windows-sidecars.yml   @dreamference/release @dreamference/quality
 /scripts/windows/ci-runner/                      @dreamference/release @dreamference/security
 /.github/workflows/release.yml                  @dreamference/release @dreamference/security
+/scripts/ci/node_update_container.py             @dreamference/release
 /.github/workflows/release-build.yml            @dreamference/release @dreamference/security
 /tests/test_linux_node_update.py                @dreamference/release
 /tests/test_release_build_bridge_approval_gate.py       @dreamference/quality
