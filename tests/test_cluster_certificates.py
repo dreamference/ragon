@@ -529,6 +529,19 @@ def test_the_timer_renews_daily_and_a_failed_run_alerts(primary):
     assert primary == [("is-enabled", TIMER_UNIT)]
 
 
+def test_a_primary_that_became_a_node_stops_its_renewal_and_alerts_nobody(
+    primary, monkeypatch, capsys
+):
+    assert ClusterCertificateTimer.install()
+    monkeypatch.setattr(NodeCertificate, "is_primary", staticmethod(lambda: False))
+    primary.clear()
+    assert NodeCertificate.run(renew=True, replace_primary=False) == 0
+    assert primary == [("disable", "--now", TIMER_UNIT), ("daemon-reload",)]
+    assert not any(NodeMonitorService.unit_dir().iterdir())
+    assert "no longer a primary" in capsys.readouterr().out
+    assert NodeCertificate.run(renew=True, replace_primary=False) == 1
+
+
 def test_only_a_primary_issues(capsys):
     assert NodeCertificate.run(renew=True, replace_primary=False) == 1
     assert "only a primary" in capsys.readouterr().err
