@@ -99,19 +99,12 @@ pub fn agent_with_redirects(proxy: Option<ureq::Proxy>, redirects: u32) -> ureq:
     agent_within(proxy, redirects, REQUEST_DEADLINE).build()
 }
 
-/// An agent that follows no redirect itself and connects to public addresses only.
-///
-/// Through a proxy the caller checks each address (`PublicOnly::check_proxied`): the only one this
-/// machine then connects to is the proxy's, which may well be on the local network.
-pub fn public_agent(proxy: Option<ureq::Proxy>, guard: &public_only::PublicOnly) -> ureq::Agent {
-    let direct = proxy.is_none();
-    let builder = agent_within(proxy, 0, REQUEST_DEADLINE);
-    if direct {
-        builder.resolver(guard.clone())
-    } else {
-        builder
-    }
-    .build()
+/// An agent that follows no redirect itself and connects to public addresses only, so never through
+/// a proxy (`PublicOnly::check_url` refuses a fetch that needs one).
+pub fn public_agent(guard: &public_only::PublicOnly) -> ureq::Agent {
+    agent_within(None, 0, REQUEST_DEADLINE)
+        .resolver(guard.clone())
+        .build()
 }
 
 /// The builder of [`agent_with_redirects`], each request ended after `deadline`.
