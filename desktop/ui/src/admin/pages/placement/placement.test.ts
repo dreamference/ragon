@@ -18,6 +18,15 @@ describe("placement page flow", () => {
     const loaded = await loadPlacement(mockPlacement(view));
     expect(loaded).toEqual({ phase: "ready", view });
   });
+  it("keeps the set-aside notice of a load and of a save", async () => {
+    const loaded = await loadPlacement({ run: async () => ({ ...view, setAside: "Set aside, not applied: ..." }) });
+    expect(loaded).toEqual({ phase: "ready", view: { ...view, setAside: true } });
+    let noticed = 0;
+    const told = { run: async () => ({ summary: "", fields: { setAside: "Set aside, not applied: ..." } }) };
+    expect(await setRule(told, "alpha", true, null, () => { noticed += 1; })).toBe(true);
+    expect(await setRule(mockPlacement(view), "alpha", true, null, () => { noticed += 1; })).toBe(true);
+    expect(noticed).toBe(1);
+  });
   it("fails on an answer of another shape and on a transport error", async () => {
     expect((await loadPlacement({ run: async () => ({ nodes: "x" }) })).phase).toBe("failed");
     expect((await loadPlacement({ run: async () => ({ nodes: [{ node: 1 }], recent: [] }) })).phase).toBe("failed");

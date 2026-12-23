@@ -42,6 +42,7 @@ INDEX_BUDGET: Final[str] = "index.budget"
 ALERTS_SET: Final[str] = "alerts.set"
 FLEET_RUN: Final[str] = "fleet.run"
 PLACEMENT_SET: Final[str] = "placement.set"
+USER_CAP_KEY: Final[str] = "userCap"
 MAINTENANCE_ON: Final[str] = "maintenance.on"
 MAINTENANCE_OFF: Final[str] = "maintenance.off"
 FLEET_EXPORT: Final[str] = "fleet.export"
@@ -719,7 +720,7 @@ class AdminClusterIndexActions:
         settings = cls._gate_settings()
         doc = settings.read()
         caps = {nid: e["cap"] for nid, e in doc["nodes"].items() if e.get("cap")}
-        return {"rules": settings.rules(), "caps": caps, "userCap": doc["user_cap"]}
+        return {"rules": settings.rules(), "caps": caps, USER_CAP_KEY: doc["user_cap"]}
 
     @classmethod
     def _collect_accounts(cls) -> str:
@@ -842,10 +843,13 @@ class AdminClusterIndexActions:
             if isinstance(raw_caps, Mapping)
             else None
         )
-        user_cap = payload.get("userCap")
+        user_cap = payload.get(USER_CAP_KEY)
+        # An explicit null is a fleet that had no cap; a file without the key says nothing.
+        clear_user_cap = USER_CAP_KEY in payload and user_cap is None
         settings = cls._gate_settings()
         user_cap = user_cap if type(user_cap) is int and user_cap >= 1 else None
-        settings.replace(rules, caps, user_cap, NodeIdentity.read() or "primary")
+        own_id = NodeIdentity.read() or "primary"
+        settings.replace(rules, caps, user_cap, own_id, clear_user_cap)
 
     @classmethod
     def _apply_accounts(cls, payload: object) -> None:
