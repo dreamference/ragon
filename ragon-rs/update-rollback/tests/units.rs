@@ -1,0 +1,610 @@
+//! The guarded services of Linux (cases B4 and C3, tracker #216), with real unit files, locks and programs
+//! on a test install.
+#![cfg(target_os = "linux")]
+
+use ragon_update_rollback::machine::{Machine, Place};
+use ragon_update_rollback::units::{Runs, UnitFolder, account_of};
+use ragon_update_rollback::*;
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::{BufRead, BufReader};
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
+
+const WEB: &str = "ragon-web.service";
+const CHECK: &str = "ragon-check.service";
+const NIGHT: &str = "ragon-night.service";
+const JOB: &str = "ragon-rescue.service";
+
+struct Linux {
+    root: tempfile::TempDir,
+    folders: Folders,
+    place: Place,
+}
+
+impl Linux {
+    /// A Spark with a client and a Python environment, two services of its own, and one of somebody else.
+    fn new() -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let base = root.path().canonicalize().unwrap();
+        for folder in [
+            "home/share/ragon/bin",
+            "home/share/venv/bin",
+            "home/.local/bin",
+            "home/.config/systemd/user",
+            "system",
+            "packages",
+            "state",
+            "generations",
+        ] {
+            fs::create_dir_all(base.join(folder)).unwrap();
+        }
+        let folders = Folders {
+            generations: base.join("generations"),
+            state: base.join("state"),
+        };
+        let client = base.join("home/share/ragon/bin");
+        let venv = base.join("home/share/venv");
+        script(&client.join("ragon"), "/bin/sh", "old");
+        script(&client.join("ragon-rescue"), "/bin/sh", "old");
+        // As pip writes one: the interpreter by its full path.
+        let python = venv.join("bin/python");
+        interpreter(&python, "old");
+        fs::write(
+            venv.join("bin/ragon-admin"),
+            format!("#!{}\n", python.display()),
+        )
+        .unwrap();
+        fs::set_permissions(
+            venv.join("bin/ragon-admin"),
+            fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+        symlink(
+            venv.join("bin/ragon-admin"),
+            base.join("home/.local/bin/ragon-admin"),
+        )
+        .unwrap();
+        let installed = Installed {
+            client: Some(client),
+            venv: Some(venv),
+            ..Installed::default()
+        };
+        let linux = Self {
+            folders,
+            place: Place::new(installed, None),
+            root,
+        };
+        let ragon = linux.base().join("home/share/ragon/bin/ragon");
+        linux.define(
+            WEB,
+            &format!(
+                "ExecStart={} web serve --name 'a b' --at 100%%\n",
+                ragon.display()
+            ),
+        );
+        linux.define(
+            CHECK,
+            "Type=oneshot\nExecStart=-%h/.local/bin/ragon-admin node check\n",
+        );
+        // As Night Shift writes its own.
+        let venv = linux.base().join("home/share/venv/bin");
+        let search = format!("PATH=%h/.local/bin:{}:/usr/bin:/bin", venv.display());
+        script(&venv.join("night"), "/bin/sh", "old\" \"$PATH");
+        linux.define(
+            NIGHT,
+            &format!(
+                "Environment={search}\nExecStart={}/night run\n",
+                venv.display()
+            ),
+        );
+        linux.define("other.service", "ExecStart=/usr/bin/true ragon\n");
+        linux.machine().prepare_rescue(&linux.layout()).unwrap();
+        linux
+    }
+
+    fn base(&self) -> PathBuf {
+        self.root.path().canonicalize().unwrap()
+    }
+
+    fn layout(&self) -> Layout {
+        Layout {
+            reserve_bytes: 0,
+            ..Layout::unix(&self.folders, &self.place.installed)
+        }
+    }
+
+    fn machine(&self) -> Machine<'_> {
+        let base = self.base();
+        let mut account = account_of(&base).unwrap();
+        account.home = base.join("home");
+        let own = account.home.join(".config/systemd/user");
+        let system = UnitFolder {
+            units: base.join("system"),
+            drop_ins: base.join("system"),
+            home: "/root".into(),
+            runs: Runs::System,
+        };
+        Machine {
+            trusted: |_| Ok(()),
+            units: vec![
+                system.clone(),
+                UnitFolder {
+                    units: base.join("packages"),
+                    ..system
+                },
+                UnitFolder {
+                    units: own.clone(),
+                    drop_ins: own,
+                    home: account.home.clone(),
+                    runs: Runs::Account(account),
+                },
+            ],
+            tool: systemctl,
+            ..Machine::new(&self.folders, &self.place)
+        }
+    }
+
+    fn unit(&self, name: &str) -> PathBuf {
+        self.base().join("home/.config/systemd/user").join(name)
+    }
+
+    fn drop_in(&self, name: &str) -> PathBuf {
+        self.unit(&format!("{name}.d")).join("zz-ragon-rescue.conf")
+    }
+
+    fn define(&self, name: &str, service: &str) {
+        fs::write(
+            self.unit(name),
+            format!("[Unit]\nDescription=x\n\n[Service]\n{service}"),
+        )
+        .unwrap();
+    }
+
+    /// Every file below the units, and what it holds.
+    fn files(&self) -> BTreeMap<PathBuf, String> {
+        let mut found = BTreeMap::new();
+        let mut folders = vec![
+            self.unit(""),
+            self.base().join("system"),
+            self.base().join("packages"),
+        ];
+        while let Some(folder) = folders.pop() {
+            for item in fs::read_dir(folder).unwrap() {
+                let path = item.unwrap().path();
+                if path.is_dir() {
+                    found.insert(path.clone(), String::new());
+                    folders.push(path);
+                } else {
+                    found.insert(path.clone(), fs::read_to_string(path).unwrap());
+                }
+            }
+        }
+        found
+    }
+
+    fn record(&self, state: State) {
+        let layout = self.layout();
+        let new = layout.generation("0.9.13");
+        fs::create_dir_all(new.join("client")).unwrap();
+        fs::create_dir_all(new.join("venv/bin")).unwrap();
+        script(&new.join("client/ragon"), "/bin/sh", "new");
+        interpreter(&new.join("venv/bin/python"), "new");
+        script(&new.join("venv/bin/night"), "/bin/sh", "new\" \"$PATH");
+        // The copy of a script still names the old interpreter.
+        fs::copy(
+            self.base().join("home/share/venv/bin/ragon-admin"),
+            new.join("venv/bin/ragon-admin"),
+        )
+        .unwrap();
+        let record = Record {
+            format: FORMAT,
+            state,
+            installed: Generation {
+                id: "0.9.13".into(),
+                version: "0.9.13".into(),
+                manifest: String::new(),
+            },
+            previous: None,
+            activated: 0,
+            operation: None,
+            target: None,
+            operation_id: String::new(),
+            asked_by: "test".into(),
+            was_healthy: true,
+            returning: false,
+            retries: 0,
+            result: String::new(),
+            leftovers: Vec::new(),
+            boot: None,
+            watchdog: None,
+        };
+        atomic_write(&layout.record(), &serde_json::to_vec(&record).unwrap()).unwrap();
+    }
+
+    /// The command line that systemd runs for this service, by its own rule: the last one counts.
+    fn command_line(&self, name: &str) -> String {
+        let read = |path: PathBuf| fs::read_to_string(path).unwrap_or_default();
+        let text = format!("{}\n{}", read(self.unit(name)), read(self.drop_in(name)));
+        let last = text
+            .lines()
+            .filter_map(|line| line.strip_prefix("ExecStart="))
+            .next_back();
+        last.unwrap().trim_start_matches('-').into()
+    }
+
+    /// What systemd starts for this service now, with the fixture in the place of `ragon-rescue`.
+    fn command(&self, name: &str) -> Command {
+        let line = self.command_line(name);
+        let line = line.replace("%h", self.base().join("home").to_str().unwrap());
+        let line = line.replace("%%", "%");
+        let rescue = format!("\"{}\"", self.folders.rescue().display());
+        let line = match line.strip_prefix(&rescue) {
+            Some(rest) => format!(
+                "'{}' '{}'{rest}",
+                fixture().display(),
+                self.base().display()
+            ),
+            None => line,
+        };
+        // A shell splits these lines as systemd does.
+        let mut command = Command::new("/bin/sh");
+        command
+            .args(["-c", &format!("exec {line}")])
+            .stdin(Stdio::null());
+        if let Some(search) = fs::read_to_string(self.unit(name))
+            .unwrap()
+            .lines()
+            .find_map(|line| line.strip_prefix("Environment=PATH="))
+        {
+            command.env("PATH", search);
+        }
+        command
+    }
+
+    fn start(&self, name: &str) -> (Option<i32>, String) {
+        printed(&self.command(name).output().unwrap())
+    }
+}
+
+fn systemctl(args: &[&str]) -> Result<String> {
+    match args {
+        ["enable" | "disable", JOB] => Ok(String::new()),
+        ["is-enabled", JOB] => Ok("enabled\n".into()),
+        _ => Err(format!("systemctl {args:?}")),
+    }
+}
+
+/// Prints which version it is and its arguments; with `HOLD` it then runs until it is killed.
+fn script(path: &Path, shell: &str, version: &str) {
+    let text = format!("#!{shell}\necho {version} \"$@\"\n[ -z \"$HOLD\" ] || exec sleep 600\n");
+    fs::write(path, text).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// Stands for Python: prints its version and the script it was given.
+fn interpreter(path: &Path, version: &str) {
+    script(path, "/bin/sh", &format!("python-{version}"));
+}
+
+fn fixture() -> PathBuf {
+    let tests = std::env::current_exe().unwrap();
+    tests
+        .ancestors()
+        .map(|folder| folder.join("examples/start_fixture"))
+        .find(|program| program.is_file())
+        .expect("build the example first: cargo test runs it, cargo test --test does not")
+}
+
+fn printed(output: &Output) -> (Option<i32>, String) {
+    (
+        output.status.code(),
+        String::from_utf8_lossy(&output.stdout).trim().into(),
+    )
+}
+
+struct Running(Child);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+fn every_service_starts_the_version_that_the_record_names() {
+    let linux = Linux::new();
+    let script = |folder: PathBuf| folder.join("bin/ragon-admin").display().to_string();
+    linux.record(State::Adopting);
+    linux.machine().guard_starts(true).unwrap();
+    linux.machine().guards().unwrap();
+    assert!(!linux.drop_in("other.service").exists());
+    // The set-up is not finished: the old paths, with their own arguments.
+    let web = (Some(0), "old web serve --name a b --at 100%".into());
+    assert_eq!(linux.start(WEB), web);
+    let (code, old) = linux.start(CHECK);
+    assert!(
+        code == Some(0)
+            && old.starts_with("python-old ")
+            && old.ends_with("ragon-admin node check"),
+        "{old}"
+    );
+
+    linux.record(State::Stable);
+    linux.machine().guards().unwrap();
+    let new = "new web serve --name a b --at 100%".into();
+    assert_eq!(linux.start(WEB), (Some(0), new));
+    // The script of the generation still names the old Python, and starts with the new one.
+    let kept = script(linux.layout().generation("0.9.13").join("venv"));
+    let new = format!("python-new {kept} node check");
+    assert_eq!(linux.start(CHECK), (Some(0), new));
+
+    // Its folders are searched for other programs, so they are of the same version.
+    let folder =
+        |venv: PathBuf| format!("%h/.local/bin:{}:/usr/bin:/bin", venv.join("bin").display());
+    let new = folder(linux.layout().generation("0.9.13").join("venv"));
+    assert_eq!(linux.start(NIGHT), (Some(0), format!("new {new} run")));
+    linux.record(State::Adopting);
+    let old = folder(linux.base().join("home/share/venv"));
+    assert_eq!(linux.start(NIGHT), (Some(0), format!("old {old} run")));
+
+    // Repair, and no record at all: nothing starts, and one line says so.
+    linux.record(State::Repair);
+    let (code, why) = linux.start(WEB);
+    assert!(
+        code == Some(1) && why.contains("needs repair") && why.lines().count() == 1,
+        "{why}"
+    );
+    fs::remove_file(linux.layout().record()).unwrap();
+    let (code, why) = linux.start(WEB);
+    assert!(
+        code == Some(1) && why.contains("record is missing"),
+        "{why}"
+    );
+
+    // The undo. systemd still has the guarded unit, and that starts the old program again.
+    let mut loaded = linux.command(WEB);
+    linux.record(State::Leaving);
+    linux.machine().guard_starts(false).unwrap();
+    fs::remove_file(linux.layout().record()).unwrap();
+    assert_eq!(printed(&loaded.output().unwrap()), web);
+    assert_eq!(linux.start(WEB), web);
+}
+
+#[test]
+fn the_undo_leaves_the_units_as_they_were() {
+    let linux = Linux::new();
+    let own = linux.unit("ragon-check.service.d");
+    fs::create_dir(&own).unwrap();
+    fs::write(own.join("limits.conf"), "[Service]\nNice=5\n").unwrap();
+    let before = linux.files();
+    linux.record(State::Adopting);
+    for _ in 0..2 {
+        linux.machine().guard_starts(true).unwrap();
+        linux.machine().guards().unwrap();
+        let now = linux.files();
+        assert!(
+            before
+                .iter()
+                .all(|(path, text)| now.get(path) == Some(text))
+        );
+        assert!(now.len() > before.len());
+    }
+    for _ in 0..2 {
+        linux.machine().guard_starts(false).unwrap();
+        assert_eq!(linux.files(), before);
+    }
+    // One that was uninstalled meanwhile does not come back.
+    linux.machine().guard_starts(true).unwrap();
+    fs::remove_file(linux.unit(WEB)).unwrap();
+    linux.machine().guard_starts(false).unwrap();
+    let mut left = before;
+    left.remove(&linux.unit(WEB));
+    assert_eq!(linux.files(), left);
+}
+
+#[test]
+fn a_service_holds_its_lock_while_it_runs() {
+    let linux = Linux::new();
+    linux.record(State::Stable);
+    linux.machine().guard_starts(true).unwrap();
+    let mut command = linux.command(WEB);
+    command.env("HOLD", "1").stdout(Stdio::piped());
+    let mut service = Running(command.spawn().unwrap());
+    let mut line = String::new();
+    BufReader::new(service.0.stdout.as_mut().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    assert!(line.starts_with("new web"), "{line}");
+    let (code, why) = linux.start(WEB);
+    assert!(code == Some(1) && why.contains("runs already"), "{why}");
+    assert_eq!(
+        linux.start(CHECK).0,
+        Some(0),
+        "another service, another lock"
+    );
+    drop(service);
+    assert_eq!(linux.start(WEB).0, Some(0));
+}
+
+#[test]
+fn the_instances_of_a_template_run_side_by_side() {
+    let linux = Linux::new();
+    linux.record(State::Stable);
+    linux.define(
+        "ragon-admin-job@.service",
+        "ExecStart=%h/.local/bin/ragon-admin admin-exec --job %i\n",
+    );
+    linux.machine().guard_starts(true).unwrap();
+    linux.machine().guards().unwrap();
+    let start = || linux.command("ragon-admin-job@.service");
+    let mut first = Running(
+        start()
+            .env("HOLD", "1")
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut line = String::new();
+    BufReader::new(first.0.stdout.as_mut().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    assert!(
+        line.starts_with("python-new") && line.ends_with("--job %i\n"),
+        "{line}"
+    );
+    let (code, second) = printed(&start().output().unwrap());
+    assert!(code == Some(0) && second == line.trim(), "{second}");
+    // An update that wants them to be gone can see that one still runs.
+    let lock = linux
+        .layout()
+        .state
+        .join("services/user.ragon-admin-job@.service.lock");
+    let lock = fs::File::open(lock).unwrap();
+    lock.try_lock().unwrap_err();
+    drop(first);
+}
+
+#[test]
+fn a_missing_changed_or_broken_guard_is_found() {
+    let linux = Linux::new();
+    linux.record(State::Stable);
+    let refusal = || linux.machine().guards().unwrap_err();
+    let open = refusal();
+    assert!(open.contains("without asking the update record"), "{open}");
+    linux.machine().guard_starts(true).unwrap();
+    linux.machine().guards().unwrap();
+    // An update of the client writes its unit again: the guard stays the last word.
+    let unit = fs::read_to_string(linux.unit(WEB)).unwrap();
+    fs::write(linux.unit(WEB), &unit).unwrap();
+    linux.machine().guards().unwrap();
+    // With another command line it is not the one that was guarded.
+    fs::write(linux.unit(WEB), unit.replace("serve", "other")).unwrap();
+    let why = refusal();
+    assert!(why.contains("was changed"), "{why}");
+    fs::write(linux.unit(WEB), &unit).unwrap();
+
+    let guard = fs::read_to_string(linux.drop_in(WEB)).unwrap();
+    fs::write(linux.drop_in(WEB), guard.replace("--start=", "--status=")).unwrap();
+    let why = refusal();
+    assert!(why.contains("was changed"), "{why}");
+    fs::remove_file(linux.drop_in(WEB)).unwrap();
+    let why = refusal();
+    assert!(why.contains("without asking the update record"), "{why}");
+    fs::write(linux.drop_in(WEB), &guard).unwrap();
+    linux.machine().guards().unwrap();
+
+    fs::remove_file(linux.unit(WEB)).unwrap();
+    let why = refusal();
+    assert!(why.contains("changed or removed"), "{why}");
+    fs::write(linux.unit(WEB), &unit).unwrap();
+    fs::remove_file(linux.layout().generation("0.9.13").join("client/ragon")).unwrap();
+    let why = refusal();
+    assert!(why.contains("cannot start"), "{why}");
+}
+
+#[test]
+fn a_unit_that_no_guard_can_move_stops_the_set_up_before_it_changes_one() {
+    let linux = Linux::new();
+    linux.record(State::Adopting);
+    let ragon = linux.base().join("home/share/ragon/bin/ragon");
+    let ragon = ragon.display();
+    let refused = |name: &str| {
+        let before = linux.files();
+        let why = linux.machine().guard_starts(true).unwrap_err();
+        assert!(
+            why.contains(name) && why.contains("cannot be guarded"),
+            "{why}"
+        );
+        assert_eq!(linux.files(), before);
+    };
+    for service in [
+        format!("ExecStart=/bin/sh -c 'exec {ragon} web'\n"),
+        format!("ExecStart={ragon} --bin={ragon}\n"),
+        format!("ExecStart=/usr/bin/true\nExecStartPre={ragon} check\n"),
+        format!("ExecStart={ragon} a\nExecStart={ragon} b\n"),
+        format!("ExecStart={ragon} a ; {ragon} b\n"),
+        format!("Environment=RAGON={ragon}\nExecStart=/usr/bin/true\n"),
+        format!("Environment=PATH=/bin:--x={ragon}\nExecStart=/usr/bin/true\n"),
+    ] {
+        linux.define("ragon-odd.service", &service);
+        refused("ragon-odd.service");
+    }
+    fs::remove_file(linux.unit("ragon-odd.service")).unwrap();
+    linux.define("ragon@one.service", &format!("ExecStart={ragon} %i\n"));
+    refused("ragon@one.service");
+    fs::remove_file(linux.unit("ragon@one.service")).unwrap();
+    // The drop-in of somebody else counts, as it does for systemd.
+    let own = linux.unit("other.service.d");
+    fs::create_dir(&own).unwrap();
+    fs::write(
+        own.join("start.conf"),
+        format!("[Service]\nExecStartPre={ragon} check\n"),
+    )
+    .unwrap();
+    refused("other.service");
+    fs::write(
+        own.join("start.conf"),
+        format!("[Service]\nExecStart=\nExecStart={ragon} mine\n"),
+    )
+    .unwrap();
+    linux.machine().guard_starts(true).unwrap();
+    assert_eq!(linux.start("other.service"), (Some(0), "old mine".into()));
+}
+
+#[test]
+fn a_unit_of_a_package_gets_its_guard_where_the_administrator_keeps_them() {
+    let linux = Linux::new();
+    linux.record(State::Stable);
+    let ragon = linux.base().join("home/share/ragon/bin/ragon");
+    let unit = format!("[Service]\nExecStart={} node\n", ragon.display());
+    fs::write(linux.base().join("packages/ragon-node.service"), &unit).unwrap();
+    linux.machine().guard_starts(true).unwrap();
+    linux.machine().guards().unwrap();
+    let guard = linux
+        .base()
+        .join("system/ragon-node.service.d/zz-ragon-rescue.conf");
+    let text = fs::read_to_string(&guard).unwrap();
+    assert!(text.contains(" --start=ragon-node.service -- "), "{text}");
+    assert!(!linux.base().join("packages/ragon-node.service.d").exists());
+    linux.machine().guard_starts(false).unwrap();
+    assert!(!guard.parent().unwrap().exists());
+}
+
+#[test]
+fn a_boot_job_that_would_not_run_is_found() {
+    fn off(_: &[&str]) -> Result<String> {
+        Ok("disabled\n".into())
+    }
+    let linux = Linux::new();
+    linux.record(State::Stable);
+    linux.machine().guard_starts(true).unwrap();
+    linux.machine().guards().unwrap();
+    let file = linux.base().join("system").join(JOB);
+    let text = fs::read_to_string(&file).unwrap();
+    let rescue = linux.folders.rescue();
+    let start = format!("ExecStart=\"{}\" --resume\n", rescue.display());
+    assert!(
+        text.contains(&start) && text.contains("Type=oneshot\n"),
+        "{text}"
+    );
+
+    let switched_off = Machine {
+        tool: off,
+        ..linux.machine()
+    };
+    let why = switched_off.guards().unwrap_err();
+    assert!(why.contains("is switched off"), "{why}");
+    fs::write(&file, text.replace("--resume", "--status")).unwrap();
+    let why = linux.machine().guards().unwrap_err();
+    assert!(why.contains("was changed"), "{why}");
+    fs::remove_file(&file).unwrap();
+    let why = linux.machine().guards().unwrap_err();
+    assert!(why.contains("cannot be read"), "{why}");
+    linux.machine().guard_starts(true).unwrap();
+    linux.machine().guards().unwrap();
+    linux.machine().guard_starts(false).unwrap();
+    assert!(!file.exists());
+}
