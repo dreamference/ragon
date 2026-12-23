@@ -1,9 +1,9 @@
-# Throwaway: the Linux jobs of the release dry run, as release-build.yml has them (no Mac, no Windows).
-name: Dry run, Linux jobs
+# Throwaway: the proof steps of the open sev1 issues in the Linux jobs of the release build (other steps of the ragon job off).
+name: Dry run, Linux proof steps
 
 on:
   push:
-    branches: ["r12/dry4-linux"]
+    branches: ["r12/dry4-proof"]
 
 permissions:
   contents: read
@@ -28,7 +28,8 @@ jobs:
       check_no_codex_signin: true
       check_airgapped_sandbox_network: true
       test_release_notes: true
-      build_ide_extension: true
+      skip_release_notes: true
+      build_ide_extension: false
       audit_egress: true
       sign: false
       check_sandbox_host_sockets: true
