@@ -13,6 +13,8 @@ jobs:
     name: Keep-awake (${{ matrix.runner }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
+    env:
+      RAGON_NATIVE_AWAKE_PROFILE: ${{ runner.temp }}/remote-awake-profile
     strategy:
       fail-fast: false
       matrix:
