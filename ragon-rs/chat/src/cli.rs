@@ -895,7 +895,7 @@ pub async fn serve_with_dirs(
                 .await,
             );
         } else {
-            match telegram::start(api, dir.clone(), inbound_tx.clone(), out_rx, options).await {
+            match telegram::start(api, dir.clone(), inbound_tx.clone(), out_rx, options, airgapped_fn.clone()).await {
                 Ok(username) => eprintln!("ragon chat: Telegram: answering as @{username}"),
                 Err(err) if err.description.contains("Unauthorized") => {
                     eprintln!("ragon chat: Telegram refused the bot token ({err}); run `ragon chat telegram setup` again.")
