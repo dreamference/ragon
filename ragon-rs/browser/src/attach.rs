@@ -1070,8 +1070,7 @@ mod tests {
 
     #[test]
     fn a_stale_endpoint_falls_through_to_the_next_browser() {
-        // Port 1: no test beside this one can be given it, so the connection is refused.
-        let stale = 1;
+        let (_held, stale) = server::refusing();
         let (port, handle) = mock_browser(Duration::ZERO, true);
         let (first, second) = (browser_dir(stale), browser_dir(port));
         let mut both = options(first.path(), Duration::from_secs(10));
