@@ -35,6 +35,10 @@ if (!RAGON && (isolated || process.env.RAGON_RELEASE_GATE === "1")) {
 describe.skipIf(!RAGON)("Settings › Node against the real ragon", () => {
   const names = Array.from({ length: isolated ? 2 : 1 }, () => `fixture-${randomUUID()}`);
   const [name, other] = names;
+  const [office, member, lab, box] = ["office", "member", "lab", "box"].map((kind) => `${kind}-${randomUUID()}`);
+  const clusters = {
+    [office]: { cluster: "office" }, [member]: { role: "node" }, [lab]: { cluster: "lab" }, [box]: { role: "unpaired" },
+  };
   let publisher: Bonjour | undefined;
   let home: string;
 
@@ -54,6 +58,13 @@ describe.skipIf(!RAGON)("Settings › Node against the real ragon", () => {
       const service = publisher!.publish({ name, host: `${name}.local`, type: "ragon-node", port: 9, txt: { node: name, state: "stopped" }, probe: false });
       return once(service, "up");
     }));
+    if (isolated) {
+      // Two clusters and a box nobody has paired yet, as 0.9.12 advertises them (tracker #1107).
+      await Promise.all(Object.entries(clusters).map(([id, role]) => {
+        const txt = { node: id, state: "stopped", ...role };
+        return once(publisher!.publish({ name: id, host: `${id}.local`, type: "ragon-node", port: 9, txt, probe: false }), "up");
+      }));
+    }
   });
 
   afterAll(async () => {
@@ -101,7 +112,10 @@ describe.skipIf(!RAGON)("Settings › Node against the real ragon", () => {
 
   it.runIf(isolated)("switches between advertised nodes and updates the Connections list", async () => {
     const nodes = new Nodes();
-    const entries = names.map((name) => ({ name, id: name, choice: name, state: "stopped" }));
+    // The primaries only: those of a cluster by its name, those of 0.9.11 by their own.
+    const entries = [...names.map((name) => ({ name, id: name, choice: name, state: "stopped" })),
+      { name: "office", id: office, choice: "office", state: "stopped" },
+      { name: "lab", id: lab, choice: "lab", state: "stopped" }];
     const listed = async (active?: string) => {
       const list = await nodes.list(RAGON as string);
       expect(list.thisMachine).toBe("client");
@@ -115,7 +129,13 @@ describe.skipIf(!RAGON)("Settings › Node against the real ragon", () => {
     await listed(name);
     await nodes.use(RAGON as string, other);
     await listed(other);
-  }, 30_000);
+    await nodes.use(RAGON as string, "office");
+    await listed(office);
+    // A machine that is not listed is still there for who types its name.
+    await run(RAGON as string, ["node", "use", member], { timeout: 15_000 });
+    const list = await nodes.list(RAGON as string);
+    expect(list.nodes.find((node) => node.inUse)?.id).toBe(member);
+  }, 60_000);
 
   it.runIf(isolated)("triggers NodePicker on the real non-interactive app-server refusal", async () => {
     const failure = await run(RAGON as string, ["app-server"], { timeout: 15_000 }).then(
@@ -124,7 +144,8 @@ describe.skipIf(!RAGON)("Settings › Node against the real ragon", () => {
     );
     expect(failure?.code).toBe(1);
     const stderr = failure!.stderr;
-    for (const name of names) expect(stderr).toContain(name);
+    for (const name of [...names, office, lab]) expect(stderr).toContain(name);
+    for (const name of [member, box]) expect(stderr).not.toContain(name);
     expect(needsNodeChoice(stderr.split(/\r?\n/)), stderr).toBe(true);
     expect(fs.existsSync(path.join(home, ".ragon", "node.json"))).toBe(false);
   }, 20_000);

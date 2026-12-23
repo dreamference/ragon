@@ -19,6 +19,8 @@ ROLE_SINGLE: Final[str] = "single"
 ROLE_PRIMARY: Final[str] = "primary"
 ROLE_SECONDARY: Final[str] = "secondary"
 PRIMARY_BROWSE_TIMEOUT_S: Final[int] = 2
+# The settings the advertisement shows (`NodeServiceFile.place`).
+ADVERTISED_SETTINGS: Final[frozenset[str]] = frozenset({"auth", "primary", "cluster_name"})
 NODE_ID_PATTERN: Final[re.Pattern[str]] = re.compile(
     r"(?:node-([0-9A-Fa-f]{8})|([0-9A-Fa-f]{8})-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12})",
 )
@@ -115,6 +117,19 @@ class NodeSettings:
         staging = path.with_name(f".{path.name}.{os.getpid()}.tmp")
         staging.write_text(json.dumps(data, indent=2) + "\n")
         Path(staging).replace(path)
+        if ADVERTISED_SETTINGS & changes.keys():
+            cls.advertise()
+
+    @classmethod
+    def advertise(cls) -> None:
+        """Brings the advertisement in line with the role and the cluster's name, if there is one."""
+        from dreamference.node.node_service_file import NodeServiceFile
+
+        if NodeServiceFile.update(auth_primary=cls.auth_primary()) is False:
+            sys.stderr.write(
+                f"warning: could not update {NodeServiceFile.service_path}; clients see this "
+                "machine's old role until `ragon-admin node enable` is run again\n"
+            )
 
     @classmethod
     def read_value(cls, key: str) -> object:
