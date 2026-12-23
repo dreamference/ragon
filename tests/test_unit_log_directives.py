@@ -29,6 +29,7 @@ COMPONENTS = [
     if line.strip() and not line.startswith("#")
 ]
 RUST_UNIT_FILES = {
+    "ragon-rs/automations-sched/src/service.rs": "automations",
     "ragon-rs/monitor/src/units.rs": "monitor",
     # ragon-relay.service for the remote access box (a Linux host the node deploys to over ssh),
     # rendered by a Windows node without Python; the Rust port of RemoteBox.relay_unit, so the same

@@ -18,6 +18,8 @@ A configuration file in a repository can only tighten your setting, never loosen
 
 `/airgapped on` covers what the agent runs. It does not unplug the node: downloads you start yourself, updates and [remote access](remote.md) still use the network.
 
+At `on`, `ragon exec-server --remote URL` registers this machine only with a registry on your own network. Any other registry is refused before a request leaves.
+
 ## Check what reaches the network
 
 ```bash

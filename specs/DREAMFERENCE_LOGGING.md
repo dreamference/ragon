@@ -303,7 +303,7 @@ Help › Show Logs opens the new directory. The masking and loop-guard event fil
 
 A **component** is `[a-z][a-z0-9-]*`. One table, `ragon-rs/vectors/logging/components.txt`, lists them, and Python, Rust and the tests read it:
 
-`admin`, `launcher`, `app`, `app-server`, `web`, `engine`, `sglang`, `gate`, `night`, `job`, `swe-bench`, `forge`, `sync`, `chat`, `signal`, `matrix`, `remote`, `relay`, `monitor`, `code-index`, `docs-index`, `search`, `google`, `stt`, `images`, `fleet`, `gpu-holds`, `audit`, `mcp`, `installer`, `codex`.
+`admin`, `launcher`, `app`, `app-server`, `web`, `engine`, `sglang`, `gate`, `night`, `job`, `swe-bench`, `forge`, `sync`, `chat`, `signal`, `matrix`, `remote`, `relay`, `monitor`, `primary-watchdog`, `automations`, `code-index`, `docs-index`, `search`, `google`, `stt`, `images`, `fleet`, `gpu-holds`, `audit`, `mcp`, `installer`, `codex`.
 
 **The unit rule:**
 - A unit is named `ragon-<component>[-<part>]`, or `ragon-<component>@<instance>` for a template.

@@ -214,9 +214,6 @@ def _remove_work_dir(path: str) -> None:
     shutil.rmtree(path, ignore_errors=True)
 
 
-TOKEN_SEPARATOR = ":"  # a Telegram bot token is "<bot id>:<secret>"
-
-
 class EgressAudit:
     """Traces one session and judges where it connected."""
 
@@ -841,34 +838,55 @@ class EgressAudit:
     def _unit_enabled(cls, unit: str, user: bool) -> bool:
         """Whether a systemd unit is enabled (`--user` for the user's own units). Reads only."""
         command = ["systemctl"] + (["--user"] if user else []) + ["is-enabled", "--quiet", unit]
-        return subprocess.run(command, capture_output=True).returncode == 0
+        try:
+            return subprocess.run(command, capture_output=True).returncode == 0
+        except OSError:
+            return False
+
+    @staticmethod
+    def _supervised_node_dir() -> Path | None:
+        from dreamference.chat.telegram_bridge_sidecar import (
+            DEFAULT_WINDOWS_PROGRAM_DATA,
+            WINDOWS_PLATFORM_PREFIX,
+        )
+
+        raw = os.environ.get("RAGON_NODE_DIR", "").strip()
+        if raw:
+            return Path(raw)
+        if sys.platform.startswith(WINDOWS_PLATFORM_PREFIX):
+            program_data = os.environ.get("PROGRAMDATA") or DEFAULT_WINDOWS_PROGRAM_DATA
+            candidate = Path(program_data) / "Ragon"
+            if (candidate / "node-id").exists() or (candidate / "node").is_dir():
+                return candidate
+        return None
 
     @classmethod
     def telegram_configured(cls, include_node: bool = True) -> bool:
         """Whether a Telegram bot token is set: inline in `telegram.json` or in the secret store.
 
         `include_node=False` looks only where `ragon chat serve` (the user unit) reads it: the chat
-        folder, not the supervised node's secret store.
+        folder and user home secret store, not the supervised node's secret store.
 
         `ragon chat telegram setup` (supervised) and Admin's `chat.telegram.setup` keep the token in
         `secrets/telegram-bot-token` (under the chat folder or `$RAGON_NODE_DIR`) and leave it out of
         `telegram.json`.
         """
+        from dreamference.chat.telegram_bridge_sidecar import SIDECAR_ID, TelegramBridgeSidecar
         from dreamference.runner.codex_installer import CodexInstaller
 
-        if cls._chat_file("telegram.json").get("token"):
+        inline = cls._chat_file("telegram.json").get("token")
+        if isinstance(inline, str) and inline.strip():
             return True
-        roots = [Path(CodexInstaller.home_dir(), "chat")]
-        node_dir = os.environ.get("RAGON_NODE_DIR", "").strip()
-        if node_dir and include_node:
-            roots.append(Path(node_dir))
-        for root in roots:
-            with contextlib.suppress(OSError):
-                if TOKEN_SEPARATOR in (root / "secrets" / "telegram-bot-token").read_text(
-                    encoding="utf-8"
-                ):
-                    return True
-        return False
+        home = Path.home()
+        chat_dir = Path(CodexInstaller.home_dir(), "chat")
+        if TelegramBridgeSidecar.has_configured_token(chat_dir, (home,)):
+            return True
+        if not include_node:
+            return False
+        node_dir = cls._supervised_node_dir()
+        if node_dir is None:
+            return False
+        return TelegramBridgeSidecar.has_configured_token(node_dir / SIDECAR_ID, (node_dir, home))
 
     @classmethod
     def supervised_telegram_running(cls) -> bool:
@@ -879,16 +897,13 @@ class EgressAudit:
         """
         from dreamference.chat.telegram_bridge_sidecar import SIDECAR_ID, TelegramBridgeSidecar
 
-        raw = os.environ.get("RAGON_NODE_DIR", "").strip()
-        if not raw and sys.platform.startswith("win"):
-            raw = str(Path(os.environ.get("PROGRAMDATA") or r"C:\ProgramData") / "Ragon")
-        if not raw:
+        node_dir = cls._supervised_node_dir()
+        if node_dir is None:
             return False
-        node_dir = Path(raw)
         data_dir = node_dir / SIDECAR_ID
-        return TelegramBridgeSidecar.has_configured_token(data_dir, (node_dir,)) and bool(
-            TelegramBridgeSidecar.sidecar_running_in_state(node_dir / "node", SIDECAR_ID)
-        )
+        return TelegramBridgeSidecar.has_configured_token(
+            data_dir, (node_dir, Path.home())
+        ) and bool(TelegramBridgeSidecar.sidecar_running_in_state(node_dir / "node", SIDECAR_ID))
 
     @classmethod
     def _chat_file(cls, name: str) -> dict[str, Any]:

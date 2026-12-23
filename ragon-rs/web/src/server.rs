@@ -2747,6 +2747,62 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn mini_app_check_finds_the_bot_that_telegram_setup_stored() {
+        const HOME: &str = "RAGON_TEST_MINI_APP_HOME";
+        const TOKEN: &str = "RAGON_TEST_MINI_APP_TOKEN";
+        const NAME: &str = "server::tests::mini_app_check_finds_the_bot_that_telegram_setup_stored";
+        if let (Some(home), Some(token)) = (std::env::var_os(HOME), std::env::var_os(TOKEN)) {
+            let home = PathBuf::from(home);
+            let server = Server::new(Config::for_test(&home, home.join(".ragon"), 3100)).unwrap();
+            let app = Router::new().route("/api/telegram/check", post(telegram_check)).with_state(server);
+            let reason = || async {
+                let request = axum::http::Request::post("/api/telegram/check").body(axum::body::Body::from("{}")).unwrap();
+                let response = tower::ServiceExt::oneshot(app.clone(), request).await.unwrap();
+                let body = axum::body::to_bytes(response.into_body(), 1024).await.unwrap();
+                serde_json::from_slice::<serde_json::Value>(&body).unwrap()["reason"].clone()
+            };
+            assert_eq!(reason().await, crate::telegram_app::Refusal::BadSignature.reason());
+            std::fs::remove_file(token).unwrap();
+            assert_eq!(reason().await, crate::telegram_app::Refusal::NoBot.reason());
+            return;
+        }
+
+        // What Admin's setup writes (tests/test_admin_x14_2.py holds it to this file), and the token in
+        // the user's own secret store, where an earlier setup may have left it.
+        let mut cases: serde_json::Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/telegram_setup_files.json")).unwrap();
+        cases["home store"] = json!({
+            "home/.ragon/chat/telegram.json": r#"{"consented":1,"users":[]}"#,
+            "home/.config/dreamference/secrets/telegram-bot-token": "9:fixture",
+        });
+        for case in ["user", "supervised", "home store"] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut token = None;
+            for (name, text) in cases[case].as_object().unwrap() {
+                let path = dir.path().join(name);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(&path, text.as_str().unwrap()).unwrap();
+                if name.ends_with("telegram-bot-token") {
+                    token = Some(path);
+                }
+            }
+            let home = dir.path().join("home");
+            std::fs::create_dir_all(&home).unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", NAME])
+                .env(HOME, &home)
+                .env(TOKEN, token.unwrap())
+                .env("HOME", &home)
+                .env("USERPROFILE", &home)
+                .env(crate::node_sidecars::NODE_DIR_VAR, dir.path().join("node"))
+                .output()
+                .unwrap();
+            assert!(output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                "{case}: {}", String::from_utf8_lossy(&output.stdout));
+        }
+    }
+
     #[test]
     fn only_the_guards_own_binding_marker_makes_a_binding_caller() {
         // The marker is a per-process secret the guard sets; a client's copy of the header, whatever

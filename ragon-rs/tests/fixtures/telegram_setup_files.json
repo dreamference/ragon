@@ -1,0 +1,11 @@
+{
+  "comment": "The files `chat.telegram.setup` writes, by the root they are under. tests/test_admin_x14_2.py checks that setup writes exactly these; the Mini App check in ragon-rs/web/src/server.rs reads them.",
+  "user": {
+    "home/.ragon/chat/secrets/telegram-bot-token": "9:fixture\n",
+    "home/.ragon/chat/telegram.json": "{\n  \"consented\": 1,\n  \"users\": []\n}\n"
+  },
+  "supervised": {
+    "node/bridge-telegram/telegram.json": "{\n  \"consented\": 1,\n  \"users\": []\n}\n",
+    "node/secrets/telegram-bot-token": "9:fixture\n"
+  }
+}
