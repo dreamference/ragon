@@ -137,11 +137,13 @@ function bootLoginPage(opts: {
     });
   };
 
+  // The browser's lock with one tab open: every request gets its turn at once.
+  const oneTab = { request: (_name: string, turn: () => unknown) => Promise.resolve(turn()) };
   const run = new Function("document", "location", "localStorage", "fetch", "history", "window", "setTimeout",
     DEVICE_SESSION_JS + "\n" + LOGIN_JS);
   // Only the home-code poll uses a timer in the sign-in script.
   const pollSoon = (fn: () => void) => setTimeout(fn, 0);
-  run(document, location, localStorage, fetchFn, { replaceState: () => {} }, {}, pollSoon);
+  run(document, location, localStorage, fetchFn, { replaceState: () => {} }, { navigator: { locks: oneTab } }, pollSoon);
 
   return { byId, headingNode, document, calls, storage, location };
 }
