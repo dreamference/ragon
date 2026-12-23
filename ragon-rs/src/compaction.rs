@@ -957,7 +957,10 @@ mod tests {
         let config = dir.join("config.toml");
         std::fs::write(&config, "a = 1\n").unwrap();
         register_ledger_hook(&config, true).unwrap();
-        assert!(std::fs::read_to_string(&config).unwrap().contains("ledger"));
+        // The whole command: on Windows it is encoded, so the subcommand is not in the file as a word.
+        let written: toml::Table = std::fs::read_to_string(&config).unwrap().parse().unwrap();
+        let command = hook_command(&std::env::current_exe().unwrap());
+        assert_eq!(written["hooks"]["SessionStart"][0]["hooks"][0]["command"].as_str(), Some(command.as_str()));
         std::fs::write(&config, "a = 1\n").unwrap();
         std::fs::write(dir.join("hooks.json"), "{}").unwrap();
         register_ledger_hook(&config, true).unwrap();
