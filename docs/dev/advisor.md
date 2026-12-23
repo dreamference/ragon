@@ -61,7 +61,7 @@ The same rule holds when a primary removes a node from its cluster, and on the n
 
 A native Windows node (`ragon node serve-job`) cannot be half of a pair yet: it does not answer the requests `advisor-probe`, `advisor-key`, `advisor-status` and `advisor-record`. Setup looks at which program serves the paired keys of its own box and then asks the other box. When either is such a node, it says so in one sentence and writes nothing. A native node refuses before it looks for the other box, and a node that was renamed since the pairing keeps its recorded name when setup refuses.
 
-On Windows, `status` exits 0 only while the service runs, its id is the recorded one and the model files that setup recorded are there. It reads the id before and after the service's state, so an answer never mixes two setups. When the registered stage is not proved to be this profile's, `status`, `start`, `stop`, `restart` and setup say so and leave it alone; `remove` removes it, and the setup can run again after that. `status` does not ask the other half.
+On Windows, `status` exits 0 only while the service runs, its id is the recorded one, the model files that setup recorded are there and the stage program is the recorded one. It reads the id before and after the service's state, so an answer never mixes two setups. When the registered stage is not proved to be this profile's, `status`, `start`, `stop`, `restart` and setup say so and leave it alone; `remove` removes it, and the setup can run again after that. `status` does not ask the other half.
 
 The peer must be a node you paired (its key and pinned host key); the link between the two boxes is ssh limited to authenticated-encryption ciphers.
 
