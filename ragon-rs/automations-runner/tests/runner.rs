@@ -91,6 +91,8 @@ struct Stub {
     busy_after_resume: bool,
     turn: Turn,
     warning_record: Option<PathBuf>,
+    /// The store and the turn that a person's tab claims before `turn/start` is answered.
+    person_claims: Option<(PathBuf, &'static str)>,
 }
 
 impl Stub {
@@ -107,6 +109,7 @@ impl Stub {
             busy_after_resume: false,
             turn,
             warning_record: None,
+            person_claims: None,
         }
     }
 }
@@ -210,6 +213,9 @@ fn spawn_stub(stub: Stub) -> (ChannelTransport, Log) {
                     reply(json!({"thread": {"id": "thr1"}, "sandbox": sandbox, "approvalPolicy": policy}));
                 }
                 "turn/start" => {
+                    if let Some((home, turn)) = &stub.person_claims {
+                        assert!(AutomationStore::new(home).claim_turn_for_person("daily-check", "run-1", turn).unwrap());
+                    }
                     if let Some(tid) = params.get("threadId").and_then(Value::as_str) {
                         active_thread_id = tid.to_owned();
                     }
@@ -1397,6 +1403,35 @@ fn what_a_heartbeat_asks_before_its_message_shows_is_declined_after_it() {
     assert_eq!(rec.state, RunState::TimedOut, "{rec:?}");
     assert_eq!(rec.turn_id.as_deref(), Some("turn1"));
     assert_eq!(declined(&log), [954, 955]);
+}
+
+/// The web interface waits five seconds for the run to say whose turn it is, then claims it for the
+/// person and hands the request to a tab. A run that comes to it later leaves the tab the only one.
+#[test]
+fn a_heartbeat_answers_nothing_in_a_turn_a_tab_was_given() {
+    for (claimed, answered) in [("turn1", vec![]), ("turn0", vec![956, 957])] {
+        let fx = fixture();
+        let beat = automation(&fx, AutomationKind::Heartbeat, "Check.", RunMode::Local);
+        let mut stub = Stub::new(Turn::Joined(vec![
+            asks(956, "thr-x"),
+            user_message("thr-x", "turn1", "ragon-heartbeat:run-1"),
+            asks(957, "thr-x"),
+        ]));
+        stub.resume_approval = json!("on-request");
+        stub.person_claims = Some((fx.codex_home.clone(), claimed));
+        let (rec, log, _) = go(&fx, &beat, stub, false, Some(Duration::from_millis(600)));
+        assert_eq!(declined(&log), answered, "{rec:?}");
+        let saved = fx.store.load_run("daily-check", "run-1").unwrap();
+        assert_eq!(saved.person_turns, [claimed], "the run's own saves keep the claim");
+        assert_eq!(saved.turn_id, rec.turn_id);
+        if claimed == "turn1" {
+            assert_eq!((rec.state, rec.turn_id.as_deref()), (RunState::Skipped, None), "{rec:?}");
+            assert!(rec.skip_reason.as_deref().unwrap().contains("answered by a person"), "{rec:?}");
+            assert!(everything_sent(&log).iter().all(|m| m["method"] != "turn/interrupt"));
+        } else {
+            assert_eq!(rec.turn_id.as_deref(), Some("turn1"), "another turn of the chat");
+        }
+    }
 }
 
 #[test]
