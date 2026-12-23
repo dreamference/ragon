@@ -3,7 +3,7 @@ diff --git a/codex-rs/app-server/src/extensions.rs b/codex-rs/app-server/src/ext
 +++ b/codex-rs/app-server/src/extensions.rs
 @@ -96,2 +96,3 @@
      ragon_launcher::airgapped::install(&mut builder);
-+    ragon_launcher::auth::screen::register(&auth_manager);
++    ragon_launcher::register(&auth_manager, &thread_manager);
      codex_guardian_v2::install(&mut builder, auth_manager.clone(), thread_manager);
 diff --git a/codex-rs/tui/src/onboarding/auth.rs b/codex-rs/tui/src/onboarding/auth.rs
 --- a/codex-rs/tui/src/onboarding/auth.rs

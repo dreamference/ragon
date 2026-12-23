@@ -450,6 +450,16 @@ fn keep_root_config(command: &Command, args: Vec<OsString>) -> anyhow::Result<Ve
 // uses this solely for implicit local daemon selection, before it probes the control socket.
 static IMPLICIT_DAEMON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Hands Ragon the embedded app server's own managers (patch 0038): the sign-in to reload after an
+/// account changes, and the threads whose turns the node's silence ends.
+pub fn register(
+    auth: &std::sync::Arc<codex_login::AuthManager>,
+    threads: &std::sync::Weak<codex_core::ThreadManager>,
+) {
+    auth::screen::register(auth);
+    node_silence::register(threads);
+}
+
 pub fn implicit_daemon_allowed() -> bool {
     IMPLICIT_DAEMON.load(std::sync::atomic::Ordering::Relaxed)
 }
