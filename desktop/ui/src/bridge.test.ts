@@ -157,6 +157,8 @@ describe("dictation", () => {
     (globalThis as { MediaRecorder?: unknown }).MediaRecorder = class {};
     try {
       expect(canRecord()).toBe(true);
+      (globalThis as { window?: { ragonWindowType?: string } }).window!.ragonWindowType = "ide";
+      expect(canRecord(), "the editor has no voice input").toBe(false);
     } finally {
       delete (globalThis as { MediaRecorder?: unknown }).MediaRecorder;
       if (media) Object.defineProperty(globalThis, "navigator", media);

@@ -861,6 +861,13 @@
   },
   {
    "file": "bridge.ts",
+   "in": "canRecord",
+   "text": "if (host() === \"ide\") return false;",
+   "decision": "ide",
+   "note": "no microphone or voice button in the editor: transcribe refuses there"
+  },
+  {
+   "file": "bridge.ts",
    "in": "office",
    "text": "available: () => host() === \"electron\",",
    "decision": "keep",
