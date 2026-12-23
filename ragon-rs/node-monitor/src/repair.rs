@@ -624,6 +624,11 @@ impl Ledger {
             found => {
                 (locked.record, locked.digest) = found?;
                 locked.stored = locked.record.clone();
+                // After a write that was cut off, only the ledger found here counts from now on.
+                let found = locked.digest;
+                if mark(&locked.lock)? != Some((found, found)) {
+                    locked.mark(found, found)?;
+                }
             }
         }
         Ok(locked)
