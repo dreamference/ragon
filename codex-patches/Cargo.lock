@@ -13139,6 +13139,7 @@ dependencies = [
  "ragon-monitor",
  "ragon-node-locator",
  "ragon-node-package",
+ "ragon-primary-watchdog",
  "ragon-queue",
  "ragon-safegit",
  "ragon-signal",
@@ -13261,6 +13262,21 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "zip",
+]
+
+[[package]]
+name = "ragon-primary-watchdog"
+version = "0.1.0"
+dependencies = [
+ "crc32fast",
+ "ragon-airgapped",
+ "ragon-node-monitor",
+ "ragon-update-rollback",
+ "rustix 1.1.4",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml 0.9.11+spec-1.1.0",
 ]
 
 [[package]]

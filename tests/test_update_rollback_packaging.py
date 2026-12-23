@@ -57,7 +57,14 @@ def test_the_client_build_of_each_platform_builds_it(platform):
 
 @pytest.mark.parametrize("built", [True, False])
 def test_it_is_built_in_the_run_of_the_client_and_installed_beside_it(monkeypatch, tmp_path, built):
-    for name in ("SIGNAL", "DELEGATE", "MONITOR", "AUTOMATIONS_RUNNER", "AUTOMATIONS_CLI"):
+    for name in (
+        "SIGNAL",
+        "DELEGATE",
+        "MONITOR",
+        "AUTOMATIONS_RUNNER",
+        "AUTOMATIONS_CLI",
+        "WATCHDOG",
+    ):
         monkeypatch.setattr(cbb, f"BUILDS_{name}", False)
     monkeypatch.setattr(cbb, "IS_WINDOWS", False)
     monkeypatch.setattr(cbb, "EXE_SUFFIX", "")
