@@ -3,6 +3,7 @@
 
 use std::fs;
 use std::io::{self, Read, Write};
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
@@ -11,6 +12,8 @@ use serde_json::{Value, json};
 pub const SWITCH: &str = "telemetry_export";
 pub const FILE: &str = "settings.json";
 pub const STATUS_FILE: &str = "status.json";
+/// Holds the approval whose collector answered with another address than the approved ones.
+pub const MOVED_FILE: &str = "moved";
 /// Locked by the process that may connect, for as long as it may. The system lets go when it ends.
 const RUNNING_FILE: &str = "running.lock";
 
@@ -110,6 +113,10 @@ pub struct Settings {
     pub token: String,
     /// The collector's own certificate authority; without it the machine's list decides.
     pub ca_pem: Option<String>,
+    /// What the collector's name stood for when its owner approved it. Nothing else is connected to.
+    pub approved: Vec<IpAddr>,
+    /// Which approval this is; a new one lifts what the last one held.
+    pub approval: String,
 }
 
 // By hand, so that no log line can hold the token.
@@ -120,7 +127,7 @@ impl std::fmt::Debug for Settings {
 }
 
 impl Settings {
-    /// Reads what [`Settings::write`] wrote or what `enable` is given; an unknown field is refused.
+    /// Reads what `enable` is given; an unknown field is refused. Nothing is approved yet.
     pub fn from_json(text: &str) -> Result<Settings, String> {
         let value: Value = serde_json::from_str(text).map_err(|_| "not JSON".to_string())?;
         let fields = value.as_object().ok_or("not a JSON object")?;
@@ -149,9 +156,36 @@ impl Settings {
             collector,
             token,
             ca_pem,
+            approved: Vec::new(),
+            approval: String::new(),
         };
         if settings.ca_pem.is_some() {
             crate::wire::tls_config(&settings)?;
+        }
+        Ok(settings)
+    }
+
+    /// Reads what [`Settings::write`] wrote: what `enable` was given, and what was approved with it.
+    fn from_file(text: &str) -> Result<Settings, String> {
+        const AGAIN: &str = "no address was approved; set the collector again";
+        let mut value: Value = serde_json::from_str(text).map_err(|_| "not JSON".to_string())?;
+        let fields = value.as_object_mut().ok_or("not a JSON object")?;
+        let approval = fields.remove("approval");
+        let approved = fields.remove("approved");
+        let mut settings = Settings::from_json(&value.to_string())?;
+        settings.approval = approval
+            .as_ref()
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .ok_or(AGAIN)?
+            .to_string();
+        let addresses = approved.as_ref().and_then(Value::as_array).ok_or(AGAIN)?;
+        for address in addresses {
+            let ip = address.as_str().and_then(|ip| ip.parse().ok());
+            settings.approved.push(ip.ok_or(AGAIN)?);
+        }
+        if settings.approved.is_empty() {
+            return Err(AGAIN.into());
         }
         Ok(settings)
     }
@@ -171,7 +205,7 @@ impl Settings {
         file.take(MAX_BYTES)
             .read_to_string(&mut text)
             .map_err(said)?;
-        Settings::from_json(&text).map_err(|e| format!("the collector's settings: {e}"))
+        Settings::from_file(&text).map_err(|e| format!("the collector's settings: {e}"))
     }
 
     pub fn write(&self, dir: &Path) -> io::Result<()> {
@@ -180,6 +214,8 @@ impl Settings {
             "token": self.token,
             "ca_pem": self.ca_pem,
             "owner_confirmed": true,
+            "approved": self.approved.iter().map(IpAddr::to_string).collect::<Vec<_>>(),
+            "approval": self.approval,
         });
         replace(dir, FILE, &value.to_string())
     }
@@ -302,6 +338,8 @@ mod tests {
             GOOD.replace("0123456789abcdef", "short"),
             GOOD.replace("0123456789abcdef", "0123456789abcdef\\r\\nX: 1"),
             GOOD.replace("\"token\"", "\"proxy\":\"x\",\"token\""),
+            // Only the lookup of `enable` approves an address.
+            GOOD.replace("\"token\"", "\"approved\":[\"192.0.2.7\"],\"token\""),
             GOOD.replace("\"token\"", "\"ca_pem\":\"not a certificate\",\"token\""),
         ] {
             assert!(Settings::from_json(&bad).is_err(), "{bad}");
@@ -315,8 +353,11 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let dir = home.path().join("a/telemetry-export");
         assert_eq!(Settings::read(&dir), Err("no collector is set".into()));
-        let settings = Settings::from_json(GOOD).unwrap();
+        let mut settings = Settings::from_json(GOOD).unwrap();
         settings.write(&dir).unwrap();
+        assert!(Settings::read(&dir).unwrap_err().contains("set the collector again"));
+        settings.approval = "1".into();
+        settings.approved = vec!["192.0.2.7".parse().unwrap(), "2001:db8::7".parse().unwrap()];
         settings.write(&dir).unwrap();
         assert_eq!(Settings::read(&dir), Ok(settings));
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);

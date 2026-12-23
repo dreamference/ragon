@@ -6,6 +6,7 @@ use std::time::SystemTime;
 use ragon_airgapped::Level;
 
 use crate::settings::{self, Settings};
+use crate::wire::MOVED;
 
 /// The state of the files a permission was read from. Another state is another permission, even if
 /// it says the same: it may have been withdrawn in between.
@@ -28,6 +29,10 @@ impl std::fmt::Display for Closed {
 
 pub trait Policy: Send + Sync {
     fn read(&self) -> Result<(Settings, Stamp), Closed>;
+
+    /// The collector's name leads elsewhere than its owner approved: `settings` count no more until
+    /// they are approved again.
+    fn moved(&self, _settings: &Settings) {}
 }
 
 /// The policy of the account this program runs as.
@@ -99,6 +104,16 @@ impl Policy for Files {
         self.switched_on()?;
         self.network_allowed()?;
         let settings = Settings::read(&self.dir).map_err(Closed::Off)?;
+        match std::fs::read_to_string(self.dir.join(settings::MOVED_FILE)) {
+            Ok(approval) if approval != settings.approval => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            _ => return Err(Closed::Held(MOVED.into())),
+        }
         Ok((settings, stamp))
+    }
+
+    fn moved(&self, settings: &Settings) {
+        // If this fails, the next export asks the resolver again and refuses again.
+        let _ = settings::replace(&self.dir, settings::MOVED_FILE, &settings.approval);
     }
 }
