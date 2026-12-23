@@ -40,7 +40,7 @@ LOOPBACK = "127.0.0.1"
 SSH_PORT = 22
 PROGRAM = Path("C:/Program Files/Ragon/ragon.exe")
 STATE = Path(STATE_DIR_DEFAULT)
-HOSTS = Path(os.environ.get("SystemRoot", "C:/Windows"), "System32/drivers/etc/hosts")
+HOSTS = Path(os.environ.get("SYSTEMROOT", "C:/Windows"), "System32/drivers/etc/hosts")
 SETTINGS = Path.home() / ".config" / "dreamference" / "config.toml"
 ROUTES = {PUBLIC_TUNNEL_PORT: NODE_PUBLIC_PORT, PUBLIC_HTTP_TUNNEL_PORT: NODE_HTTP_PORT}
 # The service starts a tunnel that ended again after 10 seconds.
@@ -178,6 +178,8 @@ def main() -> None:
     PROGRAM.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy(sys.argv[1], PROGRAM)
     check(not SETTINGS.exists() and not STATE.exists(), "nothing is left from an earlier run")
+    # The node's install makes this folder; the script refuses to make the state directory without it.
+    STATE.parent.mkdir(exist_ok=True)
     SETTINGS.parent.mkdir(parents=True, exist_ok=True)
     SETTINGS.write_text("[features]\npublic_web = true\n")
     hosts = HOSTS.read_bytes()
