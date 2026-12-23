@@ -991,8 +991,14 @@ def test_a_fresh_request_of_another_machine_cannot_take_over_a_member(
     assert _used_at(fresh) is None
 
 
-def _remove_member(pair):
-    result = NodeRemove.remove(pair.secondary_id, pair.service.store, local_only=True)
+def _remove(pair, monkeypatch):
+    # The revocation asks a root helper; test_cluster_certificates.py runs it.
+    monkeypatch.setattr(NodeCertificate, "revoke", classmethod(lambda cls, node_id: None))
+    return NodeRemove.remove(pair.secondary_id, pair.service.store, local_only=True)
+
+
+def _remove_member(pair, monkeypatch):
+    result = _remove(pair, monkeypatch)
     assert result["removed"], result
     assert NodePairing.paired() == []
 
@@ -1001,7 +1007,7 @@ def test_a_removed_node_cannot_come_back_with_the_approval_it_had(completion_pai
     pair = completion_pair
     _committed_pair(pair, monkeypatch, recorded_only=True)
     assert _used_at(pair) is None, "the primary stopped before it noted the use"
-    _remove_member(pair)
+    _remove_member(pair, monkeypatch)
     for endpoint in (PAIRING_PREPARE_PATH, PAIRING_COMPLETE_PATH):
         assert _request(pair.service, endpoint, pair.fields)[0] == 404
     receipt = {"receipt": pair.fields["receipt"]}
@@ -1014,7 +1020,7 @@ def test_a_removal_keeps_a_later_approval_of_the_same_machine(completion_pair, m
     _committed_pair(pair, monkeypatch, recorded_only=True)
     clock[0] += GRANT_TTL_S
     fresh = _ask_again(pair, monkeypatch, clock)
-    _remove_member(pair)
+    _remove_member(pair, monkeypatch)
     assert _request(pair.service, PAIRING_COMPLETE_PATH, pair.fields)[0] == 404
     assert _request(fresh.service, PAIRING_COMPLETE_PATH, fresh.fields)[0] == 200
     [record] = NodePairing.paired()
@@ -1031,7 +1037,7 @@ def test_a_removal_that_cannot_end_the_approval_keeps_the_node_and_says_so(
         raise sqlite3.OperationalError("database is locked")
 
     monkeypatch.setattr(PairingRequests, "end_approval", locked)
-    result = NodeRemove.remove(pair.secondary_id, pair.service.store, local_only=True)
+    result = _remove(pair, monkeypatch)
     assert not result["removed"] and result["failed"] == ["pairing-approval"]
     assert [record["node"] for record in NodePairing.paired()] == [pair.secondary_id]
 
