@@ -3,6 +3,9 @@
 //!
 //! - `authorize`: pins the primary whose pairing key is on standard input, as `ragon node authorize`;
 //! - `certificate-read`, `certificate-install`: what `ragon node serve-job` answers;
+//! - `service <account's home>`: keeps the files below `<home>` for that account, as an installed Mac
+//!   node's service; prints a line when it can be asked. With `RAGON_NODE_SERVICE=<that home>` the
+//!   operations above, run with the account's home, ask it;
 //! - `port`: the node port on loopback; prints its number, then one line for each connection;
 //! - `doors <model port> <link port> <engine port> <version> <build>`: both ports of the node as
 //!   its service holds them. A caller from 127.0.0.2 stands for another machine.
@@ -25,6 +28,14 @@ fn main() {
     let [home, what, rest @ ..] = &args[..] else { panic!("cluster_node <home> <what>") };
     let home = Path::new(home);
     let id = std::fs::read_to_string(home.join(".config").join("dreamference").join("node-id")).ok().map(|text| text.trim().to_string());
+    #[cfg(unix)]
+    if what == "service" {
+        return service(home, Path::new(&rest[0]));
+    }
+    #[cfg(unix)]
+    if let Some(state) = std::env::var_os("RAGON_NODE_SERVICE").filter(|_| !["doors", "port"].contains(&what.as_str())) {
+        std::process::exit(ask(Path::new(&state), what));
+    }
     match what.as_str() {
         "doors" => doors(home, id, rest),
         "port" => port(&NodePort::new(&directory(home))),
@@ -39,6 +50,34 @@ fn main() {
         operation => {
             let node = ClusterNode::new(home, id);
             std::process::exit(node.serve(operation, &mut std::io::stdin(), &mut std::io::stdout(), &mut std::io::stderr()));
+        }
+    }
+}
+
+#[cfg(unix)]
+fn service(state: &Path, account: &Path) {
+    use ragon_remote_node::node_account::{NodeKeeper, SOCKET_NAME, administers};
+    let id = account.join(".config").join("dreamference").join("node-id");
+    NodeKeeper::new(state, &id, administers).open(&state.join(SOCKET_NAME)).expect("the socket");
+    println!("ready");
+    loop {
+        std::thread::park();
+    }
+}
+
+#[cfg(unix)]
+fn ask(state: &Path, what: &str) -> i32 {
+    let service = ragon_remote_node::node_account::ServiceNode::new(state);
+    if what != "authorize" {
+        return service.serve(what, &mut std::io::stdin(), &mut std::io::stdout(), &mut std::io::stderr());
+    }
+    let mut key = String::new();
+    std::io::stdin().read_to_string(&mut key).expect("the key");
+    match service.keep(&key, || Ok(())) {
+        Ok(()) => 0,
+        Err(reason) => {
+            eprintln!("{reason}");
+            1
         }
     }
 }
