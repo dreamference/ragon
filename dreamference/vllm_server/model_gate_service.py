@@ -1417,13 +1417,19 @@ class ModelGateService:
         await writer.drain()
 
     def relay_placement_enabled(self, config: "Config | None") -> bool:
-        """Whether the primary may use the paired-host controller."""
+        """Whether the primary may use the paired-host controller.
+
+        Without placement data only a node that names itself as its own primary counts: a missing
+        or malformed record, and a node with no primary yet, prove nothing.
+        """
         if not self.control.enabled(self.state_dir):
             return False
         if config is not None:
             return config.role == gate_placement.PRIMARY
         node = self.read_json(Path(self.state_dir) / NODE_FILE) or {}
-        return not self.placement.unusable and not node.get("secondary")
+        node_id = node.get("node_id")
+        own_primary = isinstance(node_id, str) and node_id and node_id == node.get("primary_id")
+        return bool(own_primary) and not node.get("secondary") and not self.placement.unusable
 
     async def answer_relay_account(
         self,
