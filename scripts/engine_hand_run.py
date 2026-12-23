@@ -11,11 +11,13 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import socket
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
+from collections import Counter
 from collections.abc import Iterable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -48,6 +50,9 @@ COUNT = r"\d+ [a-z]+(?: passed)?"
 SUMMARY = re.compile(
     rf"^(?:=+ )?({COUNT}(?:, {COUNT})*) in \d+(?:\.\d+)?s(?: \([\d:]+\))?(?: =+)?$", re.MULTILINE
 )
+# Pytest's list of outcomes (-r) stands under this title, after everything a test printed.
+OUTCOMES = "short test summary info"
+PASSED = re.compile(r"^PASSED (.+)$", re.MULTILINE)
 CLEAN = re.compile(r"\d+ (?:passed|warnings?|subtests passed)")
 
 
@@ -76,9 +81,9 @@ def plain_environment() -> dict[str, str]:
 
 
 def source_cases(engine: Path, commit: str) -> dict[str, list[str]]:
-    """Every contract's cases by name, as the engine's own files have them at `commit`; exits when they cannot be read.
+    """Every contract's cases as pytest node IDs from the engine's root, from its own files at `commit`.
 
-    pytest's default discovery finds them, whatever a configuration file says.
+    pytest's default discovery finds them, whatever a configuration file says. Exits when they cannot be read.
     """
     git = ["git", "-C", str(engine)]
     head = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
@@ -92,7 +97,7 @@ def source_cases(engine: Path, commit: str) -> dict[str, list[str]]:
         sys.exit(f"::error::engine {commit} has no tests/server file for: {', '.join(missing)}")
     command = [
         sys.executable, "-B", "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider",
-        "-c", os.devnull, "--rootdir", str(folder), *map(str, files),
+        "-c", os.devnull, "--rootdir", str(engine), *map(str, files),
     ]  # fmt: skip
     listed = subprocess.run(
         command, env=plain_environment(), capture_output=True, text=True, check=False
@@ -101,34 +106,48 @@ def source_cases(engine: Path, commit: str) -> dict[str, list[str]]:
         sys.exit(f"::error::pytest cannot list the engine's cases:\n{listed.stdout}{listed.stderr}")
     cases: dict[str, list[str]] = {name: [] for name in sorted(REQUIRED)}
     for line in listed.stdout.splitlines():
-        file, separator, case = line.partition(".py::")
+        file, separator, _ = line.partition("::")
         if separator:
-            cases[file].append(case)
+            cases[Path(file).stem].append(line)
     return cases
 
 
-def summary_problem(output: str, expected: int) -> str | None:
-    """Why pytest's closing summary does not say that all `expected` cases passed, or None."""
+def summary_problem(output: str) -> str | None:
+    """What pytest's closing summary counts besides passed cases, or None."""
     summaries = SUMMARY.findall(output)
     if not summaries:
         return "missing pytest summary"
     for counts in summaries:
         if bad := [part for part in counts.split(", ") if not CLEAN.fullmatch(part)]:
             return f"pytest reports {', '.join(bad)}"
-    passed = re.search(r"\b(\d+) passed\b", summaries[-1])
-    count = int(passed[1]) if passed else 0
-    return None if count == expected > 0 else f"{count} of its {expected} cases passed"
+    return None
 
 
-def judge(case: ET.Element, expected: int) -> str | None:
-    """Why this CTest result is not a pass, or None. Every case of a contract must have passed."""
+def case_problem(output: str, expected: list[str]) -> str | None:
+    """Where the cases that pytest names as passed differ from the `expected` ones, or None."""
+    if not expected:
+        return "the engine has no cases for it"
+    _, title, outcomes = output.rpartition(OUTCOMES)
+    passed, wanted = Counter(PASSED.findall(outcomes) if title else []), Counter(expected)
+    problems = []
+    if lost := sorted((wanted - passed).elements()):
+        problems.append(f"no pass of {', '.join(lost)}")
+    if extra := sorted((passed - wanted).elements()):
+        problems.append(f"passed, but not one of its cases: {', '.join(extra)}")
+    return "; ".join(problems) or None
+
+
+def judge(case: ET.Element, expected: list[str]) -> str | None:
+    """Why this CTest result is not a pass, or None. Exactly the `expected` cases must have passed."""
     status = case.get("status")
     if status == CTEST_FAILED or case.find("failure") is not None:
         return "failed"
     if status != CTEST_PASSED or case.find("skipped") is not None:
         return "CTest did not run it"
     output = case.findtext("system-out", "")
-    return "truncated CTest output" if CUT.search(output) else summary_problem(output, expected)
+    if CUT.search(output):
+        return "truncated CTest output"
+    return summary_problem(output) or case_problem(output, expected)
 
 
 def verdict(results: bytes, cases: dict[str, list[str]]) -> list[str]:
@@ -140,30 +159,17 @@ def verdict(results: bytes, cases: dict[str, list[str]]) -> list[str]:
     problems = differences([case.get("name", "") for case in reported], "the results")
     for case in reported:
         name = case.get("name", "")
-        if reason := judge(case, len(cases.get(name, []))):
+        if reason := judge(case, cases.get(name, [])):
             problems.append(f"{name}: {reason}")
     return problems
 
 
-def case_differences(source: dict[str, list[str]], recorded: dict[str, list[str]]) -> list[str]:
-    """The engine's cases that a record does not name, and the other way round."""
-    problems = []
-    for name in sorted(source.keys() | recorded.keys()):
-        has, says = set(source.get(name, [])), set(recorded.get(name, []))
-        if lost := sorted(has - says):
-            problems.append(f"{name}: the record lacks the engine's cases {', '.join(lost)}")
-        if extra := sorted(says - has):
-            problems.append(f"{name}: the engine has no cases {', '.join(extra)}")
-    return problems
-
-
 def check(
-    records: Path, pin: str, named: str | None, digest: str | None, engine: Path | None
+    records: Path, pin: str, named: str | None, digest: str | None, engine: Path
 ) -> list[str]:
     """What keeps the recorded hand run from standing for `pin`; `named` and `digest` come from a manual start.
 
-    The recorded cases are compared with those of `engine`, a checkout of `pin`. Without one, the record is only
-    compared with itself.
+    The cases that pytest names in the results are compared one for one with those of `engine`, a checkout of `pin`.
     """
     if named is not None and named != pin:
         return [f"stale: the hand run named is of engine {named!r}, this commit pins {pin}"]
@@ -175,12 +181,11 @@ def check(
             record[key] for key in ("engine_commit", "tests", "results_sha256", "ctest_exit")
         )
         listed = {str(name) for name in tests}
-        cases = {str(name): sorted(map(str, found)) for name, found in record["cases"].items()}
     except FileNotFoundError as error:
         return [
             f"no hand run on a GB10 is recorded for engine {pin}: {Path(error.filename).name} is missing"
         ]
-    except (AttributeError, KeyError, TypeError, ValueError) as error:
+    except (KeyError, TypeError, ValueError) as error:
         return [f"record.json of engine {pin} cannot be read: {error!r}"]
     problems = []
     if commit != pin:
@@ -192,9 +197,8 @@ def check(
         problems.append(f"results.xml has SHA-256 {actual}, the manual start names {digest!r}")
     if type(code) is not int or code != 0:
         problems.append(f"CTest's exit was {code!r}, not 0")
-    if engine is not None and not problems:
-        problems += case_differences(source_cases(engine, pin), cases)
-    return problems + differences(listed, "the record's test list") + verdict(results, cases)
+    problems += differences(listed, "the record's test list")
+    return problems + verdict(results, source_cases(engine, pin))
 
 
 def run(engine: Path, build: Path, records: Path) -> list[str]:
@@ -216,7 +220,8 @@ def run(engine: Path, build: Path, records: Path) -> list[str]:
         return [
             f"{records / commit} exists already; remove it first to record engine {commit} again"
         ]
-    cases = source_cases(engine, commit)
+    # What cannot be checked afterwards is refused before the GPU is used.
+    source_cases(engine, commit)
     attempts = build / "attempt"
     shutil.rmtree(attempts, ignore_errors=True)
     folder = attempts / commit
@@ -230,13 +235,19 @@ def run(engine: Path, build: Path, records: Path) -> list[str]:
         "--stop-time", datetime.fromtimestamp(datetime.now().timestamp() + HOLD_SECONDS).strftime("%H:%M:%S"),
         "-R", "^tiny_", "--output-junit", str(report),
     ]  # fmt: skip
+    # CTest reports a contract by its registered name only. Pytest itself has to say which cases of which file ran.
+    root, server = engine.resolve(), (build / "server").resolve()
+    environment = plain_environment() | {
+        "PYTEST_ADDOPTS": shlex.join(["-rap", f"--rootdir={root}"])
+    }
     started = datetime.now(UTC)
-    code = subprocess.run(
-        command, cwd=build / "server", env=plain_environment(), check=False
-    ).returncode
+    code = subprocess.run(command, cwd=server, env=environment, check=False).returncode
     finished = datetime.now(UTC)
     # The record is public: it names neither the machine nor its user.
     text = report.read_text(encoding="utf-8", errors="replace")
+    # Pytest names a file from CTest's directory; the record names it from the engine's root.
+    here = re.escape(os.path.relpath(root, server))
+    text = re.sub(rf"^PASSED {here}/", "PASSED ", text, flags=re.MULTILINE)
     home = Path.home()
     for private, public in (
         (str(home), "~"),
@@ -249,7 +260,6 @@ def run(engine: Path, build: Path, records: Path) -> list[str]:
     record = {
         "engine_commit": commit,
         "tests": sorted(contracts(build / "registered.json")),
-        "cases": cases,
         "results_sha256": hashlib.sha256(results).hexdigest(),
         "server_sha256": hashlib.sha256((build / "server/ragon-serve").read_bytes()).hexdigest(),
         "ctest_exit": code,

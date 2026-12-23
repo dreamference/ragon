@@ -32,7 +32,6 @@ CONTRACTS = (
     "tiny_tokenizer",
 )
 OTHER = "b" * 40
-PASS = "....                                  [100%]\n4 passed in 0.01s\n"
 
 
 def workflow() -> dict:
@@ -140,6 +139,15 @@ FOUR_CASES = (
 CASES = ["test_reply[0]", "test_reply[1]", "test_reply[2]", "test_stream"]
 
 
+def printed(name: str, cases: list[str] = CASES, closing: str = "4 passed in 0.01s") -> str:
+    """What `pytest -q -rap` prints for a contract, its file named from the engine's root."""
+    lines = [f"PASSED tests/server/{name}.py::{case}" for case in cases]
+    return "\n".join(["....  [100%]", "=== short test summary info ===", *lines, closing, ""])
+
+
+PASSES: dict[str, str | None] = {name: printed(name) for name in CONTRACTS}
+
+
 class HandRun:
     """A product commit that pins an engine, with one recorded hand run."""
 
@@ -161,7 +169,6 @@ class HandRun:
         record = {
             "engine_commit": self.pin,
             "tests": list(CONTRACTS),
-            "cases": dict.fromkeys(CONTRACTS, CASES),
             "results_sha256": self.sha256,
             "ctest_exit": 0,
         } | changes
@@ -198,7 +205,7 @@ class HandRun:
 def recorded(tmp_path: Path) -> HandRun:
     engine_with(tmp_path / "engine", FOUR_CASES)
     run = HandRun(tmp_path / "product", tmp_path / "engine")
-    run.write(report(dict.fromkeys(CONTRACTS, PASS)))
+    run.write(report(PASSES))
     return run
 
 
@@ -237,54 +244,36 @@ BROKEN: dict[str, tuple[Callable[[HandRun], object], str]] = {
     "no commit": (lambda run: (run.folder / "record.json").write_text("{}"), "cannot be read"),
     "not XML": (lambda run: run.write(b"<testsuite>"), "cannot be read"),
     "stale": (
-        lambda run: run.write(report(dict.fromkeys(CONTRACTS, PASS)), engine_commit=OTHER),
+        lambda run: run.write(report(PASSES), engine_commit=OTHER),
         f"stale: the record is of engine {OTHER}",
     ),
     "edited results": (
-        lambda run: run.write(report(dict.fromkeys(CONTRACTS, PASS)), results_sha256="0" * 64),
+        lambda run: run.write(report(PASSES), results_sha256="0" * 64),
         "the record says",
     ),
     "empty results": (lambda run: run.write(b"<testsuite/>"), "missing in the results: tiny_chat"),
     "partial list": (
-        lambda run: run.write(report(dict.fromkeys(CONTRACTS, PASS)), tests=CONTRACTS[1:]),
+        lambda run: run.write(report(PASSES), tests=CONTRACTS[1:]),
         "missing in the record's test list: tiny_chat",
     ),
     "no exit": (
-        lambda run: run.write(report(dict.fromkeys(CONTRACTS, PASS)), ctest_exit=None),
+        lambda run: run.write(report(PASSES), ctest_exit=None),
         "cannot be read: KeyError('ctest_exit')",
     ),
     "exit 8": (
-        lambda run: run.write(report(dict.fromkeys(CONTRACTS, PASS)), ctest_exit=8),
+        lambda run: run.write(report(PASSES), ctest_exit=8),
         "CTest's exit was 8, not 0",
     ),
     "exit false": (
-        lambda run: run.write(report(dict.fromkeys(CONTRACTS, PASS)), ctest_exit=False),
+        lambda run: run.write(report(PASSES), ctest_exit=False),
         "CTest's exit was False, not 0",
-    ),
-    "no cases": (
-        lambda run: run.write(report(dict.fromkeys(CONTRACTS, PASS)), cases=None),
-        "cannot be read: KeyError('cases')",
-    ),
-    "fewer cases, named so": (
-        lambda run: run.write(
-            report(dict.fromkeys(CONTRACTS, "3 passed in 0.01s")),
-            cases=dict.fromkeys(CONTRACTS, CASES[:3]),
-        ),
-        "tiny_chat: the record lacks the engine's cases test_stream",
-    ),
-    "another case": (
-        lambda run: run.write(
-            report(dict.fromkeys(CONTRACTS, PASS)),
-            cases={name: [*CASES[:3], "test_other"] for name in CONTRACTS},
-        ),
-        "tiny_chat: the engine has no cases test_other",
     ),
     "edited engine": (
         lambda run: (run.root / "ragon-engine/tests/server/tiny_chat.py").write_text("edited"),
         "is not a clean checkout",
     ),
     "unknown contract": (
-        lambda run: run.write(report(dict.fromkeys((*CONTRACTS, "tiny_new"), PASS))),
+        lambda run: run.write(report(PASSES | {"tiny_new": printed("tiny_new")})),
         "in the results but not required",
     ),
 }
@@ -301,20 +290,20 @@ def test_broken_record_is_refused(recorded: HandRun, name: str) -> None:
 
 @pytest.mark.parametrize("missing", CONTRACTS)
 def test_every_contract_must_be_in_the_results(recorded: HandRun, missing: str) -> None:
-    recorded.write(report({name: PASS for name in CONTRACTS if name != missing}))
+    recorded.write(report({name: PASSES[name] for name in CONTRACTS if name != missing}))
     output = recorded.gate()
     assert output and f"missing in the results: {missing}\n" in output
 
 
 @pytest.mark.parametrize("status", ["fail", "notrun", "disabled"])
 def test_ctest_status_other_than_run_is_refused(recorded: HandRun, status: str) -> None:
-    recorded.write(report(dict.fromkeys(CONTRACTS, PASS), {"tiny_drafter": status}))
+    recorded.write(report(PASSES, {"tiny_drafter": status}))
     output = recorded.gate()
     assert output and "tiny_drafter: " in output
 
 
 @pytest.mark.parametrize(
-    ("output", "error"),
+    ("closing", "error"),
     [
         ("=== 4 passed, 1 warning in 61.00s (0:01:01) ===", None),
         ("4 passed, 3 subtests passed in 0.01s", None),
@@ -325,10 +314,6 @@ def test_ctest_status_other_than_run_is_refused(recorded: HandRun, status: str) 
         ("1 passed, 1 xpassed in 0.01s", "pytest reports 1 xpassed"),
         ("1 passed, 3 deselected in 0.01s", "pytest reports 3 deselected"),
         ("1 passed, 1 rerun in 0.01s", "pytest reports 1 rerun"),
-        ("0 passed in 0.01s", "0 of its 4 cases passed"),
-        ("2 passed in 0.01s", "2 of its 4 cases passed"),
-        ("5 passed in 0.01s", "5 of its 4 cases passed"),
-        ("1 warning in 0.01s", "0 of its 4 cases passed"),
         ("no tests ran in 0.01s", "missing pytest summary"),
         (None, "missing pytest summary"),
         ("starting pytest\n2 requests in total", "missing pytest summary"),
@@ -339,10 +324,11 @@ def test_ctest_status_other_than_run_is_refused(recorded: HandRun, status: str) 
         ),
     ],
 )
-def test_every_case_of_a_contract_must_have_passed(
-    recorded: HandRun, output: str | None, error: str | None
+def test_pytest_must_close_with_passes_only(
+    recorded: HandRun, closing: str | None, error: str | None
 ) -> None:
-    recorded.write(report(dict.fromkeys(CONTRACTS, PASS) | {"tiny_chat": output}))
+    tiny_chat = None if closing is None else printed("tiny_chat", closing=closing)
+    recorded.write(report(PASSES | {"tiny_chat": tiny_chat}))
     result = recorded.gate()
     if error is None:
         assert result is None
@@ -350,12 +336,38 @@ def test_every_case_of_a_contract_must_have_passed(
         assert result and f"tiny_chat: {error}" in result
 
 
-def test_committed_records_prove_their_own_engine_only() -> None:
-    records = ROOT / ".github/engine-hand-runs"
-    for folder in records.iterdir():
-        digest = json.loads((folder / "record.json").read_text())["results_sha256"]
-        assert hand_run.check(records, folder.name, folder.name, digest, None) == []
-        assert hand_run.check(records, OTHER, folder.name, digest, None)[0].startswith("stale")
+CHAT = "tests/server/tiny_chat.py::"
+
+
+@pytest.mark.parametrize(
+    ("ran", "error"),
+    [
+        (printed("tiny_chat", CASES[:3]), f"no pass of {CHAT}test_stream\n"),
+        (printed("tiny_chat", []), f"no pass of {CHAT}test_reply[0], {CHAT}test_reply[1]"),
+        (
+            printed("tiny_chat", [*CASES[:3], "test_other"]),
+            f"no pass of {CHAT}test_stream; passed, but not one of its cases: {CHAT}test_other\n",
+        ),
+        (
+            printed("tiny_chat", [*CASES, "test_stream"]),
+            f"passed, but not one of its cases: {CHAT}test_stream\n",
+        ),
+        (printed("tiny_sessions"), f"no pass of {CHAT}test_reply[0]"),
+        ("....  [100%]\n4 passed in 0.01s\n", f"no pass of {CHAT}test_reply[0]"),
+        (
+            f"PASSED {CHAT}test_stream\n" + printed("tiny_chat", CASES[:3]),
+            f"no pass of {CHAT}test_stream\n",
+        ),
+    ],
+    ids=["fewer", "none", "another", "twice", "another file", "only a count", "printed by a test"],
+)
+def test_exactly_the_engines_cases_must_have_passed(
+    recorded: HandRun, ran: str, error: str
+) -> None:
+    """The closing count is right every time, so only the names tell."""
+    recorded.write(report(PASSES | {"tiny_chat": ran}))
+    result = recorded.gate()
+    assert result and f"tiny_chat: {error}" in result
 
 
 class Build:
@@ -396,7 +408,8 @@ class Build:
 
 # More than CTest's default limit of 1,024 bytes stands before pytest's closing summary.
 CONTRACT = (
-    "import os\nimport socket\nfrom pathlib import Path\nimport pytest\n\ndef test_reply():\n    pass\n\n"
+    "import os\nimport socket\nfrom pathlib import Path\nimport pytest\n\n"
+    "@pytest.mark.parametrize('text', ['<a> \"b\" & c'])\ndef test_reply(text):\n    pass\n\n"
     "def test_contract():\n    print('x' * 2048, Path.home(), socket.gethostname())\n"
 )
 needs_ctest = pytest.mark.skipif(shutil.which("ctest") is None, reason="CTest is not installed")
@@ -411,10 +424,18 @@ def test_a_complete_hand_run_becomes_the_record(
     assert built.run() == []
     folder = built.records / built.commit
     record = json.loads((folder / "record.json").read_text())
-    assert record["cases"] == {name: ["test_reply", "test_contract"] for name in CONTRACTS}
+    assert record["ctest_exit"] == 0
     results = (folder / "results.xml").read_text()
+    for case in ET.fromstring(results).findall("testcase"):
+        file = f"PASSED tests/server/{case.get('name')}.py::"
+        lines = case.findtext("system-out", "").splitlines()
+        assert [line for line in lines if line.startswith("PASSED")] == [
+            f'{file}test_reply[<a> "b" & c]',
+            f"{file}test_contract",
+        ]
     assert "x" * 2048 in results
     assert str(Path.home()) not in results and socket.gethostname() not in results
+    assert built.gate() is None
     # A proven record is never replaced by another run.
     assert "exists already" in built.run()[0]
     assert (folder / "results.xml").read_text() == results
@@ -447,14 +468,18 @@ def test_a_hand_run_of_half_the_cases_is_refused(tmp_path: Path) -> None:
     built = Build(tmp_path, CONTRACT)
     built.register(options="-o python_functions=test_reply")
     problems = built.run()
-    assert all(f"{name}: 1 of its 2 cases passed" in problems for name in CONTRACTS)
+    assert problems[:-1] == [
+        f"{name}: no pass of tests/server/{name}.py::test_contract" for name in CONTRACTS
+    ]
     assert not built.records.exists()
 
 
 @needs_ctest
 @pytest.mark.parametrize("entry", ["run", "check"])
 @pytest.mark.parametrize("other", ["another contract's file", "another engine's file"])
-def test_a_contract_that_ran_another_file_is_refused(tmp_path: Path, entry: str, other: str) -> None:
+def test_a_contract_that_ran_another_file_is_refused(
+    tmp_path: Path, entry: str, other: str
+) -> None:
     """The other file has as many cases with the same names, so only the file tells them apart."""
     built = Build(tmp_path, CONTRACT)
     elsewhere = tmp_path / "other/tests/server/tiny_kv_pool.py"
