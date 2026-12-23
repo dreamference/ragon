@@ -512,6 +512,20 @@ impl Primary {
         Ok(if refused { Probe::Refused } else { found })
     }
 
+    /// The primary's update script; `None` when it refuses to hand one out.
+    ///
+    /// # Errors
+    /// The gate cannot be reached, or answers anything else.
+    pub async fn update_script(&self, path: &str) -> anyhow::Result<Option<Vec<u8>>> {
+        let name = self.primary_name();
+        let response = self.client.get(format!("{}{path}", self.gate)).send().await.with_context(|| format!("could not reach {name}"))?;
+        match response.status().as_u16() {
+            200 => Ok(Some(response.bytes().await.with_context(|| format!("{name} did not finish its answer"))?.to_vec())),
+            403 => Ok(None),
+            status => bail!("{name} has no update script: it answered {status}."),
+        }
+    }
+
     /// The file with the CA this connection trusts, for a client that needs it too.
     pub fn ca_file(&self) -> Option<PathBuf> {
         if let Some(bound) = crate::proxy::overlay_binding().filter(|bound| bound.covers(&self.gate)) {

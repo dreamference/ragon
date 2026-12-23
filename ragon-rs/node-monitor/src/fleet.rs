@@ -931,6 +931,14 @@ fn probe_model(
             (false, response)
         }
     };
+    if serves_only_its_primary(&response) {
+        // Alive; its model answers on the link port alone.
+        return Some(if authenticated {
+            ModelAnswer::Verified(None)
+        } else {
+            ModelAnswer::IdentityUnknown
+        });
+    }
     if !(200..300).contains(&response.status) {
         return None;
     }
@@ -963,6 +971,14 @@ fn probe_model(
         context,
         load,
     })))
+}
+
+/// Whether a paired node refused this read because its public port serves its primary's link only
+/// (FRONTDOOR R36; `PRIMARY_ONLY_CODE` in `model_gate_service.py`).
+fn serves_only_its_primary(response: &crate::host::HttpResponse) -> bool {
+    response.status == 403
+        && serde_json::from_str::<Value>(&response.body)
+            .is_ok_and(|body| body["error"]["code"] == "primary_only")
 }
 
 fn request_load(metrics: &str) -> f64 {
@@ -1007,11 +1023,17 @@ mod tests {
     const PAIR: &str = "node-a";
     const OTHER: &str = "node-b";
 
-    #[derive(Clone, Copy)]
+    #[derive(Clone, Copy, Debug)]
     enum Peer {
         Verified,
         Legacy,
         Advisory(&'static str),
+        /// A node of the cluster that refuses everyone but its primary's link.
+        PrimaryOnly,
+        /// The same refusal from a peer that did not prove who it is.
+        UnprovenPrimaryOnly,
+        /// A proven node that refuses for another reason.
+        Forbidden,
     }
 
     struct SlowWave {
@@ -1115,13 +1137,25 @@ mod tests {
                 "/metrics" => self.metrics.ok_or(io::ErrorKind::TimedOut)?,
                 _ => panic!("unexpected probe path: {path}"),
             };
+            let (status, body) = match peer {
+                Peer::PrimaryOnly | Peer::UnprovenPrimaryOnly => (
+                    403,
+                    r#"{"type":"error","error":{"message":"…","code":"primary_only"}}"#,
+                ),
+                Peer::Forbidden => (403, r#"{"error":{"message":"…","code":"other"}}"#),
+                _ => (200, body),
+            };
             let response = HttpResponse {
-                status: 200,
+                status,
                 body: body.into(),
                 elapsed: Duration::ZERO,
             };
             Ok(match peer {
-                Peer::Verified => ProbeReply::Authenticated(response),
+                Peer::UnprovenPrimaryOnly => ProbeReply::Advisory(ModelResponse {
+                    node_id: Some(PAIR.into()),
+                    response,
+                }),
+                Peer::Verified | Peer::PrimaryOnly | Peer::Forbidden => ProbeReply::Authenticated(response),
                 Peer::Legacy => ProbeReply::Advisory(ModelResponse {
                     node_id: None,
                     response,
@@ -1335,6 +1369,34 @@ mod tests {
         host.tick(&mut fleet, &mut store, 60, &[PAIR]);
         assert_eq!(fleet.node(PAIR).unwrap().last_good_address(), Some(address));
         assert_eq!(host.lookups.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_node_that_serves_only_its_primary_is_reachable_without_a_model_reading() {
+        for (peer, reachable, proven) in [
+            (Peer::PrimaryOnly, true, true),
+            (Peer::UnprovenPrimaryOnly, true, false),
+            (Peer::Forbidden, false, false),
+        ] {
+            let mut fleet = Fleet::default();
+            let mut store = Store::in_memory().unwrap();
+            let address = endpoint(8000);
+            let host = FakeHost {
+                discovered: [(PAIR.into(), vec![address])].into(),
+                answering: [(address, peer)].into(),
+                ..FakeHost::default()
+            };
+            for time in [0, 60, 120, 180] {
+                host.tick(&mut fleet, &mut store, time, &[PAIR]);
+            }
+            let reach = fleet.node(PAIR).unwrap();
+            assert_eq!(reach.unreachable(), !reachable, "{peer:?}");
+            assert_eq!(reach.last_good_address(), proven.then_some(address));
+            assert_eq!(reach.identity_unknown(), reachable && !proven);
+            assert!(reach.model().is_none());
+            let reads = host.reads.lock().unwrap();
+            assert!(reads.iter().all(|(_, _, path)| path == "/v1/models"));
+        }
     }
 
     #[test]

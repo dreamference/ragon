@@ -40,6 +40,10 @@ To undo the edit, restore the file with `git restore README.md`.
 
 In the [desktop app](../apps/desktop/use.md) or in the [web interface](../apps/web.md), choose **Work**, open the project folder and send the same request. **Ask** is for questions that belong to no project.
 
+![The desktop app after the task: the request and the answer in a Work chat, and beside them the Review pane with the lines added to the README.](../assets/desktop/first-task.png){ width="1280" height="800" loading="lazy" }
+
+In the desktop app, open **Review** in the chat toolbar to read the difference without leaving the window. See [Review code changes](../apps/desktop/review.md).
+
 ## Next steps
 
 - [Terminal agent](../terminal/overview.md): what else the agent can do, such as running a task once with `ragon exec`.

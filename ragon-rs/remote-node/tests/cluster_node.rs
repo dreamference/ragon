@@ -6,7 +6,7 @@
 
 use std::fs;
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{IpAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -17,6 +17,10 @@ use aws_lc_rs::rsa::{KeyPair as RsaKey, KeySize};
 use aws_lc_rs::signature::{KeyPair as _, RSA_PKCS1_SHA256};
 use ragon_remote_node::cluster_certificate::{ClusterNode, INSTALL_OPERATION, READ_OPERATION, directory, node_name, sent_digest};
 use ragon_remote_node::cluster_port::NodePort;
+use ragon_remote_node::link_report::Identity;
+#[cfg(unix)]
+use ragon_remote_node::node_account::{NodeKeeper, SOCKET_NAME, ServiceNode, administers};
+use ragon_remote_node::node_doors::{NodeDoors, Ports};
 use ragon_remote_node::primary_pin;
 use ragon_supervisor::json::{self, Value};
 use rcgen::{
@@ -25,7 +29,7 @@ use rcgen::{
 };
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
-use rustls::{ClientConfig, ClientConnection, RootCertStore, ServerConnection};
+use rustls::{ClientConfig, ClientConnection, RootCertStore, ServerConnection, StreamOwned};
 use time::{Duration, OffsetDateTime};
 
 const NODE: &str = "11111111-2222-4333-8444-555555555555";
@@ -346,25 +350,30 @@ fn a_pairing_that_cannot_authorise_the_key_leaves_no_pin() {
     assert_eq!(fs::read(&path).unwrap(), held);
 }
 
-/// What a caller with these certificates reads from the node's port, and why the port refused it.
-fn call(port: &NodePort, trust: &str, own: Option<&str>) -> (String, Result<(), String>) {
+/// The TLS of a caller with these certificates.
+fn client(trust: &str, own: Option<&str>) -> Arc<ClientConfig> {
     let mut roots = RootCertStore::empty();
     roots.add(CertificateDer::from_pem_slice(trust.as_bytes()).unwrap()).unwrap();
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let config = ClientConfig::builder_with_provider(provider).with_protocol_versions(&[&rustls::version::TLS13]).unwrap().with_root_certificates(roots);
-    let config = match own {
+    Arc::new(match own {
         None => config.with_no_client_auth(),
         Some(own) => {
             let chain = vec![CertificateDer::from_pem_slice(own.as_bytes()).unwrap()];
             config.with_client_auth_cert(chain, PrivateKeyDer::from_pem_slice(own.as_bytes()).unwrap()).unwrap()
         }
-    };
+    })
+}
+
+/// What a caller with these certificates reads from the node's port, and why the port refused it.
+fn call(port: &NodePort, trust: &str, own: Option<&str>) -> (String, Result<(), String>) {
+    let config = client(trust, own);
     let name = ServerName::try_from(node_name(NODE).unwrap()).unwrap();
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let address = listener.local_addr().unwrap();
     let caller = std::thread::spawn(move || {
         let mut read = String::new();
-        let mut link = ClientConnection::new(Arc::new(config), name).unwrap();
+        let mut link = ClientConnection::new(config, name).unwrap();
         let mut stream = TcpStream::connect(address).unwrap();
         let _ = rustls::Stream::new(&mut link, &mut stream).read_to_string(&mut read);
         read
@@ -412,4 +421,439 @@ fn the_port_accepts_only_the_primarys_certificate() {
     // Without its files it serves nobody.
     fs::remove_file(directory(&home.0).join("trust.pem")).unwrap();
     assert!(port.config().unwrap_err().contains("missing"));
+}
+
+/// A stand-in for the model server, on a loopback port: it lists one model, and answers a request
+/// with the request's own body. A request for `slow` gets its answer's first half only.
+struct Engine {
+    port: u16,
+    /// What the engine saw of a caller that left before its answer ended.
+    left: std::sync::mpsc::Receiver<()>,
+}
+
+impl Engine {
+    fn new() -> Engine {
+        Engine::at(TcpListener::bind(("127.0.0.1", 0)).unwrap())
+    }
+
+    fn at(listener: TcpListener) -> Engine {
+        let port = listener.local_addr().unwrap().port();
+        let (tell, left) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let tell = tell.clone();
+                std::thread::spawn(move || Engine::serve(stream, &tell));
+            }
+        });
+        Engine { port, left }
+    }
+
+    fn serve(mut stream: TcpStream, tell: &std::sync::mpsc::Sender<()>) {
+        let mut raw = Vec::new();
+        let mut buffer = [0u8; 65536];
+        let body = loop {
+            let count = stream.read(&mut buffer).unwrap_or(0);
+            raw.extend_from_slice(&buffer[..count]);
+            let Some(end) = raw.windows(4).position(|window| window == b"\r\n\r\n") else {
+                if count == 0 {
+                    return;
+                }
+                continue;
+            };
+            let head = String::from_utf8_lossy(&raw[..end]).to_ascii_lowercase();
+            let length = head.lines().find_map(|line| line.strip_prefix("content-length: ")).map_or(0, |text| text.parse().unwrap());
+            if raw.len() >= end + 4 + length || count == 0 {
+                break raw.split_off(end + 4);
+            }
+        };
+        let body = match raw.starts_with(b"GET /v1/models ") {
+            true => br#"{"data": [{"id": "org/m", "owned_by": "ragon-engine", "max_model_len": 9}]}"#.to_vec(),
+            false if raw.starts_with(b"GET /metrics ") => b"ragon:sessions{a=\"b\"} 4\nsglang:num_running_reqs 2\n".to_vec(),
+            false if raw.starts_with(b"GET ") => {
+                let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
+                return;
+            }
+            false => body,
+        };
+        stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes()).unwrap();
+        if body.windows(4).any(|window| window == b"slow") {
+            stream.write_all(&body[..body.len() / 2]).unwrap();
+            if stream.read(&mut buffer).unwrap_or(0) == 0 {
+                tell.send(()).unwrap();
+            }
+            return;
+        }
+        let _ = stream.write_all(&body);
+    }
+}
+
+fn free_port() -> u16 {
+    TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port()
+}
+
+/// The ports of the node below `home` in front of `engine`; every caller is another machine unless
+/// `own` says so.
+fn doors(home: &Path, engine: u16, own: fn(IpAddr, IpAddr) -> bool) -> (NodeDoors, Ports) {
+    let ports = Ports { address: IpAddr::from([127, 0, 0, 1]), model: free_port(), link: free_port(), engine, own, silence: SILENCE };
+    let identity = Identity { node_id: Some(NODE.into()), version: "1".into(), build: Some("org/m@1".into()) };
+    let mut doors = NodeDoors::new(home, ports, identity, Box::new(|_| ()));
+    doors.follow(doors.engine_port().is_some());
+    (doors, ports)
+}
+
+const SILENCE: std::time::Duration = std::time::Duration::from_millis(600);
+const HERE: IpAddr = IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
+const HERE6: IpAddr = IpAddr::V6(std::net::Ipv6Addr::LOCALHOST);
+
+fn post(path: &str, body: &str) -> String {
+    format!("POST {path} HTTP/1.1\r\nHost: n\r\nContent-Length: {}\r\n\r\n{body}", body.len())
+}
+
+const LOAD: &str = "GET /ragon/v1/load HTTP/1.1\r\nHost: n\r\n\r\n";
+
+/// The link as the primary opens it, with its request sent.
+fn link(port: u16, trust: &str, own: &str, request: &str) -> StreamOwned<ClientConnection, TcpStream> {
+    link_to(HERE, port, trust, own, request)
+}
+
+fn link_to(at: IpAddr, port: u16, trust: &str, own: &str, request: &str) -> StreamOwned<ClientConnection, TcpStream> {
+    let socket = TcpStream::connect((at, port)).unwrap();
+    socket.set_read_timeout(Some(std::time::Duration::from_secs(20))).unwrap();
+    let name = ServerName::try_from(node_name(NODE).unwrap()).unwrap();
+    let mut link = StreamOwned::new(ClientConnection::new(client(trust, Some(own)), name).unwrap(), socket);
+    link.write_all(request.as_bytes()).unwrap();
+    link.flush().unwrap();
+    link
+}
+
+/// The whole answer to a request over the link.
+fn ask(port: u16, trust: &str, own: &str, request: &str) -> String {
+    let mut text = String::new();
+    link(port, trust, own, request).read_to_string(&mut text).unwrap();
+    text
+}
+
+/// The whole answer to a request over plain HTTP; None when nothing listens.
+fn plain(port: u16, request: &str) -> Option<String> {
+    plain_to(HERE, port, request)
+}
+
+fn plain_to(at: IpAddr, port: u16, request: &str) -> Option<String> {
+    let mut socket = TcpStream::connect((at, port)).ok()?;
+    socket.set_read_timeout(Some(std::time::Duration::from_secs(20))).unwrap();
+    socket.write_all(request.as_bytes()).unwrap();
+    let mut text = Vec::new();
+    let _ = socket.read_to_end(&mut text);
+    Some(String::from_utf8_lossy(&text).into_owned())
+}
+
+#[test]
+fn the_primary_is_served_over_the_link_and_another_machine_is_refused() {
+    let (home, _primary, authority) = paired("doors");
+    let (engine, trust) = (Engine::new(), authority.trust(1, &[]));
+    let own = authority.caller(7);
+    let (_doors, ports) = doors(&home.0, engine.port, |_, _| false);
+
+    let report = ask(ports.link, &trust, &own, LOAD);
+    let body = json::parse(report.split_once("\r\n\r\n").unwrap().1).unwrap();
+    assert_eq!(body.get("state").and_then(Value::as_str), Some("ok"), "{report}");
+    assert_eq!(body.get("build").and_then(Value::as_str), Some("org/m@1"));
+    assert_eq!(body.get("sessions_busy").and_then(Value::as_u64), Some(2));
+    assert_eq!(body.get("sessions_total").and_then(Value::as_u64), Some(4));
+    assert!(body.get("hold").unwrap().is_null() && body.get("mem_available_mib").is_some());
+
+    let answer = ask(ports.link, &trust, &own, &post("/v1/responses", r#"{"model": "gpt-x", "n": 1.0}"#));
+    assert!(answer.starts_with("HTTP/1.1 200 ") && answer.ends_with(r#"{"model": "org/m", "n": 1.0}"#), "{answer}");
+    assert!(ask(ports.link, &trust, &own, &post("/v1/embeddings", "{}")).starts_with("HTTP/1.1 404 "));
+
+    for request in [post("/v1/responses", "{}"), "GET /v1/models HTTP/1.1\r\n\r\n".into(), LOAD.into()] {
+        let answer = plain(ports.model, &request).unwrap();
+        assert!(answer.starts_with("HTTP/1.1 403 ") && answer.contains("primary_only") && answer.contains("node-22222222"), "{answer}");
+        assert_eq!(plain(ports.link, &request).unwrap_or_default().find("HTTP/"), None, "the link speaks TLS only");
+    }
+}
+
+#[test]
+fn a_long_request_over_a_slow_network_arrives_and_a_silent_one_ends() {
+    let (home, _primary, authority) = paired("doors-slow");
+    let (engine, trust, own) = (Engine::new(), authority.trust(1, &[]), authority.caller(7));
+    let (_doors, ports) = doors(&home.0, engine.port, |_, _| false);
+    let (head, body) = ("POST /v1/responses HTTP/1.1\r\nHost: n\r\nContent-Length: 20\r\n\r\n", r#"{"model": "org/m"}  "#);
+    let mut slow = link(ports.link, &trust, &own, head);
+    for piece in body.as_bytes().chunks(2) {
+        std::thread::sleep(SILENCE / 4); // the whole takes two and a half times `SILENCE`
+        slow.write_all(piece).unwrap();
+        slow.flush().unwrap();
+    }
+    let mut answer = String::new();
+    slow.read_to_string(&mut answer).unwrap();
+    assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
+
+    let mut silent = link(ports.link, &trust, &own, &format!("{head}{{"));
+    let began = std::time::Instant::now();
+    assert!(!matches!(silent.read(&mut [0u8; 1]), Ok(1..)), "no answer to half a request");
+    assert!(began.elapsed() < std::time::Duration::from_secs(10));
+}
+
+#[test]
+fn a_refused_caller_that_sends_much_still_reads_the_refusal() {
+    let (home, _primary, _authority) = paired("doors-much");
+    let engine = Engine::new();
+    let (_doors, ports) = doors(&home.0, engine.port, |_, _| false);
+    let answer = plain(ports.model, &post("/v1/responses", &"x".repeat(1 << 20))).unwrap();
+    assert!(answer.contains("primary_only"), "{answer}");
+}
+
+#[test]
+fn this_machine_goes_on_with_the_model() {
+    let (home, _primary, _authority) = paired("doors-own");
+    let engine = Engine::new();
+    let (_doors, ports) = doors(&home.0, engine.port, ragon_remote_node::primary_only::own_machine);
+    let answer = plain(ports.model, &post("/v1/responses", r#"{"model": "x"}"#)).unwrap();
+    assert!(answer.starts_with("HTTP/1.1 200 ") && answer.ends_with(r#"{"model": "x"}"#), "as it came: {answer}");
+}
+
+#[test]
+fn the_engine_stops_when_the_primary_leaves() {
+    let (home, _primary, authority) = paired("doors-leave");
+    let engine = Engine::new();
+    let (_doors, ports) = doors(&home.0, engine.port, |_, _| false);
+    let mut left = link(ports.link, &authority.trust(1, &[]), &authority.caller(7), &post("/v1/responses", r#"{"model": "org/m", "x": "slow"}"#));
+    let mut some = [0u8; 16];
+    left.read_exact(&mut some).unwrap();
+    assert!(engine.left.try_recv().is_err(), "the engine works on");
+    drop(left);
+    engine.left.recv_timeout(std::time::Duration::from_secs(10)).expect("the engine's client left too");
+}
+
+#[test]
+fn the_ports_follow_the_pairing() {
+    let (home, primary, authority) = paired("doors-follow");
+    let (engine, trust, own) = (Engine::new(), authority.trust(1, &[]), authority.caller(7));
+    let (mut doors, ports) = doors(&home.0, engine.port, |_, _| false);
+    assert_eq!(doors.engine_port(), Some(engine.port));
+
+    doors.admit(false);
+    assert!(ask(ports.link, &trust, &own, LOAD).contains("battery"));
+    let held = ask(ports.link, &trust, &own, &post("/v1/responses", "{}"));
+    assert!(held.starts_with("HTTP/1.1 503 ") && held.contains("Retry-After"), "{held}");
+
+    serve(&home.0, INSTALL_OPERATION, &primary.package(NODE, "", "")).unwrap();
+    assert_eq!(doors.engine_port(), None);
+    // Until the engine is back on its port, other machines are let in through this one.
+    assert!(plain(ports.model, "GET /v1/models HTTP/1.1\r\nConnection: close\r\n\r\n").unwrap().starts_with("HTTP/1.1 200 "));
+    doors.follow(false);
+    assert_eq!((plain(ports.model, LOAD), plain(ports.link, LOAD)), (None, None), "both ports are given back");
+
+    // A node with a certificate that follows nobody (its pin is gone) keeps its public port.
+    let certificate = authority.node(&request(&home.0), NODE, 2, 40);
+    serve(&home.0, INSTALL_OPERATION, &primary.package(NODE, &certificate, &trust)).unwrap();
+    assert_eq!(doors.engine_port(), Some(engine.port));
+    fs::remove_file(primary_pin::path(&home.0)).unwrap();
+    assert_eq!(doors.engine_port(), None);
+}
+
+/// A node whose service has an account of its own, as an installed Mac node: the paired account's
+/// home, the service's folder, and the way from the one to the other.
+#[cfg(unix)]
+struct Installed {
+    home: Folder,
+    state: Folder,
+    service: ServiceNode,
+}
+
+#[cfg(unix)]
+impl Installed {
+    fn new(name: &str, admits: fn(u32) -> bool) -> Installed {
+        let home = Folder::new(&format!("{name}-home"));
+        // The temporary folder of a Mac is too long for the address of a socket.
+        let state = Folder(Path::new("/tmp").join(format!("ragon-{name}-{}", std::process::id())));
+        fs::create_dir_all(&state.0).unwrap();
+        let id = home.0.join("node-id");
+        fs::write(&id, format!("{NODE}\n")).unwrap();
+        NodeKeeper::new(&state.0, &id, admits).open(&state.0.join(SOCKET_NAME)).unwrap();
+        let service = ServiceNode::new(&state.0);
+        Installed { home, state, service }
+    }
+
+    fn serve(&self, operation: &str, input: &str) -> Result<String, String> {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = self.service.serve(operation, &mut input.as_bytes(), &mut out, &mut err);
+        if code == 0 { Ok(String::from_utf8(out).unwrap()) } else { Err(String::from_utf8(err).unwrap()) }
+    }
+
+    fn pin(&self) -> Option<primary_pin::Pin> {
+        primary_pin::Pin::read(&primary_pin::path(&self.state.0))
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_node_that_runs_as_a_service_account_answers_its_primary_and_refuses_the_others() {
+    let node = Installed::new("service", administers);
+    let (primary, authority, engine) = (Primary::new(), Authority::new(), Engine::new());
+    let (mut doors, ports) = doors(&node.state.0, engine.port, |_, _| false);
+    assert_eq!((doors.engine_port(), plain(ports.link, LOAD)), (None, None), "not paired yet");
+
+    node.service.keep(&primary.pairing_key(PRIMARY, NODE), || Ok(())).unwrap();
+    let asked = json::parse(&node.serve(READ_OPERATION, "").unwrap()).unwrap();
+    let certificate = authority.node(asked.get("request").and_then(Value::as_str).unwrap(), NODE, 1, 40);
+    let trust = authority.trust(1, &[]);
+    assert_eq!(node.serve(INSTALL_OPERATION, &primary.package(NODE, &certificate, &trust)).unwrap(), "installed\n");
+
+    doors.follow(doors.engine_port().is_some());
+    assert!(ask(ports.link, &trust, &authority.caller(7), LOAD).starts_with("HTTP/1.1 200 "));
+    assert!(plain(ports.model, &post("/v1/responses", "{}")).unwrap().contains("primary_only"));
+    // The paired account holds nothing of it, and the key was never in an answer.
+    let held: Vec<_> = fs::read_dir(&node.home.0).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+    assert_eq!(held, ["node-id"]);
+    let answer = node.serve(READ_OPERATION, "").unwrap();
+    assert!(answer.contains("BEGIN CERTIFICATE") && !answer.contains("PRIVATE KEY"), "{answer}");
+
+    // What it refuses, it refuses in the words of a node that keeps its own files.
+    let foreign = Primary::new().package(NODE, "", "");
+    let said = node.serve(INSTALL_OPERATION, &foreign).unwrap_err();
+    assert_eq!(said, serve(&node.state.0, INSTALL_OPERATION, &foreign).unwrap_err());
+    node.serve(INSTALL_OPERATION, &primary.package(NODE, "", "")).unwrap();
+    assert_eq!(doors.engine_port(), None, "detached");
+}
+
+#[cfg(unix)]
+#[test]
+fn only_an_account_that_administers_the_machine_pairs_it() {
+    let node = Installed::new("service-stranger", |_| false);
+    let key = Primary::new().pairing_key(PRIMARY, NODE);
+    let granted = std::cell::Cell::new(false);
+    let grant = || {
+        granted.set(true);
+        Ok(())
+    };
+    assert!(node.service.keep(&key, grant).unwrap_err().contains("does not administer"));
+    assert!(!granted.get() && node.pin().is_none());
+    assert!(node.serve(READ_OPERATION, "").unwrap_err().contains("does not administer"));
+    // A request larger than the socket holds is refused as well, and does not hang.
+    assert!(node.serve(INSTALL_OPERATION, &"x".repeat(1 << 20)).unwrap_err().contains("does not administer"));
+    assert!(!directory(&node.state.0).exists());
+
+    assert!(administers(0) && administers(ragon_supervisor::job_socket::current_uid()));
+    assert!(!administers(4_000_000), "an account that does not exist");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_pin_is_taken_back_when_the_key_was_not_authorised() {
+    let node = Installed::new("service-grant", administers);
+    let key = Primary::new().pairing_key(PRIMARY, NODE);
+    let fails = || Err("no space".to_string());
+    // A laptop that only runs jobs here asks the service nothing.
+    node.service.keep("ssh-ed25519 AAAA somebody", || Ok(())).unwrap();
+    assert_eq!(node.service.keep(&key, fails).unwrap_err(), "no space");
+    assert!(node.pin().is_none());
+    node.service.keep(&key, || Ok(())).unwrap();
+    let held = node.pin();
+    assert!(held.is_some());
+    assert_eq!(node.service.keep(&key, fails).unwrap_err(), "no space");
+    assert_eq!(node.pin(), held, "it was pinned before");
+    assert!(node.service.keep(&Primary::new().pairing_key(OTHER, NODE), || Ok(())).unwrap_err().contains(PRIMARY));
+}
+
+#[cfg(unix)]
+#[test]
+fn without_its_service_a_node_is_not_paired_at_all() {
+    let state = Folder::new("service-off");
+    let service = ServiceNode::new(&state.0);
+    let key = Primary::new().pairing_key(PRIMARY, NODE);
+    let said = service.keep(&key, || panic!("the key counts only with its pin")).unwrap_err();
+    assert!(said.contains("ragon server start"), "{said}");
+    let mut err = Vec::new();
+    assert_eq!(service.serve(READ_OPERATION, &mut "".as_bytes(), &mut Vec::new(), &mut err), 1);
+    assert!(String::from_utf8(err).unwrap().contains("does not answer"));
+    assert_eq!(fs::read_dir(&state.0).unwrap().count(), 0);
+}
+
+/// The engine of [`a_node_that_is_paired_while_it_serves`], in a process of its own: this program
+/// again, with the supervisor's `--host` and `--port`.
+#[test]
+#[ignore = "the engine another test starts"]
+fn the_engine_process() {
+    let args: Vec<String> = std::env::args().collect();
+    let value = |flag: &str| args.get(args.iter().position(|arg| arg == flag)? + 1).cloned();
+    let (Some(host), Some(port)) = (value("--host"), value("--port")) else { return };
+    let _engine = Engine::at(TcpListener::bind((host.as_str(), port.parse().unwrap())).unwrap());
+    loop {
+        std::thread::park();
+    }
+}
+
+struct Service(NodeDoors);
+
+impl ragon_supervisor::cli::NodeHooks for Service {
+    fn engine_port(&mut self) -> Option<u16> {
+        self.0.engine_port()
+    }
+    fn follow_ports(&mut self, moved: bool) {
+        self.0.follow(moved);
+    }
+}
+
+/// The whole way, as the node's service goes it: the engine serves the network, the node is paired,
+/// the engine starts again on loopback, and both ports open beside it.
+#[test]
+fn a_node_that_is_paired_while_it_serves() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let (home, primary, authority) = (Folder::new("service"), Primary::new(), Authority::new());
+    let ports = Ports { address: IpAddr::from([0, 0, 0, 0]), model: free_port(), link: free_port(), engine: free_port(), own: |_, _| false, silence: SILENCE };
+    let mut opts = ragon_supervisor::cli::parse(&["run".to_string(), "--port".into(), ports.model.to_string(), "--".into(), "x".into()]).unwrap();
+    opts.state_dir = home.0.join("state");
+    opts.jobs_dir = None;
+    let program = std::env::current_exe().unwrap().display().to_string();
+    let port = ports.model.to_string();
+    let words = [program.as_str(), "the_engine_process", "--exact", "--ignored", "--nocapture", "--", "--host", "0.0.0.0", "--port", port.as_str()];
+    opts.engine = words.map(String::from).to_vec();
+    let identity = Identity { node_id: Some(NODE.into()), version: "1".into(), build: None };
+    let (say, said) = std::sync::mpsc::channel::<String>();
+    let say = Box::new(move |line: &str| say.send(line.to_string()).unwrap());
+    let mut service = Service(NodeDoors::new(&home.0, ports, identity, say));
+    static STOP: AtomicBool = AtomicBool::new(false);
+    let running = std::thread::spawn(move || ragon_supervisor::cli::supervise_with(&opts, &STOP, &mut service));
+
+    const MODELS: &str = "GET /v1/models HTTP/1.1\r\nConnection: close\r\n\r\n";
+    let until = |what: &str, done: &dyn Fn() -> bool| {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(40);
+        while !done() {
+            assert!(std::time::Instant::now() < end, "{what}");
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    };
+    let says = |port: u16, text: &str| plain(port, MODELS).is_some_and(|answer| answer.contains(text));
+    until("open to the network at first", &|| says(ports.model, "org/m"));
+    assert_eq!((plain(ports.link, MODELS), plain(ports.engine, MODELS)), (None, None));
+
+    keep(&primary_pin::path(&home.0), &primary.pairing_key(PRIMARY, NODE)).unwrap();
+    let certificate = authority.node(&request(&home.0), NODE, 1, 40);
+    let trust = authority.trust(1, &[]);
+    serve(&home.0, INSTALL_OPERATION, &primary.package(NODE, &certificate, &trust)).unwrap();
+    until("closed to other machines", &|| says(ports.model, "primary_only"));
+    until("the engine on loopback", &|| says(ports.engine, "org/m"));
+    let own = authority.caller(7);
+    let answer = ask(ports.link, &trust, &own, &post("/v1/responses", r#"{"model": "x"}"#));
+    assert!(answer.ends_with(r#"{"model": "org/m"}"#), "{answer}");
+    if TcpListener::bind((HERE6, 0)).is_ok() {
+        // The primary may know this machine by an IPv6 address, and so may the others.
+        let mut report = String::new();
+        link_to(HERE6, ports.link, &trust, &own, LOAD).read_to_string(&mut report).unwrap();
+        assert!(report.starts_with("HTTP/1.1 200 "), "{report}");
+        assert!(plain_to(HERE6, ports.model, MODELS).unwrap().contains("primary_only"));
+    }
+
+    serve(&home.0, INSTALL_OPERATION, &primary.package(NODE, "", "")).unwrap();
+    until("open to the network again", &|| says(ports.model, "org/m") && plain(ports.engine, MODELS).is_none());
+    // R58: a notice for each change, once, that names where the others go.
+    let said: Vec<String> = said.try_iter().filter(|line| line.contains("model port")).collect();
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert!(said[0].contains("serves only this machine and the primary; other machines use node-"), "{said:?}");
+    assert!(said[1].contains("serves the network again"), "{said:?}");
+    assert_eq!((plain(ports.link, MODELS), plain_to(HERE6, ports.link, MODELS)), (None, None));
+    STOP.store(true, Ordering::SeqCst);
+    assert_eq!(running.join().unwrap(), 0);
 }

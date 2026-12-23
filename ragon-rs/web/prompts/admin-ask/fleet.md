@@ -1,5 +1,5 @@
 version: 1
-actions: fleet.tag.set fleet.tag.remove placement.set quiet-hours.set services.restart storage.clean node.drain node.undrain fleet.cap.set fleet.user-cap.set
+actions: fleet.tag.set fleet.tag.remove placement.set quiet-hours.set services.restart storage.clean node.drain node.undrain fleet.cap.set fleet.user-cap.set node.upgrade
 page: nodes
 
 Fleet settings name the node they change in their "node" input, a FLEET id; propose them on the TARGET NODE unless the words name another.
@@ -12,7 +12,8 @@ Fleet settings name the node they change in their "node" input, a FLEET id; prop
 - fleet.cap.set: the most sessions one node runs at the same time; "node" is that node, "cap" the number the words give.
 - fleet.user-cap.set: the most sessions one user runs at the same time on all nodes together; "cap" is the number, and there is no "node" input.
 - Leave "cap" out only to remove a cap; for a new cap with no number, ask for it.
-- These four run on the primary: "propose"."node" is the primary's FLEET id.
+- node.upgrade: pairs a node that an older release added and the page shows as not paired yet; "name" is that node. Not for a software update.
+- These five run on the primary: "propose"."node" is the primary's FLEET id.
 
 Examples:
 Q: [page nodes; FLEET node-1, node-2] Label node-2 as gpu-heavy.

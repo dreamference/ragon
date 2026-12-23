@@ -227,6 +227,8 @@ pub struct Server {
     /// Set by `serve` under a node's supervisor: its folder (`RAGON_NODE_DIR`), whose state file names
     /// the sidecars' ports and states at each request (node_sidecars.rs).
     node_dir: std::sync::OnceLock<PathBuf>,
+    /// The primary this machine follows, and whether it accepts only that one (primary_only.rs).
+    pub primary: Arc<crate::primary_only::Primary>,
     /// Optional override for the primary gate's `cloud-notices.json` outbox.
     cloud_notices_file: std::sync::OnceLock<PathBuf>,
 }
@@ -330,6 +332,7 @@ impl Server {
             #[cfg(unix)]
             door: std::sync::Mutex::new(None),
             node_dir: std::sync::OnceLock::new(),
+            primary: Default::default(),
             cloud_notices_file: std::sync::OnceLock::new(),
             config,
         }))
@@ -664,7 +667,7 @@ impl Server {
 
     /// Whether the request comes from a program on this machine itself: a loopback peer, and no
     /// front in between (a front connects from loopback too). An unknown peer is not this machine.
-    fn from_this_machine(&self, peer: Option<std::net::IpAddr>, headers: &HeaderMap) -> bool {
+    pub(crate) fn from_this_machine(&self, peer: Option<std::net::IpAddr>, headers: &HeaderMap) -> bool {
         peer.is_some_and(|peer| peer.to_canonical().is_loopback()) && !self.through_proxy(headers)
     }
 
@@ -1031,16 +1034,13 @@ pub fn router(server: Arc<Server>) -> Router {
         .merge(crate::chat_repos::routes())
         .fallback(not_found)
         .layer(axum::middleware::from_fn_with_state(server.clone(), guard))
+        .layer(axum::middleware::from_fn_with_state(server.clone(), crate::primary_only::before_routes))
         .with_state(server)
 }
 
 /// What every request passes first: the `Host` it names, its `Origin` when it changes something
 /// or opens the bridge, and a credential everywhere but the three pages that hand one out.
 async fn guard(State(server): State<Arc<Server>>, mut request: Request, next: Next) -> Response {
-    // A machine that was told to wait for a primary while this server runs (primary_only.rs).
-    if let Some(answer) = crate::primary_only::waiting(server.config.user_config.as_deref()) {
-        return answer;
-    }
     // Only this guard may say a request came with a verified phone-bridge binding key.
     request.headers_mut().remove(BINDING_CALLER_HEADER);
     let headers = request.headers();

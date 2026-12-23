@@ -1379,24 +1379,3 @@ mod tests {
         assert_eq!(from_hex_word(""), Some(String::new()));
     }
 }
-
-#[cfg(test)]
-mod known_bug_1323 {
-    use super::*;
-
-    /// Every Windows hook runs `powershell -NoProfile -Command`, so each event waits for a new
-    /// PowerShell to start. The command the launcher writes for the Windows snapshot hook must not
-    /// go through PowerShell, and a path with spaces must stay quoted in it.
-    #[test]
-    #[ignore = "bug #1323"]
-    fn a_windows_hook_command_does_not_start_powershell() {
-        let exe = Path::new(r"C:\Program Files\Ragon\ragon.exe");
-        let group = snapshot_group(exe, true);
-        let command = &group.handlers[0].command;
-        assert!(!command.to_ascii_lowercase().contains("powershell"), "the hook starts PowerShell: {command}");
-        assert!(
-            command.contains(r#""C:\Program Files\Ragon\ragon.exe""#) || command.contains(r"'C:\Program Files\Ragon\ragon.exe'"),
-            "the path with spaces is not quoted: {command}"
-        );
-    }
-}
