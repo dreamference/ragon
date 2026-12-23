@@ -9,3 +9,6 @@
 1329 ragon-rs/chat/tests/wecom.rs::a_part_waiting_for_its_slot_is_not_sent_once_the_air_gap_is_on
 1336 tests/test_night_shift_node_wait.py::test_a_task_turn_waits_for_an_absent_node_without_a_limit
 1347 tests/test_engine_chat_workflow.py::test_listing_the_engines_cases_stops_at_the_checkout
+1343 ragon-rs/automations-runner/tests/runner.rs::a_chat_left_at_never_by_a_killed_runner_gets_its_policy_back_at_the_next_start
+1343 ragon-rs/automations-runner/tests/runner.rs::a_person_who_chooses_never_during_a_heartbeat_keeps_that_choice
+1343 ragon-rs/automations-runner/tests/runner.rs::a_heartbeat_whose_app_server_went_away_does_not_claim_the_chat_stopped_asking
