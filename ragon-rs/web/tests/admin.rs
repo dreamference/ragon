@@ -1599,9 +1599,10 @@ async fn a_step_up_token_dies_after_two_minutes() {
     let inputs = json!({});
     let late = token_for(&env, "node.disable", N1, &inputs).await;
     let fresh = token_for(&env, "node.disable", N1, &inputs).await;
-    env.server.admin.clock.advance(119);
+    // The clock counts whole seconds on top of the real one: a second may tick over in between.
+    env.server.admin.clock.advance(118);
     assert_eq!(send(&env, &run_with("node.disable", N1, inputs.clone(), 1, &fresh)).await.0, StatusCode::OK);
-    env.server.admin.clock.advance(2);
+    env.server.admin.clock.advance(3);
     assert_eq!(send(&env, &run_with("node.disable", N1, inputs.clone(), 2, &late)).await.0, StatusCode::FORBIDDEN);
     assert_eq!(runs(&env), 1);
 }
