@@ -282,7 +282,6 @@ export function SearchPalette(props: { chats: PaletteChat[]; actions: { id: stri
           items[target]?.focus();
         }}>
         <label className="palette-field">
-          <Icon name="search" size={16} />
           <input type="search" role="searchbox" aria-label="Search chats" placeholder="Search chats" autoFocus value={query} onChange={(event) => setQuery(event.target.value)}
             onKeyDown={(event) => { if (event.key === "Enter") first(); if (event.key === "Escape") props.onClose(); }} />
         </label>

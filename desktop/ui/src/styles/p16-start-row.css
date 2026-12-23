@@ -33,4 +33,4 @@
 @container thread (max-width: 640px) { .permission-menu { width: 300px; } }
 .permission-chip { cursor: pointer; border: none; gap: 6px; background: none; font-size: 14px; }
 .permission-chip:hover, .permission-chip[aria-expanded="true"] { background: var(--hover); }
-.permission-chip.warning, .permission-menu .warning:is(button) :is(.picker-name, .picker-detail, .icon-svg) { color: var(--danger); }
+.permission-chip.warning, .permission-menu .warning:is(button) :is(.picker-name, .picker-detail, .icon-svg) { color: var(--caution); }

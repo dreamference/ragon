@@ -91,7 +91,7 @@ export function openQuick(preload: string, theme: Theme): BrowserWindow {
     skipTaskbar: true,
     show: false,
     title: "Ragon: a quick question",
-    backgroundColor: theme === "dark" ? "#212121" : "#ffffff",
+    backgroundColor: theme === "dark" ? "#181818" : "#ffffff",
     webPreferences: {
       preload,
       additionalArguments: [themeArgument(theme)],
