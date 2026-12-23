@@ -1373,11 +1373,22 @@ def test_a_stale_cleanup_leaves_a_newer_record_and_its_host_pin(
     fresh = _ask_again(pair, monkeypatch, clock)
     assert _request(fresh.service, PAIRING_COMPLETE_PATH, fresh.fields)[0] == 200
     newer, pins = _member(pair), NodePairing.known_hosts().read_text()
-    with pytest.raises(OSError, match="paired again"):
+    with pytest.raises(OSError, match="meanwhile"):
         NodePairing.forget(stale, ask_node=False)
     assert _member(pair) == newer
     assert NodePairing.known_hosts().read_text() == pins
     assert NodePairing.host_alias(pair.secondary_id) in pins
+
+
+def test_a_cleanup_without_a_record_leaves_the_host_pin(completion_pair, monkeypatch):
+    pair = completion_pair
+    _committed_pair(pair, monkeypatch)
+    record, pins = _member(pair), NodePairing.known_hosts().read_text()
+    assert NodePairing.host_alias(pair.secondary_id) in pins
+    NodePairing.record_path(pair.secondary_id).unlink()
+    with pytest.raises(OSError, match="meanwhile"):
+        NodePairing.forget(record, ask_node=False)
+    assert NodePairing.known_hosts().read_text() == pins
 
 
 def test_a_name_refresh_of_an_older_pairing_keeps_the_newer_record(
