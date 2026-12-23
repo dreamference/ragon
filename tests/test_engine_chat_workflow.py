@@ -143,17 +143,17 @@ CASES = ["test_reply[0]", "test_reply[1]", "test_reply[2]", "test_stream"]
 class HandRun:
     """A product commit that pins an engine, with one recorded hand run."""
 
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, engine: Path) -> None:
         self.root = root
-        (root / "scripts").mkdir()
+        (root / "scripts").mkdir(parents=True)
         shutil.copy(SCRIPT, root / "scripts")
-        self.pin = engine_with(root / "ragon-engine", FOUR_CASES)
+        shutil.copytree(engine, root / "ragon-engine")
+        self.pin = git(engine, "rev-parse", "HEAD")
         git(root, "init", "-q")
         git(root, "update-index", "--add", "--cacheinfo", f"160000,{self.pin},ragon-engine")
         git(root, "commit", "-qm", "fixture")
         self.folder = root / ".github/engine-hand-runs" / self.pin
         self.folder.mkdir(parents=True)
-        self.write(report(dict.fromkeys(CONTRACTS, PASS)))
 
     def write(self, results: bytes, **changes: object) -> None:
         """Record these results, with a true checksum unless a change says otherwise; None leaves a field out."""
@@ -196,7 +196,10 @@ class HandRun:
 
 @pytest.fixture
 def recorded(tmp_path: Path) -> HandRun:
-    return HandRun(tmp_path)
+    engine_with(tmp_path / "engine", FOUR_CASES)
+    run = HandRun(tmp_path / "product", tmp_path / "engine")
+    run.write(report(dict.fromkeys(CONTRACTS, PASS)))
+    return run
 
 
 def test_complete_record_passes_on_every_event(recorded: HandRun) -> None:
@@ -384,6 +387,12 @@ class Build:
     def run(self) -> list[str]:
         return hand_run.run(self.engine, self.build, self.records)
 
+    def gate(self) -> str | None:
+        """The workflow's own check of what the last run left, whatever that run itself decided about it."""
+        product = HandRun(self.build.parent / "product", self.engine)
+        shutil.copytree(self.build / "attempt" / self.commit, product.folder, dirs_exist_ok=True)
+        return product.gate()
+
 
 # More than CTest's default limit of 1,024 bytes stands before pytest's closing summary.
 CONTRACT = (
@@ -439,6 +448,27 @@ def test_a_hand_run_of_half_the_cases_is_refused(tmp_path: Path) -> None:
     built.register(options="-o python_functions=test_reply")
     problems = built.run()
     assert all(f"{name}: 1 of its 2 cases passed" in problems for name in CONTRACTS)
+    assert not built.records.exists()
+
+
+@needs_ctest
+@pytest.mark.parametrize("entry", ["run", "check"])
+@pytest.mark.parametrize("other", ["another contract's file", "another engine's file"])
+def test_a_contract_that_ran_another_file_is_refused(tmp_path: Path, entry: str, other: str) -> None:
+    """The other file has as many cases with the same names, so only the file tells them apart."""
+    built = Build(tmp_path, CONTRACT)
+    elsewhere = tmp_path / "other/tests/server/tiny_kv_pool.py"
+    elsewhere.parent.mkdir(parents=True)
+    elsewhere.write_text(CONTRACT)
+    file = built.engine / "tests/server/tiny_sessions.py" if "contract" in other else elsewhere
+    tests = built.build / "server/CTestTestfile.cmake"
+    own = f"{built.engine}/tests/server/tiny_kv_pool.py"
+    assert own in tests.read_text()
+    tests.write_text(tests.read_text().replace(own, str(file)))
+    problems = built.run()
+    output = "\n".join(problems) if entry == "run" else built.gate()
+    assert output and "tiny_kv_pool: no pass of tests/server/tiny_kv_pool.py::test_" in output
+    assert "tiny_sessions: " not in output
     assert not built.records.exists()
 
 
