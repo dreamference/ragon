@@ -124,6 +124,14 @@
       "default": false,
       "type": "boolean"
     },
+    "projectsOpen": {
+      "default": true,
+      "type": "boolean"
+    },
+    "firstStepsHidden": {
+      "default": false,
+      "type": "boolean"
+    },
     "pinnedSpaces": {
       "default": [],
       "type": "strings"
