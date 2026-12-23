@@ -58,20 +58,6 @@ if TYPE_CHECKING:
     from rich.table import Table
 
 
-def _context_tokens(text: str) -> int:
-    """`--max-context`: a whole number of tokens from the catalogue's smallest up, for either engine.
-
-    Zero and negative numbers are refused: 0 dropped the engine's context option, and -1 reached
-    the engine as it stands.
-    """
-    from dreamference.hardware.gpu_platform import MIN_CONTEXT
-
-    tokens = int(text)
-    if tokens < MIN_CONTEXT:
-        raise argparse.ArgumentTypeError(f"{tokens} is below the smallest context, {MIN_CONTEXT}")
-    return tokens
-
-
 @functools.cache
 def rich_console() -> "Console":
     """Rich's console for styled terminal output, made at its first use.
@@ -2187,7 +2173,7 @@ class DreamferenceCLIController:
         )
         start_server_parser.add_argument(
             "--max-context",
-            type=_context_tokens,
+            type=int,
             default=None,
             help="Context length in tokens for this start, below the recipe's (the retry after a memory-short start)",
         )
@@ -5231,21 +5217,28 @@ class DreamferenceCLIController:
         Args:
             argv (Optional[List[str]]): Arguments to parse; None reads `sys.argv`.
             args: A Namespace already built (the admin runner's); nothing is parsed then.
-            log_startup: Set up admin logging after the early Matrix refusal check.
+            log_startup: Set up admin logging, once the refusals that must leave no file are past.
         """
         raw_argv = list(sys.argv[1:] if argv is None else argv)
-        if _ARG_BENCHMARK_SERVER in raw_argv:
-            print(BENCHMARK_SERVER_POINTER, file=sys.stderr)
-            sys.exit(2)
-        if args is None:
-            cls._exit_if_night_read_fast_path(raw_argv)
-        parser = cls.build_parser()
         parsed_on_entry = args is None
-        if args is None:
-            args = parser.parse_args(cls.night_every_shorthand(raw_argv))
+        try:
+            if _ARG_BENCHMARK_SERVER in raw_argv:
+                print(BENCHMARK_SERVER_POINTER, file=sys.stderr)
+                sys.exit(2)
+            if args is None:
+                cls._exit_if_night_read_fast_path(raw_argv)
+            parser = cls.build_parser()
+            if args is None:
+                args = parser.parse_args(cls.night_every_shorthand(raw_argv))
+        except BaseException:
+            # `--help`, `night status --json` and usage errors are logged like any run; those of a
+            # Matrix start leave no file.
+            if log_startup and not _matrix_start_words(raw_argv):
+                setup_logging("admin")
+            raise
         cls._exit_if_secondary_matrix_start(raw_argv if parsed_on_entry else [], args)
         if args.command == _ARG_SERVER and args.server_command == _ARG_START:
-            # As early as the parser refuses 0: the sandbox check below may ask for sudo.
+            # Before the log makes its files, and the sandbox check below may ask for sudo.
             VLLMServerManager.refuse_small_context(getattr(args, "max_context", None))
         if log_startup:
             setup_logging("admin")
@@ -6226,16 +6219,9 @@ def main(argv: list[str] | None = None) -> None:
     Args:
         argv (Optional[List[str]]): Arguments to parse; None reads `sys.argv`.
     """
-    raw_argv = list(sys.argv[1:] if argv is None else argv)
-    matrix_start = bool(_matrix_start_words(raw_argv))
-    if not matrix_start:
-        setup_logging("admin")
     try:
         with command_span():
-            if matrix_start:
-                DreamferenceCLIController.run_cli(raw_argv, log_startup=True)
-            else:
-                DreamferenceCLIController.run_cli(argv)
+            DreamferenceCLIController.run_cli(argv, log_startup=True)
     except KeyboardInterrupt:
         print("\nGoodbye!")
         sys.exit(0)
