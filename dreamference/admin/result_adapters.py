@@ -90,6 +90,7 @@ PEER_INFO_FIELDS: Final[tuple[str, ...]] = (
     "mem_available",
     "mem_total",
     "runner",
+    "follows",
 )
 
 PEER_JOB_FIELDS: Final[tuple[str, ...]] = (
