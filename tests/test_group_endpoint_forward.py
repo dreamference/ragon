@@ -70,6 +70,7 @@ class StandIn:
         self.closed = asyncio.Event()
         self.connected = asyncio.Event()
         self.lost = asyncio.Event()
+        self.hung = asyncio.Event()
 
     async def __aenter__(self):
         context = ClusterTls.node_server_context(self.folder)
@@ -81,7 +82,9 @@ class StandIn:
         self.server.close()
 
     def node(self, marks=None):
-        return ForwardNode(self.node_id, "127.0.0.1", self.port, marks, lost=self.lost)
+        return ForwardNode(
+            self.node_id, "127.0.0.1", self.port, marks, lost=self.lost, hung=self.hung
+        )
 
     async def _serve(self, reader, writer):
         self.connected.set()
@@ -742,6 +745,75 @@ def test_a_node_declared_dead_fails_its_requests_at_once(links, begun):
             assert result.outcome == ("cut" if begun else "finished")
             assert result.failures == [(NODE, "lost")]
             assert len(other.requests) == (0 if begun else 1)
+
+    run(scenario())
+
+
+@pytest.mark.parametrize("piece", [FIRST, MARK])
+def test_a_hung_node_ends_only_the_requests_that_bring_nothing(links, piece):
+    async def moves(node, reader, writer):
+        await node.read(reader)
+        writer.write(SSE + chunk(CREATED))
+        for _ in range(12):
+            await asyncio.sleep(0.1)
+            writer.write(chunk(piece))
+            await writer.drain()
+        writer.write(chunk(LAST) + b"0\r\n\r\n")
+        await writer.drain()
+
+    async def scenario():
+        async with StandIn(links / NODE, NODE, moves) as node:
+            node.hung.set()
+            _, body, result = await forwarded(links, node.node(), stall_s=0.6)
+            assert (body, result.outcome) == (CREATED + piece * 12 + LAST, "finished")
+        async with StandIn(links / NODE, NODE, then_waits(CREATED, FIRST)) as node:
+            started = time.monotonic()
+            node.hung.set()
+            _, _, result = await asyncio.wait_for(forwarded(links, node.node(), stall_s=0.6), 5)
+            assert time.monotonic() - started > 0.6
+            assert (result.outcome, result.failures) == ("cut", [(NODE, "lost")])
+
+    run(scenario())
+
+
+def test_a_client_that_reads_slowly_is_not_a_hung_node(links):
+    """While the client takes its piece, the node owes nothing."""
+
+    async def scenario():
+        async with StandIn(links / NODE, NODE, answers(CREATED, FIRST, LAST)) as node:
+            now = [0.0]
+            context = ClusterTls.primary_client_context(links / "primary")
+            link = NodeLink(node.node(), context, 0.6, lambda: now[0])
+            await link.open(5)
+            await link.send(request())
+            now[0] = 40.0
+            assert link.quiet_s == 40.0
+            await link.head()
+            pieces = link.body()
+            await anext(pieces)
+            now[0] = 90.0
+            assert link.quiet_s == 0.0
+            await anext(pieces)
+            link.drop()
+
+    run(scenario())
+
+
+def test_a_node_that_is_back_from_a_hang_ends_no_request(links):
+    async def script(node, reader, writer):
+        await node.read(reader)
+        writer.write(SSE + chunk(CREATED) + chunk(FIRST))
+        await asyncio.sleep(0.2)
+        node.hung.clear()
+        await asyncio.sleep(1.0)
+        writer.write(chunk(LAST) + b"0\r\n\r\n")
+        await writer.drain()
+
+    async def scenario():
+        async with StandIn(links / NODE, NODE, script) as node:
+            node.hung.set()
+            _, body, result = await forwarded(links, node.node(), stall_s=0.6)
+            assert (body, result.outcome) == (CREATED + FIRST + LAST, "finished")
 
     run(scenario())
 
