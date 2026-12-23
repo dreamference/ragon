@@ -55,14 +55,22 @@ pub const RAGON_VERSION: Option<&str> = match option_env!("RAGON_VERSION") {
 /// binary was built as. Cargo takes semantic versions only, so a patch release of a release
 /// (`0.9.8.1`) is stamped `0.9.8+1`; `--version`, the session header, the status card and
 /// `exec`'s banner print `0.9.8.1`, the number the release, the updater and the QA checks use.
-/// Every crate of the workspace carries the same version, so the first answer is kept (and a
-/// source build's is allocated once).
+/// A source build's text is allocated once for each version asked about; that is one, or two in a
+/// snapshot test that puts its own text in the version's place.
 pub fn shown_version(cargo: &str) -> &'static str {
-    static SHOWN: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
-    SHOWN.get_or_init(|| match RAGON_VERSION {
-        Some(release) => release,
-        None => Box::leak(release_form(cargo).unwrap_or_else(|| cargo.to_owned()).into_boxed_str()),
-    })
+    static SHOWN: std::sync::Mutex<std::collections::BTreeSet<&'static str>> =
+        std::sync::Mutex::new(std::collections::BTreeSet::new());
+    if let Some(release) = RAGON_VERSION {
+        return release;
+    }
+    let form = release_form(cargo).unwrap_or_else(|| cargo.to_owned());
+    let mut shown = SHOWN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(known) = shown.get(form.as_str()) {
+        return known;
+    }
+    let kept: &'static str = Box::leak(form.into_boxed_str());
+    shown.insert(kept);
+    kept
 }
 
 /// The release form of Cargo's stamp for a patch release (`0.9.8+1` -> `0.9.8.1`); `None` for
@@ -2381,7 +2389,10 @@ mod tests {
         let shown = shown_version("0.9.8+1");
         match RAGON_VERSION {
             Some(release) => assert_eq!(shown, release),
-            None => assert_eq!(shown, "0.9.8.1"),
+            None => {
+                assert_eq!(shown, "0.9.8.1");
+                assert_eq!(shown_version("<VERSION>"), "<VERSION>", "an earlier answer is not another version's");
+            }
         }
         assert!(!shown.contains('+'));
     }
