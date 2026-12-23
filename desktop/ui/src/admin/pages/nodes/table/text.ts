@@ -46,7 +46,7 @@ export const tableText = localized({
   capRange: (seats: string) => msg("Enter a whole number from 1 to {seats}, or leave it empty.", { seats }),
   userCap: "Sessions per user",
   userCapHint: (cap: string) => msg("The most sessions one user can run at the same time, on all nodes together. Empty: {cap}.", { cap }),
-  userCapNone: (cap: string) => msg("There is no cap now, because the cluster has no nodes. With its first node it is {cap}, unless you save another number.", { cap }),
+  userCapNone: "The most sessions one user can run at the same time, on all nodes together. Empty: no cap, because the cluster has no nodes.",
   saved: "Saved.",
   notSaved: "The change was not saved.",
   secretsLeft: (node: string) => msg("{node} was removed, but the cluster's secrets are still on it. Switch it on and connect it, so that the primary can delete them.", { node }),

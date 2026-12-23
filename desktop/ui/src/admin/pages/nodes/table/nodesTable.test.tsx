@@ -256,17 +256,29 @@ describe("caps", () => {
 });
 
 describe("a primary without nodes", () => {
-  it("says that no cap on a user's sessions counts, instead of the default", async () => {
-    const alone = { ...answer(), userCap: null, nodes: answer().nodes.slice(0, 1) };
-    const { transport, run } = primary(everything, { read: async () => alone });
+  it("says that an empty field means no cap on a user's sessions, also while a cap is saved", async () => {
+    let saved: number | null = null;
+    const { transport, run } = primary(everything, {
+      read: async () => ({ ...answer(), userCap: saved, userCapDefault: null, nodes: answer().nodes.slice(0, 1) }),
+    });
+    run.mockImplementation(async ({ inputs }) => { saved = (inputs.cap as number | undefined) ?? null; return { summary: "", ok: true }; });
+    const field = () => host.querySelector<HTMLInputElement>(`input[aria-label="${text.userCap}"]`)!;
+    const says = (value: string) => {
+      expect(field().value).toBe(value);
+      expect(field().title).toBe(text.userCapNone);
+      expect(host.textContent).toContain(text.userCapNone);
+      expect(host.textContent).not.toContain(text.userCapHint("4"));
+    };
     await open(transport);
-    expect(host.querySelector<HTMLInputElement>(`input[aria-label="${text.userCap}"]`)!.value).toBe("");
-    expect(host.textContent).toContain(text.userCapNone("4"));
-    expect(host.textContent).not.toContain(text.userCapHint("4"));
-    await save(text.userCap, "6", text.capSave);
-    expect(run).toHaveBeenLastCalledWith({ node: "node-a", action: "fleet.user-cap.set", inputs: { cap: 6 } });
+    says("");
+    await save(text.userCap, "2", text.capSave);
+    says("2");
+    await save(text.userCap, "", text.capSave);
+    expect(run).toHaveBeenLastCalledWith({ node: "node-a", action: "fleet.user-cap.set", inputs: {} });
+    says("");
     await open(primary().transport);
-    expect(host.textContent).not.toContain(text.userCapNone("4"));
+    expect(host.textContent).not.toContain(text.userCapNone);
+    expect(host.textContent).toContain(text.userCapHint("4"));
   });
 });
 

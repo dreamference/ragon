@@ -2070,7 +2070,7 @@
   "admin.nodes.tableText.capRange": "Geben Sie eine ganze Zahl von 1 bis {seats} ein oder lassen Sie das Feld leer.",
   "admin.nodes.tableText.userCap": "Sitzungen pro Benutzer",
   "admin.nodes.tableText.userCapHint": "So viele Sitzungen kann ein Benutzer höchstens gleichzeitig auf allen Knoten zusammen ausführen. Leer: {cap}.",
-  "admin.nodes.tableText.userCapNone": "Derzeit gibt es kein Limit, weil der Cluster keine Knoten hat. Mit dem ersten Knoten beträgt es {cap}, sofern Sie keine andere Zahl speichern.",
+  "admin.nodes.tableText.userCapNone": "So viele Sitzungen kann ein Benutzer höchstens gleichzeitig auf allen Knoten zusammen ausführen. Leer: kein Limit, weil der Cluster keine Knoten hat.",
   "admin.nodes.tableText.saved": "Gespeichert.",
   "admin.nodes.tableText.notSaved": "Die Änderung wurde nicht gespeichert.",
   "admin.nodes.tableText.secretsLeft": "{node} wurde entfernt, aber die Geheimnisse des Clusters sind noch darauf. Schalten Sie ihn ein und verbinden Sie ihn, damit der Primärknoten sie löschen kann."

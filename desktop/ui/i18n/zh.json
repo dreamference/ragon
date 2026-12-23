@@ -2070,7 +2070,7 @@
   "admin.nodes.tableText.capRange": "请输入 1 到 {seats} 的整数，或留空。",
   "admin.nodes.tableText.userCap": "每位用户的会话数",
   "admin.nodes.tableText.userCapHint": "一位用户在所有节点上合计可同时运行的最多会话数。留空：{cap}。",
-  "admin.nodes.tableText.userCapNone": "集群没有节点，因此目前没有上限。加入第一个节点后，上限为 {cap}，除非您保存其他数字。",
+  "admin.nodes.tableText.userCapNone": "一位用户在所有节点上合计可同时运行的最多会话数。留空：没有上限，因为集群没有节点。",
   "admin.nodes.tableText.saved": "已保存。",
   "admin.nodes.tableText.notSaved": "更改未保存。",
   "admin.nodes.tableText.secretsLeft": "{node} 已移除，但集群的机密仍留在上面。请开机并接入网络，以便主节点将其删除。"

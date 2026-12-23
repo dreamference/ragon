@@ -2070,7 +2070,7 @@
   "admin.nodes.tableText.capRange": "Shigar da cikakkiyar lamba daga 1 zuwa {seats}, ko a bar shi babu komai.",
   "admin.nodes.tableText.userCap": "Zama ga kowane mai amfani",
   "admin.nodes.tableText.userCapHint": "Mafi yawan zaman da mai amfani ɗaya zai iya gudanarwa a lokaci guda, a dukkan nodes tare. Babu komai: {cap}.",
-  "admin.nodes.tableText.userCapNone": "Babu iyaka yanzu, saboda cluster ba shi da node. Da node na farko, iyakar ita ce {cap}, sai dai idan kun adana wata lamba.",
+  "admin.nodes.tableText.userCapNone": "Mafi yawan zaman da mai amfani ɗaya zai iya gudanarwa a lokaci guda, a dukkan nodes tare. Babu komai: babu iyaka, saboda cluster ba shi da node.",
   "admin.nodes.tableText.saved": "An ajiye.",
   "admin.nodes.tableText.notSaved": "Ba a ajiye canjin ba.",
   "admin.nodes.tableText.secretsLeft": "An cire {node}, amma sirrukan cluster har yanzu suna kansa. Kunna shi ka haɗa shi, don babban node ya iya goge su."

@@ -2070,7 +2070,7 @@
   "admin.nodes.tableText.capRange": "Saisissez un nombre entier de 1 à {seats}, ou laissez vide.",
   "admin.nodes.tableText.userCap": "Sessions par utilisateur",
   "admin.nodes.tableText.userCapHint": "Nombre maximal de sessions qu’un utilisateur peut exécuter en même temps, tous nœuds confondus. Vide : {cap}.",
-  "admin.nodes.tableText.userCapNone": "Il n'y a pas de limite actuellement, car le cluster n'a aucun nœud. Avec son premier nœud, elle est de {cap}, sauf si vous enregistrez un autre nombre.",
+  "admin.nodes.tableText.userCapNone": "Nombre maximal de sessions qu’un utilisateur peut exécuter en même temps, tous nœuds confondus. Vide : aucune limite, car le cluster n'a aucun nœud.",
   "admin.nodes.tableText.saved": "Enregistré.",
   "admin.nodes.tableText.notSaved": "La modification n’a pas été enregistrée.",
   "admin.nodes.tableText.secretsLeft": "{node} a été retiré, mais les secrets du cluster s’y trouvent encore. Allumez-le et connectez-le pour que le nœud principal puisse les supprimer."

@@ -2070,7 +2070,7 @@
   "admin.nodes.tableText.capRange": "1 سے {seats} تک پورا عدد لکھیں، یا خالی چھوڑیں۔",
   "admin.nodes.tableText.userCap": "فی صارف سیشنز",
   "admin.nodes.tableText.userCapHint": "ایک صارف تمام نوڈز پر ملا کر ایک وقت میں زیادہ سے زیادہ اتنے سیشن چلا سکتا ہے۔ خالی: {cap}۔",
-  "admin.nodes.tableText.userCapNone": "کلسٹر میں کوئی نوڈ نہیں، اس لیے ابھی کوئی حد نہیں ہے۔ پہلے نوڈ کے ساتھ یہ {cap} ہوگی، جب تک آپ کوئی اور عدد محفوظ نہ کریں۔",
+  "admin.nodes.tableText.userCapNone": "ایک صارف تمام نوڈز پر ملا کر ایک وقت میں زیادہ سے زیادہ اتنے سیشن چلا سکتا ہے۔ خالی: کوئی حد نہیں، کیونکہ کلسٹر میں کوئی نوڈ نہیں۔",
   "admin.nodes.tableText.saved": "محفوظ ہو گیا۔",
   "admin.nodes.tableText.notSaved": "تبدیلی محفوظ نہیں ہوئی۔",
   "admin.nodes.tableText.secretsLeft": "{node} ہٹا دیا گیا، لیکن کلسٹر کے راز اب بھی اس پر ہیں۔ اسے چلا کر نیٹ ورک سے جوڑیں تاکہ پرائمری انہیں حذف کر سکے۔"

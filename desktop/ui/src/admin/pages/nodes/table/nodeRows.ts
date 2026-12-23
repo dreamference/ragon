@@ -10,7 +10,7 @@ export interface NodeRow {
   version: string | null; sessions: number | null; seats: number | null; cap: number | null;
   lastError: { when: string; text: string } | null; secretsLeft: boolean;
 }
-export interface NodesView { nodes: NodeRow[]; userCap: number | null; userCapDefault: number }
+export interface NodesView { nodes: NodeRow[]; userCap: number | null; userCapDefault: number | null }
 
 const record = (value: unknown): Record<string, unknown> | null =>
   typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : null;
@@ -35,8 +35,8 @@ function isRow(value: unknown): value is NodeRow {
 export function readNodes(raw: unknown): NodesView {
   const answer = record(raw);
   if (!answer || !Array.isArray(answer.nodes) || !answer.nodes.every(isRow) || !count(answer.userCap)
-    || !count(answer.userCapDefault) || answer.userCapDefault === null) throw new Error("fleet.nodes");
-  return { nodes: answer.nodes, userCap: answer.userCap as number | null, userCapDefault: answer.userCapDefault as number };
+    || !count(answer.userCapDefault)) throw new Error("fleet.nodes");
+  return { nodes: answer.nodes, userCap: answer.userCap as number | null, userCapDefault: answer.userCapDefault as number | null };
 }
 
 /** The seats the primary really uses: what the hardware carries, or the cap where that is lower. */

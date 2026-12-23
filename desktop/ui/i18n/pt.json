@@ -2070,7 +2070,7 @@
   "admin.nodes.tableText.capRange": "Digite um número inteiro de 1 a {seats}, ou deixe vazio.",
   "admin.nodes.tableText.userCap": "Sessões por usuário",
   "admin.nodes.tableText.userCapHint": "Máximo de sessões que um usuário pode executar ao mesmo tempo, em todos os nós juntos. Vazio: {cap}.",
-  "admin.nodes.tableText.userCapNone": "Agora não há limite, porque o cluster não tem nós. Com o primeiro nó, ele é {cap}, a menos que você salve outro número.",
+  "admin.nodes.tableText.userCapNone": "Máximo de sessões que um usuário pode executar ao mesmo tempo, em todos os nós juntos. Vazio: sem limite, porque o cluster não tem nós.",
   "admin.nodes.tableText.saved": "Salvo.",
   "admin.nodes.tableText.notSaved": "A alteração não foi salva.",
   "admin.nodes.tableText.secretsLeft": "{node} foi removido, mas os segredos do cluster ainda estão nele. Ligue-o e conecte-o para que o primário possa apagá-los."

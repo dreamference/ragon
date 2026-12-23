@@ -2070,7 +2070,7 @@
   "admin.nodes.tableText.capRange": "1 ile {seats} arasında bir tam sayı girin veya boş bırakın.",
   "admin.nodes.tableText.userCap": "Kullanıcı başına oturum",
   "admin.nodes.tableText.userCapHint": "Bir kullanıcının tüm düğümlerde toplam aynı anda çalıştırabileceği en fazla oturum. Boş: {cap}.",
-  "admin.nodes.tableText.userCapNone": "Kümede düğüm olmadığı için şu anda sınır yok. İlk düğümle birlikte, başka bir sayı kaydetmezseniz {cap} olur.",
+  "admin.nodes.tableText.userCapNone": "Bir kullanıcının tüm düğümlerde toplam aynı anda çalıştırabileceği en fazla oturum. Boş: sınır yok, çünkü kümede düğüm yok.",
   "admin.nodes.tableText.saved": "Kaydedildi.",
   "admin.nodes.tableText.notSaved": "Değişiklik kaydedilmedi.",
   "admin.nodes.tableText.secretsLeft": "{node} kaldırıldı, ancak kümenin gizli bilgileri hâlâ üzerinde. Birincil düğümün bunları silebilmesi için onu açın ve bağlayın."

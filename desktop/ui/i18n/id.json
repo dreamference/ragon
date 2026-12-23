@@ -2070,7 +2070,7 @@
   "admin.nodes.tableText.capRange": "Masukkan bilangan bulat dari 1 sampai {seats}, atau biarkan kosong.",
   "admin.nodes.tableText.userCap": "Sesi per pengguna",
   "admin.nodes.tableText.userCapHint": "Jumlah sesi terbanyak yang dapat dijalankan satu pengguna secara bersamaan, di semua node. Kosong: {cap}.",
-  "admin.nodes.tableText.userCapNone": "Saat ini tidak ada batas, karena klaster tidak memiliki node. Dengan node pertama, batasnya {cap}, kecuali Anda menyimpan angka lain.",
+  "admin.nodes.tableText.userCapNone": "Jumlah sesi terbanyak yang dapat dijalankan satu pengguna secara bersamaan, di semua node. Kosong: tanpa batas, karena klaster tidak memiliki node.",
   "admin.nodes.tableText.saved": "Tersimpan.",
   "admin.nodes.tableText.notSaved": "Perubahan tidak disimpan.",
   "admin.nodes.tableText.secretsLeft": "{node} sudah dihapus, tetapi rahasia klaster masih ada di dalamnya. Nyalakan dan hubungkan node itu agar node primer dapat menghapusnya."

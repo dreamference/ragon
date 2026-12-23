@@ -2070,7 +2070,7 @@
   "admin.nodes.tableText.capRange": "Put whole number from 1 reach {seats}, or leave am empty.",
   "admin.nodes.tableText.userCap": "Sessions for each user",
   "admin.nodes.tableText.userCapHint": "The highest sessions wey one user fit run the same time, for all the nodes together. Empty: {cap}.",
-  "admin.nodes.tableText.userCapNone": "No cap dey now, because di cluster no get any node. Wen di first node join, e go be {cap}, unless you save anoda number.",
+  "admin.nodes.tableText.userCapNone": "The highest sessions wey one user fit run the same time, for all the nodes together. Empty: no cap, because di cluster no get any node.",
   "admin.nodes.tableText.saved": "E don save.",
   "admin.nodes.tableText.notSaved": "The change no save.",
   "admin.nodes.tableText.secretsLeft": "Dem don remove {node}, but the cluster secrets still dey inside. On am and connect am, make the primary fit delete them."
