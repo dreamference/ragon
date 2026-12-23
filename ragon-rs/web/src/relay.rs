@@ -121,9 +121,20 @@ pub struct Shared {
     /// Whether this tab is a phone bridge's (a `signal-*` device). Only a bridge may hear a phone
     /// thread's `automation_update`: it asks the phone for YES before it answers.
     pub bridge: bool,
-    /// The turn of each `automation_update` request kept back until it is known whose turn it is.
-    pub held: Mutex<HashMap<String, String>>,
+    /// Each `automation_update` request kept back until it is known whose turn it is, by request id.
+    /// A request is claimed for the person and handed over under this lock, and closing the tab
+    /// empties the list: what a closed tab still kept stays the heartbeat's.
+    held: Mutex<HashMap<String, HeldRequest>>,
 }
+
+/// A request kept back, and which arrival of it: the same request comes again, with the same id, on a
+/// connection opened after the first one closed.
+struct HeldRequest {
+    turn: String,
+    arrival: u64,
+}
+
+static NEXT_ARRIVAL: AtomicU64 = AtomicU64::new(1);
 
 impl Default for Shared {
     fn default() -> Self {
@@ -188,22 +199,28 @@ fn turn_owner(server: &Server, thread: &str, turn: &str) -> TurnOwner {
     ragon_automations_sched::turn_owner(&server.config.codex_home, thread, turn)
 }
 
-/// Whether the turn is a heartbeat's, once its run says so. When a run does not say it in time, the
-/// turn is claimed for the person in its record, so the runner cannot answer in it later. Until one of
-/// the two is written the turn counts as the heartbeat's; `wanted` says how long to go on asking.
+/// Whose turn it is now. After the deadline a turn no run has named is claimed for the person in its
+/// record, so the runner cannot answer in it later; it stays undecided while that cannot be written.
+fn turn_owner_by(server: &Server, thread: &str, turn: &str, deadline: tokio::time::Instant) -> TurnOwner {
+    let owner = turn_owner(server, thread, turn);
+    if owner != TurnOwner::Undecided || tokio::time::Instant::now() < deadline {
+        return owner;
+    }
+    ragon_automations_sched::claim_turn_for_person(&server.config.codex_home, thread, turn);
+    turn_owner(server, thread, turn)
+}
+
+/// Whether the turn is a heartbeat's, once its run says so or the turn is claimed for the person. Until
+/// then it counts as the heartbeat's; `wanted` says how long to go on asking.
 async fn is_heartbeat_turn(server: &Server, thread: &str, turn: &str, wanted: impl Fn() -> bool) -> bool {
     let deadline = tokio::time::Instant::now() + OWNER_WAIT;
     loop {
-        match turn_owner(server, thread, turn) {
+        match turn_owner_by(server, thread, turn, deadline) {
             TurnOwner::Heartbeat => return true,
             TurnOwner::Person => return false,
             TurnOwner::Undecided if !wanted() => return true,
-            TurnOwner::Undecided => {}
+            TurnOwner::Undecided => tokio::time::sleep(Duration::from_millis(100)).await,
         }
-        if tokio::time::Instant::now() >= deadline {
-            ragon_automations_sched::claim_turn_for_person(&server.config.codex_home, thread, turn);
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
 
@@ -225,16 +242,36 @@ pub fn receive(
     let Some((key, thread, turn)) = undecided else {
         return deliver(server, shared, out, tab, text, upstream_tx);
     };
-    shared.held.lock().unwrap_or_else(|p| p.into_inner()).insert(key.clone(), turn.clone());
+    let arrival = NEXT_ARRIVAL.fetch_add(1, Ordering::Relaxed);
+    shared.held.lock().unwrap_or_else(|p| p.into_inner()).insert(key.clone(), HeldRequest { turn: turn.clone(), arrival });
     let (server, shared, text) = (server.clone(), shared.clone(), text.to_owned());
     // The tab may close meanwhile; a kept request does not hold its connection open.
     let (out, upstream_tx) = (out.downgrade(), upstream_tx.downgrade());
+    let deadline = tokio::time::Instant::now() + OWNER_WAIT;
     tokio::spawn(async move {
-        let wanted = || shared.held.lock().unwrap_or_else(|p| p.into_inner()).contains_key(&key);
-        let heartbeats = is_heartbeat_turn(&server, &thread, &turn, wanted).await;
-        let waiting = shared.held.lock().unwrap_or_else(|p| p.into_inner()).remove(&key).is_some();
-        if let (true, false, Some(out), Some(upstream_tx)) = (waiting, heartbeats, out.upgrade(), upstream_tx.upgrade()) {
-            deliver(&server, &shared, &out, tab, &text, &upstream_tx);
+        loop {
+            {
+                // Locked until the request is with the tab: a close comes before the claim, and there
+                // is none, or after the hand-over.
+                let mut held = shared.held.lock().unwrap_or_else(|p| p.into_inner());
+                if held.get(&key).is_none_or(|request| request.arrival != arrival) {
+                    return;
+                }
+                let page = out.upgrade().filter(|out| !out.is_closed());
+                let (Some(out), Some(upstream_tx)) = (page, upstream_tx.upgrade()) else {
+                    held.remove(&key);
+                    return;
+                };
+                let owner = turn_owner_by(&server, &thread, &turn, deadline);
+                if owner != TurnOwner::Undecided {
+                    held.remove(&key);
+                    if owner == TurnOwner::Person {
+                        deliver(&server, &shared, &out, tab, &text, &upstream_tx);
+                    }
+                    return;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
     });
 }
@@ -247,7 +284,7 @@ fn forget_held(shared: &Shared, method: &str, params: Option<&Value>) {
         "serverRequest/resolved" => {
             held.remove(&params["requestId"].to_string());
         }
-        "turn/completed" => held.retain(|_, turn| params.pointer("/turn/id").and_then(Value::as_str) != Some(turn)),
+        "turn/completed" => held.retain(|_, request| params.pointer("/turn/id").and_then(Value::as_str) != Some(&request.turn)),
         _ => {}
     }
 }
@@ -457,6 +494,7 @@ pub async fn run_tab_held(
     }
     if session_ended {
         let _ = stop.send(());
+        tab.forget_requests();
         // The session's access ends with it: a turn running in the tab's threads is not left at
         // work on the app-server (which keeps a turn going when a connection closes). A socket
         // closed while its session lives on (the account's sixth socket, a primary that could not
@@ -774,7 +812,13 @@ impl Tab {
         }
     }
 
+    /// Leaves the requests this tab still keeps back to the heartbeat's runner.
+    fn forget_requests(&self) {
+        self.shared.held.lock().unwrap_or_else(|p| p.into_inner()).clear();
+    }
+
     async fn close(&mut self, announce: bool) {
+        self.forget_requests();
         if let Some(tx) = self.upstream_tx.take() {
             let _ = tx.send(UpstreamMessage::Close(None));
         }
@@ -787,6 +831,8 @@ impl Tab {
         if let Some(reader) = self.reader.take() {
             reader.abort();
             let _ = reader.await;
+            // The reader may have kept one more before it ended.
+            self.forget_requests();
             self.shared.pending.lock().unwrap_or_else(|p| p.into_inner()).clear();
             self.shared.answer_threads.lock().unwrap_or_else(|p| p.into_inner()).clear();
             self.shared.openers.lock().unwrap_or_else(|p| p.into_inner()).clear();
