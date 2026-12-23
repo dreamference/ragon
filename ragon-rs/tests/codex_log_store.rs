@@ -42,6 +42,9 @@ fn log(secret: &str) {
         tracing::info!(target: "rmcp::service", peer_info = ?Some(secret), "Service initialized as client");
         tracing::warn!(target: "codex_mcp::rmcp_client", server_name = "files", error = %secret, tries = 2, "MCP server startup failed");
     });
+    tracing::info_span!(target: "codex_core", "turn", thread_id = "thread-1").in_scope(|| {
+        tracing::info!(target: "codex_core::tools", "ToolCall: exec_command {}", secret);
+    });
 }
 
 #[test]
@@ -60,9 +63,11 @@ async fn a_row_has_the_size_of_a_text_and_not_the_text() {
     drop(guard);
 
     let rows = runtime.query_logs(&LogQuery::default()).await.unwrap();
+    // The reader finds the rows of one conversation as before.
+    assert_eq!(rows[9].thread_id.as_deref(), Some("thread-1"));
     let rows: Vec<String> = rows.into_iter().map(|row| row.message.unwrap_or_default()).collect();
     // Every event still has its row.
-    assert_eq!(rows.len(), 9);
+    assert_eq!(rows.len(), 10);
     assert_eq!(rows[0], "message=[60 bytes]");
     assert_eq!(rows[6], "Submission tool_name=[31 bytes] item=[39 bytes]");
     let span = "listed{server_name=files cwd=[31 bytes] turn_id=turn-1 turn_id=[31 bytes]}:";
