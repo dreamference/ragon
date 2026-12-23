@@ -160,10 +160,11 @@ try {
   Assert-Closed
   # The service: automatic start (boot), the virtual account.
   $bin = '"C:\Program Files\Ragon\ragon.exe" server public-service --config "C:\ProgramData\Ragon\public-web\service.json"'
-  $empty = New-Object System.Security.SecureString
-  $credential = New-Object System.Management.Automation.PSCredential($account, $empty)
-  New-Service -Name $name -BinaryPathName $bin -DisplayName 'Ragon public web page' -StartupType Automatic -Credential $credential | Out-Null
+  New-Service -Name $name -BinaryPathName $bin -DisplayName 'Ragon public web page' -StartupType Automatic | Out-Null
   $created = $true
+  # The account by sc.exe, before the first start: New-Service sends an empty password with it,
+  # and Windows takes a virtual account with no password only.
+  Invoke-Tool sc.exe config $name obj= $account
   Invoke-Tool sc.exe sidtype $name unrestricted
   Invoke-Tool sc.exe privs $name SeChangeNotifyPrivilege
   Invoke-Tool sc.exe failure $name reset= 86400 actions= restart/10000/restart/10000/restart/60000
