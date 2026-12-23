@@ -61,6 +61,17 @@ describe("the automations", () => {
     expect(patch).toHaveBeenLastCalledWith("peer", { status: "PAUSED" }, { machine: "node-a", owner: "node-b" });
   });
 
+  it("says that nothing runs them on this computer, and offers no new one, start or resume (#1296)", async () => {
+    const paused = { ...sampleAutomation({ id: "lint" }), file: { ...active.file!, id: "lint", name: "Lint", status: "PAUSED" as const } };
+    vi.spyOn(bridge.automations, "list").mockResolvedValue({ machine: "node-a", automations: [active, paused], not_run_here: "Scheduled automations run on Linux only." });
+    vi.spyOn(bridge.automations, "runs").mockRejectedValue(new Error("Scheduled automations run on Linux only."));
+    await act(async () => root.render(<AutomationsPanel projects={[]} defaultProject={null} openCreate permissions={async () => resolveAutomationPermissions({})} onOpenRun={vi.fn()} notice={vi.fn()} />));
+    expect([...box.querySelectorAll('[role="status"]')].map((entry) => entry.textContent)).toEqual(["Scheduled automations run on Linux only."]);
+    expect(box.textContent!.match(/does not run here/g)).toHaveLength(2);
+    expect(box.querySelector('[aria-label="New automation"]')).toBeNull();
+    for (const [text, count] of [["New automation", 0], ["Run now", 0], ["Resume", 0], ["Pause", 1], ["Edit", 2], ["Delete", 2]] as const) expect(buttons(text)).toHaveLength(count);
+  });
+
   it("opens on the form for ragon://automations, and closes it", async () => {
     await show({ openCreate: true });
     expect(box.querySelector('[aria-label="New automation"]')).not.toBeNull();

@@ -695,7 +695,9 @@ export function formatViewResponse(listBody: unknown, filterId: string | null): 
   if (filterId !== null) {
     const found = listBody.automations.find((entry) => isObject(entry) && entry.id === filterId);
     if (!found) return { ok: false, error: `not found: ${filterId}` };
-    return { ok: true, text: JSON.stringify(found, null, 2) };
+    // Off Linux the app says that nothing runs the list; the one automation says it too.
+    const why = typeof listBody.not_run_here === "string" ? { not_run_here: listBody.not_run_here } : {};
+    return { ok: true, text: JSON.stringify({ ...found, ...why }, null, 2) };
   }
   return { ok: true, text: JSON.stringify(listBody, null, 2) };
 }
