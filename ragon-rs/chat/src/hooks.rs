@@ -148,6 +148,17 @@ pub(crate) fn read_file(path: &Path, limit: usize, private: bool) -> Option<Vec<
 }
 
 pub(crate) fn read_regular(path: &Path, limit: usize, private: bool) -> io::Result<Vec<u8>> {
+    let result = read_regular_file(path, limit, private);
+    #[cfg(windows)]
+    if private {
+        return result.map_err(|err| {
+            io::Error::new(err.kind(), format!("invalid private file {}: {err}", path.display()))
+        });
+    }
+    result
+}
+
+fn read_regular_file(path: &Path, limit: usize, private: bool) -> io::Result<Vec<u8>> {
     use std::io::Read;
     let mut options = fs::OpenOptions::new();
     options.read(true);
@@ -165,9 +176,7 @@ pub(crate) fn read_regular(path: &Path, limit: usize, private: bool) -> io::Resu
     }
     #[cfg(windows)]
     if private {
-        windows::check_private(&file).map_err(|err| {
-            io::Error::other(format!("invalid private file {}: {err}", path.display()))
-        })?;
+        windows::check_private(&file)?;
     }
     #[cfg(not(any(unix, windows)))]
     let _ = private;
@@ -530,7 +539,7 @@ pub(crate) fn set_test_secret_acl(path: &Path) {
         .output()
         .unwrap();
     assert!(user.status.success(), "could not get fixture owner SID");
-    let csv = std::str::from_utf8(&user.stdout).unwrap();
+    let csv = String::from_utf8_lossy(&user.stdout);
     let sid = csv.trim().rsplit_once(',').unwrap().1.trim_matches('"');
     assert!(sid.starts_with("S-1-"), "expected a fixture owner SID");
     let status = Command::new("icacls.exe")
