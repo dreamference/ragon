@@ -4287,9 +4287,12 @@ args = ["apps", "serve", "gmail"]
         // with accounts.
         let node = format!(r#"{{"node": "fixture", "name": "fixture", "address": "::ffff:127.0.0.1", "model_port": {port}}}"#);
         std::fs::write(home.join("node.json"), node).unwrap();
+        // A Night Shift run finds it without a browse, whether or not a setting names it.
+        assert_eq!(node::known_host().await.unwrap(), gate);
         // SAFETY: this process runs this test alone.
         unsafe { std::env::set_var("DREAMFERENCE_VLLM_HOST", &address) };
         assert_eq!(node::resolve_host(false).await.unwrap(), gate);
+        assert_eq!(node::known_host().await.unwrap(), gate);
         // The session's primary instead of a remembered one, as the scheduler of a session passes it on.
         let node = std::fs::read_to_string(home.join("node.json")).unwrap();
         std::fs::remove_file(home.join("node.json")).unwrap();
