@@ -252,16 +252,49 @@ describe("cross-computer chat handoff", () => {
         meanwhile: (b: string) => { write(b, "app/code.txt", "A\n"); run(b, "add", "app/code.txt"); write(b, "app/code.txt", fresh ? "pending on the source\n" : "committed on the source\n"); },
         saved: {}, staged: { "app/code.txt": "A" } },
       { work: "removed by it and there again", meanwhile: (b: string) => write(b, "app/gone.txt", "B\n"), saved: { "app/gone.txt": "B\n" }, staged: {} },
+      { work: "deleted", meanwhile: (b: string) => fs.rmSync(path.join(b, "app/code.txt")), saved: { "app/code.txt": null }, staged: {} },
+      { work: "deleted, and another file staged and then edited again",
+        meanwhile: (b: string) => {
+          fs.rmSync(path.join(b, "app/code.txt"));
+          write(b, "other/code.txt", "A\n");
+          run(b, "add", "other/code.txt");
+          write(b, "other/code.txt", "B\n");
+        },
+        saved: { "app/code.txt": null, "other/code.txt": "B\n" }, staged: { "other/code.txt": "A" } },
+      { work: "deleted with its folder", meanwhile: (b: string) => fs.rmSync(path.join(b, "app"), { recursive: true }),
+        saved: { "app/code.txt": null, ...(fresh ? { "app/new.txt": null } : {}) }, staged: {} },
       ...(fresh ? [{ work: "staged with everything else", meanwhile: (b: string) => { run(b, "add", "."); }, saved: {}, staged: { "app/code.txt": "pending on the source" } }] : []),
       ...(fresh ? [{ work: "new and saved again", meanwhile: (b: string) => write(b, "app/new.txt", "B\n"), saved: { "app/new.txt": "B\n" }, staged: {} }] : []),
     ])("takes nothing out when a handed-off file was $work", async ({ meanwhile, saved, staged }) => {
-      const { b, sent, error } = await failed(meanwhile);
+      for (const timeLimit of [false, true]) {
+        const { b, sent, error } = await failed(meanwhile, timeLimit);
+        expect(error).toContain("without losing work saved there meanwhile");
+        const imported = fresh ? { "app/code.txt": "pending on the source\n", "app/new.txt": "untracked on the source\n" } : { "app/code.txt": "committed on the source\n" };
+        const files: Record<string, string | null | undefined> = { ...imported, ...saved };
+        for (const [name, content] of Object.entries(files)) {
+          expect(fs.existsSync(path.join(b, name)) ? text(b, name) : null).toBe(content);
+        }
+        for (const [name, content] of Object.entries(staged)) expect(run(b, "show", ":" + name)).toBe(content);
+        expect(run(b, "rev-parse", "HEAD")).toBe(sent);
+        expect(run(b, "branch", "--show-current")).toBe(fresh ? "incoming" : "main");
+      }
+    }, 30_000);
+
+    it("takes nothing out when a handed-off file was saved in the second of the import, with the same size", async () => {
+      const saved = fresh ? "PENDING on the source\n" : "COMMITTED on the source\n";
+      const { b, error } = await failed((checkout) => {
+        const file = path.join(checkout, "app/code.txt");
+        const { atime, mtime } = fs.statSync(file);
+        write(checkout, "app/code.txt", saved);
+        fs.utimesSync(file, atime, mtime);
+        // The app-server takes longer than that second to answer.
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1100);
+      }, false, (checkout) => {
+        run(checkout, "config", "core.trustctime", "false");
+        run(checkout, "config", "core.checkStat", "minimal");
+      });
       expect(error).toContain("without losing work saved there meanwhile");
-      const imported = fresh ? { "app/code.txt": "pending on the source\n", "app/new.txt": "untracked on the source\n" } : { "app/code.txt": "committed on the source\n" };
-      for (const [name, content] of Object.entries({ ...imported, ...saved })) expect(text(b, name)).toBe(content);
-      for (const [name, content] of Object.entries(staged)) expect(run(b, "show", ":" + name)).toBe(content);
-      expect(run(b, "rev-parse", "HEAD")).toBe(sent);
-      expect(run(b, "branch", "--show-current")).toBe(fresh ? "incoming" : "main");
+      expect(text(b, "app/code.txt")).toBe(saved);
     }, 20_000);
 
     it("takes nothing out when a commit was made", async () => {
@@ -291,6 +324,101 @@ describe("cross-computer chat handoff", () => {
       expect([run(b, "branch", "--show-current"), run(b, "rev-parse", "HEAD"), run(b, "rev-parse", "main")]).toEqual(["", before, before]);
       expect(run(b, "status", "--porcelain")).toBe("M other/code.txt");
     }, 20_000);
+  });
+
+  // Every state a file can be in here while the app-server is asked, for every way a handoff can touch it:
+  // what the index holds and what the folder holds, each as the import left it, changed, or deleted.
+  // Either all of it is taken back but the person's changes, or nothing moves and the error says so.
+  describe.each([{ failure: "refused" }, { failure: "timed out" }])("after a resume that $failure", ({ failure }) => {
+    const FILES = {
+      "other/code.txt": "a file the handoff does not touch",
+      "other/note.txt": "a file neither side has",
+      "app/code.txt": "a file it changed",
+      "app/gone.txt": "a file it removed",
+      "app/added.txt": "a file it added",
+      "app/new.txt": "an untracked file it brought",
+      "app/index.txt": "a file it changed in the index only",
+    };
+    const states = ["left", "changed", "deleted"].flatMap((index) => ["left", "changed", "deleted"].map((folder) => ({ index, folder })));
+    it.each([true, false].flatMap((pending) => Object.entries(FILES).map(([name, role]) => ({ pending, name, role }))))(
+      "loses no state of $role (pending changes: $pending)", async ({ pending, name }) => {
+        const { root, a, b, subA, file } = setup();
+        const source = appServer(root, "home-a", subA);
+        write(a, "app/gone.txt", "to be removed\n");
+        write(a, "app/index.txt", "same in the folder\n");
+        run(a, "add", ".");
+        run(a, "commit", "-qm", "Shared commit");
+        run(b, "pull", "-q", a, "main");
+        run(a, "switch", "-qc", "incoming");
+        run(a, "rm", "-q", "app/gone.txt");
+        write(a, "app/code.txt", "committed on the source\n");
+        write(a, "app/added.txt", "added on the source\n");
+        run(a, "add", ".");
+        run(a, "commit", "-qm", "Source commit");
+        if (pending) {
+          write(a, "app/code.txt", "staged on the source\n");
+          write(a, "app/index.txt", "staged on the source\n");
+          run(a, "add", ".");
+          write(a, "app/code.txt", "pending on the source\n");
+          write(a, "app/index.txt", "same in the folder\n");
+          write(a, "app/new.txt", "untracked on the source\n");
+        }
+        await send(source.home, source.request, source.id(), subA, file);
+
+        for (const [number, { index, folder }] of states.entries()) {
+          const checkout = path.join(root, "copy-" + number);
+          fs.cpSync(b, checkout, { recursive: true });
+          const at = path.join(checkout, name);
+          const destination = appServer(root, "home-" + number, path.join(checkout, "app"));
+          const look = () => ({
+            branch: run(checkout, "branch", "--show-current") + " " + run(checkout, "rev-parse", "HEAD"),
+            index: Object.fromEntries(run(checkout, "ls-files", "-s").split("\n").map((line) => line.split("\t").reverse() as [string, string])) as Record<string, string | undefined>,
+            folder: Object.fromEntries(Object.keys(FILES).map((each) => {
+              const found = path.join(checkout, each);
+              return [each, fs.existsSync(found) ? fs.readFileSync(found, "utf8") : null];
+            })),
+          });
+          const before = look();
+          let imported = before;
+          let left = before;
+          destination.refuseResume(() => {
+            imported = look();
+            const mine = fs.existsSync(at) ? fs.readFileSync(at) : null;
+            if (index === "changed") {
+              write(checkout, name, "A\n");
+              run(checkout, "add", "-f", name);
+              if (mine) fs.writeFileSync(at, mine);
+              else fs.rmSync(at);
+            }
+            if (index === "deleted") run(checkout, "rm", "-qf", "--cached", "--ignore-unmatch", name);
+            if (folder === "changed") write(checkout, name, "B\n");
+            if (folder === "deleted") fs.rmSync(at, { force: true });
+            if (name !== "other/code.txt") {
+              // Work on another file at the same time, staged and then edited again.
+              write(checkout, "other/code.txt", "A\n");
+              run(checkout, "add", "other/code.txt");
+              write(checkout, "other/code.txt", "B\n");
+            }
+            left = look();
+          }, failure === "timed out");
+          const error = await receive(destination.home, destination.request, path.join(checkout, "app"), file).then(() => "", (reason: Error) => reason.message);
+          const after = look();
+          const label = `index ${index}, folder ${folder}`;
+          expect(imported.branch, label).not.toBe(before.branch);
+          if (error.includes("without losing work saved there meanwhile")) {
+            expect(after, label).toEqual(left);
+            expect([left.index[name], left.folder[name]], label + ": refused with nothing changed").not.toEqual([imported.index[name], imported.folder[name]]);
+            expect(name, label + ": refused for a file the handoff does not touch").not.toMatch(/^other/);
+          } else {
+            expect(error, label).toMatch(/^Synthetic/);
+            expect(after.branch, label).toBe(before.branch);
+            for (const each of Object.keys(FILES)) {
+              expect(after.index[each], `${label}: ${each} in the index`).toBe(left.index[each] === imported.index[each] ? before.index[each] : left.index[each]);
+              expect(after.folder[each], `${label}: ${each} in the folder`).toBe(left.folder[each] === imported.folder[each] ? before.folder[each] : left.folder[each]);
+            }
+          }
+        }
+      }, 60_000);
   });
 
   it("refuses both operations by default and with an explicit false switch", async () => {
