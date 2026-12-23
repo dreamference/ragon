@@ -1354,6 +1354,8 @@ const MAX_ASKED: usize = 64;
 
 const SKIP_JOINED_A_TURN: &str = "the heartbeat's message joined the turn that was running in the chat";
 
+const SKIP_ANSWERED_BY_A_PERSON: &str = "the turn was already being answered by a person";
+
 /// What of a shared app-server is this heartbeat's. Its message may have entered a turn that was
 /// already running: `turn/start` then names that turn, and it stays with whoever started it.
 struct Mine<'a> {
@@ -1476,8 +1478,17 @@ fn wait_for_turn<T: Transport>(
                             let error = "could not tell whether the turn is the heartbeat's own";
                             return end(RunState::Failed, Some(error.to_owned()), final_message, file_changed);
                         }
-                        ctx.rec.turn_id = turn_id.map(str::to_owned);
-                        ctx.save();
+                        // A tab may have been given a request of this turn meanwhile; only one answers.
+                        match ctx.input.store.claim_turn(&mut ctx.rec, turn_id.unwrap_or_default()) {
+                            Ok(true) => {}
+                            Ok(false) => {
+                                return end(RunState::Skipped, Some(SKIP_ANSWERED_BY_A_PERSON.to_owned()), String::new(), false);
+                            }
+                            Err(e) => {
+                                let error = format!("cannot record the heartbeat's turn: {e}");
+                                return end(RunState::Failed, Some(error), final_message, file_changed);
+                            }
+                        }
                     }
                     for asked in mine.take_owned() {
                         let own_chat = asked.thread == thread_id;
