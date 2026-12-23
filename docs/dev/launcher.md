@@ -71,7 +71,7 @@ Every launch passes `-c model_providers.openai-custom.http_headers.X-Ragon-Share
 
 ## The request class header
 
-`DREAMFERENCE_RAGON_CLASS=background` makes the launcher pass `X-Ragon-Class: background` the same way (`ragon-rs/src/request_class.rs`). The automations runner and a SWE-bench run set it. A primary with nodes then lets people's requests go first and lets these wait up to 30 minutes for a free seat; after 60 seconds of waiting they count as interactive (`dreamference/node/group_endpoint/door_request.py`, specs/DREAMFERENCE_FRONTDOOR.md §2.4). A heartbeat runs in the user's own app-server, so the runner marks only its turn: `ragon_class` in `turn/start`'s `responsesapiClientMetadata`, which Codex puts into the turn's metadata. Any other value counts as interactive, and no node is told the class.
+`DREAMFERENCE_RAGON_CLASS=background` makes the launcher pass `X-Ragon-Class: background` the same way (`ragon-rs/src/request_class.rs`). The automations runner, Night Shift (its judge sends the header itself) and a SWE-bench run set it. A primary with nodes then lets people's requests go first and lets these wait up to 30 minutes for a free seat; after 60 seconds of waiting they count as interactive (`dreamference/node/group_endpoint/door_request.py`, specs/DREAMFERENCE_FRONTDOOR.md §2.4). A heartbeat runs in the user's own app-server, so the runner marks only its turn: `ragon_class` in `turn/start`'s `responsesapiClientMetadata`, which Codex puts into the turn's metadata. Any other value counts as interactive, and no node is told the class.
 
 ## Accounts
 
