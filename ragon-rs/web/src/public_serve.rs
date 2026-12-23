@@ -3,7 +3,8 @@
 //! nothing for long.
 //!
 //! A request head has `header` to arrive, which also bounds a connection waiting for its next
-//! request; a request body has `body`; an answer the visitor does not take has `stall` between two
+//! request; a request body has `body`, in total from a stranger and between two pieces from a
+//! signed-in visitor, whose upload may take as long as it keeps arriving; an answer the visitor does not take has `stall` between two
 //! steps of progress. A handler that thinks for long is not cut, nor is an open WebSocket or a
 //! streaming answer that is quiet. Connections are counted per address and, while nobody has signed
 //! in on them, in total (`public_limits::Limiter`); one too many is closed unanswered. A stop gives
@@ -28,7 +29,7 @@ use axum::serve::Listener;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::watch;
-use tokio::time::Sleep;
+use tokio::time::{Instant, Sleep};
 use tower::ServiceExt;
 
 use crate::public::ClientAddr;
@@ -38,7 +39,8 @@ use crate::public_limits::{Config, Limiter};
 pub struct ServeLimits {
     /// From the moment a connection waits for a request to the end of that request's head.
     pub header: Duration,
-    /// For the whole of a request's body; then the answer is 408 and the connection closes.
+    /// For a request's body, then the answer is 408 and the connection closes: for the whole of it
+    /// from a stranger, without a further piece of it from a signed-in visitor.
     pub body: Duration,
     /// How long an answer may wait for a visitor who takes none of it.
     pub stall: Duration,
@@ -97,6 +99,10 @@ impl Connection {
         if !self.0.signed_in.swap(true, Ordering::AcqRel) {
             self.0.table.lock().unwrap_or_else(PoisonError::into_inner).conn_authenticated();
         }
+    }
+
+    fn signed_in(&self) -> bool {
+        self.0.signed_in.load(Ordering::Acquire)
     }
 }
 
@@ -171,10 +177,19 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Bounded<S> {
     }
 }
 
-/// A request body that says when it is over (read to its end, failed, or dropped).
+/// How far a request's body has come.
+#[derive(Default)]
+struct Arrival {
+    /// Read to its end, failed, or dropped.
+    over: bool,
+    /// Since when its reader waits for the visitor's next piece; none while the node works on one.
+    waiting: Option<Instant>,
+}
+
+/// A request body that notes its arrival.
 struct Watched {
     inner: Body,
-    over: Arc<AtomicBool>,
+    arrival: Arc<Mutex<Arrival>>,
 }
 
 impl HttpBody for Watched {
@@ -186,9 +201,16 @@ impl HttpBody for Watched {
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<hyper::body::Frame<Self::Data>, Self::Error>>> {
         let step = Pin::new(&mut self.inner).poll_frame(cx);
-        if matches!(step, Poll::Ready(None | Some(Err(_)))) || self.inner.is_end_stream() {
-            self.over.store(true, Ordering::Release);
+        let mut arrival = self.arrival.lock().unwrap_or_else(PoisonError::into_inner);
+        if step.is_pending() {
+            arrival.waiting.get_or_insert_with(Instant::now);
+        } else {
+            arrival.waiting = None;
         }
+        if matches!(step, Poll::Ready(None | Some(Err(_)))) || self.inner.is_end_stream() {
+            arrival.over = true;
+        }
+        drop(arrival);
         step
     }
 
@@ -203,30 +225,51 @@ impl HttpBody for Watched {
 
 impl Drop for Watched {
     fn drop(&mut self) {
-        self.over.store(true, Ordering::Release);
+        self.arrival.lock().unwrap_or_else(PoisonError::into_inner).over = true;
     }
 }
 
-/// Answers `request` with `app`; 408 when its body is still arriving after `limit`.
-async fn answer(app: Router, request: Request, limit: Duration) -> Response {
+/// Answers `request` with `app`; 408 when its body takes longer than `limit` (`ServeLimits::body`).
+async fn answer(app: Router, request: Request, limit: Duration, connection: Connection) -> Response {
     if request.body().is_end_stream() {
         return served(app.oneshot(request).await);
     }
-    let over = Arc::new(AtomicBool::new(false));
-    let request = request.map(|inner| Body::new(Watched { inner, over: over.clone() }));
+    let arrival = Arc::new(Mutex::new(Arrival::default()));
+    let request = request.map(|inner| Body::new(Watched { inner, arrival: arrival.clone() }));
     let work = app.oneshot(request);
     tokio::pin!(work);
-    tokio::select! {
-        answer = &mut work => return served(answer),
-        () = tokio::time::sleep(limit) => {}
+    let mut deadline = Instant::now() + limit;
+    loop {
+        tokio::select! {
+            answer = &mut work => return served(answer),
+            () = tokio::time::sleep_until(deadline) => {}
+        }
+        let (over, waiting) = {
+            let arrival = arrival.lock().unwrap_or_else(PoisonError::into_inner);
+            (arrival.over, arrival.waiting)
+        };
+        if over {
+            return served(work.await);
+        }
+        if !connection.signed_in() {
+            return too_slow(Body::empty());
+        }
+        let now = Instant::now();
+        deadline = waiting.unwrap_or(now) + limit;
+        if deadline <= now {
+            return too_slow(Body::from(format!("The upload broke off: nothing arrived for {} seconds.\n", limit.as_secs())));
+        }
     }
-    if over.load(Ordering::Acquire) {
-        return served(work.await);
-    }
-    let mut response = Response::new(Body::empty());
+}
+
+fn too_slow(why: Body) -> Response {
+    let mut response = Response::new(why);
     *response.status_mut() = StatusCode::REQUEST_TIMEOUT;
-    response.headers_mut().insert(header::CONNECTION, HeaderValue::from_static("close"));
-    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    let headers = response.headers_mut();
+    headers.insert(header::CONNECTION, HeaderValue::from_static("close"));
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain; charset=utf-8"));
+    headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     response
 }
 
@@ -278,8 +321,8 @@ where
             let mut request = request.map(Body::new);
             request.extensions_mut().insert(ConnectInfo(ClientAddr(client)));
             request.extensions_mut().insert(connection.clone());
-            let app = app.clone();
-            async move { Ok::<_, Infallible>(answer(app, request, body).await) }
+            let (app, connection) = (app.clone(), connection.clone());
+            async move { Ok::<_, Infallible>(answer(app, request, body, connection).await) }
         });
         let mut http = hyper::server::conn::http1::Builder::new();
         http.timer(TokioTimer::new()).header_read_timeout(limits.header);
