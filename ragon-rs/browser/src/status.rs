@@ -155,6 +155,8 @@ pub struct Inputs {
     pub airgapped: bool,
     /// Whether the clean browser can run without a network then (`features.browser_airgap_layers`).
     pub contains_when_airgapped: bool,
+    /// That switch is set to something that is no boolean, so it counts as off.
+    pub airgap_layers_damaged: bool,
     /// The runner marked this run unattended (`unattended.rs`): the clean browser, whatever else
     /// is true, a turn channel or a terminal included.
     pub unattended: bool,
@@ -210,6 +212,7 @@ pub struct Report {
     pub setting: BrowserSetting,
     pub managed_override: bool,
     pub airgapped: bool,
+    pub airgap_layers_damaged: bool,
     pub browsers: Vec<BrowserReport>,
     pub selection: Selection,
     /// The page that switches the consent on, for the browser found.
@@ -436,6 +439,7 @@ pub fn build(inputs: &Inputs) -> Report {
         setting,
         managed_override,
         airgapped: inputs.airgapped,
+        airgap_layers_damaged: inputs.airgap_layers_damaged,
         browsers: browsers.clone(),
         selection,
         inspect_page: hint.map(|browser| browser.inspect_page.clone()),
@@ -512,6 +516,7 @@ impl Report {
             "os": self.os.name(),
             "mode": self.mode,
             "airgapped": self.airgapped,
+            "airgap_layers_setting_valid": !self.airgap_layers_damaged,
             "policy": {
                 "browser": match self.setting {
                     BrowserSetting::User => "own",
@@ -558,6 +563,11 @@ impl Report {
             "/airgapped: {}\n",
             if self.airgapped { "on" } else { "off" }
         ));
+        if self.airgap_layers_damaged {
+            out.push_str(
+                "config.toml: browser_airgap_layers under [features] must be true or false, without quotes; it is neither, so the layers are off\n",
+            );
+        }
         out.push_str(&format!(
             "policy.toml: browser = \"{setting}\"{}\n",
             if self.managed_override {
@@ -646,6 +656,7 @@ pub fn live_inputs(test_attach: bool) -> std::io::Result<Inputs> {
         managed_setting,
         airgapped,
         contains_when_airgapped: crate::clean::can_contain(&codex_home),
+        airgap_layers_damaged: crate::config::browser_airgap_layers_damaged(&codex_home),
         unattended: crate::unattended::is_on(var),
         node,
         screen,
@@ -792,6 +803,7 @@ mod tests {
                 managed_setting: BrowserSetting::User,
                 airgapped: false,
                 contains_when_airgapped: false,
+                airgap_layers_damaged: false,
                 unattended: false,
                 node: false,
                 screen: true,
@@ -1256,6 +1268,61 @@ mod tests {
         assert!(!is_node(&fixture.home()));
         fs::write(config.join("node-id"), "abc\n").unwrap();
         assert!(is_node(&fixture.home()));
+    }
+
+    /// Tracker #784: the real command, as its own process with a home of its own.
+    #[test]
+    fn a_damaged_airgap_layers_switch_is_named_in_the_status() {
+        const TEST: &str = "status::tests::a_damaged_airgap_layers_switch_is_named_in_the_status";
+        const CHILD: &str = "RAGON_TEST_BROWSER_STATUS";
+        if let Some(format) = std::env::var_os(CHILD) {
+            let json: &[String] = if format == "json" { &["--json".to_owned()] } else { &[] };
+            assert_eq!(run(json), 0);
+            return;
+        }
+        let dir = crate::downloads::canonical_tempdir();
+        let home = dir.path();
+        let status = |config: Option<&str>, format: &str| {
+            let file = home.join("config.toml");
+            let _ = fs::remove_file(&file);
+            if let Some(line) = config {
+                fs::write(&file, format!("[features]\n{line}\n")).unwrap();
+            }
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "--nocapture", TEST])
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .env(CHILD, format)
+                .env("HOME", home)
+                .env("CODEX_HOME", home)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            String::from_utf8(output.stdout).unwrap()
+        };
+        let notice = |text: &str| -> Vec<String> {
+            assert!(text.contains("next session: "), "{text}");
+            let named = |line: &&str| line.contains("browser_airgap_layers");
+            text.lines().filter(named).map(str::to_owned).collect()
+        };
+        for value in ["\"true\"", "\"false\"", "1", "[]"] {
+            let line = format!("browser_airgap_layers = {value}");
+            let lines = notice(&status(Some(&line), "text"));
+            assert_eq!(lines.len(), 1, "{value}: {lines:?}");
+            for words in ["[features]", "true or false", "the layers are off"] {
+                assert!(lines[0].contains(words), "{value}: {lines:?}");
+            }
+            assert!(status(Some(&line), "json").contains("\"airgap_layers_setting_valid\":false"));
+        }
+        for config in [
+            None,
+            Some("browser_use = true"),
+            Some("browser_airgap_layers = false"),
+            Some("browser_airgap_layers = true"),
+        ] {
+            assert_eq!(notice(&status(config, "text")), Vec::<String>::new(), "{config:?}");
+            assert!(status(config, "json").contains("\"airgap_layers_setting_valid\":true"));
+        }
     }
 
     #[test]
