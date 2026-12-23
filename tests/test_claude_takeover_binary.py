@@ -97,6 +97,7 @@ class Case(NamedTuple):
     """One launch: the switch, what is approved, and which markers the model must be sent."""
 
     mode: str
+    agents: bool = True
     memory: bool = False
     rule: bool = False
     hook: bool = False
@@ -120,7 +121,9 @@ ON = Case("on", memory=True, rule=True, hook=True, plugin=True)
         pytest.param(Case("repository-only"), id="local-opt-in"),
         pytest.param(Case("explicit-off"), id="explicit-opt-out"),
         pytest.param(
-            ON._replace(trusted=False, rule=False, hook=False, skill=False), id="untrusted"
+            # Codex reads no AGENTS.md of a project marked untrusted; the takeover adds nothing to that.
+            Case("on", agents=False, skill=False, plugin=True, trusted=False),
+            id="untrusted",
         ),
         pytest.param(ON._replace(approved=False, hook=False), id="unapproved"),
         pytest.param(ON._replace(plugin_enabled=False, plugin=False), id="plugin-not-enabled"),
@@ -192,9 +195,9 @@ def test_native_session_reads_claude_files_at_the_configured_scope(server, tmp_p
     # What the launcher said and saved, shown by pytest when a marker is wrong.
     print(result.stderr[-3000:])
     print((codex_home / "config.toml").read_text()[-3000:])
-    assert AGENTS in request
     assert DECOY not in request
     wanted = {
+        AGENTS: case.agents,
         MEMORY: case.memory,
         RULE: case.rule,
         HOOK: case.hook,
