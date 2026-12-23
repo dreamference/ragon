@@ -58,6 +58,7 @@ def test_the_binary_names_no_host_but_loopback():
 def test_the_crates_versions_are_the_codex_workspaces():
     deps = tomllib.loads((CRATE / "Cargo.toml").read_text(encoding="utf-8"))["dependencies"]
     assert deps.pop("ragon-monitor") == {"path": "../monitor"}
+    assert deps.pop("ragon-log") == {"path": "../log"}
     workspace = REPO / "codex" / "codex-rs" / "Cargo.toml"
     if not workspace.exists():  # the submodule is not checked out
         return
