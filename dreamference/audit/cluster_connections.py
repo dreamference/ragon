@@ -67,11 +67,16 @@ class ClusterConnections:
 
         The model requests go to the addresses in the gate's list of nodes, remote sessions to the
         ones in `placement.json`. A machine in either file that is not paired is not declared.
+
+        Raises:
+            ValueError: One of the files is damaged. A missing one is an empty list.
         """
         from dreamference.node.door_node_list import DoorNodeList
         from dreamference.node.node_pairing import NodePairing
         from dreamference.vllm_server.model_gate_placement import PLACEMENT_FILE
 
+        with contextlib.suppress(FileNotFoundError):
+            json.loads(DoorNodeList.path().read_text(encoding="utf-8"))  # `rows` takes it as empty
         places = [(name, row["host"], row["port"]) for name, row in DoorNodeList.rows().items()]
         with contextlib.suppress(FileNotFoundError):
             text = DoorNodeList.path().with_name(PLACEMENT_FILE).read_text(encoding="utf-8")
@@ -227,7 +232,8 @@ class ClusterConnections:
         ]
         if problems:
             kept = verdict.problems if verdict.status == FAIL else []
-            return EgressVerdict(FAIL, [*kept, *problems])
+            doubt = [self.unproven] if self.unproven else []
+            return EgressVerdict(FAIL, [*kept, *doubt, *problems])
         if self.unproven and verdict.status == PASS:
             return EgressVerdict(TRACE_FAILED, [self.unproven])
         return verdict

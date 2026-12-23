@@ -207,6 +207,28 @@ def test_what_cannot_be_watched_is_no_pass(cluster, monkeypatch, capsys, fault):
     assert "✅" not in out
 
 
+@pytest.mark.parametrize(
+    ("text", "code"),
+    [('{"version": 1, "nodes": {"', 2), ("", 2), ("[]", 2), (None, 0)],
+    ids=["cut", "empty", "another form", "missing"],
+)
+def test_a_damaged_list_of_nodes_is_no_pass_and_a_missing_one_is_no_doubt(
+    cluster, capsys, text, code
+):
+    front, others, _ = cluster
+    DoorNodeList.path().unlink()
+    front.until(lambda: front.turn() == "m")  # the gate itself answers from its own model now
+    for machine in (front, *others):
+        machine.engine.bodies.clear()
+    if text is not None:
+        DoorNodeList.path().write_text(text)
+    assert audit(front) == code
+    assert front.engine.bodies and not any(node.engine.bodies for node in others)
+    out = capsys.readouterr().out
+    assert ("the list of the cluster's nodes cannot be read" in out) == (code != 0)
+    assert ("✅" in out) == (code == 0)
+
+
 @pytest.mark.parametrize("answer", ["missing", "error", "slow", "nonsense"])
 def test_a_docker_that_does_not_answer_is_no_pass_without_nodes_too(
     cluster, monkeypatch, capsys, answer
