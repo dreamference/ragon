@@ -73,6 +73,7 @@ function Row({ row, offered, busy, drain, saveCap }: { row: NodeRow } & Omit<Con
 /** The table of an answer, without state of its own: the page and the tests share it. */
 export function NodesBody({ view, ...controls }: { view: NodesView } & Controls) {
   const { offered, busy, saveUserCap } = controls;
+  const userCapHint = (view.userCap === null ? text.userCapNone : text.userCapHint)(String(view.userCapDefault));
   return <>
     {view.nodes.filter(row => row.secretsLeft).map(row =>
       <p key={row.id} role="alert" data-node-secrets={row.id}>{text.secretsLeft(row.name || row.id)}</p>)}
@@ -83,8 +84,8 @@ export function NodesBody({ view, ...controls }: { view: NodesView } & Controls)
       <tbody>{view.nodes.map(row => <Row key={row.id} row={row} {...controls} />)}</tbody>
     </table>}
     <h3>{text.userCap}</h3>
-    <p>{text.userCapHint(String(view.userCapDefault))}</p>
-    <CapForm key={String(view.userCap)} label={text.userCap} button={text.capSave} hint={text.userCapHint(String(view.userCapDefault))}
+    <p>{userCapHint}</p>
+    <CapForm key={String(view.userCap)} label={text.userCap} button={text.capSave} hint={userCapHint}
       value={view.userCap} most={null} disabled={busy || !offered("fleet.user-cap.set")} save={saveUserCap}
       control="nodes.user-cap" anchor={askAnchor("nodes", "fleet.user-cap.set")} />
   </>;
