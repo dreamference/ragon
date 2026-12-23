@@ -446,6 +446,80 @@ def test_racing_admin_decisions_commit_one_approval(
     assert sum("event=node_pairing_approved " in line for line in audit) == 1
 
 
+@pytest.mark.parametrize("fault", ["primary-stops", "journal-refuses"])
+def test_an_approval_whose_audit_line_was_lost_is_recorded_after_the_restart(
+    service: AccountsOauth, clock: list[float], audit: list[str], monkeypatch, fault: str
+) -> None:
+    _switch(True)
+    admin = _signin(service, "fixture-admin")
+    _, secondary = _request(service, PAIRING_REQUESTS_PATH, _fields(1, _key()))
+    approved_at = clock[0]
+    payload = {"id": secondary["id"]}
+
+    def lose(_line: str) -> bool:
+        if fault == "primary-stops":
+            raise KeyboardInterrupt
+        return False
+
+    with monkeypatch.context() as broken:
+        broken.setattr(service.store, "audit_sink", lose)
+        if fault == "primary-stops":
+            with pytest.raises(KeyboardInterrupt):
+                _request(service, PAIRING_APPROVE_PATH, payload, admin)
+        else:
+            assert _request(service, PAIRING_APPROVE_PATH, payload, admin)[0] == 200
+    assert not any("event=node_pairing_approved " in line for line in audit)
+
+    clock[0] += 5 * GRANT_TTL_S
+    reopened = AccountsStore(service.store.path, primary_name="fixture", audit_sink=audit.append)
+    with closing(reopened.db):
+        again = AccountsService.build(reopened)
+        again.pairing.now = lambda: clock[0]
+        lines = [line for line in audit if "event=node_pairing_approved " in line]
+        assert lines == [
+            "user=fixture-admin event=node_pairing_approved client=node-pairing"
+            f" result=request:{secondary['id']},node:node-1,time:{approved_at}"
+        ]
+        again.pairing.pending()
+        AccountsService.build(reopened)
+    assert sum("event=node_pairing_approved " in line for line in audit) == 1
+
+
+def test_a_refused_audit_line_is_told_and_sent_again_while_the_service_runs(
+    service: AccountsOauth, audit: list[str], monkeypatch, caplog
+) -> None:
+    _switch(True)
+    admin = _signin(service, "fixture-admin")
+    requests = [
+        _request(service, PAIRING_REQUESTS_PATH, _fields(index, _key()))[1] for index in (1, 2)
+    ]
+    with monkeypatch.context() as broken:
+        broken.setattr(service.store, "audit_sink", lambda _line: False)
+        for request in requests:
+            assert _request(service, PAIRING_APPROVE_PATH, {"id": request["id"]}, admin)[0] == 200
+    assert "audit" in caplog.text
+    assert _request(service, PAIRING_REQUESTS_PATH, authorization=admin)[0] == 200
+    lines = [line for line in audit if "event=node_pairing_approved " in line]
+    assert [line.partition("request:")[2].partition(",")[0] for line in lines] == [
+        request["id"] for request in requests
+    ]
+
+
+@pytest.mark.parametrize(
+    ("logger", "written"),
+    [(0, True), (1, False), (FileNotFoundError("logger"), False)],
+    ids=["written", "refused", "no-logger"],
+)
+def test_the_journal_says_whether_it_took_the_line(monkeypatch, logger, written) -> None:
+    def run(argv, **_kwargs):
+        if isinstance(logger, Exception):
+            raise logger
+        return subprocess.CompletedProcess(argv, logger)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert AccountsStore._journal("a line") is written
+
+
 @contextmanager
 def _node_home(monkeypatch: pytest.MonkeyPatch, home: Path):
     with monkeypatch.context() as env:
@@ -752,6 +826,121 @@ def test_completion_retries_with_one_locked_pairing(
     assert replies == {"probe": [409, 200], "record": [200], "reply": [200]}[interruption]
     assert len(writes) == 1
     _assert_primary_membership(pair, clock, audit)
+
+
+def _committed_pair(pair, monkeypatch, *, recorded_only=False):
+    """The primary has the member; the secondary never got the answer."""
+    _approve(pair)
+    monkeypatch.setattr(NodePairing, "verify_approved_peer", lambda *_: True)
+    save_peer = NodePairing.save_approved_peer
+
+    def stop_after_the_record(record):
+        save_peer(record)
+        raise OSError("the primary stopped after publishing the record")
+
+    with monkeypatch.context() as stopped:
+        if recorded_only:
+            stopped.setattr(NodePairing, "save_approved_peer", stop_after_the_record)
+            with pytest.raises(OSError, match="primary stopped"):
+                pair.service.pairing.complete(pair.fields)
+        else:
+            assert _request(pair.service, PAIRING_COMPLETE_PATH, pair.fields)[0] == 200
+    assert NodePairing.record_path(pair.secondary_id).is_file()
+
+
+def _ask_again(pair, monkeypatch, *, receipt=2, home=None):
+    """A fresh, approved request of the same node id."""
+    fields = {**pair.fields, "receipt": f"{receipt:064x}"}
+    status, pending = _request(pair.service, PAIRING_REQUESTS_PATH, fields)
+    assert status == 201
+    fields["id"] = pending["id"]
+    with _node_home(monkeypatch, home or pair.secondary_home):
+        fields["proof"] = PairingProof.sign(fields)
+    fresh = pair._replace(fields=fields)
+    _approve(fresh)
+    return fresh
+
+
+@pytest.mark.parametrize("recorded_only", [False, True], ids=["committed", "record-only"])
+def test_a_committed_membership_is_recovered_after_the_grant_expired(
+    completion_pair, monkeypatch, clock, recorded_only
+):
+    pair = completion_pair
+    _committed_pair(pair, monkeypatch, recorded_only=recorded_only)
+    monkeypatch.setattr(
+        NodePairing, "verify_approved_peer", lambda *_: pytest.fail("a member was probed again")
+    )
+    clock[0] += GRANT_TTL_S + 1
+    # Any other use of the queue sweeps the expired receipts.
+    assert _request(pair.service, PAIRING_REQUESTS_PATH, authorization=pair.admin)[0] == 200
+    receipt = {"receipt": pair.fields["receipt"]}
+    assert _request(pair.service, PAIRING_STATUS_PATH, receipt)[1]["status"] == "approved"
+    for changed in ({"proof": "0" * 128}, {"public_key": _key()}, {"host_key": _key()}):
+        status, _ = _request(pair.service, PAIRING_COMPLETE_PATH, {**pair.fields, **changed})
+        assert status == 404
+    for endpoint in (PAIRING_PREPARE_PATH, PAIRING_COMPLETE_PATH):
+        assert _request(pair.service, endpoint, pair.fields)[0] == 200
+    assert _used_at(pair) is not None
+    assert [record["node"] for record in NodePairing.paired()] == [pair.secondary_id]
+
+    # The membership is what keeps the receipt: without it the expired grant is over for good.
+    record = NodePairing.record_path(pair.secondary_id)
+    member = record.read_text()
+    record.unlink()
+    assert _request(pair.service, PAIRING_REQUESTS_PATH, authorization=pair.admin)[0] == 200
+    record.write_text(member)
+    assert _request(pair.service, PAIRING_STATUS_PATH, receipt)[0] == 404
+    assert _request(pair.service, PAIRING_COMPLETE_PATH, pair.fields)[0] == 404
+
+
+def test_a_fresh_request_of_the_same_machine_takes_over_its_unfinished_membership(
+    completion_pair, monkeypatch, clock
+):
+    pair = completion_pair
+    _committed_pair(pair, monkeypatch)
+    fresh = _ask_again(pair, monkeypatch)
+    probes = []
+    monkeypatch.setattr(
+        NodePairing, "verify_approved_peer", lambda *_: probes.append(1) or len(probes) > 1
+    )
+    old_record = NodePairing.record_path(pair.secondary_id).read_text()
+    assert _request(fresh.service, PAIRING_COMPLETE_PATH, fresh.fields)[0] == 409
+    assert NodePairing.record_path(pair.secondary_id).read_text() == old_record
+    assert _request(fresh.service, PAIRING_PREPARE_PATH, fresh.fields)[0] == 200
+    assert _request(fresh.service, PAIRING_COMPLETE_PATH, fresh.fields)[0] == 200
+    assert len(probes) == 2, "the new request is checked over SSH like the first"
+    [record] = NodePairing.paired()
+    assert record["pairing_request"] == record["pairing"] == fresh.fields["id"]
+    # The request it replaced cannot take the membership back.
+    assert _request(pair.service, PAIRING_COMPLETE_PATH, pair.fields)[0] == 409
+    [record] = NodePairing.paired()
+    assert record["pairing_request"] == fresh.fields["id"]
+
+
+@pytest.mark.parametrize("difference", ["node-key", "host-key"])
+def test_a_fresh_request_of_another_machine_cannot_take_over_a_member(
+    completion_pair, monkeypatch, tmp_path, difference
+):
+    pair = completion_pair
+    _committed_pair(pair, monkeypatch)
+    member = NodePairing.record_path(pair.secondary_id).read_text()
+    home = pair.secondary_home
+    if difference == "node-key":
+        private = Ed25519PrivateKey.generate()
+        home = tmp_path / "another-machine"
+        with _node_home(monkeypatch, home):
+            NodePairing.key_path().parent.mkdir(parents=True)
+            NodePairing.key_path().write_bytes(
+                private.private_bytes(Encoding.PEM, PrivateFormat.OpenSSH, NoEncryption())
+            )
+        public = private.public_key().public_bytes(Encoding.OpenSSH, PublicFormat.OpenSSH)
+        changed = pair._replace(fields={**pair.fields, "public_key": public.decode("ascii")})
+    else:
+        changed = pair._replace(fields={**pair.fields, "host_key": _key()})
+    fresh = _ask_again(changed, monkeypatch, home=home)
+    assert _request(fresh.service, PAIRING_COMPLETE_PATH, fresh.fields)[0] == 409
+    assert NodePairing.record_path(pair.secondary_id).read_text() == member
+    assert _used_at(fresh) is None
 
 
 def _complete_fixture_pair(pair: CompletionFixture, adapter: PairingCompletion) -> bool:
