@@ -1140,14 +1140,7 @@ class NodePairing:
                 and record.get("user") == user
                 and record.get("ssh_port") == ssh_port
             ):
-                if cls._removal_is_open(record):
-                    return False
-                cls.settle(record["node"])
-                if cls._verified_push(record):
-                    _say("✅ The secondary is already paired through the locked key.")
-                    return True
-                _say("❌ Could not verify the existing locked pairing.")
-                return False
+                return cls._repeat_push(record)
         try:
             public_key = cls.ensure_key()
             if not public_key:
@@ -1172,6 +1165,23 @@ class NodePairing:
                 session.close()
             finally:
                 shutil.rmtree(run_dir, ignore_errors=True)
+
+    @classmethod
+    def _repeat_push(cls, record: dict[str, Any]) -> bool:
+        """Answers a push to a secondary that has its pairing; a removal of it waits meanwhile."""
+        node_id = record["node"]
+        with cls.member_lock(node_id):
+            if not cls.same_pairing(cls.stored(node_id), record):
+                _say("❌ The pairing of this secondary changed meanwhile. Run node push again.")
+                return False
+            if cls._removal_is_open(record):
+                return False
+            cls.settle(node_id)
+            if cls._verified_push(record):
+                _say("✅ The secondary is already paired through the locked key.")
+                return True
+        _say("❌ Could not verify the existing locked pairing.")
+        return False
 
     @classmethod
     def _removal_is_open(cls, record: dict[str, Any] | None) -> bool:
@@ -1732,7 +1742,7 @@ class NodePairing:
 
     @classmethod
     def _drop_pairing(cls, record: dict[str, Any]) -> None:
-        """Deletes the record and the host pin, unless they are another pairing's by now."""
+        """Deletes the record and the host pin, only while the record is of this pairing."""
         from dreamference.config.file_lock import FileLock
 
         node_id, known_hosts = record["node"], cls.known_hosts()
@@ -1741,8 +1751,8 @@ class NodePairing:
             FileLock.lock(lock)
             with cls.node_lock(node_id):
                 path = cls.record_path(node_id)
-                if path.is_file() and not cls.same_pairing(cls.stored(node_id), record):
-                    raise OSError("the node was paired again meanwhile")
+                if not cls.same_pairing(cls.stored(node_id), record):
+                    raise OSError("the node was removed or paired again meanwhile")
                 (cls.nodes_dir() / "model-probe" / f"{node_id}.json").unlink(missing_ok=True)
                 cls._drop_host_pin(known_hosts, node_id)
                 path.unlink(missing_ok=True)
