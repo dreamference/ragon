@@ -971,6 +971,11 @@ fn resolve_in_with(
     )
 }
 
+/// Whether a session that works in `cwd` must have no network.
+pub fn sealed_at(ids: &[&str], cwd: &Path) -> bool {
+    resolve_in(ids, std::env::var(ENV_VAR).ok(), cwd).level == Level::On
+}
+
 /// Resolves the level for a command the agent runs, from the ids Codex puts in its environment:
 /// the thread's own, then the root session's, so a subagent without a file of its own takes its
 /// parent's.
@@ -992,10 +997,16 @@ pub fn sealed_for_command() -> bool {
 /// §7.3). `get` looks a variable up in that map; the level variable falls back to this process's,
 /// which the command inherits.
 pub fn sealed_for_env(get: impl Fn(&str) -> Option<String>) -> bool {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    sealed_for_env_in(get, &cwd)
+}
+
+/// Resolves the command's air-gap level before spawn, relative to its sandbox policy directory.
+pub fn sealed_for_env_in(get: impl Fn(&str) -> Option<String>, cwd: &Path) -> bool {
     let thread = get("CODEX_THREAD_ID").unwrap_or_default();
     let session = get("CODEX_SESSION_ID").unwrap_or_default();
     let environment = get(ENV_VAR).or_else(|| std::env::var(ENV_VAR).ok());
-    resolve_with(&[thread.as_str(), session.as_str()], environment).level == Level::On
+    resolve_in(&[thread.as_str(), session.as_str()], environment, cwd).level == Level::On
 }
 
 /// Whether a command Codex would run in its read-only sandbox gets the network. Sandboxed commands
@@ -1005,8 +1016,14 @@ pub fn sealed_for_env(get: impl Fn(&str) -> Option<String>) -> bool {
 /// the command's environment as `get`, as [`sealed_for_env`] takes it. Not at `on`, and not when the
 /// user said no network ([`READ_ONLY_NETWORK_ENV_VAR`] in this process's environment).
 pub fn read_only_network(get: impl Fn(&str) -> Option<String>) -> bool {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    read_only_network_in(get, &cwd)
+}
+
+/// [`read_only_network`] for a command whose sandbox policy directory is `cwd`.
+pub fn read_only_network_in(get: impl Fn(&str) -> Option<String>, cwd: &Path) -> bool {
     read_only_network_allowed(std::env::var(READ_ONLY_NETWORK_ENV_VAR).ok().as_deref())
-        && !sealed_for_env(get)
+        && !sealed_for_env_in(get, cwd)
 }
 
 /// Whether [`READ_ONLY_NETWORK_ENV_VAR`]'s value leaves the read-only sandbox its network: anything
