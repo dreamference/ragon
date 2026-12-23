@@ -1,7 +1,8 @@
 """Every copy-paste `ragon ...` command in the docs is parsed by the real launcher.
 
 The launcher's help must describe the documented command path and flags. The release check sets
-RAGON_LAUNCHER_UNDER_TEST to the fresh build; without it the launcher checks skip.
+RAGON_LAUNCHER_UNDER_TEST to the fresh build; without it the launcher checks skip, or fail where a
+workflow step sets RAGON_RELEASE_GATE=1.
 """
 
 from __future__ import annotations
@@ -62,7 +63,9 @@ def documented_commands() -> list[tuple[str, int, list[str]]]:
 def launcher() -> str:
     binary = os.environ.get("RAGON_LAUNCHER_UNDER_TEST")
     if not binary:
-        pytest.skip("set RAGON_LAUNCHER_UNDER_TEST to the launcher built from this checkout")
+        missing = "set RAGON_LAUNCHER_UNDER_TEST to the launcher built from this checkout"
+        # A gate step exists to run these checks: there a skip would read as a pass.
+        (pytest.fail if os.environ.get("RAGON_RELEASE_GATE") == "1" else pytest.skip)(missing)
     return binary
 
 
@@ -117,7 +120,7 @@ def _options(text: str, heading: str) -> str:
         if line == heading:
             inside = True
         elif inside and line and not line[:1].isspace():
-            break
+            break  # clap's long help puts blank lines between options; only the next heading ends them.
         elif inside:
             spelling = re.split(r"\s{2,}", line.strip(), maxsplit=1)[0]
             if spelling.startswith("-"):
@@ -177,7 +180,7 @@ def _alternatives(synopsis: str, prefix: list[str]) -> dict[str, list[str]]:
         if opened and part.endswith("]" * opened):
             part = part[opened:-opened]
         key = re.match(r"[a-z][a-z-]*", part)
-        if key:
+        if key:  # `telegram serve | telegram setup`: every form of a word is kept.
             found.setdefault(key.group(0), []).append(part)
     return found
 
@@ -285,6 +288,18 @@ def refusals(binary: str, commands: list[tuple[str, int, list[str]]]) -> list[st
     return bad
 
 
+def test_a_missing_launcher_fails_a_gate_step_instead_of_skipping(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("RAGON_LAUNCHER_UNDER_TEST", "")
+    monkeypatch.delenv("RAGON_RELEASE_GATE", raising=False)
+    with pytest.raises(pytest.skip.Exception):
+        launcher()
+    monkeypatch.setenv("RAGON_RELEASE_GATE", "1")
+    with pytest.raises(pytest.fail.Exception, match="RAGON_LAUNCHER_UNDER_TEST"):
+        launcher()
+
+
 def test_the_docs_hold_runnable_commands() -> None:
     commands = documented_commands()
     assert len(commands) > 20, f"found only {len(commands)} documented commands"
@@ -367,6 +382,22 @@ def test_usage_must_name_the_whole_command_path_and_only_the_synopsis_counts(
     ]
     bad = refusals("ragon", commands)
     assert sorted(b.split(":")[1] for b in bad) == ["2", "3", "5", "6"], bad
+
+
+def test_every_form_of_a_word_and_every_long_help_option_is_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    family = "usage: ragon chat serve | telegram serve [--port <port>] | telegram setup"
+    resume = "Usage: ragon resume [OPTIONS]\n\nOptions:\n  -c <v>\n          Set.\n\n      --last\n"
+
+    def fake(_binary: str, words: list[str]) -> str:
+        return resume if words[0] == "resume" else family
+
+    monkeypatch.setitem(globals(), "usage", fake)
+    for argv in (["chat", "telegram", "setup"], ["resume", "--last"]):
+        assert refusals("ragon", [("page.md", 1, argv)]) == []
+    for argv in (["chat", "telegram", "erase"], ["resume", "--first"]):
+        assert len(refusals("ragon", [("page.md", 1, argv)])) == 1, argv
 
 
 def test_clap_style_usage_lists_and_placeholders_are_read(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -486,3 +517,6 @@ def test_workflow_docs_binary_callers_also_set_the_launcher() -> None:
                     "RAGON_LAUNCHER_UNDER_TEST=" in command or "RAGON_LAUNCHER_UNDER_TEST" in env
                 )
                 assert has_launcher, (workflow.name, name)
+            if "tests/test_docs_commands_run.py" in command:
+                gated = "RAGON_RELEASE_GATE=1" in command or env.get("RAGON_RELEASE_GATE") == "1"
+                assert gated, (workflow.name, name)

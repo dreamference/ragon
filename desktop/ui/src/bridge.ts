@@ -5,7 +5,24 @@
 
 import type { SshConnection } from "../../shared/ssh-connection";
 import type { AccountState, CompanyStartAnswer, FormMode, SignInAnswer } from "./account";
+import type {
+  CloudCreateInput,
+  CloudEnvironment,
+  CloudEnvironmentsAnswer,
+  CloudTaskRef,
+  CloudTaskSnapshot,
+  CloudTaskStatus,
+} from "../../shared/cloud-tasks";
 import { chatRepos, checkoutThreadForCwd, getActiveChatRepoCwd, isChatRepoCwd } from "./repos";
+
+export type {
+  CloudCreateInput,
+  CloudEnvironment,
+  CloudEnvironmentsAnswer,
+  CloudTaskRef,
+  CloudTaskSnapshot,
+  CloudTaskStatus,
+};
 import type { Transport } from "./rpc";
 import type { TerminalSession } from "./terminal";
 import type { WindowsState } from "./windows";
@@ -239,6 +256,9 @@ export const monitorStatus = () => send<MonitorChip>({ type: "monitor/status" })
 export const airgappedDefault = (level: "off" | "on") => send<string>({ type: "work/airgapped-default", level });
 export const contextMenu = (x: number, y: number, editable: boolean, selection: string) =>
   send<void>({ type: "context-menu", x, y, editable, selection });
+/** The application menu's names in the title row (TitleRow.tsx); the main process opens that menu there. */
+export type AppMenuName = "File" | "Edit" | "View" | "Help";
+export const appMenu = (name: AppMenuName, x: number, y: number) => send<void>({ type: "app/menu", name, x, y });
 /** One file in `git status`: index and work-tree letters ("." none, "?" untracked). */
 export interface GitFile {
   path: string;
@@ -596,6 +616,13 @@ export type { SshConnection };
 export const sshConnections = {
   list: () => send<SshConnection[] | null>({ type: "ssh/list" }),
   update: (alias: string, choice: "enabled" | "removed") => send<void>({ type: "ssh/update", alias, choice }),
+};
+
+/** Node-backed cloud execution environments and tasks (desktop/electron/src/cloud-tasks.ts). */
+export const cloud = {
+  environments: () => send<CloudEnvironmentsAnswer>({ type: "cloud/environments" }),
+  create: (input: CloudCreateInput) => send<CloudTaskSnapshot>({ type: "cloud/create", ...input }),
+  task: (task: CloudTaskRef) => send<CloudTaskSnapshot>({ type: "cloud/task", ...task }),
 };
 
 /** Settings › Notifications and Connections: the messenger bridges' or the paired devices' own status lines. */

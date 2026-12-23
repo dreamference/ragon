@@ -128,11 +128,13 @@ describe("the app's Ask action switch", () => {
 
   it("ships off, and the Ask box ships shown, as plain constants", async () => {
     const shipped = await vi.importActual<typeof import("./askSwitch")>("./askSwitch");
-    expect([shipped.ASK_ACTIONS_IN_APP, shipped.ASK_IN_APP]).toEqual([false, true]);
+    expect([shipped.ASK_ACTIONS_IN_APP, shipped.ASK_IN_APP, shipped.ASK_MODELS_CATALOGUE_IN_APP])
+      .toEqual([false, true, false]);
     const source = (await import("./askSwitch.ts?raw")).default as string;
     // No environment, storage, address or import can turn it on.
     expect(source.match(/^export .*$/gm)).toEqual([
-      "export const ASK_ACTIONS_IN_APP: boolean = false;", "export const ASK_IN_APP: boolean = true;"]);
+      "export const ASK_ACTIONS_IN_APP: boolean = false;", "export const ASK_IN_APP: boolean = true;",
+      "export const ASK_MODELS_CATALOGUE_IN_APP: boolean = false;"]);
     expect(source).not.toMatch(/import|process|localStorage|location/);
   });
 

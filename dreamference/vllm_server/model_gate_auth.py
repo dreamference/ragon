@@ -354,11 +354,25 @@ class ModelGateAuth:
             return False
         return isinstance(data, dict) and data.get("secondary") is True
 
-    async def lookup(self, bearer: str) -> dict[str, Any] | None:
+    @classmethod
+    def user_of(cls, body: dict[str, Any], claims: dict[str, Any] | None) -> dict[str, Any] | None:
+        """The user a userinfo answer names, with the placement group it was asked for, or None."""
+        subject = body.get("sub")
+        if not (isinstance(subject, str) and subject.strip() and subject.isprintable()):
+            return None
+        name = body.get("preferred_username") or body.get("email") or body.get("name")
+        user = {"name": str(name or subject), "sub": subject, "claims": claims}
+        group = body.get("placement_group")
+        if isinstance(group, str):
+            user["placement_group"] = group
+        return user
+
+    async def lookup(self, bearer: str, *, placement_group: bool = False) -> dict[str, Any] | None:
         """The live answer for a credential: its user, or None when invalid; cached 60 s.
 
         On a secondary the gate keeps nothing itself: a second 60 s here on top of the
         service's would let a revoked credential live up to two minutes (§7 says one).
+        Cloud submissions bypass the cache to read current group membership.
 
         Raises:
             OSError: The accounts service is unreachable and the credential is not cached.
@@ -369,7 +383,7 @@ class ModelGateAuth:
         if not keep:
             self.cache.clear()
         hit = self.cache.get(digest)
-        if hit is not None and now - hit[0] < CACHE_TTL_S:
+        if not placement_group and hit is not None and now - hit[0] < CACHE_TTL_S:
             return hit[1]
         claims: dict[str, Any] | None = None
         if not bearer.startswith(KEY_PREFIX):
@@ -379,16 +393,14 @@ class ModelGateAuth:
                 if keep:
                     self.remember(digest, now, None)
                 return None
-        status, body = await self.fetch("/oauth/userinfo", bearer)
+        path = "/oauth/userinfo?include=placement_group" if placement_group else "/oauth/userinfo"
+        status, body = await self.fetch(path, bearer)
         user: dict[str, Any] | None = None
         if status == HTTP_OK and isinstance(body, dict):
-            subject = body.get("sub")
-            if isinstance(subject, str) and subject.strip() and subject.isprintable():
-                name = body.get("preferred_username") or body.get("email") or body.get("name")
-                user = {"name": str(name or subject), "sub": subject, "claims": claims}
+            user = self.user_of(body, claims)
         elif status != HTTP_UNAUTHORIZED:
             raise OSError(f"accounts service answered {status}")
-        if keep:
+        if keep and not placement_group:
             self.remember(digest, now, user)
         return user
 
@@ -427,11 +439,15 @@ class ModelGateAuth:
         return await self.check_credential(bearer, headers)
 
     async def check_credential(
-        self, bearer: str, headers: list[tuple[bytes, bytes]]
+        self, bearer: str, headers: list[tuple[bytes, bytes]], *, placement_group: bool = False
     ) -> dict[str, Any]:
         """Decides a request that carries a credential."""
         try:
-            user = await self.lookup(bearer)
+            user = (
+                await self.lookup(bearer, placement_group=True)
+                if placement_group
+                else await self.lookup(bearer)
+            )
         except OSError:
             return self.refusal(401, UNREACHABLE_BODY)
         if user is None:
@@ -439,7 +455,10 @@ class ModelGateAuth:
         claims = user["claims"]
         if claims is not None and not self.headers_match(claims, headers):
             return self.refusal(401, INVALID_BODY)
-        return {"verdict": SERVE, "user": user["name"], "sub": user["sub"], "credentialed": True}
+        answer = {"verdict": SERVE, "user": user["name"], "sub": user["sub"], "credentialed": True}
+        if placement_group:
+            answer["placement_group"] = user.get("placement_group")
+        return answer
 
     @classmethod
     def refusal(cls, status: int, body: dict[str, Any]) -> dict[str, Any]:

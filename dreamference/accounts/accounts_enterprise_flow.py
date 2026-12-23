@@ -19,6 +19,7 @@ from collections.abc import Callable, Mapping
 from typing import Any, Final
 
 from dreamference.accounts.accounts_enterprise_assignment import MISSING, EnterpriseAssignment
+from dreamference.accounts.accounts_enterprise_enforcement import AccountsEnterpriseEnforcement
 from dreamference.accounts.accounts_enterprise_error import EnterpriseError
 from dreamference.accounts.accounts_enterprise_http import BUDGET_S, EnterpriseHttp
 from dreamference.accounts.accounts_enterprise_identity import EnterpriseIdentity
@@ -27,7 +28,7 @@ from dreamference.accounts.accounts_enterprise_limiter import (
     LIMIT_START,
     EnterpriseLimiter,
 )
-from dreamference.accounts.accounts_enterprise_provider import EnterpriseProvider
+from dreamference.accounts.accounts_enterprise_provider import PROVIDER_IO_SCOPE, EnterpriseProvider
 from dreamference.accounts.accounts_enterprise_refusal import EnterpriseRefusal
 from dreamference.accounts.accounts_enterprise_store import (
     MODE_OFF,
@@ -170,13 +171,16 @@ class AccountsEnterpriseFlow:
         Returns:
             dict[str, Any]: As `start`.
         """
+        endpoint = config["endpoints"]["authorization_endpoint"]
+        if self.airgapped():
+            EnterpriseHttp.require_local_destination(endpoint)
         challenge = (
             base64.urlsafe_b64encode(hashlib.sha256(made["verifier"].encode()).digest())
             .decode()
             .rstrip("=")
         )
         url = self.provider.authorization_url(
-            config["endpoints"]["authorization_endpoint"],
+            endpoint,
             config["client_id"],
             self.redirect_uri(config, self.state.accounts.primary_name),
             made["state"],
@@ -239,12 +243,7 @@ class AccountsEnterpriseFlow:
         ):
             raise EnterpriseError("wrong-browser", "This sign-in was started in another browser.")
         purpose = transaction["purpose"]
-        if purpose != PURPOSE_TEST:
-            self.require_on()
-            config = self.usable(SLOT_ACTIVE, transaction["revision"])
-        else:
-            slot = SLOT_STAGED if self.state.config(SLOT_STAGED) else SLOT_ACTIVE
-            config = self.usable(slot, transaction["revision"])
+        config = self._callback_config(purpose, transaction["revision"])
         if fields.get("error"):
             code = "cancelled" if fields["error"] == CANCELLED else "provider-error"
             raise EnterpriseError(code, "The provider did not complete the sign-in.")
@@ -254,6 +253,7 @@ class AccountsEnterpriseFlow:
             raise EnterpriseError("no-code", "The provider sent no code.")
         deadline = time.monotonic() + BUDGET_S
         secret = self.state.client_secret(config)
+        policy = self._provider_policy()
         tokens = self.provider.token_request(
             config,
             secret,
@@ -270,14 +270,16 @@ class AccountsEnterpriseFlow:
         )
         refresh = tokens.get("refresh_token")
         refresh = refresh if isinstance(refresh, str) and refresh else ""
+        assignment = self.assignment.setting()
         found = EnterpriseAssignment.judge(
-            self.assignment.setting(),
+            assignment,
             self.provider,
             config,
             claims,
             tokens.get("access_token"),
             deadline,
         )
+        self._check_provider_policy(purpose, config, assignment, policy)
         if purpose == PURPOSE_TEST:
             result = self.finish_test(config, secret, claims, refresh, deadline)
             result["identity"]["assignment"] = found
@@ -286,7 +288,35 @@ class AccountsEnterpriseFlow:
             raise EnterpriseError(
                 "unassigned", "This company account is not assigned to Ragon at the provider."
             )
-        return self.finish_signin(transaction, claims, refresh, handle)
+        return self.finish_signin(transaction, config, claims, refresh, handle)
+
+    def _callback_config(self, purpose: str, revision: int) -> dict[str, Any]:
+        if purpose != PURPOSE_TEST:
+            self.require_on()
+            return self.usable(SLOT_ACTIVE, revision)
+        slot = SLOT_STAGED if self.state.config(SLOT_STAGED) else SLOT_ACTIVE
+        return self.usable(slot, revision)
+
+    def _provider_policy(self) -> int | None:
+        if PROVIDER_IO_SCOPE.get() is None:
+            return None
+        return AccountsEnterpriseEnforcement.revision(self.state.accounts)
+
+    def _check_provider_policy(
+        self,
+        purpose: str,
+        config: dict[str, Any],
+        assignment: tuple[str, str] | None,
+        policy: int | None,
+    ) -> None:
+        if policy is None:
+            return
+        if (
+            config != self._callback_config(purpose, config["revision"])
+            or assignment != self.assignment.setting()
+            or policy != self._provider_policy()
+        ):
+            raise EnterpriseError("changed", "The company sign-in settings changed; start again.")
 
     def finish_test(
         self,
@@ -302,6 +332,8 @@ class AccountsEnterpriseFlow:
                 "no-refresh-token",
                 "The provider issued no refresh token: allow offline_access for this client.",
             )
+        assignment = self.assignment.setting()
+        policy = self._provider_policy()
         renewed = self.provider.token_request(
             config, secret, {"grant_type": "refresh_token", "refresh_token": refresh}, deadline
         )
@@ -314,6 +346,7 @@ class AccountsEnterpriseFlow:
             )
         if subject != claims["sub"]:
             raise EnterpriseError("subject-changed", "The refresh named another person.")
+        self._check_provider_policy(PURPOSE_TEST, config, assignment, policy)
         if not self.state.activate(config):
             raise EnterpriseError("changed", "The settings changed during the test; test again.")
         return {
@@ -326,6 +359,7 @@ class AccountsEnterpriseFlow:
     def finish_signin(
         self,
         transaction: dict[str, Any],
+        config: Mapping[str, Any],
         claims: dict[str, Any],
         refresh: str,
         handle: str,
