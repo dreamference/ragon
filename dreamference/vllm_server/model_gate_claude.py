@@ -139,6 +139,9 @@ JSON_SCHEMA: Final[str] = "json_schema"
 PDF_TYPE: Final[str] = "application/pdf"
 IMAGE_TYPES: Final[tuple[str, ...]] = ("image/jpeg", "image/png", "image/gif", "image/webp")
 IMAGE_URL: Final[str] = "image_url"
+BY_FILE: Final[str] = "file"
+BY_URL: Final[str] = "url"
+WEB: Final[tuple[str, ...]] = ("http://", "https://")
 # A piece of a turn on its way to the engine: text, or an image as the engine's own content part.
 Part = str | dict[str, Any]
 UNREAD_DOCUMENT: Final[str] = "[This document could not be read on this node.]"
@@ -885,10 +888,12 @@ class ModelGateClaude:
         if not isinstance(source, dict):
             raise ClaudeError(INVALID, f"{at}: Field required")
         kind = source.get("type")
-        if kind in ("url", "file"):
+        if kind == BY_FILE:
             raise ClaudeError(
-                INVALID, f"{at}: this node takes images as base64 data only, not by {kind}"
+                INVALID, f"{at}: this node takes images as base64 data or by url, not by file"
             )
+        if kind == BY_URL:
+            return cls.image_by_url(source.get("url"), at)
         if kind != BASE64:
             raise ClaudeError(INVALID, f"{at}.type: Input should be 'base64', 'url' or 'file'")
         media, data = source.get("media_type"), source.get("data")
@@ -902,6 +907,15 @@ class ModelGateClaude:
         if block.get("transformations"):
             notes.ignore("transformations")  # The engine scales an image itself.
         return {"type": IMAGE_URL, IMAGE_URL: {"url": f"data:{media};base64,{data}"}}
+
+    @classmethod
+    def image_by_url(cls, url: object, at: str) -> dict[str, Any]:
+        """An image given by URL, for the gate to fetch before the engine is asked (CL-21)."""
+        if not isinstance(url, str) or not url:
+            raise ClaudeError(INVALID, f"{at}.url.url: Field required")
+        if not url.lower().startswith(WEB):
+            raise ClaudeError(INVALID, f"{at}.url.url: Only http and https URLs are supported")
+        return {"type": IMAGE_URL, IMAGE_URL: {"url": url}}
 
     @classmethod
     def text(cls, block: dict[str, Any], where: str) -> str:

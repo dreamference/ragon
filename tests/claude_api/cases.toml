@@ -387,9 +387,9 @@ scope = "(messages|count_tokens)"
 kind = "body"
 case = 'messages\.<(?P<turn>User|Assistant)MessageParam>\.content\.<(Request)?Document(Block|BlockParam)>\.source\.<ContentBlockSource>\.content\.<ImageBlockParam>\.source\.<URLImageSource>(\..*)?'
 target = "partly"
-expect = ["refused"]
-block = '{"type": "document", "source": {"type": "content", "content": [{"type": "image", "source": {"type": "url", "url": "https://example.com/a.png"}}]}}'
-says = "takes images as base64 data only, not by url"
+expect = ["served", "mapped"]
+block = '{"type": "document", "source": {"type": "content", "content": [{"type": "image", "source": {"type": "url", "url": "http://example.com/a.png"}}]}}'
+name = "document"
 
 [[rule]]
 scope = "(messages|count_tokens)"
@@ -398,7 +398,7 @@ case = 'messages\.<(?P<turn>User|Assistant)MessageParam>\.content\.<(Request)?Do
 target = "not supported"
 expect = ["refused"]
 block = '{"type": "document", "source": {"type": "content", "content": [{"type": "image", "source": {"type": "file", "file_id": "f"}}]}}'
-says = "takes images as base64 data only, not by file"
+says = "takes images as base64 data or by url, not by file"
 
 [[rule]]
 scope = "(messages|count_tokens)"
@@ -493,9 +493,8 @@ scope = "(messages|count_tokens)"
 kind = "body"
 case = 'messages\.<(?P<turn>User)MessageParam>\.content\.<ImageBlockParam>\.source\.<URLImageSource>(\..*)?'
 target = "partly"
-expect = ["refused"]
-block = '{"type": "image", "source": {"type": "url", "url": "https://example.com/a.png"}}'
-says = "takes images as base64 data only, not by url"
+expect = ["served"]
+block = '{"type": "image", "source": {"type": "url", "url": "http://example.com/a.png"}}'
 
 [[rule]]
 scope = "(messages|count_tokens)"
@@ -504,7 +503,7 @@ case = 'messages\.<(?P<turn>User)MessageParam>\.content\.<ImageBlockParam>\.sour
 target = "not supported"
 expect = ["refused"]
 block = '{"type": "image", "source": {"type": "file", "file_id": "f"}}'
-says = "takes images as base64 data only, not by file"
+says = "takes images as base64 data or by url, not by file"
 
 [[rule]]
 scope = "(messages|count_tokens)"

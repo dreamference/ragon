@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).parent / "fixtures"))
+from picture_web import PictureWeb, level_off
 from recorded_engine import MODEL, REPLY, WINDOW, chunks, completion
 from test_model_gate_claude import Gate
 
@@ -38,6 +39,7 @@ CALL = {
     ]
 }
 PIXEL = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg=="
+PICTURE = "http://pictures.example/a.png"
 TYPESCRIPT = Path(__file__).parent / "vendor_sdks"
 
 
@@ -231,7 +233,7 @@ def the_images_arrived(gate):
     }
 
 
-def test_the_anthropic_python_sdk_sends_images(gate):
+def test_the_anthropic_python_sdk_sends_images(gate, web):
     anthropic = sdk("anthropic")
     client = anthropic.Anthropic(
         base_url=f"http://127.0.0.1:{gate.port}", api_key=KEY, max_retries=0, timeout=20
@@ -254,7 +256,12 @@ def test_the_anthropic_python_sdk_sends_images(gate):
     assert client.messages.create(messages=turns, **asked).content[0].text == REPLY
     the_images_arrived(gate)
     assert client.models.retrieve(MODEL).capabilities.image_input.supported is True
-    source["media_type"] = "image/tiff"
+    source.clear()
+    source.update({"type": "url", "url": PICTURE})
+    assert client.messages.create(messages=turns, **asked).content[0].text == REPLY
+    the_images_arrived(gate)
+    source.clear()
+    source.update({"type": "base64", "media_type": "image/tiff", "data": PIXEL})
     with pytest.raises(anthropic.BadRequestError) as error:
         client.messages.create(messages=turns, **asked)
     assert error.value.body["error"]["type"] == "invalid_request_error"
@@ -323,3 +330,17 @@ def test_the_anthropic_typescript_sdk_sends_images(gate):
     assert read["text"] == REPLY
     the_images_arrived(gate)
     assert read["refused"] == {"typed": True, "status": 400}
+
+
+@pytest.fixture
+def web(gate, monkeypatch):
+    gate.service.auth.fetch = level_off
+    running = PictureWeb().start(monkeypatch)
+    yield running
+    running.stop()
+
+
+def test_the_anthropic_typescript_sdk_sends_images_by_url(gate, web):
+    assert typescript(gate, "images.mjs", "", PICTURE)["text"] == REPLY
+    the_images_arrived(gate)
+    assert web.seen == [("pictures.example", "/a.png")]

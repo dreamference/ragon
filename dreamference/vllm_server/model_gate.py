@@ -121,6 +121,7 @@ CLAUDE_SOURCES: Final[tuple[Path, ...]] = tuple(
         "model_gate_claude.py",
         "model_gate_claude_access.py",
         "model_gate_claude_betas.py",
+        "model_gate_claude_images.py",
         "model_gate_claude_keys.py",
         "model_gate_claude_route.py",
         "model_gate_claude_stream.py",

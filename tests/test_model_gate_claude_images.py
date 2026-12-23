@@ -94,7 +94,10 @@ def test_an_image_inside_a_document_stays_in_its_place(gate):
         (image(data=7), "data: Field required"),
         ({"type": "image"}, "image.source: Field required"),
         (image(type="other"), "Input should be 'base64', 'url' or 'file'"),
-        ({"type": "image", "source": {"type": "url", "url": "http://x/a.png"}}, "not by url"),
+        (
+            {"type": "image", "source": {"type": "url", "url": "ftp://x/a.png"}},
+            "Only http and https",
+        ),
         ({"type": "image", "source": {"type": "file", "file_id": "f"}}, "not by file"),
     ],
 )

@@ -1,11 +1,13 @@
 // The Anthropic TypeScript SDK against a gate: an image in a turn and one in a tool result.
-// Usage: node images.mjs BASE_URL KEY MODEL PNG_BASE64; prints one JSON object of what the SDK read.
+// With an image's URL, that is the source. Usage: node images.mjs BASE_URL KEY MODEL PNG_BASE64 [URL];
+// prints one JSON object of what the SDK read.
 import Anthropic, { BadRequestError } from "@anthropic-ai/sdk";
 
-const [baseURL, apiKey, model, data] = process.argv.slice(2);
+const [baseURL, apiKey, model, data, url] = process.argv.slice(2);
 const client = new Anthropic({ baseURL, apiKey, maxRetries: 0 });
 const turns = (media_type) => {
-  const image = { type: "image", source: { type: "base64", media_type, data } };
+  const source = url ? { type: "url", url } : { type: "base64", media_type, data };
+  const image = { type: "image", source };
   const shown = [{ type: "text", text: "The screen:" }, image];
   return [
     { role: "user", content: [image, { type: "text", text: "What is this?" }] },
@@ -18,7 +20,7 @@ const send = (media) => client.messages.create({ model, max_tokens: 64, tools, m
 
 let refused = null;
 try {
-  await send("image/tiff");
+  if (!url) await send("image/tiff");
 } catch (error) {
   refused = { typed: error instanceof BadRequestError, status: error.status };
 }

@@ -1361,6 +1361,8 @@
 /tests/test_model_gate_claude_stream.py          @dreamference/nodes @dreamference/models
 /tests/test_model_gate_claude_tools.py           @dreamference/nodes @dreamference/models
 /tests/test_model_gate_claude_images.py          @dreamference/nodes @dreamference/models
+/tests/test_model_gate_claude_image_urls.py      @dreamference/nodes @dreamference/models
+/tests/fixtures/picture_web.py                   @dreamference/nodes @dreamference/models
 /tests/test_model_gate_claude_thinking.py        @dreamference/nodes @dreamference/models
 /tests/test_model_gate_claude_access.py          @dreamference/nodes @dreamference/models
 /tests/test_model_gate_openai.py                 @dreamference/nodes @dreamference/models
