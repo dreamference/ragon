@@ -1523,13 +1523,22 @@ class NodePairing:
         Raises:
             OSError: Local cleanup could not finish; the record remains available for retry.
         """
+        from dreamference.node.node_certificate import NodeCertificate
+
         node_id = record["node"]
         if ask_node and record.get(UNPAIR_CONFIRMED) is not True:
+            # Before `unpair`: afterwards the node takes no request from here.
+            withdrawn = NodeCertificate.withdraw(record)
             if cls.run(record, "unpair").returncode != 0:
                 return (
                     f"⚠️  {record['name']} did not confirm removal of the locked SSH key. "
                     "The pairing was kept. Retry when the node is reachable, after checking authorized_keys."
                     f"{cls.local_only_guidance(record['name'])}"
+                )
+            if not withdrawn:
+                sys.stderr.write(
+                    f"⚠️  {record['name']} may still keep its report port open for this machine; to "
+                    "close it, delete ~/.local/share/dreamference/cluster-tls/node.pem there.\n"
                 )
             # Once revoked, the key cannot authenticate another cleanup request.
             cls._save({**record, UNPAIR_CONFIRMED: True})

@@ -58,6 +58,59 @@ def _leading(body: Mapping[str, object]) -> bytes:
     return "\x00".join(out).encode("utf-8")[:LEADING_BYTES]
 
 
+def _session(
+    headers: Mapping[str, str], body: Mapping[str, object], response_keys: Mapping[str, str] | None
+) -> str:
+    """The first field that names the session, with its name; empty when none does."""
+    lower = {str(k).lower(): v for k, v in headers.items()}
+
+    def header(name: str) -> str:
+        value = lower.get(name)
+        return value.strip() if isinstance(value, str) else ""
+
+    def field(name: str) -> str:
+        value = body.get(name)
+        return value.strip() if isinstance(value, str) else ""
+
+    previous = field("previous_response_id")
+    known = (response_keys or {}).get(previous, "") if previous else ""
+    session = header("session-id") or header("session_id")
+    if header("thread-id"):
+        return "thread-id:" + header("thread-id")
+    if session:
+        return "session_id:" + session
+    if field("prompt_cache_key"):
+        return "prompt_cache_key:" + field("prompt_cache_key")
+    if previous:
+        return known or "previous_response_id:" + previous
+    if header("x-ragon-session"):
+        return "x-ragon-session:" + header("x-ragon-session")
+    return ""
+
+
+def _digest(user: str, source: str) -> str:
+    return hashlib.sha256(f"{user}\x00{source}".encode()).hexdigest()
+
+
+def named_session_key(
+    headers: Mapping[str, str], body: Mapping[str, object], user: str
+) -> str | None:
+    """Derive the session key of a request that names its session; None when it does not.
+
+    The placement policy takes this one: a request without a session id has no home (A65).
+
+    Args:
+        headers: Request headers (names matched case-insensitively).
+        body: The parsed JSON body.
+        user: The user id the key is scoped by.
+
+    Returns:
+        `session_key`'s answer, or None where that would be a hash of the leading messages.
+    """
+    source = _session(headers, body, None)
+    return _digest(user, source) if source else None
+
+
 def session_key(
     headers: Mapping[str, str],
     body: Mapping[str, object],
@@ -76,33 +129,8 @@ def session_key(
     Returns:
         A hex digest, stable for requests sharing a cached prefix.
     """
-    lower = {str(k).lower(): v for k, v in headers.items()}
-
-    def header(name: str) -> str:
-        value = lower.get(name)
-        return value.strip() if isinstance(value, str) else ""
-
-    def field(name: str) -> str:
-        value = body.get(name)
-        return value.strip() if isinstance(value, str) else ""
-
-    previous = field("previous_response_id")
-    known = (response_keys or {}).get(previous, "") if previous else ""
-    session = header("session-id") or header("session_id")
-    if header("thread-id"):
-        source = "thread-id:" + header("thread-id")
-    elif session:
-        source = "session_id:" + session
-    elif field("prompt_cache_key"):
-        source = "prompt_cache_key:" + field("prompt_cache_key")
-    elif previous:
-        source = known if known else "previous_response_id:" + previous
-    elif header("x-ragon-session"):
-        source = "x-ragon-session:" + header("x-ragon-session")
-    else:
-        source = "leading:" + _leading(body).decode("utf-8", "replace")
-    material = f"{user}\x00{source}".encode()
-    return hashlib.sha256(material).hexdigest()
+    source = _session(headers, body, response_keys)
+    return _digest(user, source or "leading:" + _leading(body).decode("utf-8", "replace"))
 
 
 def session_group(headers: Mapping[str, str], user: str) -> str | None:

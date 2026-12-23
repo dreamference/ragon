@@ -9,6 +9,7 @@ from dreamference.node.group_endpoint.placement import HOME, LEAST_LOADED, PRIMA
 from dreamference.node.group_endpoint.placement_request import BACKGROUND
 from dreamference.node.group_endpoint.placement_step import PlacementStep
 from dreamference.node.group_endpoint.sent_request import SentRequest
+from dreamference.node.group_endpoint.sticky_table import StickyTable
 
 
 class Door:
@@ -261,6 +262,32 @@ def test_the_longest_wait_ends_with_an_expiry_and_a_cancel_leaves_the_queue() ->
     assert door.policy.next_timer() is None
 
 
+def test_a_repetition_after_the_longest_wait_goes_at_once_or_expires_at_once() -> None:
+    door = Door(a=1, b=1)
+    first, _ = door.policy.arrive("u", "s", 1)
+    again, step = door.policy.arrive("u", "s", 1, waited_out=True)
+    assert step.expired == ()
+    assert [(one.request_id, one.node_id) for one in step.sent] == [(again, "b")], "not its home"
+    third, step = door.policy.arrive("u", "s", 1, waited_out=True)
+    assert step == PlacementStep(expired=(third,))
+    assert (door.policy.position(third), door.policy.next_timer()) == (None, None)
+    assert door.policy.end(first) == PlacementStep()
+
+
+def test_a_repetition_whose_node_fails_does_not_wait_a_second_time() -> None:
+    door = Door(a=1, b=1)
+    first, *_ = door.send()
+    again, step = door.policy.arrive("u", "s", 1, waited_out=True)
+    assert [one.request_id for one in step.sent] == [again]
+    assert door.policy.retry(again) == PlacementStep(expired=(again,)), "the other node is full"
+    assert door.policy.position(again) is None
+    assert door.policy.end(again) == PlacementStep()
+    door.policy.end(first)
+    again, step = door.policy.arrive("u", "s", 1, waited_out=True)
+    failed = step.sent[0].node_id
+    assert [one.node_id for one in door.policy.retry(again).sent] == [{"a": "b", "b": "a"}[failed]]
+
+
 def test_a_second_end_does_not_free_a_second_seat() -> None:
     door = Door(a=2)
     first, *_ = door.send()
@@ -280,3 +307,50 @@ def test_wrong_values_are_refused_and_change_nothing() -> None:
     with pytest.raises(ValueError, match="at least 1"):
         door.policy.set_user_sessions(0)
     assert door.send()[1] == "a"
+
+
+def test_one_off_sessions_do_not_pile_up_and_a_running_one_keeps_its_home() -> None:
+    door = Door(a=9)
+    door.policy._table = StickyTable(max_entries=3)
+    door.send(session="long")
+    for number in range(50):
+        door.policy.end(door.send(session=f"once-{number}")[0])
+    assert len(door.policy._table) == 3
+    door.ready("b", 9)
+    assert door.send(session="long")[1:] == ("a", HOME)
+    assert door.send(session="once-49")[1:] == ("a", HOME)
+    assert door.send(session="once-0")[1:] == ("b", LEAST_LOADED)
+
+
+def test_the_longest_request_that_any_node_takes() -> None:
+    door = Door()
+    assert door.policy.largest() is None
+    door.ready("a", 1, max_length=10)
+    door.ready("b", 0, max_length=20)
+    assert door.policy.largest() == 20
+    door.policy.node_out("b")
+    assert door.policy.largest() == 10
+
+
+def test_a_waiting_request_knows_whether_a_node_is_left_for_it() -> None:
+    door = Door(a=1)
+    door.ready("short", 1, max_length=5)
+    request_id, *_ = door.send(length=6)
+    assert door.policy.retry(request_id) == PlacementStep()
+    assert not door.policy.has_node(request_id)  # a failed it, and it is too long for the other
+    door.ready("b", 0)
+    assert door.policy.has_node(request_id)  # it only waits for a seat
+    door.policy.end(request_id)
+    assert not door.policy.has_node(request_id)
+
+
+def test_a_waiting_request_can_be_measured_again() -> None:
+    door = Door(a=1)
+    first, *_ = door.send()
+    door.ready("b", 1, max_length=5)
+    second = door.ask(length=6)
+    assert door.policy.waiting() == (second,)
+    assert door.policy.measured(second, 6) == PlacementStep()
+    assert [sent.node_id for sent in door.policy.measured(second, 5).sent] == ["b"]
+    assert door.policy.waiting() == ()
+    assert door.policy.measured(first, 99) == PlacementStep(), "it runs"

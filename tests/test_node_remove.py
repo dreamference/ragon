@@ -15,6 +15,7 @@ from dreamference.accounts.accounts_forgejo_client import AccountsForgejoClient
 from dreamference.accounts.accounts_store import AccountsStore
 from dreamference.node import node_pairing
 from dreamference.node.node_browser import NodeBrowser
+from dreamference.node.node_certificate import NodeCertificate
 from dreamference.node.node_pairing import NodePairing
 from dreamference.node.node_remove import NodeRemove
 from dreamference.node.node_serve import NodeServe
@@ -364,6 +365,30 @@ def test_retry_revokes_only_the_departing_legacy_key(store, monkeypatch, tmp_pat
     assert requests == ["unpair", "unpair"]
     assert not record_path.exists() and NodePairing.known_hosts().read_text() == ""
     assert not can_authenticate(first) and can_authenticate(other)
+
+
+@pytest.mark.parametrize(("node_answers", "removed"), [(True, True), (False, False)])
+def test_detach_closes_the_report_port_before_the_key_goes(
+    paired, store, monkeypatch, capsys, node_answers, removed
+):
+    """A port that may stay open is a warning beside the answer, never a reason to keep a node."""
+    code = 0 if node_answers else 255
+
+    def run(cls, rec, request, **kw):
+        paired.append(request)
+        return subprocess.CompletedProcess([], code, "", "")
+
+    monkeypatch.setattr(NodePairing, "run", classmethod(run))
+    monkeypatch.setattr(
+        NodeCertificate, "withdraw", classmethod(lambda cls, record: bool(paired.append("port")))
+    )
+    result = NodeRemove.remove("spark-2", store)
+    assert paired == ["port", "unpair"]
+    assert result["removed"] is removed
+    assert NodePairing.record_path(NODE_ID).exists() is not removed
+    said = capsys.readouterr()
+    assert said.out == "", "the answer is data for the web layer"
+    assert ("may still keep its report port open" in said.err) is removed
 
 
 def test_retry_after_confirmed_unpair_finishes_local_cleanup_without_ssh(
