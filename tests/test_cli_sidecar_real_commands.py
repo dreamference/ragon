@@ -87,8 +87,9 @@ class _SpeechServer:
     model that is there.
     """
 
-    def __init__(self, monkeypatch, hub=True, models=()):
+    def __init__(self, monkeypatch, hub=True, models=(), stalls=False):
         self.models, self.fetches, self.fetched = list(models), [], threading.Event()
+        self.closing = threading.Event()
         node = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -105,6 +106,9 @@ class _SpeechServer:
             def do_POST(self):
                 model = self.path.removeprefix("/v1/models/")
                 node.fetches.append(model)
+                if stalls:
+                    node.closing.wait(60)
+                    return
                 if hub:
                     node.models.append(model)
                 self._answer(200 if hub else 500, b"")
@@ -131,6 +135,7 @@ class _SpeechServer:
         self.timers.append(timer)
 
     def close(self):
+        self.closing.set()
         if self.timers:
             self.server.shutdown()
         self.server.server_close()
@@ -183,6 +188,7 @@ def test_voice_start_without_the_internet_is_fine_when_the_model_is_there(speech
     server = speech_server(hub=False, models=[STT_MODEL])
     server.listen()
     assert Cli._run_voice("start") == 0
+    assert server.fetches == []
 
 
 def test_the_background_start_returns_at_once_and_the_model_still_arrives(speech_server):
@@ -194,12 +200,43 @@ def test_the_background_start_returns_at_once_and_the_model_still_arrives(speech
     assert server.models == [STT_MODEL]
 
 
+def test_the_background_start_without_the_internet_fetches_no_model_that_is_there(
+    docker, speech_server
+):
+    server = speech_server(hub=False, models=[STT_MODEL])
+    server.listen(after=1)
+    assert SpeechSidecar.start(wait_for_model=False) is True
+    assert docker.detached_exit() == 0
+    assert server.fetches == []
+
+
+def test_the_background_start_asks_only_once_for_a_model_that_cannot_be_fetched(
+    docker, speech_server
+):
+    server = speech_server(hub=False)
+    server.listen()
+    assert SpeechSidecar.start(wait_for_model=False) is True
+    assert docker.detached_exit() != 0
+    assert server.fetches == [STT_MODEL]
+
+
+def test_the_background_fetch_ends_when_the_model_hub_stalls(docker, speech_server, monkeypatch):
+    monkeypatch.setattr(speech_module, "STT_FETCH_LIMIT_S", 1)
+    server = speech_server(stalls=True)
+    server.listen()
+    assert SpeechSidecar.start(wait_for_model=False) is True
+    assert docker.detached_exit() == 28  # curl's code for a time limit
+    assert server.fetches == [STT_MODEL]
+
+
 def test_the_background_start_does_not_fail_on_a_server_that_never_listens(
-    speech_server, monkeypatch
+    docker, speech_server, monkeypatch
 ):
     monkeypatch.setattr(speech_module, "STT_LISTEN_LIMIT_S", 1)
-    speech_server()
+    server = speech_server()
     assert SpeechSidecar.start(wait_for_model=False) is True
+    assert docker.detached_exit() != 0
+    assert server.fetches == []
 
 
 class _Health(http.server.BaseHTTPRequestHandler):
