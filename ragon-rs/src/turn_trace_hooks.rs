@@ -27,8 +27,12 @@ impl std::fmt::Debug for Hooks {
 /// Registered before the loop guard, so that it sees what the server sent and not what the guard made
 /// of it. Called from `airgapped::install`, which every thread's registry already calls.
 pub(crate) fn install<C: Sync>(registry: &mut ExtensionRegistryBuilder<C>) {
-    registry.model_request_contributor(Arc::new(Hooks(&TRACER)));
-    registry.tool_lifecycle_contributor(Arc::new(Hooks(&TRACER)));
+    install_on(registry, &TRACER);
+}
+
+pub(crate) fn install_on<C: Sync>(registry: &mut ExtensionRegistryBuilder<C>, tracer: &'static Tracer) {
+    registry.model_request_contributor(Arc::new(Hooks(tracer)));
+    registry.tool_lifecycle_contributor(Arc::new(Hooks(tracer)));
 }
 
 /// One attempt at a model answer; dropped unanswered, it leaves the reason to what follows.
