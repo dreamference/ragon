@@ -17,6 +17,15 @@ from dreamference.vllm_server import model_gate_cloud as mgc
 from dreamference.vllm_server.model_gate import ModelGate
 from dreamference.vllm_server.model_gate_cloud import CloudTasks
 
+
+@pytest.fixture(autouse=True)
+def missing(monkeypatch):
+    """What this machine lacks for cloud tasks; the real trial is tests/test_cloud_task_real.py."""
+    found = []
+    monkeypatch.setattr(cloud_actions.cloud_task_check, "problems", lambda _state: list(found))
+    return found
+
+
 REPO = "https://forge.example/acme/app.git"
 
 
@@ -170,6 +179,23 @@ def test_cli_cloud_on_reports_a_timer_that_did_not_start(tmp_path, monkeypatch, 
     assert exc.value.code == 1 and doc["ok"] is False and doc["consumer_timer"] == "failed"
     assert doc["enabled"] is False and "stay off" in doc["error"]
     assert cloud_actions.cloud_status()[1]["enabled"] is False
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="cloud tasks run on Linux")
+def test_cli_cloud_on_refuses_and_names_what_is_missing(tmp_path, monkeypatch, capsys, missing):
+    monkeypatch.setattr(model_gate, "GATE_DIR", tmp_path / "gate")
+    calls = _record_systemctl(monkeypatch, tmp_path / "units")
+    missing.append("Not installed: podman. Install podman.")
+    with pytest.raises(SystemExit) as exc:
+        DreamferenceCLIController.run_cli(["cloud", "on", "--json"])
+    doc = json.loads(capsys.readouterr().out)
+    assert exc.value.code == 1 and doc["ok"] is False and doc["missing"] == missing
+    assert missing[0] in doc["error"]
+    assert calls == [] and not (tmp_path / "gate").exists()  # nothing was switched
+    status = cloud_actions.cloud_status()[1]
+    assert status["enabled"] is False and status["missing"] == missing
+    missing.clear()
+    assert cloud_actions.turn_on()[0] == 0 and cloud_actions.cloud_status()[1]["missing"] == []
 
 
 def test_cli_controller_cloud_commands_and_symlink_refusal(tmp_path, monkeypatch, capsys):

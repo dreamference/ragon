@@ -83,6 +83,7 @@ _CLOUD_ON: Final[str] = "on"
 _CLOUD_OFF: Final[str] = "off"
 _CLOUD_STATUS: Final[str] = "status"
 _CLOUD_TICK: Final[str] = "tick"
+_CLOUD_IMAGE: Final[str] = "image"
 _CLOUD_ENVS: Final[str] = "environments"
 _CLOUD_ADD: Final[str] = "add"
 _CLOUD_LIST: Final[str] = "list"
@@ -3693,7 +3694,7 @@ class DreamferenceCLIController:
         cls,
         subparsers: "argparse._SubParsersAction[argparse.ArgumentParser]",
     ) -> argparse.ArgumentParser:
-        """Add `ragon-admin cloud` subcommands (`on`, `off`, `status`, `tick`, `environments`).
+        """Add `ragon-admin cloud` subcommands (`on`, `off`, `status`, `image`, `tick`, ...).
 
         Args:
             subparsers: Top-level subparsers action.
@@ -3714,6 +3715,9 @@ class DreamferenceCLIController:
         ):
             sub = subs.add_parser(verb, help=desc)
             sub.add_argument("--json", action="store_true", help="Emit JSON output")
+        image_p = subs.add_parser(_CLOUD_IMAGE, help="Build the image cloud tasks run in")
+        image_p.add_argument("--base", default=None, help="Base image instead of Ubuntu 24.04")
+        image_p.add_argument("--json", action="store_true", help="Emit JSON output")
         env_parser = subs.add_parser(_CLOUD_ENVS, help="Manage primary cloud-task environments")
         env_subs = env_parser.add_subparsers(dest="cloud_env_command")
         add_p = env_subs.add_parser(_CLOUD_ADD, help="Register a named git repository environment")
@@ -3737,7 +3741,11 @@ class DreamferenceCLIController:
 
         verb = getattr(args, "cloud_command", None) or ""
         if verb in (_CLOUD_ON, _CLOUD_OFF):
-            code, doc = cloud_actions.set_cloud_enabled(verb == _CLOUD_ON)
+            code, doc = (
+                cloud_actions.turn_on()
+                if verb == _CLOUD_ON
+                else cloud_actions.set_cloud_enabled(False)
+            )
             if code == 0:
                 timer = cloud_actions.ConsumerTimer.switch(verb == _CLOUD_ON)
                 doc["consumer_timer"] = timer
@@ -3752,12 +3760,14 @@ class DreamferenceCLIController:
                     )
         elif verb == _CLOUD_STATUS:
             code, doc = cloud_actions.cloud_status()
+        elif verb == _CLOUD_IMAGE:
+            code, doc = cloud_actions.build_image(args.base)
         elif verb == _CLOUD_TICK:
             code, doc = cloud_actions.consumer_tick()
         elif verb == _CLOUD_ENVS:
             code, doc = cls._run_cloud_env_cli(args)
         else:
-            print("usage: ragon-admin cloud {on,off,status,tick,environments}")
+            print("usage: ragon-admin cloud {on,off,status,image,tick,environments}")
             return 2
         if getattr(args, "json", False):
             print(json.dumps(doc))

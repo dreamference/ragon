@@ -1988,6 +1988,15 @@ Claim waiting spooled jobs and retry held reports once.
 |---|---|
 | `--json` | Emit JSON output. |
 
+#### `ragon-admin cloud image`
+
+Build the image cloud tasks run in.
+
+| Option | Description |
+|---|---|
+| `--base` | Base image instead of Ubuntu 24.04. |
+| `--json` | Emit JSON output. |
+
 #### `ragon-admin cloud environments`
 
 Manage primary cloud-task environments.

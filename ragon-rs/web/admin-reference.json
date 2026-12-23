@@ -19621,6 +19621,23 @@
    "action": null
   },
   {
+   "path": "cloud image",
+   "help": "Build the image cloud tasks run in",
+   "options": [
+    {
+     "name": "--base",
+     "dest": "base",
+     "help": "Base image instead of Ubuntu 24.04"
+    },
+    {
+     "name": "--json",
+     "dest": "json",
+     "help": "Emit JSON output"
+    }
+   ],
+   "action": null
+  },
+  {
    "path": "cloud environments",
    "help": "Manage primary cloud-task environments",
    "options": [],
