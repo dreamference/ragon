@@ -367,7 +367,7 @@ async fn a_node_with_the_clusters_certificate_refuses_every_other_machine_signed
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "no page is served: {body}");
     assert!(body.contains("node-7c1e0c7a"), "{body}");
     assert_eq!(call("GET", "/", "192.0.2.9", &signed_in).await.0, StatusCode::FORBIDDEN, "a program that asks for the page");
-    for (method, path) in [("GET", "/healthz"), ("GET", "/ws/answers"), ("GET", "/api/airgapped"), ("POST", "/login")] {
+    for (method, path) in [("GET", "/healthz"), ("GET", "/ws/answers"), ("GET", "/api/airgapped"), ("POST", "/login"), ("GET", "/oauth/token"), ("POST", "/oauth/authorize")] {
         assert_eq!(call(method, path, "192.0.2.9", &browser).await.0, StatusCode::FORBIDDEN, "{method} {path} is no page");
     }
     // The public page's front may still be up: the internet learns nothing about the cluster.
@@ -407,8 +407,10 @@ fn a_real_node_sends_browsers_to_the_primary_and_refuses_programs() {
     pair(&later.home);
 
     for node in [&node, &later] {
-        let page = request_with(node.port, "GET", "/files", &format!("Accept: {PAGE}\r\n"));
-        assert_eq!((page.status, page.header("location")), (307, Some(format!("{primary_url}/files").as_str())), "{}", page.body);
+        for path in ["/files", "/login", "/device", "/oauth/authorize"] {
+            let page = request_with(node.port, "GET", path, &format!("Accept: {PAGE}\r\n"));
+            assert_eq!((page.status, page.header("location")), (307, Some(format!("{primary_url}{path}").as_str())), "{path}: {}", page.body);
+        }
         for (method, path) in CALLS {
             let answer = request_with(node.port, method, path, "X-Forwarded-For: 192.0.2.9\r\n");
             assert_eq!(answer.status, 403, "{method} {path}: {}", answer.body);

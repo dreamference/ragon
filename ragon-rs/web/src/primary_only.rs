@@ -234,6 +234,8 @@ fn asks_for_a_page(request: &Request<Body>) -> bool {
     let path = request.uri().path();
     let html = request.headers().get_all(header::ACCEPT).iter().any(|value| value.to_str().is_ok_and(|text| text.contains("text/html")));
     let program = path == "/healthz" || path == "/ws" || ["/ws/", "/api/", "/ragon/", "/oauth/"].iter().any(|api| path.starts_with(api));
+    // The one page among them: the sign-in page a program opens in the browser.
+    let program = program && path != "/oauth/authorize";
     html && !program && matches!(*request.method(), Method::GET | Method::HEAD)
 }
 
