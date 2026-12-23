@@ -34,6 +34,10 @@ on:
         description: "Sign and notarise with the Developer ID when the release environment has the Apple secrets"
         type: boolean
         default: false
+    outputs:
+      staged:
+        description: "Whether the pinned engine was staged instead of built in this run"
+        value: ${{ jobs.pin.outputs.staged }}
 
 permissions:
   contents: read
