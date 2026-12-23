@@ -614,6 +614,40 @@ async fn a_browser_question_nobody_answers_is_refused_and_so_is_one_too_many() {
     assert_eq!(*rig.log.responses.lock().unwrap(), vec![(json!(32), json!({ "action": "decline" }))], "32 wait, the next is refused");
 }
 
+/// Without the browser's own expiry the phone could say yes to a question nobody waits for.
+#[tokio::test]
+async fn a_browser_question_without_a_live_deadline_is_refused_and_the_phone_is_told() {
+    let (mut rig, _marks) = browser_rig("browser-deadline", true);
+    rig.inbound.send(text(CHAT, "look it up")).unwrap();
+    settle().await;
+    let mut absent = browser_asks(&["deny", "once"], "deny");
+    absent.as_object_mut().unwrap().remove("_meta");
+    let mut expired = browser_asks(&["deny", "once"], "deny");
+    expired["_meta"]["ragonApprovalExpiresAtMs"] = json!(1);
+    for (id, params) in [(81, absent), (82, expired)] {
+        rig.events.send(json!({ "id": id, "method": "mcpServer/elicitation/request", "params": params })).unwrap();
+    }
+    settle().await;
+    assert_eq!(
+        *rig.log.responses.lock().unwrap(),
+        vec![(json!(81), json!({ "action": "decline" })), (json!(82), json!({ "action": "decline" }))]
+    );
+    let mut told = Vec::new();
+    while let Ok(out) = rig.telegram.try_recv() {
+        assert!(!matches!(out, Outbound::Approval { .. }), "{out:?}");
+        if let Outbound::Notice { text, .. } = out {
+            told.push(text);
+        }
+    }
+    assert_eq!(
+        told,
+        [
+            "Ragon's browser did not provide an approval deadline, so the question was refused.",
+            "Ragon's browser question expired before it could be shown."
+        ]
+    );
+}
+
 /// The app-server refuses every question of a chat at `never`. In one that asks for the browser's
 /// sake alone the bridge refuses the rest: nobody else is there to answer.
 #[tokio::test]
