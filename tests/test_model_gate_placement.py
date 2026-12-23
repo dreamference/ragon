@@ -1978,3 +1978,6 @@ def test_a_capacity_no_node_can_have_makes_the_file_unusable():
     base = {"node_id": "P", "role": "primary"}
     assert mgp.GatePlacement.parse({**base, "capacity": mgp.MAX_COUNT}) is not None
     assert mgp.GatePlacement.parse({**base, "capacity": mgp.MAX_COUNT + 1}) is None
+    # The file Admin writes for a rule names no capacity: no session limit, and still usable.
+    rules_only = mgp.GatePlacement.parse({**base, mgp.GENERATED_KEY: mgp.GENERATED_BY})
+    assert rules_only is not None and rules_only.capacity == mgp.MAX_COUNT
