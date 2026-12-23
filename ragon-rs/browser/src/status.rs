@@ -152,6 +152,8 @@ pub struct Inputs {
     pub managed_setting: BrowserSetting,
     /// `/airgapped on` (read through the fail-closed reader).
     pub airgapped: bool,
+    /// Whether the clean browser can run without a network then (`features.browser_airgap_layers`).
+    pub contains_when_airgapped: bool,
     /// The runner marked this run unattended (`unattended.rs`): the clean browser, whatever else
     /// is true, a turn channel or a terminal included.
     pub unattended: bool,
@@ -403,7 +405,9 @@ pub fn build(inputs: &Inputs) -> Report {
         .or(usable)
         .or_else(|| browsers.first());
 
-    let selection = if inputs.airgapped {
+    let selection = if inputs.airgapped && inputs.contains_when_airgapped && !inputs.unattended {
+        clean_selection(crate::choice::AIRGAPPED_REASON, setting != BrowserSetting::Clean)
+    } else if inputs.airgapped && !inputs.contains_when_airgapped {
         // `choose_runtime` starts no browser at all then, the clean one included.
         off_selection()
     } else if inputs.unattended {
@@ -635,6 +639,7 @@ pub fn live_inputs(test_attach: bool) -> std::io::Result<Inputs> {
         user_setting,
         managed_setting,
         airgapped,
+        contains_when_airgapped: crate::clean::can_contain(&codex_home),
         unattended: crate::unattended::is_on(var),
         node,
         screen,
@@ -780,6 +785,7 @@ mod tests {
                 user_setting: BrowserSetting::User,
                 managed_setting: BrowserSetting::User,
                 airgapped: false,
+                contains_when_airgapped: false,
                 unattended: false,
                 node: false,
                 screen: true,
@@ -981,6 +987,22 @@ mod tests {
         assert!(text.contains("/airgapped: on"));
         assert!(text.contains("next session: no browser: it is off while airgapped mode is on"));
         assert!(!text.contains("its own clean browser"));
+    }
+
+    #[test]
+    fn airgapped_with_containment_means_the_clean_browser_with_its_reason() {
+        let fixture = Fixture::new();
+        fixture.profile(".config/google-chrome", Some(true), Some(PORT_FILE), Some("146.0.1.1"));
+        let mut inputs = fixture.inputs(Os::Linux);
+        inputs.contains_when_airgapped = true;
+        assert_eq!(build(&inputs).selection.kind, "own", "the air gap is off");
+        inputs.airgapped = true;
+        let selection = build(&inputs).selection;
+        assert_eq!(selection.kind, "clean");
+        assert_eq!(selection.reason.as_deref(), Some("airgapped"));
+        assert!(selection.notice.unwrap().contains("its own clean browser: airgapped"));
+        inputs.unattended = true;
+        assert_eq!(build(&inputs).selection.notice.as_deref(), Some(UNATTENDED_NOTICE));
     }
 
     #[test]

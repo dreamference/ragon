@@ -427,19 +427,24 @@ pub(crate) fn dispatch_with_firefox<W: Write>(
             && let Some(output) = route.dispatch(dispatcher.gate(), name, arguments, call)
         {
             // Switched on during the call: what the page said is not passed on.
-            if let Some(refusal) = dispatcher.refuse_airgapped(call) {
+            if let Some(refusal) = dispatcher.refuse_airgapped_users_browser(call) {
                 return refusal;
             }
             let browser = summaries.then_some("your Firefox");
             return crate::summary::with_summary_lines(output, browser, None, name, arguments, None);
         }
+        // Settles which browser this call gets, so that only a later switch counts below.
+        let switches = match dispatcher.settle_airgap(call) {
+            Ok(switches) => switches,
+            Err(refusal) => return refusal,
+        };
         let before = summaries.then(|| call_place(&dispatcher));
         let output = dispatcher
             .dispatch_read_tool_with_summaries(name, arguments, call, summaries)
             .or_else(|| act_dispatcher.dispatch_act_tool(&dispatcher, name, arguments, call))
             .unwrap_or_else(|| ToolOutput::error(format!("{name} is not implemented yet.")));
         // Switched on during the call: its browser is gone, so its own error would mislead.
-        if let Some(refusal) = dispatcher.airgap_refusal() {
+        if let Some(refusal) = dispatcher.airgap_refusal_since(switches) {
             return refusal;
         }
         match before {
