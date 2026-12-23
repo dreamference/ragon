@@ -218,6 +218,11 @@ pub(crate) async fn run_cli(home: &Path) -> i32 {
 
 /// The answer has the fields of Codex's own (`UpdateOutput`).
 async fn run(home: &Path) -> anyhow::Result<Value> {
+    #[cfg(windows)]
+    if elevated().context("could not tell whether this terminal is elevated")? {
+        // Codex starts no daemon from here either: whoever shares it would be an administrator.
+        bail!("run this from a terminal without administrator rights");
+    }
     // Before the update: a replaced binary's own path names the deleted file.
     let ragon = std::env::current_exe().and_then(|exe| exe.canonicalize()).context("could not find the installed ragon")?;
     if home.join("packages").canonicalize().is_ok_and(|packages| ragon.starts_with(packages)) {
@@ -272,6 +277,29 @@ async fn run(home: &Path) -> anyhow::Result<Value> {
             Ok(answer(changed(true), running, "The daemon was restarted and runs the installed ragon.".into()))
         }
     }
+}
+
+#[cfg(windows)]
+fn elevated() -> std::io::Result<bool> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    let mut token = 0;
+    // SAFETY: the pseudo-handle of this process, and an out-pointer that outlives the call.
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: the call above gave this process a handle that nothing else closes.
+    let token = unsafe { OwnedHandle::from_raw_handle(token as _) };
+    let mut elevation = TOKEN_ELEVATION { TokenIsElevated: 0 };
+    let size = std::mem::size_of::<TOKEN_ELEVATION>() as u32;
+    let mut written = 0;
+    // SAFETY: the buffer is a TOKEN_ELEVATION and `size` is its size.
+    let read = unsafe {
+        GetTokenInformation(token.as_raw_handle() as _, TokenElevation, (&mut elevation as *mut TOKEN_ELEVATION).cast(), size, &mut written)
+    };
+    if read == 0 { Err(std::io::Error::last_os_error()) } else { Ok(elevation.TokenIsElevated != 0) }
 }
 
 /// The last word of `ragon --version`.
