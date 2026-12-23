@@ -123,23 +123,35 @@ class NodePrepare:
         Returns:
             bool: True when nothing is left to do afterwards.
         """
+        return cls.exit_status() == 0
+
+    @classmethod
+    def exit_status(cls) -> int:
+        """Does what `run` does; returns the command's exit status.
+
+        Returns:
+            int: 0 when nothing is left to do, 1 when something is, and as `node door --install`
+            does when only the cluster's name is left: another machine holds it.
+        """
         if not hasattr(os, "geteuid") or os.geteuid() != 0:
             _say(
                 "❌ node prepare changes the machine outside your home folder; run it as "
                 "`sudo ragon-admin node prepare`."
             )
-            return False
+            return 1
         user = cls.user()
         if user is None:
             _say(
                 "❌ node prepare acts for the user who ran sudo, and SUDO_USER is not set "
                 "(run it with sudo from your own account, not from a root shell)."
             )
-            return False
+            return 1
         steps = cls.steps(user)
         if not steps:
+            if door := cls._door_answers(user):
+                return door
             _say(f"✅ node prepare: nothing to do; this machine is ready for {user}.")
-            return True
+            return 0
         for number, step in enumerate(steps, 1):
             _say(f"{number}. {step['name']}: {step['why']}.")
             if step.get("manual"):
@@ -150,11 +162,30 @@ class NodePrepare:
                     _say(f'❌ That command failed; the rest of "{step["name"]}" was skipped.')
                     break
         remaining = [step["name"] for step in cls.steps(user)]
+        door = cls._door_answers(user)
         if remaining:
             _say(f"⚠️  Still to do: {'; '.join(remaining)}.")
-            return False
+            return 1
+        if door:
+            return door
         _say(f"✅ node prepare: this machine is ready for {user}.")
-        return True
+        return 0
+
+    @classmethod
+    def _door_answers(cls, user: str) -> int:
+        """Looks at `user`'s door as `node door --install` does; 0 when there is none to look at."""
+        from dreamference.node.cluster_door import ClusterDoor
+        from dreamference.node.cluster_door_setup import ClusterDoorSetup
+
+        try:
+            home = pwd.getpwnam(user).pw_dir
+        except KeyError:
+            return 0
+        if not ClusterDoorSetup.installed(user):
+            return 0
+        # The node's settings are the user's, not root's.
+        os.environ["HOME"] = home
+        return ClusterDoorSetup.opened() if ClusterDoor.open_here() else 0
 
     # -- the steps ------------------------------------------------------------------------------
 

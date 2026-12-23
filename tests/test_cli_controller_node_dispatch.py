@@ -304,7 +304,7 @@ def test_node_provision_prepare_askpass_and_power(monkeypatch, tmp_path):
     prov = _patch(monkeypatch, "dreamference.node.node_provisioner", "NodeProvisioner")
     prov["NodeProvisioner"].return_value.run.return_value = 0
     prep = _patch(monkeypatch, "dreamference.node.node_prepare", "NodePrepare")
-    prep["NodePrepare"].run.return_value = True
+    prep["NodePrepare"].exit_status.return_value = 0
     ask = _patch(monkeypatch, "dreamference.node.fleet_askpass", "FleetAskpass")
     _patch(monkeypatch, "dreamference.node.node_power_settings", "NodePowerSettings")
     assert _go(tmp_path, "node", "provision", "h1") == 0

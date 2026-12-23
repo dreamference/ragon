@@ -21,11 +21,13 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from typing import ClassVar
 
 import pytest
 from conftest import REAL_GATE_PROBE
 
+from dreamference.node import node_prepare
 from dreamference.node.avahi_bus import COLLISION, ESTABLISHED, AvahiBus
 from dreamference.node.cluster_door import LINGER_S, WEB_SOCKET, ClusterDoor
 from dreamference.node.cluster_door_setup import SERVICE_UNIT, SOCKET_UNIT, ClusterDoorSetup
@@ -34,6 +36,7 @@ from dreamference.node.cluster_name_publisher import ClusterNamePublisher
 from dreamference.node.cluster_tls import ClusterTls
 from dreamference.node.node_advertiser import NodeAdvertiser
 from dreamference.node.node_certificate import NodeCertificate
+from dreamference.node.node_prepare import NodePrepare
 from dreamference.node.node_settings import NodeSettings
 from dreamference.vllm_server import model_gate, model_gate_service
 from dreamference.vllm_server.model_gate import ModelGate
@@ -970,6 +973,41 @@ def test_install_and_the_closing_step_need_the_name_on_the_network(network, monk
     assert ClusterDoorSetup.install(yes=True, name="office") == 0
     assert "https://office.local" in capsys.readouterr().out
     assert ClusterDoorSetup.name_problem() is None
+
+
+@pytest.mark.parametrize("to_do", [False, True])
+def test_node_prepare_does_not_call_a_machine_ready_whose_name_is_taken(
+    network, monkeypatch, capsys, to_do
+):
+    """With the door already set up, and with the run that had something else to do."""
+    home = os.environ["HOME"]
+    monkeypatch.setattr(node_prepare.os, "geteuid", lambda: 0)
+    monkeypatch.setenv("SUDO_USER", "owner")
+    monkeypatch.setattr(
+        node_prepare, "pwd", SimpleNamespace(getpwnam=lambda name: SimpleNamespace(pw_dir=home))
+    )
+    step = {"name": "one", "why": "w", "commands": []}
+    readings = []
+    monkeypatch.setattr(NodePrepare, "steps", classmethod(lambda cls, user: readings.pop(0)))
+    monkeypatch.setattr(ClusterDoorSetup, "installed", classmethod(lambda cls, user: True))
+    monkeypatch.setattr(ClusterDoorSetup, "problem", classmethod(lambda cls, path="": None))
+    monkeypatch.setattr("dreamference.node.cluster_door_setup.NAME_S", 0)
+    monkeypatch.setattr("socket.gethostname", lambda: "boxa")
+    publisher = ClusterNamePublisher()
+    network.taken = {HOST}
+    publisher.step()
+    readings += [[step], []] if to_do else [[]]
+    assert NodePrepare.run() is False
+    said = capsys.readouterr().out
+    assert "is taken" in said and "192.168.1.77" in said and "--name <name>" in said
+    assert "ready for" not in said
+    readings += [[step], []] if to_do else [[]]
+    assert NodePrepare.exit_status() == 3
+    ClusterName.set("office")
+    publisher.step()
+    readings += [[step], []] if to_do else [[]]
+    assert NodePrepare.run() is True
+    assert "ready for owner" in capsys.readouterr().out
 
 
 def test_a_door_without_avahi_is_not_opened(network, monkeypatch, capsys):
