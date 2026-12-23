@@ -387,6 +387,8 @@ if [ "\$1 \$2" = "node features" ]; then
     fi
 fi
 [ "\$1 \$2" = "node request" ] && exit "\${FAKE_REQUEST:-0}"
+[ "\$*" = "node upgrade" ] && exit "\${FAKE_UPGRADE:-0}"
+[ "\$*" = "node upgrade --notice" ] && echo "what the update changed"
 [ -t 0 ] && echo "ragon-admin had a terminal on its standard input" >> "\$HOME/admin.log"
 exit 0
 ADMIN
@@ -1340,6 +1342,39 @@ def test_a_taken_cluster_name_is_asked_for_again_or_named_as_a_step(tmp_path, re
     # It is no first machine then: it is paired, and gets its model from its primary.
     assert "node request --installer" in logged(left, "admin.log")
     assert "model download" not in logged(left, "admin.log")
+
+
+def test_an_update_settles_the_role_before_the_door_and_says_what_changed(tmp_path, release_server):
+    """FRONTDOOR R56, R57: only for a machine that was set up before; the notice comes last."""
+    server, env = release_server(node_release()), {"FAKE_GROUPS": "tester docker"}
+
+    def update(**extra):
+        (tmp_path / "admin.log").unlink(missing_ok=True)
+        result = run_install(tmp_path, server, gpu="NVIDIA GB10", env_extra={**env, **extra})
+        assert result.returncode == 0, result.stdout + result.stderr
+        asked = logged(tmp_path, "admin.log").splitlines()
+        return result.stdout, [line for line in asked if line.startswith(("node door", "node up"))]
+
+    said, asked = update()
+    assert asked == ["node door --install --yes"] and "what the update changed" not in said
+    said, asked = update()
+    assert asked == ["node upgrade", "node door --install --yes", "node upgrade --notice"]
+    summary = said.index("━━ Ragon")
+    assert summary < said.index("what the update changed") < said.index("🎉 Done")
+    # A machine that is no primary keeps working and opens no door.
+    said, asked = update(FAKE_UPGRADE="4")
+    assert asked == ["node upgrade", "node upgrade --notice"]
+    assert "⚪ the cluster's door: not opened on this machine" in said
+    # `node push` adds the machine to a cluster and settles its role itself.
+    said, asked = update(RAGON_JOINS_CLUSTER="1")
+    assert asked == ["node door --install --yes"] and "what the update changed" not in said
+    # A join that was stopped before `node wait` goes on; the upgrade would make it a primary.
+    folder = tmp_path / ".config/dreamference"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "joins-cluster").touch()
+    (folder / "node-id").write_text("5f0c1f5e-3f2b-4c4d-9f43-0d4a8f1f7c11\n", encoding="utf-8")
+    said, asked = update()
+    assert asked == [] and "what the update changed" not in said
 
 
 @pytest.mark.parametrize("terminal", [None, "\n"])
