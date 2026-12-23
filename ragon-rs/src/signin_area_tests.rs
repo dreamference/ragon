@@ -277,6 +277,13 @@ async fn a_replaced_primary_stops_every_client_with_one_question_and_a_renewed_o
     assert!(doc["reachable"] == false && doc["error"].as_str().unwrap().contains("remembered certificate"), "{doc}");
     std::fs::remove_dir(&held).unwrap();
     std::fs::write(&held, kept).unwrap();
+    // Nor when the record of who is trusted at this name is damaged.
+    let record = codex_home.join("nodes").join(".names").join("localhost.id");
+    let kept = std::fs::read(&record).unwrap();
+    std::fs::write(&record, "").unwrap();
+    let doc = status_json(&host, &codex_home, Lang::En).await;
+    assert!(doc["reachable"] == false && doc["error"].as_str().is_some_and(|error| error.contains("localhost.id")), "{doc}");
+    std::fs::write(&record, kept).unwrap();
     unsafe { std::env::set_var("SSL_CERT_FILE", store) };
     std::fs::copy(&ca, &shown).unwrap();
     assert!(super::auth::start(&host, &codex_home, false).await.is_err());
