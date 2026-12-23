@@ -1618,10 +1618,11 @@ class ModelGateService:
         headers: list[tuple[bytes, bytes]],
         context: tuple["Config | None", str],
     ) -> bool:
-        """Drives a paired host, or uses the existing owner's drive and admin watch policy."""
+        """Drives a paired host, or uses the owner's drive, admin watch and device policy."""
         config, peer_address = context
-        watch = self.control.header(headers, gate_control.WATCH_HEADER)
-        if not self.relay_placement_enabled(config) or watch is not None:
+        named = (gate_control.WATCH_HEADER, gate_control.PAIRED_CLIENT_HEADER)
+        chosen = any(self.control.header(headers, name) is not None for name in named)
+        if chosen or not self.relay_placement_enabled(config):
             return await self.control.attach(
                 reader, writer, headers, (self.auth.client_kind(headers), peer_address)
             )
