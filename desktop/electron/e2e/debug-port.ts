@@ -6,11 +6,13 @@
 // a GUI build prints nothing there (Windows), from the `DevToolsActivePort` file Chromium writes in
 // the app's profile. The profile is a fresh scratch home (`homeEnv`: HOME, and on Windows
 // USERPROFILE, APPDATA and LOCALAPPDATA), so the client is no node and remembers none.
-import { chromium, type Browser, type Page } from "@playwright/test";
+import { chromium, expect, type Browser, type Page } from "@playwright/test";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import appConfig from "../app.json";
+import { dataFolder } from "../src/data-folder";
 import { homeEnv } from "./node-bin";
 
 /** Where each platform's installer puts the packaged app, for a user install (Linux: `ragon-app` on PATH). */
@@ -139,6 +141,24 @@ export async function launchOverCdp(exe: string, extraEnv: Record<string, string
     fs.rmSync(home, { recursive: true, force: true });
     throw error;
   }
+}
+
+/** `prepare` for a profile that has seen the first-run page: it has its own specs and would cover the sidebar. */
+export function welcomed(home: string): void {
+  const data = dataFolder(process.platform, homeEnv(home), appConfig.identifier);
+  if (!data) throw new Error("could not locate the app's scratch profile");
+  fs.mkdirSync(data, { recursive: true });
+  fs.writeFileSync(path.join(data, "prefs.json"), JSON.stringify({ welcomed: true }));
+}
+
+/** Signed in as `user`: the sign-in face is gone and the sidebar's Account menu names them; the menu is closed again. */
+export async function expectSignedInAs(page: Page, user: string): Promise<void> {
+  await expect(page.locator(".account-gate")).toHaveCount(0, { timeout: 60_000 });
+  await page.getByRole("button", { name: "Account", exact: true }).click();
+  const menu = page.getByRole("menu", { name: "Account", exact: true });
+  await expect(menu.locator(".account-line")).toContainText(user, { timeout: 60_000 });
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
 }
 
 /** Relaunch the packaged process with its original scratch profile and sign-in state. */
