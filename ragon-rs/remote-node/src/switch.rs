@@ -308,7 +308,10 @@ mod tests {
                 let request = state.join(request);
                 for _ in 0..200 {
                     if std::fs::remove_file(&request).is_ok() {
-                        std::fs::write(state.join(STATE_FILE), after).unwrap();
+                        // By rename, as the supervisor does: a half-written state reads as "no process".
+                        let staged = state.join("staged");
+                        std::fs::write(&staged, after).unwrap();
+                        std::fs::rename(staged, state.join(STATE_FILE)).unwrap();
                         break;
                     }
                     std::thread::sleep(Duration::from_millis(10));
