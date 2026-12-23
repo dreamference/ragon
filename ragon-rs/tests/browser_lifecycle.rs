@@ -69,7 +69,10 @@ mod unix {
                 Ok(())
             }
             _ if args.iter().any(|arg| arg == "--list") => {
-                println!("browser_lifecycle: test");
+                // A test listed under `--ignored` too counts as ignored, and nextest never runs it.
+                if !args.iter().any(|arg| arg == "--ignored") {
+                    println!("browser_lifecycle: test");
+                }
                 Ok(())
             }
             _ if args.iter().all(|arg| {
