@@ -6,7 +6,8 @@ consumer runs on the host outside the gate container:
 
 * it picks up each spooled job and starts it as an existing Admin mode job unit (`AdminJobs.start`,
   `ragon-admin-job@<id>.service` on Linux and `NativeJobUnits` on macOS and Windows), with
-  `report_secret` stored only in the unit's private secrets file;
+  `report_secret` stored only in the unit's private secrets file. A job over the cap on agent runs
+  waits in the spool for its place in the one queue of this machine (`node/agent_runs/`);
 * inside the unit, `run_unit_job` runs `NodeJob` in its isolated task space and persists the signed
   report envelope to `<state_dir>/cloud-reports/<task_id>.json` (mode 0600) before attempting
   delivery to the primary; on the primary itself, delivery leaves the envelope in the gate's store
@@ -30,9 +31,12 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, Final
 
-from dreamference.admin.jobs import STATE_FAILED, AdminJobs
+from dreamference.admin.jobs import STATE_DONE, STATE_FAILED, AdminJobs
 from dreamference.config.ports import DEFAULT_MODEL_PORT
 from dreamference.forge.forge_bind import ForgeBind
+from dreamference.node.agent_runs.agent_run import AgentRun
+from dreamference.node.agent_runs.live_runs import CLOUD, LiveRuns
+from dreamference.node.agent_runs.primary_runs import RUN_MEMORY, PrimaryRuns
 from dreamference.node.node_serve import NodeServe
 from dreamference.remote.cloud_node_job import COMPLETED, FAILED, NodeJob
 from dreamference.remote.cloud_task_isolation import Isolation
@@ -41,12 +45,14 @@ from dreamference.remote.cloud_task_rules import ID_RE, WINDOWS
 from dreamference.remote.cloud_task_sandbox import Sandbox
 from dreamference.vllm_server.model_gate_cloud import (
     JOB_KEYS,
+    JOB_LIMIT_S,
     LOCAL_NODE,
     LOCAL_REPORTS_DIR,
     REPORT_BODY_LIMIT,
     REPORT_PATH,
     SPOOL_DIR,
     STARTING_DIFF,
+    WAIT_LIMIT_S,
     CloudTasks,
 )
 from dreamference.vllm_server.model_gate_placement import PRIMARY, SECONDARY, Config, GatePlacement
@@ -61,6 +67,7 @@ HTTP_OK: Final[int] = 200
 REPORTS_MAX: Final[int] = 64
 REPORT_KEEP_S: Final[float] = 7 * 86400.0
 JOB_DOC_LIMIT: Final[int] = 256 * 1024
+NANOSECONDS: Final[float] = 1e9
 TERMINAL_STATUSES: Final[frozenset[int]] = frozenset({200, 400, 404, 409})
 SYSTEM_ADMIN: Final[dict[str, str]] = {"id": "system", "username": "cloud-task"}
 ENVELOPE_KEYS: Final[frozenset[str]] = frozenset({"task_id", "secret", "report", "created_at"})
@@ -530,19 +537,73 @@ class CloudJobConsumer:
             os.close(dfd)
         return delivered
 
-    def _claim_one(self, dfd: int, name: str, node_id: str) -> bool:
-        """Start one spooled job as an `AdminJobs` unit and remove its spool entry."""
-        task_id = name.removesuffix(JSON_SUFFIX)
-        job = _read_json_at(dfd, name, JOB_DOC_LIMIT)
-        if (
-            job is None
-            or not ID_RE.fullmatch(task_id)
-            or not CloudTasks.job_ok(job)
-            or job["task_id"] != task_id
-        ):
+    def _waiting_jobs(self, dfd: int) -> list[tuple[str, float]]:
+        """The task ids in the spool and when each came, the first first.
+
+        What is no job is removed, and so is a job whose task the gate ended for waiting too long.
+        """
+        found = []
+        for name in _dir_names(dfd):
+            if not name.endswith(JSON_SUFFIX):
+                continue
+            task_id = name.removesuffix(JSON_SUFFIX)
             with contextlib.suppress(OSError):
-                os.unlink(name, dir_fd=dfd)
+                came = os.stat(name, dir_fd=dfd, follow_symlinks=False).st_mtime_ns
+                given_up = self.clock() - came / NANOSECONDS > WAIT_LIMIT_S + JOB_LIMIT_S
+                if given_up or self._job(dfd, task_id) is None:
+                    os.unlink(name, dir_fd=dfd)
+                else:
+                    found.append((came, task_id))
+        return [(task_id, came / NANOSECONDS) for came, task_id in sorted(found)]
+
+    @staticmethod
+    def _job(dfd: int, task_id: str) -> dict[str, Any] | None:
+        """The spooled job of a task, None when it is not there or not well formed."""
+        if not ID_RE.fullmatch(task_id):
+            return None
+        job = _read_json_at(dfd, task_id + JSON_SUFFIX, JOB_DOC_LIMIT)
+        if not isinstance(job, dict) or not CloudTasks.job_ok(job) or job["task_id"] != task_id:
+            return None
+        return job
+
+    def _launch(self, dfd: int, task_id: str, node_id: str, live: LiveRuns) -> bool:
+        """Start one spooled job as an `AdminJobs` unit; False when it cannot start.
+
+        The job stays in the spool until its unit runs, so that a consumer that dies before that
+        loses nothing. A job that is still there although it has already run is not run again.
+
+        Raises:
+            OSError: The job could not be written down; it waits for the next tick.
+        """
+        job = self._job(dfd, task_id)
+        if job is None:
             return False
+        ended = self._ended_as(task_id)
+        if ended is None:
+            record = self._start_unit(job, node_id)
+            if record.get("state") != STATE_FAILED:
+                live.launched(task_id, str(record["id"]))
+                return True
+            ended = STATE_FAILED
+        if ended == STATE_FAILED:
+            self._report_no_start(task_id, str(job["report_secret"]))
+        _unlink_at(dfd, task_id + JSON_SUFFIX)
+        return False
+
+    @staticmethod
+    def _ended_as(task_id: str) -> str | None:
+        """How this task's own job ended; None when it never ran, or was cut off."""
+        for record in AdminJobs.records():
+            if (
+                record.get("action") == AdminJobs.CLOUD_JOB_ACTION
+                and record["inputs"].get("task_id") == task_id
+                and record.get("state") in (STATE_DONE, STATE_FAILED)
+            ):
+                return str(record["state"])
+        return None
+
+    def _start_unit(self, job: dict[str, Any], node_id: str) -> dict[str, Any]:
+        """Write the job's record and start its unit; the record says `failed` when it cannot."""
         request = {
             "node": node_id,
             "action": AdminJobs.CLOUD_JOB_ACTION,
@@ -555,34 +616,27 @@ class CloudJobConsumer:
             "secret_fields": ("report_secret", STARTING_DIFF),
             "cancellable": False,
         }
-        try:
-            record = AdminJobs.start(
-                request,
-                self.admin_bin,
-                before_unit=lambda _rec: os.unlink(name, dir_fd=dfd),
-            )
-        except OSError:
-            return False
-        if record.get("state") == STATE_FAILED:
-            failed_report = {
-                "status": FAILED,
-                "turns": [],
-                "diff": "",
-                "error": "The node could not start the job unit.",
-            }
-            save_and_send_report(
-                self.state_dir,
-                task_id,
-                str(job["report_secret"]),
-                failed_report,
-                sender=self.sender,
-                now=self.clock(),
-            )
-            return False
-        return True
+        return AdminJobs.start(request, self.admin_bin)
+
+    def _report_no_start(self, task_id: str, secret: str) -> None:
+        """Tell the gate that the job's unit could not start."""
+        failed_report = {
+            "status": FAILED,
+            "turns": [],
+            "diff": "",
+            "error": "The node could not start the job unit.",
+        }
+        save_and_send_report(
+            self.state_dir,
+            task_id,
+            secret,
+            failed_report,
+            sender=self.sender,
+            now=self.clock(),
+        )
 
     def claim_spool(self) -> int:
-        """Start `AdminJobs` units for waiting files in `cloud-jobs/`; return the count started.
+        """Start the waiting jobs in `cloud-jobs/` that have a place now; return the count started.
 
         On a node only what its gate kept before nodes stopped taking tasks is there.
         """
@@ -593,14 +647,34 @@ class CloudJobConsumer:
         dfd = _open_private_dir(self.state_dir / SPOOL_DIR, create=False)
         if dfd is None:
             return 0
-        started = 0
         try:
-            for name in _dir_names(dfd):
-                if name.endswith(JSON_SUFFIX) and self._claim_one(dfd, name, node_id):
-                    started += 1
+            return self._start_in_turn(dfd, node_id)
         finally:
             os.close(dfd)
-        return started
+
+    def _start_in_turn(self, dfd: int, node_id: str) -> int:
+        """Queue every spooled job and start those that may start now."""
+        waiting = self._waiting_jobs(dfd)
+        if not waiting:
+            return 0
+        live = LiveRuns()
+        queue = PrimaryRuns.queue(live)
+        for task_id, came in waiting:
+            queue.add(AgentRun(task_id, CLOUD, RUN_MEMORY, came))
+        with contextlib.suppress(
+            OSError
+        ):  # The first job not written down waits for the next tick.
+            queue.start(
+                lambda run: self._launch(dfd, run.run_id, node_id, live),
+                mine=lambda run: run.kind == CLOUD,
+            )
+        spooled = {task_id for task_id, _ in waiting}
+        # Also the jobs that a consumer started before it died: they run, so they wait no longer.
+        running = [run.run_id for run in queue.running() if run.run_id in spooled]
+        for task_id in running:
+            CloudTasks.note_start(dfd, task_id, self.clock())
+            _unlink_at(dfd, task_id + JSON_SUFFIX)
+        return len(running)
 
     def tick(self) -> dict[str, int]:
         """Run one consumer pass: flush waiting reports, then claim spooled jobs into units.

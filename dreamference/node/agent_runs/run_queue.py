@@ -2,16 +2,19 @@
 
 The number is what the memory check allows, lowered by the limit in Admin. A run over it waits; the
 first that was added is the first that starts, whatever the clock says, and a run that does not fit
-is never overtaken. The state is one private file under a lock, so that starters in different
+is never overtaken. Every starter starts its own kind only and waits for the first in line of another
+kind; a run whose starter has stopped asking is passed over until it asks again. The state is one
+private file under a lock, so that starters in different
 processes share it and a restart keeps the order. Whether a run still runs is asked anew each time
 and never counted, so that a killed run gives its place back.
 """
 
 import json
 import os
+import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any, Final
 
@@ -26,6 +29,8 @@ WAITING: Final[str] = "waiting"
 RUNNING: Final[str] = "running"
 MOST_WAITING: Final[int] = 1000
 LIMIT_UNREADABLE: Final[int] = 1
+STARTER_GONE_S: Final[float] = 120.0  # starters ask every 15 seconds; silent for longer, none waits
+FORGOTTEN_S: Final[float] = 7 * 86400.0
 
 Runs = dict[str, list[AgentRun]]
 
@@ -40,6 +45,7 @@ class AgentRunQueue:
         used: Callable[[AgentRun], int | None],
         available: Callable[[], int | None] = RunMemory.available,
         others: Callable[[], Sequence[tuple[int, int]]] = NightRuns.places,
+        clock: Callable[[], float] = time.time,
     ) -> None:
         """Open the queue; nothing is read or written yet.
 
@@ -51,27 +57,43 @@ class AgentRunQueue:
             available: The free memory in bytes, None when it cannot be read.
             others: The memory limit and the present use of each run that has a queue of its own
                 and still counts here: Night Shift's tasks.
+            clock: The wall clock, only for whether a starter still asks for its runs.
         """
         self._folder = folder
         self._limit = limit
         self._used = used
         self._available = available
         self._others = others
+        self._clock = clock
 
     def add(self, run: AgentRun) -> bool:
-        """Let a run wait; adding a run again changes nothing. False when the queue is full."""
+        """Let a run wait. False when the queue is full.
+
+        A starter adds its waiting runs again each time it looks: that keeps their places and says
+        that somebody still starts them.
+        """
         with self._locked():
             runs = self._read()
-            if any(run.run_id == known.run_id for known in runs[WAITING] + runs[RUNNING]):
+            if any(run.run_id == known.run_id for known in runs[RUNNING]):
                 return True
-            if len(runs[WAITING]) >= MOST_WAITING:
-                return False
-            runs[WAITING].append(run)
+            now = self._clock()
+            for place, known in enumerate(runs[WAITING]):
+                if run.run_id == known.run_id:
+                    runs[WAITING][place] = replace(known, asked=now)
+                    break
+            else:
+                if len(runs[WAITING]) >= MOST_WAITING:
+                    return False
+                runs[WAITING].append(replace(run, asked=now))
             self._write(runs)
             return True
 
-    def start(self, launch: Callable[[AgentRun], bool]) -> list[AgentRun]:
-        """Start the runs that may start now, in order, and return them.
+    def start(
+        self,
+        launch: Callable[[AgentRun], bool],
+        mine: Callable[[AgentRun], bool] = lambda _run: True,
+    ) -> list[AgentRun]:
+        """Start the runs of this starter that may start now, in order, and return them.
 
         The limit, Night Shift's tasks and the memory are read again before each launch: a night task
         that starts while one run launches takes its place from the next one.
@@ -84,13 +106,14 @@ class AgentRunQueue:
             launch: Starts one run without waiting for its end. When it returns True, `used` sees
                 the run. False takes the run out of the queue: it cannot start, and the launcher
                 has said so to its owner. It must not call this queue.
+            mine: Whether this starter launches that run. The first in line that is not its own ends
+                the pass, so that its own starter finds the place free.
         """
         with self._locked():
             runs = self._read()
             started: list[AgentRun] = []
             while True:
-                known = [*runs[RUNNING], *runs[WAITING]]
-                held = {run: used for run in known if (used := self._used(run)) is not None}
+                held = self._held(runs)
                 now = {
                     WAITING: [run for run in runs[WAITING] if run not in held],
                     RUNNING: list(held),
@@ -98,15 +121,34 @@ class AgentRunQueue:
                 if now != runs:
                     self._write(now)
                 runs = now
-                if not runs[WAITING] or not self._may_start(runs[WAITING][0], held):
+                run = next((r for r in runs[WAITING] if mine(r) or self._asked_for(r)), None)
+                if run is None or not mine(run) or not self._may_start(run, held):
                     return started
-                run = runs[WAITING][0]
                 launched = launch(run)
-                runs[WAITING].pop(0)
+                runs[WAITING].remove(run)
                 if launched:
                     runs[RUNNING].append(run)
                     started.append(run)
                 self._write(runs)
+
+    @contextmanager
+    def still(self) -> Iterator[None]:
+        """Nothing starts from this queue meanwhile: Night Shift's check and its start are one step."""
+        with self._locked():
+            yield
+
+    def places(self) -> list[tuple[int, int]]:
+        """The memory limit and the present use of each run that runs, read without the lock."""
+        return [(run.memory_bytes, used) for run, used in self._held(self._read()).items()]
+
+    def _held(self, runs: Runs) -> dict[AgentRun, int]:
+        """The runs that run now, whatever the state says of them, and the memory each one uses."""
+        known = [*runs[RUNNING], *runs[WAITING]]
+        return {run: used for run in known if (used := self._used(run)) is not None}
+
+    def _asked_for(self, run: AgentRun) -> bool:
+        """Whether the run's starter still asks for it."""
+        return abs(self._clock() - run.asked) <= STARTER_GONE_S
 
     def _may_start(self, run: AgentRun, held: Mapping[AgentRun, int]) -> bool:
         """Whether a run may start beside `held`, by Admin's limit, Night Shift and the memory now."""
@@ -129,6 +171,11 @@ class AgentRunQueue:
         with self._locked():
             return self._read()[WAITING]
 
+    def running(self) -> list[AgentRun]:
+        """Return the runs that hold a place."""
+        with self._locked():
+            return list(self._held(self._read()))
+
     @contextmanager
     def _locked(self) -> Iterator[None]:
         self._folder.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -147,7 +194,10 @@ class AgentRunQueue:
         except (OSError, ValueError, RecursionError):
             state = None
         found = state if isinstance(state, dict) else {}
-        return {part: self._runs(found.get(part)) for part in (WAITING, RUNNING)}
+        runs = {part: self._runs(found.get(part)) for part in (WAITING, RUNNING)}
+        now = self._clock()
+        runs[WAITING] = [run for run in runs[WAITING] if abs(now - run.asked) <= FORGOTTEN_S]
+        return runs
 
     @staticmethod
     def _runs(rows: Any) -> list[AgentRun]:  # noqa: ANN401
@@ -160,6 +210,7 @@ class AgentRunQueue:
                         str(row["kind"]),
                         int(row["memory_bytes"]),
                         float(row["since"]),
+                        float(row.get("asked", 0.0)),
                     )
                 )
         return runs
