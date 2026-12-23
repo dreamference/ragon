@@ -15,6 +15,8 @@ export interface WorkTarget {
   prompt?: string | null;
   /** A page of the window a link names (`ragon://settings`, `ragon://skills`, …), or `new` for a new thread. */
   page?: "new" | "settings" | "skills" | "night" | "plugins" | "pets" | "ask" | "quick";
+  /** `ragon://automations/<run>`: the automation run to show; null for the form of a new one. Scheduled alone while `scheduled_view` is off. */
+  automationRun?: string | null;
   /** With `page: "ask"`: send the prompt as a new question at once (Quick Entry), rather than leave it in the composer. */
   send?: boolean;
   /** The plugin `ragon://plugins/<id>` names. */
@@ -74,9 +76,9 @@ export function linkTarget(link: string): WorkTarget {
       case "skills":
       case "night":
         return { cwd: null, thread: null, page: url.hostname };
-      // The Codex app's name for scheduled tasks: Scheduled, over Night Shift.
+      // The Codex app's name for scheduled tasks: Scheduled, on the form of a new automation or on one run.
       case "automations":
-        return { cwd: null, thread: null, page: "night" };
+        return { cwd: null, thread: null, page: "night", ...(!rest ? { automationRun: null } : /^[A-Za-z0-9_-]{1,128}$/.test(rest) ? { automationRun: rest } : {}) };
       // `ragon://pets` and the vendor's `pets/install` shape: Settings › Pets (a pet is not installed from a link).
       case "pets":
         return { cwd: null, thread: null, page: "pets" };
