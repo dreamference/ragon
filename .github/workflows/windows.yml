@@ -1089,6 +1089,31 @@ jobs:
           path: dist-desktop/Ragon-Setup-*.exe
           if-no-files-found: error
 
+  # The node's supervisor over its stand-in engine, the ways Windows runs it: `server start`, the
+  # installed service and a scheduled task. The engine is killed and must come back and answer.
+  # GitHub's runner always: a service and a task need an administrator.
+  supervisor-drills:
+    name: Supervisor drills (service and scheduled task)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
+      # Without the launcher's manifest above it, the crate builds alone (as in job `tools`).
+      - name: A killed engine comes back under start, service and task
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm ragon-rs/Cargo.toml
+          cd ragon-rs/supervisor
+          for drill in a_started_server_comes_back_after_a_kill_and_answers \
+            registered::a_service_brings_a_killed_engine_back_and_status_says_so \
+            registered::a_scheduled_task_brings_a_killed_engine_back_and_status_says_so; do
+            cargo test --release --test drills -- --exact --include-ignored --nocapture "$drill" | tee drill.log
+            # A name that matches nothing passes: one test must have run.
+            grep -q "^test result: ok. 1 passed" drill.log
+          done
+
   # The fit check for Windows (specs/DREAMFERENCE_FIT_CARD.md, row R3): scripts/fit/fit.ps1 under
   # Windows PowerShell 5.1 (powershell.exe) against each fixture case, never the runner's own
   # hardware. GitHub's runner always: the check needs no build and no administrator.
