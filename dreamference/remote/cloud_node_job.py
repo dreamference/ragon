@@ -7,7 +7,7 @@ everything it made.
 RS-1 (isolation): two tasks never share a worktree, a home directory or a network namespace. Each
 task gets its own folder under the node's jobs root (made with `mkdir`, never reused, mode 0700), its
 own `home`, and its own network namespace name. On Linux the commands run in a fresh container
-(`podman run --rm`, nothing of the node mounted but the task's two folders); on macOS and Windows
+(podman's or docker's, with no network and nothing of the node but the task's two folders); on macOS and Windows
 they run in the node's own sandbox, with the same folders and the same scrubbed environment.
 
 The processes and the namespace are behind seams (`Runner`, the namespace callables) so the flow runs
@@ -39,8 +39,14 @@ from dreamference.remote.cloud_task_rules import (
 )
 from dreamference.remote.cloud_task_sandbox import Sandbox
 from dreamference.remote.cloud_task_space import Space
-from dreamference.vllm_server.model_gate_cloud import STARTING_DIFF, STARTING_DIFF_LIMIT
+from dreamference.vllm_server.model_gate_cloud import (
+    MODEL_TOKEN,
+    STARTING_DIFF,
+    STARTING_DIFF_LIMIT,
+    model_token_ok,
+)
 
+STATUS_HINT: Final[str] = "`ragon-admin cloud status` on the primary says what is missing."
 OBJECT_ID: Final[str] = r"(?:[0-9a-f]{40}|[0-9a-f]{64})"
 Runner = Callable[..., Result]  # (argv, *, cwd, env, stdin, timeout) -> Result
 
@@ -71,6 +77,8 @@ class NodeJob:
             return "Bad prompt."
         if not isinstance(setup, str) or not bounded_text(setup, SETUP_LIMIT):
             return "Bad setup script."
+        if MODEL_TOKEN in job and not model_token_ok(job[MODEL_TOKEN]):
+            return "Bad model sign-in."
         if STARTING_DIFF in job:
             patch = job[STARTING_DIFF]
             if (
@@ -88,10 +96,14 @@ class NodeJob:
         try:
             # Wrapping is inside the try: a platform with no sandbox fails the step, it never runs bare.
             argv = self.sandbox.wrap(space, command) if sandboxed else command
+            # On Linux a wrapped command is the container runtime's, which needs the node's own home.
+            contained = sandboxed and self.sandbox.linux
             return self.runner(
                 argv,
-                cwd=str(space.work),
-                env=self.sandbox.environment(space),
+                cwd=str(space.root if contained else space.work),
+                env=self.sandbox.runtime_environment(space)
+                if contained
+                else self.sandbox.environment(space),
                 stdin=stdin,
                 timeout=STEP_TIMEOUT_S,
             )
@@ -111,12 +123,12 @@ class NodeJob:
         reason = self.valid(job)
         if reason is None and not self.sandbox.ready():
             # Fail closed before any clone: no sandbox here means no task on the node's folders.
-            reason = "This node cannot isolate a task yet."
+            reason = f"This node cannot isolate a task yet. {STATUS_HINT}"
         document: dict[str, Any] = job if isinstance(job, dict) else {}
         outcome = Outcome(FAILED, error=reason) if reason else None
         space = None if reason else self.isolation.create(document["task_id"])
         if not reason and space is None:
-            outcome = Outcome(FAILED, error="No isolated space could be made.")
+            outcome = Outcome(FAILED, error=f"No isolated space could be made. {STATUS_HINT}")
         try:
             if outcome is None and space is not None:
                 outcome = self.execute(space, document)
@@ -130,7 +142,17 @@ class NodeJob:
         return outcome
 
     def execute(self, space: Space, job: dict[str, Any]) -> Outcome:
-        """Clone, set up, run the prompt, take the diff."""
+        """Sign in, clone, set up, run the prompt, take the diff."""
+        token = job.get(MODEL_TOKEN)
+        try:
+            self.sandbox.prepare(space, token)
+        except (OSError, ValueError):
+            return Outcome(FAILED, error="The task's sign-in could not be written.")
+        outcome = self.clone_and_run(space, job)
+        return outcome.without(token) if token else outcome
+
+    def clone_and_run(self, space: Space, job: dict[str, Any]) -> Outcome:
+        """The task's steps, once its space is ready."""
         clone = [
             *GIT_SAFE,
             "clone",
@@ -162,7 +184,10 @@ class NodeJob:
         setup = job.get("setup_script", "")
         if setup and self.step(space, ["sh", "-s"], setup).code != 0:
             return Outcome(FAILED, error="The setup script failed.")
-        run = self.step(space, ["ragon", "exec", "-"], job["prompt"])
+        # On Linux the container is the sandbox: it has no network, no rights and only the task's
+        # folders, and `ragon` cannot make its own inside one (docker allows no namespaces there).
+        inside = ["--sandbox", "danger-full-access"] if self.sandbox.linux else []
+        run = self.step(space, ["ragon", "exec", *inside, "-"], job["prompt"])
         turns = [{"role": "user", "text": job["prompt"]}]
         if not bounded_text(run.out, TURN_LIMIT):
             return Outcome(FAILED, turns, error="The command output is too large or invalid.")

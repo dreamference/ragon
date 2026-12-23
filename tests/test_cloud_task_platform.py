@@ -8,11 +8,11 @@ from dreamference.remote import cloud_task_platform as plat
 from dreamference.remote.cloud_node_job import NodeJob
 from dreamference.remote.cloud_task_isolation import Isolation
 from dreamference.remote.cloud_task_result import Result
-from dreamference.remote.cloud_task_sandbox import Sandbox
+from dreamference.remote.cloud_task_sandbox import MODEL_ENDPOINT, Sandbox
 from tests.test_cloud_node_jobs import DIFF, REPO, Runner
 
 YES = lambda path: True  # noqa: E731
-MODEL = {"RAGON_API_BASE": "http://127.0.0.1:8000", "AWS_TOKEN": "x"}
+MODEL = {MODEL_ENDPOINT: "http://127.0.0.1:8000", "AWS_TOKEN": "x"}
 
 
 @pytest.fixture(autouse=True)
@@ -149,7 +149,7 @@ def test_port_comes_from_the_model_endpoint_only():
 
 
 def test_mac_without_a_model_port_gets_no_network(tmp_path):
-    sandbox = Sandbox("darwin", {"RAGON_API_BASE": "https://primary:8000"}, exists=lambda p: True)
+    sandbox = Sandbox("darwin", {MODEL_ENDPOINT: "https://primary:8000"}, exists=lambda p: True)
     argv = sandbox.wrap(space(tmp_path), ["x"])
     assert "network-outbound" not in argv[argv.index("-p") + 1]
 
@@ -220,7 +220,7 @@ def test_environment_is_scrubbed_and_temp_is_the_tasks_own(tmp_path, platform, m
     assert {"AWS_SECRET_ACCESS_KEY", "GITHUB_TOKEN", "AWS_TOKEN"}.isdisjoint(env)
     assert env["HOME"] == env["USERPROFILE"] == str(sp.home)
     assert env["TMPDIR"] == env["TEMP"] == env["TMP"] == str(sp.home)
-    assert env["RAGON_API_BASE"] == MODEL["RAGON_API_BASE"]
+    assert env[MODEL_ENDPOINT] == MODEL[MODEL_ENDPOINT]
     assert ("SystemRoot" in env) == (platform == "win32")
 
 
@@ -394,7 +394,7 @@ def test_endpoint_settings_do_not_forward_other_node_settings(tmp_path, platform
     assert jobs.run(job(), lambda _: True).status == "completed"
     for call in runner.calls:
         assert {"RAGON_NODE_TOKEN", "RAGON_OTHER"}.isdisjoint(call["env"])
-        assert call["env"]["RAGON_API_BASE"] == MODEL["RAGON_API_BASE"]
+        assert call["env"][MODEL_ENDPOINT] == MODEL[MODEL_ENDPOINT]
 
 
 def test_a_mac_task_is_refused_until_its_sandbox_is_proven(tmp_path, monkeypatch):
@@ -406,4 +406,4 @@ def test_a_mac_task_is_refused_until_its_sandbox_is_proven(tmp_path, monkeypatch
     sent = []
     outcome = jobs.run(job(), lambda doc: sent.append(doc) or True)
     assert outcome.status == "failed" and runner.calls == []
-    assert sent[0]["error"] == "This node cannot isolate a task yet."
+    assert sent[0]["error"].startswith("This node cannot isolate a task yet. ")

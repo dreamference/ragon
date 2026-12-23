@@ -8,10 +8,21 @@ import asyncio
 import json
 
 import pytest
-from test_cloud_gate_routes import GOOD, create_task, spooled, turn_on, user_call
+from test_cloud_gate_routes import (
+    CREATE,
+    GOOD,
+    create_task,
+    environment,
+    set_remote_sessions,
+    spooled,
+    turn_on,
+    user_call,
+)
 from test_model_gate_placement import ALICE, cluster, run
 from test_model_gate_session_ws import body, status
 
+from dreamference.node.group_endpoint.forward_request import ForwardRequest
+from dreamference.remote.cloud_task_relay import START_CALLS
 from dreamference.vllm_server import model_gate_auth as auth
 from dreamference.vllm_server import model_gate_cloud as mgc
 from dreamference.vllm_server.model_gate_cloud import CloudTasks
@@ -230,6 +241,55 @@ def test_the_plain_token_is_handed_over_once_and_is_in_no_record_or_answer(tmp_p
         assert kept == []
 
     on_rig(tmp_path, attack)
+
+
+def test_each_attempt_of_a_task_has_a_token_that_ends_with_that_attempt(tmp_path):
+    async def attack(rig):
+        (rig.state / mgc.STORE_DIR).mkdir(mode=0o700)
+        rig.store = CloudTasks(str(rig.state))
+        set_remote_sessions(rig.state, True)
+        payload = {**CREATE, "new_task": {"environment_id": environment(rig.c)}}
+        payload["metadata"] = {"best_of_n": 2}
+        made = await user_call(rig.c, "POST", "/backend-api/wham/tasks", doc=payload)
+        assert status(made) == 200
+        await asyncio.gather(*rig.gate.cloud_jobs)
+        first, second = spooled(rig.c, "P")
+        for job in (first, second):
+            assert status(await rig.ask(job[mgc.MODEL_TOKEN])) == 200
+            caller = rig.store.model_caller(job[mgc.MODEL_TOKEN], {"P"})
+            assert caller == {"user": "alice", "account": "id-alice"}
+        done = rig.store.report("P", first["task_id"], first["report_secret"], GOOD)
+        assert done[0] == 200
+        assert status(await rig.ask(first[mgc.MODEL_TOKEN])) == 401
+        assert status(await rig.ask(second[mgc.MODEL_TOKEN])) == 200
+
+    on_rig(tmp_path, attack)
+
+
+def test_what_a_task_asks_without_its_token_does_not_depend_on_where_it_asks_from(
+    tmp_path, monkeypatch
+):
+    """The relay calls from this machine: no such call may count as one of its owner's."""
+
+    async def attack(rig):
+        def asked(*_args):
+            raise AssertionError("a start call asked whether its caller is on this machine")
+
+        monkeypatch.setattr(rig.gate, "on_this_machine", asked)
+        monkeypatch.setattr(rig.gate, "relayed_local", asked)
+        for call in sorted(START_CALLS):
+            assert status(await rig.ask(None, call)) == 200, call
+
+    on_rig(tmp_path, attack)
+
+
+def test_a_model_call_that_goes_on_to_another_node_leaves_the_token_here():
+    token = mgc.MODEL_TOKEN_PREFIX + "x" * 43
+    headers = [(b"authorization", f"Bearer {token}".encode()), (b"accept", b"text/event-stream")]
+    body = json.dumps({"model": "m", "input": "hi"}).encode()
+    sent = ForwardRequest.build("/v1/responses", headers, body, None, None)
+    assert ("accept", "text/event-stream") in [(k.lower(), v) for k, v in sent.headers]
+    assert token not in repr(sent)
 
 
 def test_a_job_with_a_token_of_another_shape_is_refused():

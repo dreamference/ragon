@@ -18,10 +18,10 @@ consumer runs on the host outside the gate container:
 
 import asyncio
 import contextlib
-import importlib
 import json
 import os
 import secrets
+import signal
 import stat
 import subprocess
 import sys
@@ -32,17 +32,19 @@ from typing import Any, Final
 
 from dreamference.admin.jobs import STATE_FAILED, AdminJobs
 from dreamference.config.ports import DEFAULT_MODEL_PORT
-from dreamference.forge.forge_bind import ForgeBind
 from dreamference.node.node_serve import NodeServe
 from dreamference.remote.cloud_node_job import COMPLETED, FAILED, NodeJob
 from dreamference.remote.cloud_task_isolation import Isolation
 from dreamference.remote.cloud_task_result import Result
 from dreamference.remote.cloud_task_rules import ID_RE, WINDOWS
-from dreamference.remote.cloud_task_sandbox import Sandbox
+from dreamference.remote.cloud_task_sandbox import MODEL_ENDPOINT, TASK_ENDPOINT, Sandbox
+from dreamference.remote.cloud_task_worker import TaskWorker
 from dreamference.vllm_server.model_gate_cloud import (
     JOB_KEYS,
     LOCAL_NODE,
     LOCAL_REPORTS_DIR,
+    MODEL_TOKEN,
+    OPTIONAL_JOB_KEYS,
     REPORT_BODY_LIMIT,
     REPORT_PATH,
     SPOOL_DIR,
@@ -53,6 +55,7 @@ from dreamference.vllm_server.model_gate_placement import PRIMARY, SECONDARY, Co
 
 REPORTS_DIR: Final[str] = LOCAL_REPORTS_DIR
 SPACES_DIR: Final[str] = "cloud-spaces"
+LOOPBACK: Final[str] = "127.0.0.1"
 CONSUMER_DIR: Final[str] = "cloud-consumer"
 CONSUMER_LOCK: Final[str] = "lock"
 JSON_SUFFIX: Final[str] = ".json"
@@ -108,19 +111,33 @@ def subprocess_step(
         Result: Exit code, stdout and stderr.
     """
     try:
-        ran = subprocess.run(
+        process = subprocess.Popen(
             argv,
             cwd=str(cwd),
             env=env,
-            input=stdin,
-            capture_output=True,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
-            timeout=timeout,
-            check=False,
+            start_new_session=True,
         )
-    except (OSError, subprocess.TimeoutExpired) as error:
+    except OSError as error:
         return Result(1, "", type(error).__name__)
-    return Result(ran.returncode, ran.stdout, ran.stderr)
+    with process:
+        try:
+            out, err = process.communicate(stdin, timeout)
+        except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+            _end_session(process)
+            return Result(1, "", type(error).__name__)
+    return Result(process.returncode, out, err)
+
+
+def _end_session(process: "subprocess.Popen[str]") -> None:
+    """Kill a step with its children: one left alive would hold the pipes, and the job, open."""
+    if hasattr(os, "killpg"):
+        with contextlib.suppress(OSError):
+            os.killpg(process.pid, signal.SIGKILL)
+    process.kill()
 
 
 def _placement(state_dir: Path) -> tuple[str | None, Config | None]:
@@ -132,30 +149,9 @@ def _placement(state_dir: Path) -> tuple[str | None, Config | None]:
     return config.role, config
 
 
-def _model_address(state_dir: Path) -> tuple[str, int] | None:
-    """The one address a task may reach: the primary's gate, on the primary its own LAN address."""
-    role, config = _placement(state_dir)
-    if role == PRIMARY:
-        own = ForgeBind.lan_addresses()
-        return (own[0], DEFAULT_MODEL_PORT) if own else None
-    if role != SECONDARY or config is None or config.primary is None:
-        return None
-    return config.primary.host, config.primary.port
-
-
-def _linux_egress_seams(
-    state_dir: Path,
-) -> tuple[Callable[[str], bool], Callable[[str], None]]:
-    """Build the Linux per-task network namespace seams; fail closed when unavailable."""
-    address = _model_address(state_dir)
-    if address is None:
-        return (lambda _name: False), (lambda _name: None)
-    try:
-        module = importlib.import_module("dreamference.remote.cloud_task_egress")
-        egress = module.TaskEgress(*address)
-    except (ImportError, ValueError):
-        return (lambda _name: False), (lambda _name: None)
-    return egress.make, egress.drop
+def _gate_address(state_dir: Path) -> tuple[str, int] | None:
+    """The gate a task's model calls go to: this machine's own, which only a primary may use."""
+    return (LOOPBACK, DEFAULT_MODEL_PORT) if _placement(state_dir)[0] == PRIMARY else None
 
 
 def default_node_job(state_dir: Path, jobs_root: Path) -> NodeJob:
@@ -168,12 +164,17 @@ def default_node_job(state_dir: Path, jobs_root: Path) -> NodeJob:
     Returns:
         NodeJob: Isolated runner failing closed where network or host isolation is missing.
     """
-    sandbox = Sandbox()
-    if sandbox.linux:
-        make_ns, drop_ns = _linux_egress_seams(state_dir)
-    else:
-        make_ns, drop_ns = (lambda _name: True), (lambda _name: None)
-    return NodeJob(Isolation(str(jobs_root), make_ns, drop_ns), sandbox, subprocess_step)
+    if not sys.platform.startswith("linux"):
+        isolation = Isolation(str(jobs_root), lambda _name: True, lambda _name: None)
+        return NodeJob(isolation, Sandbox(), subprocess_step)
+    gate = _gate_address(state_dir)
+    if gate is None:
+        nowhere = Isolation(str(jobs_root), lambda _name: False, lambda _name: None)
+        return NodeJob(nowhere, Sandbox(), subprocess_step)
+    worker = TaskWorker(gate, jobs_root)
+    sandbox = Sandbox(model_env={MODEL_ENDPOINT: TASK_ENDPOINT}, worker=worker)
+    isolation = Isolation(str(jobs_root), lambda _name: worker.start(), worker.stop)
+    return NodeJob(isolation, sandbox, subprocess_step)
 
 
 def default_report_sender(state_dir: Path, envelope: dict[str, Any]) -> int:
@@ -425,8 +426,7 @@ def run_unit_job(
     """
     del progress, log
     job = {key: inputs.get(key) for key in JOB_KEYS}
-    if STARTING_DIFF in inputs:
-        job[STARTING_DIFF] = inputs[STARTING_DIFF]
+    job.update({key: inputs[key] for key in OPTIONAL_JOB_KEYS if key in inputs})
     raw_state = inputs.get("state_dir")
     raw_root = inputs.get("jobs_root")
     if (
@@ -552,7 +552,7 @@ class CloudJobConsumer:
                 "jobs_root": str(self.jobs_root),
             },
             "admin": SYSTEM_ADMIN,
-            "secret_fields": ("report_secret", STARTING_DIFF),
+            "secret_fields": ("report_secret", STARTING_DIFF, MODEL_TOKEN),
             "cancellable": False,
         }
         try:

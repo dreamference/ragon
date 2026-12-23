@@ -1,8 +1,9 @@
 """A cloud task through the shipped worker, image and binary (tracker #1337).
 
 tests/cloud_task_real_probe.py does the run in a process of its own, with the account's real home:
-rootless podman needs it, and the suite's guards would replace it. It needs podman and a Linux `ragon`
-in RAGON_BIN; without them the test skips and says so. RAGON_REQUIRE_CLOUD_TASK=1 makes that a failure.
+rootless podman needs it, and the suite's guards would replace it. It needs podman or docker, which
+the worker finds itself, a Linux `ragon` in RAGON_BIN and the task image built from it
+(`ragon-admin cloud image`); without them the test skips and says so. RAGON_REQUIRE_CLOUD_TASK=1 makes that a failure.
 """
 
 import json
@@ -15,6 +16,8 @@ from pathlib import Path
 
 import pytest
 
+from dreamference.remote.cloud_task_worker import RUNTIMES
+
 PROBE = Path(__file__).with_name("cloud_task_real_probe.py")
 REQUIRED = os.environ.get("RAGON_REQUIRE_CLOUD_TASK") == "1"
 
@@ -23,8 +26,8 @@ def missing():
     """Why the real run cannot be made here, or None."""
     if not sys.platform.startswith("linux"):
         return "a cloud task's container runs on Linux only"
-    if shutil.which("podman") is None:
-        return "podman is not installed"
+    if not any(map(shutil.which, RUNTIMES)):
+        return "neither podman nor docker is installed"
     if not Path(os.environ.get("RAGON_BIN", "")).is_file():
         return "RAGON_BIN names no built ragon"
     return None
@@ -47,11 +50,37 @@ def real_task():
         check=False,
     )
     assert done.returncode == 0, done.stderr[-3000:]
-    return json.loads(done.stdout.splitlines()[-1])
+    said = json.loads(done.stdout.splitlines()[-1])
+    if "missing" in said:
+        assert not REQUIRED, said["missing"]
+        pytest.skip(said["missing"])
+    return said
 
 
-@pytest.mark.xfail(strict=True, reason="bug #1337: no cloud task can complete on a Linux node")
 def test_a_task_completes_and_its_diff_comes_back(real_task):
     assert (real_task["status"], real_task["error"]) == ("completed", None), real_task
     assert "+++ b/done.txt\n@@ -0,0 +1 @@\n+done\n" in real_task["diff"]
     assert real_task["turns"][-1] == {"role": "assistant", "text": "Finished.\n"}
+    assert real_task["left"] == real_task["containers"] == []
+    # Its sign-in was in no argument or environment, and is in no file once it has ended.
+    assert (real_task["tokens"], real_task["token_shown"], real_task["token_left"]) == (1, 0, [])
+
+
+def test_the_task_reaches_the_gates_model_calls_and_nothing_else(real_task):
+    """The task's own script looks for the node's credentials and tries every way out."""
+    seen = real_task["diff"].partition("+++ b/seen.txt\n")[2].splitlines()
+    found = dict(line[1:].split(" ", 1) for line in seen if line.startswith("+"))
+    assert found["uid"] == str(os.getuid()) and found["home"].split() == [".ragon"]
+    names = {"DREAMFERENCE_VLLM_HOST", "HOME", "HOSTNAME", "PATH", "PWD"}
+    assert set(found["env"].split()) - {"container"} == names  # podman says it is one
+    assert found["rights"] == "0000000000000000 1"
+    assert found["limits"].split() == ["8589934592", "0", "800000", "100000", "512"]
+    assert (found["dns"], found["runtime"]) == ("0", "0")
+    assert (found["node"], found["files"]) == ("0", "0")
+    assert found["token"] == '{"OPENAI_API_KEY": "[removed]"}'  # its own; the report hides it
+    assert found["links"].split() == ["lo"]  # its own, and no network
+    assert found["relay"] == "open"
+    ways = ("relay-ssh", "node-lan", "node-gate", "loopback-gate", "metadata", "internet")
+    assert {way: found[way] for way in ways} == dict.fromkeys(ways, "shut")
+    assert found["account"] == found["tasks"] == "HTTP/1.1 403"
+    assert found["other-key"] == "HTTP/1.1 401"

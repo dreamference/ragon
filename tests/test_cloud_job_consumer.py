@@ -25,6 +25,7 @@ from dreamference.remote.cloud_job_consumer import (
 from dreamference.remote.cloud_node_job import NodeJob
 from dreamference.remote.cloud_task_isolation import Isolation
 from dreamference.remote.cloud_task_result import Result
+from dreamference.remote.cloud_task_rules import IMAGE
 from dreamference.remote.cloud_task_sandbox import Sandbox
 from dreamference.vllm_server import model_gate
 from dreamference.vllm_server import model_gate_cloud as mgc
@@ -121,7 +122,9 @@ def test_consumer_runs_spooled_job_in_admin_unit_with_redacted_secret(tmp_path, 
     state_dir = tmp_path / "gate"
     write_secondary_state(state_dir)
     secret = "top-secret-" + "x" * 32
-    assert CloudTasks(str(state_dir)).spool(sample_job("task_alpha", secret))
+    token = mgc.MODEL_TOKEN_PREFIX + "t" * 43
+    job = {**sample_job("task_alpha", secret), mgc.MODEL_TOKEN: token}
+    assert CloudTasks(str(state_dir)).spool(job)
 
     sent: list[dict] = []
     set_unit_seams(fake_node_job, lambda _sd, env: sent.append(env) or 200)
@@ -141,7 +144,8 @@ def test_consumer_runs_spooled_job_in_admin_unit_with_redacted_secret(tmp_path, 
     assert queued_record is not None
     assert queued_record["action"] == AdminJobs.CLOUD_JOB_ACTION
     assert queued_record["inputs"]["report_secret"] == SECRET_PLACEHOLDER
-    assert secret not in json.dumps(queued_record)
+    assert queued_record["inputs"][mgc.MODEL_TOKEN] == SECRET_PLACEHOLDER
+    assert secret not in json.dumps(queued_record) and token not in json.dumps(queued_record)
     assert not (state_dir / mgc.SPOOL_DIR / "task_alpha.json").exists()
     assert (state_dir / mgc.SPOOL_DIR / "task_alpha.seen").exists()
 
@@ -153,6 +157,9 @@ def test_consumer_runs_spooled_job_in_admin_unit_with_redacted_secret(tmp_path, 
     assert sent[0]["secret"] == secret
     assert sent[0]["report"]["status"] == "completed"
     assert sent[0]["report"]["diff"] == DIFF
+    assert token not in json.dumps([finished, sent])
+    kept = [path for path in tmp_path.rglob("*") if path.is_file()]
+    assert [path for path in kept if token.encode() in path.read_bytes()] == []
     assert list((state_dir / REPORTS_DIR).glob("*.json")) == []
     assert list((tmp_path / "spaces").iterdir()) == []
 
@@ -194,7 +201,8 @@ def starting_diff_node(source):
 
     def step(argv, *, cwd, env, stdin, timeout):
         if argv[0] == "podman":
-            argv = argv[argv.index("ragon-task-base") + 1 :]
+            argv = argv[argv.index(IMAGE) + 1 :]
+            cwd = Path(cwd) / "work"  # what the container has as its folder
         if argv[0] == "ragon":
             file = Path(cwd) / "fixture.txt"
             seen.append((Path(cwd), file.read_text(), stdin))

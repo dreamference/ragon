@@ -25,8 +25,9 @@ class Isolation:
 
         Args:
             root: The node's jobs folder (made 0700 when absent; a symlink or a foreign owner is refused).
-            make_namespace: Makes a network namespace by name; False when it could not.
-            drop_namespace: Removes one.
+            make_namespace: Opens the task's isolation by name (on Linux its container's relay); False when it
+                could not.
+            drop_namespace: Ends it, with the container of that name.
         """
         self.root = Path(root)
         self.make_namespace = make_namespace
@@ -46,7 +47,7 @@ class Isolation:
         return stat.S_ISDIR(info.st_mode) and owned and private
 
     def create(self, task_id: str) -> Space | None:
-        """A fresh space for the task; None for a bad id, an id in use, or a namespace that failed."""
+        """A fresh space for the task; None for a bad id, an id in use, or isolation that failed."""
         if not isinstance(task_id, str) or not ID_RE.fullmatch(task_id) or task_id in self.live:
             return None
         if not self.prepare_root():
@@ -97,13 +98,26 @@ class Isolation:
         """Remove a task directory only while its filesystem identity still matches."""
         with contextlib.suppress(FileNotFoundError):
             if os.path.samestat(folder.lstat(), identity):
+                cls._open_folders(folder)
                 shutil.rmtree(folder, onexc=cls._clear_readonly)
 
+    @staticmethod
+    def _open_folders(folder: Path) -> None:
+        """Make every folder in the tree this user's to empty: a task may have closed its own."""
+        if sys.platform == WINDOWS:
+            return
+        for path, names, _ in os.walk(folder):  # top down: a folder is opened before it is read
+            for name in names:
+                inner = Path(path, name)
+                if not inner.is_symlink():
+                    inner.chmod(stat.S_IRWXU)
+
     def release(self, space: Space) -> None:
-        """Remove the space's folders and its namespace."""
+        """End the space's isolation and remove its folders."""
         record = self.live.get(space.task_id)
         if record is None or record[0] is not space:
             return
         del self.live[space.task_id]
         self.drop_namespace(space.netns)
-        self.remove_owned_folder(self.root / space.task_id, record[1])
+        folder = self.root / space.task_id
+        self.remove_owned_folder(folder, record[1])

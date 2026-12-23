@@ -1523,3 +1523,5 @@
 /tests/test_cloud_task_real.py @dreamference/nodes @dreamference/security
 /tests/test_cloud_task_token.py @dreamference/nodes @dreamference/security
 /tests/test_cloud_task_relay.py @dreamference/nodes @dreamference/security
+/tests/test_cloud_task_worker.py @dreamference/nodes @dreamference/security
+/tests/test_cloud_task_check.py @dreamference/nodes @dreamference/security

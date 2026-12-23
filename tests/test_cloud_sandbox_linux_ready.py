@@ -1,8 +1,8 @@
-"""Row 144: a Linux node without `podman` or `ip` must say the sandbox is not ready.
+"""Row 144: a Linux node without a container runtime must say the sandbox is not ready.
 
 `NodeJob.run` refuses a job before any clone when `Sandbox.ready()` is False. `Sandbox.wrap`
-runs `podman run` against an `ip netns` namespace, so `ready()` has to look for both programs on
-the real PATH (no stand-in), or such a node accepts a job, clones, then fails.
+runs podman or docker, so `ready()` has to look for them on the real PATH (no stand-in), or such a
+node accepts a job, clones, then fails.
 """
 
 from __future__ import annotations
@@ -22,22 +22,17 @@ def _tool(folder, name: str) -> None:
     path.chmod(path.stat().st_mode | stat.S_IXUSR)
 
 
-@pytest.mark.parametrize("present", [(), ("podman",), ("ip",)])
-def test_a_linux_node_missing_podman_or_ip_is_not_ready(tmp_path, monkeypatch, present):
-    for name in present:
-        _tool(tmp_path, name)
-    monkeypatch.setenv("PATH", str(tmp_path))
-    assert Sandbox("linux").ready() is False
-
-
 @pytest.mark.skipif(
     sys.platform == "win32", reason="The Linux sandbox readiness gate uses POSIX executables"
 )
-def test_a_linux_node_with_podman_and_ip_is_ready(tmp_path, monkeypatch):
-    _tool(tmp_path, "podman")
-    _tool(tmp_path, "ip")
+@pytest.mark.parametrize(
+    ("there", "ready"), [((), False), (("podman",), True), (("docker",), True), (("nft",), False)]
+)
+def test_a_linux_node_is_ready_with_either_container_runtime(tmp_path, monkeypatch, there, ready):
+    for name in there:
+        _tool(tmp_path, name)
     monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + "/nonexistent")
-    assert Sandbox("linux").ready() is True
+    assert Sandbox("linux").ready() is ready
 
 
 _PODMAN = r'''#!{python}
@@ -46,11 +41,14 @@ import os, subprocess, sys
 argv = sys.argv[1:]
 assert argv[:3] == ["run", "--rm", "--interactive"], argv
 name = argv[argv.index("--name") + 1]
-assert f"--network=ns:/run/netns/{{name}}" in argv, argv
-for flag in ("--cap-drop=all", "--security-opt=no-new-privileges", "--read-only", "--userns=auto"):
+assert name.startswith("ragon-task-"), argv
+for flag in ("--network=none", "--cap-drop=all", "--security-opt=no-new-privileges", "--read-only"):
     assert flag in argv, flag
 ALLOWED = {{"--rm", "--interactive", "--cap-drop=all", "--security-opt=no-new-privileges",
-           "--read-only", "--tmpfs=/tmp", "--pids-limit=512", "--userns=auto"}}
+           "--read-only", "--tmpfs=/tmp", "--pids-limit=512", "--memory=8g",
+           "--memory-swap=8g", "--cpus=8", "--userns=keep-id", "--pull=never",
+           "--network=none", "--log-driver=none", "--http-proxy=false",
+           f"--user={{os.getuid()}}:{{os.getgid()}}"}}
 WITH_VALUE = {{"--name", "--volume", "--workdir", "--env"}}
 position = 1
 while position < len(argv) and argv[position].startswith("-"):
@@ -58,10 +56,10 @@ while position < len(argv) and argv[position].startswith("-"):
     if flag in WITH_VALUE:
         position += 2
     else:
-        assert flag in ALLOWED or flag.startswith("--network=ns:/run/netns/"), "unknown flag " + flag
+        assert flag in ALLOWED, "unknown flag " + flag
         position += 1
 volumes = [argv[i + 1] for i, a in enumerate(argv) if a == "--volume"]
-work = next(v.split(":")[0] for v in volumes if v.endswith(":/work:rw"))
+work = next(v.split(":")[0] for v in volumes if v.endswith(":/work"))
 image = next(a for a in argv[argv.index("--workdir") + 2:] if not a.startswith("-") and "=" not in a)
 rest = argv[argv.index(image, argv.index("--workdir")) + 1:]
 sys.exit(subprocess.run(rest, cwd=work, stdin=sys.stdin.buffer).returncode)
@@ -90,7 +88,6 @@ def test_a_job_runs_through_the_shipped_sandbox_command_and_a_broken_flag_fails_
     bin_dir.mkdir()
     (bin_dir / "podman").write_text(_PODMAN.format(python=sys.executable))
     (bin_dir / "podman").chmod(0o755)
-    _tool(bin_dir, "ip")
     git = subprocess.run(
         ["which", "git"], capture_output=True, text=True, check=True
     ).stdout.strip()
