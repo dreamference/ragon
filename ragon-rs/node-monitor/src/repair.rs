@@ -8,13 +8,17 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 pub const LEDGER_FILE: &str = "repair.json";
 const LOCK_FILE: &str = "repair.lock";
 const VERSION: u32 = 1;
+const BRIDGE: &str = "signal@";
 const MAX_LEDGER_BYTES: u64 = 64 * 1024;
+/// Two digests of 16 digits, a space and a line end: small enough to be written in one piece.
+const MARK_BYTES: u64 = 34;
 
 /// The wait before each try, from the start of the incident or the end of the try before.
 pub const WAITS_S: [i64; 3] = [15, 30, 60];
@@ -89,7 +93,7 @@ impl Target {
     fn name(&self) -> String {
         match self {
             Self::Service(key) => key.as_str().to_owned(),
-            Self::Bridge(name) => format!("signal@{name}"),
+            Self::Bridge(name) => format!("{BRIDGE}{name}"),
         }
     }
 }
@@ -112,8 +116,10 @@ pub trait ServiceManager {
     /// Every target that is there to be watched, read together.
     fn states(&self) -> Vec<(Target, UnitState)>;
     fn state(&self, service: ServiceKey) -> UnitState;
-    /// Restarts this one service, once.
+    /// Starts this one dead service, once. A service that runs by now is left as it is.
     fn restart(&self, service: ServiceKey) -> io::Result<()>;
+    /// Takes back a start of a service that its owner switched off in the same moment.
+    fn stop(&self, service: ServiceKey) -> io::Result<()>;
 }
 
 /// Who asks for a repair. All of them share one incident and its three tries.
@@ -379,19 +385,20 @@ impl Record {
 
     fn valid(&self) -> bool {
         self.version == VERSION
-            && self
-                .open
-                .values()
-                .chain(self.ended.values())
-                .all(|incident| {
-                    incident.generation <= self.generation
-                        && incident.attempts.len() <= MAX_ATTEMPTS
-                })
+            && self.open.values().all(|incident| incident.ended.is_none())
+            && self.ended.values().all(|incident| incident.ended.is_some())
+            && self.open.iter().chain(&self.ended).all(|(name, incident)| {
+                (ServiceKey::parse(name).is_some() || name.starts_with(BRIDGE))
+                    && (1..=self.generation).contains(&incident.generation)
+                    && incident.attempts.len() <= MAX_ATTEMPTS
+                    && (incident.attempts.is_empty() || incident.owner.is_some())
+                    && (incident.repair_failed.is_none() || incident.attempts.len() == MAX_ATTEMPTS)
+            })
     }
 }
 
-/// The incidents of this node. A ledger that is damaged or gone allows no try at all: it cannot say
-/// how many were made.
+/// The incidents of this node. A ledger that is damaged, gone or older than the last one written
+/// allows no try at all: it cannot say how many were made.
 pub struct Ledger {
     dir: PathBuf,
 }
@@ -400,6 +407,8 @@ pub struct Ledger {
 struct Locked<'a> {
     dir: &'a Path,
     lock: File,
+    /// The digest of the ledger on the disk, 0 before the first one.
+    digest: u64,
     stored: Record,
     record: Record,
 }
@@ -411,14 +420,59 @@ fn invalid(what: &str) -> io::Error {
     )
 }
 
-fn read(path: &Path) -> io::Result<Record> {
-    if std::fs::symlink_metadata(path)?.len() > MAX_LEDGER_BYTES {
-        return Err(invalid("is too large"));
+/// FNV-1a. It tells one ledger from another one after a mishap, not after an attack: who can write
+/// here can also start the services.
+fn digest(bytes: &[u8]) -> u64 {
+    let hash = bytes.iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+    });
+    hash.max(1)
+}
+
+/// What the lock file says: the digests of the ledger before and after the last write. They differ
+/// only while a write is under way or after it was cut off, and then either ledger is the true one.
+/// None before there was a ledger.
+fn mark(mut lock: &File) -> io::Result<Option<(u64, u64)>> {
+    let mut text = String::new();
+    lock.seek(SeekFrom::Start(0))?;
+    lock.take(MARK_BYTES + 1).read_to_string(&mut text)?;
+    if text.is_empty() {
+        return Ok(None);
     }
-    serde_json::from_slice::<Record>(&std::fs::read(path)?)
-        .ok()
-        .filter(Record::valid)
-        .ok_or_else(|| invalid("cannot be read"))
+    let read = |part: Option<&str>| part.and_then(|word| u64::from_str_radix(word, 16).ok());
+    let mut words = text.split_whitespace();
+    match (read(words.next()), read(words.next())) {
+        (Some(before), Some(after)) if text.len() as u64 == MARK_BYTES => Ok(Some((before, after))),
+        _ => Err(invalid("has a damaged lock file")),
+    }
+}
+
+/// The ledger on the disk and its digest. `NotFound` is only the answer before the first one.
+fn read(dir: &Path, lock: &File) -> io::Result<(Record, u64)> {
+    let path = dir.join(LEDGER_FILE);
+    let bytes = match std::fs::symlink_metadata(&path) {
+        Ok(meta) if meta.len() > MAX_LEDGER_BYTES => return Err(invalid("is too large")),
+        Ok(_) => Some(std::fs::read(&path)?),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    // Read after the ledger, so that a write in between shows as a mismatch.
+    match (mark(lock)?, bytes) {
+        (None | Some((0, _)), None) => Err(io::ErrorKind::NotFound.into()),
+        (Some(_), None) => Err(invalid("is gone")),
+        (None, Some(_)) => Err(invalid("has lost its lock file")),
+        (Some((before, after)), Some(bytes)) => {
+            let found = digest(&bytes);
+            if found != before && found != after {
+                return Err(invalid("is not the last one written"));
+            }
+            serde_json::from_slice::<Record>(&bytes)
+                .ok()
+                .filter(Record::valid)
+                .map(|record| (record, found))
+                .ok_or_else(|| invalid("cannot be read"))
+        }
+    }
 }
 
 fn owner_only(options: &mut OpenOptions) -> &mut OpenOptions {
@@ -444,16 +498,47 @@ impl Locked<'_> {
         if self.record.timing(now) {
             self.record.last_at = now;
         }
-        if self.record == self.stored {
+        if self.record == self.stored && self.digest != 0 {
             return Ok(());
         }
-        write(self.dir, &self.record)?;
+        self.write()
+    }
+
+    fn write(&mut self) -> io::Result<()> {
+        self.still_ours()?;
+        let bytes = serde_json::to_vec(&self.record)?;
+        let next = digest(&bytes);
+        self.mark(self.digest, next)?;
+        write(self.dir, &bytes)?;
+        self.mark(next, next)?;
+        self.digest = next;
         self.stored = self.record.clone();
+        Ok(())
+    }
+
+    fn mark(&mut self, before: u64, after: u64) -> io::Result<()> {
+        self.lock.seek(SeekFrom::Start(0))?;
+        self.lock
+            .write_all(format!("{before:016x} {after:016x}\n").as_bytes())?;
+        self.lock.sync_all()
+    }
+
+    /// Fails when the lock file was removed or replaced: another process may hold the new one.
+    fn still_ours(&self) -> io::Result<()> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let ours = self.lock.metadata()?;
+            let there = std::fs::symlink_metadata(self.dir.join(LOCK_FILE));
+            if !there.is_ok_and(|there| (there.dev(), there.ino()) == (ours.dev(), ours.ino())) {
+                return Err(invalid("lost its lock file while it was in use"));
+            }
+        }
         Ok(())
     }
 }
 
-fn write(dir: &Path, record: &Record) -> io::Result<()> {
+fn write(dir: &Path, bytes: &[u8]) -> io::Result<()> {
     let path = dir.join(LEDGER_FILE);
     let partial = path.with_extension("json.partial");
     match std::fs::remove_file(&partial) {
@@ -461,7 +546,7 @@ fn write(dir: &Path, record: &Record) -> io::Result<()> {
         _ => {}
     }
     let mut file = owner_only(OpenOptions::new().write(true).create_new(true)).open(&partial)?;
-    file.write_all(&serde_json::to_vec(record)?)?;
+    file.write_all(bytes)?;
     file.sync_all()?;
     std::fs::rename(&partial, &path)?;
     #[cfg(unix)]
@@ -478,11 +563,31 @@ impl Ledger {
 
     /// The incidents as they are; it takes no lock and changes nothing.
     pub fn view(&self) -> io::Result<Record> {
-        read(&self.dir.join(LEDGER_FILE))
+        let mut tries = 0;
+        loop {
+            let found = match File::open(self.dir.join(LOCK_FILE)) {
+                Ok(lock) => read(&self.dir, &lock),
+                Err(error)
+                    if error.kind() == io::ErrorKind::NotFound
+                        && self.dir.join(LEDGER_FILE).exists() =>
+                {
+                    Err(invalid("has lost its lock file"))
+                }
+                Err(error) => Err(error),
+            };
+            match found {
+                // It may have been written between the two reads.
+                Err(error) if error.kind() == io::ErrorKind::InvalidData && tries < 5 => {
+                    tries += 1;
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                found => return found.map(|(record, _)| record),
+            }
+        }
     }
 
-    fn lock(&self) -> io::Result<Locked<'_>> {
-        let mut lock = owner_only(
+    fn take(&self) -> io::Result<File> {
+        let lock = owner_only(
             OpenOptions::new()
                 .read(true)
                 .write(true)
@@ -494,32 +599,41 @@ impl Ledger {
             std::fs::TryLockError::WouldBlock => io::ErrorKind::WouldBlock.into(),
             std::fs::TryLockError::Error(error) => error,
         })?;
-        // The lock file remembers that there was a ledger, so a lost one is not a first run.
-        let used = lock.metadata()?.len() > 0;
-        let record = match self.view() {
-            Err(error) if error.kind() == io::ErrorKind::NotFound && !used => {
-                let record = Record {
-                    version: VERSION,
-                    ..Record::default()
-                };
-                write(&self.dir, &record)?;
-                record
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return Err(invalid("is gone"));
-            }
-            record => record?,
+        Ok(lock)
+    }
+
+    fn fresh(&self, lock: File) -> Locked<'_> {
+        let record = Record {
+            version: VERSION,
+            ..Record::default()
         };
-        if !used {
-            lock.write_all(b"1")?;
-            lock.sync_all()?;
-        }
-        Ok(Locked {
+        Locked {
             dir: &self.dir,
             lock,
+            digest: 0,
             stored: record.clone(),
             record,
-        })
+        }
+    }
+
+    fn lock(&self) -> io::Result<Locked<'_>> {
+        let mut locked = self.fresh(self.take()?);
+        locked.still_ours()?;
+        match read(&self.dir, &locked.lock) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            found => {
+                (locked.record, locked.digest) = found?;
+                locked.stored = locked.record.clone();
+            }
+        }
+        Ok(locked)
+    }
+
+    /// Starts an empty ledger in place of one that cannot be used. The lock file stays, so a monitor
+    /// that runs meanwhile keeps to the same one.
+    pub fn reset(&self) -> io::Result<()> {
+        let mut locked = self.fresh(self.take()?);
+        locked.write()
     }
 
     /// Takes one round of readings. It repairs nothing.
@@ -558,15 +672,17 @@ impl Ledger {
     }
 
     /// Restarts the service if it is dead and a try is due. The try is on disk before the service
-    /// manager is asked, so a crash at any later point has spent it.
+    /// manager is asked, so a crash at any later point has spent it. `allowed` says whether this node
+    /// may repair now. It and the service are looked at again as the last thing before the start:
+    /// writing to the disk takes time, and the owner may have used it to switch off or to stop.
     pub fn request(
         &self,
         request: &Request,
-        enabled: bool,
+        allowed: &dyn Fn() -> bool,
         clock: &dyn Fn() -> i64,
         manager: &dyn ServiceManager,
     ) -> io::Result<Reply> {
-        if !enabled {
+        if !allowed() {
             return Ok(Reply::SwitchedOff);
         }
         let Request {
@@ -629,6 +745,7 @@ impl Ledger {
         }
 
         let index = incident.attempts.len();
+        let due = incident.due;
         incident.attempts.push(Attempt {
             at: now,
             request: request.id.clone(),
@@ -638,8 +755,33 @@ impl Ledger {
         incident.due = now + incident.wait();
         ledger.save(now)?;
 
+        ledger.still_ours()?;
+        let state = manager.state(service);
+        let allowed = allowed();
+        if !allowed || state != (UnitState::Failed { unrepairable: None }) {
+            // Nothing was started, so this try is not spent.
+            if let Some(incident) = ledger.record.open.get_mut(name) {
+                incident.attempts.pop();
+                incident.due = due;
+            }
+            if allowed {
+                ledger.record.note(&target, &state, now);
+            }
+            ledger.save(now)?;
+            return Ok(match state {
+                _ if !allowed => Reply::SwitchedOff,
+                UnitState::Failed {
+                    unrepairable: Some(reason),
+                } => Reply::Unrepairable(reason),
+                state => Reply::NotDead(state),
+            });
+        }
         let asked = manager.restart(service);
         let state = manager.state(service);
+        if state == UnitState::Off {
+            // Its owner disabled it between that look and the start.
+            let _ = manager.stop(service);
+        }
         let now = clock();
         let outcome = match (&asked, &state) {
             (_, UnitState::Passing) => Outcome::Running,
@@ -672,12 +814,7 @@ impl Ledger {
                 })
                 .map(|(name, incident)| incident.item(name, now))
                 .collect(),
-            Err(error)
-                if error.kind() == io::ErrorKind::NotFound
-                    && !self.dir.join(LOCK_FILE).exists() =>
-            {
-                Vec::new()
-            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
             Err(error) => vec![Item::new(
                 "repair",
                 State::Unknown,

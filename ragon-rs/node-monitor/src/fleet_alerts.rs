@@ -72,6 +72,19 @@ pub struct Event {
     /// "still red" (§8.3).
     pub fresh: bool,
     pub red_secs: u64,
+    /// Set on a notice about a service that Ragon repairs. Older stores have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repair: Option<Urgency>,
+}
+
+/// How a repair notice meets the quiet hours (NODE_HEALTH N5). No urgency passes a muted phone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Urgency {
+    /// A start or an end: it waits until they are over.
+    Waits,
+    /// The repair failed: it does not wait.
+    Now,
 }
 
 /// The recipient of a notice for every bound admin (a node-wide condition no one admin owns, such as
@@ -112,6 +125,7 @@ impl Event {
             acked: false,
             fresh: false,
             red_secs: 0,
+            repair: None,
         }
     }
 }

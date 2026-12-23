@@ -5,7 +5,7 @@
 
 use crate::{
     Item,
-    fleet_alerts::{Alerts, EN_TABLE, Event, Kind, Notice},
+    fleet_alerts::{Alerts, EN_TABLE, Event, Kind, Notice, Urgency},
 };
 use rusqlite::{Connection, OpenFlags, params};
 use serde::Serialize;
@@ -114,6 +114,68 @@ fn outbox_bytes(conn: &Connection) -> io::Result<i64> {
         |row| row.get(0),
     )
     .map_err(err)
+}
+
+/// What is to be told now about one incident, marked as told.
+fn repair_event(
+    tx: &Connection,
+    node: &str,
+    service: &str,
+    quiet: bool,
+    incident: &crate::repair::Incident,
+) -> io::Result<Option<Event>> {
+    use crate::repair::{End, MAX_ATTEMPTS};
+    use rusqlite::OptionalExtension;
+    let told: Option<(i64, bool, bool, bool)> = tx
+        .query_row(
+            "SELECT generation, started, failed, ended FROM repair_told
+             WHERE node = ?1 AND service = ?2",
+            [node, service],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .optional()
+        .map_err(err)?;
+    let generation = incident.generation;
+    if told.is_some_and(|told| told.0 > generation) {
+        return Ok(None);
+    }
+    let (_, started, failed, ended) = told
+        .filter(|told| told.0 == generation)
+        .unwrap_or((generation, false, false, false));
+    let failing = incident.repair_failed.is_some();
+    let (mut event, urgency, marks) = match incident.ended {
+        Some((at, End::Recovered)) if started && !ended => {
+            let red = u64::try_from(at - incident.opened).unwrap_or(0);
+            let event = Event::recovered(node, service, red);
+            (event, Urgency::Waits, (true, failed, true))
+        }
+        Some(_) => return Ok(None),
+        None if failing && !failed => {
+            let reason = format!("repair failed after {MAX_ATTEMPTS} tries");
+            let event = Event::notice(node, service, &reason);
+            (event, Urgency::Now, (true, true, false))
+        }
+        None if !started => {
+            let reason = match &incident.unrepairable {
+                Some(reason) => format!("stopped working and is not restarted: {reason}"),
+                None => "stopped working, Ragon restarts it".to_owned(),
+            };
+            let event = Event::notice(node, service, &reason);
+            (event, Urgency::Waits, (true, false, false))
+        }
+        None => return Ok(None),
+    };
+    if quiet && urgency == Urgency::Waits {
+        return Ok(None);
+    }
+    event.repair = Some(urgency);
+    tx.execute(
+        "INSERT OR REPLACE INTO repair_told(node, service, generation, started, failed, ended)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![node, service, generation, marks.0, marks.1, marks.2],
+    )
+    .map_err(err)?;
+    Ok(Some(event))
 }
 
 impl Store {
@@ -286,68 +348,43 @@ impl Store {
         tx.commit().map_err(err)
     }
 
-    /// Tells every admin what is new about an incident: that it began, that the repair failed and
-    /// that the service recovered, each once. The mark and the message are one transaction, so a
-    /// restart neither repeats nor loses one. An incident seen only after it ended is not told.
-    pub fn tell_repair(
+    /// Tells the admins what is new about the incidents: that one began, that its repair failed and
+    /// that the service recovered, each once. The marks and the messages are one transaction, so a
+    /// restart neither repeats nor loses one and a second monitor does not tell it again. In quiet
+    /// hours only a failed repair is told; what is still true when they end is told then, in one
+    /// message. An incident seen only after it ended is not told.
+    pub fn tell_repairs<'a>(
         &mut self,
         ts: i64,
         node: &str,
-        service: &str,
-        incident: &crate::repair::Incident,
+        quiet: bool,
+        incidents: impl Iterator<Item = (&'a str, &'a crate::repair::Incident)>,
     ) -> io::Result<()> {
-        use crate::repair::{End, MAX_ATTEMPTS};
-        use rusqlite::OptionalExtension;
-        let tx = self.conn.transaction().map_err(err)?;
-        let told: Option<(i64, bool, bool, bool)> = tx
-            .query_row(
-                "SELECT generation, started, failed, ended FROM repair_told
-                 WHERE node = ?1 AND service = ?2",
-                [node, service],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-            )
-            .optional()
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(err)?;
-        let generation = incident.generation;
-        if told.is_some_and(|told| told.0 > generation) {
+        let (mut urgent, mut waiting) = (Vec::new(), Vec::new());
+        for (service, incident) in incidents {
+            match repair_event(&tx, node, service, quiet, incident)? {
+                Some(event) if event.repair == Some(Urgency::Now) => urgent.push(vec![event]),
+                Some(event) => waiting.push(event),
+                None => {}
+            }
+        }
+        urgent.extend((!waiting.is_empty()).then_some(waiting));
+        if urgent.is_empty() {
             return Ok(());
         }
-        let (_, started, failed, ended) = told
-            .filter(|told| told.0 == generation)
-            .unwrap_or((generation, false, false, false));
-        let failing = incident.repair_failed.is_some();
-        let (event, marks) = match incident.ended {
-            Some((at, End::Recovered)) if started && !ended => {
-                let red = u64::try_from(at - incident.opened).unwrap_or(0);
-                (Event::recovered(node, service, red), (true, failed, true))
-            }
-            Some(_) => return Ok(()),
-            None if failing && !failed => {
-                let reason = format!("repair failed after {MAX_ATTEMPTS} tries");
-                (Event::notice(node, service, &reason), (true, true, false))
-            }
-            None if !started => {
-                let reason = match &incident.unrepairable {
-                    Some(reason) => format!("stopped working and is not restarted: {reason}"),
-                    None => "stopped working, Ragon restarts it".to_owned(),
-                };
-                (Event::notice(node, service, &reason), (true, false, false))
-            }
-            None => return Ok(()),
-        };
-        tx.execute(
-            "INSERT OR REPLACE INTO repair_told(node, service, generation, started, failed, ended)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![node, service, generation, marks.0, marks.1, marks.2],
-        )
-        .map_err(err)?;
-        let events = serde_json::to_string(&[event]).map_err(io::Error::other)?;
-        tx.execute(
-            "INSERT INTO notice_outbox(ts, recipient, events) VALUES (?1, ?2, ?3)
-             ON CONFLICT(ts, recipient, events) DO NOTHING",
-            params![ts, crate::fleet_alerts::BROADCAST, events],
-        )
-        .map_err(err)?;
+        for events in urgent {
+            let events = serde_json::to_string(&events).map_err(io::Error::other)?;
+            tx.execute(
+                "INSERT INTO notice_outbox(ts, recipient, events) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(ts, recipient, events) DO NOTHING",
+                params![ts, crate::fleet_alerts::BROADCAST, events],
+            )
+            .map_err(err)?;
+        }
         if outbox_bytes(&tx)? > OUTBOX_CAP_BYTES {
             return Err(io::Error::new(io::ErrorKind::StorageFull, "monitor notice outbox is full"));
         }
