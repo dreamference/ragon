@@ -139,7 +139,7 @@ jobs:
       - name: Install test dependencies and the Linux node entry point
         run: python -m pip install -e ".[dev]" pytest
       - name: Remote session
-        run: python -m pytest tests/test_e2e_remote_session.py -q
+        run: python -m pytest tests/test_e2e_remote_session.py tests/test_remote_reconnect_line.py -q
       - name: Pairing and revocation against the installed Linux node
         run: python -m pytest tests/test_e2e_node_pair.py -q
 
