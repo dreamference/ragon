@@ -8,4 +8,5 @@ class NodeCertificateRecord(TypedDict):
 
     node: str
     not_after: float | None
+    list_number: int | None  # of the revocation list last sent to it
     problem: str

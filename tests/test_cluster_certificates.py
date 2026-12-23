@@ -18,6 +18,7 @@ import time
 from pathlib import Path
 
 import pytest
+from cryptography import x509
 
 from dreamference.node.cluster_authority import ClusterAuthority, ClusterAuthorityError
 from dreamference.node.cluster_certificate_timer import TIMER_UNIT, ClusterCertificateTimer
@@ -42,6 +43,7 @@ REPO = Path(__file__).resolve().parents[1]
 NODE = "11111111-2222-4333-8444-555555555555"
 OTHER = "99999999-2222-4333-8444-555555555555"
 REAL_ASK = ClusterAuthority.__dict__["_ask"]
+REAL_RUN = NodePairing.run
 
 NODE_PORT = """
 import socket, sys
@@ -158,9 +160,10 @@ def nodes(primary, tmp_path, monkeypatch):
         node.follow()
     made["offline"] = set()
 
-    def run(cls, record, request, capture=True, input_text=None, **_):
+    def run(cls, record, request, capture=True, input_text=None, timeout=None, **_):
         if request == "info":
             return answer(out=json.dumps({"node": record["node"]}))
+        assert timeout, "a node that hangs would hold up all the others"
         if record["node"] in made["offline"]:
             return answer(255, err="no route to host")
         return made[record["node"]].serve(request, input_text)
@@ -309,6 +312,8 @@ def test_pairing_leaves_the_node_with_a_certificate(nodes, primary, pairing_key,
     [row] = NodeCertificate.nodes()
     assert row["problem"] == "" and row["not_after"] > time.time() + 800 * 86400
     assert ("enable", "--now", TIMER_UNIT) in primary
+    # The primary can call it at once.
+    ClusterTls.primary_client_context()
 
     # Asked again, nothing is due: the same certificate stays.
     assert NodeCertificate.ensure(node.record) == ""
@@ -327,6 +332,20 @@ def test_pairing_without_the_root_helper_still_pairs_and_says_what_is_missing(
     assert not (nodes[NODE].folder / "node.pem").exists()
     [row] = NodeCertificate.nodes()
     assert row["not_after"] is None and "root helper" in row["problem"]
+
+
+def test_a_node_that_cannot_write_its_certificates_is_repaired_by_renew(
+    nodes, primary, pairing_key, capsys
+):
+    folder = nodes[NODE].folder
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    folder.write_text("in the way")
+    session = Session(answer(out=f"{NODE}\nspark-1\n"))
+    assert NodePairing.pair_over_session(session) is not None
+    assert "no cluster certificate" in capsys.readouterr().out
+    folder.unlink()
+    assert NodeCertificate.run(renew=True, replace_primary=False) == 0
+    assert (folder / "node.pem").is_file()
 
 
 def test_a_sender_that_is_no_primary_pairs_as_before(pairing_key, monkeypatch, capsys):
@@ -526,7 +545,35 @@ def test_the_timer_renews_daily_and_a_failed_run_alerts(primary):
     assert "TimeoutStartSec=1h" in service
     primary.clear()
     assert ClusterCertificateTimer.install()
-    assert primary == [("is-enabled", TIMER_UNIT)]
+    assert primary == [("is-enabled", TIMER_UNIT), ("is-active", TIMER_UNIT)]
+
+
+def _inactive_timer(monkeypatch, *, starts):
+    """An enabled timer that is not running; returns what was asked of systemd."""
+    calls = []
+
+    def systemctl(*arguments):
+        calls.append(arguments)
+        failed = arguments[0] == "is-active" or (arguments[0] == "enable" and not starts)
+        return subprocess.CompletedProcess(arguments, int(failed), "", "")
+
+    monkeypatch.setattr(NodeMonitorService, "systemctl", staticmethod(systemctl))
+    return calls
+
+
+def test_an_enabled_timer_that_is_not_running_is_started(primary, monkeypatch):
+    assert ClusterCertificateTimer.install()
+    calls = _inactive_timer(monkeypatch, starts=True)
+    assert ClusterCertificateTimer.install()
+    assert ("enable", "--now", TIMER_UNIT) in calls
+
+
+def test_pairing_says_when_the_daily_renewal_does_not_run(nodes, pairing_key, monkeypatch, capsys):
+    assert ClusterCertificateTimer.install()
+    _inactive_timer(monkeypatch, starts=False)
+    session = Session(answer(out=f"{NODE}\nspark-1\n"))
+    assert NodePairing.pair_over_session(session) is not None
+    assert "daily renewal of the certificates is not running" in capsys.readouterr().err
 
 
 def test_a_primary_that_became_a_node_stops_its_renewal_and_alerts_nobody(
@@ -535,6 +582,9 @@ def test_a_primary_that_became_a_node_stops_its_renewal_and_alerts_nobody(
     assert ClusterCertificateTimer.install()
     monkeypatch.setattr(NodeCertificate, "is_primary", staticmethod(lambda: False))
     primary.clear()
+    # Its role cannot be read: that is an error, and the renewal stays.
+    assert NodeCertificate.run(renew=True, replace_primary=False) == 1 and primary == []
+    monkeypatch.setattr(NodeSettings, "pinned_primary", lambda: OTHER)
     assert NodeCertificate.run(renew=True, replace_primary=False) == 0
     assert primary == [("disable", "--now", TIMER_UNIT), ("daemon-reload",)]
     assert not any(NodeMonitorService.unit_dir().iterdir())
@@ -567,7 +617,15 @@ def test_a_node_installs_only_what_its_own_primary_signed(nodes):
     request = json.loads(node.serve("certificate-read").stdout)["request"]
     good = ClusterAuthority.sign_node(NODE, request)
     foreign = ClusterAuthority.sign_node(OTHER, request)
+    other_key = NodeCertificateReceiver.request_for(NodeCertificateReceiver.new_key())
+    # The right claims under a signature that was made for others.
+    forged, signed = (json.loads(_package(NODE, good, trust, **more)) for more in ({}, {"x": 1}))
+    forged["token"] = ".".join(
+        [*forged["token"].split(".")[:2], signed["token"].rpartition(".")[2]]
+    )
     refused = [
+        (json.dumps(forged), "not signed by"),
+        (_package(NODE, ClusterAuthority.sign_node(NODE, other_key), trust), "another key"),
         (_package(NODE, good, trust, purpose="admin"), "not signed by"),
         (_package(OTHER, good, trust), "not signed by"),
         (_package(NODE, good, trust, digest="0"), "not signed by"),
@@ -600,13 +658,82 @@ def test_an_older_revocation_list_is_not_taken_back(nodes):
     assert result.returncode == 1 and "older than" in result.stderr
 
 
-def test_a_pairing_the_node_asked_for_answers_its_request(nodes, primary, monkeypatch):
+def test_a_node_that_hangs_counts_as_offline_and_the_next_one_is_served(nodes, monkeypatch):
+    for node_id in (NODE, OTHER):
+        NodePairing._save(nodes[node_id].record)
+    nodes["offline"].add(NODE)
+    # Nothing was revoked, so a node that never answered needs nobody.
+    assert NodeCertificate.renew_all() == []
+    rows = {row["node"]: row["problem"] for row in NodeCertificate.nodes()}
+    assert rows[NODE] and rows[OTHER] == ""
+    monkeypatch.setattr(NodePairing, "ssh_command", classmethod(lambda *_, **__: ["sleep", "30"]))
+    begun = time.monotonic()
+    result = REAL_RUN(nodes[NODE].record, "certificate-read", timeout=0.2)
+    assert result.returncode == 255 and "timed out" in result.stderr
+    assert time.monotonic() - begun < 20
+
+
+def test_a_node_that_missed_a_revocation_is_named_until_it_has_it(nodes, capsys):
+    NodePairing._save(nodes[NODE].record)
+    assert NodeCertificate.renew_all() == []
+    nodes["offline"].add(NODE)
+    for replace in (True, False):
+        assert NodeCertificate.run(renew=not replace, replace_primary=replace) == 1
+        assert "box-1111: it has not got the latest revocations" in capsys.readouterr().err
+    nodes["offline"].clear()
+    assert NodeCertificate.run(renew=True, replace_primary=False) == 0
+
+
+def test_a_node_whose_delivery_was_never_recorded_is_named(nodes, monkeypatch, capsys):
+    NodePairing._save(nodes[NODE].record)
+    send = NodeCertificate._send
+
+    def cut_off(record, certificate, trust):
+        send(record, certificate, trust)
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(NodeCertificate, "_send", staticmethod(cut_off))
+        with pytest.raises(KeyboardInterrupt):
+            NodeCertificate.ensure(nodes[NODE].record)
+    assert (nodes[NODE].folder / "trust.pem").is_file()
+    nodes["offline"].add(NODE)
+    for replace in (True, False):
+        assert NodeCertificate.run(renew=not replace, replace_primary=replace) == 1
+        assert "box-1111: it has not got the latest revocations" in capsys.readouterr().err
+
+
+def test_a_revocation_that_was_cut_off_is_finished_by_the_next_run(nodes, authority):
+    assert NodeCertificate.ensure(nodes[OTHER].record) == ""
+    leaf = x509.load_pem_x509_certificate((nodes[OTHER].folder / "node.pem").read_bytes())
+    whole = authority.script.read_text()
+    assert whole.count("    ca_crl\n    rm -f revoke.due") == 1
+    authority.script.write_text(
+        whole.replace("    ca_crl\n    rm -f revoke.due", "    die 'cut off'")
+    )
+    with pytest.raises(ClusterAuthorityError, match="cut off"):
+        ClusterAuthority.revoke_node(OTHER)
+    authority.script.write_text(whole)
+    assert NodeCertificate.renew_all() == []
+    trust = (ClusterTls.directory() / "trust.pem").read_text()
+    revoked = NodeCertificateReceiver.parse_trust(trust)[1]
+    assert revoked.get_revoked_certificate_by_serial_number(leaf.serial_number) is not None
+    assert not (authority.ca / "revoke.due").exists()
+
+
+def test_a_pairing_the_node_asked_for_answers_its_request(nodes, monkeypatch):
     request = json.loads(nodes[NODE].serve("certificate-read").stdout)["request"]
-    primary.clear()
-    shutil.rmtree(NodeMonitorService.unit_dir(), ignore_errors=True)
+    NodePairing._save(nodes[NODE].record)
     signed = NodeCertificate.answer_request(NODE, request)
-    assert ("enable", "--now", TIMER_UNIT) in primary
+    ClusterTls.primary_client_context()
+    # The answer may be lost: no end is claimed before the node shows its certificate.
+    [row] = NodeCertificate.nodes()
+    assert row["not_after"] is None and "confirms" in row["problem"]
+    assert row["list_number"] is None
     NodeCertificateReceiver.check(signed["certificate"], signed["trust"], NODE)
+    assert NodeCertificate.renew_all() == []
+    [row] = NodeCertificate.nodes()
+    assert row["not_after"] and row["problem"] == ""
     assert NodeCertificate.answer_request(NODE, None) == {}
     assert NodeCertificate.answer_request(NODE, "nonsense") == {}
     monkeypatch.setattr(NodeCertificate, "is_primary", staticmethod(lambda: False))

@@ -179,9 +179,8 @@ class PairingCompletion:
             self._save_attempt(path, {**attempt, PROBE_TAG: probe_tag})
             if not NodeServe.authorize(key, issue_wipe=False, probe_only=True):
                 return False
-            request = NodeCertificateReceiver.request()
             status, answer = self.post(
-                PAIRING_COMPLETE_PATH, {**attempt, "proof": proof, CERTIFICATE_REQUEST: request}
+                PAIRING_COMPLETE_PATH, {**attempt, "proof": proof, **self._certificate_request()}
             )
             if status in TERMINAL_REFUSALS:
                 self._clear_attempt(path, attempt, revoke_probe=True)
@@ -197,8 +196,19 @@ class PairingCompletion:
         return paired
 
     @staticmethod
+    def _certificate_request() -> dict[str, str]:
+        """Returns the request to send along; the pairing goes on when none can be made."""
+        try:
+            return {CERTIFICATE_REQUEST: NodeCertificateReceiver.request()}
+        except (ClusterTlsError, OSError, ValueError) as error:
+            LOG.warning(f"No cluster certificate could be asked for: {error}")
+            return {}
+
+    @staticmethod
     def _install_certificate(answer: Mapping[str, object]) -> None:
         """Installs the certificate of this authenticated answer; the pairing stands without one."""
+        if answer.get("warning"):
+            LOG.warning(f"Paired, but on the primary: {answer['warning']}")
         certificate, trust = answer.get("certificate"), answer.get("trust")
         if not isinstance(certificate, str) or not isinstance(trust, str) or not certificate:
             LOG.warning("Paired without a cluster certificate; the primary tries again every day.")
