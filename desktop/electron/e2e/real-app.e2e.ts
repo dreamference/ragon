@@ -22,7 +22,7 @@ import os from "node:os";
 import path from "node:path";
 import { appVersionLine, closeDriven, launchOverCdp, stopApp, type DrivenApp } from "./debug-port";
 import { binName, homeEnv, readConfigFromRealAppServer, writeBin } from "./node-bin";
-import { startStub, type Stub } from "./real-stub";
+import { startStub, userTexts, type Stub } from "./real-stub";
 
 const out = path.join(__dirname, "..", "out");
 /** The packaged executable: RAGON_GATE_APP, else the Linux build `npm run package` left. */
@@ -549,6 +549,7 @@ const approvalReviewSwitch = (enabled: boolean) => async () => {
   const reviewRequests: string[] = [];
   let requestNumber = 0;
   let nextCommand: string | null = safeCommand;
+  let asked = "";
   const responder = await startStub((body) => {
     const id = `approval-fixture-${++requestNumber}`;
     const input = JSON.stringify(body.input ?? []);
@@ -559,7 +560,9 @@ const approvalReviewSwitch = (enabled: boolean) => async () => {
       reviewRequests.push(input);
       return message(JSON.stringify({ risk_level: "low", user_authorization: "high", outcome: "allow", rationale }));
     }
-    const command = nextCommand;
+    // Only the turn of this chat takes the command: the app's memory agent asks the same model on its own,
+    // in its own folder and never with an approval, and can come first.
+    const command = userTexts(body).at(-1) === asked ? nextCommand : null;
     if (!command) return message("The command turn finished.");
     nextCommand = null;
     const tools = body.tools as { name?: string }[] | undefined;
@@ -603,6 +606,7 @@ code_mode = false
     }
     const composer = page.getByRole("textbox", { name: "Message", exact: true });
     const send = async (prompt: string) => {
+      asked = prompt;
       await composer.fill(prompt);
       await page.keyboard.press("Enter");
     };
