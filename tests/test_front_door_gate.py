@@ -472,6 +472,8 @@ def test_the_own_engine_of_a_held_primary_serves_the_run_and_nobody_else(machine
     front, a, b = machines
     old = {"model": "m", "messages": [{"role": "user", "content": "hi"}]}
     old["functions"] = [{"name": "f", "parameters": {}}]
+    known = {"node_id": PRIMARY, "openai_api_gaps": True}
+    (front.folder / "node.json").write_text(json.dumps(known))
     hold(front)
     began = time.monotonic()
     for path, body in ((RESPONSES, b"[1]"), (CHAT, old), ("/v1/embeddings", {"input": "hi"})):

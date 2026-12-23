@@ -827,7 +827,7 @@ def test_a_hold_of_the_primary_counts_for_the_next_request_and_not_for_the_runni
                 assert await browser.body() == ANSWER
                 assert (await work).node_id == PRIMARY
             made.held = ""
-            await soon(made.ready(NODE, PRIMARY))
+            await asyncio.wait_for(made.ready(NODE, PRIMARY), 5)  # the next check
 
     run(scenario())
 
