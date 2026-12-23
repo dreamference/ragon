@@ -179,16 +179,30 @@ pub fn resolve() -> Result<Resolved, String> {
     resolve_from(env.as_deref(), user_file, &others)
 }
 
-/// The user can opt into Claude project files without changing the terminal interface.
+/// Why the takeover does nothing on Windows: for the reason of [`UNAVAILABLE_ON_WINDOWS`], a session
+/// there would read the project's files and skip its hooks and `deny` rules, so it reads none of them.
+pub const TAKEOVER_UNAVAILABLE_ON_WINDOWS: &str =
+    "[features] claude_takeover isn't available on Windows yet: a project's hooks and permission rules can't be \
+     enforced there, so its Claude Code files are not read";
+
+/// The user can opt into Claude project files without changing the terminal interface. The error
+/// says why a session that asked for them does not get them.
+pub(crate) fn takeover(resolved: &Resolved) -> Result<bool, &'static str> {
+    let config = user_config_file().and_then(|path| std::fs::read_to_string(path).ok());
+    takeover_from(&resolved.source, config.as_deref(), cfg!(windows))
+}
+
 pub(crate) fn takeover_enabled(resolved: &Resolved) -> bool {
-    if resolved.source != Source::Default {
-        return false;
-    }
-    user_config_file()
-        .and_then(|path| std::fs::read_to_string(path).ok())
-        .and_then(|text| text.parse::<toml::Table>().ok())
-        .and_then(|table| table.get("features")?.get("claude_takeover")?.as_bool())
-        .unwrap_or(false)
+    takeover(resolved).unwrap_or(false)
+}
+
+fn takeover_from(source: &Source, config: Option<&str>, windows: bool) -> Result<bool, &'static str> {
+    let asked = *source == Source::Default
+        && config
+            .and_then(|text| text.parse::<toml::Table>().ok())
+            .and_then(|table| table.get("features")?.get("claude_takeover")?.as_bool())
+            .unwrap_or(false);
+    if asked && windows { Err(TAKEOVER_UNAVAILABLE_ON_WINDOWS) } else { Ok(asked) }
 }
 
 pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
@@ -398,6 +412,9 @@ fn status_lines(resolved: &Resolved) -> Vec<String> {
 /// What `ragon compat doctor` prints: the setting, then what the mode does in this build.
 fn doctor_lines(resolved: &Resolved) -> Vec<String> {
     let mut lines = status_lines(resolved);
+    if let Err(why) = takeover(resolved) {
+        lines.push(format!("⚠️  {why}."));
+    }
     lines.push(String::new());
     let dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let codex_home = codex_utils_home_dir::find_codex_home().ok().map(|home| home.as_path().to_path_buf());
@@ -655,6 +672,21 @@ mod tests {
             };
             let summary = read_summary(root.path(), root.path(), &plan, 0, 0, 0);
             assert!(summary.contains("hooks 1,"), "windows={windows}: {summary}");
+        }
+    }
+
+    #[test]
+    fn the_takeover_is_the_users_switch_and_reads_nothing_on_windows() {
+        let on = Some("[features]\nclaude_takeover = true\n");
+        assert_eq!(takeover_from(&Source::Default, on, false), Ok(true));
+        assert_eq!(takeover_from(&Source::Default, on, true), Err(TAKEOVER_UNAVAILABLE_ON_WINDOWS));
+        // Not asked for: nothing to refuse, on any system.
+        let off = [None, Some(""), Some("[features]\nclaude_takeover = false\n"), Some("[features]\nclaude_takeover = \"yes\"\n"), Some("[features")];
+        for windows in [false, true] {
+            for config in off {
+                assert_eq!(takeover_from(&Source::Default, config, windows), Ok(false), "{config:?}");
+            }
+            assert_eq!(takeover_from(&Source::Variable, on, windows), Ok(false), "a chosen mode wins over the switch");
         }
     }
 

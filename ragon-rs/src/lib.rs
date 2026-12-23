@@ -969,7 +969,10 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     }
     // The compatibility mode, fixed for the session's life; a value naming no mode stops here.
     let compat_mode = compat::check_at_start(&with_compat)?;
-    let claude_takeover = compat::takeover_enabled(&compat_mode);
+    let claude_takeover = compat::takeover(&compat_mode).unwrap_or_else(|why| {
+        notice::say(&format!("⚠️  {why}."));
+        false
+    });
     // At a configured `on`, Full Access contradicts the level: there is no sandbox to enforce it.
     let configured = airgapped::resolve(None);
     if let Some(reason) = airgapped::full_access_conflict(&user_args, configured.level) {
