@@ -140,7 +140,7 @@ impl Span {
 }
 
 impl Tracer {
-    fn new(place: Option<(PathBuf, PathBuf)>) -> Tracer {
+    pub(crate) fn new(place: Option<(PathBuf, PathBuf)>) -> Tracer {
         Tracer {
             place,
             root: OnceLock::new(),
@@ -152,7 +152,7 @@ impl Tracer {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn received(&self, thread: &str, traceparent: Option<&str>) -> Received<'_> {
+    pub(crate) fn received(&self, thread: &str, traceparent: Option<&str>) -> Received<'_> {
         // An untraced turn of the app-server touches neither the file nor the lock.
         let (operation, parent) = match self.root.get() {
             // The user's own program: a trace that something else put on the request is not taken.
@@ -208,7 +208,7 @@ impl Tracer {
         Some(ticket)
     }
 
-    fn ended(&self, id: &str, how: impl FnOnce() -> Value) {
+    pub(crate) fn ended(&self, id: &str, how: impl FnOnce() -> Value) {
         let mut state = self.state();
         if state.turns.is_empty() {
             return;

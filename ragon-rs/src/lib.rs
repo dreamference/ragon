@@ -124,6 +124,7 @@ pub mod summary_cap;
 #[cfg(unix)]
 pub mod sync;
 
+mod content_debug;
 pub mod turn_trace;
 mod turn_trace_hooks;
 pub mod uninstall;
@@ -183,13 +184,13 @@ pub const UPSTREAM_TESTS_ENV: &str = "RAGON_UPSTREAM_TESTS";
 const COMMANDS_WITHOUT_MODEL: &[&str] = &[
     "help", "completion", "apply", "a", "cloud", "cloud-tasks", "features", "doctor", "login", "logout", "sessions", "pair", "mcp", "plugin", "archive",
     "unarchive", "delete", "sandbox", "update", "node", "skill", "web", "chat", "signal", "sync", "desk", "automations", "monitor", "delegate", "threads",
-    "ide-bridge", "relay-forward", "admin-exec", "ide", "exec-server",
+    "content-debug", "ide-bridge", "relay-forward", "admin-exec", "ide", "exec-server",
 ];
 
 /// The launcher's own subcommands, handled before Codex parses the command line.
 pub const LAUNCHER_SUBCOMMANDS: &[&str] = &[
     "app", "night", "airgapped", "node", "apps", "browser", "ledger", "notice", "skill", "audit", "docs", "prompt", "web", "chat", "threads",
-    "ide-bridge", "signal", "refine", "compat", "loop-guard", "guard", "worktree", "sync", "desk", "automations", "monitor", "delegate",
+    "content-debug", "ide-bridge", "signal", "refine", "compat", "loop-guard", "guard", "worktree", "sync", "desk", "automations", "monitor", "delegate",
     "uninstall", "update", "doctor", "login", "logout", "sessions", "pair", "server", "sidecars", "relay-forward", "advise", "admin-exec", "ide",
 ];
 
@@ -607,6 +608,13 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     {
         std::process::exit(threads::run_cli(&user_args[index + 1..]));
     }
+    // `content-debug` switches the private record of a turn's text and lists and deletes its records
+    // (content_debug.rs).
+    if let Some(index) = subcommand
+        && user_args[index] == "content-debug"
+    {
+        std::process::exit(content_debug::run_cli(&user_args[index + 1..]));
+    }
     // `notice` is the hook that shows the start-up lines inside the TUI (notice.rs).
     if let Some(index) = subcommand
         && user_args[index] == "notice"
@@ -913,6 +921,10 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         notice::say(&line);
     }
 
+    // While the texts of the turns are being recorded, every session says so.
+    if let Some(line) = content_debug::startup_line() {
+        notice::say(&line);
+    }
     // The interactive TUI (no subcommand, or a prompt) says once what a night run finished.
     let interactive = subcommand.is_none_or(|index| command.find_subcommand(&user_args[index]).is_none());
     for line in compat::startup_lines(&compat_mode, interactive) {
