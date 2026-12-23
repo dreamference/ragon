@@ -78,6 +78,18 @@ export interface SpanRecord {
   count?: number;
 }
 
+/** An event of the root span: how long the first word of the answer took. */
+export interface FirstWordRecord {
+  schema_version: 1;
+  ts: number;
+  component: "app";
+  operation: "desktop.send";
+  trace_id: string;
+  span_id: string;
+  duration_ns: number;
+  severity: "info";
+}
+
 function frame(value: object): Buffer | null {
   const payload = Buffer.from(JSON.stringify(value), "utf8");
   if (payload.length + 4 > RECORD_MAX_BYTES) return null;
@@ -100,7 +112,7 @@ export class Producer {
 
   constructor(private readonly address: string) {}
 
-  emit(record: SpanRecord): void {
+  emit(record: SpanRecord | FirstWordRecord): void {
     const framed = frame(record);
     if (!framed) return this.drop("record_too_large");
     if (this.records >= QUEUE_MAX_RECORDS || this.bytes + framed.length > QUEUE_MAX_BYTES) return this.drop("queue_full");
@@ -184,6 +196,8 @@ interface OpenTurn {
   /** The request's id until it is answered, then the turn's. */
   request: string | null;
   turn: string | null;
+  /** Whether the first word of its answer was seen. */
+  spoken: boolean;
 }
 
 const objectOf = (value: unknown): Record<string, unknown> => (typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {});
@@ -198,7 +212,7 @@ export class TurnTraces {
   private readonly ended = new Map<string, Outcome>();
 
   constructor(
-    private readonly record: (span: SpanRecord) => void,
+    private readonly record: (record: SpanRecord | FirstWordRecord) => void,
     private readonly sources: Sources = REAL,
   ) {}
 
@@ -213,7 +227,7 @@ export class TurnTraces {
       traceId: this.id(16), sendSpan: this.id(8), ipcSpan: this.id(8),
       before: Math.round(before * 1e6), seen, seenAt: this.sources.elapsed(),
       bytes: input.reduce<number>((sum, item) => sum + Buffer.byteLength(textOf(objectOf(item).text) ?? "", "utf8"), 0),
-      count: input.length, thread: textOf(params.threadId), request: JSON.stringify(message.id), turn: null,
+      count: input.length, thread: textOf(params.threadId), request: JSON.stringify(message.id), turn: null, spoken: false,
     };
     message.trace = { traceparent: `00-${turn.traceId}-${turn.ipcSpan}-01` };
     this.open.push(turn);
@@ -233,8 +247,24 @@ export class TurnTraces {
     this.answered(id, "error", null, code === -32600 || code === -32602 ? "invalid_request" : "internal");
   }
 
+  /** The first piece of an answer's text; of the text only whether there is any is read. */
+  private firstWord(params: unknown): void {
+    const { threadId, turnId, delta } = objectOf(params);
+    if (typeof delta !== "string" || delta === "") return;
+    // The words may come before the answer that names the turn.
+    const turn = this.open.find((o) => o.turn !== null && o.turn === turnId) ?? this.open.find((o) => o.turn === null && o.thread !== null && o.thread === threadId);
+    if (!turn || turn.spoken) return;
+    turn.spoken = true;
+    const since = Number(this.sources.elapsed() - turn.seenAt);
+    this.record({
+      schema_version: 1, ts: Math.round(turn.seen * 1e6 + since), component: "app", operation: "desktop.send",
+      trace_id: turn.traceId, span_id: turn.sendSpan, duration_ns: Math.round(turn.before + since), severity: "info",
+    });
+  }
+
   /** A notification of the app-server: `turn/completed` ends a turn. */
   notification(method: string, params: unknown): void {
+    if (method === "item/agentMessage/delta" && this.open.some((o) => !o.spoken)) return this.firstWord(params);
     if (method !== "turn/completed" || this.open.length === 0) return;
     const { threadId, turn } = objectOf(params);
     const id = textOf(objectOf(turn).id);
