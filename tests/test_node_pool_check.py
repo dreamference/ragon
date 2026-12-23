@@ -44,6 +44,8 @@ from tests.test_front_door_gate import CHAT, PRIMARY, Engine, Machine
 from tests.test_node import PLENTY_OF_DISK, SYNC_KEY, model_cache
 
 MINIMA = "qwen3.8-27b-minima-nvfp4-dflash2"
+# Slow enough that a loaded machine does not halve the speed by itself.
+PACE = 0.03
 FLASH = "qwen3.8-flash-next-nvfp4-mtp"
 
 
@@ -58,7 +60,7 @@ class Talker(Engine):
 
     def __init__(self, model):
         super().__init__(model)
-        self.pause, self.status, self.cut, self.tests = 0.0, 200, False, 0
+        self.pause, self.status, self.cut, self.tests = PACE, 200, False, 0
         self.meanwhile = None
 
     def answer(self, call, body):
@@ -366,14 +368,14 @@ def test_a_node_that_cannot_answer_is_held_out_and_tried_again_later(
 def test_a_node_below_half_the_primarys_speed_is_held_out(cluster, monkeypatch):
     monkeypatch.setattr(node_pool_check, "AGAIN_S", 0.0)
     node = cluster.node(NODE, "a")
-    cluster.front.engine.pause, node.engine.pause = 0.01, 0.06
+    node.engine.pause = 6 * PACE
     cluster.pair(NODE)
     assert NodePoolCheck.run() == 0
     assert row()["problem"] == node_verdict.SPEED
     assert node.engine.tests == node_self_test.TRIES
     own = DoorNodeList.read()["primary"]
     assert row()["speed"] < own["speed"] / 2 and own["build"] == build(SYNC_KEY)
-    node.engine.pause = 0.01
+    node.engine.pause = PACE
     tests = cluster.front.engine.tests
     assert NodePoolCheck.run() == 0
     assert row()["tested"] and cluster.front.engine.tests == tests, "the primary is measured once"
@@ -399,7 +401,7 @@ def test_a_slow_answer_beside_others_and_a_job_that_comes_in_between_are_no_verd
 
 def test_without_a_reading_of_the_primary_the_speed_is_only_noted(cluster):
     node = cluster.node(NODE, "a")
-    node.engine.pause = 0.03
+    node.engine.pause = 6 * PACE
     cluster.front.engine.status = 500
     cluster.pair(NODE)
     assert NodePoolCheck.run() == 0

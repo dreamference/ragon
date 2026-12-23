@@ -15,6 +15,7 @@
   "dreamference/node/node_model_sync.py",
   "dreamference/node/node_certificate.py",
   "dreamference/node/node_pairing.py",
+  "dreamference/node/node_pool_check.py",
   "dreamference/node/node_power_cycle.py",
   "dreamference/node/node_provisioner.py",
   "dreamference/node/node_remote.py",
@@ -128,6 +129,15 @@
    "node.balancer.status": "no-cli",
    "node.cancel": [
     "job-cancel"
+   ],
+   "node.check": [
+    "info",
+    "model-sync-version",
+    "model-sync-v2",
+    "model-have",
+    "model-receive",
+    "adapter-receive",
+    "set-model"
    ],
    "node.disable": "local",
    "node.drain": "no-cli",
@@ -334,7 +344,8 @@
    "class": "stream",
    "scope": "operate",
    "cli": [
-    "node sync-model"
+    "node sync-model",
+    "node check"
    ],
    "actions": [],
    "note": "",
@@ -569,7 +580,8 @@
     "node provision",
     "node power-cycle",
     "night run",
-    "swe-bench run"
+    "swe-bench run",
+    "node check"
    ],
    "actions": [
     "peer.info"
@@ -673,7 +685,8 @@
    "class": "peer",
    "scope": "read",
    "cli": [
-    "node sync-model"
+    "node sync-model",
+    "node check"
    ],
    "actions": [],
    "note": "Which model files the target already holds.",
@@ -686,7 +699,8 @@
    "class": "stream",
    "scope": "operate",
    "cli": [
-    "node sync-model"
+    "node sync-model",
+    "node check"
    ],
    "actions": [],
    "note": "",
@@ -700,7 +714,8 @@
    "class": "stream",
    "scope": "operate",
    "cli": [
-    "node sync-model"
+    "node sync-model",
+    "node check"
    ],
    "actions": [],
    "note": "",
@@ -714,7 +729,8 @@
    "class": "peer",
    "scope": "read",
    "cli": [
-    "node sync-model"
+    "node sync-model",
+    "node check"
    ],
    "actions": [],
    "note": "",
@@ -812,7 +828,8 @@
    "class": "action",
    "scope": "operate",
    "cli": [
-    "node set NAME --model"
+    "node set NAME --model",
+    "node check"
    ],
    "actions": [
     "main-model.set"
@@ -950,6 +967,7 @@
    "dreamference/node/node_model_sync.py::NodeModelSync._legacy_sync": 1,
    "dreamference/node/node_model_sync.py::NodeModelSync._native_sync": 2,
    "dreamference/node/node_pairing.py::NodePairing.run": 2,
+   "dreamference/node/node_pool_check.py::NodePoolCheck._info": 1,
    "dreamference/node/node_power_cycle.py::NodePowerCycle._plug": 1,
    "dreamference/node/node_power_cycle.py::NodePowerCycle._answers": 1,
    "dreamference/node/node_provisioner.py::NodeProvisioner._step_pair": 1,
