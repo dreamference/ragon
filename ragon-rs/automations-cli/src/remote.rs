@@ -397,14 +397,25 @@ fn https_record(codex_home: &Path) -> Result<String, String> {
 }
 
 /// Write down that `authority` was reached over verified HTTPS, so that it is never sent plain HTTP again.
+/// One writer at a time: two that read the same list would each drop the other's primary.
 fn remember_https(codex_home: &Path, authority: &str) -> Result<(), String> {
-    let remembered = https_record(codex_home)?;
-    if remembered.lines().any(|line| line == authority) {
+    let known = |record: &str| record.lines().any(|line| line == authority);
+    if known(&https_record(codex_home)?) {
         return Ok(());
     }
-    create_private_dir(&codex_home.join("web"))
-        .and_then(|()| write_private_file(&codex_home.join(HTTPS_RECORD), format!("{remembered}{authority}\n").as_bytes()))
-        .map_err(|err| format!("could not remember that the primary uses HTTPS: {err}"))
+    let failed = |err: std::io::Error| format!("could not remember that the primary uses HTTPS: {err}");
+    create_private_dir(&codex_home.join("web")).map_err(failed)?;
+    let lock = std::fs::File::options()
+        .create(true)
+        .append(true)
+        .open(codex_home.join(format!("{HTTPS_RECORD}.lock")))
+        .map_err(failed)?;
+    lock.lock().map_err(failed)?;
+    let remembered = https_record(codex_home)?;
+    if known(&remembered) {
+        return Ok(());
+    }
+    write_private_file(&codex_home.join(HTTPS_RECORD), format!("{remembered}{authority}\n").as_bytes()).map_err(failed)
 }
 
 /// Whether `addr` completes a TLS handshake that verifies; nothing but the handshake is sent.
