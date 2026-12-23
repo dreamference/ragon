@@ -417,6 +417,8 @@ def stand_in_terminal(typed):
         # Echoed input can stall PTY teardown on macOS.
         attrs = termios.tcgetattr(terminal)
         attrs[3] &= ~termios.ECHO
+        # With its buffer full, macOS gives "\r\r\n" for a line end: an empty line too many.
+        attrs[1] &= ~termios.ONLCR
         termios.tcsetattr(terminal, termios.TCSANOW, attrs)
         os.write(controller, typed.encode())
         reader.start()
