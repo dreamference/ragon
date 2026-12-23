@@ -94,6 +94,11 @@ the main process: the page gives only how long it held the turn. The `trace` fie
 protocol's `turn/start` names `desktop.ipc`, and `app-server.turn` is its child. A message queued
 behind a running turn or steering one from the desktop starts no trace yet.
 
+In the web service, `web.submit` lasts from a browser's or phone's send to the end of the turn and
+`web.turn`, its child, from the arrival at the web service to the app-server's answer. Both are its
+own records, made after sign-in and the message policy, and `trace` names `web.turn`. A trace in a
+message from the page is removed, with telemetry on or off.
+
 Phone browser submits use `web.submit`. The same gate operations apply on primary and
 secondary nodes. O-B7 exercises these registered pairs across platforms.
 

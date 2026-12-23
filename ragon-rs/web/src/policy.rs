@@ -586,6 +586,9 @@ impl Policy {
         }
         let mut object = object.clone();
         object.remove("jsonrpc");
+        // A trace is made on this side of the policy (relay.rs), never taken from the caller, who may
+        // name one of another account.
+        object.remove("trace");
         // The app-server also reads a list of params, field by field in declaration order, so a
         // list would carry `sandbox` or `baseInstructions` past every rule below, which read only an
         // object's fields. Absent or null is left to the app-server, which refuses what needs params.
