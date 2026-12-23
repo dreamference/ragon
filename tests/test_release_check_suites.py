@@ -510,8 +510,13 @@ def _provisioned_machine(tmp_path: Path, marker: str = "/etc/passwd") -> Path:
     text = MACHINE.read_text(encoding="utf-8")
     line = "MARKER=/etc/ragon-release-check-machine\n"
     assert text.count(line) == 1
+    text = text.replace(line, f"MARKER={marker}\n")
+    # a build host may run the tests in a user namespace, where root's files belong to the overflow user
+    owner = "[[ $owner == 0 ||"
+    assert text.count(owner) == 1
+    text = text.replace(owner, f"[[ $owner == {Path('/etc/passwd').stat().st_uid} ||")
     copy = folder / MACHINE.name
-    copy.write_text(text.replace(line, f"MARKER={marker}\n"), encoding="utf-8")
+    copy.write_text(text, encoding="utf-8")
     return copy
 
 
