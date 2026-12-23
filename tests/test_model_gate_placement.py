@@ -1689,6 +1689,36 @@ def test_the_primary_asks_no_node_that_moved_off_the_local_network(tmp_path, mon
     run(go())
 
 
+def test_a_ticketed_attach_is_not_handed_on_to_a_node_that_resolves_off_the_local_network(
+    tmp_path, monkeypatch
+):
+    """No placement call is made on this path, so only the handoff's own dial can refuse."""
+
+    async def go():
+        async with cluster(tmp_path) as c:
+            rename_host(c.nodes["P"], "peers")
+            placement = c.nodes["P"]["gate"].placement
+            calls = []
+            monkeypatch.setattr(placement, "call", lambda *a, **k: calls.append(a))
+
+            def ticket():
+                claims = {"aud": "P", "sub": "carol", "iss": "S", "to": "S"}
+                return ticket_header(placement.issue(KEY, claims))
+
+            # One answer is the real node: a dialler that tried the list in order would reach it.
+            resolve_to(monkeypatch, "127.0.0.1", "8.8.8.8")
+            answer = await refused_at(c.nodes["P"], None, ticket())
+            assert status(answer) == 502 and b"app_server_unavailable" in answer
+            assert not c.nodes["S"]["app"].heads and not c.nodes["P"]["app"].heads
+            resolve_to(monkeypatch, "127.0.0.1")
+            _, writer, head = await attach_at(c.nodes["P"], None, ticket())
+            writer.close()
+            assert status(head) == 101 and len(c.nodes["S"]["app"].heads) == 1
+            assert calls == []
+
+    run(go())
+
+
 def test_a_node_is_dialled_at_its_next_local_address_when_the_first_does_not_answer(
     tmp_path, monkeypatch
 ):
