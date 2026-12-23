@@ -118,6 +118,21 @@ describe("the look", () => {
     expect(rules).toMatch(/button\.icon\.bar-action \{[^}]*min-width: 28px; height: 28px; border-radius: 12px;/);
   });
 
+  it("fuses the start row to the box as one tray, and draws the home titles large and regular (tracker #972)", () => {
+    expect(rules).toMatch(/\.start-row \{[^}]*min-height: 38px; max-width: calc\(var\(--column\) - 28px\); width: calc\(100% - 60px\);[^}]*border-radius: var\(--radius-lg\) var\(--radius-lg\) 0 0;/);
+    expect(rules).toMatch(/\.start-row:has\(\+ \.composer\) \{ padding-bottom: 21px; margin-bottom: -16px; \}/);
+    expect(rules).toMatch(/\.start-row \.chip \{[^}]*height: 28px; padding: 0 8px; background: none; font-size: 13px;/);
+    expect(rules).toMatch(/\.permission-chip \{[^}]*background: none; font-size: 14px;/);
+    expect(rules).toMatch(/\.ask-empty h1 \{[^}]*font-size: 28px; font-weight: 400; line-height: 33\.6px; letter-spacing: normal;/);
+    expect(rules).toMatch(/\.mode-button \{[^}]*font-weight: 400;/);
+    expect(rules).not.toMatch(/\.bar \.title \{[^}]*max-width: 40%/);
+  });
+
+  it("gives everything under the desktop app's title row the height that is left (tracker #972)", () => {
+    expect(rules).toMatch(/html\[data-host="electron"\]:has\(\.title-row\) \{ --title-row: 36px; \}/);
+    for (const part of [/\.work \{[^}]*/, /\.work > \.page \{[^}]*/, /\.thread-pane \{ height[^}]*/]) expect(rules.match(part)?.[0], String(part)).toContain("calc(100dvh - var(--title-row, 0px))");
+  });
+
   it("loads nothing from outside the bundle, and every font it names is a bundled file", () => {
     expect(css).not.toMatch(/@import/);
     expect(css).not.toMatch(/https?:\/\//);
