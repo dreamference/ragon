@@ -13,6 +13,7 @@
 
 import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import * as knowledge from "./knowledge";
 import * as projectFolders from "./projectfolders";
@@ -64,7 +65,7 @@ import { ARCHIVE, nightUnread, searchArchive } from "./nightinbox";
 import { writeWorkAttachment } from "./attachments";
 import { listMemoryFiles, writeMemoryFile } from "./memoryfiles";
 import * as mcpb from "./mcpb";
-import { Nodes, statusText } from "./nodes";
+import { Nodes, installQuestion, saveInstallKind, statusText } from "./nodes";
 import { RemoteAwake, watchExternalPower } from "./remote-awake";
 import { SshConnections } from "./ssh-connections";
 import { isWorkingFolder, listSnapshots, requireDeskWork, snapshotsForTask, undo as deskUndo } from "./desk-undo";
@@ -1022,6 +1023,13 @@ export function createMessageHandler({
         if (!ragon) throw new Error("ragon is not installed");
         return nodes.list(ragon);
       }
+      case "node/install-question":
+        return installQuestion({
+          platform: process.platform, home: app.getPath("home"), user: os.userInfo().username, env: process.env,
+        });
+      case "node/install-kind":
+        saveInstallKind(app.getPath("home"), message.kind);
+        return null;
       case "ssh/list":
         return remoteSessionsEnabled(codexHome()) ? sshConnections.list() : null;
       case "ssh/update":

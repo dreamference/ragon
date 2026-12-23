@@ -396,8 +396,53 @@ def test_windows_node_install_offers_the_pairing_request_and_then_forgets_the_pa
     call = "Invoke-NodePairingRequest $PairingV2 $NodePaths.SshConsent $NodeTools.Ragon $script:NodeJobPassword"
     assert INSTALL.count(call) == 1
     after = INSTALL[INSTALL.index(call) :]
-    assert after.splitlines()[1].strip() == '$script:NodeJobPassword = ""'
+    assert [line.strip() for line in after.splitlines()[1:3]] == [
+        "}",
+        '$script:NodeJobPassword = ""',
+    ]
     # The words are the launcher's own.
     request = (ROOT / "ragon-rs" / "src" / "node_request.rs").read_text(encoding="utf-8")
     assert '"--switched-on" =>' in request
     assert "node request --switched-on" in INSTALL and "node request --switched-on" in request
+
+
+def test_the_node_installer_asks_the_question_of_every_installer_in_the_same_words() -> None:
+    # The branches run in tests/windows/install-node.tests.ps1 (Test-InstallKind) on Windows.
+    words = json.loads((ROOT / "contracts/install-question.json").read_text(encoding="utf-8"))
+    body = INSTALL.split("function Get-NodeKindWords {", 1)[1].split("\n}", 1)[0]
+    shown = {
+        key: text.replace("''", "'")
+        for key, text in re.findall(r"^\s+(\w+) = '(.*)'\r?$", body, re.MULTILINE)
+    }
+    # A primary with nodes is Linux only; `ragon node request --join` and the desktop app say the rest.
+    rest = {"first_note", "grow_note", "found", "none_found", "offer_first", "finish"}
+    assert set(words) - set(shown) == rest
+    request = (ROOT / "ragon-rs/remote-node/src/pairing_request.rs").read_text(encoding="utf-8")
+    for key in ("found", "none_found", "offer_first"):
+        assert f'const {key.upper()}: &str = "{words[key]}";' in request
+    assert shown == {key: words[key] for key in shown}
+
+
+def test_the_question_comes_after_the_checks_and_the_request_after_the_install() -> None:
+    order = [
+        "if ($Uninstall) {",
+        '"the node cannot be installed: "',
+        "$NodeKind = Get-NodeInstallKind $NodeHooks.SshControl $NodeJoinFile",
+        # Complete but for the pairing: an install over a recorded SSH consent is refused.
+        'if ($NodeKind -eq "join" -and (Test-Path -LiteralPath $NodePaths.SshConsent)) {',
+        '$Required = @("ragon", "codex-code-mode-host")',
+        '$PairingV2 = $NodeKind -eq "join" -or (Test-NodeSshConsentEnabled',
+        "$Healthy = Install-RagonNode ",
+        "$NodeKind = Invoke-NodeJoin $NodePaths.SshConsent $NodeTools.Ragon $script:NodeJobPassword",
+        "try { Save-NodeInstallKind $NodeKindFile $NodeKind }",
+    ]
+    places = [INSTALL.find(step) for step in order]
+    assert -1 not in places and places == sorted(places)
+    assert "Remove-Item -Force -LiteralPath $NodeKindFile, $NodeJoinFile" in INSTALL
+
+
+def test_the_look_for_a_primary_is_made_in_the_installers_own_console() -> None:
+    # The question needs a terminal at both ends: a captured or piped program has none.
+    body = INSTALL.split("function Invoke-NodeLook(", 1)[1].split("\n}", 1)[0]
+    assert "-NoNewWindow -Wait -PassThru" in body and "| Out-" not in body
+    assert "Look = { param($Program, $Words) Invoke-NodeLook $Program $Words }" in INSTALL

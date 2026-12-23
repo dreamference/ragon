@@ -1717,6 +1717,25 @@ def test_a_stopped_add_to_my_cluster_goes_on_when_it_is_run_again(
     assert not marker.exists()
 
 
+@pytest.mark.parametrize("code", ["0", "4"])
+def test_add_to_my_cluster_works_on_a_machine_kept_off_the_network(tmp_path, release_server, code):
+    """Tracker #1455: here --no-advertise leaves out the advert only, so the request has its id."""
+    result = run_install(
+        tmp_path,
+        release_server(node_release()),
+        "--no-advertise",
+        gpu="NVIDIA GB10",
+        env_extra={**DOCKER_USER, "FAKE_ADMIN_SCRIPT": STOPPING_ADMIN, "FAKE_REQUEST": code},
+        terminal_input="2\n",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = admin_calls(tmp_path)
+    assert calls.index("node id") < calls.index("node request --installer")
+    assert not [call for call in calls if call.startswith("node enable")]
+    assert ("server start" in calls) == (code == "4")
+    assert not (tmp_path / ".config/dreamference/joins-cluster").exists()
+
+
 def test_a_stopped_add_to_my_cluster_can_still_become_the_first_machine(tmp_path, release_server):
     server = release_server(node_release())
     env = {**DOCKER_USER, "FAKE_ADMIN_SCRIPT": STOPPING_ADMIN}

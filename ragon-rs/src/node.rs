@@ -2046,6 +2046,8 @@ pub fn list_json(inputs: &Inputs, adverts: &[Advert], models: &[Option<crate::Se
                 "state": advert.state,
                 "version": node.version,
                 "coding": advert.main,
+                // What `ragon node request` offers: a primary with accounts, never a box that works alone.
+                "takesNodes": advert.auth_primary,
             })
         })
         .collect();
@@ -3396,6 +3398,9 @@ mod tests {
         assert_eq!(list["nodes"][1]["model"], serde_json::Value::Null);
         assert_eq!(list["nodes"][1]["state"], "stopped");
         assert_eq!(list["nodes"][1]["coding"], false);
+        assert_eq!(list["nodes"][0]["takesNodes"], false);
+        let primary = Advert { auth_primary: true, ..spark1() };
+        assert_eq!(list_json(&Inputs::default(), &[primary], &[None], None)["nodes"][0]["takesNodes"], true);
         assert_eq!(list["rememberedAway"], serde_json::Value::Null);
         let text = list.to_string();
         assert!(!text.contains("192.168.") && !text.contains("http"), "{text}");
