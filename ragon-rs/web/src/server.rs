@@ -1012,24 +1012,20 @@ async fn guard(State(server): State<Arc<Server>>, mut request: Request, next: Ne
 <title>Forge sign-in</title>
 <p>Sign in to Ragon in this browser before returning to Forge.</p>
 <script>
-if (!location.hash) {
-    const form = document.createElement('form');
-    form.action = location.pathname + '#forge-return';
-    for (const [name, value] of new URLSearchParams(location.search)) {
-        const input = document.createElement('input');
-        input.type = 'hidden';
-        input.name = name;
-        input.value = value;
-        Node.prototype.appendChild.call(form, input);
-    }
-    document.body.append(form);
-    HTMLFormElement.prototype.submit.call(form);
+const state = new URLSearchParams(location.search).get('state');
+if (state && sessionStorage.getItem('ragon-forge-return') !== state) {
+    sessionStorage.setItem('ragon-forge-return', state);
+    location.replace(location.pathname + location.search);
 }
 </script>";
             let mut response = html(StatusCode::UNAUTHORIZED, RESUME);
+            // The script asks for the same address once more, now from this origin, so the browser adds
+            // the cookie. The address must not differ by a fragment alone: that would move within this
+            // page and send nothing. The tab remembers the `state` it retried, so a browser that is not
+            // signed in stays here instead of looping.
             // The hash permits only the fixed script in RESUME. Callback parameters stay in the URL.
             response.headers_mut().insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(
-                "default-src 'none'; script-src 'sha256-WZiJlNQaCEm6QiI6O9R66ZQs9b/N/c8gQ6cQIL2mAiM='; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+                "default-src 'none'; script-src 'sha256-oAmQD761XsyKSVgtxVz0gVeZ976Ls4SN7colDlbdFFs='; form-action 'none'; frame-ancestors 'none'; base-uri 'none'",
             ));
             return secured(response);
         }
