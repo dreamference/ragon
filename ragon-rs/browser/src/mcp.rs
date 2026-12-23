@@ -346,7 +346,7 @@ fn serve_stdio() -> io::Result<()> {
                 DEFAULT_TIMEOUT,
                 enabled,
                 unattended,
-                dispatch_session(home.clone(), requirements.clone(), dispatcher),
+                local_dispatch(home.clone(), requirements.clone(), dispatcher, unattended),
             );
             drop(stop);
             result
@@ -374,6 +374,19 @@ fn browser_enabled(home: &std::path::Path, requirements: &std::path::Path, unatt
     Ok(config.enabled() && (!unattended || config.bridge_browser_enabled()))
 }
 
+/// The stdio server's dispatcher: a Firefox paired on this computer (BX1), then the native
+/// browser. A run with nobody to answer has no Firefox route at all.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn local_dispatch<W: Write>(
+    home: std::path::PathBuf,
+    requirements: std::path::PathBuf,
+    dispatcher: std::sync::Arc<crate::read_tools::BrowserDispatcher>,
+    unattended: bool,
+) -> impl Fn(&str, &Value, &Call<'_, W>) -> ToolOutput + Send + Sync {
+    let firefox = (!unattended).then(|| crate::ext_pair::ExtensionRoute::new(home.clone(), requirements.clone()));
+    dispatch_with_firefox(home, requirements, dispatcher, firefox)
+}
+
 /// The attach route's tool dispatcher, shared by the local server and the reverse channel.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub fn production_dispatch<W: Write>(
@@ -390,6 +403,16 @@ pub(crate) fn dispatch_session<W: Write>(
     requirements: std::path::PathBuf,
     dispatcher: std::sync::Arc<crate::read_tools::BrowserDispatcher>,
 ) -> impl Fn(&str, &Value, &Call<'_, W>) -> ToolOutput + Send + Sync {
+    dispatch_with_firefox(home, requirements, dispatcher, None)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn dispatch_with_firefox<W: Write>(
+    home: std::path::PathBuf,
+    requirements: std::path::PathBuf,
+    dispatcher: std::sync::Arc<crate::read_tools::BrowserDispatcher>,
+    firefox: Option<crate::ext_pair::ExtensionRoute>,
+) -> impl Fn(&str, &Value, &Call<'_, W>) -> ToolOutput + Send + Sync {
     let act_dispatcher = crate::act_tools::ActDispatcher::with_action_gate(
         crate::mutations::MutationGate::with_origin_gate(home.clone(), requirements.clone(), dispatcher.shared_origin_gate()),
     );
@@ -400,6 +423,16 @@ pub(crate) fn dispatch_session<W: Write>(
         dispatcher.prepare_call(call);
         // Read at each call, as `browser_use` is; an unreadable config leaves the lines off.
         let summaries = BrowserConfig::load(&home, &requirements).is_ok_and(|config| config.summaries_enabled());
+        if let Some(route) = &firefox
+            && let Some(output) = route.dispatch(dispatcher.gate(), name, arguments, call)
+        {
+            // Switched on during the call: what the page said is not passed on.
+            if let Some(refusal) = dispatcher.refuse_airgapped(call) {
+                return refusal;
+            }
+            let browser = summaries.then_some("your Firefox");
+            return crate::summary::with_summary_lines(output, browser, None, name, arguments, None);
+        }
         let before = summaries.then(|| call_place(&dispatcher));
         let output = dispatcher
             .dispatch_read_tool_with_summaries(name, arguments, call, summaries)
@@ -436,10 +469,12 @@ pub fn run_cli(args: &[String]) -> i32 {
                 }
             }
         }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        Some("pair") => crate::ext_pair::run_pair(&args[1..], &mut io::stdout(), &mut io::stderr()),
         #[cfg(unix)]
         Some("turn-ended") if args.len() == 2 => turn::run_hook(&args[1]),
         _ => {
-            eprintln!("usage: ragon browser <serve|clear>");
+            eprintln!("usage: ragon browser <serve|pair|clear>");
             2
         }
     }

@@ -224,6 +224,13 @@ pub trait NavigationGate: Send + Sync {
     ) -> Result<(), ToolOutput> {
         Err(ToolOutput::error(crate::downloads::DOWNLOAD_NEEDS_APPROVAL))
     }
+
+    /// Whether `target` is allowed right now without asking anyone: current policy, live grants
+    /// and their lifetimes decide, a prompt would mean no. Used before showing metadata of a
+    /// page that may have moved. The default refuses: a gate that cannot say shows nothing.
+    fn permits_without_asking<W: Write>(&self, _target: &ValidatedUrl, _call: &Call<'_, W>) -> bool {
+        false
+    }
 }
 
 /// Default navigation gate enforcing [`OriginGate`] (`BU16`, §§4.4, 4.6, 7.1, 7.2, 7.4, 9.2).
@@ -291,6 +298,20 @@ impl NavigationGate for ConfigNavigationGate {
         self.origin_gate
             .evaluate_call(target, call)
             .into_tool_result()
+    }
+
+    fn permits_without_asking<W: Write>(&self, target: &ValidatedUrl, call: &Call<'_, W>) -> bool {
+        let asked = std::cell::Cell::new(false);
+        let verdict = self.origin_gate.evaluate_with(
+            target,
+            call.scope(),
+            || !call.is_cancelled() && call.is_turn_live(),
+            |_| {
+                asked.set(true);
+                crate::elicit::Outcome::Denied(crate::elicit::DenyReason::Declined)
+            },
+        );
+        !asked.get() && matches!(verdict, crate::origins::OriginVerdict::Allow(_))
     }
 
     fn check_download<W: Write>(
@@ -2788,7 +2809,18 @@ impl Drop for BrowserSession {
     }
 }
 
-/// The live browser choice: the session's turn channel and screen, `/airgapped`, `policy.toml`.
+/// The live session: its turn channel and screen, `/airgapped`, the `browser` key of `policy.toml`.
+pub(crate) fn session_situation(
+    home: &Path,
+    requirements: &Path,
+    thread_id: Option<&str>,
+    var: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Situation {
+    let setting = crate::policy::MutationPolicy::load(home, requirements).browser();
+    let airgapped = crate::origins::resolve_airgap_level(thread_id) == ragon_airgapped::Level::On;
+    Situation::from_env(var, airgapped, setting)
+}
+
 fn real_choice(
     codex_home: &Path,
     requirements: &Path,
@@ -2800,10 +2832,7 @@ fn real_choice(
     let user_home = ragon_airgapped::home_dir().unwrap_or_else(|| home.clone());
     LazyBrowserRuntime::new(
         move |thread_id| {
-            let setting = crate::policy::MutationPolicy::load(&home, &requirements).browser();
-            let airgapped =
-                crate::origins::resolve_airgap_level(thread_id) == ragon_airgapped::Level::On;
-            Situation::from_env(|name| std::env::var_os(name), airgapped, setting)
+            session_situation(&home, &requirements, thread_id, |name| std::env::var_os(name))
         },
         Seams::real(&user_home, kill, enabled),
     )
@@ -3070,7 +3099,7 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
 
     /// The browser's pages load whatever they name (images, scripts, sockets), which no
     /// address check sees, so under the air gap there is no browser at all.
-    fn refuse_airgapped<W: Write>(&self, call: &Call<'_, W>) -> Option<ToolOutput> {
+    pub(crate) fn refuse_airgapped<W: Write>(&self, call: &Call<'_, W>) -> Option<ToolOutput> {
         if let Ok(mut threads) = self.threads.lock() {
             threads.insert(call.scope().thread_id.clone());
         }
