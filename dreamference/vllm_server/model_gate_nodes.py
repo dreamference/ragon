@@ -12,7 +12,7 @@ above the gate's limit, and a body that is not a JSON object.
 
 A benchmark run that holds this machine stops only the own engine (OP31): the door goes on with the
 nodes, what would go to the own engine is refused, and the run's own requests go there and nowhere
-else.
+else. Maintenance holds the own engine in the same way.
 
 Runs inside the gate's container beside `model_gate_service.py`, with a copy of the few modules of
 `dreamference.node` that it needs in the folder `frontdoor` (`ModelGate.copy_front_door`).

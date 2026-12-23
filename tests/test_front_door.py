@@ -832,6 +832,42 @@ def test_a_hold_of_the_primary_counts_for_the_next_request_and_not_for_the_runni
     run(scenario())
 
 
+def test_no_change_of_the_nodes_sends_a_waiting_request_to_a_held_primary(cluster, monkeypatch):
+    monkeypatch.setattr(own_model, "EVERY_S", 600)  # no check of the own model sees the hold
+
+    async def scenario():
+        async with cluster() as made:
+            await soon(made.ready(NODE, OTHER, PRIMARY))
+            home = await made.where("s1")
+            gone, stays = (made.a, made.b) if home == NODE else (made.b, made.a)
+            async with contextlib.AsyncExitStack() as full, Browser() as browser:
+                for node in (made.a, made.b):
+                    node.hold.clear()
+                for _ in range(2 * CAP):
+                    other = await full.enter_async_context(Browser())
+                    made.ask(other, user="v", group="g")
+                while made.a.running + made.b.running < 2 * CAP:
+                    await asyncio.sleep(0.01)
+                work = made.ask(browser, "s1")
+                await asyncio.sleep(0.1)
+                assert made.door._placement.waiting(), "it waits for its home"
+                made.held = "a job runs"
+                made.follow(stays)
+                await asyncio.sleep(0.3)
+                assert made.own.requests == [], "the home is gone, and the primary is held"
+                assert not work.done()
+                stays.hold.set()
+                assert (await browser.head())[0] == 200
+                assert await browser.body() == ANSWER
+                assert (await work).node_id == stays.node_id
+            assert gone.node_id not in made.door._placement._pool
+            made.held = ""
+            await made.door._own.check()
+            assert PRIMARY in made.door._placement._pool, "the end of the hold brings it back"
+
+    run(scenario())
+
+
 def test_with_all_nodes_out_and_the_primary_held_a_request_waits_and_hears_why(
     cluster, monkeypatch
 ):

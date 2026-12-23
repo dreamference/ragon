@@ -67,7 +67,6 @@ class OwnModel:
         self._state = NodeState(tested=True)
         self.lost = asyncio.Event()
         self.hung = asyncio.Event()
-        self._room: tuple[int, int] | None = None
 
     async def watch(self) -> None:
         """Check it until cancelled."""
@@ -93,17 +92,18 @@ class OwnModel:
         # First, because a request that waits is sent as soon as the model is in the pool.
         self._tell(report, serves=room is not None, silent=silent)
         self._misses = 0 if room is not None else self._misses + 1
-        if self.held():
-            self._enter(None)
+        if self.held():  # also when the policy took it out itself: look at who waits
+            self._on_step(self._placement.node_out(self._primary))
         elif room is not None or self._misses >= MISSES_TO_DOWN:
             self._enter(room)
 
     def follow_hold(self) -> None:
         """Take it out if it is held by now; the checks bring it back.
 
-        Call it before the policy may send a request, and a hold counts at once.
+        The policy sends nothing to a held model by itself. This is for who asks the pool what it
+        has room for before the policy's next step.
         """
-        if self._room is not None and self.held():
+        if self._placement.room(self._primary) is not None and self.held():
             self._enter(None)
 
     def _tell(self, report: NodeReport | None, *, serves: bool, silent: bool) -> None:
@@ -142,9 +142,8 @@ class OwnModel:
         return seats, sys.maxsize if report.max_length is None else report.max_length
 
     def _enter(self, room: tuple[int, int] | None) -> None:
-        if room == self._room:
+        if room == self._placement.room(self._primary):
             return
-        self._room = room
         if room is None:
             self._on_step(self._placement.node_out(self._primary))
         else:

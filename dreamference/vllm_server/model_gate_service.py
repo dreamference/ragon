@@ -1514,20 +1514,29 @@ class ModelGateService:
         request: tuple[str, str, list[tuple[bytes, bytes]]],
         context: tuple[str, tuple[str, str | None, tuple[bytes, bytes | None, Any]]],
     ) -> bool:
-        """Refuses what only the own engine could answer while a run holds it; True when it did.
+        """Refuses what only the own engine could answer while it is held; True when it did.
 
-        `divert` let the request in because the cluster has nodes. The arguments are those of
-        `answered_by_node`.
+        During a run `divert` let the request in because the cluster has nodes. Maintenance holds
+        the engine of a primary with nodes too; without nodes it stops no model request. The
+        arguments are those of `answered_by_node`.
         """
         if self.nodes is None:
             return False
         method, path, headers = request
         peer_address, (_, _, forward) = context
         state = self.state(self.state_dir)
-        if self.allows(state, peer_address, method, path):
-            return False
         framing = self.framing(headers) if forward[1] is None else ("none", 0)  # the body was read
         waits = EXPECT_CONTINUE in dict(headers).get(b"expect", b"").lower()
+        if self.allows(state, peer_address, method, path):
+            if method != POST or self.from_networks(peer_address, state.get("networks") or []):
+                return False
+            maintenance = self.placement.check_maintenance() if self.nodes.active() else None
+            if maintenance is None:
+                return False
+            self.log(f"refused {method} {path} from {peer_address} (maintenance)")
+            await self.drain(reader, framing, waits)
+            await self.respond_placement_refusal(writer, maintenance)
+            return True
         await self.refuse(reader, writer, state, framing, waits, (method, path, peer_address))
         return True
 
@@ -2009,7 +2018,7 @@ class ModelGateService:
     async def respond_placement_refusal(
         self, writer: asyncio.StreamWriter, decision: "Decision"
     ) -> None:
-        """Answers an attach placement refused."""
+        """Answers what placement or maintenance refused."""
         reasons = {401: "Unauthorized", 502: "Bad Gateway", 503: "Service Unavailable"}
         await self.respond(
             writer,

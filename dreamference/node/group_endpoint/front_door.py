@@ -77,7 +77,7 @@ class FrontDoor:
         self._own_engine = own
         self._primary = own().node_id
         self._state_dir = state_dir
-        self._placement = Placement(self._primary)
+        self._placement = Placement(self._primary, held=held)
         self._settings = settings
         self._states = NodeStates(
             self._placement,
@@ -184,7 +184,6 @@ class FrontDoor:
             nonlocal told, retries
             told += 1
             self._failed(node.node_id, kind)
-            self._own.follow_hold()
             again = self._expect(request_id, asked, waited, retry=True)
             step = self._placement.retry(request_id)
             if request_id in step.expired:  # no wait is left: the client gets the node's answer
@@ -212,7 +211,6 @@ class FrontDoor:
                 self._states.request_answered(result.node_id)
             return result
         finally:
-            self._own.follow_hold()  # the seat that gets free may be there
             self._turns.pop(request_id, None)
             self._act(self._placement.end(request_id))
 
@@ -299,7 +297,6 @@ class FrontDoor:
             self._timer = loop.call_later(max(0.0, due - time.monotonic()), self._tick)
 
     def _tick(self) -> None:
-        self._own.follow_hold()
         self._act(self._placement.tick())
 
     def _turn(self, request_id: int, found: Found) -> None:

@@ -489,6 +489,44 @@ def test_the_own_engine_of_a_held_primary_serves_the_run_and_nobody_else(machine
     assert a.engine.bodies == b.engine.bodies == []
 
 
+OLD_FUNCTIONS = {
+    "model": "m",
+    "messages": [{"role": "user", "content": "hi"}],
+    "functions": [{"name": "f", "parameters": {}}],
+}
+
+
+def maintain(machine):
+    known = {"node_id": PRIMARY, "openai_api_gaps": True}
+    (machine.folder / "node.json").write_text(json.dumps(known))
+    text = json.dumps({"active": True, "message": "New disk."})
+    (machine.folder / "maintenance.json").write_text(text)
+
+
+def test_maintenance_of_a_primary_with_nodes_refuses_what_only_its_engine_answers(machines):
+    front, _, _ = machines
+    maintain(front)
+    for path, body in ((CHAT, OLD_FUNCTIONS), ("/v1/embeddings", {"input": "hi"})):
+        answer = front.post(body, path=path)
+        assert answer.startswith(b"HTTP/1.1 503 Service Unavailable\r\n"), answer
+        error = json.loads(answer.partition(b"\r\n\r\n")[2])["error"]
+        assert (error["code"], error["message"]) == ("maintenance", "New disk.")
+    assert front.turn("s1") in ("a", "b"), "the nodes go on"
+    assert front.engine.bodies == []
+    hold(front, "127.0.0.0/8")
+    assert front.post(OLD_FUNCTIONS, path=CHAT).startswith(b"HTTP/1.1 200 "), "the run's own"
+    release(front)
+    (front.folder / "maintenance.json").unlink()
+    assert front.post(OLD_FUNCTIONS, path=CHAT).startswith(b"HTTP/1.1 200 ")
+
+
+def test_maintenance_of_a_machine_without_nodes_stops_no_model_request(tmp_path, primary):  # noqa: F811
+    machine = Machine(tmp_path / "p", PRIMARY, Engine("m"), tmp_path / "no-certificates")
+    maintain(machine)
+    assert machine.post(OLD_FUNCTIONS, path=CHAT).startswith(b"HTTP/1.1 200 ")
+    machine.close()
+
+
 def test_the_own_model_is_held_by_a_run_and_by_maintenance_and_not_by_a_paused_run(tmp_path):
     gate = ModelGateService(("127.0.0.1", 0), ("127.0.0.1", 1), str(tmp_path))
     held = ModelGateNodes(gate, None, tmp_path).held
