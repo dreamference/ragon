@@ -1280,3 +1280,4 @@
 /ragon-rs/web/examples/sidecar_conformance.rs     @dreamference/web
 /tests/sidecar_conformance_live.py               @dreamference/quality
 /tests/sidecar_conformance_controls.py           @dreamference/quality
+/desktop/ui/src/admin/pages/nodes/pairing/       @dreamference/desktop
