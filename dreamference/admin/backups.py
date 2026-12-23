@@ -118,6 +118,7 @@ AUTHORITY: Final[str] = "authority"
 # node id, the folders its own files were moved to, the identity's files it was to write, and
 # whether the authority's import had begun.
 RESTORE_DUE: Final[str] = "restore_due"
+RESTORE_FROM: Final[str] = "restore_from"
 SECTIONS: Final[tuple[str, ...]] = (*NODE_SECTIONS, IDENTITY, FOLDERS, AUTHORITY)
 SECTION_NAMES: Final[dict[str, str]] = {
     IDENTITY: "the pairing with its nodes",
@@ -853,6 +854,9 @@ class AdminBackups:
             for child in children:
                 if child.name not in found and self._plain(child) and self.is_mount(child):
                     found[child.name] = child
+        begun = self._restore_from()
+        if begun is not None:
+            found.setdefault(*begun)
         return found
 
     def destinations(self) -> list[str]:
@@ -913,8 +917,11 @@ class AdminBackups:
         choice = state.get("destination")
         if not choice or not isinstance(choice, str):
             raise BackupError(MESSAGES["backup.no_destination"])
-        folder = self.check_destination(choice)
         expected = state.get("destination_mount")
+        begun = self._restore_from()
+        if begun is not None and begun[0] == choice and self._mount_info(begun[1]) == expected:
+            return begun[1]
+        folder = self.check_destination(choice)
         if choice == OWN_NAME:
             if isinstance(expected, dict) and expected.get("path") != str(folder.resolve()):
                 raise BackupError(MESSAGES["backup.replaced"])
@@ -1322,14 +1329,17 @@ class AdminBackups:
     def backups(self, *, destination: str | None = None) -> list[str]:
         """The backup file names in the destination, newest first (``backup.list``)."""
         try:
-            folder = (
+            return self._names_in(
                 self.check_destination(destination)
                 if destination is not None
                 else self.check_stored_destination()
             )
-            names = [p.name for p in folder.iterdir() if FILE_PATTERN.match(p.name)]
         except (BackupError, OSError):
             return []
+
+    @staticmethod
+    def _names_in(folder: Path) -> list[str]:
+        names = [path.name for path in folder.iterdir() if FILE_PATTERN.match(path.name)]
         return sorted(names, reverse=True)
 
     @classmethod
@@ -1511,9 +1521,45 @@ class AdminBackups:
 
     def _note_due(self, due: dict[str, Any] | None) -> None:
         """Keep that a primary's restore has begun, until it is complete."""
+        self._note(RESTORE_DUE, due)
+
+    def _note(self, name: str, value: dict[str, Any] | None) -> None:
         with self._run_lock():
-            state = {key: value for key, value in self._state().items() if key != RESTORE_DUE}
-            self._save_state({**state, RESTORE_DUE: due} if due else state)
+            state = {key: kept for key, kept in self._state().items() if key != name}
+            self._save_state({**state, name: value} if value else state)
+
+    def _restore_from(self, file: str | None = None) -> tuple[str, Path] | None:
+        """The place a stopped restore reads from, by its name; None when it is gone or replaced.
+
+        The settings it brought may name other backup roots, and a retry still has to find it.
+        With ``file``, only when that is the backup it restores.
+        """
+        begun = self._state().get(RESTORE_FROM)
+        if not isinstance(begun, dict) or file not in (None, begun.get("file")):
+            return None
+        try:
+            folder = Path(begun["mount"]["path"])
+            same = (
+                self._plain(folder)
+                and self.is_mount(folder)
+                and self._mount_info(folder) == begun["mount"]
+            )
+            return (str(begun["destination"]), folder) if same else None
+        except (KeyError, TypeError, OSError):
+            return None
+
+    def _restore_folder(self, name: str, destination: str | None) -> Path:
+        """The folder of the backup ``name``, also for the retry of a stopped restore."""
+        begun = self._restore_from(name)
+        if begun is not None and destination in (None, begun[0]):
+            folder = begun[1]
+        elif destination is not None:
+            folder = self.check_destination(destination)
+        else:
+            folder = self.check_stored_destination()
+        if name not in self._names_in(folder):
+            raise BackupError(MESSAGES["backup.unknown"])
+        return folder
 
     def _collect_primary(self, folder: Path, stamped: datetime) -> tuple[dict[str, bytes], str]:
         """Read what only a primary has; the users' folders go into a file of their own.
@@ -1937,14 +1983,10 @@ class AdminBackups:
         Raises:
             BackupError: Unlisted or oversized backup, mismatched name, wrong/missing passphrase.
         """
-        listed = self.backups(destination=destination)
-        if name not in listed:
-            raise BackupError(MESSAGES["backup.unknown"])
-        folder = (
-            self.check_destination(destination)
-            if destination is not None
-            else self.check_stored_destination()
-        )
+        try:
+            folder = self._restore_folder(name, destination)
+        except (BackupError, OSError) as error:
+            raise BackupError(MESSAGES["backup.unknown"]) from error
         blob = self._read_bounded(folder / name, MAX_BYTES)
         sections, created_at, key, salt = self._open_verified(blob, passphrase, expected_name=name)
         sections = {name: data for name, data in sections.items() if name in only}
@@ -1959,6 +2001,10 @@ class AdminBackups:
         )
         # The authority last: its first new certificate goes to the nodes the identity names.
         done = [section for section in SECTIONS if section in sections and section in writers]
+        if folder != self.own_folder:  # before the settings: theirs may not list this place
+            place = destination or str(self._state().get("destination"))
+            mount = self._mount_info(folder)
+            self._note(RESTORE_FROM, {"file": name, "destination": place, "mount": mount})
         for section in done:
             writers[section](sections[section])
         with self._run_lock():
@@ -1975,6 +2021,7 @@ class AdminBackups:
             self._note_restored_authority(passphrase)
         if IDENTITY in done:
             self._note_due(None)  # the last step: until here a retry does each one again
+        self._note(RESTORE_FROM, None)
         summary = MESSAGES["backup.restored"].format(file=name, created_at=created_at)
         own = [SECTION_NAMES[section] for section in done if section in SECTION_NAMES]
         if own:

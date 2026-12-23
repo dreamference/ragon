@@ -337,6 +337,65 @@ def test_a_staged_next_key_stays_when_the_current_one_is_lost(first):
     assert set(found.keys) == set(keys.keys) and found.current_kid == keys.current_kid
 
 
+@pytest.mark.parametrize("place", ["nas", None])
+@pytest.mark.parametrize("other_nas", [False, True])
+@pytest.mark.parametrize("stop", ["folders", "identity", "authority"])
+def test_a_retry_finds_the_backup_when_the_restored_settings_hide_its_share(
+    first, second, monkeypatch, stop, other_nas, place
+):
+    """The new machine mounts the share under a root of its own, the old settings name another."""
+    name, _ = back_up(first)
+    elsewhere = second.home.parent / "elsewhere"
+    shutil.copytree(first.share / "nas", elsewhere / "nas")
+    shutil.rmtree(first.share)
+    if other_nas:  # a share of the same name under the old machine's root
+        (first.share / "nas").mkdir(parents=True)
+    lose(first)
+    second.share = elsewhere
+    second.settings()
+    second.use()
+    if place is None:  # chosen in Admin before, as its picker of backups needs
+        second.backups.set_destination("nas", PASS)
+    appliers = AdminBackups._primary_appliers
+
+    def stopping(self, *arguments):
+        def stopped(_data):
+            raise KeyboardInterrupt
+
+        return {**appliers(self, *arguments), stop: stopped}
+
+    with monkeypatch.context() as patch:
+        patch.setattr(AdminBackups, "_primary_appliers", stopping)
+        with pytest.raises(KeyboardInterrupt):
+            second.backups.restore(name, PASS, destination=place)
+    assert second.backups.roots() == [first.share]
+    assert name in second.backups.backups(destination=place) or (place and other_nas)
+    done = second.backups.restore(name, PASS, destination=place)
+    assert {"identity", "authority"} <= set(done["fields"]["restored"])
+    assert {record["node"] for record in NodePairing.paired()} == {NODE, OTHER}
+    if not other_nas:  # complete: the settings alone say again where backups are
+        assert second.backups.destinations() == ["this-node"]
+
+
+def test_a_stopped_restores_place_is_not_taken_from_another_share(first, second, monkeypatch):
+    name, _ = back_up(first)
+    second.use()
+
+    def stopped(_self, _data):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(AdminBackups, "_restore_accounts", stopped)
+        with pytest.raises(KeyboardInterrupt):
+            second.backups.restore(name, PASS, destination="nas")
+    (second.home / ".config/dreamference/config.toml").write_text("")
+    assert "nas" in second.backups.destinations()
+    monkeypatch.setattr(f"{__name__}.MOUNT", "nfs://other/backups")
+    assert "nas" not in second.backups.destinations()
+    with pytest.raises(BackupError):
+        second.backups.restore(name, PASS, destination="nas")
+
+
 def test_a_stopped_restore_on_the_same_machine_is_finished_by_a_retry(first, monkeypatch):
     accounts = first.backups.accounts_path.parent
     (accounts / "admin-ticket").write_text("the ticket key")
@@ -371,7 +430,7 @@ def test_a_stopped_restore_on_the_same_machine_is_finished_by_a_retry(first, mon
                 return None
 
     lost = [key, accounts / "admin-ticket", accounts / "admin-ticket.pub"]
-    for allowed in range(len(lost) + len(list(records.iterdir()))):
+    for allowed in range(len(lost) + len(list(records.glob("*.json")))):
         for path in lost:
             path.unlink()
         shutil.rmtree(records)
