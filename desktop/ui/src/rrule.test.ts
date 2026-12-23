@@ -1,0 +1,54 @@
+// Verifies the desktop Scheduled form's RRULE parser, presets and next-runs preview against the
+// shared vector file `tests/data/automations/rrule_vectors.json` (AUTOMATIONS §6.1).
+
+import { describe, expect, it } from "vitest";
+
+import vectorDoc from "../../../tests/data/automations/rrule_vectors.json";
+import { buildPresetRrule, describeRrule, parseRrule, previewRrule } from "./rrule";
+
+describe("shared RFC 5545 RRULE vectors (§6.1)", () => {
+  for (const vec of vectorDoc.vectors) {
+    it(`matches vector ${vec.name}`, () => {
+      const result = previewRrule({
+        rrule: vec.rrule,
+        timezone: vec.timezone,
+        createdAtMs: Date.parse(vec.created_at),
+        afterMs: Date.parse(vec.after),
+        limit: vec.limit,
+        floorMinutes: vec.floor_minutes,
+      });
+      expect(result.occurrencesUtc).toEqual(vec.expected_utc);
+      expect(result.floorApplied).toBe(vec.floor_applied);
+      expect(result.secondRounded).toBe(vec.second_rounded);
+    });
+  }
+
+  for (const inv of vectorDoc.invalid) {
+    it(`refuses invalid vector ${inv.name} mentioning ${inv.error_mentions}`, () => {
+      expect(() =>
+        previewRrule({
+          rrule: inv.rrule,
+          timezone: inv.timezone,
+          createdAtMs: Date.parse(inv.created_at),
+          afterMs: Date.parse(inv.after),
+          limit: 5,
+        }),
+      ).toThrow(new RegExp(inv.error_mentions, "i"));
+    });
+  }
+
+  it("builds form presets that round-trip cleanly through parseRrule and describeRrule", () => {
+    const daily = buildPresetRrule({ preset: "daily", hour: 9, minute: 0 });
+    expect(daily).toBe("RRULE:FREQ=DAILY;BYHOUR=9;BYMINUTE=0");
+    expect(describeRrule(daily)).toBe("Every day at 09:00");
+
+    const weekdays = buildPresetRrule({ preset: "weekdays", hour: 8, minute: 30 });
+    expect(weekdays).toBe("RRULE:FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;BYHOUR=8;BYMINUTE=30");
+    expect(describeRrule(weekdays)).toBe("Weekdays at 08:30");
+
+    const monthly31 = buildPresetRrule({ preset: "monthly", hour: 22, minute: 0, monthDay: 31 });
+    expect(monthly31).toBe("RRULE:FREQ=MONTHLY;BYMONTHDAY=28,29,30,31;BYSETPOS=-1;BYHOUR=22;BYMINUTE=0");
+    expect(parseRrule(monthly31).bySetPos).toEqual([-1]);
+    expect(describeRrule("FREQ=MINUTELY;INTERVAL=1")).toContain("runs every 5 min on Ragon");
+  });
+});
