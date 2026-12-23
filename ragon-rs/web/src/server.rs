@@ -826,6 +826,21 @@ impl Server {
         Some((told, Some(cookie)))
     }
 
+    /// Takes the browser cookie out of a new token set, so that no page ever reads it, and makes the
+    /// `Set-Cookie` that opens the web page with it. None when the set has none. Err when the set names
+    /// no session: without its number the cookie could not be told from another sign-in's.
+    pub(crate) fn take_browser_cookie(&self, set: &mut serde_json::Value, headers: &HeaderMap, extensions: &axum::http::Extensions) -> Result<Option<HeaderValue>, ()> {
+        let cookie = set.as_object_mut().and_then(|set| set.remove("browser_cookie"));
+        let Some(cookie) = cookie.as_ref().and_then(serde_json::Value::as_str).filter(|cookie| browser_cookie_shaped(cookie)) else { return Ok(None) };
+        let session = set.get("access_token").and_then(serde_json::Value::as_str).and_then(crate::app_session::session_of);
+        let session = session.filter(|session| *session > 0).ok_or(())?;
+        let secure = self.secure_cookie(headers, extensions);
+        let value = format!("{}={cookie}; HttpOnly; SameSite=Strict; Path=/; Max-Age={DEVICE_COOKIE_MAX_AGE}{secure}", browser_cookie_name(session));
+        let mut value = HeaderValue::from_str(&value).map_err(|_| ())?;
+        value.set_sensitive(true);
+        Ok(Some(value))
+    }
+
     /// The attribute that keeps a cookie on HTTPS, for a request that came over it.
     pub(crate) fn secure_cookie(&self, headers: &HeaderMap, extensions: &axum::http::Extensions) -> &'static str {
         let tls = extensions.get::<axum::extract::ConnectInfo<crate::tls::Peer>>().is_some_and(|peer| peer.0.tls);
