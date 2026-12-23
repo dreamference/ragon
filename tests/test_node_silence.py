@@ -288,6 +288,8 @@ def test_a_silent_node_ends_the_turn_in_the_terminal(tmp_path):
     pexpect, pyte = _terminal_modules()
     node = Node("never answers")
     env, work = _set_up(tmp_path, node, idle=6, network=300)
+    with (tmp_path / "codex" / "config.toml").open("a") as config:  # no question about the folder
+        config.write(f'\n[projects.{json.dumps(str(work.resolve()))}]\ntrust_level = "trusted"\n')
     screen = pyte.Screen(200, 60)
     stream = pyte.ByteStream(screen)
     child = pexpect.spawn(
@@ -300,13 +302,19 @@ def test_a_silent_node_ends_the_turn_in_the_terminal(tmp_path):
 
     def wait(wanted: str, seconds: float) -> str:
         end = time.monotonic() + seconds
-        while time.monotonic() < end:
-            with contextlib.suppress(pexpect.TIMEOUT):
+        ended = False
+        while time.monotonic() < end and not ended:
+            try:
                 stream.feed(child.read_nonblocking(65536, timeout=0.2))
+            except pexpect.TIMEOUT:
+                pass
+            except pexpect.EOF:
+                ended = True
             text = "\n".join(line.rstrip() for line in screen.display)
             if wanted in text:
                 return text
-        pytest.fail(f"no {wanted!r} after {seconds} s:\n{text}")
+        how = "the program ended" if ended else f"after {seconds} s"
+        pytest.fail(f"no {wanted!r}, {how}:\n{text}")
 
     def say(prompt: str) -> None:
         child.send(prompt)
