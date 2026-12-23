@@ -19,7 +19,7 @@ def test_advisor_page_is_listed_says_preview_and_is_not_thin() -> None:
 
 
 def test_advisor_page_says_setup_is_not_in_this_build_and_what_is_sent() -> None:
-    """The page states what the build does: no engine yet, sessions ask on their own, what is sent."""
+    """The page states what the build does: no engine program, sessions ask on their own, what is sent."""
     page = (REPO / "docs" / "terminal" / "advisor.md").read_text(encoding="utf-8")
     engine = (REPO / "dreamference" / "cli" / "advisor_command.py").read_text(encoding="utf-8")
     launcher = "".join(
@@ -28,8 +28,9 @@ def test_advisor_page_says_setup_is_not_in_this_build_and_what_is_sent() -> None
     ask = (REPO / "ragon-rs" / "advise" / "src" / "hook.rs").read_text(encoding="utf-8")
     gate = (REPO / "ragon-rs" / "advise" / "src" / "gate.rs").read_text(encoding="utf-8")
 
-    # When the engine lands, or the automatic consultations change, the page has to say so.
-    assert "StubAdvisorEngine()" in engine
+    # When a release brings the engine program, or the automatic consultations change, the page has to say so.
+    assert "ProcessAdvisorEngine(" in engine
+    assert "`ragon-glm53-pair`, and releases do not include it yet" in page
     assert "advise::register(&codex_home" in launcher
     assert 'var("RAGON_ADVISOR_LEVEL")' in ask and "0 if failures >= 3" in gate
     assert 'git_diff(cwd, "HEAD")' in ask and 'let mut args = vec!["diff"];' in ask
