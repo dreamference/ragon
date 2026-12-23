@@ -52,4 +52,8 @@ def test_advisor_page_says_setup_is_not_in_this_build_and_what_is_sent() -> None
     )
     assert "only when `ragon-admin advisor setup` has run on its own box" in dev
     assert "from the recorded setup alone" in dev
+    probe = (REPO / "dreamference" / "advisor" / "ssh_link_probe.py").read_text(encoding="utf-8")
+    assert "NativeNode.refusal(peer)" in probe
+    assert "A native Windows node cannot be one of the two yet." in page
+    assert "setup refuses on either node and changes nothing" in page
     assert "uncommitted changes (`git diff HEAD`" in page
