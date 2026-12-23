@@ -10,7 +10,7 @@ import binascii
 import json
 import re
 import shutil
-from collections.abc import Callable
+from collections.abc import Callable, Collection, Sequence
 from pathlib import Path
 from typing import Final
 
@@ -105,45 +105,60 @@ class BackupIdentity:
         except OSError:
             return False
 
-    def restore(self, found: dict[str, bytes], aside: Path, *, begun: bool = False) -> bool:
+    def plan(self, found: dict[str, bytes], pending: Collection[str]) -> list[str]:
+        """Names the files a restore writes; the caller keeps them until all are written.
+
+        Another machine becomes the backed-up primary, so all of them. On that primary itself only
+        what is missing: a key made since the backup, or a node paired or removed since, stays as
+        it is. What a stopped restore had still to write is missing too, although the others of
+        its group are here.
+
+        Args:
+            found: The files from `read`.
+            pending: The names an earlier restore was to write and did not finish.
+        """
+        nodes = tuple(sorted(name for name in found if name not in FILES))
+        names: list[str] = []
+        for group in filter(None, (*GROUPS, nodes)):
+            if not self.is_same(found):
+                names += group
+            elif self._is_here(group):
+                names += [name for name in self._missing(group) if name in pending]
+            elif group == SIGNING and any((self.home / name).exists() for name in SIGNING):
+                # A next key that is staged stays so, and a key retired since does not come back.
+                names += SIGNING[:1]
+            else:
+                names += group
+        return names
+
+    def restore(self, found: dict[str, bytes], aside: Path, names: Sequence[str]) -> bool:
         """Writes the files; one that is there is never overwritten and never deleted.
 
-        On the backed-up primary itself only what is missing is written: a key made since the
-        backup, or a node paired or removed since, stays as it is. Another machine becomes that
-        primary, so the files of its own that would be in the way are moved to `aside` first. The
-        node id is the first file written after that: with it here and the rest not, the restore
-        was stopped, and every file that is still missing is written.
+        A file in the way of one of `names` is moved to `aside` first. The node id is the first
+        file written after that, so a machine that has it has nothing of its own left in the way.
 
         Args:
             found: The files from `read`.
             aside: A folder that does not exist yet.
-            begun: A restore of this primary on this machine was stopped before its end.
+            names: The files to write, from `plan`.
 
         Returns:
             bool: Whether anything was moved to `aside`.
         """
-        nodes = tuple(sorted(name for name in found if name not in FILES))
-        groups = [*GROUPS, nodes]
-        if self.is_same(found) and begun:
-            groups = [self._missing(group) for group in groups]
-        elif self.is_same(found):
-            groups = [group for group in groups if group and not self._is_here(group)]
-            if SIGNING in groups and any((self.home / name).exists() for name in SIGNING):
-                # A next key that is staged stays so, and a key retired since does not come back.
-                groups[groups.index(SIGNING)] = SIGNING[:1]
-        there = [name for group in groups for name in group if (self.home / name).exists()]
+        there = [name for name in names if (self.home / name).exists()]
         if not self.is_same(found):
             there += [f"{NODES}/{path.name}" for path in (self.home / NODES).glob("known_hosts")]
         for name in dict.fromkeys(there):
             target = aside / name
             target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             shutil.move(self.home / name, target)
-        for name in (name for group in groups for name in group if name in found):
-            self.write(self.home / name, found[name])
+        for name in names:
+            if name in found:
+                self.write(self.home / name, found[name])
         return bool(there)
 
     def _missing(self, group: tuple[str, ...]) -> tuple[str, ...]:
-        """What a stopped restore did not write; keys that have a timetable are complete."""
+        """The files of a group that are not here; keys that have a timetable are complete."""
         if group == SIGNING and (self.home / SIGNING[-1]).exists():
             group = SIGNING[:1]
         return tuple(name for name in group if not (self.home / name).exists())

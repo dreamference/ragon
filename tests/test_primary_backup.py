@@ -85,6 +85,8 @@ class Machine:
 @pytest.fixture
 def first(primary, authority, nodes, tmp_path, monkeypatch):  # noqa: F811
     """The primary, with one account, a setting, users' folders and two paired nodes."""
+    # Whoever else has an account on the machine the tests run on.
+    monkeypatch.setattr(backup_folders, "OTHER_HOMES", str(tmp_path / "no-other-homes"))
     share = tmp_path / "share"
     (share / "nas").mkdir(parents=True)
     machine = Machine(Path.home(), authority, share, monkeypatch)
@@ -333,6 +335,76 @@ def test_a_staged_next_key_stays_when_the_current_one_is_lost(first):
     found = AccountsKeySet(keys.current_path)
     found.sync()
     assert set(found.keys) == set(keys.keys) and found.current_kid == keys.current_kid
+
+
+def test_a_stopped_restore_on_the_same_machine_is_finished_by_a_retry(first, monkeypatch):
+    accounts = first.backups.accounts_path.parent
+    (accounts / "admin-ticket").write_text("the ticket key")
+    (accounts / "admin-ticket.pub").write_text("its public half")
+    key = first.home / ".config/dreamference/service-key"
+    key.write_text("the service key")
+    name, _ = back_up(first)
+    sections = first.backups.open((first.share / "nas" / name).read_bytes(), PASS)
+    wanted = BackupIdentity.read(sections["identity"])
+    places = {first.home / path for path in wanted}
+    ClusterAuthority.revoke_node(OTHER)  # after the backup
+    index = (first.root.ca / "index.txt").read_bytes()
+    records = NodePairing.record_path(NODE).parent
+    write, stopped_at = AdminBackups._write_private, set()
+
+    def restore(allowed=None):
+        """One restore; it is stopped at the identity's file after `allowed` ones."""
+        left = iter(range(allowed or 0))
+
+        def limited(self, path, data):
+            inside = path in places
+            if allowed is not None and inside and next(left, None) is None:
+                stopped_at.add(path.name)
+                raise KeyboardInterrupt
+            return write(self, path, data)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(AdminBackups, "_write_private", limited)
+            try:
+                return first.backups.restore(name, PASS)
+            except KeyboardInterrupt:
+                return None
+
+    lost = [key, accounts / "admin-ticket", accounts / "admin-ticket.pub"]
+    for allowed in range(len(lost) + len(list(records.iterdir()))):
+        for path in lost:
+            path.unlink()
+        shutil.rmtree(records)
+        assert restore(allowed) is None
+        done = restore()
+        assert "authority" not in done["fields"]["restored"]
+        for path, data in wanted.items():
+            assert (first.home / path).read_bytes() == data, (allowed, path)
+        assert {record["node"] for record in NodePairing.paired()} == {NODE, OTHER}
+        assert (first.root.ca / "index.txt").read_bytes() == index
+    assert {path.name for path in lost} | {f"{NODE}.json", f"{OTHER}.json"} <= stopped_at
+
+
+def test_a_retry_on_the_same_machine_brings_no_removed_node_back(first, monkeypatch):
+    key = first.home / ".config/dreamference/service-key"
+    key.write_text("the service key")
+    name, _ = back_up(first)
+    key.unlink()
+    NodePairing.record_path(OTHER).unlink()  # this node was removed after the backup
+    write = AdminBackups._write_private
+
+    def stopped(self, path, data):
+        if path == key:
+            raise KeyboardInterrupt
+        return write(self, path, data)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(AdminBackups, "_write_private", stopped)
+        with pytest.raises(KeyboardInterrupt):
+            first.backups.restore(name, PASS)
+    first.backups.restore(name, PASS)
+    assert key.read_text() == "the service key"
+    assert [record["node"] for record in NodePairing.paired()] == [NODE]
 
 
 STEPS = [

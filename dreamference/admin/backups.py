@@ -115,7 +115,8 @@ IDENTITY: Final[str] = "identity"
 FOLDERS: Final[str] = "folders"
 AUTHORITY: Final[str] = "authority"
 # The state's note of a primary whose restore on this machine has begun and is not complete: its
-# node id, and the folders its own files were moved to.
+# node id, the folders its own files were moved to, the identity's files it was to write, and
+# whether the authority's import had begun.
 RESTORE_DUE: Final[str] = "restore_due"
 SECTIONS: Final[tuple[str, ...]] = (*NODE_SECTIONS, IDENTITY, FOLDERS, AUTHORITY)
 SECTION_NAMES: Final[dict[str, str]] = {
@@ -2034,9 +2035,10 @@ class AdminBackups:
             aside = self.state_dir.parent.parent / "replaced" / f"{stamp}-{secrets.token_hex(4)}"
             begun = self._due(node)
             asides = [*begun.get("aside", []), str(aside)]
-            if begun or not identity.is_same(found):
-                self._note_due({"node": node, "aside": asides})
-            identity.restore(found, aside, begun=bool(begun))
+            names = identity.plan(found, begun.get("files", []))
+            if names:  # before the first write: afterwards nothing tells which ones are missing
+                self._note_due({**begun, "node": node, "aside": asides, "files": names})
+            identity.restore(found, aside, names)
             moved = [folder for folder in asides if Path(folder).is_dir()]
             if moved:
                 notes.append(MESSAGES["backup.set_aside"].format(folder=" and ".join(moved)))
@@ -2071,14 +2073,16 @@ class AdminBackups:
             notes.append(MESSAGES["backup.not_restored"].format(why=why))
             return None
         # Here already, unless a restore of it stopped before all that follows the import was done.
-        if BackupAuthority.is_here(sealed) and not self._due(node):
+        if BackupAuthority.is_here(sealed) and not self._due(node).get("authority"):
             return None
         if not passphrase:
             raise BackupError(MESSAGES["backup.need_passphrase"])
         opener = BackupAuthority.check(sealed, passphrase)
 
         def apply(data: bytes) -> None:
-            self._note_due({"aside": [], **self._due(node), "node": node})
+            # The identity is complete by now: what goes missing later is not its to write.
+            due = {"aside": [], **self._due(node), "node": node, "files": [], "authority": True}
+            self._note_due(due)
             missed = BackupAuthority.restore(data, opener)
             notes.append(MESSAGES["backup.later_certificates"])
             if missed:
