@@ -11,7 +11,7 @@
 //! it would be a first contact. What is pinned is the authority, so a certificate the same
 //! authority renews is no change.
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
@@ -192,12 +192,17 @@ impl Replaced {
     }
 }
 
+/// The bytes (DER) of the first certificate in `pem`; `None` when it holds none.
+fn der(pem: &str) -> Option<Vec<u8>> {
+    use base64::Engine as _;
+    let body: String = pem.lines().map(str::trim).skip_while(|line| !line.starts_with("-----BEGIN")).skip(1).take_while(|line| !line.starts_with("-----END")).collect();
+    base64::engine::general_purpose::STANDARD.decode(body).ok().filter(|der| !der.is_empty())
+}
+
 /// The SHA-256 of a PEM certificate's bytes, in lower-case hex; of the text when it is no PEM.
 pub fn fingerprint(pem: &str) -> String {
-    use base64::Engine as _;
     use sha2::Digest as _;
-    let body: String = pem.lines().map(str::trim).skip_while(|line| !line.starts_with("-----BEGIN")).skip(1).take_while(|line| !line.starts_with("-----END")).collect();
-    let bytes = base64::engine::general_purpose::STANDARD.decode(body).ok().filter(|der| !der.is_empty()).unwrap_or_else(|| canonical(pem).into_bytes());
+    let bytes = der(pem).unwrap_or_else(|| canonical(pem).into_bytes());
     sha2::Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
@@ -350,9 +355,9 @@ pub fn restrict_to_current_user(file: &Path) {
     let _ = file;
 }
 
-/// The commands that add a CA file to the user's own trust store on `os` (`linux`, `macos`,
-/// `windows`), each as a program and arguments. Nothing is system-wide. Paths stay as the system
-/// gives them: one that is not Unicode still names its file.
+/// The commands that add a CA file to the user's own trust store on `os` (`linux`, `macos`), each
+/// as a program and arguments. Nothing is system-wide. Paths stay as the system gives them: one
+/// that is not Unicode still names its file. Windows needs no command ([`root_store`]).
 pub fn trust_commands(os: &str, home: &Path, pem: &Path, name: &str) -> Vec<Vec<OsString>> {
     let words = |words: &[&str]| words.iter().map(OsString::from).collect::<Vec<_>>();
     let mut command = match os {
@@ -369,7 +374,6 @@ pub fn trust_commands(os: &str, home: &Path, pem: &Path, name: &str) -> Vec<Vec<
             command.push(home.join("Library").join("Keychains").join("login.keychain-db").into());
             command
         }
-        "windows" => words(&["certutil", "-user", "-addstore", "Root"]),
         _ => return Vec::new(),
     };
     command.push(pem.into());
@@ -381,41 +385,175 @@ pub fn user_certificate_copy(home: &Path, name: &str) -> PathBuf {
     home.join(".local").join("share").join("ca-certificates").join(format!("ragon-{name}.crt"))
 }
 
+/// How long a start waits for the user's trust store to take the CA.
+const TRUST_STORE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// Adds the CA `pem`, the certificate that was just checked and pinned for `node_id`, to the user's
-/// trust store, best effort: a missing tool or a refusal only means a browser warns, so nothing here
+/// trust store, best effort: a failure is one line and only means a browser warns, so nothing here
 /// stops a start. It takes the certificate and not the pin's path: a pin that is reset or replaced
 /// meanwhile never decides what is trusted.
-pub fn import_into_trust_store(codex_home: &Path, pem: &str, node_id: &str) {
-    let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from) else { return };
-    let _ = import_certificate(std::env::consts::OS, &home, codex_home, pem, node_id, &mut |program, args| {
-        let _ = std::process::Command::new(program).args(args).stdin(std::process::Stdio::null()).output();
-    });
+///
+/// Windows and macOS first ask the user in a window of their own. A start waits
+/// [`TRUST_STORE_WAIT`] for the answer and goes on; one given later still counts.
+pub fn import_into_trust_store(pem: &str, node_id: &str) {
+    // On Windows and macOS the store is the account's own wherever HOME points: a test's
+    // certificate does not belong in it.
+    if cfg!(test) && !cfg!(target_os = "linux") {
+        return;
+    }
+    let (pem, id) = (pem.to_string(), node_id.to_string());
+    if let Some(Err(why)) = at_most(TRUST_STORE_WAIT, move || import_certificate(&pem, &id)) {
+        eprintln!("The certificate of {node_id} was not added to this account's trust store: {why:#}. A browser may warn about the node's page.");
+    }
 }
 
-/// [`import_into_trust_store`] on `os`, each command given to `run`. The commands read a file that
-/// holds `pem`, only this account can open and is gone afterwards. It is in Ragon's own home: the
-/// system's folder for temporary files may be shared with other accounts.
-fn import_certificate(
+/// Runs `work` on a thread of its own and waits at most `limit` for its result. Work that takes
+/// longer goes on, with all it owns; `None` then.
+fn at_most<T: Send + 'static>(limit: std::time::Duration, work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let (done, result) = std::sync::mpsc::channel();
+    let _ = std::thread::Builder::new().spawn(move || {
+        let _ = done.send(work());
+    });
+    result.recv_timeout(limit).ok()
+}
+
+#[cfg(windows)]
+fn import_certificate(pem: &str, _node_id: &str) -> anyhow::Result<()> {
+    let der = der(pem).context("it is not a certificate")?;
+    Ok(root_store::Store::user_root()?.add(&der)?)
+}
+
+#[cfg(not(windows))]
+fn import_certificate(pem: &str, node_id: &str) -> anyhow::Result<()> {
+    let home = std::env::var_os("HOME").map(PathBuf::from).context("HOME is not set")?;
+    import_by_command(std::env::consts::OS, &home, pem, node_id, &mut |program, args| {
+        use std::process::Stdio;
+        let status = std::process::Command::new(program)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .with_context(|| format!("{} did not start", program.display()))?;
+        anyhow::ensure!(status.success(), "{} ended with {status}", program.display());
+        Ok(())
+    })
+}
+
+/// [`import_certificate`] by the commands of `os`, each given to `run`, which returns when it has
+/// ended. They read a file that holds `pem`, in a folder only this account can enter and that is
+/// gone afterwards. It is among the system's temporary files: Ragon's home may be on a volume that
+/// keeps no rights.
+#[cfg(not(windows))]
+fn import_by_command(
     os: &str,
     home: &Path,
-    codex_home: &Path,
     pem: &str,
     node_id: &str,
-    run: &mut dyn FnMut(&OsStr, &[OsString]),
-) -> std::io::Result<()> {
+    run: &mut dyn FnMut(&std::ffi::OsStr, &[OsString]) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     let name: String = node_id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
-    if os == "linux" {
-        let _ = write_private(&user_certificate_copy(home, &name), pem.as_bytes());
-    }
-    let folder = tempfile::Builder::new().prefix(".trust-").tempdir_in(codex_home)?;
+    let copied = if os == "linux" { write_private(&user_certificate_copy(home, &name), pem.as_bytes()) } else { Ok(()) };
+    let folder = tempfile::Builder::new()
+        .prefix("ragon-trust-")
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .context("no private folder for it")?;
     let file = folder.path().join("authority.pem");
-    ragon_supervisor::private_file::write(&file, pem.as_bytes())?;
+    std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&file)?.write_all(pem.as_bytes())?;
     for command in trust_commands(os, home, &file, &name) {
         if let Some((program, args)) = command.split_first() {
-            run(program, args);
+            run(program, args)?;
         }
     }
-    Ok(())
+    copied
+}
+
+/// The current user's own Root store, in this process: the certificate goes from memory into the
+/// store, with no file or command in between that another account could change.
+#[cfg(windows)]
+mod root_store {
+    use std::io::{Error, Result};
+
+    use windows_sys::Win32::Security::Cryptography::{
+        CERT_STORE_ADD_REPLACE_EXISTING, CERT_STORE_PROV_SYSTEM_W, CERT_SYSTEM_STORE_CURRENT_USER_ID, CERT_SYSTEM_STORE_LOCATION_SHIFT,
+        CertAddEncodedCertificateToStore, CertCloseStore, CertOpenStore, HCERTSTORE, X509_ASN_ENCODING,
+    };
+
+    /// An open certificate store, closed when dropped.
+    pub(super) struct Store(HCERTSTORE);
+
+    impl Store {
+        pub(super) fn user_root() -> Result<Self> {
+            let name: Vec<u16> = "Root".encode_utf16().chain(Some(0)).collect();
+            // SAFETY: the provider takes a NUL-terminated wide name, which outlives the call.
+            Self::opened(unsafe {
+                CertOpenStore(CERT_STORE_PROV_SYSTEM_W, 0, 0, CERT_SYSTEM_STORE_CURRENT_USER_ID << CERT_SYSTEM_STORE_LOCATION_SHIFT, name.as_ptr().cast())
+            })
+        }
+
+        fn opened(store: HCERTSTORE) -> Result<Self> {
+            if store.is_null() { Err(Error::last_os_error()) } else { Ok(Self(store)) }
+        }
+
+        /// Adds the certificate, in place of the same one. Windows asks the user first when the
+        /// store is the Root store; a no is an error.
+        pub(super) fn add(&self, der: &[u8]) -> Result<()> {
+            let length = u32::try_from(der.len()).map_err(Error::other)?;
+            // SAFETY: the store is open until `self` is dropped, `der` is readable for `length`
+            // bytes, and no context is asked back.
+            let added = unsafe {
+                CertAddEncodedCertificateToStore(self.0, X509_ASN_ENCODING, der.as_ptr(), length, CERT_STORE_ADD_REPLACE_EXISTING, std::ptr::null_mut())
+            };
+            if added == 0 { Err(Error::last_os_error()) } else { Ok(()) }
+        }
+    }
+
+    impl Drop for Store {
+        fn drop(&mut self) {
+            // SAFETY: opened by this value and closed only here.
+            unsafe { CertCloseStore(self.0, 0) };
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use windows_sys::Win32::Security::Cryptography::{CERT_STORE_PROV_MEMORY, CertEnumCertificatesInStore};
+
+        use super::*;
+
+        /// The bytes of every certificate in `store`.
+        fn held(store: &Store) -> Vec<Vec<u8>> {
+            let mut held = Vec::new();
+            let mut context = std::ptr::null_mut();
+            loop {
+                // SAFETY: the store is open; the call frees the context it is given and returns the
+                // next, whose bytes are copied before that.
+                unsafe {
+                    context = CertEnumCertificatesInStore(store.0, context);
+                    if context.is_null() {
+                        return held;
+                    }
+                    held.push(std::slice::from_raw_parts((*context).pbCertEncoded, (*context).cbCertEncoded as usize).to_vec());
+                }
+            }
+        }
+
+        /// In a store of memory only: the account's own is not touched.
+        #[test]
+        fn a_store_takes_the_checked_certificate_once_and_nothing_else() {
+            // SAFETY: this provider takes no name.
+            let store = Store::opened(unsafe { CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, 0, std::ptr::null()) }).unwrap();
+            let pem = rcgen::generate_simple_self_signed(vec!["ragon.local".into()]).unwrap().cert.pem();
+            let der = super::super::der(&pem).unwrap();
+            store.add(&der).unwrap();
+            store.add(&der).unwrap();
+            assert!(store.add(b"no certificate").is_err());
+            assert_eq!(held(&store), [der]);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -517,50 +655,73 @@ mod bundle_tests {
         assert!(!reset(root, "id"));
     }
 
-    /// The access list Windows reports for the file: this account owns it, nobody else is named.
-    #[cfg(windows)]
-    fn assert_only_the_owner(file: &Path) {
-        let script = "$a = Get-Acl -LiteralPath $env:RAGON_TEST_FILE; $s = [Security.Principal.SecurityIdentifier]; \
-            $a.AreAccessRulesProtected; $a.GetOwner($s).Value; \
-            $a.GetAccessRules($true, $true, $s) | ForEach-Object { \"$($_.IdentityReference.Value) $($_.AccessControlType) $($_.FileSystemRights)\" }";
-        let out = std::process::Command::new("powershell")
-            .args(["-NoProfile", "-NonInteractive", "-Command", script])
-            .env("RAGON_TEST_FILE", file)
-            .output()
-            .unwrap();
-        let sid = ragon_supervisor::windows_service::current_user_sid().unwrap();
-        let said = String::from_utf8_lossy(&out.stdout);
-        let lines: Vec<&str> = said.lines().map(str::trim).collect();
-        assert_eq!(lines, ["True", sid.as_str(), format!("{sid} Allow FullControl").as_str()], "{}", String::from_utf8_lossy(&out.stderr));
-    }
-
-    /// Every system's command reads the certificate it was given, whole, from a file of its own that
-    /// is not the pin and does not stay behind.
+    /// Every command reads the certificate it was given, whole, from a file of its own that is not
+    /// the pin and does not stay behind.
+    #[cfg(not(windows))]
     #[test]
     fn an_import_reads_the_checked_certificate_on_every_system() {
-        for os in ["linux", "macos", "windows"] {
+        use std::os::unix::fs::PermissionsExt;
+        for os in ["linux", "macos"] {
             let home = tempfile::tempdir().unwrap();
             let pin = path(home.path(), "id");
             check_or_pin(home.path(), "id", "checked").unwrap();
             let mut read = Vec::new();
-            import_certificate(os, home.path(), home.path(), "checked", "id", &mut |_, args| {
+            import_by_command(os, home.path(), "checked", "id", &mut |_, args| {
                 std::fs::write(&pin, "another").unwrap();
                 let file = PathBuf::from(args.last().unwrap());
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
-                }
-                #[cfg(windows)]
-                assert_only_the_owner(&file);
+                let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+                assert_eq!((mode(&file), mode(file.parent().unwrap())), (0o600, 0o700));
                 read.push((std::fs::read_to_string(&file).unwrap(), file));
+                Ok(())
             })
             .unwrap();
             let [(given, file)] = read.as_slice() else { panic!("{os}: {read:?}") };
             assert_eq!(given, "checked", "{os}");
-            assert!(*file != pin && file.starts_with(home.path()) && !file.parent().unwrap().exists(), "{os}");
+            assert!(*file != pin && !file.parent().unwrap().exists(), "{os}");
             let copy = std::fs::read_to_string(user_certificate_copy(home.path(), "id")).ok();
             assert_eq!(copy.as_deref(), (os == "linux").then_some("checked"), "{os}");
+            let error = import_by_command(os, home.path(), "checked", "id", &mut |_, _| anyhow::bail!("refused")).unwrap_err();
+            assert_eq!(error.to_string(), "refused", "{os}");
+        }
+    }
+
+    /// The trust store waits for a window nobody answers: the start goes on, and the command still
+    /// finds its file when the answer comes.
+    #[cfg(not(windows))]
+    #[test]
+    fn a_trust_store_question_nobody_answers_does_not_hold_the_start() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().to_path_buf();
+        let (answer, answered) = std::sync::mpsc::channel::<()>();
+        let (tell, told) = std::sync::mpsc::channel();
+        let started = std::time::Instant::now();
+        let ended = at_most(std::time::Duration::from_millis(300), move || {
+            let result = import_by_command("macos", &root, "checked", "id", &mut |_, args| {
+                answered.recv().unwrap();
+                let file = PathBuf::from(args.last().unwrap());
+                tell.send((std::fs::read_to_string(&file).ok(), file)).unwrap();
+                Ok(())
+            });
+            drop(tell);
+            result
+        });
+        assert!(ended.is_none() && started.elapsed() < std::time::Duration::from_secs(10));
+        answer.send(()).unwrap();
+        let (given, file) = told.recv().unwrap();
+        assert_eq!(given.as_deref(), Some("checked"));
+        // The thread ends after the command and takes the folder along.
+        assert!(told.recv().is_err());
+        assert!(!file.parent().unwrap().exists());
+    }
+
+    #[test]
+    fn a_certificates_bytes_are_what_its_pem_holds() {
+        let made = rcgen::generate_simple_self_signed(vec!["ragon.local".into()]).unwrap().cert;
+        let pem = made.pem();
+        assert_eq!(der(&pem).as_deref(), Some(made.der().as_ref()));
+        assert_eq!(der(&format!("a note\r\n{}", pem.replace('\n', "\r\n"))).as_deref(), Some(made.der().as_ref()));
+        for none in ["", "checked", "-----BEGIN CERTIFICATE-----\n-----END CERTIFICATE-----\n", "-----BEGIN CERTIFICATE-----\n!\n-----END CERTIFICATE-----\n"] {
+            assert_eq!(der(none), None, "{none}");
         }
     }
 

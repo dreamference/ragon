@@ -162,6 +162,8 @@ windows-sys = { version = "0.52", features = [
     "Win32_Networking_WinSock",
     "Win32_Security",
     "Win32_Security_Authorization",
+    # The user's own Root store takes a node's certificate (src/auth/pin.rs root_store).
+    "Win32_Security_Cryptography",
     # MoveFileExW: Night Shift puts a new task file in place without replacing (src/night.rs place_new).
     "Win32_Storage_FileSystem",
     "Win32_System_Console",

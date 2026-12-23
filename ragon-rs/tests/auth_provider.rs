@@ -76,9 +76,8 @@ fn the_trust_store_commands_stay_in_the_users_own_store() {
     assert!(linux[0].contains(&nss.into()));
     let mac = pin::trust_commands("macos", home, pem, "n1");
     assert!(mac[0].contains(&keychain.into()));
-    let win = pin::trust_commands("windows", home, pem, "n1");
-    assert_eq!(&win[0][..4], ["certutil", "-user", "-addstore", "Root"]);
-    assert!(pin::trust_commands("plan9", home, pem, "n1").is_empty());
+    // Windows adds it in this process, by no command.
+    assert!(pin::trust_commands("windows", home, pem, "n1").is_empty());
 }
 
 #[test]
