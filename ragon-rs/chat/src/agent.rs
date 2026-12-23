@@ -337,7 +337,9 @@ async fn connect(target: &WebTarget, events: &mpsc::UnboundedSender<Value>) -> R
     let mut session = Session { socket, port, cookie, next_call: 0, next_id: 0, calls: HashMap::new(), requests: HashMap::new(), acks: HashMap::new() };
     session.handshake_call(json!({ "type": "work/start" }), events).await?;
     let (tx, rx) = oneshot::channel();
-    let info = json!({ "clientInfo": { "name": "ragon-chat", "title": null, "version": env!("CARGO_PKG_VERSION") } });
+    // `thread/start` with a window tool (`dynamicTools`) is refused to a client that did not say this.
+    let info = json!({ "clientInfo": { "name": "ragon-chat", "title": null, "version": env!("CARGO_PKG_VERSION") },
+        "capabilities": { "experimentalApi": true } });
     session.request("initialize", info, tx).await;
     session.wait(rx, events).await?;
     session.handshake_call(json!({ "type": "work/send", "message": { "method": "initialized" } }), events).await?;

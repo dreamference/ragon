@@ -684,10 +684,12 @@ pub async fn probe(port: u16, credential: &str, thread: Option<&str>, wait: std:
 }
 
 /// The opening of every connection: connect the tab to the app-server, `initialize`, `initialized`.
+/// The capability is what lets `thread/start` offer a window tool (`dynamicTools`).
 pub fn handshake() -> Vec<Value> {
     vec![
         json!({ "type": "work/start" }),
-        json!({ "type": "work/send", "message": { "id": 1, "method": "initialize", "params": { "clientInfo": { "name": "ragon-signal", "title": "Ragon over Signal", "version": env!("CARGO_PKG_VERSION") } } } }),
+        json!({ "type": "work/send", "message": { "id": 1, "method": "initialize", "params": { "clientInfo": { "name": "ragon-signal", "title": "Ragon over Signal", "version": env!("CARGO_PKG_VERSION") },
+            "capabilities": { "experimentalApi": true } } } }),
         json!({ "type": "work/send", "message": { "method": "initialized" } }),
     ]
 }
