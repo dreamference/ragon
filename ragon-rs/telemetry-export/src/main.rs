@@ -1,0 +1,174 @@
+//! `ragon-telemetry-export run`: records on standard input, to the collector in the settings.
+//! `enable` takes the settings as JSON on standard input, `disable` removes them, `status` shows
+//! where export stands. The admin actions run these three; nobody has to start `run` by hand.
+
+use std::io::{BufReader, Read, Write};
+use std::path::Path;
+use std::process::ExitCode;
+use std::sync::Arc;
+
+use ragon_telemetry_export::export::{GATHER, Generation, WATCH, now_ns};
+use ragon_telemetry_export::net::System;
+use ragon_telemetry_export::policy::{Closed, Files, Policy};
+use ragon_telemetry_export::settings::{self, FILE, STATUS_FILE, Settings};
+use serde_json::{Value, json};
+
+/// Every variable this program may see. The rest is removed before anything reads it: proxies, the
+/// variables of OpenTelemetry SDKs, `SSL_CERT_FILE`, `RES_OPTIONS`, `HOSTALIASES` and the like could
+/// each change where a batch goes or who may take it.
+const ENVIRONMENT: [&str; 12] = [
+    "HOME",
+    "CODEX_HOME",
+    "XDG_RUNTIME_DIR",
+    "XDG_STATE_HOME",
+    "DREAMFERENCE_CONFIG_PATH",
+    ragon_airgapped::ENV_VAR,
+    "USERPROFILE",
+    "LOCALAPPDATA",
+    "SYSTEMROOT",
+    "SystemRoot",
+    "TEMP",
+    "TMPDIR",
+];
+
+fn main() -> ExitCode {
+    let extra: Vec<_> = std::env::vars_os()
+        .map(|(name, _)| name)
+        .filter(|name| !ENVIRONMENT.iter().any(|known| name == known))
+        .collect();
+    for name in extra {
+        // SAFETY: the first thing the program does; it has one thread.
+        unsafe { std::env::remove_var(name) };
+    }
+    let Some(files) = Files::of_the_user() else {
+        eprintln!("this account has no home folder");
+        return ExitCode::FAILURE;
+    };
+    let mut words = std::env::args().skip(1);
+    let result = match (words.next().as_deref(), words.next()) {
+        (Some("run"), None) => run(files),
+        (Some("enable"), None) => enable(&files),
+        (Some("disable"), None) => disable(&files.dir),
+        (Some("status"), None) => status(&files),
+        _ => Err("usage: ragon-telemetry-export <run|enable|disable|status>".into()),
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(why) => {
+            eprintln!("{why}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn enable(files: &Files) -> Result<(), String> {
+    let mut text = String::new();
+    std::io::stdin()
+        .take(256 * 1024)
+        .read_to_string(&mut text)
+        .map_err(|e| e.to_string())?;
+    let settings = Settings::from_json(&text)?;
+    files.switched_on().map_err(|e| e.to_string())?;
+    files.network_allowed().map_err(|e| e.to_string())?;
+    settings.write(&files.dir).map_err(|e| e.to_string())?;
+    println!("{}", settings.collector.authority());
+    Ok(())
+}
+
+fn disable(dir: &Path) -> Result<(), String> {
+    for name in [FILE, STATUS_FILE] {
+        match std::fs::remove_file(dir.join(name)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.to_string()),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn status(files: &Files) -> Result<(), String> {
+    let permission = files.read();
+    let last = std::fs::read_to_string(files.dir.join(STATUS_FILE)).ok();
+    let last: Option<Value> = last.and_then(|text| serde_json::from_str(&text).ok());
+    let shown = json!({
+        "allowed": permission.is_ok(),
+        "why_not": permission.as_ref().err().map(Closed::to_string),
+        "collector": Settings::read(&files.dir).ok().map(|s| s.collector.authority()),
+        "last": last,
+    });
+    println!("{shown}");
+    Ok(())
+}
+
+/// Waits for the permission, then exports until it ends. Leaving is what closes the rest: a lookup
+/// that hangs, a connection that is being made.
+fn run(files: Files) -> Result<(), String> {
+    if let Err(Closed::Off(why)) = files.read() {
+        return Err(why);
+    }
+    // Records that arrive while export is held are thrown away here, not kept for later.
+    let (line, lines) = std::sync::mpsc::sync_channel::<Arc<Generation>>(1);
+    std::thread::spawn(move || read(&lines));
+    let mut said = String::new();
+    let (settings, stamp) = loop {
+        match files.read() {
+            Ok(permission) => break permission,
+            Err(Closed::Off(why)) => return Err(why),
+            Err(held) => {
+                let held = format!("held: {held}");
+                if said != held {
+                    note(&files.dir, &held, None);
+                    said = held;
+                }
+            }
+        }
+        std::thread::sleep(WATCH);
+    };
+    let generation = Generation::begin(settings, stamp);
+    let _ = line.send(generation.clone());
+    note(&files.dir, "ready", None);
+    let files = Arc::new(files);
+    {
+        let (generation, files) = (generation.clone(), files.clone());
+        std::thread::spawn(move || {
+            let say = |text: &str| note(&files.dir, text, Some(&generation));
+            generation.send(&System, &*files, GATHER, &say);
+        });
+    }
+    generation.watch(&*files);
+    let why = generation.ended().unwrap_or_default();
+    // Said when it is true: the socket is reset and the queue is gone. The process ends with it.
+    note(&files.dir, &format!("ended: {why}"), Some(&generation));
+    std::process::exit(0);
+}
+
+/// Throws lines away until a generation is there, then gives them to it.
+fn read(generation: &std::sync::mpsc::Receiver<Arc<Generation>>) {
+    let mut from = BufReader::new(std::io::stdin().lock());
+    loop {
+        if let Ok(generation) = generation.try_recv() {
+            return generation.read_from(from);
+        }
+        match std::io::BufRead::skip_until(&mut from, b'\n') {
+            Ok(n) if n > 0 => {}
+            // The writer ended: nothing was taken, and nothing can come any more.
+            _ => std::process::exit(0),
+        }
+    }
+}
+
+/// Leaves the state for `status` and tells the supervisor.
+fn note(dir: &Path, state: &str, generation: Option<&Generation>) {
+    let counts = generation.map(Generation::counts).unwrap_or_default();
+    let text = json!({
+        "state": state,
+        "at_ns": now_ns(),
+        "sent": counts.sent,
+        "dropped": counts.dropped,
+        "not_admitted": counts.not_admitted,
+    });
+    // Only beside settings that are still there, so that `disable` leaves nothing behind.
+    if dir.join(FILE).exists() {
+        let _ = settings::replace(dir, STATUS_FILE, &text.to_string());
+    }
+    let _ = writeln!(std::io::stdout(), "{state}");
+}
