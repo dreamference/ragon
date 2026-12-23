@@ -1104,6 +1104,7 @@ exit 0
                         $HostState.MachinePath = ($Entries -join ";")
                     }.GetNewClosure()
                     RevokeCounters = { param($Svc) }
+                    JobService = { param($Name) }
                     RemoveNightTask = {
                         & $ReadDiskState
                         $HostState.NightTask = $false

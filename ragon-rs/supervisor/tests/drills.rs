@@ -324,6 +324,157 @@ mod registered {
         assert_eq!(query.status.code(), Some(1060), "the service is still registered");
     }
 
+    /// Tracker #1390. The node's service keeps keys that only its own account may read; what a job
+    /// starts is refused them, and still works in its folder and reaches the model. No sandbox here
+    /// (the drill binary has none), so it is the account alone that Windows refuses.
+    #[test]
+    #[ignore = "makes and removes two Windows services: needs an administrator"]
+    fn a_job_of_the_service_reads_none_of_its_keys() {
+        use ragon_supervisor::jobs::{self, Store};
+        use ragon_supervisor::json::Value;
+        use ragon_supervisor::{job_service, named_pipe};
+
+        fn tool(program: &str, args: &[&str]) -> Output {
+            Command::new(program).args(args).output().unwrap()
+        }
+        fn ok(program: &str, args: &[&str]) -> String {
+            let out = tool(program, args);
+            assert!(out.status.success(), "{program} {args:?}: {}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        }
+
+        let setup = Setup::new("jobkeys", |s| {
+            let _ = s.run("uninstall", false);
+        });
+        let path = |name: &str| setup.root.join(name).display().to_string();
+        let (standin, jobs_dir, key, web, web_key) = (path("standin.exe"), path("jobs"), path("node.key"), path("web"), path(r"web\server.key"));
+        std::fs::copy(env!("CARGO_BIN_EXE_ragon-job-standin"), &standin).unwrap();
+        for dir in ["web", "jobs", r"jobs\repos", "work"] {
+            std::fs::create_dir_all(setup.root.join(dir)).unwrap();
+        }
+        for file in [&key, &web_key] {
+            std::fs::write(file, "secret").unwrap();
+        }
+        let node_id = path("node-id");
+        std::fs::write(&node_id, "node-1a2b3c4d").unwrap();
+        ok("icacls", &[&node_id, "/inheritance:r", "/grant:r", "*S-1-5-32-544:(F)"]);
+        let work = path("work");
+        ok("git", &["init", "-q", &work]);
+        ok("git", &["-C", &work, "-c", "user.name=Drill", "-c", "user.email=drill@localhost", "commit", "-q", "--allow-empty", "-m", "init"]);
+        let commit = ok("git", &["-C", &work, "rev-parse", "HEAD"]);
+        ok("git", &["clone", "-q", "--bare", &work, &path(r"jobs\repos\demo.git")]);
+
+        // As install.ps1 has them installed: the jobs folder named, the model server's words last.
+        let mut words = setup.words("install", true);
+        let engine_at = words.iter().position(|w| w == "--").unwrap();
+        words.splice(engine_at..engine_at, ["--jobs-dir".to_string(), jobs_dir.clone()]);
+        words.extend(["--read".into(), key.clone(), "--read".into(), web_key.clone()]);
+        let install = Command::new(setup.supervisor()).args(&words).output().unwrap();
+        assert!(install.status.success(), "{}{}", String::from_utf8_lossy(&install.stdout), String::from_utf8_lossy(&install.stderr));
+        let node = ragon_supervisor::model_inbox::service_sid(&setup.name);
+        ok("icacls", &[&jobs_dir, "/grant", &format!("*{node}:(OI)(CI)M")]);
+        // The access lists of private_file.rs and of install.ps1's web folder.
+        ok("icacls", &[&key, "/inheritance:r", "/grant:r", &format!("*{node}:(F)")]);
+        ok("icacls", &[&web, "/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)(F)", "/grant:r", "*S-1-5-32-544:(OI)(CI)(F)", "/grant:r", &format!("*{node}:(OI)(CI)(F)")]);
+        let pipe = named_pipe::name(&setup.name);
+        let _listener = named_pipe::Listener::open(&pipe, &named_pipe::access_list(&[node]).unwrap()).unwrap();
+
+        let store = Store::new(&jobs_dir);
+        let mut next = 0;
+        // One job at a time: its record, once it ended, and what it printed.
+        let mut job = |command: &[&str]| -> (Value, String) {
+            next += 1;
+            let id = format!("20261223-2000-{next:03x}");
+            let words = command.iter().map(|w| Value::str(*w)).collect();
+            let request = Value::Object(vec![
+                ("id".into(), Value::str(id.as_str())),
+                ("repo".into(), Value::str("demo")),
+                ("commit".into(), Value::str(commit.as_str())),
+                ("command".into(), Value::Array(words)),
+                ("memory".into(), Value::str("1G")),
+            ]);
+            store.submit(&request, &Default::default(), &ragon_supervisor::job_exec::now()).unwrap();
+            wait_until(60, &format!("the end of the job {command:?}"), || store.read(&id).is_some_and(|r| jobs::is_final(jobs::status_of(&r))));
+            let said = std::fs::read_to_string(store.job_dir(&id).unwrap().join(jobs::OUTPUT_LOG)).unwrap_or_default();
+            (store.read(&id).unwrap(), said)
+        };
+
+        setup.ok("start", false);
+        wait_until(30, "the service reading its own keys", || {
+            let log = std::fs::read_to_string(setup.state().join("engine.log")).unwrap_or_default();
+            log.contains(&format!("allowed: read {key}")) && log.contains(&format!("allowed: read {web_key}"))
+        });
+        for secret in [&key, &web_key, &pipe] {
+            let (_, said) = job(&[&standin, "read", secret]);
+            assert!(said.contains(&format!("denied: read {secret}")) && said.contains("os error 5"), "{said}");
+        }
+        let (_, said) = job(&[&standin, "read", &node_id]);
+        assert!(said.contains("allowed: read"), "{said}");
+        let (_, said) = job(&["whoami"]);
+        assert!(said.to_lowercase().contains(&format!(r"nt service\{}", job_service::name(&setup.name)).to_lowercase()), "{said}");
+        let (_, said) = job(&[&standin, "connect", &format!("127.0.0.1:{}", setup.port)]);
+        assert!(said.contains("allowed: connect"), "{said}");
+        let (record, said) = job(&["cmd.exe", "/d", "/c", "echo made> made.txt && type made.txt"]);
+        assert!(said.contains("made"), "{said}");
+        assert_eq!((jobs::status_of(&record), record.get("branch").and_then(Value::as_str).is_some()), ("done", true), "{}", record.to_json());
+
+        // A node from before the job service, started by the service manager: no job runs.
+        let job_service = job_service::name(&setup.name);
+        setup.ok("stop", false);
+        assert!(ok("sc.exe", &["query", &job_service]).contains("STOPPED"), "the job service outlived the node's");
+        ok("sc.exe", &["delete", &job_service]);
+        ok("sc.exe", &["start", &setup.name]);
+        let (record, _) = job(&["whoami"]);
+        assert_eq!(jobs::status_of(&record), "refused", "{}", record.to_json());
+        // The start that ends every update makes it.
+        setup.ok("stop", false);
+        setup.ok("start", false);
+        let (_, said) = job(&[&standin, "read", &key]);
+        assert!(said.contains(&format!("denied: read {key}")), "{said}");
+
+        // Tracker #1480: Windows takes a service's name in any capitals, and both services go.
+        let mut words = setup.words("uninstall", false);
+        words.iter_mut().filter(|w| **w == setup.name).for_each(|w| *w = w.to_uppercase());
+        let out = Command::new(setup.supervisor()).args(&words).output().unwrap();
+        assert!(out.status.success(), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        for name in [&setup.name, &job_service] {
+            assert_eq!(tool("sc.exe", &["query", name]).status.code(), Some(1060), "{name} is still registered");
+        }
+    }
+
+    /// Tracker #1463: a service that another program made under the job service's name is neither
+    /// replaced by an install nor removed by an uninstall, also when it is started with our words.
+    #[test]
+    #[ignore = "makes and removes two Windows services: needs an administrator"]
+    fn a_service_of_another_program_with_the_job_services_name_is_left_alone() {
+        let setup = Setup::new("jobname", |s| {
+            let _ = s.run("uninstall", false);
+            let _ = Command::new("sc.exe").args(["delete", &ragon_supervisor::job_service::name(&s.name)]).output();
+        });
+        let other = ragon_supervisor::job_service::name(&setup.name);
+        let sc = |args: &[&str]| Command::new("sc.exe").args(args).output().unwrap();
+        assert!(sc(&["create", &other, "binPath=", &format!(r"C:\Windows\System32\cmd.exe server job runner --service {other} --jobs-dir other"), "start=", "demand"]).status.success());
+        let there = || String::from_utf8_lossy(&sc(&["qc", &other]).stdout).contains("--jobs-dir other");
+
+        // With jobs the install needs the name: it says so and is undone.
+        let mut words = setup.words("install", true);
+        let engine_at = words.iter().position(|w| w == "--").unwrap();
+        words.splice(engine_at..engine_at, ["--jobs-dir".to_string(), setup.root.join("jobs").display().to_string()]);
+        let install = Command::new(setup.supervisor()).args(&words).output().unwrap();
+        let said = String::from_utf8_lossy(&install.stderr).to_string();
+        assert!(!install.status.success() && said.contains(&format!("{other} was not made by this node")), "{said}");
+        assert_eq!(sc(&["query", &setup.name]).status.code(), Some(1060), "the node's service stayed");
+        assert!(there(), "the install took the other program's service");
+
+        // A node without jobs beside it: its uninstall leaves the other service.
+        setup.ok("install", true);
+        let said = setup.ok("uninstall", false);
+        assert!(said.contains(&format!("{other} was not made by this node")), "{said}");
+        assert_eq!(sc(&["query", &setup.name]).status.code(), Some(1060), "the node's service stayed");
+        assert!(there(), "the uninstall took the other program's service");
+        assert!(sc(&["delete", &other]).status.success());
+    }
+
     /// Tracker #287: the supervisor started by the Task Scheduler.
     #[test]
     #[ignore = "makes and removes a scheduled task: needs an administrator"]
