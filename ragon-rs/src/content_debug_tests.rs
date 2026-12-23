@@ -223,6 +223,31 @@ fn the_user_sees_each_record_with_its_size_and_deletes_it() {
 }
 
 #[test]
+fn a_failed_record_start_is_reported_after_the_store_is_reopened() {
+    let home = tempfile::tempdir().unwrap();
+    let store = Store::new(home.path());
+    assert_eq!(run(&store, &["on"]).0, 0);
+
+    let lock = store.dir().join("lock");
+    std::fs::create_dir(&lock).unwrap();
+    begin(&registry(&store, None), "t1");
+    assert!(store.list().is_empty());
+    std::fs::remove_dir(&lock).unwrap();
+
+    let reopened = Store::new(home.path());
+    let (code, listed) = run(&reopened, &["list"]);
+    assert_eq!(code, 0);
+    assert!(listed.contains("A turn could not be recorded."), "{listed}");
+    assert!(!listed.contains("Full:"), "{listed}");
+
+    assert_eq!(run(&reopened, &["on"]).0, 0);
+    begin(&registry(&reopened, None), "t2");
+    let (_, listed) = run(&reopened, &["list"]);
+    assert!(listed.contains("1 records,"), "{listed}");
+    assert!(!listed.contains("A turn could not be recorded."), "{listed}");
+}
+
+#[test]
 fn a_full_store_keeps_what_it_has_and_says_that_it_is_full() {
     let home = tempfile::tempdir().unwrap();
     let store = Store::with_quota(home.path(), 400);
