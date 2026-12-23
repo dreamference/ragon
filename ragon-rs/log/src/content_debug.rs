@@ -19,6 +19,7 @@ pub const QUOTA_BYTES: u64 = 256 * 1024 * 1024;
 const SWITCH: &str = "on";
 const LOCK: &str = "lock";
 const REFUSED: &str = "refused";
+const START_FAILED: &str = "start-failed";
 
 #[derive(Clone, Debug)]
 pub struct Store {
@@ -76,26 +77,30 @@ impl Store {
         let path = self.dir.join(SWITCH);
         if on {
             crate::telemetry::private_dir(&self.dir)?;
+            absent_is_ok(fs::remove_file(self.dir.join(START_FAILED)))?;
             private_file(OpenOptions::new().append(true).create(true), &path).map(drop)
         } else {
             absent_is_ok(fs::remove_file(path))
         }
     }
 
-    /// Starts the record of a turn; `None` while the switch is off or when the store takes no more.
+    /// Starts the record of a turn. A failed start while enabled leaves a status warning.
     pub fn begin(&self, now_ms: u64) -> Option<Record> {
         if !self.is_on() {
             return None;
         }
         let mut tail = [0; 4];
-        getrandom::getrandom(&mut tail).ok()?;
+        if getrandom::getrandom(&mut tail).is_err() {
+            self.note_start_failure();
+            return None;
+        }
         let id = format!("{now_ms:013}-{:08x}", u32::from_be_bytes(tail));
         let record = Record { store: self.clone(), id };
         let made = self.locked(|| {
             private_file(OpenOptions::new().append(true).create_new(true), &record.path()).map(drop)
         });
         if made.is_err() {
-            self.refuse();
+            self.note_start_failure();
             return None;
         }
         Some(record)
@@ -122,6 +127,20 @@ impl Store {
         fs::read_to_string(self.dir.join(REFUSED)).ok().and_then(|n| n.trim().parse().ok()).unwrap_or(0)
     }
 
+    /// Whether a start failed since the user last ran `content-debug on`, or status cannot be read.
+    pub fn start_failed(&self) -> bool {
+        !matches!(fs::symlink_metadata(self.dir.join(START_FAILED)), Err(e) if e.kind() == io::ErrorKind::NotFound)
+    }
+
+    fn note_start_failure(&self) {
+        // A broken lock can itself be the reason no record could be started.
+        let marker = self.dir.join(START_FAILED);
+        let saved = private_file(OpenOptions::new().write(true).create(true).truncate(false), &marker);
+        if saved.is_err() {
+            eprintln!("content-debug: a turn could not be recorded and the warning could not be saved.");
+        }
+    }
+
     /// Deletes one record; `false` when there is none of that name.
     pub fn delete(&self, id: &str) -> io::Result<bool> {
         if started_ms(id).is_none() {
@@ -144,7 +163,7 @@ impl Store {
     /// Runs `f` while no other process of this account changes the store.
     fn locked<T>(&self, f: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
         crate::telemetry::private_dir(&self.dir)?;
-        let lock = private_file(OpenOptions::new().append(true).create(true), &self.dir.join(LOCK))?;
+        let lock = private_file(OpenOptions::new().write(true).create(true).truncate(false), &self.dir.join(LOCK))?;
         lock.lock()?;
         f()
     }

@@ -517,20 +517,23 @@ pub fn quiet_at(host: &dyn Host, now: i64) -> bool {
     })
 }
 
-/// The one folder of the repair state and the store of its notices. It goes with the installation
-/// whose switch is read, not with the sampler's `--db`: two monitors share the tries and the notices.
+/// The one folder of the repair state, and the store of the other nodes' states and of the notices of
+/// both. It goes with the installation whose switch is read, not with the sampler's `--db`: two
+/// monitors share the tries and the notices.
 pub fn home_store(host: &dyn Host) -> Option<PathBuf> {
     Some(Path::new(&host.home()?).join(DB_PATH))
 }
 
 /// Watches this node's services beside the sampler until the process ends.
 pub fn run(host: &RealHost) -> io::Result<()> {
-    if !cfg!(target_os = "linux") {
+    // Without a home directory there is no switch to read, so the feature is off. The sampler runs
+    // on: with `--db` it needs no home.
+    let home = home_store(host).filter(|_| cfg!(target_os = "linux"));
+    let Some(db) = home else {
         loop {
             std::thread::park();
         }
-    }
-    let db = home_store(host).ok_or(io::ErrorKind::NotFound)?;
+    };
     let dir = db.parent().ok_or(io::ErrorKind::InvalidInput)?;
     let ledger = Ledger::new(dir);
     #[cfg(unix)]

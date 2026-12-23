@@ -403,12 +403,16 @@ mac_ssh_consent() (
 )
 
 # Serialize installer changes and re-read the service after the user answers. Record the known
-# prior state before running systemsetup so an interrupted enable still has an undo path.
+# prior state before running systemsetup so an interrupted enable still has an undo path. The lock
+# is the kernel's, on an open file: it ends with this process, so a crash or a power loss leaves
+# nothing that blocks the undo. The file itself stays.
 mac_change_remote_login() (
-    local target="$1" lock="$MAC_PREFIX/remote-login.lock" state
-    mac_root mkdir "$lock" || return 1
-    trap 'mac_root rmdir "$lock"' EXIT
-    trap 'exit 1' HUP INT TERM
+    local target="$1" lock="$MAC_PREFIX/remote-login.flock" state
+    { mac_root touch "$lock" && mac_root chmod 0644 "$lock"; } || return 1
+    { exec 9< "$lock"; } 2>> "$LOG" || return 1
+    lockf -s -t 0 9 2>> "$LOG" || { echo "another installer is changing Remote Login" >> "$LOG"; return 1; }
+    # The lock of earlier installers was a folder, which outlived a power loss.
+    [ ! -d "$MAC_PREFIX/remote-login.lock" ] || mac_root rmdir "$MAC_PREFIX/remote-login.lock" || return 1
     state="$(mac_remote_login_state)" || return 1
     if [ "$target" = on ]; then
         [ "$state" = off ] || return 1

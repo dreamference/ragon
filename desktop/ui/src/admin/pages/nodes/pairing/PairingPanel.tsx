@@ -26,7 +26,7 @@ export function PairingQueue({ requests, busy, notice, refresh, approve }: {
   </section>;
 }
 
-export function PairingPanel({ api }: { api: PairingApi }) {
+export function PairingPanel({ api, approved }: { api: PairingApi; approved?(): void }) {
   const [requests, setRequests] = useState<PendingPairing[] | null>(null);
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
@@ -70,5 +70,6 @@ export function PairingPanel({ api }: { api: PairingApi }) {
       setNotice(result.status === "approved"
         ? text.approved(result.id)
         : text.stale);
+      if (result.status === "approved") approved?.();
     }, text.failed)} />;
 }

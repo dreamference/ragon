@@ -401,15 +401,21 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// `true` or `false`, which macOS has in `/usr/bin` only.
+    #[cfg(unix)]
+    fn system_program(name: &str) -> PathBuf {
+        ["/bin", "/usr/bin"].map(|dir| Path::new(dir).join(name)).into_iter().find(|path| path.exists()).expect(name)
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_start_request_fails_when_ragon_is_missing_or_exits_non_zero() {
         let dir = std::env::temp_dir();
         let missing = NodeProbe::new(&dir, Path::new("/nonexistent/ragon-xyz"));
         assert!(missing.request_start("a").unwrap_err().contains("could not run"));
-        let failing = NodeProbe::new(&dir, Path::new("/bin/false"));
+        let failing = NodeProbe::new(&dir, &system_program("false"));
         assert!(failing.request_start("a").unwrap_err().starts_with("ragon server sidecar start a"));
-        let ok = NodeProbe::new(&dir, Path::new("/bin/true"));
+        let ok = NodeProbe::new(&dir, &system_program("true"));
         assert!(ok.request_start("a").is_ok());
     }
 

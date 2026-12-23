@@ -2,7 +2,7 @@
 
 `FrontDoor` puts the parts together: the placement policy, the session table in it, the checks of
 the nodes, the primary's own model, and the forwarding. The gate gives it each model request while
-the cluster has nodes (`active`); without nodes the gate works as on a single box.
+the cluster has nodes or Admin lowered a cap (`active`); else the gate works as on a single box.
 
 The policy must be called by one at a time. Everything here runs in the gate's one event loop, and
 no call into the policy waits for anything between its start and the end of `_act`, so the loop is
@@ -40,8 +40,10 @@ from dreamference.node.group_endpoint.own_model import OwnModel
 from dreamference.node.group_endpoint.own_reader import Ask
 from dreamference.node.group_endpoint.placement import DEFAULT_USER_SESSIONS, Placement
 from dreamference.node.group_endpoint.placement_step import PlacementStep
-from dreamference.node.group_endpoint.report_reader import ReportReader
+from dreamference.node.group_endpoint.pool_state import PoolState
+from dreamference.node.group_endpoint.report_reader import KeysFor, ReportReader
 from dreamference.node.group_endpoint.routing_log import RoutingLog
+from dreamference.node.group_endpoint.session_key import session_group
 from dreamference.node.group_endpoint.waited_out import WaitedOut
 
 LOG: Final[logging.Logger] = logging.getLogger(__name__)
@@ -80,9 +82,10 @@ class FrontDoor:
         self._state_dir = state_dir
         self._placement = Placement(self._primary, held=held)
         self._settings = settings
+        self._reader = ReportReader(self._placement, certificates)
         self._states = NodeStates(
             self._placement,
-            ReportReader(self._placement, certificates),
+            self._reader,
             self._saved,
             self._pool_step,
             certificates=functools.partial(ClusterTls.status, certificates),
@@ -92,27 +95,43 @@ class FrontDoor:
         # Set once each node and the own model were asked, so that "no node" can be told.
         self._known = asyncio.Event()
         self._listed: dict[str, DoorNode] = {}
+        # Whether Admin saved a cap that counts without nodes too.
+        self._capped = False
         self._readable = True
         # The requests that are not over, each with the time since which it waits, what was asked,
         # and whether a node has failed it already.
         self._turns: dict[int, tuple[Turn, float, DoorRequest, bool]] = {}
         self._waited_out = WaitedOut()
         self._routing = RoutingLog(state_dir)
+        self._pool_state = PoolState(state_dir)
+        self._errors = self._pool_state.errors()
+        self._own.error = self._errors.pop(self._primary, None)
         self._timer: asyncio.TimerHandle | None = None
         self._tasks: list[asyncio.Task[None]] = []
 
     @property
     def active(self) -> bool:
+        """Whether requests are placed here: there are nodes, or a cap on the primary itself."""
+        return self.has_nodes or self._capped
+
+    @property
+    def has_nodes(self) -> bool:
         """Whether the cluster has nodes."""
         return bool(self._listed)
 
+    def hand_keys(self, keys_for: KeysFor) -> None:
+        """Send each node the signing keys of the thinking blocks that it lacks, from now on."""
+        self._reader.keys_for = keys_for
+
     def follow(self) -> None:
-        """Read the list of the nodes now and, once there is one, every few seconds."""
+        """Read the list of the nodes and Admin's caps now and, once active, every few seconds."""
         self._read()
+        self._states.follow_settings()
         if self.active and not self._tasks:
             self._tasks = [
                 asyncio.create_task(self._reading()),
                 asyncio.create_task(self._watch_own()),
+                asyncio.create_task(self._telling()),
             ]
 
     def close(self) -> None:
@@ -222,7 +241,17 @@ class FrontDoor:
             return result
         finally:
             self._turns.pop(request_id, None)
-            self._act(self._placement.end(request_id))
+            self.over(request_id)
+
+    def runs_already(self, user: str, headers: list[tuple[bytes, bytes]]) -> int:
+        """Count a request the own engine got while none were placed here, until `over`."""
+        named = {name.decode("latin-1"): value.decode("latin-1") for name, value in headers}
+        return self._placement.runs_already(user, session_group(named, user), self._primary)
+
+    def over(self, request_id: int) -> None:
+        """A request has ended: its seat goes to one that waits."""
+        self._states.follow_settings()  # first: a cap or a drain may have been saved meanwhile
+        self._act(self._placement.end(request_id))
 
     @staticmethod
     async def _refuse(client: ForwardClient, error: GroupEndpointError) -> ForwardResult:
@@ -234,12 +263,15 @@ class FrontDoor:
         return ForwardResult("", REFUSED, client.status, code=error.body["error"]["code"])
 
     def _saved(self) -> dict[str, Any] | None:
-        """Admin's settings, once the cap on a user's sessions in them is taken over."""
+        """Admin's settings, once the caps in them on a user and the own model are taken over."""
         found = self._settings()
         if found is not None:
             most = found.get("user_cap") or DEFAULT_USER_SESSIONS
             if most != self._placement.user_sessions:
                 self._act(self._placement.set_user_sessions(most))
+            cap = found["nodes"].get(self._primary, {}).get("cap")
+            self._own.lower(cap)
+            self._capped = bool(found.get("user_cap") or cap)
         return found
 
     def _expect(
@@ -307,6 +339,7 @@ class FrontDoor:
             self._timer = loop.call_later(max(0.0, due - time.monotonic()), self._tick)
 
     def _tick(self) -> None:
+        self._states.follow_settings()
         self._act(self._placement.tick())
 
     def _turn(self, request_id: int, found: Found) -> None:
@@ -338,6 +371,7 @@ class FrontDoor:
         return ForwardNode(node_id, node.host, node.port, marks, lost=node.lost, hung=node.hung)
 
     def _failed(self, node_id: str, kind: str) -> None:
+        self._states.follow_settings()  # what ran or waited there may go to another node now
         if node_id == self._primary:
             self._own.failed(kind)
         else:
@@ -362,7 +396,8 @@ class FrontDoor:
             if was is not None and not known and not judged:  # removed and paired again
                 self._states.remove(node_id)
             self._placement.set_speed(node_id, node.speed)
-            self._states.add(node_id, node.host, node.port, tested=node.tested)
+            error = self._errors.pop(node_id, None)
+            self._states.add(node_id, node.host, node.port, tested=node.tested, error=error)
             if judged and not known:
                 self._states.tested(node_id, node.problem, node.passed)
 
@@ -370,6 +405,23 @@ class FrontDoor:
         while True:
             await asyncio.sleep(EVERY_S)
             self._read()
+            self._states.follow_settings()  # without nodes no check of a node does it
+
+    async def _telling(self) -> None:
+        """Write the states for Admin; a slow or full disk delays this and nothing else."""
+        failed = False
+        while True:
+            rows = {**self._states.rows(), self._primary: self._own.row()}
+            for node_id, row in rows.items():
+                row["sessions"] = self._placement.sessions_on(node_id)
+            try:
+                await asyncio.to_thread(self._pool_state.write, self._primary, rows)
+                failed = False
+            except OSError as error:
+                if not failed:
+                    LOG.warning("the states of the nodes are not written for Admin: %s", error)
+                failed = True
+            await asyncio.sleep(EVERY_S)
 
     async def _watch_own(self) -> None:
         """Watch the own model, but give the nodes the time of one check to come first.

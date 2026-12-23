@@ -4,6 +4,8 @@ import { describe, expect, it } from "vitest";
 import type { NodeInfo } from "../../../transport";
 import { MoveBody } from "./MovePage";
 import { BACKOFF_MAX_MS, FOLLOW_MS, RECONNECT_MS, choose, confirm, ended, follow, followDelay, mockMove, start, type MoveResult } from "./moveFlow";
+import { AdminPage } from "../../../AdminShell";
+import { mockPrimary } from "../../../transport";
 
 const nodes: NodeInfo[] = [
   { id: "n-old", name: "old", state: "online" },
@@ -94,8 +96,6 @@ describe("A30 move primary", () => {
 });
 
 it("mounts both fleet workflows from the primary catalogue and checks move job identity", async () => {
-  const { AdminPage } = await import("../../../AdminShell");
-  const { mockPrimary } = await import("../../../transport");
   const { readMoveJob } = await import("./moveFlow");
   const transport = mockPrimary();
   const base = transport.catalogue(transport.primary)[0];

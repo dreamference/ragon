@@ -85,7 +85,7 @@ impl Writer {
             endpoints,
             unavailable: 0,
             exhausted: 0,
-            _lock: lock,
+            _lock: WriterLock(lock),
         };
         let theirs = stop.clone();
         let thread = std::thread::Builder::new()
@@ -138,7 +138,18 @@ struct Serving {
     unavailable: u64,
     exhausted: u64,
     // Last, so it is freed after the endpoints are gone.
-    _lock: File,
+    _lock: WriterLock,
+}
+
+/// The lock on [`LOCK_FILE`] that this writer took.
+struct WriterLock(File);
+
+impl Drop for WriterLock {
+    fn drop(&mut self) {
+        // Unlocked and not only closed: a program that this process starts just now holds a copy
+        // of the file until it has begun, and the lock with it, so the next writer would be refused.
+        let _ = self.0.unlock();
+    }
 }
 
 impl Serving {
@@ -313,4 +324,29 @@ fn read_frame(payload: &[u8]) -> Option<Said> {
         drops.insert(reason, n.as_u64()?);
     }
     Some(Said::Dropped(drops))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_dropped_lock_is_free_while_a_copy_of_the_file_is_open() {
+        let path = std::env::temp_dir().join(format!("ragon-writer-lock-{}", std::process::id()));
+        let open = || {
+            let mut options = OpenOptions::new();
+            options.create(true).read(true).append(true).open(&path).unwrap()
+        };
+        let file = open();
+        file.try_lock().unwrap();
+        // What a program holds between its start as a copy of this one and its own beginning.
+        let copy = file.try_clone().unwrap();
+        let lock = WriterLock(file);
+        assert!(matches!(open().try_lock(), Err(TryLockError::WouldBlock)));
+        drop(lock);
+        let next = open().try_lock();
+        drop(copy);
+        let _ = std::fs::remove_file(&path);
+        assert!(next.is_ok(), "{next:?}");
+    }
 }

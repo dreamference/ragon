@@ -758,7 +758,7 @@ pub fn system_store() -> Option<SystemStore> {
 /// the primary only once `ragon node remote trust-ca` has run, and an older primary's CA still in
 /// the store is stale until then. None when the store already holds it, or the pin is unusable.
 pub fn trust_ca_hint(store: &SystemStore, primary_id: &str, pem: &Path) -> Option<String> {
-    let certificate = one_certificate(&std::fs::read(pem).ok()?).ok()?;
+    let certificate = one_certificate(&crate::auth::pin::read_file(pem).ok()??).ok()?;
     let steps = store.plan(Some((primary_id, &certificate)), Path::new("-"), &[]).ok()?;
     if steps.is_empty() {
         return None;
@@ -3725,6 +3725,17 @@ mod tests {
         // A pin that is not one certificate never gets a hint (trust-ca would refuse it).
         std::fs::write(&ca, format!("{}{}", pem("A"), pem("B"))).unwrap();
         assert_eq!(trust_ca_hint(&store, PRIMARY, &ca), None);
+        // Nor one the pin store itself does not read: a link, or a file above its limit.
+        let target = root.join("target.pem");
+        std::fs::write(&target, pem("B")).unwrap();
+        std::fs::remove_file(&ca).unwrap();
+        std::os::unix::fs::symlink(&target, &ca).unwrap();
+        assert_eq!(trust_ca_hint(&store, PRIMARY, &ca), None);
+        std::fs::remove_file(&ca).unwrap();
+        std::fs::write(&ca, pem("B") + &"\n".repeat(64 << 10)).unwrap();
+        assert_eq!(trust_ca_hint(&store, PRIMARY, &ca), None);
+        std::fs::write(&ca, pem("B")).unwrap();
+        assert!(trust_ca_hint(&store, PRIMARY, &ca).is_some());
         let _ = std::fs::remove_dir_all(&root);
     }
 
