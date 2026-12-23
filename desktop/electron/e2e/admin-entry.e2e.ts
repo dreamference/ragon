@@ -78,8 +78,11 @@ test(`packaged Admin opens the primary after ${mode}`, async ({ playwright }) =>
         await approval.locator("#password").fill(login!.password);
         await approval.locator("#do-signin").click();
         await approval.locator("#user-code").fill(code);
+        // The first press checks who asks, the second one allows it.
+        await approval.locator("#do-approve").click();
+        await expect(approval.locator("#request-info")).not.toBeEmpty();
         await Promise.all([
-          approval.waitForResponse(response => new URL(response.url()).pathname === "/api/auth/device" && response.status() === 200),
+          approval.waitForResponse(response => new URL(response.url()).pathname === "/api/admin/v1/access/device-approvals" && response.status() === 200),
           approval.locator("#do-approve").click(),
         ]);
       } finally {
