@@ -39,6 +39,7 @@ from dreamference.node.group_endpoint.node_report_error import (
 from dreamference.node.group_endpoint.node_state import READY, UNPAIRED, NodeState
 from dreamference.node.group_endpoint.placement import Placement
 from dreamference.node.group_endpoint.placement_step import PlacementStep
+from dreamference.node.group_endpoint.pool_state import error_row
 from dreamference.node.group_endpoint.watched_node import WatchedNode
 
 LOG: Final[logging.Logger] = logging.getLogger(__name__)
@@ -97,8 +98,17 @@ class NodeStates:
         self._nodes: dict[str, WatchedNode] = {}
         # Unknown until the settings could be read once: then every node counts as drained.
         self._drained: frozenset[str] | None = None
+        self._caps: dict[str, int] = {}
 
-    def add(self, node_id: str, host: str, port: int, *, tested: bool) -> None:
+    def add(
+        self,
+        node_id: str,
+        host: str,
+        port: int,
+        *,
+        tested: bool,
+        error: tuple[str, float] | None = None,
+    ) -> None:
         """Watch a paired node, or note its new address. Needs a running event loop.
 
         Args:
@@ -107,12 +117,14 @@ class NodeStates:
             port: Its link port.
             tested: It passed its self-test before; else it is Testing until `tested`. Of no
                 effect on a node that is watched already.
+            error: Its last failure, when an earlier gate knew one.
         """
         node = self._nodes.get(node_id)
         if node is not None:
             node.host, node.port = host, port
             return
         node = WatchedNode(node_id, host, port, NodeState(tested=tested), self._clock())
+        node.error = error
         self._nodes[node_id] = node
         node.task = asyncio.create_task(self._watch(node))
 
@@ -171,6 +183,7 @@ class NodeStates:
         if node is None:
             return
         word = node.state.word
+        node.error = (kind, time.time())
         # Only the first failure starts a check. Requests that were sent before it fail a little
         # later, and a check for each would make three good ones in no time.
         if node.state.answers:
@@ -194,15 +207,16 @@ class NodeStates:
             node.state.request_answered()
 
     def follow_settings(self) -> None:
-        """Take over the drains Admin saved.
+        """Take over the drains and the lowered caps (R55) Admin saved.
 
-        Each check does it. Call it before a request is placed too, and a drain counts at once.
+        Each check does it. Call it before a request is placed too, and a change counts at once.
         While the settings cannot be read, the last ones stay.
         """
         found = self._settings()
         if found is not None:
             nodes = found["nodes"]
             self._drained = frozenset(name for name in nodes if nodes[name].get("drain"))
+            self._caps = {name: row["cap"] for name, row in nodes.items() if row.get("cap")}
         out = {name: self._drained is None or name in self._drained for name in self._nodes}
         # The nodes that come back first: a request that waits must not find the pool empty only
         # because one save drained a node and gave another one free.
@@ -224,6 +238,19 @@ class NodeStates:
     def nodes(self) -> tuple[WatchedNode, ...]:
         """Return all nodes; read only."""
         return tuple(self._nodes.values())
+
+    def rows(self) -> dict[str, dict[str, Any]]:
+        """Return what `PoolState` writes of each node, without the sessions."""
+        return {
+            name: {
+                "state": node.state.word,
+                "reason": node.state.reason,
+                "version": None if node.report is None else node.report.version,
+                "seats": None if node.report is None else node.report.cap,
+                "error": error_row(node.error),
+            }
+            for name, node in self._nodes.items()
+        }
 
     @staticmethod
     def _stop(node: WatchedNode) -> None:
@@ -314,7 +341,12 @@ class NodeStates:
         if word != before:
             node.since = self._clock()
             LOG.info("node %s: %s -> %s %s", node.node_id, before, word, node.state.reason)
+        failure = node.state.failure
+        if failure and (word != before or node.error is None or node.error[0] != failure):
+            node.error = (failure, time.time())
         room = self._room(node.report) if word == READY and node.report is not None else None
+        if room is not None:
+            room = (min(room[0], self._caps.get(node.node_id, room[0])), room[1])
         if node.state.answers and node.lost.is_set():
             node.lost = asyncio.Event()
         if room != node.room:

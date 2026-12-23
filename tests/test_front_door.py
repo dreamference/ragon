@@ -23,6 +23,7 @@ from dreamference.node.group_endpoint.node_report import NodeReport
 from dreamference.node.group_endpoint.placement import Placement
 from dreamference.node.group_endpoint.placement_limits import PlacementLimits
 from dreamference.node.group_endpoint.placement_request import BACKGROUND, INTERACTIVE
+from dreamference.node.group_endpoint.pool_state import PoolState
 from tests.test_cluster_certificates import (  # noqa: F401 - three of them are fixtures
     NODE,
     OTHER,
@@ -110,6 +111,7 @@ class Cluster:
 
     def __init__(self, links, folder, listed=2, **own):  # noqa: F811
         self.links, self.folder, self.listed = links, folder, listed
+        (folder / "runtime").mkdir()  # `ModelGate.start` makes it
         self.a, self.b = Node(links / NODE, NODE), Node(links / OTHER, OTHER)
         self.own = Node(links, PRIMARY, **own)
         self.own_up = True
@@ -378,7 +380,6 @@ def test_a_request_that_waited_too_long_hears_that_all_are_busy(cluster, monkeyp
 
     async def scenario():
         async with cluster(listed=1) as made:
-            (made.folder / "runtime").mkdir()
             made.own_up = False
             await soon(made.ready(NODE))
             async with made.running(made.a), made.running(made.a), Browser() as browser:
@@ -588,6 +589,164 @@ def test_the_cap_saved_in_admin_counts_at_once_and_for_the_waiting_too(cluster):
                     assert made.a.running == 4
 
     run(scenario())
+
+
+async def told(made, right):
+    """The rows the gate wrote for Admin, once `right` says yes to them."""
+    while True:
+        found = PoolState(made.folder).fresh()
+        if found is not None and right(found["nodes"]):
+            assert found["primary"] == PRIMARY
+            return found["nodes"]
+        await asyncio.sleep(0.02)
+
+
+def test_a_cap_lowered_in_admin_counts_at_once_and_ends_nothing(cluster, monkeypatch):
+    monkeypatch.setattr(front_door, "EVERY_S", 0.05)
+
+    async def scenario():
+        async with cluster(listed=1) as made:
+            made.own_up = False
+            made.a.said["cap"] = 3
+            made.saved = {"nodes": {NODE: {"cap": 1}}}
+            await soon(made.ready(NODE))
+            async with sessions(made, "g1"), Browser() as second:
+                work = made.ask(second, "g2", group="g2")
+                await asyncio.sleep(0.05)
+                assert made.a.running == 1, "the node offers three seats, Admin gives one"
+                made.saved = None  # unreadable: the last cap stays
+                made.door._states.node(NODE).wake.set()
+                await asyncio.sleep(0.05)
+                assert made.a.running == 1
+                made.saved = {"nodes": {NODE: {"cap": None}}}
+                made.door._states.node(NODE).wake.set()
+                while made.a.running < 2:
+                    await asyncio.sleep(0.01)
+                made.saved = {"nodes": {NODE: {"cap": 1}}}
+                made.door._states.follow_settings()
+                await asyncio.sleep(0.05)
+                assert made.a.running == 2 and not work.done(), "a lower cap ends no answer"
+                rows = await asyncio.wait_for(
+                    told(made, lambda nodes: nodes[NODE]["sessions"] == 2), 5
+                )
+                assert rows[NODE]["seats"] == 3, "what the node offers, not the cap"
+                made.a.hold.set()
+                assert await second.body() if (await second.head())[0] == 200 else False
+                assert (await work).outcome == "finished"
+            made.saved = {"nodes": {NODE: {"cap": 90}}}
+            made.door._states.follow_settings()
+            assert made.door._placement._pool[NODE][0] == 3, "a cap never adds seats"
+
+    run(scenario())
+
+
+def test_the_cap_of_the_primarys_own_model_can_be_lowered_too(cluster):
+    async def scenario():
+        async with cluster(cap=3) as made:
+            await soon(made.ready(NODE, OTHER, PRIMARY))
+            made.follow()
+            await soon(made.ready(PRIMARY))
+            made.saved = {"nodes": {PRIMARY: {"cap": 1}}}
+            async with made.running(made.own, "g1", group="g1"), Browser() as second:
+                work = made.ask(second, "g2", group="g2")
+                await asyncio.sleep(0.05)
+                assert made.own.running == 1
+                made.own.hold.set()
+                assert (await second.head())[0] == 200
+                await work
+            made.saved = {"nodes": {}}
+            async with (
+                made.running(made.own, "g1", group="g1"),
+                made.running(made.own, "g2", group="g2"),
+            ):
+                assert made.own.running == 2
+
+    run(scenario())
+
+
+def test_a_held_primary_is_draining_for_admin_and_a_new_cap_does_not_open_it(cluster, monkeypatch):
+    monkeypatch.setattr(front_door, "EVERY_S", 0.05)
+    monkeypatch.setattr(own_model, "EVERY_S", 0.05)
+
+    async def scenario():
+        async with cluster(cap=3) as made:
+
+            def says(*row):
+                return told(
+                    made, lambda all_: (all_[PRIMARY]["state"], all_[PRIMARY]["seats"]) == row
+                )
+
+            await soon(made.ready(NODE, OTHER, PRIMARY))
+            await soon(says("ready", 3))
+            made.held = "a job runs"
+            await soon(says("draining", None))
+            made.saved = {"nodes": {PRIMARY: {"cap": 1}}}
+            made.door._states.follow_settings()
+            assert PRIMARY not in made.door._placement._pool
+            made.held = ""
+            await soon(says("ready", 3))
+            assert made.door._placement.room(PRIMARY)[0] == 1
+
+    run(scenario())
+
+
+def test_admin_reads_the_states_and_the_last_errors_and_a_restart_keeps_these(cluster, monkeypatch):
+    monkeypatch.setattr(front_door, "EVERY_S", 0.05)
+
+    async def scenario():
+        async with cluster() as made:
+            made.own_up = False
+            started = time.time()
+            await soon(made.ready(NODE, OTHER))
+            made.saved = {"nodes": {OTHER: {"drain": True}}}
+            made.door._states.follow_settings()
+
+            def settled(nodes):
+                return nodes[OTHER]["state"] == "draining" and nodes[PRIMARY]["error"]
+
+            rows = await asyncio.wait_for(told(made, settled), 5)
+            assert rows[NODE] == {
+                "state": "ready",
+                "reason": "",
+                "version": "1",
+                "seats": CAP,
+                "sessions": 0,
+                "error": None,
+            }
+            assert rows[OTHER]["reason"] == "admin" and rows[OTHER]["error"] is None
+            assert rows[PRIMARY]["state"] == "down" and rows[PRIMARY]["seats"] is None
+            assert rows[PRIMARY]["error"]["reason"] == "unreachable"
+            made.a.status = 500
+            async with Browser() as browser:
+                work = made.ask(browser)
+                await browser.head()
+                await work
+            rows = await asyncio.wait_for(told(made, lambda nodes: nodes[NODE]["error"]), 5)
+            error = rows[NODE]["error"]
+            assert error["reason"] == "node-error"
+            assert started <= error["time"] <= time.time()
+            file = PoolState(made.folder).path
+            assert file.stat().st_mode & 0o777 == 0o600
+            file.write_text(json.dumps({**json.loads(file.read_text()), "time": 1.0}))
+            made.a.status = 200
+            await made.open()
+            rows = await asyncio.wait_for(
+                told(made, lambda nodes: nodes.get(NODE, {}).get("state") == "ready"), 5
+            )
+            assert rows[NODE]["error"] == error
+
+    run(scenario())
+
+
+@pytest.mark.parametrize(
+    "text", ["", "[]", "{}", '{"version": 2}', '{"version": 1, "time": 1, "primary": "p"}']
+)
+def test_a_state_file_that_cannot_be_used_says_nothing(tmp_path, text):
+    state = PoolState(tmp_path)
+    assert (state.read(), state.errors(), state.fresh()) == (None, {}, None)
+    state.path.parent.mkdir()
+    state.path.write_text(text, encoding="utf-8")
+    assert (state.read(), state.errors(), state.fresh()) == (None, {}, None)
 
 
 def test_each_class_has_its_longest_wait_and_a_running_answer_has_none(cluster, monkeypatch):

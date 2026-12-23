@@ -63,6 +63,12 @@ class NodeState:
         return self._read()[1]
 
     @property
+    def failure(self) -> str:
+        """Why it does not answer; empty for one that does, that is held, or that nobody asked yet."""
+        fine = self._health == READY or self._hold or self._why == UNCHECKED
+        return "" if fine else self._why
+
+    @property
     def answers(self) -> bool:
         """The checks are good, whatever else keeps requests away."""
         return self._health == READY

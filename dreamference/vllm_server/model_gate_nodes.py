@@ -36,6 +36,8 @@ BACKEND_PATHS: Final[str] = "/backend-api/"
 CHUNKED: Final[str] = "chunked"
 # What the gate reads whole (`BODY_LIMIT` of `model_gate_service.py`).
 BODY_LIMIT: Final[int] = 64 << 20
+# How often a gate without nodes looks whether there are some now.
+FOLLOW_S: Final[float] = 5.0
 SCOPE_HEADER: Final[bytes] = b"x-ragon-share-scope"
 # The id of a primary whose own is not known; it is written nowhere.
 PRIMARY: Final[str] = "primary"
@@ -67,6 +69,11 @@ class ModelGateNodes:
         """Stops the checks of the nodes."""
         if self.front is not None:
             self.front.close()
+
+    async def watch(self) -> None:
+        """Find the nodes without waiting for a request, so Admin sees their states (R54)."""
+        while not self.active():
+            await asyncio.sleep(FOLLOW_S)
 
     def takes(self, method: str, path: str, framing: tuple[str, int]) -> bool:
         """Whether the gate must read this request's body, because a node may answer it.

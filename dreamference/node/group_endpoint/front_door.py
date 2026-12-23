@@ -39,6 +39,7 @@ from dreamference.node.group_endpoint.own_model import OwnModel
 from dreamference.node.group_endpoint.own_reader import Ask
 from dreamference.node.group_endpoint.placement import DEFAULT_USER_SESSIONS, Placement
 from dreamference.node.group_endpoint.placement_step import PlacementStep
+from dreamference.node.group_endpoint.pool_state import PoolState
 from dreamference.node.group_endpoint.report_reader import ReportReader
 from dreamference.node.group_endpoint.routing_log import RoutingLog
 from dreamference.node.group_endpoint.waited_out import WaitedOut
@@ -97,6 +98,9 @@ class FrontDoor:
         self._turns: dict[int, tuple[Turn, float, DoorRequest, bool]] = {}
         self._waited_out = WaitedOut()
         self._routing = RoutingLog(state_dir)
+        self._pool_state = PoolState(state_dir)
+        self._errors = self._pool_state.errors()
+        self._own.error = self._errors.pop(self._primary, None)
         self._timer: asyncio.TimerHandle | None = None
         self._tasks: list[asyncio.Task[None]] = []
 
@@ -112,6 +116,7 @@ class FrontDoor:
             self._tasks = [
                 asyncio.create_task(self._reading()),
                 asyncio.create_task(self._watch_own()),
+                asyncio.create_task(self._telling()),
             ]
 
     def close(self) -> None:
@@ -224,12 +229,13 @@ class FrontDoor:
         return ForwardResult("", REFUSED, client.status, code=error.body["error"]["code"])
 
     def _saved(self) -> dict[str, Any] | None:
-        """Admin's settings, once the cap on a user's sessions in them is taken over."""
+        """Admin's settings, once the caps in them on a user and the own model are taken over."""
         found = self._settings()
         if found is not None:
             most = found.get("user_cap") or DEFAULT_USER_SESSIONS
             if most != self._placement.user_sessions:
                 self._act(self._placement.set_user_sessions(most))
+            self._own.lower(found["nodes"].get(self._primary, {}).get("cap"))
         return found
 
     def _expect(
@@ -352,7 +358,8 @@ class FrontDoor:
             if was is not None and not known and not judged:  # removed and paired again
                 self._states.remove(node_id)
             self._placement.set_speed(node_id, node.speed)
-            self._states.add(node_id, node.host, node.port, tested=node.tested)
+            error = self._errors.pop(node_id, None)
+            self._states.add(node_id, node.host, node.port, tested=node.tested, error=error)
             if judged and not known:
                 self._states.tested(node_id, node.problem, node.passed)
 
@@ -360,6 +367,22 @@ class FrontDoor:
         while True:
             await asyncio.sleep(EVERY_S)
             self._read()
+
+    async def _telling(self) -> None:
+        """Write the states for Admin; a slow or full disk delays this and nothing else."""
+        failed = False
+        while True:
+            rows = {**self._states.rows(), self._primary: self._own.row()}
+            for node_id, row in rows.items():
+                row["sessions"] = self._placement.sessions_on(node_id)
+            try:
+                await asyncio.to_thread(self._pool_state.write, self._primary, rows)
+                failed = False
+            except OSError as error:
+                if not failed:
+                    LOG.warning("the states of the nodes are not written for Admin: %s", error)
+                failed = True
+            await asyncio.sleep(EVERY_S)
 
     async def _watch_own(self) -> None:
         """Watch the own model, but give the nodes the time of one check to come first.
