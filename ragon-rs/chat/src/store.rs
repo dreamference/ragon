@@ -17,6 +17,7 @@
 //! readable by a command the agent runs; §6 says what that means for each.
 
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -436,6 +437,8 @@ pub struct MatrixState {
     pub next_batch: Option<String>,
     /// The direct room the bridge opened for each allowed user.
     pub rooms: BTreeMap<String, String>,
+    /// Rooms with more than one other person: never a direct conversation again (MESSENGER_GROUPS GR6).
+    pub groups: BTreeSet<String>,
 }
 
 impl MatrixState {
@@ -452,11 +455,16 @@ impl MatrixState {
                 .and_then(Value::as_object)
                 .map(|rooms| rooms.iter().filter_map(|(user, room)| Some((user.clone(), room.as_str()?.to_string()))).collect())
                 .unwrap_or_default(),
+            groups: value
+                .get("groups")
+                .and_then(Value::as_array)
+                .map(|rooms| rooms.iter().filter_map(|room| Some(room.as_str()?.to_string())).collect())
+                .unwrap_or_default(),
         }
     }
 
     pub fn save(&self, dir: &Path) -> std::io::Result<()> {
-        write_private(&Self::path(dir), &json!({ "next_batch": self.next_batch, "rooms": self.rooms }).to_string())
+        write_private(&Self::path(dir), &json!({ "next_batch": self.next_batch, "rooms": self.rooms, "groups": self.groups }).to_string())
     }
 }
 

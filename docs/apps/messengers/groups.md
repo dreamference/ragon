@@ -8,7 +8,7 @@ answers. Add members by their messenger user ID so a display-name change cannot 
 | [Signal](signal.md#signal-groups) | Someone mentions your linked account. Read what linking lets the bridge see before allowing a group. |
 | [Telegram](telegram.md) | Someone sends `/ask@your_bot` with a question, or replies to one of the bot's messages. Turn it on [in the configuration](telegram.md#telegram-groups) first. Keep the bot's privacy mode on. |
 | [Discord](discord.md) | Someone mentions the bot in a server channel you allow. |
-| [Matrix](matrix.md) | Use rooms on the node's homeserver. |
+| [Matrix](matrix.md#matrix-groups) | Someone mentions the bot in a room on the node's homeserver, or replies to one of its messages. Turn it on [in the configuration](matrix.md#matrix-groups) first. |
 | WeCom | A named member starts a text message with the bot's exact configured @mention. Tencent can read the messages. |
 | [WeChat](wechat.md) and [KakaoTalk](kakaotalk.md) | Direct messages only. The bridge drops group messages. |
 
@@ -53,7 +53,8 @@ group. Tasks run only in that checkout, with the same sandbox as other work. It 
 not a path, so a group never works in one of your own folders.
 
 Telegram, Discord and WeCom groups cannot have a folder: those companies' servers read the messages,
-and Ragon sends no code there. Use the app for repository work.
+and Ragon sends no code there. Signal groups cannot have one yet: `ragon signal group` manages them,
+and they get answers only. That leaves Matrix rooms. Use the app for other repository work.
 
 - The group sees the answer and what the task changed. It is not offered files.
 - When a task needs approval, the owner or a named member answers in the group. An approved command

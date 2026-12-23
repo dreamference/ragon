@@ -24,3 +24,28 @@ If you use Ragon's [remote access](../../nodes/remote.md), the homeserver can us
 - `ragon-admin matrix status` shows the homeserver's status.
 - `ragon-admin matrix stop` stops it and keeps messages and accounts.
 - `ragon-admin matrix push on` enables outbound push notifications. The homeserver starts with push off.
+
+## Answer in a Matrix room with more people {#matrix-groups}
+
+The bot leaves every room with a third person. To let it stay, add this to the node's configuration
+and restart the bridge with `ragon chat start`:
+
+```toml
+[features]
+messenger_groups = true
+
+[chat]
+matrix_groups = true
+```
+
+1. Create a new, unencrypted room. Invite everyone and the bot before the first message. Only a user the bot already talks to can invite it.
+2. Mention the bot: `@ragon hello`. It answers once, with the command that allows this room and the room's ID.
+3. Run that command on the primary. Everyone in the room can read the answers.
+4. Add the people who may start tasks with `ragon chat matrix group members add <group> <user ID>`, and [give the room a folder](groups.md#give-a-group-a-folder) if they should work in a repository.
+
+The bot reads a message that mentions it or replies to one of its messages, and nothing else. It does
+not open files sent there. To stop its answer, mention it with `/stop`. When a task needs approval,
+react with ✅ or ❌ to the request.
+
+A direct conversation cannot become a group, because private answers and approvals go there. If you
+invite a third person to one, the bot leaves it.

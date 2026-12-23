@@ -438,6 +438,14 @@ fn group_key(messenger: &str, group: &str) -> Option<String> {
 const NO_FOLDER: [&str; 3] = ["telegram", "discord", "wecom"];
 const NO_FOLDER_LINE: &str = "A group on this messenger cannot have a folder: its servers read the messages, and Ragon sends no code there. Repository work happens in the app.";
 
+/// Signal's groups are answered by `ragon signal`, with a store of its own (`ragon signal group`).
+const SIGNAL_FOLDER_LINE: &str = "A Signal group cannot have a folder yet: `ragon signal group` manages those groups, and they get answers only.";
+
+/// Why a group of `messenger` cannot have a folder, if it cannot.
+fn no_folder(messenger: &str) -> Option<&'static str> {
+    if messenger == "signal" { Some(SIGNAL_FOLDER_LINE) } else { NO_FOLDER.contains(&messenger).then_some(NO_FOLDER_LINE) }
+}
+
 /// `group folder set <group> <organization>/<repository>`: `ragon web` makes (or finds) this group's
 /// checkout of the repository, and the group's tasks run there. A repository and never a path: the
 /// web server's policy lets a messenger start work only in a checkout it made. `open` asks it for
@@ -446,8 +454,8 @@ pub async fn set_folder<F>(dir: &Path, messenger: &str, group: &str, repo: &str,
 where
     F: Future<Output = Result<serde_json::Value, String>>,
 {
-    if NO_FOLDER.contains(&messenger) {
-        return (2, NO_FOLDER_LINE.to_string());
+    if let Some(line) = no_folder(messenger) {
+        return (2, line.to_string());
     }
     let Some(chat) = group_key(messenger, group).filter(|_| MESSENGERS.contains(&messenger)) else { return (2, GROUP_USAGE.to_string()) };
     match Groups::try_load(dir) {
@@ -490,6 +498,9 @@ pub fn run_command(dir: &Path, messenger: &str, words: &[String]) -> (i32, Strin
     };
     match args.as_slice() {
         ["allow", group, name @ ..] => match key(group) {
+            Some(chat) if messenger == "matrix" && crate::matrix::is_direct(dir, chat.trim_start_matches("matrix:")) => {
+                (1, "That room is a direct conversation with Ragon, so it cannot be a group. Create a new room and invite everyone, with Ragon, before the first message.".to_string())
+            }
             Some(chat) => change(&Change::Allow { chat: &chat, name: &name.join(" ") }, &format!("Allowed {chat}."), "That group is allowed already."),
             None => (2, "A group id has no spaces or control characters and is at most 128 long.".to_string()),
         },
@@ -514,7 +525,7 @@ pub fn run_command(dir: &Path, messenger: &str, words: &[String]) -> (i32, Strin
             (None, _) => usage(),
             (_, Err(err)) => failed(err),
         },
-        ["folder", ..] if NO_FOLDER.contains(&messenger) => (2, NO_FOLDER_LINE.to_string()),
+        ["folder", ..] if no_folder(messenger).is_some() => (2, no_folder(messenger).unwrap_or_default().to_string()),
         ["folder", "clear", group] => match key(group) {
             Some(chat) => change(&Change::ClearFolder { chat: &chat }, &format!("{chat} has no folder now: its named members get answers only. The checkout and its files stay."), "That group has no folder."),
             None => usage(),
