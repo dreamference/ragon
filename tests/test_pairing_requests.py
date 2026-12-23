@@ -550,6 +550,33 @@ def test_a_stop_after_the_journal_took_a_line_repeats_that_line_alone_and_marks_
     assert approvals() == [(first, True), (second, False), (second, True)]
 
 
+def test_an_older_audit_queue_drains_on_startup_and_new_events_are_unmarked(
+    service: AccountsOauth, monkeypatch: pytest.MonkeyPatch, audit: list[str]
+) -> None:
+    _switch(True)
+    admin = _signin(service, "fixture-admin")
+    _, request = _request(service, PAIRING_REQUESTS_PATH, _fields(1, _key()))
+    with monkeypatch.context() as queued:
+        queued.setattr(service.pairing, "record_approvals", lambda: None)
+        assert _request(service, PAIRING_APPROVE_PATH, {"id": request["id"]}, admin)[0] == 200
+
+    with service.store.db as db:
+        db.execute("DROP TABLE pairing_audit_due")
+        db.execute("CREATE TABLE pairing_audit_due (id TEXT PRIMARY KEY)")
+        db.execute("INSERT INTO pairing_audit_due VALUES (?)", (request["id"],))
+
+    reopened = AccountsStore(service.store.path, primary_name="fixture", audit_sink=audit.append)
+    with closing(reopened.db):
+        restarted = AccountsService.build(reopened)
+        new_admin = _signin(restarted, "fixture-new-admin")
+        _, fresh = _request(restarted, PAIRING_REQUESTS_PATH, _fields(2, _key()))
+        assert _request(restarted, PAIRING_APPROVE_PATH, {"id": fresh["id"]}, new_admin)[0] == 200
+        AccountsService.build(reopened)
+    older, current = [line for line in audit if "event=node_pairing_approved " in line]
+    assert f"request:{request['id']}," in older and older.endswith(",repeat:possible")
+    assert f"request:{fresh['id']}," in current and not current.endswith(",repeat:possible")
+
+
 @pytest.mark.parametrize(
     ("logger", "written"),
     [(0, True), (1, False), (FileNotFoundError("logger"), False)],
