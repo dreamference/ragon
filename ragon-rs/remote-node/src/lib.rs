@@ -49,6 +49,8 @@
 //!
 //! - [`primary_pin`]: the one primary this node follows, pinned at pairing.
 //! - [`cluster_certificate`]: the key, the request, and the checked and installed answer.
+//! - `node_account` (unix): the same two for a node whose service runs as an account of its own,
+//!   which keeps the files and is asked over a local socket.
 //! - [`cluster_port`]: the TLS of the node port, which accepts that primary only.
 //! - [`node_doors`]: the node port itself, and the public model port of a paired node, which serves
 //!   this machine alone; [`primary_only`], when it does and what other machines are told;
@@ -70,6 +72,8 @@ pub mod control_plane;
 pub mod inventory;
 pub mod link_report;
 pub mod management;
+#[cfg(unix)]
+pub mod node_account;
 pub mod node_doors;
 mod node_http;
 pub mod paths;

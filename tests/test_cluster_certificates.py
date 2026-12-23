@@ -6,7 +6,8 @@ the helper's PATH say "root" and leave the owner out. That the key is root's alo
 shown by its modes and by the helper's text here.
 
 With RAGON_CLUSTER_NODE, the path of ragon-rs/remote-node's `cluster_node` example, every test that
-has a node runs a second time against the node without Python (macOS, Windows).
+has a node runs a second time against the node without Python (macOS, Windows), and a third time
+against one whose service runs as an account of its own and keeps the files (an installed Mac node).
 """
 
 import json
@@ -17,6 +18,7 @@ import ssl
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -129,15 +131,42 @@ def primary(authority, tmp_path, monkeypatch):
 class Node:
     """A node of its own: a home folder, and processes that run in it."""
 
-    def __init__(self, home: Path, node_id: str, program: str = ""):
-        """`program`: the node without Python; the Linux node when empty."""
+    def __init__(self, home: Path, node_id: str, program: str = "", service: bool = False):
+        """`program`: the node without Python; the Linux node when empty.
+
+        `service`: its service keeps the files, below `kept`, and the paired account asks it.
+        """
         self.home, self.node_id, self.program = home, node_id, program
-        self.folder = home / ".local/share/dreamference/cluster-tls"
+        # Not below `home`: the address of a socket is 100 characters at most.
+        self.kept = Path(tempfile.mkdtemp(prefix="ragon-node-")) if service else home
+        self.folder = self.kept / ".local/share/dreamference/cluster-tls"
         config = home / ".config/dreamference"
         config.mkdir(parents=True)
         (config / "node-id").write_text(node_id + "\n")
-        self.pin = config / NodeAdminHop.primary_key_path().name
+        self.pin = self.kept / ".config/dreamference" / NodeAdminHop.primary_key_path().name
         self.record = {"node": node_id, "name": f"box-{node_id[:4]}", "user": "owner"}
+        self.keeper = None
+        if service:
+            # The program reads the id beside the pin when it opens the ports.
+            self.pin.parent.mkdir(parents=True)
+            shutil.copy(config / "node-id", self.pin.parent)
+            command = [program, str(self.kept), "service", str(home)]
+            self.keeper = subprocess.Popen(command, stdout=subprocess.PIPE, text=True)
+            assert self.keeper.stdout.readline() == "ready\n"
+
+    def close(self):
+        if self.keeper:
+            self.keeper.kill()
+            self.keeper.wait()
+            self.keeper.stdout.close()
+            shutil.rmtree(self.kept)
+            strays = (
+                ".local/share/dreamference/cluster-tls",
+                f".config/dreamference/{self.pin.name}",
+            )
+            assert not any((self.home / name).exists() for name in strays), (
+                "not in the account's home"
+            )
 
     def follow(self, primary_id=None):
         key = NodeAdminRuntime.pairing_key("ssh-ed25519 AAAA", self.node_id)
@@ -161,7 +190,8 @@ class Node:
         return problem
 
     def environment(self):
-        return {**os.environ, "HOME": str(self.home), "PYTHONPATH": str(REPO)}
+        service = {"RAGON_NODE_SERVICE": str(self.kept)} if self.keeper else {}
+        return {**os.environ, "HOME": str(self.home), "PYTHONPATH": str(REPO), **service}
 
     def serve(self, operation, input_text=None):
         if self.program:
@@ -185,14 +215,15 @@ class Node:
 def pytest_generate_tests(metafunc):
     """This file's tests run against the Rust node too; files that import `nodes` have no params."""
     if RUST_NODE and "nodes" in metafunc.fixturenames:
-        metafunc.parametrize("nodes", ["", RUST_NODE], ids=["linux", "rust"], indirect=True)
+        kinds = {"linux": ("",), "rust": (RUST_NODE,), "rust-service": (RUST_NODE, True)}
+        metafunc.parametrize("nodes", list(kinds.values()), ids=list(kinds), indirect=True)
 
 
 @pytest.fixture
 def nodes(request, primary, tmp_path, monkeypatch):
     """Two nodes that follow this primary; `NodePairing.run` reaches them as sshd would."""
     made = {
-        node_id: Node(tmp_path / node_id, node_id, getattr(request, "param", ""))
+        node_id: Node(tmp_path / node_id, node_id, *getattr(request, "param", ()))
         for node_id in (NODE, OTHER)
     }
     for node in made.values():
@@ -208,7 +239,9 @@ def nodes(request, primary, tmp_path, monkeypatch):
         return made[record["node"]].serve(request, input_text)
 
     monkeypatch.setattr(NodePairing, "run", classmethod(run))
-    return made
+    yield made
+    for node_id in (NODE, OTHER):
+        made[node_id].close()
 
 
 class Port:
@@ -218,7 +251,7 @@ class Port:
         self.name = ClusterTls.node_name(node.node_id)
         python = [sys.executable, "-u", "-c", NODE_PORT]
         self.process = subprocess.Popen(
-            [node.program, str(node.home), "port"] if node.program else python,
+            [node.program, str(node.kept), "port"] if node.program else python,
             env=node.environment(),
             stdout=subprocess.PIPE,
             text=True,

@@ -593,7 +593,20 @@ fn serve_info() -> i32 {
     }
 }
 
+/// The installed Mac node, whose service keeps the certificate and the pin; None for a node whose
+/// service runs as the account that is paired.
+#[cfg(target_os = "macos")]
+fn service_node() -> Option<ragon_remote_node::node_account::ServiceNode> {
+    use ragon_supervisor::macos_launchd::{Kind, STATE_DIR, installed_kind};
+    let kind = installed_kind(ragon_supervisor::cli::DEFAULT_SERVICE_NAME, |path| path.exists(), None);
+    (kind == Some(Kind::Daemon)).then(|| ragon_remote_node::node_account::ServiceNode::new(Path::new(STATE_DIR)))
+}
+
 fn serve_certificate(operation: &str) -> i32 {
+    #[cfg(target_os = "macos")]
+    if let Some(service) = service_node() {
+        return service.serve(operation, &mut std::io::stdin(), &mut std::io::stdout(), &mut std::io::stderr());
+    }
     let Some(home) = home() else {
         eprintln!("no profile directory");
         return 1;
@@ -692,9 +705,15 @@ pub fn run_node_side(args: &[String]) -> i32 {
             let _ = std::io::Read::read_to_string(&mut std::io::stdin(), &mut key);
             // A primary's key says whom this node follows from now on; checked before the key counts.
             let mut refused_key = None;
-            let pinned = primary_pin::keep(&primary_pin::path(&home), &key, own_node_id().as_deref(), || {
-                authorize(&path, &key, &serve_command).inspect_err(|error| refused_key = Some(error.clone()))
-            });
+            let grant = || authorize(&path, &key, &serve_command).inspect_err(|error| refused_key = Some(error.clone()));
+            let local = |grant| primary_pin::keep(&primary_pin::path(&home), &key, own_node_id().as_deref(), grant);
+            #[cfg(target_os = "macos")]
+            let pinned = match service_node() {
+                Some(service) => service.keep(&key, grant),
+                None => local(grant),
+            };
+            #[cfg(not(target_os = "macos"))]
+            let pinned = local(grant);
             match (pinned, refused_key) {
                 (Ok(()), _) => {
                     println!("Authorised for Ragon node operations only ({}).", path.display());

@@ -39,7 +39,8 @@ MODELS = b"GET /v1/models HTTP/1.1\r\nHost: n\r\nConnection: close\r\n\r\n"
 
 def pytest_generate_tests(metafunc):
     if "nodes" in metafunc.fixturenames:
-        metafunc.parametrize("nodes", [RUST_NODE], ids=["rust"], indirect=True)
+        kinds = [(RUST_NODE,), (RUST_NODE, True)]
+        metafunc.parametrize("nodes", kinds, ids=["rust", "rust-service"], indirect=True)
 
 
 class StreamingEngine(http.server.BaseHTTPRequestHandler):

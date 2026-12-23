@@ -131,6 +131,7 @@ mod mac {
         pub fn new(opts: &ragon_supervisor::cli::Options) -> Self {
             let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
             let web = ragon_web_server::cli::advertised_web(&home);
+            crate::node_link::keep_for_paired_account(&home, opts);
             let doors = crate::node_link::doors(&home, opts);
             MacNode { home, port: opts.port, web, advertised: None, registration: None, doors }
         }

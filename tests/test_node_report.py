@@ -177,7 +177,7 @@ class Rig:
         command += ["--link", f"127.0.0.1:{self.link}", "--cluster-tls", str(self.node.folder)]
         if self.node.program:
             ports = [str(port) for port in (self.port, self.link, self.engine.port)]
-            command = [self.node.program, str(self.node.home), "doors", *ports]
+            command = [self.node.program, str(self.node.kept), "doors", *ports]
             command += [__version__, "org/model@abc123"]
         self.process = subprocess.Popen(command, cwd=self.folder)
         self.until(lambda: self.is_open(self.port))
