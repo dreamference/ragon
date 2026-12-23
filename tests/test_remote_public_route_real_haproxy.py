@@ -3,7 +3,8 @@
 `StandInHaproxy` skips every line it does not model (`timeout`, `log`, `maxconn`, server options),
 so a directive the real haproxy rejects passed. Here the real binary parses the generated file.
 Use the system package, which provides the binary and the haproxy user and group.
-With `RAGON_REQUIRE_HAPROXY=1` (set in Linux CI) a missing binary fails the test.
+With `RAGON_REQUIRE_HAPROXY=1` (set in Linux CI) a missing binary or account fails the test; without
+it the cases that name the account are skipped where a source or Homebrew install made none.
 """
 
 import os
@@ -29,6 +30,25 @@ pytestmark = pytest.mark.skipif(
 )
 
 
+def _has_account() -> bool:
+    """Whether this machine has the user and group that the generated configurations name."""
+    try:
+        import grp
+        import pwd
+
+        pwd.getpwnam("haproxy")
+        grp.getgrnam("haproxy")
+    except (ImportError, KeyError):
+        return False
+    return True
+
+
+needs_account = pytest.mark.skipif(
+    not _has_account() and not os.environ.get("RAGON_REQUIRE_HAPROXY"),
+    reason="no haproxy user and group (CI sets RAGON_REQUIRE_HAPROXY=1)",
+)
+
+
 def _check(tmp_path: Path, text: str) -> subprocess.CompletedProcess[str]:
     assert HAPROXY, "RAGON_REQUIRE_HAPROXY is set but haproxy is not on PATH"
     path = tmp_path / "haproxy.cfg"
@@ -38,6 +58,7 @@ def _check(tmp_path: Path, text: str) -> subprocess.CompletedProcess[str]:
     )
 
 
+@needs_account
 @pytest.mark.parametrize("box_log", [True, False])
 def test_the_generated_configuration_is_accepted_by_the_real_haproxy(tmp_path, box_log):
     config = RemotePublicRoute.haproxy_config(
@@ -155,6 +176,7 @@ def test_both_listeners_share_a_cap_of_fifty_connections(tmp_path, http_first: b
         _assert_shared_cap(stack, tunnel, routes)
 
 
+@needs_account
 @pytest.mark.parametrize("hooks_name", [None, "hooks.example.net"])
 def test_the_relay_box_configuration_is_accepted_by_the_real_haproxy(tmp_path, hooks_name):
     result = _check(tmp_path, RemoteBox.haproxy_config("relay.example.org", hooks_name))

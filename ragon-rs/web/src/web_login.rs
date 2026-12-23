@@ -398,6 +398,11 @@ impl Login {
         })
     }
 
+    /// The access token of the sign-in held for the app-server, when one is.
+    pub(crate) fn access_token(&self) -> Option<String> {
+        self.handoff.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref().map(|held| held.access_token.clone())
+    }
+
     /// Keeps the browser session's tokens and hands them to every app-server connection.
     /// Returns how many connections were told.
     pub fn set_session(&self, access_token: &str, refresh_token: &str, identity: Identity) -> usize {

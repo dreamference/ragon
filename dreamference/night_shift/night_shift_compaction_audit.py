@@ -39,6 +39,9 @@ SED_IN_PLACE: Final[re.Pattern] = re.compile(
     r"\bsed\s+-i\S*\s+(?:'[^']*'|\"[^\"]*\"|\S+)\s+([^\s;&|<>()'\"`]+)"
 )
 PATH_WORD: Final[re.Pattern] = re.compile(r"[\w./-]*[/.][\w./-]+")
+# An absolute path on a Windows drive (`C:\repo\a.py`, `C:/repo/a.py`; `~` is in 8.3 short names).
+DRIVE: Final[re.Pattern] = re.compile(r"[A-Za-z]:[\\/]")
+DRIVE_PATH: Final[re.Pattern] = re.compile(rf"{DRIVE.pattern}[\w.~\\/-]+")
 # A file name: a path ending in an extension (`sympy/solvers/solveset.py`, `tests/test_x.py::name`).
 EXTENSIONS: Final[str] = (
     "py|pyi|rs|ts|tsx|js|jsx|mjs|go|java|kt|c|h|cc|cpp|hpp|cs|rb|php|swift|sh|sql|"
@@ -49,7 +52,9 @@ FILE_WORD: Final[re.Pattern] = re.compile(rf"[\w./-]*\w\.(?:{EXTENSIONS})\b(?:::
 WRITES_FILE: Final[re.Pattern] = re.compile(
     r"open\([^)]*['\"][wa]\+?['\"]|\.write_(?:text|bytes)\("
 )
-QUOTED_FILE: Final[re.Pattern] = re.compile(rf"['\"]([\w./-]+\.(?:{EXTENSIONS}))['\"]")
+QUOTED_FILE: Final[re.Pattern] = re.compile(
+    rf"['\"]((?:{DRIVE_PATH.pattern}|[\w./-]+)\.(?:{EXTENSIONS}))['\"]"
+)
 ERROR_NAME: Final[re.Pattern] = re.compile(r"\b([A-Z]\w*(?:Error|Exception|Failure))\b")
 LEADING_CD: Final[re.Pattern] = re.compile(r"^cd\s+\S+\s*&&\s*")
 HAS_LETTER: Final[re.Pattern] = re.compile(r"[A-Za-z]")
@@ -248,13 +253,21 @@ class NightShiftCompactionAudit:
         Returns:
             list[str]: The files, without duplicates.
         """
-        root = cwd.rstrip("/") + "/"
-        kept = [
-            path[len(root) :] if path.startswith(root) else path
-            for path in paths
-            if not path.startswith("/") or path.startswith(root)
-        ]
+        root = cls._slashed(cwd).rstrip("/") + "/"
+        # Windows compares drive paths without case; every other path keeps its case.
+        fold = str.lower if DRIVE.match(root) else str
+        kept = []
+        for path in map(cls._slashed, paths):
+            if fold(path).startswith(fold(root)):
+                kept.append(path[len(root) :])
+            elif not path.startswith("/") and not DRIVE.match(path):
+                kept.append(path)
         return list(dict.fromkeys(path for path in kept if path))
+
+    @classmethod
+    def _slashed(cls, path: str) -> str:
+        """A drive path with single forward slashes, as git names files; any other path unchanged."""
+        return re.sub(r"[\\/]+", "/", path) if DRIVE.match(path) else path
 
     @classmethod
     def names_path(cls, text: str, path: str) -> bool:
@@ -435,10 +448,14 @@ class NightShiftCompactionAudit:
         written = [
             path
             for path in REDIRECT.findall(command) + SED_IN_PLACE.findall(command)
-            if PATH_WORD.fullmatch(path) and HAS_LETTER.search(path)
+            if (PATH_WORD.fullmatch(path) and HAS_LETTER.search(path)) or DRIVE_PATH.fullmatch(path)
         ]
         if WRITES_FILE.search(command):
-            written += [path for path in QUOTED_FILE.findall(command) if PATH_WORD.fullmatch(path)]
+            written += [
+                path
+                for path in QUOTED_FILE.findall(command)
+                if PATH_WORD.fullmatch(path) or DRIVE_PATH.fullmatch(path)
+            ]
         paths = [path.strip() for path in PATCH_HEADER.findall(command) + written]
         return [path for path in paths if path and not path.startswith(("/dev/", "&", "-"))]
 
