@@ -477,6 +477,20 @@ pub(crate) fn direct_windows_hook(command: &str) -> Option<Invocation> {
     WINDOWS_HOOK_LINES.lock().unwrap_or_else(PoisonError::into_inner).get(command).cloned()
 }
 
+/// The line Codex's hook runner gives the shell instead of `line` (patch 0061), or None for `line`
+/// itself. Windows PowerShell 5.1 reads the name of the folder it is started in as a pattern: with
+/// `[x]` in it, it begins in its own program folder, a hook that names a file relatively fails,
+/// and the call it should refuse runs. PowerShell 7 and cmd begin in the right folder, and a line of
+/// ours starts without a shell.
+pub(crate) fn windows_hook_line_in(shell: &str, line: &str, folder: &Path) -> Option<String> {
+    let program = shell.rsplit(['\\', '/']).next().unwrap_or(shell).to_ascii_lowercase();
+    let folder = folder.to_str().filter(|folder| folder.contains(['[', ']', '`']))?;
+    if !matches!(program.as_str(), "powershell.exe" | "powershell") || direct_windows_hook(line).is_some() {
+        return None;
+    }
+    Some(format!("Set-Location -LiteralPath {}; {line}", powershell_literal(folder)))
+}
+
 /// One command line for Windows PowerShell, pwsh and cmd. Encode the script before either parser
 /// sees it. In PowerShell, the outer exit forwards the inner exit status through `-Command`. In
 /// cmd, the suffix is passed to the inner PowerShell as more script text, after the script's exit.
@@ -1173,6 +1187,31 @@ mod tests {
         ] {
             assert_eq!(direct_windows_hook(&other), None, "{other}");
         }
+    }
+
+    #[test]
+    fn windows_powershell_is_sent_to_a_folder_whose_name_it_reads_as_a_pattern() {
+        const SHELL: &str = r"C:\WINDOWS\System32\WindowsPowerShell\v1.0\PowerShell.exe";
+        let line = |shell: &str, folder: &str| windows_hook_line_in(shell, "findstr deny answer", Path::new(folder));
+        for (folder, quoted) in [
+            (r"C:\w\b [x]", r"'C:\w\b [x]'"),
+            (r"C:\w\b's ü & [x]", r"'C:\w\b''s ü & [x]'"),
+            (r"C:\w\‘ä’ $x; [x]", r"'C:\w\‘‘ä’’ $x; [x]'"),
+            (r"C:\w\a`b", r"'C:\w\a`b'"),
+            (r"\\server\share\[x]", r"'\\server\share\[x]'"),
+        ] {
+            let expected = format!("Set-Location -LiteralPath {quoted}; findstr deny answer");
+            assert_eq!(line(SHELL, folder), Some(expected.clone()));
+            assert_eq!(line("powershell", folder), Some(expected));
+            for other in ["", "cmd.exe", r"C:\Program Files\PowerShell\7\pwsh.exe", "/bin/sh"] {
+                assert_eq!(line(other, folder), None, "{other}");
+            }
+        }
+        // A folder that PowerShell finds by itself: the user's line goes there as it was written.
+        assert_eq!(line(SHELL, r"C:\w\b's ü & (x)"), None);
+        // Our own lines are found by their whole text.
+        let ours = windows_hook_command(Path::new(r"C:\bin\ragon.exe"), "ledger");
+        assert_eq!(windows_hook_line_in(SHELL, &ours, Path::new(r"C:\w\[x]")), None);
     }
 
     #[test]
