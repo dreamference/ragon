@@ -1195,6 +1195,7 @@ fn heartbeat_resumes_bound_same_machine_thread_sends_envelope_and_tracks_no_find
     let turn = sent(&log, "turn/start").expect("turn/start sent");
     assert_eq!(turn["threadId"], "thr-x");
     assert_eq!(turn["turnTrigger"], "automation_heartbeat_scheduled");
+    assert_eq!(turn["responsesapiClientMetadata"], json!({"ragon_class": "background"}));
     assert_eq!(turn["model"], "custom-model");
     assert_eq!(turn["effort"], "high");
     let expected_envelope = ragon_automations::format_heartbeat_envelope(

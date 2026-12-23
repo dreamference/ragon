@@ -4,7 +4,7 @@
 
 use std::ffi::OsString;
 use std::io::Read as _;
-use std::net::{Ipv4Addr, Ipv6Addr};
+use std::net::{Ipv4Addr, Ipv6Addr, TcpStream, ToSocketAddrs as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use ragon_automations::{
     AutomationFile, AutomationKind, AutomationStore, NightRole, RunRecord, RunState, Sidecar, local_date_iso,
 };
+use ragon_node_locator::{self as locator, Node};
 use serde_json::{Value, json};
 
 use crate::engine::{Machine, REASON_ALREADY_QUEUED_PREFIX, REASON_NO_LIVE_APP_SERVER};
@@ -262,6 +263,13 @@ pub fn model_answers(host: &str, port: u16) -> bool {
         .is_ok_and(|response| response.status().as_u16() < 500)
 }
 
+/// Whether a node's LAN address takes a connection on its model port, within a moment.
+fn accepts(node: &Node) -> bool {
+    (node.address.as_str(), node.model_port)
+        .to_socket_addrs()
+        .is_ok_and(|mut found| found.any(|address| TcpStream::connect_timeout(&address, Duration::from_millis(300)).is_ok()))
+}
+
 /// Reads at most `limit` bytes of `body` as UTF-8 text. `None` when it is longer than `limit`, not
 /// text, or unreadable.
 pub fn read_bounded(body: impl std::io::Read, limit: usize) -> Option<String> {
@@ -288,7 +296,8 @@ pub type ConnectAppServer = Box<dyn Fn() -> Result<(), String> + Send + Sync>;
 pub struct HostMachine {
     home: PathBuf,
     night_dir: PathBuf,
-    model_host: String,
+    /// The configured model server; without one, [`HostMachine::model_url`] says which it is.
+    model_host: Option<String>,
     model_port: u16,
     /// The runner executable beside Ragon, or explicit argv for a synthetic machine.
     run_one: Vec<OsString>,
@@ -310,8 +319,7 @@ impl HostMachine {
         Self {
             home: home.to_path_buf(),
             night_dir: codex_home.join("night"),
-            model_host: std::env::var("DREAMFERENCE_VLLM_HOST").ok().filter(|host| !host.is_empty())
-                .unwrap_or_else(|| format!("http://{}:{model_port}", Ipv4Addr::LOCALHOST)),
+            model_host: std::env::var("DREAMFERENCE_VLLM_HOST").ok().filter(|host| !host.is_empty()),
             model_port,
             run_one,
             night_admin: None,
@@ -338,10 +346,27 @@ impl HostMachine {
 
     /// Uses the same configured model endpoint as the caller's app-server.
     pub fn with_model_host(mut self, host: Option<String>) -> Self {
-        if let Some(host) = host {
+        if host.is_some() {
             self.model_host = host;
         }
         self
+    }
+
+    /// Where the runs' model calls go, read again for each run: the configured server, else on a
+    /// client the primary it remembers, else loopback, which on the primary is the door itself.
+    fn model_url(&self) -> String {
+        self.model_host.clone().unwrap_or_else(|| {
+            self.remembered_primary()
+                .map_or_else(|| format!("http://{}:{}", Ipv4Addr::LOCALHOST, self.model_port), |node| node.model_url())
+        })
+    }
+
+    /// The node this client remembers (`ragon node use`, or the last browse); `None` on a node.
+    fn remembered_primary(&self) -> Option<Node> {
+        let pin = std::env::var(locator::PIN_ENV).ok();
+        let remembered = locator::remembered_at(&self.codex_home.join(locator::NODE_FILE));
+        let node = locator::remote_node_in_session(pin.as_deref(), locator::is_node(), None, remembered)?;
+        Some(locator::reachable(node, accepts, locator::overlay_up))
     }
 
     /// Replaces the runner's command line (tests, and a build that names `ragon` by path).
@@ -595,7 +620,7 @@ impl HostMachine {
             .env("RAGON_AUTOMATION_ID", &file.id)
             .env("RAGON_AUTOMATION_RUN_ID", &record.run_id)
             .env("RAGON_AUTOMATION_SCHEDULED_MS", record.scheduled_at_ms.to_string())
-            .env("DREAMFERENCE_VLLM_HOST", &self.model_host)
+            .env("DREAMFERENCE_VLLM_HOST", self.model_url())
             .env("PATH", self.night_env_path(Path::new(program)));
         let ragon = self.resolve_ragon();
         if std::env::var_os("RAGON_NIGHT_RAGON_BIN").is_none() && ragon.is_file() {
@@ -753,7 +778,13 @@ impl Machine for HostMachine {
     }
 
     fn model_up(&self) -> bool {
-        model_answers(&self.model_host, self.model_port)
+        // A node at its overlay name is asked nothing before `ragon` has proved it is that node.
+        if self.model_host.is_none()
+            && self.remembered_primary().is_some_and(|node| node.address.eq_ignore_ascii_case(&node.remote))
+        {
+            return true;
+        }
+        model_answers(&self.model_url(), self.model_port)
     }
 
     fn project_problem(&self, file: &AutomationFile) -> Option<String> {
@@ -790,7 +821,7 @@ impl Machine for HostMachine {
             .env("HOME", &self.home)
             .env("CODEX_HOME", &self.codex_home)
             .env("RAGON_AUTOMATION_ID", &file.id)
-            .env("DREAMFERENCE_VLLM_HOST", &self.model_host);
+            .env("DREAMFERENCE_VLLM_HOST", self.model_url());
         if let Some(sock) = &self.app_server_socket {
             command.env("RAGON_APP_SERVER_SOCKET", sock);
         }

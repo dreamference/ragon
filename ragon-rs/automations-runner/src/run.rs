@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 
 use crate::appserver::{Client, Incoming, RpcError, Transport};
 use crate::browser_report::BrowserReport;
+use crate::env::{BACKGROUND, CLASS_KEY};
 use crate::limits::Limits;
 use crate::permissions::{
     Requirements, SKIP_FEATURE_OFF, SKIP_FULL_ACCESS_AIRGAPPED, SKIP_NO_LIVE_APP_SERVER, approval_policy_param,
@@ -847,6 +848,8 @@ where
         "input": [{"type": "text", "text": envelope, "text_elements": []}],
         "turnTrigger": TURN_TRIGGER_HEARTBEAT,
         "clientUserMessageId": format!("{HEARTBEAT_CLIENT_ID_PREFIX}{}", input.run_id),
+        // For this turn only: the user's own turns in the thread stay interactive.
+        "responsesapiClientMetadata": {CLASS_KEY: BACKGROUND},
         "additionalContext": {ADDITIONAL_CONTEXT_KEY: {"value": info, "kind": "application"}},
     });
     if let Some(model) = &file.model {

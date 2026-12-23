@@ -80,6 +80,8 @@ fn the_environment_names_the_codex_home_and_the_model_server() {
     assert!(env.contains(&("DREAMFERENCE_VLLM_HOST".to_owned(), "10.0.0.2:8000".to_owned())));
     assert!(env.contains(&("RAGON_AUTOMATION_ID".to_owned(), "a-1".to_owned())));
     assert!(env.contains(&("DREAMFERENCE_RAGON_AIRGAPPED".to_owned(), "on".to_owned())));
+    // Nobody waits for a run: its requests go after those of people (ragon-tracker #1111).
+    assert!(env.contains(&("DREAMFERENCE_RAGON_CLASS".to_owned(), "background".to_owned())));
     let env = run_env(Path::new("/h"), "a", None, false);
     assert!(env.iter().all(|(k, _)| k != "DREAMFERENCE_RAGON_AIRGAPPED"));
     assert!(env.contains(&("DREAMFERENCE_VLLM_HOST".to_owned(), "127.0.0.1".to_owned())));

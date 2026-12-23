@@ -908,6 +908,11 @@ async fn resolve_host_with<B: Browser>(inputs: &Inputs, browser: &B, own_server:
             if let Some(secured) = checked_overlay(&host, inputs.remembered.as_ref()).await? {
                 return Ok(secured);
             }
+            // The automations scheduler of a client names the address of the remembered node, since an
+            // unattended caller must not browse (AGENTS.md): it is secured as after a browse.
+            if let Some(node) = inputs.remembered.as_ref().filter(|node| !inputs.serves_itself() && names_node(&host, node)) {
+                return secured(host, node).await;
+            }
             if on_own_port(inputs) {
                 wait_for_own_port(&host, OWN_PORT_WAIT).await?;
             }
@@ -995,6 +1000,11 @@ async fn resolve_host_with<B: Browser>(inputs: &Inputs, browser: &B, own_server:
         eprintln!("{hint}");
     }
     Ok(host)
+}
+
+/// Whether a configured host is this node's plain model address, as `Node::model_url` writes it.
+fn names_node(host: &str, node: &Node) -> bool {
+    host.trim().trim_end_matches('/').eq_ignore_ascii_case(&node.model_url())
 }
 
 /// A remembered node on a VPN address still proves its identity by certificate name.
