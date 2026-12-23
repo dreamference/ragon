@@ -298,7 +298,15 @@ test.describe("Work window Stop and Revert on the packaged app and real ragon", 
     await composer.fill(userPrompt);
     await page.getByRole("button", { name: "Send" }).click();
 
-    await expect(page.getByText("Synthetic edit applied to notes.txt.")).toBeVisible({ timeout: 90_000 });
+    const edited = page.getByText("Synthetic edit applied to notes.txt.");
+    if (process.platform === "win32") {
+      // Without a sandbox an administrator set up, the app asks before it changes a file. Linux and macOS have
+      // their own sandbox, so a card there stays a failure.
+      const card = page.locator(".approval", { hasText: "Apply these changes?" });
+      await expect(edited.or(card).first()).toBeVisible({ timeout: 90_000 });
+      if (await card.isVisible()) await card.getByRole("button", { name: "Allow once" }).click();
+    }
+    await expect(edited).toBeVisible({ timeout: 90_000 });
     expect(fs.readFileSync(repo.notesPath, "utf8")).toBe(editedContent);
 
     const revertButton = page.locator(".turn").last().getByRole("button", { name: "Revert" });
