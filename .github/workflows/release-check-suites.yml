@@ -5,7 +5,7 @@
 # scripts/release_check_suites.py fails the run when a switch is not armed or a test skips.
 #
 # Never from a pull request (the runner is self-hosted and the repository public). The node's
-# repository variable RELEASE_CHECK_NODE_RUNNER holds the runner labels as JSON; the switches that
+# repository variable RELEASE_CHECK_SUITES_RUNNER holds the runner labels as JSON; the switches that
 # name binaries and ports are the node's own environment (see the script's header): RAGON_CONFORM_CODEX
 # and RAGON_CONFORM_HERMETIC_PRIMARY (remote sessions), RAGON_TEST_MAKENSIS and the RAGON_SIDECAR_* set.
 # .github/scripts/release_check_machine.sh makes such a machine out of a fresh arm64 Ubuntu 24.04 virtual
@@ -37,8 +37,8 @@ permissions:
 
 jobs:
   suites:
-    if: ${{ !startsWith(github.event_name, 'pull_request') && vars.RELEASE_CHECK_NODE_RUNNER != '' }}
-    runs-on: ${{ fromJSON(vars.RELEASE_CHECK_NODE_RUNNER) }}
+    if: ${{ !startsWith(github.event_name, 'pull_request') && vars.RELEASE_CHECK_SUITES_RUNNER != '' }}
+    runs-on: ${{ fromJSON(vars.RELEASE_CHECK_SUITES_RUNNER) }}
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -143,9 +143,9 @@ jobs:
         run: bash .github/scripts/release_check_machine.sh stop
   # A repository without the runner variable must not read as a pass: the gate says so and fails.
   not-armed:
-    if: ${{ vars.RELEASE_CHECK_NODE_RUNNER == '' }}
+    if: ${{ vars.RELEASE_CHECK_SUITES_RUNNER == '' }}
     runs-on: ubuntu-latest
     steps:
       - run: |
-          echo "::error::RELEASE_CHECK_NODE_RUNNER is not set: the env-gated suites did not run"
+          echo "::error::RELEASE_CHECK_SUITES_RUNNER is not set: the env-gated suites did not run"
           exit 1

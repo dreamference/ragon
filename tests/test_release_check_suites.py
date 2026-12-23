@@ -90,7 +90,7 @@ def test_the_workflow_runs_the_script_on_a_node_and_never_for_a_pull_request() -
     data = yaml.safe_load(text)
     assert "pull_request" not in data[True]
     job = data["jobs"]["suites"]
-    assert "vars.RELEASE_CHECK_NODE_RUNNER" in job["runs-on"]
+    assert "vars.RELEASE_CHECK_SUITES_RUNNER" in job["runs-on"]
     assert any("release_check_suites.py" in s.get("run", "") for s in job["steps"])
     assert not any(s.get("continue-on-error") for s in job["steps"])
     assert data["jobs"]["not-armed"]["steps"][0]["run"].rstrip().endswith("exit 1")
