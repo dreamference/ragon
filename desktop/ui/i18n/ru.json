@@ -1960,5 +1960,8 @@
   "admin.nodes.pairingText.approved": "Узел одобрен. Квитанция аудита {receipt}.",
   "admin.nodes.pairingText.stale": "Срок действия запроса истёк или он уже одобрен.",
   "admin.nodes.pairingText.denied": "Ваш сеанс администратора не смог одобрить этот запрос.",
-  "admin.nodes.pairingText.failed": "Не удалось обновить запрос на привязку. Обновите запросы, чтобы проверить его состояние."
+  "admin.nodes.pairingText.failed": "Не удалось обновить запрос на привязку. Обновите запросы, чтобы проверить его состояние.",
+  "admin.shell.areas.traces": "Трассировки",
+  "admin.shell.unavailableArea.traces.0": "Телеметрия на основном узле выключена, поэтому трассировки не показаны.",
+  "admin.shell.unavailableArea.traces.1": "Включите телеметрию в настройках основного узла и снова откройте раздел администрирования."
 }

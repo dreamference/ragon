@@ -1960,5 +1960,8 @@
   "admin.nodes.pairingText.approved": "नोड स्वीकृत हुआ। ऑडिट रसीद {receipt}।",
   "admin.nodes.pairingText.stale": "इस अनुरोध की समय-सीमा समाप्त हो गई या यह पहले ही स्वीकृत हो चुका है।",
   "admin.nodes.pairingText.denied": "आपका प्रशासनिक सत्र इस अनुरोध को स्वीकृत नहीं कर सका।",
-  "admin.nodes.pairingText.failed": "जोड़ने का अनुरोध अपडेट नहीं हो सका। स्थिति देखने के लिए अनुरोध रीफ़्रेश करें।"
+  "admin.nodes.pairingText.failed": "जोड़ने का अनुरोध अपडेट नहीं हो सका। स्थिति देखने के लिए अनुरोध रीफ़्रेश करें।",
+  "admin.shell.areas.traces": "ट्रेस",
+  "admin.shell.unavailableArea.traces.0": "प्राइमरी पर टेलीमेट्री बंद है, इसलिए कोई ट्रेस नहीं दिखाया जाता।",
+  "admin.shell.unavailableArea.traces.1": "प्राइमरी के कॉन्फ़िगरेशन में टेलीमेट्री चालू करें, फिर एडमिन दोबारा खोलें।"
 }

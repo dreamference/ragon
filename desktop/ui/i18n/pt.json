@@ -1960,5 +1960,8 @@
   "admin.nodes.pairingText.approved": "Nó aprovado. Recibo de auditoria {receipt}.",
   "admin.nodes.pairingText.stale": "Esta solicitação expirou ou já foi aprovada.",
   "admin.nodes.pairingText.denied": "Sua sessão de administrador não pôde aprovar esta solicitação.",
-  "admin.nodes.pairingText.failed": "Não foi possível atualizar a solicitação de pareamento. Atualize as solicitações para ver o status."
+  "admin.nodes.pairingText.failed": "Não foi possível atualizar a solicitação de pareamento. Atualize as solicitações para ver o status.",
+  "admin.shell.areas.traces": "Rastreamentos",
+  "admin.shell.unavailableArea.traces.0": "A telemetria está desativada no nó primário, por isso nenhum rastreamento é mostrado.",
+  "admin.shell.unavailableArea.traces.1": "Ative a telemetria na configuração do nó primário e abra a Administração novamente."
 }

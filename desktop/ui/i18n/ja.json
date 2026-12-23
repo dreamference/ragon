@@ -1960,5 +1960,8 @@
   "admin.nodes.pairingText.approved": "ノードを承認しました。監査レシート {receipt}。",
   "admin.nodes.pairingText.stale": "この要求は期限切れか、すでに承認されています。",
   "admin.nodes.pairingText.denied": "お使いの管理セッションではこの要求を承認できませんでした。",
-  "admin.nodes.pairingText.failed": "ペアリング要求を更新できませんでした。要求を更新して状態を確認してください。"
+  "admin.nodes.pairingText.failed": "ペアリング要求を更新できませんでした。要求を更新して状態を確認してください。",
+  "admin.shell.areas.traces": "トレース",
+  "admin.shell.unavailableArea.traces.0": "プライマリのテレメトリがオフのため、トレースは表示されません。",
+  "admin.shell.unavailableArea.traces.1": "プライマリの設定でテレメトリをオンにしてから、管理画面を開き直してください。"
 }

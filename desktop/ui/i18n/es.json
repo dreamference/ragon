@@ -1960,5 +1960,8 @@
   "admin.nodes.pairingText.approved": "Nodo aprobado. Recibo de auditoría {receipt}.",
   "admin.nodes.pairingText.stale": "Esta solicitud ha caducado o ya se aprobó.",
   "admin.nodes.pairingText.denied": "Su sesión de administrador no pudo aprobar esta solicitud.",
-  "admin.nodes.pairingText.failed": "No se pudo actualizar la solicitud de emparejamiento. Actualice las solicitudes para ver su estado."
+  "admin.nodes.pairingText.failed": "No se pudo actualizar la solicitud de emparejamiento. Actualice las solicitudes para ver su estado.",
+  "admin.shell.areas.traces": "Trazas",
+  "admin.shell.unavailableArea.traces.0": "La telemetría está desactivada en el nodo primario, por lo que no se muestran trazas.",
+  "admin.shell.unavailableArea.traces.1": "Active la telemetría en la configuración del nodo primario y vuelva a abrir Administración."
 }
