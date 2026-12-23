@@ -351,6 +351,13 @@ describe("the look", () => {
     expect(rules).toMatch(/\.theme-tile \{[^}]*width: 80px; height: 60px;/);
     expect(rules).toMatch(/\.pet-look:has\(input:checked\) \{[^}]*box-shadow: 0 0 0 2px #3a83f7;/);
   });
+  it("starts Settings beside the rail, whose menus open over it (tracker #967, #968)", () => {
+    expect(rules).toMatch(/\.settings-view \{ position: fixed; inset: 0; inset-inline-start: var\(--rail, 0px\);/);
+    expect(rules).toMatch(/\.work\.popout, html\[data-host="ide"\] \.work \{ --rail: 0px; \}/);
+    expect(rules).toMatch(/@media \(max-width: 760px\) \{ \.work \{ --rail: 0px; \} \}/);
+    expect(rules).toMatch(/\.work:has\(> \.settings-view\) > \.sidebar \{[^}]*z-index: 26; overflow: visible;/);
+    expect(rules).not.toContain("--rail-width");
+  });
   it("sizes the Settings heading, search pill and one-line rows, and scrolls the list in a low window (tracker #967)", () => {
     expect(rules).toMatch(/\.settings-page h3:first-child \{[^}]*font-size: 28px;/);
     expect(rules).toMatch(/\.settings-sidebar h2 \{[^}]*font-size: 18px;/);
