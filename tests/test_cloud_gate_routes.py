@@ -13,18 +13,15 @@ import os
 import stat
 import sys
 import time
-from unittest.mock import AsyncMock
 
 import pytest
 from test_model_gate_placement import ALICE, BOB, KEY, OTHER_KEY, cluster, node_call, run
-from test_model_gate_router_wiring import set_rules
 from test_model_gate_session_ws import body, status
 
 from dreamference.remote.cloud_job_consumer import default_report_sender
 from dreamference.vllm_server import model_gate_cloud as mgc
 from dreamference.vllm_server import model_gate_placement as mgp
 from dreamference.vllm_server.model_gate_cloud import CloudTasks
-from dreamference.vllm_server.model_gate_service import ModelGateService
 
 SPOOL_POSIX = (
     "a secondary keeps its spool with fcntl and directory descriptors, which Windows lacks"
@@ -41,9 +38,10 @@ CREATE = {
 }
 
 
-def turn_on(c, *names):
+def turn_on(c, *names, host="linux"):
     for name in names:
-        (c.nodes[name]["state"] / mgc.CLOUD_FILE).write_text('{"enabled": true}')
+        on = {"enabled": True, "host": host}
+        (c.nodes[name]["state"] / mgc.CLOUD_FILE).write_text(json.dumps(on))
 
 
 def environment(c):
@@ -65,16 +63,25 @@ async def user_call(c, method, path, bearer=ALICE, doc=None, head=""):
     return answer
 
 
-async def create_task(c, bearer=ALICE):
+async def create_task(c, bearer=ALICE, *, held_by="S"):
+    """Create a task. `held_by` hands it to a node, as a primary did before agent work was its own."""
     doc = json.loads(json.dumps(CREATE))
     doc["new_task"]["environment_id"] = environment(c)
     answer = await user_call(c, "POST", "/backend-api/wham/tasks", bearer, doc)
     await asyncio.gather(*c.nodes["P"]["gate"].cloud_jobs)  # the dispatch the create started
+    if held_by is not None:
+        store = CloudTasks(str(c.nodes["P"]["state"]))
+        state = store.load()
+        state["tasks"][json.loads(body(answer))["id"]]["node_id"] = held_by
+        store.save(state)
+        for job in spooled(c, "P"):
+            assert CloudTasks(str(c.nodes[held_by]["state"])).spool(job)
+            (c.nodes["P"]["state"] / mgc.SPOOL_DIR / f"{job['task_id']}.json").unlink()
     return answer
 
 
-def spooled(c):
-    folder = c.nodes["S"]["state"] / mgc.SPOOL_DIR
+def spooled(c, name="S"):
+    folder = c.nodes[name]["state"] / mgc.SPOOL_DIR
     return (
         [json.loads(f.read_text()) for f in sorted(folder.glob("*.json"))]
         if folder.exists()
@@ -84,62 +91,6 @@ def spooled(c):
 
 def report_doc(job, report=GOOD, **over):
     return {"task_id": job["task_id"], "secret": job["report_secret"], "report": report, **over}
-
-
-@pytest.mark.parametrize(
-    ("rule", "group", "expected"),
-    [
-        ({"reservedUser": "other"}, None, "free"),
-        ({"reservedUser": "member"}, None, "preferred"),
-        ({"reservedGroup": "render"}, None, "free"),
-        ({"reservedGroup": "render"}, "render", "preferred"),
-        ({"accepts": False, "reservedGroup": "render"}, "render", "free"),
-        ({"reservedUser": "other", "reservedGroup": "render"}, "render", "free"),
-    ],
-)
-def test_cloud_placement_ranks_only_eligible_secondaries(
-    tmp_path, monkeypatch, rule, group, expected
-):
-    (tmp_path / mgc.CLOUD_FILE).write_text('{"enabled": true}', encoding="utf-8")
-    gate = ModelGateService(("127.0.0.1", 0), ("127.0.0.1", 1), str(tmp_path))
-    config = mgp.Config("primary", mgp.PRIMARY, 12, rules={"preferred": rule})
-    views = [
-        mgp.View("primary", True, True, True, 0.0, None),
-        mgp.View("preferred", False, True, True, 0.1, None),
-        mgp.View("free", False, True, True, 0.5, None),
-    ]
-    monkeypatch.setattr(gate.placement, "config", lambda: config)
-    monkeypatch.setattr(gate.placement, "views", AsyncMock(return_value=views))
-    monkeypatch.setattr(gate.placement, "last_table", lambda: {"member": "preferred"})
-    requested = {"group": group} if group else {}
-    assert run(gate.cloud_place("member", **requested)) == expected
-
-
-@pytest.mark.skipif(sys.platform == "win32", reason=SPOOL_POSIX)
-def test_cloud_submission_uses_the_authenticated_placement_group(tmp_path, monkeypatch):
-    async def go():
-        async with cluster(tmp_path) as c:
-            turn_on(c, "P", "S")
-            set_rules(c, {"S": {"reservedUser": "alice", "reservedGroup": "render"}})
-            gate = c.nodes["P"]["gate"]
-            original = gate.auth.fetch
-            group_lookups = []
-
-            async def fetch(path, bearer=None):
-                if path == "/oauth/userinfo?include=placement_group":
-                    group_lookups.append(path)
-                    status, info = await original("/oauth/userinfo", bearer)
-                    return status, {**info, "placement_group": "render"}
-                return await original(path, bearer)
-
-            monkeypatch.setattr(gate.auth, "fetch", fetch)
-            await gate.auth.lookup(ALICE)  # Normal authentication has no placement group.
-            made = await create_task(c)
-            assert len(group_lookups) == 1
-            return json.loads(body(made))["id"], spooled(c)
-
-    identifier, jobs = run(go())
-    assert [job["task_id"] for job in jobs] == [identifier]
 
 
 def test_cloud_routes_need_a_signed_in_user_and_stay_404_without_the_file(tmp_path):
@@ -159,7 +110,7 @@ def test_cloud_routes_need_a_signed_in_user_and_stay_404_without_the_file(tmp_pa
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason=SPOOL_POSIX)
-def test_a_task_is_placed_on_the_secondary_and_the_signed_report_finishes_it(tmp_path):
+def test_a_task_a_node_still_holds_is_finished_by_its_signed_report(tmp_path):
     async def go():
         async with cluster(tmp_path) as c:
             turn_on(c, "P", "S")
@@ -254,65 +205,87 @@ def valid_job():
     }
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason=SPOOL_POSIX)
-def test_a_secondary_keeps_a_job_only_from_its_primary_and_only_a_good_one(tmp_path):
-    job = valid_job()
-
+def test_a_node_refuses_every_job_and_says_why_to_its_primary_only(tmp_path):
     async def go():
         async with cluster(tmp_path) as c:
             turn_on(c, "S")
 
-            def send(doc, **how):
-                return node_call(c, "S", "POST", mgc.JOB_PATH, doc, **{"caller": "P", **how})
+            def send(**how):
+                return node_call(
+                    c, "S", "POST", mgc.JOB_PATH, valid_job(), **{"caller": "P", **how}
+                )
 
-            kept = await send(job)
-            twice = await send(job)
-            bad = [
-                await send({**job, "task_id": "task_y", "repo_url": "/etc"}),
-                await send({**job, "task_id": "task_z", "extra": 1}),
-                await send({**job, "task_id": "../x"}),
-                await send({**job, "task_id": "task_w", "report_secret": "short"}),
-            ]
-            unsigned = await send(job, sign=False)
-            stranger = await send({**job, "task_id": "task_s"}, caller="Z")
-            return kept, twice, bad, unsigned, stranger, c
+            return await send(), await send(sign=False), await send(caller="Z"), spooled(c)
 
-    kept, twice, bad, unsigned, stranger, c = run(go())
-    assert status(kept) == 200 and json.loads(body(kept)) == {"accepted": True}
-    assert status(twice) == 400  # a task id is used once
-    assert [status(x) for x in bad] == [400] * 4
-    assert status(unsigned) == 401 and status(stranger) == 401
-    assert [j["task_id"] for j in spooled(c)] == ["task_x"]
+    refused, unsigned, stranger, jobs = run(go())
+    assert status(refused) == 409
+    message = json.loads(body(refused))["error"]["message"]
+    assert "cannot run on a node" in message and "runs on the primary" in message
+    assert status(unsigned) == 401 and status(stranger) == 401 and jobs == []
 
 
-def test_a_secondary_without_the_cloud_file_does_not_take_the_job_and_the_task_fails(tmp_path):
-    async def go():
-        async with cluster(tmp_path) as c:
-            turn_on(c, "P")
-            await create_task(c)
-            return c
-
-    c = run(go())
-    saved = json.loads((c.nodes["P"]["state"] / mgc.STATE_FILE).read_text())
-    (task,) = saved["tasks"].values()
-    assert spooled(c) == []
-    assert task["status"] == "failed" and task["error"] == "No node took the job."
-    assert task["secret"] is None
-
-
-def test_a_primary_with_no_secondary_fails_the_task_and_never_runs_it_itself(tmp_path):
+@pytest.mark.skipif(sys.platform == "win32", reason=SPOOL_POSIX)
+@pytest.mark.parametrize("paired", [True, False])
+def test_a_task_runs_on_the_primary_with_or_without_nodes(tmp_path, paired):
     async def go():
         async with cluster(tmp_path) as c:
             turn_on(c, "P", "S")
-            (c.nodes["P"]["state"] / "placement.json").unlink()
-            made = await create_task(c)
-            return made, c
+            state = c.nodes["P"]["state"]
+            (state / mgc.STORE_DIR).mkdir(mode=0o700)
+            if not paired:
+                (state / mgp.PLACEMENT_FILE).unlink()
+            made = await create_task(c, held_by=None)
+            (job,) = spooled(c, "P")
+            # The machine's own runner leaves its result beside the store; the gate takes it.
+            sent = default_report_sender(state, {**report_doc(job), "created_at": time.time()})
+            done = await user_call(
+                c, "GET", f"/backend-api/wham/tasks/{json.loads(body(made))['id']}"
+            )
+            left = list((state / mgc.STORE_DIR / mgc.LOCAL_REPORTS_DIR).iterdir())
+            return sent, done, left, spooled(c), CloudTasks(str(state)).load_notices()
 
-    made, c = run(go())
-    saved = json.loads((c.nodes["P"]["state"] / mgc.STATE_FILE).read_text())
-    (task,) = saved["tasks"].values()
-    assert status(made) == 200 and task["status"] == "failed" and task["secret"] is None
-    assert spooled(c) == []
+    sent, done, left, on_node, notices = run(go())
+    assert sent == 200 and on_node == [] and left == []
+    assert DIFF.replace("\n", "\\n") in body(done).decode()
+    assert [item["status"] for item in notices["items"]] == ["completed"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason=SPOOL_POSIX)
+@pytest.mark.parametrize("wrong", ["secret", "task", "junk"])
+def test_a_local_result_that_fits_no_task_is_dropped_and_changes_nothing(tmp_path, wrong):
+    async def go():
+        async with cluster(tmp_path) as c:
+            turn_on(c, "P")
+            state = c.nodes["P"]["state"]
+            (state / mgc.STORE_DIR).mkdir(mode=0o700)
+            await create_task(c, held_by=None)
+            (job,) = spooled(c, "P")
+            doc = {**report_doc(job), "created_at": time.time()}
+            doc.update(
+                {"secret": {"secret": "x" * 30}, "task": {"task_id": "task_no"}}.get(wrong, {})
+            )
+            assert default_report_sender(state, doc) == 200
+            folder = state / mgc.STORE_DIR / mgc.LOCAL_REPORTS_DIR
+            if wrong == "junk":
+                next(folder.iterdir()).write_text("{")
+            await c.nodes["P"]["gate"].sync_cloud_away()
+            (task,) = CloudTasks(str(state)).load()["tasks"].values()
+            return task["status"], list(folder.iterdir())
+
+    assert run(go()) == (mgc.RUNNING, [])
+
+
+def test_a_create_sent_to_a_node_is_refused_with_the_reason(tmp_path):
+    async def go():
+        async with cluster(tmp_path) as c:
+            turn_on(c, "S")
+            c.nodes["P"], c.nodes["S"] = c.nodes["S"], c.nodes["P"]  # the call goes to the node
+            answer = await user_call(c, "POST", "/backend-api/wham/tasks", doc=CREATE)
+            c.nodes["P"], c.nodes["S"] = c.nodes["S"], c.nodes["P"]
+            return answer
+
+    answer = run(go())
+    assert status(answer) == 409 and b"every cloud task runs on the primary" in body(answer)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason=SPOOL_POSIX)
@@ -572,10 +545,10 @@ def test_a_disabled_primary_neither_selects_nor_dispatches(tmp_path, monkeypatch
             async def never_called(*args):
                 pytest.fail("disabled primary contacted a secondary")
 
-            monkeypatch.setattr(gate.placement, "views", never_called)
+            monkeypatch.setattr(gate.placement, "report", never_called)
             monkeypatch.setattr(gate.placement, "call", never_called)
             assert await gate.cloud_place("user") is None
-            assert not await gate.cloud_launch("S", valid_job())
+            assert not await gate.cloud_launch("P", valid_job(), "user")
 
     run(go())
 
@@ -912,7 +885,8 @@ def test_a_known_legacy_node_is_refused_before_its_body_is_read(tmp_path, monkey
             turn_on(c, "P", "S")
             make_older(c, monkeypatch, caller)
             primary = c.nodes["P"]["gate"].placement
-            await primary.views(primary.config())  # warm the status cache over pinned TLS
+            config = primary.config()
+            await primary.report(config, config.peers["S"])  # warm the status cache over pinned TLS
             gate = c.nodes[to]["gate"]
             read = gate.read_capped_body
 
@@ -932,11 +906,10 @@ def test_a_known_legacy_node_is_refused_before_its_body_is_read(tmp_path, monkey
     ("older", "report_status", "task_status"),
     [
         ("", 200, "completed"),
-        ("P", None, "failed"),
         ("S", 401, "in_progress"),
         ("PS", 200, "completed"),
     ],
-    ids=["neither", "primary", "secondary", "both"],
+    ids=["neither", "secondary", "both"],
 )
 @pytest.mark.skipif(sys.platform == "win32", reason=SPOOL_POSIX)
 def test_cloud_calls_between_old_and_updated_nodes(
@@ -946,16 +919,13 @@ def test_cloud_calls_between_old_and_updated_nodes(
         async with cluster(tmp_path) as c:
             turn_on(c, "P", "S")
             primary = CloudTasks(str(c.nodes["P"]["state"]))
-            sent = None
             with monkeypatch.context() as legacy:
                 make_older(c, legacy, *older)
                 await create_task(c)
                 jobs = spooled(c)
-                assert len(jobs) == (0 if report_status is None else 1)
-                if jobs:
-                    state = c.nodes["S"]["state"]
-                    doc = report_doc(jobs[0])
-                    sent = await asyncio.to_thread(default_report_sender, state, doc)
+                state = c.nodes["S"]["state"]
+                doc = report_doc(jobs[0])
+                sent = await asyncio.to_thread(default_report_sender, state, doc)
                 (task,) = primary.load()["tasks"].values()
                 assert (sent, task["status"]) == (report_status, task_status)
             if report_status == 401:
@@ -1035,47 +1005,43 @@ def set_rule(c, rule):
     path.write_text(json.dumps(data))
 
 
-RULES = [{"accepts": False}, {"reservedUser": "bob"}, {"reservedGroup": "ops"}]
-
-
 @pytest.mark.skipif(sys.platform == "win32", reason=SPOOL_POSIX)
-@pytest.mark.parametrize("rule", RULES)
-def test_a_task_is_not_placed_on_a_node_the_rules_keep_from_the_member(tmp_path, rule):
+@pytest.mark.parametrize("rule", [{"accepts": False}, {"reservedUser": "bob"}])
+def test_the_per_node_rules_do_not_keep_a_task_from_the_primary(tmp_path, rule):
     async def go():
         async with cluster(tmp_path) as c:
             turn_on(c, "P", "S")
             set_rule(c, rule)
-            made = await create_task(c)
-            path = f"/backend-api/wham/tasks/{json.loads(body(made))['id']}"
-            return await user_call(c, "GET", path, ALICE), spooled(c)
+            await create_task(c, held_by=None)
+            return len(spooled(c, "P")), spooled(c)
 
-    after, jobs = run(go())
-    assert jobs == [] and b"No node took the job." in after
+    assert run(go()) == (1, [])
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason=SPOOL_POSIX)
-@pytest.mark.parametrize("change", ["rule", "maintenance"])
-def test_the_rules_are_applied_again_when_the_task_is_handed_over(tmp_path, change):
+def test_maintenance_is_asked_again_when_the_task_is_handed_over(tmp_path):
     async def go():
         async with cluster(tmp_path) as c:
-            turn_on(c, "P", "S")
-            gate = c.nodes["P"]["gate"]
-            place = gate.cloud_place
+            turn_on(c, "P")
+            store = c.nodes["P"]["gate"].cloud
+            dispatch = store.dispatch
 
-            async def place_then_change(user, **asked):
-                node = await place(user, **asked)
-                assert node == "S"
-                if change == "rule":
-                    set_rule(c, {"accepts": False})
-                else:
+            async def place_then_change(user, identifier, place, launch):
+                async def placed(asked):
+                    node = await place(asked)
+                    assert node == "P"
                     (c.nodes["P"]["state"] / mgp.MAINTENANCE_FILE).write_text('{"active": true}')
-                return node
+                    return node
 
-            gate.cloud_place = place_then_change
-            await create_task(c)
-            return spooled(c)
+                return await dispatch(user, identifier, placed, launch)
 
-    assert run(go()) == []
+            store.dispatch = place_then_change
+            made = await create_task(c, held_by=None)
+            path = f"/backend-api/wham/tasks/{json.loads(body(made))['id']}"
+            return await user_call(c, "GET", path), spooled(c, "P")
+
+    after, jobs = run(go())
+    assert jobs == [] and b"The primary could not take the job." in after
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason=SPOOL_POSIX)
@@ -1100,7 +1066,9 @@ def test_requested_attempts_finish_independently_under_one_cloud_task(tmp_path):
     async def go():
         async with cluster(tmp_path) as c:
             turn_on(c, "P", "S")
-            set_remote_sessions(c.nodes["P"]["state"], True)
+            state = c.nodes["P"]["state"]
+            (state / mgc.STORE_DIR).mkdir(mode=0o700)
+            set_remote_sessions(state, True)
             payload = {**CREATE, "new_task": {"environment_id": environment(c)}}
             payload["metadata"] = {"best_of_n": 2}
             path = "/backend-api/wham/tasks"
@@ -1108,7 +1076,8 @@ def test_requested_attempts_finish_independently_under_one_cloud_task(tmp_path):
             assert status(made) == 200
             identifier = json.loads(body(made))["id"]
             await asyncio.gather(*c.nodes["P"]["gate"].cloud_jobs)
-            main, sibling = sorted(spooled(c), key=lambda job: job["task_id"] != identifier)
+            main, sibling = sorted(spooled(c, "P"), key=lambda job: job["task_id"] != identifier)
+            assert spooled(c, "S") == []  # every attempt runs on the primary
             assert main["task_id"] == identifier != sibling["task_id"]
 
             async def get(url, bearer=ALICE):
@@ -1126,17 +1095,18 @@ def test_requested_attempts_finish_independently_under_one_cloud_task(tmp_path):
             assert status(await user_call(c, "GET", sibling_url, BOB)) == 404
 
             async def finish(job, result):
-                return await node_call(c, "P", "POST", mgc.REPORT_PATH, result, caller="S", key=KEY)
+                left = {**report_doc(job, result), "created_at": time.time()}
+                return await asyncio.to_thread(default_report_sender, state, left)
 
             alternate = {**GOOD, "diff": DIFF.replace("+y", "+second")}
-            assert status(await finish(sibling, report_doc(sibling, alternate))) == 200
+            assert await finish(sibling, alternate) == 200
             after_sibling = (await get(detail_url))["current_assistant_turn"]
             assert after_sibling == pending
             (completed_sibling,) = (await get(sibling_url))["sibling_turns"]
             assert completed_sibling["id"] == other["id"]
             assert completed_sibling["turn_status"] == mgc.COMPLETED
             assert completed_sibling["output_items"][-1]["output_diff"]["diff"] == alternate["diff"]
-            assert status(await finish(main, report_doc(main, GOOD))) == 200
+            assert await finish(main, GOOD) == 200
 
             done = await get(detail_url)
             assert done["current_assistant_turn"]["id"] == pending["id"]

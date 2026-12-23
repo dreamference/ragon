@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
 # The router's box proof on two nodes (specs/DREAMFERENCE_RAGON_REMOTE_SESSIONS.md §7.3, T17; S25).
 #
-#   run.sh --primary SSH --secondary SSH --model ID [--phase t17|gate|app-server|reboot]
+#   run.sh --primary SSH --secondary SSH --thread ID [--phase t17|gate|app-server|reboot]
 #          [--primary-address A] [--secondary-address A] [--port N] [--user NAME]
 #          [--accounts-host SSH|local] [--allow-reboot] [--codex PATH] [--wait S] [--dry-run]
 #
 # The nodes' own install is never touched: the branch's gate modules are staged into
 # ~/work/router-proof on both nodes, where a proof gate runs on its own port with its own state,
-# test certificates and placement.json (primary P with the secondary S as its peer; P lists a
-# model nobody asks for, so a thread started with --model goes to S). Each proof gate carries
-# sessions to its node's shared app-server and has a dead model upstream (it never serves model
-# traffic). router_proof.py then attaches at P like a client and proves T17 and, per phase, the
-# pause of S's thread and the delivery of held input:
+# test certificates and placement.json (primary P with the secondary S as its peer).
+# --thread is a thread of the proof's user that S already holds: no new one is placed on a node.
+# Each proof gate carries sessions to its node's shared app-server and has a dead model upstream
+# (it never serves model traffic). router_proof.py then attaches at P like a client and proves T17
+# and, per phase, the pause of S's thread and the delivery of held input:
 #   t17         both threads, one merged list (no outage)
 #   gate        S's proof gate is stopped, then started again
 #   app-server  S's shared app-server is stopped, then started again (a restart with a gap)
@@ -19,7 +19,7 @@
 #               is back and checks that S's units and port 8000 come back as they were
 # Each phase is one run that fits one 60-minute hold. The bearer comes from RAGON_PROOF_TOKEN, else
 # a key named router-proof is minted for --user on the accounts primary and revoked at exit.
-# --codex PATH also runs an unmodified Codex TUI (tmux) on the latest thread, the fork on S (a
+# --codex PATH also runs an unmodified Codex TUI (tmux) on the latest thread, the one on S (a
 # remote `codex resume <id>` looks the id up among local sessions, so it resumes with --last), and
 # checks that it shows the pause line. At exit both proof gates are stopped and ~/work/router-proof is removed; the proof's
 # threads stay on the nodes. Output names the nodes only as P and S. --dry-run prints every
@@ -88,7 +88,7 @@ back_after_reboot() { # waits (bounded) for S to come back with a new boot id, i
 }
 
 tui_ready() {
-  [ "${RP_DRY:-0}" = 1 ] && { echo "[dry-run] local: tmux codex resume --last (the S fork) --remote wss://127.0.0.1 tunnel to P:$RP_PORT/"; return 0; }
+  [ "${RP_DRY:-0}" = 1 ] && { echo "[dry-run] local: tmux codex resume --last (the S thread) --remote wss://127.0.0.1 tunnel to P:$RP_PORT/"; return 0; }
   # Codex reaches P through an ssh tunnel on loopback: the proof certificate carries the loopback
   # address, and a Codex build without the system's resolver cannot look up an mDNS name.
   local lport=$((RP_PORT + 1))
@@ -135,7 +135,7 @@ if [ "${1:-}" = _hook ]; then
 fi
 
 # -- the run --------------------------------------------------------------------------------------
-phase=t17; model=""; allow_reboot=0; codex=""; wait_s=900; user=""
+phase=t17; thread=""; allow_reboot=0; codex=""; wait_s=900; user=""
 RP_PRIMARY=""; RP_SECONDARY=""; RP_PADDR=""; RP_SADDR=""; RP_PORT=18461; RP_ACCOUNTS=local; RP_DRY=0
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -146,7 +146,7 @@ while [ $# -gt 0 ]; do
     --port) RP_PORT="$2"; shift 2 ;;
     --user) user="$2"; shift 2 ;;
     --accounts-host) RP_ACCOUNTS="$2"; shift 2 ;;
-    --model) model="$2"; shift 2 ;;
+    --thread) thread="$2"; shift 2 ;;
     --phase) phase="$2"; shift 2 ;;
     --allow-reboot) allow_reboot=1; shift ;;
     --codex) codex="$2"; shift 2 ;;
@@ -155,7 +155,7 @@ while [ $# -gt 0 ]; do
     *) die "unknown argument (see the head of run.sh)" ;;
   esac
 done
-[ -n "$RP_PRIMARY" ] && [ -n "$RP_SECONDARY" ] && [ -n "$model" ] || die "--primary, --secondary and --model are needed"
+[ -n "$RP_PRIMARY" ] && [ -n "$RP_SECONDARY" ] && [ -n "$thread" ] || die "--primary, --secondary and --thread are needed"
 case "$phase" in t17|gate|app-server|reboot) ;; *) die "unknown phase" ;; esac
 [ "$phase" != reboot ] || [ "$allow_reboot" = 1 ] || die "the reboot phase needs --allow-reboot"
 [ -n "$RP_PADDR" ] || RP_PADDR="$RP_PRIMARY"
@@ -239,9 +239,9 @@ hooks=()
 [ "$phase" = t17 ] || hooks=(--break "'$here/run.sh' _hook break-$phase" --mend "'$here/run.sh' _hook mend-$phase")
 [ -z "$codex" ] || hooks+=(--on-ready "'$here/run.sh' _hook tui-ready" --on-paused "'$here/run.sh' _hook tui-paused")
 driver=(python3 "$here/router_proof.py" --address "$RP_PADDR:$RP_PORT" --server-name router-proof-p
-  --ca "$RP_LOCAL/ca-p.pem" --token-env RAGON_PROOF_TOKEN --model "$model" --wait "$wait_s" "${hooks[@]}")
+  --ca "$RP_LOCAL/ca-p.pem" --token-env RAGON_PROOF_TOKEN --thread "$thread" --wait "$wait_s" "${hooks[@]}")
 if [ "$RP_DRY" = 1 ]; then
-  echo "[dry-run] local: router_proof.py --address P:$RP_PORT --model $model --wait $wait_s (phase $phase)"
+  echo "[dry-run] local: router_proof.py --address P:$RP_PORT --thread $thread --wait $wait_s (phase $phase)"
   for ((i = 0; i < ${#hooks[@]}; i += 2)); do "$here/run.sh" _hook "${hooks[i+1]##*_hook }"; done
   exit 0
 fi
