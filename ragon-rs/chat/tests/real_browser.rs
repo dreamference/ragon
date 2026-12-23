@@ -270,7 +270,7 @@ async fn node(tag: &str, on: bool, hold_final_answer: Option<Arc<Notify>>) -> Op
             }),
         )
         .with_state(pressed.clone());
-    let model = Model { page: format!("http://127.0.0.1:{}/", listen(page).await), hold_final_answer, ..Model::default() };
+    let model = Model { page: format!("http://127.0.0.1:{}/", listen(page).await), hold_final_answer: hold_final_answer.clone(), ..Model::default() };
     let seen = model.seen.clone();
     let model = listen(Router::new().route("/v1/models", get(models)).route("/v1/responses", post(respond)).with_state(model)).await;
 
@@ -301,6 +301,10 @@ async fn node(tag: &str, on: bool, hold_final_answer: Option<Arc<Notify>>) -> Op
     let (to_hub, events_rx) = mpsc::unbounded_channel::<Value>();
     tokio::spawn(ragon_chat::agent::run_link(WebTarget { state, ragon: None, key: None }, commands, events.clone()));
     let mut hub_config = HubConfig::new(base.join("chat"));
+    if hold_final_answer.is_some() {
+        // Let this test reach the browser's own timeout before the bridge stops the turn.
+        hub_config.settings.answer_budget = None;
+    }
     hub_config.browser_home = Some(home);
     std::fs::create_dir_all(&hub_config.dir).unwrap();
     let mut hub = Hub::new(hub_config, agent, Box::new(|| false));
