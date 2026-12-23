@@ -11,7 +11,7 @@ class AgentRun:
         run_id: The run's own id, unique over all kinds.
         kind: What sort of run it is, for whoever starts it.
         memory_bytes: The memory limit it runs under.
-        since: When it was asked for, wall clock; the order of the queue.
+        since: When it was asked for, wall clock; never the order of the queue, a clock can be set back.
     """
 
     run_id: str

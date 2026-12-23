@@ -1,10 +1,10 @@
 """Which agent runs may run on the primary now, and who is next (DREAMFERENCE_FRONTDOOR.md R49, OP33).
 
 The number is what the memory check allows, lowered by the limit in Admin. A run over it waits; the
-first that came is the first that starts, and a run that does not fit is never overtaken. The state is
-one private file under a lock, so that starters in different processes share it and a restart keeps
-the order. Whether a run still runs is asked anew each time and never counted, so that a killed run
-gives its place back.
+first that was added is the first that starts, whatever the clock says, and a run that does not fit
+is never overtaken. The state is one private file under a lock, so that starters in different
+processes share it and a restart keeps the order. Whether a run still runs is asked anew each time
+and never counted, so that a killed run gives its place back.
 """
 
 import json
@@ -45,7 +45,7 @@ class AgentRunQueue:
 
         Args:
             folder: The private folder of its state.
-            limit: Admin's limit, read at every start; 0 leaves the number to the memory, and
+            limit: Admin's limit, read before every launch; 0 leaves the number to the memory, and
                 None (a setting that cannot be read) lets one run at a time.
             used: The memory a run uses now in bytes, 0 when unknown, None once it has ended.
             available: The free memory in bytes, None when it cannot be read.
@@ -73,6 +73,9 @@ class AgentRunQueue:
     def start(self, launch: Callable[[AgentRun], bool]) -> list[AgentRun]:
         """Start the runs that may start now, in order, and return them.
 
+        The limit, Night Shift's tasks and the memory are read again before each launch: a night task
+        that starts while one run launches takes its place from the next one.
+
         The launch happens under the lock and before the place is written down: a starter that dies
         first leaves the run waiting, and none can launch a run for which another holds the lock. A
         run that already runs is counted and not launched again.
@@ -84,36 +87,34 @@ class AgentRunQueue:
         """
         with self._locked():
             runs = self._read()
-            order = sorted(runs[WAITING], key=lambda run: run.since)
-            known = [*runs[RUNNING], *order]
-            held = {run: used for run in known if (used := self._used(run)) is not None}
-            now = {WAITING: [run for run in order if run not in held], RUNNING: list(held)}
             started: list[AgentRun] = []
-            may_start = self._rule(held)
-            if now != runs:
-                self._write(now)
-            while now[WAITING] and may_start(now[WAITING][0]):
-                run = now[WAITING][0]
+            while True:
+                known = [*runs[RUNNING], *runs[WAITING]]
+                held = {run: used for run in known if (used := self._used(run)) is not None}
+                now = {
+                    WAITING: [run for run in runs[WAITING] if run not in held],
+                    RUNNING: list(held),
+                }
+                if now != runs:
+                    self._write(now)
+                runs = now
+                if not runs[WAITING] or not self._may_start(runs[WAITING][0], held):
+                    return started
+                run = runs[WAITING][0]
                 launched = launch(run)
-                now[WAITING].pop(0)
+                runs[WAITING].pop(0)
                 if launched:
-                    held[run] = 0
-                    now[RUNNING].append(run)
+                    runs[RUNNING].append(run)
                     started.append(run)
-                self._write(now)
-            return started
+                self._write(runs)
 
-    def _rule(self, held: Mapping[AgentRun, int]) -> Callable[[AgentRun], bool]:
-        """Whether a run may start beside `held`, by Admin's limit and the memory as read now."""
-        limit, available, others = self._limit(), self._available(), self._others()
+    def _may_start(self, run: AgentRun, held: Mapping[AgentRun, int]) -> bool:
+        """Whether a run may start beside `held`, by Admin's limit, Night Shift and the memory now."""
+        limit = self._limit()
         most = LIMIT_UNREADABLE if limit is None else limit
-
-        def may_start(run: AgentRun) -> bool:
-            places = [*others, *((other.memory_bytes, used) for other, used in held.items())]
-            under = most <= 0 or len(places) < most
-            return under and RunMemory.fits(run.memory_bytes, available, places)
-
-        return may_start
+        places = [*self._others(), *((other.memory_bytes, used) for other, used in held.items())]
+        under = most <= 0 or len(places) < most
+        return under and RunMemory.fits(run.memory_bytes, self._available(), places)
 
     def remove(self, run_id: str) -> None:
         """Take out a run that was cancelled or has ended."""
@@ -126,7 +127,7 @@ class AgentRunQueue:
     def waiting(self) -> list[AgentRun]:
         """Return the waiting runs, the next one first."""
         with self._locked():
-            return sorted(self._read()[WAITING], key=lambda run: run.since)
+            return self._read()[WAITING]
 
     @contextmanager
     def _locked(self) -> Iterator[None]:

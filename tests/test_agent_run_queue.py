@@ -208,6 +208,34 @@ def test_night_shifts_tasks_count_toward_the_number_and_the_memory(box: Box):
     assert box.start() == ["b"]
 
 
+def test_what_changes_while_one_run_launches_counts_for_the_next_one(box: Box):
+    box.limit(2)
+    box.ask("a", "b", "c")
+
+    def beside_night_shift(run: AgentRun) -> bool:
+        box.night = [(8 * GIB, 0)]
+        return box.launch(run)
+
+    assert [run.run_id for run in box.queue().start(beside_night_shift)] == ["a"]
+    box.night = []
+
+    def while_admin_lowers_the_limit(run: AgentRun) -> bool:
+        box.limit(1)
+        return box.launch(run)
+
+    box.limit(3)
+    assert [run.run_id for run in box.queue().start(while_admin_lowers_the_limit)] == ["b"]
+
+    def while_the_memory_fills(run: AgentRun) -> bool:
+        box.free = 0
+        return box.launch(run)
+
+    box.limit(0)
+    box.ask("d")
+    assert [run.run_id for run in box.queue().start(while_the_memory_fills)] == ["c"]
+    assert [run.run_id for run in box.queue().waiting()] == ["d"]
+
+
 def test_the_running_night_tasks_are_read_from_the_night_queue(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
@@ -251,7 +279,19 @@ def test_a_damaged_file_is_an_empty_queue_that_the_starters_fill_again(box: Box)
         assert box.queue().waiting() == []
     assert box.queue().add(AgentRun("b", "cloud", GIB, 2.0))
     assert box.queue().add(AgentRun("a", "cloud", GIB, 1.0))
-    assert box.start() == ["a", "b"]
+    assert box.start() == ["b", "a"]
+
+
+def test_a_clock_that_is_set_back_does_not_change_the_order(box: Box):
+    box.limit(1)
+    box.ask("first")
+    assert box.start() == ["first"]
+    box.ask("a")
+    box.now -= 3600
+    box.ask("b")
+    assert [run.run_id for run in box.queue().waiting()] == ["a", "b"]
+    box.end("first")
+    assert box.start() == ["a"]
 
 
 def test_a_full_queue_refuses_and_says_so(box: Box, monkeypatch: pytest.MonkeyPatch):
