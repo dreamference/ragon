@@ -114,7 +114,10 @@ def test_fresh_pairing_entry_points(entry_point: str) -> None:
         ],
         cwd=Path(__file__).resolve().parents[1],
         capture_output=True,
-        text=True,
+        # `ragon-admin` sets its output to UTF-8 itself (tests/test_cli_entry_points.py); these
+        # snippets call the classes, and a pipe on Windows is cp1252 (bug #1379).
+        encoding="utf-8",
+        env={**os.environ, "PYTHONIOENCODING": "utf-8"},
         check=False,
         timeout=30,
     )
