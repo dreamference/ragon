@@ -9,7 +9,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use ragon_telemetry_export::export::{GATHER, Generation, WATCH, now_ns};
+use ragon_telemetry_export::export::{GATHER, Generation, WATCH, next_line, now_ns};
 use ragon_telemetry_export::net::System;
 use ragon_telemetry_export::policy::{Closed, Files, Policy};
 use ragon_telemetry_export::settings::{self, FILE, STATUS_FILE, Settings};
@@ -175,17 +175,21 @@ fn run(files: Files) -> Result<(), String> {
     std::process::exit(0);
 }
 
-/// Throws lines away until a generation is there, then gives them to it.
+/// Throws lines away until a generation is there, then gives them to it. Whether it is there is asked
+/// after a line was read: that may take hours, and the generation decides by the record's own time.
 fn read(generation: &std::sync::mpsc::Receiver<Arc<Generation>>) {
     let mut from = BufReader::new(std::io::stdin().lock());
     loop {
-        if let Ok(generation) = generation.try_recv() {
-            return generation.read_from(from);
-        }
-        match std::io::BufRead::skip_until(&mut from, b'\n') {
-            Ok(n) if n > 0 => {}
-            // The writer ended: nothing was taken, and nothing can come any more.
-            _ => std::process::exit(0),
+        let line = next_line(&mut from);
+        match (generation.try_recv(), line) {
+            (Ok(generation), Some(line)) => {
+                generation.take(&line);
+                return generation.read_from(from);
+            }
+            (Ok(generation), None) => return generation.cut("the telemetry writer ended"),
+            (Err(_), Some(_)) => {}
+            // Nothing was taken, and nothing can come any more.
+            (Err(_), None) => std::process::exit(0),
         }
     }
 }
