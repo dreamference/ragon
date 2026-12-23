@@ -4,6 +4,9 @@ The authority is the real root helper's script and the real `openssl`; the node 
 second process. One thing is a stand-in: the tests are not root, so `id` and `install` in front of
 the helper's PATH say "root" and leave the owner out. That the key is root's alone is therefore
 shown by its modes and by the helper's text here.
+
+With RAGON_CLUSTER_NODE, the path of ragon-rs/remote-node's `cluster_node` example, every test that
+has a node runs a second time against the node without Python (macOS, Windows).
 """
 
 import json
@@ -47,6 +50,7 @@ NODE = "11111111-2222-4333-8444-555555555555"
 OTHER = "99999999-2222-4333-8444-555555555555"
 REAL_ASK = ClusterAuthority.__dict__["_ask"]
 REAL_RUN = NodePairing.run
+RUST_NODE = os.environ.get("RAGON_CLUSTER_NODE", "")
 
 NODE_PORT = """
 import socket, sys
@@ -125,8 +129,9 @@ def primary(authority, tmp_path, monkeypatch):
 class Node:
     """A node of its own: a home folder, and processes that run in it."""
 
-    def __init__(self, home: Path, node_id: str):
-        self.home, self.node_id = home, node_id
+    def __init__(self, home: Path, node_id: str, program: str = ""):
+        """`program`: the node without Python; the Linux node when empty."""
+        self.home, self.node_id, self.program = home, node_id, program
         self.folder = home / ".local/share/dreamference/cluster-tls"
         config = home / ".config/dreamference"
         config.mkdir(parents=True)
@@ -135,18 +140,39 @@ class Node:
         self.record = {"node": node_id, "name": f"box-{node_id[:4]}", "user": "owner"}
 
     def follow(self, primary_id=None):
-        key = NodeAdminRuntime.pairing_key("ssh-ed25519 AAAA", self.node_id).split()[-1]
+        key = NodeAdminRuntime.pairing_key("ssh-ed25519 AAAA", self.node_id)
+        if self.program:
+            assert self.ask("authorize", key).returncode == 0
+        key = key.split()[-1]
         found, pem = NodeAdminRuntime.decode_pairing_pin(key, self.node_id)
-        self.pin.write_bytes(NodeAdminRuntime.pin_bytes(primary_id or found, pem))
+        pin = NodeAdminRuntime.pin_bytes(primary_id or found, pem)
+        assert not self.program or self.pin.read_bytes() == pin
+        self.pin.write_bytes(pin)
+
+    def certify(self):
+        """Gives it its certificate as a pairing does; whether it is paired stays as it was."""
+        path = NodePairing.record_path(self.node_id)
+        paired = path.is_file()
+        if not paired:
+            NodePairing._save(self.record)
+        problem = NodeCertificate.ensure(self.record)
+        if not paired:
+            path.unlink()
+        return problem
 
     def environment(self):
         return {**os.environ, "HOME": str(self.home), "PYTHONPATH": str(REPO)}
 
     def serve(self, operation, input_text=None):
+        if self.program:
+            return self.ask(operation, input_text)
         code = "import sys; from dreamference.node.node_serve import NodeServe\n"
         code += "sys.exit(NodeServe.serve(sys.argv[1], 'a' * 16))"
+        return self.ask(operation, input_text, [sys.executable, "-c", code])
+
+    def ask(self, operation, input_text, command=()):
         return subprocess.run(
-            [sys.executable, "-c", code, operation],
+            [*(command or (self.program, str(self.home))), operation],
             input=input_text or "",
             env=self.environment(),
             capture_output=True,
@@ -156,10 +182,19 @@ class Node:
         )
 
 
+def pytest_generate_tests(metafunc):
+    """This file's tests run against the Rust node too; files that import `nodes` have no params."""
+    if RUST_NODE and "nodes" in metafunc.fixturenames:
+        metafunc.parametrize("nodes", ["", RUST_NODE], ids=["linux", "rust"], indirect=True)
+
+
 @pytest.fixture
-def nodes(primary, tmp_path, monkeypatch):
+def nodes(request, primary, tmp_path, monkeypatch):
     """Two nodes that follow this primary; `NodePairing.run` reaches them as sshd would."""
-    made = {node_id: Node(tmp_path / node_id, node_id) for node_id in (NODE, OTHER)}
+    made = {
+        node_id: Node(tmp_path / node_id, node_id, getattr(request, "param", ""))
+        for node_id in (NODE, OTHER)
+    }
     for node in made.values():
         node.follow()
     made["offline"] = set()
@@ -181,8 +216,9 @@ class Port:
 
     def __init__(self, node: Node):
         self.name = ClusterTls.node_name(node.node_id)
+        python = [sys.executable, "-u", "-c", NODE_PORT]
         self.process = subprocess.Popen(
-            [sys.executable, "-u", "-c", NODE_PORT],
+            [node.program, str(node.home), "port"] if node.program else python,
             env=node.environment(),
             stdout=subprocess.PIPE,
             text=True,
@@ -210,7 +246,7 @@ class Port:
 
 @pytest.fixture
 def port(nodes):
-    assert NodeCertificate.ensure(nodes[NODE].record) == ""
+    assert nodes[NODE].certify() == ""
     NodeCertificate.ensure_primary()
     made = Port(nodes[NODE])
     yield made
@@ -230,11 +266,13 @@ def test_the_node_port_accepts_only_its_primary(port, nodes, tmp_path):
     assert port.call(ClusterTls.primary_client_context()) == (b"served", "accepted")
 
     read, said = port.call(_client(folder, None))
-    assert read is None and "did not return a certificate" in said
+    assert read is None and (
+        "did not return a certificate" in said or "sent no certificates" in said
+    )
 
-    assert NodeCertificate.ensure(nodes[OTHER].record) == ""
+    assert nodes[OTHER].certify() == ""
     read, said = port.call(_client(folder, nodes[OTHER].folder / "node.pem"))
-    assert read is None and "purpose" in said
+    assert read is None and ("purpose" in said or "client authentication" in said)
 
     # Another authority's certificate with the primary's own profile and name.
     stranger = Authority(tmp_path / "stranger")
@@ -244,7 +282,7 @@ def test_the_node_port_accepts_only_its_primary(port, nodes, tmp_path):
     assert signed.stdout.count("-----BEGIN") == 1
     (tmp_path / "stranger.pem").write_bytes(key + signed.stdout.encode())
     read, said = port.call(_client(folder, tmp_path / "stranger.pem"))
-    assert read is None and "issuer certificate" in said
+    assert read is None and ("issuer certificate" in said or "UnknownIssuer" in said)
 
     # The very certificate that was accepted above, once it is revoked; the port is not restarted.
     shutil.copy(folder / "primary.pem", tmp_path / "copied.pem")
@@ -253,7 +291,7 @@ def test_the_node_port_accepts_only_its_primary(port, nodes, tmp_path):
     NodePairing._save(nodes[NODE].record)
     assert NodeCertificate.replace_primary() == []
     read, said = port.call(copied)
-    assert read is None and "revoked" in said
+    assert read is None and "revoked" in said.lower()
     assert port.call(ClusterTls.primary_client_context()) == (b"served", "accepted")
 
 
@@ -268,6 +306,13 @@ def test_the_primary_refuses_a_revoked_node_and_one_that_answers_for_another(por
         pytest.raises(ssl.SSLCertVerificationError, match="revoked"),
     ):
         ClusterTls.primary_client_context().wrap_socket(raw, server_hostname=port.name)
+
+
+def test_the_node_port_speaks_no_older_tls(port):
+    context = ClusterTls.primary_client_context()
+    context.minimum_version = context.maximum_version = ssl.TLSVersion.TLSv1_2
+    read, said = port.call(context)
+    assert read is None and said.startswith("refused:")
 
 
 def test_a_node_whose_certificates_are_gone_serves_nobody(port, nodes):
@@ -323,7 +368,7 @@ def test_pairing_leaves_the_node_with_a_certificate(nodes, primary, pairing_key,
     ClusterTls.primary_client_context()
 
     # Asked again, nothing is due: the same certificate stays.
-    assert NodeCertificate.ensure(node.record) == ""
+    assert node.certify() == ""
     assert (node.folder / "node.pem").read_text() == held
 
 
@@ -496,7 +541,7 @@ def test_the_authority_outlives_what_it_signed(tmp_path, port, nodes, authority)
     ClusterAuthority.ensure()
     assert (authority.ca / "ca.pem").read_bytes() != old
     assert port.call(ClusterTls.primary_client_context()) == (b"served", "accepted")
-    assert NodeCertificate.ensure(nodes[NODE].record) == ""
+    assert nodes[NODE].certify() == ""
     assert (nodes[NODE].folder / "trust.pem").read_bytes() == (
         ClusterTls.directory() / "trust.pem"
     ).read_bytes()
@@ -677,7 +722,7 @@ def test_a_node_installs_only_what_its_own_primary_signed(nodes):
     pin = node.pin.read_bytes()
     node.pin.unlink()
     result = node.serve("certificate-install", _package(NODE, good, trust))
-    assert result.returncode == 1 and "follows no primary" in result.stderr
+    assert result.returncode == 1 and "follows no primary: add the node again" in result.stderr
     node.pin.write_bytes(pin)
     result = node.serve("certificate-install", _package(NODE, good, trust))
     assert result.returncode == 0, result.stderr
@@ -687,7 +732,7 @@ def test_an_older_revocation_list_is_not_taken_back(nodes):
     node = nodes[NODE]
     old = ClusterAuthority.ensure()
     ClusterAuthority.revoke_primary()
-    assert NodeCertificate.ensure(node.record) == ""
+    assert node.certify() == ""
     result = node.serve("certificate-install", _package(NODE, "", old))
     assert result.returncode == 1 and "older than" in result.stderr
 
@@ -738,7 +783,7 @@ def test_a_node_whose_delivery_was_never_recorded_is_named(nodes, monkeypatch, c
 
 
 def test_a_revocation_that_was_cut_off_is_finished_by_the_next_run(nodes, authority):
-    assert NodeCertificate.ensure(nodes[OTHER].record) == ""
+    assert nodes[OTHER].certify() == ""
     leaf = x509.load_pem_x509_certificate((nodes[OTHER].folder / "node.pem").read_bytes())
     whole = authority.script.read_text()
     assert whole.count("    ca_crl\n    rm -f revoke.due") == 1
@@ -753,6 +798,17 @@ def test_a_revocation_that_was_cut_off_is_finished_by_the_next_run(nodes, author
     revoked = NodeCertificateReceiver.parse_trust(trust)[1]
     assert revoked.get_revoked_certificate_by_serial_number(leaf.serial_number) is not None
     assert not (authority.ca / "revoke.due").exists()
+
+
+def test_a_detached_node_deletes_its_certificate_and_may_be_added_again(nodes):
+    node = nodes[NODE]
+    assert node.certify() == ""
+    trust = (node.folder / "trust.pem").read_bytes()
+    assert NodeCertificate.withdraw(node.record)
+    assert [path.name for path in node.folder.iterdir()] == ["trust.pem"]
+    assert (node.folder / "trust.pem").read_bytes() == trust
+    assert node.certify() == ""
+    assert (node.folder / "node.pem").exists()
 
 
 def test_a_pairing_the_node_asked_for_answers_its_request(nodes, monkeypatch):

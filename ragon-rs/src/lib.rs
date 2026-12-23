@@ -106,6 +106,7 @@ pub mod power_hint;
 pub mod prompt;
 pub mod proxy;
 pub mod refine;
+mod relay_cmd;
 pub mod relay_forward;
 pub mod release_signature;
 pub mod remote_attach;
@@ -183,14 +184,14 @@ pub const UPSTREAM_TESTS_ENV: &str = "RAGON_UPSTREAM_TESTS";
 const COMMANDS_WITHOUT_MODEL: &[&str] = &[
     "help", "completion", "apply", "a", "cloud", "cloud-tasks", "features", "doctor", "login", "logout", "sessions", "pair", "mcp", "plugin", "archive",
     "unarchive", "delete", "sandbox", "update", "node", "skill", "web", "chat", "signal", "sync", "desk", "automations", "monitor", "delegate", "threads",
-    "ide-bridge", "relay-forward", "admin-exec", "ide", "exec-server",
+    "ide-bridge", "relay", "relay-forward", "admin-exec", "ide", "exec-server",
 ];
 
 /// The launcher's own subcommands, handled before Codex parses the command line.
 pub const LAUNCHER_SUBCOMMANDS: &[&str] = &[
     "app", "night", "airgapped", "node", "apps", "browser", "ledger", "notice", "skill", "audit", "docs", "prompt", "web", "chat", "threads",
     "ide-bridge", "signal", "refine", "compat", "loop-guard", "guard", "worktree", "sync", "desk", "automations", "monitor", "delegate",
-    "uninstall", "update", "doctor", "login", "logout", "sessions", "pair", "server", "sidecars", "relay-forward", "advise", "admin-exec", "ide",
+    "uninstall", "update", "doctor", "login", "logout", "sessions", "pair", "server", "sidecars", "relay", "relay-forward", "advise", "admin-exec", "ide",
 ];
 
 /// Codex subcommands Ragon does not offer, each with the reason it gives. They are refused here,
@@ -443,7 +444,6 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         && matches!(user_args[index].as_str(), "login" | "logout" | "sessions")
         && std::env::var_os(UPSTREAM_TESTS_ENV).is_none()
     {
-        let host = node::resolve_host(false).await?;
         let codex_home = codex_utils_home_dir::find_codex_home()
             .context("could not resolve CODEX_HOME")?
             .as_path()
@@ -453,7 +453,16 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         let mut input = stdin.lock();
         let mut out = std::io::stdout();
         let mut io = auth::commands::Io { input: &mut input, out: &mut out, tty };
-        let outcome = auth::commands::run(&user_args[index], &user_args[index + 1..], &host, &codex_home, &mut io).await?;
+        let (which, rest) = (user_args[index].as_str(), &user_args[index + 1..]);
+        let mut found = login_command(which, rest, &codex_home, &mut io).await;
+        if let Err(error) = found {
+            match auth::commands::met_replaced(which, rest, error, &codex_home, &mut io)? {
+                auth::commands::Met::Done(code) => std::process::exit(code),
+                // Asked once: a second change ends the command with its line.
+                auth::commands::Met::Trusted => found = login_command(which, rest, &codex_home, &mut io).await,
+            }
+        }
+        let (host, outcome) = found?;
         let Some(forward) = outcome.forward else { std::process::exit(outcome.code) };
         let _ = auth::start(&host, &codex_home, false).await?;
         let mut forwarded: Vec<OsString> = args.first().cloned().into_iter().collect();
@@ -503,19 +512,12 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     {
         std::process::exit(app::open(&user_args[index + 1..]).await);
     }
-    // `uninstall` removes this release install of the client (uninstall.rs; WINDOWS_ARM §16.4).
-    if let Some(index) = subcommand
-        && user_args[index] == "uninstall"
-    {
-        std::process::exit(uninstall::run_cli(&user_args[index + 1..]));
-    }
-    // `update --rollback` is not offered yet; every other `update` is Codex's (update_rollback.rs).
+    // `update --rollback` answers from the record; every other `update` is Codex's (update_rollback.rs).
     if let Some(index) = subcommand
         && user_args[index] == "update"
-        && let Some(reason) = update_rollback::refusal(&user_args[index + 1..])
+        && let Some(code) = update_rollback::run(&user_args[index + 1..])
     {
-        eprintln!("{reason}");
-        std::process::exit(1);
+        std::process::exit(code);
     }
     // `admin-exec` is the native Admin runner on Windows and macOS nodes (ADMIN_REST_API).
     if let Some(index) = subcommand
@@ -761,6 +763,11 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     {
         std::process::exit(compat::run_cli(&user_args[index + 1..]));
     }
+    if let Some(index) = subcommand
+        && user_args[index] == "relay"
+    {
+        std::process::exit(relay_cmd::run_cli(&user_args[index + 1..]).await);
+    }
     // `relay-forward` carries an unmodified Codex host's `remote-control` to the primary over its
     // pinned CA (relay_forward.rs; REMOTE_SESSIONS §7.4).
     if let Some(index) = subcommand
@@ -936,14 +943,27 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
 
     // Where the model server is: configuration, this machine if it is a node, or a node found on
     // the network (node.rs; specs/DREAMFERENCE_RAGON_NODE.md §6.1).
-    let host = node::resolve_host(interactive).await?;
+    // An HTTPS gate is asked with the node's pinned CA, or this machine's own CA on a node, from
+    // the first request on: the wait trusts nothing else (auth::trust_pinned_ca; AUTH §6).
     let codex_home = codex_utils_home_dir::find_codex_home()
         .context("could not resolve CODEX_HOME")?
         .as_path()
         .to_path_buf();
-    // An HTTPS gate is asked with the node's pinned CA, or this machine's own CA on a node, from
-    // the first request on: the wait trusts nothing else (auth::trust_pinned_ca; AUTH §6).
-    let _ = auth::trust_pinned_ca(&host, &codex_home).await;
+    let host = match reach_primary(interactive, &codex_home).await {
+        Ok(host) => host,
+        // A certificate that changed is one question, only at a terminal: an app-server's stdin is
+        // its protocol, and the desktop app and the editor extension ask in their own window.
+        Err(error) => {
+            let Some(replaced) = error.downcast_ref::<auth::pin::Replaced>() else { return Err(error) };
+            if !interactive
+                || !std::io::IsTerminal::is_terminal(&std::io::stdin())
+                || !auth::commands::ask_replaced(replaced, &codex_home, &mut std::io::stdin().lock(), &mut std::io::stderr())?
+            {
+                return Err(error);
+            }
+            reach_primary(interactive, &codex_home).await?
+        }
+    };
     let (model, adapters) =
         wait_for_model_within(&host, model_wait_limit(bare_remote.is_some()), Duration::from_secs(1)).await?;
     // The session's adapter (adapter.rs; specs/DREAMFERENCE_RAGON_ADAPTERS.md §10.3): one the
@@ -970,6 +990,17 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         if let Some(line) = slower {
             notice::say(&line);
         }
+    }
+    if subcommand.is_some_and(|index| user_args[index] == "app-server")
+        && let Ok(installed) = std::env::var("RAGON_DESKTOP_UPDATE_NOTICE_VERSION")
+    {
+        // Beside the start, not before it: a node without a version route is looked for on the network.
+        let host = host.clone();
+        tokio::spawn(async move {
+            if let Some(version) = update::newer_desktop_version(&host, &installed, node::advertised_version).await {
+                eprintln!("ragon-desktop-update: {version}");
+            }
+        });
     }
     // The account system's start: the node's CA pinned, the primary's entry marked active, the
     // environment Codex inherits (auth/mod.rs; specs/DREAMFERENCE_AUTH.md §15).
@@ -1113,7 +1144,7 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     // The test guard and the finish check, when switched on, for every session, `exec` included
     // (guard.rs); before the notice, which shows their lines.
     guard::register(&codex_home, tui);
-    // The advisor's hooks and RAGON_ADVISOR_NODE, when an advisor node resolves (advise.rs).
+    // The advisor's hooks and RAGON_ADVISOR_NODE, when an advisor node is known (advise.rs).
     advise::register(&codex_home, tui, configured.level == airgapped::Level::On);
     let one_shot = subcommand
         .and_then(|index| command.find_subcommand(&user_args[index]))
@@ -1133,7 +1164,7 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     // `docs_search`, `docs_read` and `pdf_search`, as the docs block allows (docs_index.rs).
     let args = docs_index::with_tools(args, &docs_block);
     // One MCP server per declared app (apps.rs).
-    let args = apps::with_servers(args, &declared_apps);
+    let args = apps::with_servers(command, args, &declared_apps, &codex_home, ragon_airgapped::user_config_file().as_deref()).await;
     let app_server = subcommand.is_some_and(|index| user_args[index] == "app-server");
     let args = with_browser_server(args, &user_args, &codex_home, tui, app_server, Default::default()).await;
     // `image_search`, when image search is set up on this node and the air gap is not `on` (images.rs).
@@ -1929,6 +1960,21 @@ async fn resolved_probe_client<I: Iterator<Item = std::net::SocketAddr>>(
         bail!("could not resolve {name}: no addresses returned");
     }
     Ok(proxy::direct_client_builder(Duration::from_secs(1)).resolve_to_addrs(name, &addresses).build()?)
+}
+
+/// Where the primary is, with its certificate remembered or refused before anything waits for it.
+async fn reach_primary(interactive: bool, codex_home: &std::path::Path) -> anyhow::Result<String> {
+    let host = node::resolve_host(interactive).await?;
+    auth::trust_pinned_ca(&host, codex_home).await?;
+    Ok(host)
+}
+
+/// One run of `login`, `logout` or `sessions`: the gate it used and what it came to. Nothing is
+/// read from `io` before the gate's certificate was compared.
+async fn login_command(which: &str, args: &[String], codex_home: &std::path::Path, io: &mut auth::commands::Io<'_>) -> anyhow::Result<(String, auth::commands::Outcome)> {
+    let host = node::resolve_host(false).await?;
+    let outcome = auth::commands::run(which, args, &host, codex_home, io).await?;
+    Ok((host, outcome))
 }
 
 /// Waits up to `limit` for the server, one progress line every ten seconds, then names the

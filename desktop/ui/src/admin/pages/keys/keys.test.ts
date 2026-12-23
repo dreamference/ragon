@@ -250,6 +250,31 @@ describe("A53 Keys and certificates model and page", () => {
     expect(html).toContain("docs/admin/keys.md#cert-list");
   });
 
+  it("shows what each key used, in total and by day, and only on a node that counts", () => {
+    const id = (letter: string) => letter.repeat(32);
+    const row = (letter: string, usage?: unknown) => ({
+      selector: `${UID_ANA}:${id(letter)}`, accountId: UID_ANA, username: "ana", keyId: id(letter),
+      name: `key-${letter}`, created: 1_764_800_000, lastUse: null, status: "active", usage,
+    });
+    const day = (n: number) => ({ day: `2026-12-${10 + n}`, requests: 1, inputTokens: 1_000, outputTokens: 50, key: "secret" });
+    const shown = (regularKeys: unknown[]) => render(h(KeysInventoryTable, {
+      snapshot: parseKeysInventory({ nodeId: NODE_A, certificates: [], regularKeys }, NODE_A),
+      evalNow: 1_766_000_000, busy: false, canRevokeRegular: true, canRevokeAdmin: true, primaryDisplayName: "Primary",
+      onRevokeRegular: () => {}, onRevokeAdmin: () => {},
+    }));
+    const odd = [{ ...day(1), requests: -1 }, { ...day(1), day: "<b>" }, { ...day(1), inputTokens: 1.5 }, 3];
+    const html = shown([row("a", [...odd, ...Array.from({ length: 9 }, (_, n) => day(n))]), row("b"), row("c", odd)]);
+    expect(html).toContain("Use, last 30 days");
+    expect(html.match(/requests 9 · input tokens 9,000 · output tokens 450/g)).toHaveLength(1);
+    expect(html.match(/<li>2026-12-1\d · requests 1 · input tokens 1,000 · output tokens 50<\/li>/g)).toHaveLength(7);
+    expect(html).toContain("2026-12-18");
+    expect(html).not.toContain("2026-12-11");
+    expect(html).not.toContain("secret");
+    const off = shown([row("a"), row("c", odd)]);
+    expect(off).not.toContain("Use, last 30 days");
+    expect(off).not.toContain("input tokens");
+  });
+
   it("F16 + F14: renders aligned key columns, shared table toolbar, row menu, paging, and keeps primary-scope note", async () => {
     const transport = mockPrimary();
     const loaded = await loadKeysInventory(transport, transport.nodes[1], true);

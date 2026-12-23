@@ -23,9 +23,14 @@ def launcher_subcommands() -> set[str]:
 
 
 def unit_command_lines() -> list[list[str]]:
-    """The `ragon …` command lines of the units the launcher's crates write, program left out."""
+    """The `ragon …` command lines of the units the launcher's crates write, program left out.
+
+    A file in a `tests` folder writes no unit: it only compares one.
+    """
     lines = []
     for path in sorted(p for p in RAGON_RS.rglob("*.rs") if p.is_file()):
+        if "tests" in path.relative_to(RAGON_RS).parts:
+            continue
         for match in re.finditer(r"ExecStart=\{\}([^\\\n\"]*)", path.read_text(encoding="utf-8")):
             words = re.sub(r"\{[a-z_]*\}", "", match.group(1)).split()
             if words:

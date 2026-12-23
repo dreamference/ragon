@@ -141,6 +141,8 @@ export interface Action {
   id: string; area: Area; label: string; risk: "read" | "change" | "risky" | "danger";
   inputs: Record<string, { label: string; kind: string | string[]; choiceLabel?(value: string): string }>;
   cuts?: boolean;
+  /** The inputs the connected primary's catalogue lists for this action. It refuses a request that names any other. */
+  accepts?: readonly string[];
   catalogueForm?: {
     unavailable?: string;
     validate(inputs: Inputs, picks: (list: string) => string[]): string | null;
@@ -341,7 +343,7 @@ const actions: Action[] = [
   { id: "status", area: "dashboard", label: en.summary, risk: "read", inputs: {},
     effect: node => en.page(en.summary, node), command: () => "ragon-admin status" },
   { id: "server.start", area: "server", label: en.startServer, risk: "risky", cuts: true, inputs: {},
-    effect: en.startEffect, command: inputs => `ragon-admin server start${inputs.port ? ` --port ${Number(inputs.port)}` : ""}` },
+    effect: en.startEffect, command: inputs => `ragon-admin server start${inputs.port ? ` --port ${Number(inputs.port)}` : ""}${inputs.maxContext ? ` --max-context ${Number(inputs.maxContext)}` : ""}${inputs.noDraft === true ? " --no-draft" : ""}${inputs.engine === "ragon" || inputs.engine === "sglang" ? ` --engine ${inputs.engine}` : ""}${inputs.noGate === true ? " --no-gate" : ""}` },
   { id: "server.stop", area: "server", label: en.stop, risk: "risky", cuts: true,
     inputs: { port: { label: en.port, kind: "port?" } },
     effect: (node, inputs) => en.stopEffect(node, Number(inputs.port)),

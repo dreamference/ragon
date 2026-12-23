@@ -2,6 +2,7 @@
 //! [`Console::step`] where it would call [`crate::tick`].
 
 use crate::alert::{Kind, Paths, Pumped, Sender, Transport};
+use crate::repair::Report;
 use crate::status::{Board, PORT, StatusPage};
 use crate::{FileLedger, Observation, Outcome, Probes, Role, ServiceManager, Settings, tick};
 use std::path::PathBuf;
@@ -57,9 +58,10 @@ impl<T: Transport> Console<T> {
             probes,
             role: Role::Unknown,
             sample: None,
+            report: None,
         };
         let outcome = tick(settings, &self.ledger, &mut seen, manager);
-        let (role, sample) = (seen.role, seen.sample);
+        let (role, sample, report) = (seen.role, seen.sample, seen.report);
         if !settings.primary_watchdog || role != Role::Primary {
             self.page = None;
             *self.board() = Default::default();
@@ -81,6 +83,9 @@ impl<T: Transport> Console<T> {
             status.outcome = Some(outcome);
             status.checked_at = now;
             status.sample = sample.or(status.sample);
+            if let Some(report) = report {
+                status.report = report;
+            }
             if outcome != Outcome::LeaseBusy {
                 status.history = history.ok();
             }
@@ -113,6 +118,7 @@ struct Seen<'a, P> {
     probes: &'a mut P,
     role: Role,
     sample: Option<Observation>,
+    report: Option<Report>,
 }
 
 impl<P: Probes> Probes for Seen<'_, P> {
@@ -124,6 +130,7 @@ impl<P: Probes> Probes for Seen<'_, P> {
     fn observe(&mut self) -> Observation {
         let sample = self.probes.observe();
         self.sample = Some(sample);
+        self.report = Some(self.probes.report());
         sample
     }
 }

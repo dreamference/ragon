@@ -15,7 +15,7 @@ import { ASK_PROMPT, askThreads, askTitle, attachmentKind, attachmentName, baseN
 import * as bridge from "./bridge";
 import { needsNodeChoice, otherNodeChoices, pickable } from "./nodechoice";
 import { copyText } from "./clipboard";
-import { StartRow, type StartNode } from "./StartRow";
+import { NO_CLOUD_TASKS, StartRow, withOlderTasks, type CloudTaskList, type StartNode } from "./StartRow";
 import { TitleRow } from "./TitleRow";
 import { Composer, PermissionPicker, type ComposerAttachment } from "./ComposerView";
 import { advisorLine } from "./advisor";
@@ -136,7 +136,7 @@ import { BrowserFirstRunCard } from "./BrowserFirstRunCard";
 import { decodeFirstRun, firstRunPath, firstRunToShow, parseBrowserComposer, parseFirstRun, switchablePath, withSeen, type BrowserFirstRun } from "./browserFirstRun";
 import { showsWelcome, WelcomeDialog, type WelcomeChoice } from "./WelcomeDialog";
 import { accountView, chipText, isGate, type AccountState } from "./account";
-import { AccountGate } from "./AccountGate";
+import { AccountGate, ReplacedDialog } from "./AccountGate";
 import { usePromptEstimate } from "./contextRing";
 import { StatusButton, statusLines } from "./StatusButton";
 import { DOCS_URL } from "./docslink";
@@ -272,6 +272,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   /** The chats were read once: until then the sidebar draws the outline of its rows. */
   const [chatsRead, setChatsRead] = useState(false);
   const [slowerMode, setSlowerMode] = useState<string | null>(null);
+  const [updateVersion, setUpdateVersion] = useState<string | null>(null);
   const [profiles, setProfiles] = useState<PermissionProfileSummary[]>([]);
   const [profile, setProfile] = useState(":workspace");
   const [approveForMe, setApproveForMe] = useState(false);
@@ -605,7 +606,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const [wtSettings, setWtSettings] = useState<WorktreeSettings>(worktreeSettings(null));
   const [newChoice, setNewChoice] = useState<NewThreadChoice>({ mode: "local", base: null, withChanges: true, environment: null, cloudEnvironment: null });
   const [cloudEnvs, setCloudEnvs] = useState<bridge.CloudEnvironment[]>([]);
-  const [cloudTasks, setCloudTasks] = useState<bridge.CloudTaskRow[]>([]);
+  const [cloudTasks, setCloudTasks] = useState<CloudTaskList>(NO_CLOUD_TASKS);
   const [cloudError, setCloudError] = useState<string | null>(null);
   const [activeCloudTask, setActiveCloudTask] = useState<bridge.CloudTaskSnapshot | null>(null);
   const [newBranches, setNewBranches] = useState<{ current: string | null; branches: string[] } | null>(null);
@@ -730,6 +731,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       setServedModel(started.served_model);
       setAskRoot(started.ask_root ?? null);
       setSlowerMode(started.slower_mode ?? null);
+      if (started.update_version) setUpdateVersion(started.update_version);
       await client.request("initialize", { clientInfo: CLIENT_INFO, capabilities: { experimentalApi: true, requestAttestation: false } });
       await client.initialized();
       // The launcher has written (or removed) the node's label by now; the answer to `start` came before.
@@ -885,11 +887,15 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       }),
       message: (message) => client.receive(message),
       stderr: (line) => dispatch({ type: "stderr", line }),
+      desktopUpdate: setUpdateVersion,
       protocolError: (line) => dispatch({ type: "protocolError", line }),
       exit: (code) => {
+        setUpdateVersion(null);
         client.fail(`${SERVER_EXITED}${code === null ? "" : ` with code ${code}`}`);
         loader.reset();
         dispatch({ type: "server", status: "exited" });
+        // A replaced primary ends the server: the question then stands over the screen that says so.
+        void readAccountRef.current(true);
       },
     }).then((unlisten) => {
       stop = unlisten;
@@ -3395,10 +3401,10 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     const reason = (error: unknown) => (error instanceof Error ? error.message : String(error));
     void Promise.all([
       bridge.cloud.environments().catch((error) => ({ enabled: true, environments: [], error: reason(error) })),
-      bridge.cloud.tasks().catch((error) => ({ enabled: true, tasks: [], error: reason(error) })),
+      bridge.cloud.tasks().catch((error) => ({ enabled: true, ...NO_CLOUD_TASKS, error: reason(error) })),
     ]).then(([envs, tasks]) => {
       setCloudEnvs(envs.enabled ? envs.environments : []);
-      setCloudTasks(tasks.enabled ? tasks.tasks : []);
+      setCloudTasks(tasks.enabled ? tasks : NO_CLOUD_TASKS);
       setCloudError(
         envs.enabled && envs.error ? `Cloud is not available: ${envs.error}` : tasks.enabled && tasks.error ? `Earlier cloud tasks could not be read: ${tasks.error}` : null,
       );
@@ -3406,6 +3412,14 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         setNewChoice((current) => (current.mode === "cloud" ? { ...current, mode: "local", cloudEnvironment: null } : current));
       }
     });
+  };
+  const olderCloudTasks = (cursor: string) => {
+    const failed = (reason: string) => setCloudError(`Earlier cloud tasks could not be read: ${reason}`);
+    bridge.cloud.tasks(cursor).then((more) => {
+      if (more.error) return failed(more.error);
+      setCloudError(null);
+      setCloudTasks((list) => (more.enabled ? withOlderTasks(list, cursor, more) : NO_CLOUD_TASKS));
+    }).catch((error) => failed(error instanceof Error ? error.message : String(error)));
   };
   /** Opens an earlier cloud task: read first, so the view never shows an empty answer for a finished one. */
   const openCloudTask = (row: bridge.CloudTaskRow) => {
@@ -3429,9 +3443,17 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     return <AdminShell key={principal} session={adminSession} transport={adminTransport} modes={modes} ask={adminAsk} />;
   }
 
+  const replacedDialog = accountGate && accountFace.kind === "replaced" ? (
+    <ReplacedDialog key={accountFace.certificate} state={accountGate} view={accountFace} trust={bridge.account.trustPrimary}
+      onTrusted={() => { void readAccount(); void connect(); }} onDismiss={() => setAccountPutAway(true)} />
+  ) : null;
   if (state.server !== "ready" && !lost) {
-    return <StartupScreen state={state.server} stderr={state.stderr} protocolErrors={state.protocolErrors} notices={state.notices} onRetry={connect}
-      modes={canOpenAdmin ? <ModeSwitch view={view} admin select={selectMode} /> : null} />;
+    return <>
+      <StartupScreen state={state.server} stderr={state.stderr} protocolErrors={state.protocolErrors} notices={state.notices}
+        onRetry={() => { void readAccount(); void connect(); }}
+        modes={canOpenAdmin ? <ModeSwitch view={view} admin select={selectMode} /> : null} />
+      {replacedDialog}
+    </>;
   }
 
   // The latest /review's findings, shown on their lines in the review pane (DESKTOP §16 B12).
@@ -3952,6 +3974,14 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           />
         ) : null}
 
+        {HOST === "electron" && updateVersion && !POPOUT ? (
+          <div className="notice restore-notice" role="status">
+            Ragon {updateVersion} is available. Quit Ragon, then run <code>ragon update</code> in a terminal.
+            <button type="button" className="link-button" onClick={() => void copyText("ragon update").then((copied) => {
+              if (copied) notice("Update command copied.");
+            })}>Copy update command</button>
+          </div>
+        ) : null}
         <Toasts messages={state.notices} onDismiss={(index) => dispatch({ type: "dismissNotice", index })} />
         {state.protocolErrors.length > 0 ? <div className="notice">The agent's server wrote something that is not a protocol message: {state.protocolErrors[state.protocolErrors.length - 1]}</div> : null}
 
@@ -4158,8 +4188,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             onMode={(mode) => setNewChoice({ ...newChoice, mode, cloudEnvironment: null })}
             cloudEnvironments={view === "work" && HOST === "electron" ? cloudEnvs : []}
             cloudEnvironment={newChoice.mode === "cloud" ? newChoice.cloudEnvironment ?? null : null}
-            cloudTasks={view === "work" && HOST === "electron" ? cloudTasks : []}
+            cloudTasks={view === "work" && HOST === "electron" ? cloudTasks.tasks : []}
             onCloudTask={openCloudTask}
+            onMoreCloudTasks={view === "work" && HOST === "electron" && cloudTasks.cursor !== null ? () => olderCloudTasks(cloudTasks.cursor!) : null}
             cloudError={view === "work" && HOST === "electron" ? cloudError : null}
             onCloudEnvironment={(env) =>
               setNewChoice((current) => ({
@@ -4372,7 +4403,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             bridge.openWebLink(url, thread).catch((error: unknown) => notice(`The link was not opened: ${error instanceof Error ? error.message : String(error)}`));
           }} />
       ) : null}
-      {settingsOpen ? <SettingsDialog profile={account && accountFace.kind === "signedIn" ? { name: accountFace.user, line: chipText(account, accountFace) } : null} reviewSettings={reviewSettings} language={language.locale ? language : undefined} customize={{ client, listen, cwd: composeRoot, airgapped: airgap?.level === "on" }} page={settingsPage} setPage={setSettingsPage} connection={connection} setConnection={setConnection} prefs={prefs} onChange={updatePrefs} onClose={() => { setConnection(undefined); setSettingsOpen(false); }} worktrees={wtSettings} onWorktree={(key, value) => void writeWorktreeSetting(key, value)}
+      {settingsOpen ? <SettingsDialog projectFolders={projects(state, askRoot, (thread) => projectFolder(thread, links)).map((project) => project.cwd).filter(Boolean)} profile={account && accountFace.kind === "signedIn" ? { name: accountFace.user, line: chipText(account, accountFace) } : null} reviewSettings={reviewSettings} language={language.locale ? language : undefined} customize={{ client, listen, cwd: composeRoot, airgapped: airgap?.level === "on" }} page={settingsPage} setPage={setSettingsPage} connection={connection} setConnection={setConnection} prefs={prefs} onChange={updatePrefs} onClose={() => { setConnection(undefined); setSettingsOpen(false); }} worktrees={wtSettings} onWorktree={(key, value) => void writeWorktreeSetting(key, value)}
         listArchived={listArchived} unarchive={unarchiveThread} notice={notice}
         removedProjects={serverProjects.filter(isRemoved)} restoreProject={(project) => void setProjectMetadata(project, { [REMOVED_KEY]: null }, `Restore ${project.name}`)}
         readConfig={readConfig} writeConfig={async (keyPath, value) => {
@@ -4404,7 +4435,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             void openThread(thread).then(() => openFile(path));
           }} />
       ) : null}
-      {accountGate ? (
+      {replacedDialog}
+      {accountGate && !replacedDialog ? (
         <AccountGate key={accountFace.kind} state={accountGate} view={accountFace} submit={bridge.account.signIn}
           company={HOST === "electron" ? { start: bridge.account.companyStart, cancel: bridge.account.companyCancel } : undefined} companyEnded={companyEnded}
           replacePassword={HOST === "electron" ? bridge.account.replacePassword : undefined}

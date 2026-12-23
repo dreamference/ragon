@@ -3,7 +3,14 @@
 Both modes revoke the node's keys and certificates, here and on the node: the SSH key the
 primary was given, the pinned host key, the node's service key in the account store and the
 certificate files issued for it. Detach keeps the node's model and leaves it a single node.
-Detach and wipe also asks the node to delete its Ragon data. The password step-up (a `danger`
+Detach and wipe also asks the node to delete its Ragon data.
+
+On a primary the node leaves the cluster (FRONTDOOR R44): its cluster certificate is revoked first,
+then the gate loses it, which moves its running answers to other nodes, and the node deletes the
+cluster's secrets. A node that is off is removed all the same and asked again. What a removal that
+was cut off had left to do is kept, and done later (`removed_nodes.py`).
+
+The password step-up (a `danger`
 action) is the web layer's; this handler only carries the removal out.
 
 User-facing text sits in `MESSAGES`, keyed, so that the translation table can take it in one step.
@@ -15,14 +22,19 @@ import os
 import shutil
 import sqlite3
 import stat
+from collections.abc import Iterator
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
+from dreamference.node.door_node_list import DoorNodeList
+from dreamference.node.node_certificate import FAILURES, NodeCertificate
 from dreamference.node.node_pairing import (
     NODE_ID,
     UNPAIR_CONFIRMED,
     NodePairing,
 )
+from dreamference.node.removed_nodes import NODE, REASON, STEPS, RemovedNodes
 from dreamference.node.service_key import KEY_NAME
 
 if TYPE_CHECKING:
@@ -44,6 +56,11 @@ DATA_FOLDERS: Final[tuple[str, ...]] = (
     "~/.ssh/ragon-node_ed25519",
     "~/.ssh/ragon-node_ed25519.pub",
 )
+CLUSTER_CERTIFICATE: Final[str] = "cluster-certificate"
+# In `unconfirmed`: the node is removed, and has not deleted the cluster's secrets yet.
+CLUSTER_SECRETS: Final[str] = "cluster-secrets"
+# How long a person waits for the node itself.
+TELL_S: Final[float] = 60.0
 CERTIFICATE_SUFFIXES: Final[tuple[str, ...]] = (".crt", ".key", ".csr")
 MESSAGES: Final[dict[str, str]] = {
     "node.remove.unknown": "No paired node named {name}.",
@@ -58,6 +75,58 @@ MESSAGES: Final[dict[str, str]] = {
     "node.remove.owner_cleanup_failed": "Could not finish removing its automation owner pairing.",
     "node.remove.failed": "{name} was not removed: some keys could not be revoked; try again.",
     "node.remove.wiped": "{name} is detached and its Ragon data is wiped.",
+    "node.remove.not_revoked": (
+        "{name} was not removed: its certificate could not be revoked ({why}). Try again."
+    ),
+    "node.remove.left": (
+        "{name} is removed. Its certificate is revoked and the cluster's secrets on it are deleted. "
+        "Its projects, sessions and models are still there."
+    ),
+    "node.remove.by_hand": "{name} is removed and its certificate is revoked, but {why}.",
+    "node.remove.still_there": (
+        "{name} is removed and its certificate is revoked, but the cluster's secrets are still on "
+        "it ({why}). It is asked every minute to delete them. If it is gone for good: {give_up}"
+    ),
+    "node.remove.given_up": (
+        "{name} is not asked any more. The cluster's secrets may still be on it; its certificate is "
+        "revoked."
+    ),
+    "node.remove.read": "{name} is removed; nothing is open any more.",
+    "node.remove.ask_again": (
+        "{name} is removed already. Ask it again to delete the cluster's secrets on it?\n"
+        "  Lost: the cluster's certificate, keys and account copies on it.\n"
+        "  Kept on it: its projects, sessions, models and the Ragon install."
+    ),
+    "node.remove.secrets_unknown": "The cluster's secrets may still be on it.",
+    "node.remove.wipe_later": (
+        "{name} is removed already. To wipe it, pair it again, then remove it with --wipe."
+    ),
+    "node.remove.list_later": (
+        "These nodes did not take the new revocation list and get it from the daily run: {names}."
+    ),
+    "node.remove.no_timer": ("This machine does not ask by itself; run: ragon-admin node check"),
+    "node.remove.row": "The gate's list could not be written ({why}); run: ragon-admin node check",
+    "node.remove.ask": (
+        "Remove {name} from the cluster?\n"
+        "  Lost: its certificate is revoked at once, its running answers move to other nodes, and "
+        "the cluster's\n  certificate, keys and account copies on it are deleted.\n"
+        "  Kept on it: its projects, sessions, models and the Ragon install."
+    ),
+    "node.remove.ask_detach": (
+        "Remove the pairing with {name}?\n"
+        "  Lost: this machine cannot use that node until they are paired again.\n"
+        "  Kept on it: all its data."
+    ),
+    "node.remove.ask_wipe": (
+        "Remove {name} and delete ALL Ragon data on it?\n"
+        "  Lost: its certificate and keys, its sessions, projects and settings under ~/.ragon, and "
+        "the Ragon install."
+    ),
+    "node.remove.not_asked": (
+        "Nothing was removed: there is no terminal to ask in. To remove {name} without a "
+        "question, add --yes."
+    ),
+    "node.remove.declined": "Nothing was removed.",
 }
 
 
@@ -84,18 +153,14 @@ class NodeRemove:
             wipe), `revoked` (what was revoked: `pairing`, `host-key`, `service-key`,
             `forgejo-client`, `certificates`, `automation-owner-pairing`; `pairing` only when the node
             confirms it dropped the key), `unconfirmed` (a remote key or an owner pairing whose
-            removal could not be confirmed), `failed` (the revocation steps that failed) and `message`.
+            removal could not be confirmed; `cluster-secrets` when the node is removed and has not
+            deleted them yet), `failed` (the revocation steps that failed) and `message`.
         """
-        # Here, not at the top: `dreamference.accounts` needs argon2, which a client lacks.
-        from dreamference.accounts.accounts_error import AccountsError
-
         if local_only and wipe:
             return cls.answer(False, False, [], [], "Choose either wipe or local-only cleanup.")
         record = NodePairing.find(name, browse=False)
         if record is None:
-            return cls.answer(
-                False, False, [], [], MESSAGES["node.remove.unknown"].format(name=name)
-            )
+            return cls._not_paired(name, wipe=wipe, local_only=local_only)
         node_id, label = str(record["node"]), record["name"]
         if not NODE_ID.fullmatch(node_id):
             return cls.answer(
@@ -107,7 +172,48 @@ class NodeRemove:
             and (failure := cls._confirm_wipe(record, label))
         ):
             return failure
+        return cls._take_out(record, store, local_only=local_only)
+
+    @classmethod
+    def _take_out(
+        cls, record: dict[str, Any], store: "AccountsStore", *, local_only: bool
+    ) -> dict[str, Any]:
+        """Revokes what a node has and ends its pairing; `remove` has wiped it if that was asked."""
+        node_id, label = str(record["node"]), record["name"]
         wiped = record.get(WIPE_CONFIRMED) is True
+        removal = None
+        told = not (wiped or local_only)
+        if NodeCertificate.is_primary():
+            try:
+                removal = RemovedNodes.begin(record, ask_node=told)
+            except FAILURES as error:
+                why = str(error) or type(error).__name__
+                message = MESSAGES["node.remove.not_revoked"].format(name=label, why=why)
+                return cls.answer(False, wiped, [], [CLUSTER_CERTIFICATE], message)
+        revoked, failed = cls._revoke(node_id, store)
+        if removal is not None:
+            revoked.insert(0, CLUSTER_CERTIFICATE)
+        if failed:
+            message = MESSAGES["node.remove.failed"].format(name=label)
+            return cls.answer(False, wiped, revoked, failed, message)
+        if removal is not None and told:
+            return cls._leave(removal, label, revoked)
+        result = cls.finish(record, label, wiped, revoked, local_only=local_only)
+        if removal is not None and result["removed"]:
+            unknown = [] if wiped else [MESSAGES["node.remove.secrets_unknown"]]
+            result["message"] = " ".join([result["message"], *unknown, *cls._spread(removal)])
+        return result
+
+    @classmethod
+    def _revoke(cls, node_id: str, store: "AccountsStore") -> tuple[list[str], list[str]]:
+        """Revokes what the primary gave a node beside its cluster certificate.
+
+        Returns:
+            tuple[list[str], list[str]]: What was revoked, and what failed.
+        """
+        # Here, not at the top: `dreamference.accounts` needs argon2, which a client lacks.
+        from dreamference.accounts.accounts_error import AccountsError
+
         revoked: list[str] = []
         failed: list[str] = []
         for kind, step in (
@@ -121,11 +227,122 @@ class NodeRemove:
                     revoked.append(kind)
             except (AccountsError, sqlite3.Error, OSError):
                 failed.append(kind)
-        if failed:
-            return cls.answer(
-                False, wiped, revoked, failed, MESSAGES["node.remove.failed"].format(name=label)
-            )
-        return cls.finish(record, label, wiped, revoked, local_only=local_only)
+        return revoked, failed
+
+    @classmethod
+    def question(cls, name: str, *, wipe: bool) -> str | None:
+        """Says what a removal takes away; None when there is no such node or nothing to lose.
+
+        A node that is removed already loses something too, if it has not been told yet.
+
+        Args:
+            name: The node.
+            wipe: All its Ragon data goes too.
+        """
+        record = NodePairing.find(name, browse=False)
+        if record is None:
+            removal = RemovedNodes.find(name) if NodeCertificate.is_primary() else None
+            if removal is None or NODE not in removal[STEPS] or wipe:
+                return None
+            return MESSAGES["node.remove.ask_again"].format(name=removal["name"])
+        kind = "ask_wipe" if wipe else "ask" if NodeCertificate.is_primary() else "ask_detach"
+        return MESSAGES[f"node.remove.{kind}"].format(name=record["name"])
+
+    @classmethod
+    def _leave(cls, removal: dict[str, Any], label: str, revoked: list[str]) -> dict[str, Any]:
+        """Takes a node out of the cluster, whether it answers or not."""
+        node_id = str(removal["node"])
+        try:
+            # While it is marked as new, a node without a record looks like one being paired.
+            DoorNodeList.settled(node_id)
+            RemovedNodes.detach(removal)
+        except (OSError, ValueError):
+            message = f"Could not finish local cleanup for {label}; retry removal."
+            return cls.answer(False, False, revoked, ["pairing"], message)
+        notes = cls._spread(removal)
+        result = cls._tell({**removal, "name": label}, revoked)
+        cls._sweep_owner_pairings(node_id, result)
+        result["message"] = " ".join([result["message"], *notes])
+        return result
+
+    @classmethod
+    def _spread(cls, removal: dict[str, Any]) -> list[str]:
+        """Does what is open of a removal on this side of the link; returns remarks."""
+        notes = []
+        try:
+            with cls._no_long_search():
+                missed = RemovedNodes.spread([removal])
+            if missed:
+                notes.append(MESSAGES["node.remove.list_later"].format(names=", ".join(missed)))
+        except (OSError, ValueError) as error:
+            notes.append(MESSAGES["node.remove.row"].format(why=error))
+        return notes
+
+    @classmethod
+    def _tell(cls, removal: dict[str, Any], revoked: list[str]) -> dict[str, Any]:
+        """Asks a removed node to delete the cluster's secrets, and says how that went."""
+        from dreamference.node.node_pool_check import NodePoolCheck
+        from dreamference.node.node_pool_timer import NodePoolTimer
+
+        node_id, label = str(removal["node"]), str(removal["name"])
+        with cls._no_long_search():
+            told = NodePoolCheck.each({node_id: partial(RemovedNodes.tell, removal)}, TELL_S)
+        left, remark = told.get(node_id, (False, "it did not answer in time"))
+        if left:
+            RemovedNodes.was_read(removal)
+            kind = "by_hand" if remark else "left"
+            message = MESSAGES[f"node.remove.{kind}"].format(name=label, why=remark)
+            result = cls.answer(True, False, ["pairing", "host-key", *revoked], [], message)
+            result["unconfirmed"] = []
+            return result
+        message = MESSAGES["node.remove.still_there"].format(
+            name=label, why=remark, give_up=RemovedNodes.give_up_command(removal)
+        )
+        if not NodePoolTimer.install():
+            message = f"{message} {MESSAGES['node.remove.no_timer']}"
+        result = cls.answer(True, False, revoked, [], message)
+        result["unconfirmed"] = [CLUSTER_SECRETS]
+        return result
+
+    @classmethod
+    def _not_paired(cls, name: str, *, wipe: bool, local_only: bool) -> dict[str, Any]:
+        """Answers for a name that is not paired: unknown, or removed and with secrets still on it."""
+        removal = RemovedNodes.find(name) if NodeCertificate.is_primary() else None
+        if removal is None:
+            message = MESSAGES["node.remove.unknown"].format(name=name)
+            return cls.answer(False, False, [], [], message)
+        label, asking = str(removal["name"]), NODE in removal[STEPS]
+        if wipe:
+            message = MESSAGES["node.remove.wipe_later"].format(name=label)
+            return cls.answer(False, False, [], [], message)
+        notes = cls._spread(removal)
+        if RemovedNodes.unfinished_there(removal) and not local_only:
+            result = cls._tell(removal, [])
+            result["message"] = " ".join([result["message"], *notes])
+            return result
+        try:
+            if local_only:
+                RemovedNodes.give_up(removal)
+            else:
+                RemovedNodes.was_read(removal)
+        except OSError as error:
+            return cls.answer(False, False, [], ["host-key"], str(error))
+        kind = "given_up" if asking else "read" if local_only or not removal[REASON] else "by_hand"
+        message = MESSAGES[f"node.remove.{kind}"].format(name=label, why=removal[REASON])
+        return cls.answer(
+            True, False, ["host-key"] if asking else [], [], " ".join([message, *notes])
+        )
+
+    @staticmethod
+    @contextlib.contextmanager
+    def _no_long_search() -> Iterator[None]:
+        """A node that is off the network is not looked for a second time while a person waits."""
+        before = NodePairing.resolve_wait_s
+        NodePairing.resolve_wait_s = 0.0
+        try:
+            yield
+        finally:
+            NodePairing.resolve_wait_s = before
 
     @classmethod
     def _confirm_wipe(cls, record: dict[str, Any], label: str) -> dict[str, Any] | None:
@@ -230,16 +447,22 @@ class NodeRemove:
             revoked.insert(0, "pairing")
         result = cls.answer(True, wiped, revoked, [], message)
         result["unconfirmed"] = ["node-key"] if unconfirmed else []
-        # Registration rechecks the fleet pairing after saving. Sweep once after forget as well
-        # to remove a registration that completed between the initial sweep and forget.
+        cls._sweep_owner_pairings(str(record["node"]), result)
+        return result
+
+    @classmethod
+    def _sweep_owner_pairings(cls, node_id: str, result: dict[str, Any]) -> None:
+        """Removes an automation registration that completed while the pairing was being removed.
+
+        Registration rechecks the fleet pairing after saving, so one more sweep finds them all.
+        """
         try:
-            if cls.remove_owner_pairings(str(record["node"])) and OWNER_PAIRING not in revoked:
-                revoked.append(OWNER_PAIRING)
+            if cls.remove_owner_pairings(node_id) and OWNER_PAIRING not in result["revoked"]:
+                result["revoked"].append(OWNER_PAIRING)
         except OSError:
             result["failed"].append(OWNER_PAIRING)
-            result["unconfirmed"].append(OWNER_PAIRING)
+            result.setdefault("unconfirmed", []).append(OWNER_PAIRING)
             result["message"] += " " + MESSAGES["node.remove.owner_cleanup_failed"]
-        return result
 
     @classmethod
     def answer(

@@ -69,6 +69,30 @@ W-B1 is the crate's `service` module: the systemd, launchd and Windows service d
 their install and removal steps. With the switch off, or away from the confirmed primary, the
 install does nothing. No release ships the watchdog program yet, so no installer calls it.
 
+W-C1 is the crate's `manifest`, `repair`, `reclaim` and `shared` modules, behind the same switch.
+`Repairs` decides what may be done, for the sample and once more right before the action. A
+`Machine` reads and acts. No release implements it yet; the tests use a stand-in on every platform.
+
+- **Services.** The names of W10 and no others. A service that is off is left off. A name that is
+  taken by something Ragon did not install in this form is reported and never touched.
+- **Shared tries.** On Linux the account's services are looked at and restarted by
+  `ragon-node-monitor watchdog-repair`, run as the installation's account. It answers one word and
+  keeps the three tries of NODE_HEALTH N3, also for a service that runs and does not answer, which
+  only the watchdog can tell. While another watcher repairs or a wait runs, the watchdog waits.
+  Signal is a system service, so the watchdog restarts it itself, once per incident.
+- **Group.** Only after the web server has failed in this incident, and only the services that
+  failed. The web server comes first; a bridge is not started while the web server does not answer,
+  and the code index not without a fresh reading of low memory pressure.
+- **Caches.** One listed folder: `~/.cache/dreamference/tmp`, which Admin's clean-up empties too. A
+  file is deleted only if the installation's account or the system account owns it, it has one name
+  and it is on the home's volume. No link is followed, also not one that is put there meanwhile.
+  Windows has no such deletion yet, so there the step is shown as skipped.
+- **Model.** One start, only through the manual start, with locked memory, protection when memory
+  runs out, a low pressure reading of at most ten seconds ago, the safety check and the load guard
+  all in place.
+- **Page.** The status page lists the services left alone, what is unavailable on this computer and
+  every skipped repair with its reason.
+
 W-D is the crate's `alert`, `status` and `console` modules, behind the same switch. The program's
 loop calls `Console::step` in place of `tick`: one evaluation, at most one alert attempt, and the
 status page. The page shows the last outcome, the last probe, the ledger's action reservations for
@@ -97,4 +121,4 @@ the current incident and the alerts, without an account name.
 - W-B2 is unblocked for design and qualification. Freeze the finite hardware streak and timer windows after validating the native driver and early-boot cutoff on Spark, Mac and Windows. Record unsupported controls and bring any platform that cannot meet universal hardware coverage back for an owner decision. The action log and alert path must survive repeated resets in the platform proof.
 - W-A will size and reserve the action log. The 4 MiB action log is a proposal. The 16 MB memory ceiling is fixed at 16,777,216 bytes. The ledger is fixed at 2,048 bytes: two records of 1,024.
 - W-D's key and recipient files have a format and no writer: the installer that ships the watchdog program sets up the key, and the accounts service refreshes the recipient snapshot.
-- W-C depends on #59 for the protected update generation, activation timestamp, atomic offline rollback interface and preservation of the watchdog's reserved state. Missing contract means no autonomous rollback.
+- W-C depends on #59 for the protected update generation, activation timestamp, atomic offline rollback interface and preservation of the watchdog's reserved state. Missing contract means no autonomous rollback. The contract is three calls of `ragon-rescue`: `--status`, `--rollback --check --json` and `--rollback --watchdog=<update>`. The watchdog links none of its code and reads none of its files. It reports a fault as a failed update only if the service has not been ready once since the activation. A machine with neither the program nor an update record has no previous version, and its other repairs are unchanged. If the program is there and gives no usable answer, W2 applies: the update state is ambiguous and repair waits.

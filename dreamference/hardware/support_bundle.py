@@ -1859,9 +1859,13 @@ class SupportBundle:
         budget = 0
         redacted = 0
         excluded = exclude_dir.resolve() if exclude_dir.exists() else exclude_dir
+        content_free = cls._content_free(base_home)
 
         for prefix, root in roots:
             for file_path, arc_rel in cls._iter_safe_log_files(root, excluded):
+                component = file_path.name.split(".", 1)[0]
+                if content_free and not cls._is_component_log(arc_rel, component):
+                    continue
                 if (
                     len(collected) >= MAX_ARCHIVE_ENTRIES - RESERVED_HEADER_ENTRIES
                     or budget >= MAX_TOTAL_RAW_BYTES
@@ -1873,6 +1877,7 @@ class SupportBundle:
                     cap,
                     redactor=redactor,
                     extra_secrets=extra_secrets,
+                    content_free_as=component if content_free else None,
                 )
                 if entry is None:
                     continue
@@ -1882,6 +1887,43 @@ class SupportBundle:
                 redacted += count
         return collected, redacted
 
+    @staticmethod
+    def _content_free(base_home: Path) -> bool:
+        """Whether `[features] telemetry` is on: a log's text then stays out (OBSERVABILITY O4)."""
+        from dreamference.config.setup_logging import telemetry_enabled
+
+        if base_home == Path.home():
+            return telemetry_enabled()
+        return telemetry_enabled({"CODEX_HOME": str(base_home / ".ragon")})
+
+    @staticmethod
+    def _is_component_log(relative: str, component: str) -> bool:
+        """Whether the name says which component wrote the file, and says nothing else."""
+        from dreamference.config.log_content_guard import COMPONENTS
+
+        named = re.fullmatch(r"(?:logs/)?([a-z-]+)(?:\.[0-9]+)?\.log", relative)
+        return named is not None and component in COMPONENTS
+
+    @staticmethod
+    def _content_free_lines(raw: str, component: str) -> str:
+        """Keep the component's own lines that hold no text from outside, and count the others.
+
+        A file may be older than the switch, and a program's output may have gone straight to it.
+        """
+        from dreamference.config.log_content_guard import LogContentGuard
+        from dreamference.config.log_line_formatter import LogLineFormatter
+
+        lines = raw.splitlines()
+        kept = [
+            line
+            for line in lines
+            if LogContentGuard.allows(line) and line.split(" ", 2)[1] == component
+        ]
+        if left_out := len(lines) - len(kept):
+            at = LogLineFormatter.timestamp(datetime.now(UTC).timestamp())
+            kept.append(f"{at} {component} WARN log lines left out reason=content count={left_out}")
+        return "\n".join(kept) + "\n"
+
     @classmethod
     def _collect_single_log(
         cls,
@@ -1890,6 +1932,7 @@ class SupportBundle:
         *,
         redactor: LogRedactor,
         extra_secrets: Sequence[str],
+        content_free_as: str | None = None,
     ) -> tuple[str, int, int] | None:
         if file_path.suffix.lower() == JSON_SUFFIX:
             json_entry = cls._collect_grammar_file(
@@ -1908,6 +1951,8 @@ class SupportBundle:
         if raw is None or not raw.strip():
             return None
         raw_used = len(raw.encode("utf-8"))
+        if content_free_as is not None:
+            raw = cls._content_free_lines(raw, content_free_as)
         scrubbed, count = cls.redact_text(raw, redactor=redactor, extra_secrets=extra_secrets)
         scrubbed = cls._trim_to_member_cap(scrubbed)
         if not scrubbed.strip():

@@ -4,12 +4,15 @@ import hashlib
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Self
+from typing import Final, Self
 
 from dreamference.node.group_endpoint.forward_request import ForwardRequest
 from dreamference.node.group_endpoint.placement_request import INTERACTIVE
 from dreamference.node.group_endpoint.request_length import request_length
 from dreamference.node.group_endpoint.session_key import named_session_key, session_group
+
+# How `anonymous` begins.
+ANONYMOUS: Final[str] = "address "
 
 
 @dataclass(frozen=True)
@@ -70,4 +73,4 @@ class DoorRequest:
 
 def anonymous(address: str) -> str:
     """The user of a request without a credential: its machine, in a form no account has."""
-    return "address " + hashlib.sha256(address.encode()).hexdigest()
+    return ANONYMOUS + hashlib.sha256(address.encode()).hexdigest()

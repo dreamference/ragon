@@ -113,7 +113,7 @@ on:
         type: boolean
         default: false
       sign:
-        description: "Sign and notarise the macOS builds with the Developer ID when the release environment has the Apple secrets"
+        description: "Sign the macOS and Windows builds (macOS also notarised) when the release environment has their secrets"
         type: boolean
         default: false
     outputs:
@@ -524,6 +524,9 @@ jobs:
           "$app_dir/install-sandbox-profile.sh"
           # real-app-desk opens a Word file: the app converts it with LibreOffice.
           sudo apt-get install -y --no-install-recommends libreoffice-writer
+          # Tracker #28: the preview with the real LibreOffice in the real bubblewrap, and every pull-request
+          # command parsed by the runner's own `gh`. A missing program fails here, never skips.
+          RAGON_REQUIRE_REAL=1 npx vitest run src/office.real.test.ts src/prs.real.test.ts
           # Tracker #841: real-accounts.e2e.ts signs in to a real gate and accounts service of this checkout.
           export RAGON_E2E_ACCOUNTS_PYTHON="$RUNNER_TEMP/night-admin/bin/python"
           RAGON_REAL_E2E=1 xvfb-run -a npx playwright test -c e2e/playwright.config.ts 'real-(?!gate-approval\.).*\.e2e\.ts$' 2>&1 | tee e2e-real.log
@@ -533,7 +536,7 @@ jobs:
           expected=$(find e2e -name 'real-*.e2e.ts' ! -name 'real-command-review.e2e.ts' ! -name 'real-gate-approval.e2e.ts' ! -name 'real-node.e2e.ts' -exec cat {} + | grep -cE '^[[:space:]]*test\(')
           grep -Eq "^ +$expected passed([[:space:]]|$)" e2e-real.log || { echo "the packaged-app specs did not all pass"; exit 1; }
           if grep -Eq '^ +[0-9]+ (skipped|failed)' e2e-real.log; then echo "packaged-app specs skipped or failed"; exit 1; fi
-      # Tracker #292: shellApprovalDeny is off by default. Run both switch states, the actual
+      # Tracker #292: shellApprovalDeny is on by default. Run both switch states, the actual
       # Deny and Allow once replies, and the Read only check with the same package and sandbox.
       - name: Packaged command approval gate (shellApprovalDeny)
         working-directory: desktop/electron
@@ -827,6 +830,14 @@ jobs:
           bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
           RAGON_TEST_CODE_BINARY="$bin/ragon-code" python -m pytest -q \
             tests/test_code_index.py::test_model_load_stops_a_running_code_index
+      - name: Test Linux node install and uninstall
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y --no-install-recommends bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          export RAGON_TEST_BINARY="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
+          test -x "$RAGON_TEST_BINARY"
+          python -m pytest -q tests/test_node_uninstall.py
       # Their own tests run the two binaries against a local stand-in for SearXNG and for web
       # pages; the build above has installed the toolchain they need.
       # The built ragon under strace against a loopback stand-in model: `ragon exec` and the
@@ -905,6 +916,31 @@ jobs:
           # bubblewrap is the sandbox; Ubuntu 24.04 blocks unprivileged user namespaces by default.
           sudo apt-get install -y --no-install-recommends bubblewrap
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+      - name: Install Chromium for the release tests
+        id: chromium
+        working-directory: desktop/electron
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/ms-playwright
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+          browser="$(node -e 'console.log(require("playwright").chromium.executablePath())')"
+          browser="$(realpath -e "$browser")"
+          test -x "$browser"
+          # Ubuntu 24.04 restricts unprivileged user namespaces. Allow just this
+          # Chromium binary to create them so it can start its own sandbox.
+          userns=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
+          if [[ -f "$userns" && "$(< "$userns")" == 1 ]]; then
+            sudo apparmor_parser -r <<EOF
+          abi <abi/4.0>,
+          include <tunables/global>
+          profile ragon-release-chromium "$browser" flags=(unconfined) {
+            userns,
+          }
+          EOF
+          fi
+          "$browser" --version
+          echo "executable=$browser" >> "$GITHUB_OUTPUT"
       # Every ragon-rs member's tests (the web server first: 1,000+ tests, the whole web UI's backend), among
       # them the messenger bridges' crates (Signal, and Matrix and Telegram through `ragon chat`), the sync
       # agent (`ragon sync`, against a real hub on loopback) and the loop guard's detector
@@ -912,6 +948,9 @@ jobs:
       # export the build above left, with its profile, so nothing is compiled twice. Their
       # stand-ins for signal-cli, `ragon web`, the Bot API and the homeserver run on loopback.
       - name: Test every ragon-rs crate
+        env:
+          RAGON_BROWSER_EXECUTABLE: ${{ steps.chromium.outputs.executable }}
+          RAGON_REQUIRE_CHROME: "1"
         run: |
           # The node reads the images people send a bridge with Tesseract (ragon-rs/web/src/ocr.rs).
           sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng
@@ -921,7 +960,14 @@ jobs:
           CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target" \
           CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \
             ~/.cargo/bin/cargo test --release \
-            -p ragon-launcher -p ragon-test-home-macros -p ragon-web-server -p ragon-advise -p ragon-apps -p ragon-browser -p ragon-chat -p ragon-delegate -p ragon-digest -p ragon-log -p ragon-loop-guard -p ragon-masking -p ragon-model-transfer -p ragon-monitor -p ragon-node-locator -p ragon-node-monitor -p ragon-node-package -p ragon-remote-node -p ragon-signal -p ragon-skills -p ragon-supervisor -p ragon-sync -p ragon-tools
+            -p ragon-launcher -p ragon-test-home-macros -p ragon-web-server -p ragon-advise -p ragon-apps -p ragon-browser -p ragon-chat -p ragon-delegate -p ragon-digest -p ragon-log -p ragon-loop-guard -p ragon-masking -p ragon-model-transfer -p ragon-monitor -p ragon-node-locator -p ragon-node-monitor -p ragon-node-package -p ragon-remote-node -p ragon-signal -p ragon-skills -p ragon-supervisor -p ragon-sync -p ragon-tools -p ragon-update-rollback
+      # Tracker #1163: the Linux primary's own tests against the node without Python (macOS, Windows).
+      # `cargo test` above built the example; a missing one fails the tests, it skips none.
+      - name: Test the cluster certificates against the Rust node
+        run: |
+          python -m pip install pytest
+          RAGON_CLUSTER_NODE="$HOME/.cache/dreamference/ragon-codex/target/release/examples/cluster_node" \
+            python -m pytest -q -rs tests/test_cluster_certificates.py
       # Tracker #992: without Tesseract this test returns ok having read nothing; the release gate turns
       # that into a failure, and a filter that matches no test fails on the count.
       - name: Messenger images are read with the real Tesseract
@@ -935,8 +981,9 @@ jobs:
           grep -q '^test result: ok\. 1 passed;' "$RUNNER_TEMP/node-ocr.log" || { echo "::error::the OCR test did not run"; exit 1; }
       - name: Test the automations CLI against the real implementation
         run: AGREED_INTERFACE=ragon-rs-automations@1 AGREED_INTERFACE_IMPL=real sh ragon-rs/automations-cli/test.sh --release
-      # Tracker #159: Telegram and Signal answer a real app-server's command approvals. Where no ragon was
-      # built these two tests return ok having run nothing; the release gate turns that into a failure, and
+      # Tracker #159: Telegram and Signal answer a real app-server's command approvals;
+      # #1201: a web link that may only ask gets its answer from one. Where no ragon was built
+      # these three tests return ok having run nothing; the release gate turns that into a failure, and
       # a filter that matches no test (cargo exits 0) fails on the count.
       - name: Bridge approval tests against the built ragon
         run: |
@@ -952,6 +999,31 @@ jobs:
           }
           run_one -p ragon-chat --test telegram real_app_server_command_approval_declined_stays_unrun_and_approved_runs
           run_one -p ragon-signal --lib serve::tests::group_reply_during_pending_command_approval_is_ignored_and_expires_declined
+          run_one -p ragon-web-server --test answers_real an_answers_only_link_searches_and_answers_on_the_built_app_server
+      # Tracker #1237: a phone message through the built `ragon chat serve`, `ragon web` and app-server to
+      # a stand-in model and back. Without a binary the file skips; the release gate turns that into a
+      # failure, and anything but both cases passed fails on the count.
+      - name: Messenger round trip against the built ragon
+        run: |
+          set -o pipefail
+          export RAGON_MESSENGER_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
+          test -x "$RAGON_MESSENGER_BIN"
+          RAGON_RELEASE_GATE=1 python -m pytest -q -rs tests/test_messenger_round_trip.py 2>&1 | tee "$RUNNER_TEMP/messenger-round-trip.log"
+          grep -q '^2 passed in ' "$RUNNER_TEMP/messenger-round-trip.log" || { echo "::error::not both messenger cases passed"; exit 1; }
+      # Tracker #1230: a phone starts turns and answers approvals on another machine, through the real hub,
+      # sync agent and app-server. Without a built ragon the test returns ok having run nothing; the
+      # release gate turns that into a failure, and a filter that matches no test fails on the count.
+      - name: Live sync against the built ragon
+        run: |
+          set -o pipefail
+          export RAGON_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
+          test -x "$RAGON_BIN"
+          cd "$HOME/.cache/dreamference/ragon-codex/src/codex-rs"
+          RAGON_RELEASE_GATE=1 CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target" \
+          CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \
+            ~/.cargo/bin/cargo test --release -p ragon-sync --test live \
+            real_app_server::live_host_and_real_app_server_with_mock_model_stream_turns_and_answer_approvals -- --exact --nocapture 2>&1 | tee "$RUNNER_TEMP/live-sync.log"
+          grep -q '^test result: ok\. 1 passed;' "$RUNNER_TEMP/live-sync.log" || { echo "::error::the live sync test did not run"; exit 1; }
       # The six crates the export excludes from its workspace (each declares its own `[workspace]`),
       # tested by their own manifests in the export: the two automations binaries carry the contract
       # environment the export wrote to their `.cargo/config.toml`.
@@ -1042,10 +1114,10 @@ jobs:
       - name: Test the leaf ragon-rs crates
         run: |
           cd "$HOME/.cache/dreamference/ragon-codex/src/codex-rs"
-          sed -i 's|^members = \[|members = [\n    "ragon/image-search",\n    "ragon/names",\n    "ragon/profile",\n    "ragon/search-service",\n    "ragon/update-rollback",\n    "ragon/watchdog",|' Cargo.toml
+          sed -i 's|^members = \[|members = [\n    "ragon/image-search",\n    "ragon/names",\n    "ragon/profile",\n    "ragon/search-service",\n    "ragon/watchdog",|' Cargo.toml
           CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target" \
           CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \
-            ~/.cargo/bin/cargo test --release -p ragon-image-search -p ragon-names -p ragon-profile -p ragon-search-service -p ragon-update-rollback -p ragon-primary-watchdog --features ragon-image-search/onnx
+            ~/.cargo/bin/cargo test --release -p ragon-image-search -p ragon-names -p ragon-profile -p ragon-search-service -p ragon-primary-watchdog --features ragon-image-search/onnx
       - name: Check the documented commands against the built launcher
         run: |
           launcher="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
@@ -1069,21 +1141,19 @@ jobs:
       # accounts service (ragon-rs/web/tests/browser_e2e.rs, #[ignore]d in a plain cargo test, so
       # asked for here with --ignored; a missing browser or module fails it, never skips it), and the
       # public internet front over a staging certificate (ragon-rs/web/tests/public_browser.rs).
-      - name: Install the browser for the web page tests
-        working-directory: desktop/electron
-        run: |
-          npm ci
-          PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/ms-playwright" npx playwright install --with-deps chromium
+      # ragon-rs/web/tests/public_deny_cli.rs runs `ragon-admin web public deny|allow` of this
+      # checkout against the front that reads the list (RAGON_SOURCE_ROOT).
       - name: Test the web pages in a real browser
         run: |
           cd "$HOME/.cache/dreamference/ragon-codex/src/codex-rs"
           export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/ms-playwright"
+          RAGON_SOURCE_ROOT="$GITHUB_WORKSPACE" \
           RAGON_BROWSER_E2E_ROOT="$GITHUB_WORKSPACE" \
           RAGON_BROWSER_E2E_MODULES="$GITHUB_WORKSPACE/desktop/electron" \
           RAGON_WEB_UI_DIST="$GITHUB_WORKSPACE/desktop/ui/dist" \
           CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target" \
           CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \
-            ~/.cargo/bin/cargo test --release -p ragon-web-server --test browser_e2e --test public_browser --test admin_emergency -- --ignored --nocapture
+            ~/.cargo/bin/cargo test --release -p ragon-web-server --test browser_e2e --test public_browser --test admin_emergency --test public_deny_cli -- --ignored --nocapture
       # The compaction audit on rollouts the built `ragon` writes (tracker #49): its `compacted`
       # record and its `ragon ledger` hook.
       - name: Test the compaction audit against the built ragon
@@ -1107,12 +1177,14 @@ jobs:
           python scripts/release_check_suites.py --only keycloak keycloak-browser
       # The real `ragon` just built talks to the real ModelGateService (a Python MockModel behind it):
       # remote-sessions conformance (T1-T12) and remote control (T15, attach-check, bare --remote,
-      # relay-forward, --watch and the two-host box-proof legs on loopback; audit row 137). Any skip
+      # relay-forward, --watch and the two-host box-proof legs on loopback; audit row 137), and a turn on
+      # a paired host with remote sessions on, then off (tracker #868). Any skip
       # in these suites is a failure here.
       - name: Test remote control against the built ragon
         env:
           RAGON_REQUIRE_CONFORM: "1"
           RAGON_REQUIRE_RELAY_FORWARD: "1"
+          RAGON_REQUIRE_PAIRED_SESSION: "1"
           RAGON_CONFORM_HERMETIC_PRIMARY: "1"
         run: |
           sudo apt-get install -y --no-install-recommends openssl strace
@@ -1237,6 +1309,8 @@ jobs:
           bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
           RAGON_E2E_RAGON="$bin/ragon" RAGON_E2E_PLAYWRIGHT_DIR="$RUNNER_TEMP/pw" RAGON_E2E_REQUIRE=1 \
             python -m pytest tests/test_settings_page_browser.py -q -p no:cacheprovider
+      - name: Check signed update of a prior node in Docker
+        run: python scripts/ci/node_update_container.py
       - name: Package
         run: |
           bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
@@ -1323,6 +1397,7 @@ jobs:
     if: ${{ inputs.build_windows && !failure() && !cancelled() }}
     uses: ./.github/workflows/windows.yml
     with:
+      sign: ${{ inputs.sign }}
       version: ${{ inputs.version }}
       windows_x64_runner: ${{ inputs.windows_x64_runner }}
       windows_engine_runner: ${{ inputs.windows_engine_runner }}

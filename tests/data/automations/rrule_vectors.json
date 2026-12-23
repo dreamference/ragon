@@ -582,6 +582,133 @@
         "2026-09-09T17:00:00Z",
         "2026-09-16T17:00:00Z"
       ]
+    },
+    {
+      "name": "hourly_half_hour_zone_kolkata",
+      "comment": "The form's hourly preset in Asia/Kolkata (UTC+05:30): the hours are those of the wall clock, so created at 05:40 local it runs at 06:00, 07:00 and 08:00 local = 00:30Z, 01:30Z, 02:30Z.",
+      "kind": "cron",
+      "rrule": "RRULE:FREQ=HOURLY;BYMINUTE=0",
+      "timezone": "Asia/Kolkata",
+      "created_at": "2026-06-01T00:10:00Z",
+      "after": "2026-06-01T00:10:00Z",
+      "limit": 3,
+      "floor_minutes": null,
+      "floor_applied": false,
+      "second_rounded": false,
+      "expected_utc": [
+        "2026-06-01T00:30:00Z",
+        "2026-06-01T01:30:00Z",
+        "2026-06-01T02:30:00Z"
+      ]
+    },
+    {
+      "name": "hourly_interval_2_quarter_hour_zone_kathmandu",
+      "comment": "Every two hours at minute 15 in Asia/Kathmandu (UTC+05:45), created at 05:45 local: 05:15 is over, then 07:15, 09:15, 11:15 local = 01:30Z, 03:30Z, 05:30Z.",
+      "kind": "cron",
+      "rrule": "RRULE:FREQ=HOURLY;INTERVAL=2;BYMINUTE=15",
+      "timezone": "Asia/Kathmandu",
+      "created_at": "2026-06-01T00:00:00Z",
+      "after": "2026-06-01T00:00:00Z",
+      "limit": 3,
+      "floor_minutes": null,
+      "floor_applied": false,
+      "second_rounded": false,
+      "expected_utc": [
+        "2026-06-01T01:30:00Z",
+        "2026-06-01T03:30:00Z",
+        "2026-06-01T05:30:00Z"
+      ]
+    },
+    {
+      "name": "monthly_friday_the_13th",
+      "comment": "BYDAY beside BYMONTHDAY keeps only the days that match both (RFC 5545 §3.3.10): the Fridays the 13th after 2026-01-01 are 2026-02-13, 2026-03-13, 2026-11-13 and 2027-08-13.",
+      "kind": "cron",
+      "rrule": "RRULE:FREQ=MONTHLY;BYDAY=FR;BYMONTHDAY=13;BYHOUR=9;BYMINUTE=0",
+      "timezone": "UTC",
+      "created_at": "2026-01-01T00:00:00Z",
+      "after": "2026-01-01T00:00:00Z",
+      "limit": 4,
+      "floor_minutes": null,
+      "floor_applied": false,
+      "second_rounded": false,
+      "expected_utc": [
+        "2026-02-13T09:00:00Z",
+        "2026-03-13T09:00:00Z",
+        "2026-11-13T09:00:00Z",
+        "2027-08-13T09:00:00Z"
+      ]
+    },
+    {
+      "name": "yearly_friday_the_13th",
+      "comment": "The same days from a yearly rule: BYMONTHDAY without BYMONTH covers every month of the year (RFC 5545 §3.3.10).",
+      "kind": "cron",
+      "rrule": "RRULE:FREQ=YEARLY;BYDAY=FR;BYMONTHDAY=13;BYHOUR=9;BYMINUTE=0",
+      "timezone": "UTC",
+      "created_at": "2026-01-01T00:00:00Z",
+      "after": "2026-01-01T00:00:00Z",
+      "limit": 4,
+      "floor_minutes": null,
+      "floor_applied": false,
+      "second_rounded": false,
+      "expected_utc": [
+        "2026-02-13T09:00:00Z",
+        "2026-03-13T09:00:00Z",
+        "2026-11-13T09:00:00Z",
+        "2027-08-13T09:00:00Z"
+      ]
+    },
+    {
+      "name": "hourly_spring_forward_gap",
+      "comment": "Hourly in America/New_York over the spring change of 2026-03-08, created 00:30 EST: 01:00 EST = 06:00Z; 02:00 does not exist and moves to 03:00 EDT = 07:00Z (RFC 5545 §3.3.5), the same instant as the 03:00 run, so it fires once; then 04:00 EDT = 08:00Z.",
+      "kind": "cron",
+      "rrule": "RRULE:FREQ=HOURLY;BYMINUTE=0",
+      "timezone": "America/New_York",
+      "created_at": "2026-03-08T05:30:00Z",
+      "after": "2026-03-08T05:30:00Z",
+      "limit": 3,
+      "floor_minutes": null,
+      "floor_applied": false,
+      "second_rounded": false,
+      "expected_utc": [
+        "2026-03-08T06:00:00Z",
+        "2026-03-08T07:00:00Z",
+        "2026-03-08T08:00:00Z"
+      ]
+    },
+    {
+      "name": "hourly_fall_back_runs_the_repeated_hour_once",
+      "comment": "Hourly in America/New_York over the fall change of 2026-11-01, created 00:30 EDT: 01:00 happens twice and fires at the first, 01:00 EDT = 05:00Z (§6.1 fall back: once); then 02:00 EST = 07:00Z and 03:00 EST = 08:00Z.",
+      "kind": "cron",
+      "rrule": "RRULE:FREQ=HOURLY;BYMINUTE=0",
+      "timezone": "America/New_York",
+      "created_at": "2026-11-01T04:30:00Z",
+      "after": "2026-11-01T04:30:00Z",
+      "limit": 3,
+      "floor_minutes": null,
+      "floor_applied": false,
+      "second_rounded": false,
+      "expected_utc": [
+        "2026-11-01T05:00:00Z",
+        "2026-11-01T07:00:00Z",
+        "2026-11-01T08:00:00Z"
+      ]
+    },
+    {
+      "name": "yearly_byday_counts_over_the_whole_year",
+      "comment": "BYDAY without BYMONTH in a yearly rule covers the whole year (RFC 5545 §3.3.10; the 20th Monday of its example, written with BYSETPOS): 2026-01-05 is the first Monday, so the 20th is 2026-05-18; in 2027 the first is 01-04, the 20th 2027-05-17.",
+      "kind": "cron",
+      "rrule": "RRULE:FREQ=YEARLY;BYDAY=MO;BYSETPOS=20;BYHOUR=9;BYMINUTE=0",
+      "timezone": "UTC",
+      "created_at": "2026-01-01T00:00:00Z",
+      "after": "2026-01-01T00:00:00Z",
+      "limit": 2,
+      "floor_minutes": null,
+      "floor_applied": false,
+      "second_rounded": false,
+      "expected_utc": [
+        "2026-05-18T09:00:00Z",
+        "2027-05-17T09:00:00Z"
+      ]
     }
   ],
   "invalid": [

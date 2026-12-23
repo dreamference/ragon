@@ -7,8 +7,9 @@
 //! leaves the job running.
 //!
 //! Serves job submission, logs, listing, fetch confirmation and cancellation; job Git push and
-//! fetch under `<jobs>/repos/<name>.git`; and `unpair` for the connecting key. Other requests,
-//! including `job-out`, are refused with exit 2.
+//! fetch under `<jobs>/repos/<name>.git`; and `unpair` for the connecting key. `info`,
+//! `certificate-read` and `certificate-install` are answered by node_pairing.rs, as on Windows.
+//! Other requests, including `job-out`, are refused with exit 2.
 //!
 //! The launcher uses this module on macOS and also builds its tests on Linux.
 
@@ -319,6 +320,9 @@ fn refuse(err: &mut dyn Write) -> i32 {
 #[cfg(target_os = "macos")]
 pub fn run_serve_job(args: &[String]) -> i32 {
     let original = std::env::var("SSH_ORIGINAL_COMMAND").unwrap_or_default();
+    if let Some(code) = crate::node_pairing::serve_pairing(&original) {
+        return code;
+    }
     // The node's level; the resolver counts a file it cannot read as `on` (AIRGAPPED §6.5), as
     // node_job.py's `node_airgap_level` does.
     let node_on = crate::airgapped::resolve(None).level == crate::airgapped::Level::On;

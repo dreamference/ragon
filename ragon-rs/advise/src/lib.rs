@@ -18,4 +18,4 @@ pub mod schema;
 pub mod store;
 pub mod stub;
 
-pub use hook::{Env, Event, Level, ask, run_hook};
+pub use hook::{Env, Event, Level, ask, run_hook, run_hook_finding};

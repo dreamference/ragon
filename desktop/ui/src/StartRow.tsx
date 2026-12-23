@@ -4,7 +4,7 @@
 
 import { useState } from "react";
 
-import type { CloudTaskRow } from "./bridge";
+import type { CloudTaskRow, CloudTasksAnswer } from "./bridge";
 import { cloudStatusLabel } from "./CloudTaskView";
 import { PickerCheck } from "./ComposerView";
 import { Icon } from "./icons";
@@ -60,6 +60,20 @@ export function locationLabel(
   return "Local";
 }
 
+/** The cloud tasks the location menu shows, and where the primary's older ones start. */
+export type CloudTaskList = Pick<CloudTasksAnswer, "tasks" | "cursor">;
+export const NO_CLOUD_TASKS: CloudTaskList = { tasks: [], cursor: null };
+
+/**
+ * `list` with the page `more` that was asked for at `asked`. A page for another place is dropped (asked
+ * for twice, or the list was read anew); a task that moved to this page, because newer ones came, is shown once.
+ */
+export function withOlderTasks(list: CloudTaskList, asked: string | null, more: CloudTaskList): CloudTaskList {
+  if (list.cursor !== asked) return list;
+  const shown = new Set(list.tasks.map((task) => task.id));
+  return { tasks: [...list.tasks, ...more.tasks.filter((task) => !shown.has(task.id))], cursor: more.cursor };
+}
+
 export interface StartNode {
   name: string;
   choice: string;
@@ -78,6 +92,8 @@ export function StartRow(props: {
   /** The user's earlier cloud tasks, newest first; picking one opens it again. */
   cloudTasks?: CloudTaskRow[];
   onCloudTask?: (task: CloudTaskRow) => void;
+  /** Asks for the next, older cloud tasks; null when `cloudTasks` holds them all. */
+  onMoreCloudTasks?: (() => void) | null;
   /** Why the cloud environments or tasks are missing; null when the primary answered. */
   cloudError?: string | null;
   /** The other nodes this client could use; picking one switches the app to it. */
@@ -148,15 +164,16 @@ export function StartRow(props: {
                 }}>
                 <Icon name={row.id === "worktree" ? "gitFork" : row.id === "local" ? "monitor" : "globe"} />{row.label}<PickerCheck on={row.id === activeRowId} /></button>
             ))}
-            {props.cloudTasks?.length ? (
+            {props.cloudTasks?.length || props.onMoreCloudTasks ? (
               <>
                 <h3>Cloud tasks</h3>
-                {props.cloudTasks.map((task) => (
+                {(props.cloudTasks ?? []).map((task) => (
                   <button key={task.id} role="menuitem" title={task.title} onClick={() => { close(); props.onCloudTask?.(task); }}>
                     <Icon name="globe" />
                     <span className="picker-text"><span className="picker-name">{task.title}</span><span className="picker-detail">{[task.environmentLabel, cloudStatusLabel(task.status)].filter(Boolean).join(" · ")}</span></span>
                   </button>
                 ))}
+                {props.onMoreCloudTasks ? <button role="menuitem" onClick={props.onMoreCloudTasks}><Icon name="chevronDown" />Show older cloud tasks</button> : null}
               </>
             ) : null}
             {props.cloudError ? <p className="empty none-found cloud-error" role="status">{props.cloudError}</p> : null}

@@ -100,7 +100,7 @@ pub const DROP_DEFAULT: bool = false;
 /// and the notice are `SessionStart` hooks; refine mode's is a `UserPromptSubmit` one (refine.rs).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SessionHook {
-    /// The command's last word, which is also how the launcher recognises its own group.
+    /// The command's last word or words, which is also how the launcher recognises its own group.
     pub subcommand: &'static str,
     /// Empty for an event Codex matches nothing against (`UserPromptSubmit`): no `matcher` key.
     pub matcher: &'static str,
@@ -475,8 +475,8 @@ pub fn with_ledger_hook(existing: &str, config_path: &Path, command: &str, enabl
 }
 
 /// [`with_ledger_hook`] for any of the launcher's hooks. Each is recognised as the group whose
-/// matcher is the hook's and whose only handler's command has the hook's subcommand as its last
-/// word or the word before an argument, so two of them live side by side.
+/// matcher is the hook's and whose only handler's command ends with the hook's whole subcommand, or
+/// with it and one argument, so two of them live side by side.
 pub fn with_session_hook(existing: &str, config_path: &Path, command: &str, hook: &SessionHook, enabled: bool) -> anyhow::Result<String> {
     let mut doc: DocumentMut = existing.parse().context("config.toml is not valid TOML")?;
     let has_hooks = doc.get("hooks").is_some();
@@ -497,10 +497,8 @@ pub fn with_session_hook(existing: &str, config_path: &Path, command: &str, hook
 
     // Ours is the group whose only handler runs `<something> <subcommand>[ <argument>]` under the
     // hook's matcher.
-    let runs_ours = |text: &str| {
-        let words: Vec<&str> = text.rsplit(' ').take(2).collect();
-        words.first() == Some(&hook.subcommand) || words.get(1) == Some(&hook.subcommand)
-    };
+    let ends_with_it = |text: &str| text.strip_suffix(hook.subcommand).is_some_and(|program| program.is_empty() || program.ends_with(' '));
+    let runs_ours = |text: &str| ends_with_it(text) || text.rsplit_once(' ').is_some_and(|(head, _)| ends_with_it(head));
     let is_ours = |group: &Table| {
         group.get("matcher").and_then(Item::as_str).unwrap_or_default() == hook.matcher
             && group

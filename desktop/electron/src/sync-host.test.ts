@@ -351,7 +351,7 @@ describe("the idle remote host power setting", () => {
       listener(true);
       return unwatch;
     });
-    const awake = new RemoteAwake(remoteSessionsEnabled(r.home), watch);
+    const awake = new RemoteAwake(() => remoteSessionsEnabled(r.home), watch);
     cleanups.push(() => awake.setPreference(false));
     expect(awake.available).toBe(enabled);
     expect(powerSaveBlocker.start).not.toHaveBeenCalled();

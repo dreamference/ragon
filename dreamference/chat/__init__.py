@@ -18,6 +18,7 @@ from dreamference.chat.docker_bridge import DockerBridge
 from dreamference.chat.gmail_client import GmailClient
 from dreamference.chat.gmail_credentials import GmailCredentials
 from dreamference.chat.gmail_search_service import GmailSearchService
+from dreamference.chat.google_drive_upload import GoogleDriveUpload
 from dreamference.chat.google_service import GoogleService
 from dreamference.chat.google_workspace_reader import GoogleWorkspaceReader
 from dreamference.chat.image_search_mcp import ImageSearchMcp
@@ -37,6 +38,7 @@ __all__ = [
     "GmailClient",
     "GmailCredentials",
     "GmailSearchService",
+    "GoogleDriveUpload",
     "GoogleService",
     "GoogleWorkspaceReader",
     "ImageSearchMcp",

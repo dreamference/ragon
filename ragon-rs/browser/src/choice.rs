@@ -35,6 +35,9 @@ pub struct Situation {
     /// An unattended read-only run (BR-2, `unattended.rs`): the clean browser, headless, and
     /// never the user's, whatever else is true.
     pub unattended: bool,
+    /// The turn came from a phone (BR-8, `phone.rs`): the clean browser without a window, and
+    /// never the user's.
+    pub phone: bool,
 }
 
 impl Situation {
@@ -48,6 +51,7 @@ impl Situation {
         let unattended = crate::unattended::is_on(&var);
         Self {
             unattended,
+            phone: crate::phone::is_on(&var),
             // A run the runner marked unattended is never attended, even with a stray channel.
             attended: set(crate::turn::CHANNEL_ENV) && !unattended,
             screen: crate::attach::session_has_screen(&var),
@@ -66,14 +70,15 @@ impl Situation {
             airgapped,
             setting,
             unattended,
+            phone,
         } = self;
-        attended && screen && !airgapped && !unattended && matches!(setting, BrowserSetting::User)
+        attended && screen && !airgapped && !unattended && !phone && matches!(setting, BrowserSetting::User)
     }
 
     /// How the clean browser starts, the first time and after each idle close: in a window only
-    /// for a person at a screen, never for an unattended run.
+    /// for a person at a screen, never for an unattended run or a turn from a phone.
     fn clean_mode(&self) -> Mode {
-        if self.screen && !self.unattended {
+        if self.screen && !self.unattended && !self.phone {
             Mode::Headed
         } else {
             Mode::Headless
@@ -269,6 +274,9 @@ pub fn choose_runtime(
     }
     if situation.setting == BrowserSetting::Clean {
         return clean(seams, situation.clean_mode(), None);
+    }
+    if situation.phone {
+        return clean(seams, situation.clean_mode(), Some(fallback_notice("the task came from a phone")));
     }
     if !situation.screen {
         return clean(
@@ -511,6 +519,7 @@ mod tests {
             airgapped: false,
             setting: BrowserSetting::User,
             unattended: false,
+            phone: false,
         }
     }
 
@@ -534,6 +543,7 @@ mod tests {
             Situation { airgapped: true, ..client() },
             Situation { setting: BrowserSetting::Clean, ..client() },
             Situation { unattended: true, ..client() },
+            Situation { phone: true, ..client() },
         ] {
             assert!(!other.may_use_users_browser(), "{other:?}");
         }
@@ -573,6 +583,25 @@ mod tests {
         assert!(log.started.is_empty());
         assert_eq!(log.clean.len(), 1);
         assert_eq!(log.clean[0], Mode::Headless);
+    }
+
+    #[test]
+    fn a_turn_from_a_phone_gets_the_clean_browser_without_a_window() {
+        for setting in [BrowserSetting::User, BrowserSetting::Clean] {
+            let (chosen, log) = choose(Situation { phone: true, setting, ..client() }, Box::new(|_| panic!("the user's browser was tried")));
+            let chosen = chosen.unwrap();
+            assert_eq!(chosen.kind, Kind::Clean);
+            assert_eq!(log.lock().unwrap().clean, [Mode::Headless]);
+            assert_eq!(chosen.notice.is_some(), setting == BrowserSetting::User);
+        }
+        let env = |name: &str| match name {
+            "DISPLAY" => Some(OsString::from(":0")),
+            name if name == crate::turn::CHANNEL_ENV || name == crate::phone::PHONE_ENV => Some("1".into()),
+            _ => None,
+        };
+        let live = Situation::from_env(env, false, BrowserSetting::User);
+        assert!(live.phone && live.attended);
+        assert_eq!(live.clean_mode(), Mode::Headless);
     }
 
     #[test]

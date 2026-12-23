@@ -51,6 +51,8 @@ export interface Started {
   approve_for_me?: boolean;
   /** The node's Slower mode label (older Mac), when the launcher left one. */
   slower_mode?: string | null;
+  /** A newer release reported by the selected node, when the desktop notice is enabled. */
+  update_version?: string | null;
   started: boolean;
   /** The folder Ask threads' scratch folders live in (`$CODEX_HOME/ask`), when the host knows it. */
   ask_root?: string | null;
@@ -589,6 +591,8 @@ export interface DeskUndoRecord {
   task_id: string;
   kind: "before_change" | "before_undo";
   task_start?: boolean;
+  /** Set on the state an "Undo this change" saved: the snapshot it went back to. */
+  stepped_to?: number;
 }
 
 /**
@@ -600,6 +604,7 @@ export const deskUndo = {
   list: (dir: string) => send<DeskUndoRecord[]>({ type: "desk/undo-list", dir }),
   change: (dir: string) => send<{ restored: number; savedPresent: number | null }>({ type: "desk/undo", dir, target: "change" }),
   task: (dir: string) => send<{ restored: number; savedPresent: number | null }>({ type: "desk/undo", dir, target: "task" }),
+  back: (dir: string) => send<{ restored: number; savedPresent: number | null }>({ type: "desk/undo", dir, target: "back" }),
 };
 
 /**
@@ -697,7 +702,8 @@ export const sshConnections = {
 /** Node-backed cloud execution environments and tasks (desktop/electron/src/cloud-tasks.ts). */
 export const cloud = {
   environments: () => send<CloudEnvironmentsAnswer>({ type: "cloud/environments" }),
-  tasks: () => send<CloudTasksAnswer>({ type: "cloud/tasks" }),
+  /** A page of earlier tasks, newest first; `cursor` is the one the page before answered with. */
+  tasks: (cursor: string | null = null) => send<CloudTasksAnswer>({ type: "cloud/tasks", cursor }),
   create: (input: CloudCreateInput) => send<CloudTaskSnapshot>({ type: "cloud/create", ...input }),
   task: (task: CloudTaskRef) => send<CloudTaskSnapshot>({ type: "cloud/task", ...task }),
 };
@@ -966,6 +972,8 @@ export const account = {
   replacePassword: (username: string, password: string, newPassword: string) =>
     send<SignInAnswer>({ type: "account/replacePassword", username, password, newPassword }),
   signOut: () => send<{ ok: boolean; message: string | null }>({ type: "account/signOut" }),
+  /** Trusts the primary that replaced the remembered one; the host then stops the server, which holds the old certificate. */
+  trustPrimary: (certificate: string) => send<{ ok: boolean; message: string | null }>({ type: "account/trustPrimary", certificate }),
   /** The company-account sign-in: the code to compare, with the page already opened in the system browser. */
   companyStart: () => send<CompanyStartAnswer>({ type: "account/companyStart" }),
   companyCancel: () => send<{ ok: boolean }>({ type: "account/companyCancel" }),
@@ -1092,6 +1100,7 @@ export function canRecord(): boolean {
 export interface BridgeEvents {
   message: (message: unknown) => void;
   stderr: (line: string) => void;
+  desktopUpdate?: (version: string) => void;
   protocolError: (line: string) => void;
   exit: (code: number | null) => void;
   /** The app asked for Ask or Work (its menu, a second instance, a link). */
@@ -1122,6 +1131,9 @@ export async function listenBridge(events: BridgeEvents): Promise<() => void> {
         return events.message(data.payload);
       case "work://stderr":
         return events.stderr(String(data.payload));
+      case "desktop/update":
+        if (typeof data.payload === "string") events.desktopUpdate?.(data.payload);
+        return;
       case "work://protocol-error":
         return events.protocolError(String(data.payload));
       case "work://exit":

@@ -23,7 +23,7 @@ from dreamference.cli.peer_command import PEER_COMMAND, PeerCommand
 from dreamference.config import DreamferenceConfig, ProxyBypass
 from dreamference.config.dreamference_config import DEFAULT_DIFFUSION_MODEL, DEFAULT_MODEL
 from dreamference.config.ports import DEFAULT_MODEL_PORT
-from dreamference.config.setup_logging import setup_logging
+from dreamference.config.setup_logging import command_span, setup_logging
 from dreamference.forge.forge_command import ForgeCommand
 from dreamference.hardware import (
     clear_model_cache,
@@ -1228,6 +1228,7 @@ class DreamferenceCLIController:
         """
         from dreamference.remote.remote_public_setup import RemotePublicSetup
         from dreamference.remote.remote_public_web_admin import PublicWebAdmin
+        from dreamference.remote.remote_public_web_enable import PublicWebEnable
         from dreamference.remote.remote_public_web_switch import PublicWebSwitch
 
         actions = {
@@ -1235,6 +1236,7 @@ class DreamferenceCLIController:
                 args.name, args.box, args.ssh, box_log=not args.no_box_log, yes=args.yes
             ),
             "remove": lambda: RemotePublicSetup.remove(yes=args.yes, box_gone=args.box_gone),
+            "enable": lambda: PublicWebEnable().enable(args.name, staging=args.staging),
             "disable": lambda: PublicWebSwitch().disable(forget=args.forget),
             "status": lambda: PublicWebAdmin().status(),
             "renew": lambda: PublicWebAdmin().renew(),
@@ -2172,6 +2174,17 @@ class DreamferenceCLIController:
             ),
         )
         start_server_parser.add_argument(
+            "--max-context",
+            type=int,
+            default=None,
+            help="Context length in tokens for this start, below the recipe's (the retry after a memory-short start)",
+        )
+        start_server_parser.add_argument(
+            "--no-draft",
+            action="store_true",
+            help="Start without the speculative drafter (the retry after a memory-short start)",
+        )
+        start_server_parser.add_argument(
             "--quantization", default=None, help="Quantization method (int8, fp8, awq)"
         )
         start_server_parser.add_argument(
@@ -2758,7 +2771,8 @@ class DreamferenceCLIController:
             "--ssh-port", type=int, default=22, help="That node's SSH port (default 22)"
         )
         node_remove_parser = node_subparsers.add_parser(
-            "remove", help="Unpair a node: remove the key on both sides"
+            "remove",
+            help="Remove a node: revoke its certificate and delete the cluster's secrets on it",
         )
         node_remove_parser.add_argument("name", help="The paired node")
         node_remove_mode = node_remove_parser.add_mutually_exclusive_group()
@@ -2769,6 +2783,9 @@ class DreamferenceCLIController:
             "--local-only",
             action="store_true",
             help="Finish cleanup on this primary after verifying the secondary's pairing key is gone",
+        )
+        node_remove_parser.add_argument(
+            "--yes", action="store_true", help="Do not ask; needed without a terminal"
         )
         node_set_parser = node_subparsers.add_parser(
             "set", help="Assign a model to a paired node and start it there"
@@ -3514,6 +3531,17 @@ class DreamferenceCLIController:
             action="store_true",
             help="The box no longer exists: forget its route here",
         )
+        enable_public = web_public_subparsers.add_parser(
+            "enable", help="Put the page on the internet (asks for a typed confirmation first)"
+        )
+        enable_public.add_argument(
+            "--name", default=None, help="The page's public name (the one of the route by default)"
+        )
+        enable_public.add_argument(
+            "--staging",
+            action="store_true",
+            help="Try it with the authority's staging service, whose certificates browsers refuse",
+        )
         web_public_subparsers.add_parser(
             "disable", help="Turn the page off: stop its route and end every internet session"
         ).add_argument(
@@ -3758,6 +3786,46 @@ class DreamferenceCLIController:
         if argv[at : at + 2] == ["night", "every"] and flag and flag[0].split("=")[0] in cadences:
             return [*argv[: at + 2], "add", *argv[at + 2 :]]
         return argv
+
+    @classmethod
+    def _node_remove(cls, args: argparse.Namespace) -> int:
+        """Carries out `node remove`; returns its exit code."""
+        from dreamference.accounts.accounts_store import AccountsStore
+        from dreamference.node.node_remove import NodeRemove
+
+        if not (args.yes or args.local_only) and (
+            question := NodeRemove.question(args.name, wipe=args.wipe)
+        ):
+            cls._confirm_node_remove(question, args.name)
+        outcome = NodeRemove.remove(
+            args.name, AccountsStore(), wipe=args.wipe, local_only=args.local_only
+        )
+        print(outcome["message"])
+        unconfirmed = outcome.get("unconfirmed")
+        # A node that is off is removed all the same; the message says what is still on it.
+        complete = (
+            not unconfirmed
+            or unconfirmed == ["cluster-secrets"]
+            or (args.local_only and unconfirmed == ["node-key"])
+        )
+        return 0 if outcome["removed"] and complete else 1
+
+    @staticmethod
+    def _confirm_node_remove(question: str, name: str) -> None:
+        """Asks before a node is removed; anything but a yes ends the command with nothing changed."""
+        from dreamference.node.node_remove import MESSAGES
+
+        if not sys.stdin.isatty():
+            print(f"{question}\n{MESSAGES['node.remove.not_asked'].format(name=name)}")
+            sys.exit(1)
+        print(question)
+        try:
+            answer = input("Remove it? [y/N] ")
+        except (EOFError, KeyboardInterrupt):
+            answer = ""
+        if answer.strip().lower() not in ("y", "yes"):
+            print(MESSAGES["node.remove.declined"])
+            sys.exit(1)
 
     @classmethod
     def _legacy_pairing_notice(cls, command: str) -> None:
@@ -4808,6 +4876,8 @@ class DreamferenceCLIController:
                 ),
                 guided_decoding_backend=args.guided_decoding_backend
                 or config.guided_decoding_backend,
+                max_context=getattr(args, "max_context", None),
+                no_draft=bool(getattr(args, "no_draft", False)),
                 use_tensorizer=getattr(args, "tensorize", None),
                 background=True,
                 docker_image=getattr(args, "docker_image", None),
@@ -4983,6 +5053,7 @@ class DreamferenceCLIController:
             config: Active DreamferenceConfig.
             raw_argv (list[str]): The command line given, for the hand-over to SGLang.
         """
+        VLLMServerManager.refuse_small_context(getattr(args, "max_context", None))
         cls._refuse_during_night_run("server start")
         cls.display_header()
         # An explicit --model wins; otherwise the configured main model serves, so
@@ -5203,19 +5274,35 @@ class DreamferenceCLIController:
         Args:
             argv (Optional[List[str]]): Arguments to parse; None reads `sys.argv`.
             args: A Namespace already built (the admin runner's); nothing is parsed then.
-            log_startup: Set up admin logging after the early Matrix refusal check.
+            log_startup: Set up admin logging, once the refusals that must leave no file are past.
         """
         raw_argv = list(sys.argv[1:] if argv is None else argv)
-        if _ARG_BENCHMARK_SERVER in raw_argv:
-            print(BENCHMARK_SERVER_POINTER, file=sys.stderr)
-            sys.exit(2)
-        if args is None:
-            cls._exit_if_night_read_fast_path(raw_argv)
-        parser = cls.build_parser()
         parsed_on_entry = args is None
-        if args is None:
-            args = parser.parse_args(cls.night_every_shorthand(raw_argv))
+        try:
+            if _ARG_BENCHMARK_SERVER in raw_argv:
+                print(BENCHMARK_SERVER_POINTER, file=sys.stderr)
+                sys.exit(2)
+            if args is None:
+                cls._exit_if_night_read_fast_path(raw_argv)
+            parser = cls.build_parser()
+            if args is None:
+                args = parser.parse_args(cls.night_every_shorthand(raw_argv))
+        except BaseException:
+            # `--help`, `night status --json` and usage errors are logged like any run; those of a
+            # Matrix start leave no file.
+            if log_startup and not _matrix_start_words(raw_argv):
+                setup_logging("admin")
+            raise
         cls._exit_if_secondary_matrix_start(raw_argv if parsed_on_entry else [], args)
+        if args.command == _ARG_SERVER and args.server_command == _ARG_START:
+            # Before the log makes its files, and the sandbox check below may ask for sudo.
+            try:
+                VLLMServerManager.refuse_small_context(getattr(args, "max_context", None))
+            except Exception:
+                # The refusal is a SystemExit; a check that fails itself is logged like any run.
+                if log_startup:
+                    setup_logging("admin")
+                raise
         if log_startup:
             setup_logging("admin")
         if args.command == _ARG_NODE and args.node_command == _ARG_FEATURES:
@@ -5767,7 +5854,9 @@ class DreamferenceCLIController:
             if args.node_command == _ARG_STATUS:
                 sys.exit(NodeRemote.status(args.name))
             if args.node_command == _ARG_LIST:
-                print("\n".join(NodeRemote.list_lines()))
+                from dreamference.node.removed_nodes import RemovedNodes
+
+                print("\n".join([*NodeRemote.list_lines(), *RemovedNodes.lines()]))
                 sys.exit(0)
             if args.node_command == _ARG_ADD:
                 cls._legacy_pairing_notice("node add")
@@ -5775,16 +5864,7 @@ class DreamferenceCLIController:
                     0 if NodePairing.add(args.name, user=args.user, ssh_port=args.ssh_port) else 1
                 )
             if args.node_command == _ARG_REMOVE:
-                from dreamference.accounts.accounts_store import AccountsStore
-                from dreamference.node.node_remove import NodeRemove
-
-                outcome = NodeRemove.remove(
-                    args.name, AccountsStore(), wipe=args.wipe, local_only=args.local_only
-                )
-                print(outcome["message"])
-                unconfirmed = outcome.get("unconfirmed")
-                complete = not unconfirmed or (args.local_only and unconfirmed == ["node-key"])
-                sys.exit(0 if outcome["removed"] and complete else 1)
+                sys.exit(cls._node_remove(args))
             if args.node_command == _ARG_SET:
                 sys.exit(NodeRemote.set_model(args.name, args.model))
             if args.node_command == _ARG_START:
@@ -6195,15 +6275,9 @@ def main(argv: list[str] | None = None) -> None:
     Args:
         argv (Optional[List[str]]): Arguments to parse; None reads `sys.argv`.
     """
-    raw_argv = list(sys.argv[1:] if argv is None else argv)
-    matrix_start = bool(_matrix_start_words(raw_argv))
-    if not matrix_start:
-        setup_logging("admin")
     try:
-        if matrix_start:
-            DreamferenceCLIController.run_cli(raw_argv, log_startup=True)
-        else:
-            DreamferenceCLIController.run_cli(argv)
+        with command_span():
+            DreamferenceCLIController.run_cli(argv, log_startup=True)
     except KeyboardInterrupt:
         print("\nGoodbye!")
         sys.exit(0)

@@ -46,7 +46,7 @@ async function run() {
   const page = await context.newPage();
   page.setDefaultTimeout(T);
 
-  // Sign in as the served admin account on `/` (`locked-form.html` -> `ragon_browser_device` cookie).
+  // Sign in as the served admin account on `/` (`locked-form.html` -> `ragon_browser_device_<session>` cookie).
   await page.goto("/");
   await page.waitForSelector("#signin-form");
   await page.fill("#username", cfg.ann.name);

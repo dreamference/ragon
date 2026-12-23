@@ -320,7 +320,9 @@ fn serve_stdio() -> io::Result<()> {
     let requirements = system_requirements_file();
     // BR-2: a run with nobody to answer and the marker set by the runner browses read-only.
     let unattended = crate::unattended::is_on(|name| std::env::var_os(name));
-    let enabled = || browser_enabled(&home, &requirements, unattended);
+    // BR-8: the server of a phone bridge's thread on the shared app-server.
+    let phone = crate::phone::Phone::from_env(|name| std::env::var_os(name), &home);
+    let enabled = || browser_enabled(&home, &requirements, unattended, phone.is_some());
     enabled()?;
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
@@ -346,7 +348,9 @@ fn serve_stdio() -> io::Result<()> {
                 DEFAULT_TIMEOUT,
                 enabled,
                 unattended,
-                local_dispatch(home.clone(), requirements.clone(), dispatcher, unattended),
+                phone.clone(),
+                // Nor may a phone's turn use the Firefox on this computer: nobody is at it.
+                local_dispatch(home.clone(), requirements.clone(), dispatcher, unattended || phone.is_some()),
             );
             drop(stop);
             result
@@ -360,6 +364,7 @@ fn serve_stdio() -> io::Result<()> {
         DEFAULT_TIMEOUT,
         enabled,
         unattended,
+        phone.clone(),
         |name, _arguments, _call| ToolOutput::error(format!("{name} is not implemented yet.")),
     );
     #[cfg(not(unix))]
@@ -368,10 +373,13 @@ fn serve_stdio() -> io::Result<()> {
     })
 }
 
-/// Whether the browser tools are on; an unattended run needs `[features] bridge_browser` as well.
-fn browser_enabled(home: &std::path::Path, requirements: &std::path::Path, unattended: bool) -> io::Result<bool> {
+/// Whether the browser tools are on; an unattended run needs `[features] bridge_browser` as well,
+/// and a phone's thread `[features] remote_browser_approvals`.
+fn browser_enabled(home: &std::path::Path, requirements: &std::path::Path, unattended: bool, phone: bool) -> io::Result<bool> {
     let config = BrowserConfig::load(home, requirements)?;
-    Ok(config.enabled() && (!unattended || config.bridge_browser_enabled()))
+    Ok(config.enabled()
+        && (!unattended || config.bridge_browser_enabled())
+        && (!phone || config.remote_browser_approvals()))
 }
 
 /// The stdio server's dispatcher: a Firefox paired on this computer (BX1), then the native
@@ -535,7 +543,24 @@ where
     W: Write + Send,
     F: Fn(&str, &Value, &Call<'_, W>) -> ToolOutput + Send + Sync,
 {
-    run_with_feature_and_elicitor(input, output, channel, timeout, || Ok(true), false, dispatch)
+    run_with_feature_and_elicitor(input, output, channel, timeout, || Ok(true), false, None, dispatch)
+}
+
+/// [`run_with_elicitor`] for a phone bridge's thread (BR-8).
+#[cfg(unix)]
+pub fn run_for_phone<W, F>(
+    input: impl BufRead,
+    output: W,
+    channel: Option<String>,
+    timeout: Duration,
+    phone: crate::phone::Phone,
+    dispatch: F,
+) -> io::Result<()>
+where
+    W: Write + Send,
+    F: Fn(&str, &Value, &Call<'_, W>) -> ToolOutput + Send + Sync,
+{
+    run_with_feature_and_elicitor(input, output, channel, timeout, || Ok(true), false, Some(phone), dispatch)
 }
 
 /// The unattended read-only server loop (BR-2): no turn channel, every approval denied without
@@ -550,10 +575,11 @@ where
     W: Write + Send,
     F: Fn(&str, &Value, &Call<'_, W>) -> ToolOutput + Send + Sync,
 {
-    run_with_feature_and_elicitor(input, output, None, DEFAULT_TIMEOUT, || Ok(true), true, dispatch)
+    run_with_feature_and_elicitor(input, output, None, DEFAULT_TIMEOUT, || Ok(true), true, None, dispatch)
 }
 
 #[cfg(unix)]
+#[allow(clippy::too_many_arguments)]
 fn run_with_feature_and_elicitor<W, E, F>(
     mut input: impl BufRead,
     output: W,
@@ -561,6 +587,7 @@ fn run_with_feature_and_elicitor<W, E, F>(
     timeout: Duration,
     enabled: E,
     unattended: bool,
+    phone: Option<crate::phone::Phone>,
     dispatch: F,
 ) -> io::Result<()>
 where
@@ -569,7 +596,7 @@ where
     F: Fn(&str, &Value, &Call<'_, W>) -> ToolOutput + Send + Sync,
 {
     let writer = SharedWriter::new(output);
-    let elicitor = Elicitor::new(timeout);
+    let elicitor = Elicitor::new(timeout).with_phone(phone.clone());
     let mut turns = turn::Session::new(channel);
     let in_flight = AtomicUsize::new(0);
 
@@ -647,6 +674,16 @@ where
                     continue;
                 }
                 let call_scope = CallScope::from_params(&params);
+                if let Some(phone) = &phone
+                    && !phone.turn_runs(call_scope.thread_id.as_deref())
+                {
+                    writer.write_message(&json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": ToolOutput::error(crate::phone::NOT_FROM_PHONE).to_json(),
+                    }))?;
+                    continue;
+                }
                 let denials = unattended.then(std::sync::Arc::<crate::unattended::Denials>::default);
                 let guard = if let Some(log) = &denials {
                     // BR-2: no turn to watch and nobody to ask. The tool list is checked here,
@@ -875,11 +912,29 @@ mod tests {
     }
 
     #[test]
+    fn a_phones_thread_browses_only_with_remote_browser_approvals_on() {
+        let home = tempfile::tempdir().unwrap();
+        let requirements = home.path().join("requirements.toml");
+        let config = home.path().join("config.toml");
+        let on = || browser_enabled(home.path(), &requirements, false, true).unwrap();
+        assert!(!on(), "off by default");
+        std::fs::write(&config, "[features]\nbridge_browser = true\n").unwrap();
+        assert!(!on(), "the automations' switch is another one");
+        std::fs::write(&config, "[features]\nremote_browser_approvals = true\n").unwrap();
+        assert!(on());
+        std::fs::write(&requirements, "[features]\nremote_browser_approvals = false\n").unwrap();
+        assert!(!on(), "requirements forbid it");
+        std::fs::write(&requirements, "").unwrap();
+        std::fs::write(&config, "[features]\nremote_browser_approvals = true\nbrowser_use = false\n").unwrap();
+        assert!(!on());
+    }
+
+    #[test]
     fn an_unattended_run_browses_only_with_bridge_browser_on() {
         let home = tempfile::tempdir().unwrap();
         let requirements = home.path().join("requirements.toml");
         let config = home.path().join("config.toml");
-        let on = |unattended| browser_enabled(home.path(), &requirements, unattended).unwrap();
+        let on = |unattended| browser_enabled(home.path(), &requirements, unattended, false).unwrap();
         assert!(on(false) && !on(true), "off by default");
         std::fs::write(&config, "[features]\nbridge_browser = false\n").unwrap();
         assert!(on(false) && !on(true));

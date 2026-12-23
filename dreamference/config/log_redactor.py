@@ -69,6 +69,8 @@ class LogRedactor:
         self.user = user
         self.salt = salt
         self.counts: Counter[str] = Counter()
+        # Lines hold the size of a text from outside instead of the text (OBSERVABILITY O4).
+        self.content_free = False
         self._shapes = tuple((keyword, re.compile(pattern)) for _, keyword, pattern in TOKEN_SHAPES)
 
     @classmethod

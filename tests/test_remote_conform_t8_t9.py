@@ -14,7 +14,8 @@ import base64
 import pytest
 from remote_conform import binary, first_difference, normalize, server_binary
 from remote_conform_runs import direct, gated
-from test_model_gate_session_ws import quiet, signed_in  # noqa: F401 - fixtures
+from test_model_gate_exec_registry import REGISTER, post
+from test_model_gate_session_ws import GOOD, quiet, signed_in  # noqa: F401 - fixtures
 
 pytestmark = pytest.mark.installed_binary
 
@@ -308,3 +309,24 @@ def test_t9_remote_stdin_is_echoed_and_connection_scoped(tmp_path, quiet, signed
 
 def test_t9_remote_stdin_requires_opt_in(tmp_path, quiet, signed_in):  # noqa: F811
     asyncio.run(gated(binary("ragon"), tmp_path, stdin_without_opt_in))
+
+
+@pytest.mark.parametrize("enabled", [False, True], ids=["switch-off", "switch-on"])
+def test_attach_works_with_the_switch_off_and_the_executor_registry_does_not(
+    tmp_path,
+    quiet,  # noqa: F811
+    signed_in,  # noqa: F811
+    enabled,
+):
+    """`[features] remote_sessions` covers the primary's executor registry, not `ragon --remote`."""
+
+    async def scenario(attach, home, model):
+        await pipe_stdin(attach, home, model)
+        return await post(attach.port, REGISTER, GOOD, {})
+
+    status, answer = asyncio.run(
+        gated(binary("ragon"), tmp_path, scenario, remote_sessions=enabled)
+    )
+    assert (status == 404) is not enabled, answer
+    if not enabled:
+        assert answer["error"]["code"] == "not_found"

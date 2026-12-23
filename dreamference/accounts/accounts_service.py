@@ -25,11 +25,12 @@ from dreamference.accounts.accounts_enterprise_recheck_runner import AccountsEnt
 from dreamference.accounts.accounts_error import AccountsError
 from dreamference.accounts.accounts_jwt import KEY_FILE, AccountsJwt
 from dreamference.accounts.accounts_key_set import AccountsKeySet
-from dreamference.accounts.accounts_oauth import POST, AccountsOauth
+from dreamference.accounts.accounts_oauth import GET, POST, AccountsOauth
 from dreamference.accounts.accounts_parallel_server import AccountsParallelServer
 from dreamference.accounts.accounts_secondary import AccountsSecondary
 from dreamference.accounts.accounts_store import AccountsStore
 from dreamference.config.config_path_resolver import ConfigPathResolver
+from dreamference.config.dreamference_config import DreamferenceConfig
 from dreamference.config.ports import ACCOUNTS_PORT, DEFAULT_MODEL_PORT
 from dreamference.node.node_identity import NodeIdentity
 
@@ -38,6 +39,9 @@ MAX_BODY: Final[int] = 64 * 1024
 REQUEST_TIMEOUT_S: Final[float] = 10.0
 METHOD_HEAD: Final[str] = "HEAD"
 CHUNKED: Final[str] = "chunked"
+# The node's air-gap level, for the gate, whose container cannot read it. The gate forwards a fixed
+# list of paths and this is none of them, so only a program on the node itself can ask.
+LEVEL_PATH: Final[str] = "/internal/airgap-level"
 CONTENT_TYPE_LOWER: Final[str] = "content-type"
 # The user unit `server start` keeps running (specs/DREAMFERENCE_AUTH.md §9): nothing else starts
 # the service, and a gate whose info says `accounts` must have it behind its sign-in routes.
@@ -117,6 +121,18 @@ class AccountsService:
                 cls.log(f"service key written to {ServiceKey.path()}")
         except (AccountsError, OSError) as error:
             cls.log(f"no service key: {error}")
+
+    @classmethod
+    def undo_cut_off_update(cls) -> None:
+        """At start on any node: an Admin update a restart cut off is undone (ADMIN_UI RQ-30.2)."""
+        from dreamference.admin.update_power_actions import AdminUpdatePowerActions
+
+        try:
+            done = AdminUpdatePowerActions.undo_cut_off_update()
+        except Exception as error:  # noqa: BLE001 - sign-in starts whatever an update left
+            done = f"a cut-off update could not be undone: {error}"
+        if done:
+            cls.log(done)
 
     # ----- the user unit -----------------------------------------------------------------
 
@@ -324,12 +340,28 @@ class AccountsService:
             return AccountsOauth.api_error(413, "body_too_large", "The body is too large.")
         body = request.rfile.read(length) if length else b""
         try:
-            if isinstance(request.server, AccountsParallelServer):
-                return cls._parallel_answer(oauth, request, headers, body, request.server)
-            return oauth.handle(request.command, request.path, headers, body)
+            return cls._routed(oauth, request, headers, body)
         except Exception as error:  # noqa: BLE001 - one answer for anything unexpected
             cls.log(f"internal error: {type(error).__name__}")
             return AccountsOauth.api_error(500, "server_error", "The accounts service failed.")
+
+    @classmethod
+    def _routed(
+        cls,
+        oauth: "AccountsOauth | AccountsSecondary",
+        request: BaseHTTPRequestHandler,
+        headers: dict[str, str],
+        body: bytes,
+    ) -> tuple[int, dict[str, str], dict[str, Any]]:
+        """The answer of the node itself for its air-gap level, else of the handler."""
+        if urllib.parse.urlsplit(request.path).path == LEVEL_PATH:
+            # Before the handler: a secondary answers for itself, never with its primary's level.
+            if request.command != GET:
+                return AccountsOauth.api_error(405, "method_not_allowed", "Method not allowed.")
+            return 200, {}, {"level": DreamferenceConfig.resolve_airgapped_level()}
+        if isinstance(request.server, AccountsParallelServer):
+            return cls._parallel_answer(oauth, request, headers, body, request.server)
+        return oauth.handle(request.command, request.path, headers, body)
 
     @staticmethod
     def _parallel_answer(
@@ -380,6 +412,8 @@ class AccountsService:
         args = parser.parse_args(argv)
         from dreamference.node.node_settings import NodeSettings
 
+        if args.store is None:
+            cls.undo_cut_off_update()
         # The pin decides, not only the flag: a unit written before `node primary` must not
         # answer sign-ins from a local store a secondary never keeps (§7).
         if args.secondary or (args.store is None and NodeSettings.pinned_primary()):

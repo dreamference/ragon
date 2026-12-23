@@ -13,6 +13,20 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+/// Reads the opt-in for same-machine chat heartbeat dispatch from the owner's config.
+pub fn chat_heartbeats_enabled(codex_home: &Path) -> bool {
+    std::fs::read_to_string(codex_home.join("config.toml"))
+        .ok()
+        .and_then(|text| text.parse::<toml::Table>().ok())
+        .and_then(|config| {
+            config
+                .get("features")?
+                .get("chat_heartbeats")?
+                .as_bool()
+        })
+        .unwrap_or(false)
+}
+
 pub const SCHEMA_VERSION: u32 = 1;
 pub const MAX_ID_LEN: usize = 128;
 pub const HEARTBEAT_ENVELOPE_LIMIT: usize = 3_600;
@@ -32,6 +46,8 @@ pub const NO_FINDINGS_SENTINEL: &str = "NO_FINDINGS";
 pub const THREAD_SOURCE_AUTOMATION: &str = "automation";
 pub const TURN_TRIGGER_CRON: &str = "automation_cron_scheduled";
 pub const TURN_TRIGGER_HEARTBEAT: &str = "automation_heartbeat_scheduled";
+/// Reserved client message IDs distinguish scheduled input from arbitrary user text.
+pub const HEARTBEAT_CLIENT_ID_PREFIX: &str = "ragon-heartbeat:";
 pub const ADDITIONAL_CONTEXT_KEY: &str = "automation_info";
 
 pub type Result<T> = std::result::Result<T, AutomationError>;
@@ -377,6 +393,9 @@ pub struct RunRecord {
     pub machine: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread_id: Option<String>,
+    /// The app-server turn owned by this heartbeat, for clients that join mid-turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -422,6 +441,7 @@ impl RunRecord {
             state: RunState::Starting,
             machine,
             thread_id: None,
+            turn_id: None,
             worktree: None,
             branch: None,
             diff_stat: None,
@@ -455,6 +475,7 @@ impl RunRecord {
             state: RunState::Skipped,
             machine,
             thread_id: None,
+            turn_id: None,
             worktree: None,
             branch: None,
             diff_stat: None,
@@ -487,6 +508,7 @@ impl RunRecord {
             state: RunState::Missed,
             machine,
             thread_id: None,
+            turn_id: None,
             worktree: None,
             branch: None,
             diff_stat: None,

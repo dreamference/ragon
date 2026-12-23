@@ -2493,6 +2493,20 @@
      "help": "Serve the port from the engine itself, without the model gate that lets a SWE-bench run refuse other requests",
      "helpKey": "server.start.noGate"
     },
+    "maxContext": {
+     "kind": "int:256..4194304",
+     "optional": true,
+     "pageOnly": false,
+     "help": "Context length in tokens for this start, below the recipe's (the retry after a memory-short start)",
+     "helpKey": "server.start.maxContext"
+    },
+    "noDraft": {
+     "kind": "bool",
+     "optional": true,
+     "pageOnly": false,
+     "help": "Start without the speculative drafter (the retry after a memory-short start)",
+     "helpKey": "server.start.noDraft"
+    },
     "draftModel": {
      "kind": "model",
      "optional": true,
@@ -3584,7 +3598,7 @@
   {
    "id": "node.remove",
    "cli": "ragon-admin node remove",
-   "help": "Unpair a node: remove the key on both sides",
+   "help": "Remove a node: revoke its certificate and delete the cluster's secrets on it",
    "route": {
     "operationId": "node.remove",
     "method": "POST",
@@ -15659,6 +15673,16 @@
      "help": "Serve the port from the engine itself, without the model gate that lets a SWE-bench run refuse other requests"
     },
     {
+     "name": "--max-context",
+     "dest": "max_context",
+     "help": "Context length in tokens for this start, below the recipe's (the retry after a memory-short start)"
+    },
+    {
+     "name": "--no-draft",
+     "dest": "no_draft",
+     "help": "Start without the speculative drafter (the retry after a memory-short start)"
+    },
+    {
      "name": "--quantization",
      "dest": "quantization",
      "help": "Quantization method (int8, fp8, awq)"
@@ -17598,7 +17622,7 @@
   },
   {
    "path": "node remove",
-   "help": "Unpair a node: remove the key on both sides",
+   "help": "Remove a node: revoke its certificate and delete the cluster's secrets on it",
    "options": [
     {
      "name": "name",
@@ -17614,6 +17638,11 @@
      "name": "--local-only",
      "dest": "local_only",
      "help": "Finish cleanup on this primary after verifying the secondary's pairing key is gone"
+    },
+    {
+     "name": "--yes",
+     "dest": "yes",
+     "help": "Do not ask; needed without a terminal"
     }
    ],
    "action": "node.remove"
@@ -19178,6 +19207,23 @@
      "name": "--box-gone",
      "dest": "box_gone",
      "help": "The box no longer exists: forget its route here"
+    }
+   ],
+   "action": null
+  },
+  {
+   "path": "web public enable",
+   "help": "Put the page on the internet (asks for a typed confirmation first)",
+   "options": [
+    {
+     "name": "--name",
+     "dest": "name",
+     "help": "The page's public name (the one of the route by default)"
+    },
+    {
+     "name": "--staging",
+     "dest": "staging",
+     "help": "Try it with the authority's staging service, whose certificates browsers refuse"
     }
    ],
    "action": null

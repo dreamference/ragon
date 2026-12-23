@@ -85,8 +85,17 @@ def test_the_review_findings_and_owner_points_stay_open():
                 "Every live store is opened read-only",
             ),
         ),
+        (
+            7,
+            (
+                "The one admission is the write of HELD",
+                "Before anything is stopped, read the clock again",
+                "Recovery reads no clock",
+                "A first HELD proves nothing, so it returns to G",
+            ),
+        ),
     ],
-    ids=("disk-space", "confirmation", "data-and-accounts"),
+    ids=("disk-space", "confirmation", "data-and-accounts", "watchdog-deadline"),
 )
 def test_the_spec_keeps_the_required_acceptance_clauses(
     section: int, required: tuple[str, ...]

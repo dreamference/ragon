@@ -357,6 +357,7 @@ def test_a_request_that_waited_too_long_hears_that_all_are_busy(cluster, monkeyp
 
     async def scenario():
         async with cluster(listed=1) as made:
+            (made.folder / "runtime").mkdir()
             made.own_up = False
             await soon(made.ready(NODE))
             async with made.running(made.a), made.running(made.a), Browser() as browser:
@@ -366,6 +367,11 @@ def test_a_request_that_waited_too_long_hears_that_all_are_busy(cluster, monkeyp
                 assert "retry-after: 0" in head
                 assert (await work).outcome == "refused"
                 assert len(made.a.requests) == 2
+                made.door.close()  # writes what waits
+                lines = (made.folder / "runtime" / "routing.jsonl").read_text("utf-8")
+                row = json.loads(lines.splitlines()[0])
+                assert (row["outcome"], row["error"]) == ("refused", "server_overloaded")
+                assert row["node"] is None and row["duration_s"] >= 0.3
 
     run(scenario())
 

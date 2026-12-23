@@ -498,6 +498,18 @@ pub(crate) fn without_vpn() {
     tests::NO_VPN.with(|slot| slot.set(true));
 }
 
+/// This thread's stand-in VPN for a test: `domain` and `ip` are on it, and every name resolves to
+/// `ip`.
+#[cfg(test)]
+pub(crate) fn fake_vpn(domain: &str, ip: IpAddr) {
+    let network = Network {
+        addresses: vec![format!("{ip}/32")],
+        domain: domain.into(),
+    };
+    tests::FAKE_NETWORK.with(|slot| *slot.borrow_mut() = Some(network));
+    tests::FAKE_ADDRESS.with(|slot| slot.set(Some(ip)));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

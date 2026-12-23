@@ -15,7 +15,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parent / "fixtures"))
 from recorded_engine import MODEL, REPLY, chunks, completion
-from test_model_gate_claude import ASK, OLD, Gate
+from test_model_gate_claude import ASK, OLD, SIGNED, Gate
 
 from dreamference.vllm_server import model_gate_claude_route as route
 from dreamference.vllm_server.model_gate_service import ModelGateService
@@ -88,6 +88,9 @@ def assembled(events):
             delta, block = event["delta"], message["content"][event["index"]]
             if delta["type"] == "text_delta":
                 block["text"] += delta["text"]
+            elif delta["type"] in ("thinking_delta", "signature_delta"):
+                name = delta["type"].removesuffix("_delta")
+                block[name] += delta[name]
             else:
                 pieces[event["index"]] = pieces.get(event["index"], "") + delta["partial_json"]
         elif event["type"] == "message_delta":
@@ -351,7 +354,7 @@ def test_a_client_that_leaves_a_stream_ends_the_engines_request(gate):
     gate.engine.queue([part for _ in range(400) for part in (*chunks({"content": "a"})[:1], 0.02)])
     body = json.dumps({**ASK, "stream": True}).encode()
     client = socket.create_connection(("127.0.0.1", gate.port), timeout=10)
-    head = b"POST /v1/messages HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n" % len(body)
+    head = b"POST /v1/messages HTTP/1.1\r\n%bContent-Length: %d\r\n\r\n" % (SIGNED, len(body))
     client.sendall(head + body)
     assert client.recv(64).startswith(b"HTTP/1.1 200")
     client.close()

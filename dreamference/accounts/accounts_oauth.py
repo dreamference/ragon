@@ -840,6 +840,8 @@ class AccountsOauth:
             "name": user["username"],
             "preferred_username": user["username"],
         }
+        if user.get("key_ref"):  # An API key's reference: the gate counts the key's usage by it.
+            info["key_ref"] = user["key_ref"]
         credential = self.credential(headers) or ""
         claims = None if credential.startswith(KEY_PREFIX) else self.signer.verify(credential)
         if claims is not None and str(claims.get("aud", "")).startswith(CLIENT_ID_PREFIX):
@@ -1126,7 +1128,7 @@ class AccountsOauth:
                 DELETE: lambda: self.end_all_sessions(user),
             },
             ME_PATH + "/keys": {
-                GET: lambda: (200, {}, {"keys": self.store.keys(user["user_id"])}),
+                GET: lambda: (200, {}, {"keys": self.own_keys(user["user_id"])}),
                 POST: lambda: self.mint_own_key(user, headers, body),
             },
             ME_PATH + "/usage": {
@@ -1201,6 +1203,18 @@ class AccountsOauth:
             return self.api_error(409, "admin_key_refused", str(error))
         return 200, {"Cache-Control": "no-store"}, {"key": key}
 
+    def own_keys(self, user_id: str) -> list[dict[str, Any]]:
+        """The user's live keys; a key this node's gate counted has its `usage` by day (CL-47)."""
+        from dreamference.vllm_server.model_gate_key_usage import ModelGateKeyUsage
+
+        rows = self.store.keys(user_id)
+        if counted := ModelGateKeyUsage.of_node():
+            references = self.store.key_references(user_id)
+            for row in rows:
+                if usage := counted.get(references.get(row["name"], "")):
+                    row["usage"] = usage
+        return rows
+
     def mint_own_key(self, user: dict[str, Any], headers: dict[str, str], body: bytes) -> Answer:
         """`POST /ragon/v1/users/me/keys` (`/apikey new [name]`): a key of the caller's, shown once.
 
@@ -1254,6 +1268,7 @@ class AccountsOauth:
             "must_change": user["must_change"],
             "has_password": self.step_up.has_password(user["username"]),
             **({"key_name": user["key_name"]} if user.get("key_name") else {}),
+            **({"key_ref": user["key_ref"]} if user.get("key_ref") else {}),
         }
 
     def session_list(self, user: dict[str, Any], current: int | None) -> list[dict[str, Any]]:

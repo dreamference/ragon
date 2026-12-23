@@ -39,7 +39,7 @@ It checks the chip, macOS version, memory, FileVault and Remote Login, then asks
 - a background service, `ai.dreamference.ragon-node`, that starts at every boot. With FileVault on, it waits until someone unlocks the disk;
 - a node id, so the Mac announces itself on your network (`--no-advertise` turns that off).
 
-Node pairing is off by default. To try it, set `node_pairing_v2 = true` under `[features]` in `~/.config/dreamference/config.toml`. The installer uses Python 3.11 or newer on your PATH to read this setting. On an interactive Mac node install, it can ask to start macOS Remote Login (SSH) using the Mac's existing account permissions.
+[Node pairing](connect.md#pairing-by-request) is off by default. To try it, set `node_pairing_v2 = true` under `[features]` in `~/.config/dreamference/config.toml`. The installer uses Python 3.11 or newer on your PATH to read this setting. On an interactive Mac node install, it can ask to start macOS Remote Login (SSH) using the Mac's existing account permissions.
 
 If you enabled Remote Login through the installer, run `bash install.sh --role node --undo-remote-login` from the Mac's local terminal to restore it to off. You can also use **System Settings > General > Sharing > Remote Login**, including when macOS denies the installer permission to change the setting.
 

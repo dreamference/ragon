@@ -48,6 +48,8 @@ export type FromView =
   | { type: "account/signIn"; mode: "signIn" | "create"; username: string; password: string }
   | { type: "account/replacePassword"; username: string; password: string; newPassword: string }
   | { type: "account/signOut" }
+  /** Trust the primary that replaced the remembered one: the fingerprint `account/state` named in `replaced`. */
+  | { type: "account/trustPrimary"; certificate: string }
   /** The company-account sign-in (company-login.ts): the server's device-code login, then its cancel. */
   | { type: "account/companyStart" }
   | { type: "account/companyCancel" }
@@ -198,7 +200,7 @@ export type FromView =
   | { type: "git/origin"; dir: string }
   /** Undo in the plain Work view (desk-undo.ts, DESK_WORK §6.3): `ragon desk undo` run by the window, never through the server. */
   | { type: "desk/undo-list"; dir: string }
-  | { type: "desk/undo"; dir: string; target: "change" | "task" }
+  | { type: "desk/undo"; dir: string; target: "change" | "task" | "back" }
   | { type: "night/list" }
   | { type: "night/report"; name: string; archived?: boolean }
   | { type: "night/add"; repo: string; task: string; test: string | null; on?: string | null; bestOf?: number | null }
@@ -260,7 +262,7 @@ export type FromView =
   | { type: "preview/clear" }
   /** Node-backed cloud tasks (cloud-tasks.ts), gated behind `[features] remote_sessions`. */
   | { type: "cloud/environments" }
-  | { type: "cloud/tasks" }
+  | { type: "cloud/tasks"; cursor: string | null }
   | { type: "cloud/create"; environmentId: string; environmentLabel: string; branch: string; prompt: string }
   | { type: "cloud/task"; id: string; environmentId: string; environmentLabel: string; branch: string; prompt: string };
 
@@ -271,6 +273,7 @@ export type ForView =
   | { channel: "remote-sessions://event"; payload: RemoteSessionEvent }
   | { channel: "work://message"; payload: unknown }
   | { channel: "work://stderr"; payload: string }
+  | { channel: "desktop/update"; payload: string }
   | { channel: "work://protocol-error"; payload: string }
   | { channel: "work://exit"; payload: number | null }
   /** A link (`ragon://…`) or a second `ragon app` asked for something: the app window shows it. */
@@ -301,6 +304,8 @@ export interface Started {
   approve_for_me?: boolean;
   /** The node's Slower mode label (older Mac), when the launcher left one. */
   slower_mode?: string | null;
+  /** A newer release reported by the selected node, when the desktop notice is enabled. */
+  update_version?: string | null;
   started: boolean;
   /** The folder Ask threads' scratch folders live in, canonical, as `ragon web` answers it too. */
   ask_root: string | null;

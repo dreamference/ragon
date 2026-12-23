@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from typing import Final
 from urllib.parse import urlsplit
 
+from dreamference.config.log_content_guard import LogContentGuard
 from dreamference.config.log_field import NUMBER_TYPES, LogField
 from dreamference.config.log_redactor import ADDR, SECRET, LogRedactor
 
@@ -125,7 +126,7 @@ class LogLineFormatter:
             return [(key, text if _VERSION.fullmatch(text) else "[version]")]
         if kind == "pseudo":
             return [(key, redactor.pseudonym(key, text))]
-        if kind == "quoted":  # the writer's own notes: a message literal, redacted
+        if kind in ("quoted", "site"):  # the writer's own notes: a message literal, redacted
             return [(key, cls.render(redactor.redact(text, level)))]
         if kind == "path":
             return [(key, cls.render(redactor.redact(text, level)))]
@@ -142,6 +143,36 @@ class LogLineFormatter:
                 (key + "_msg", cls.quote(redactor.redact(cls.text_of(message), level))),
             ]
         return [(key, "[type]")]
+
+    @classmethod
+    def content_free_value(cls, field: LogField, redactor: LogRedactor) -> list[tuple[str, str]]:
+        """Return the pairs of a field without content: text from outside becomes `<key>_bytes`.
+
+        Args:
+            field: The typed field.
+            redactor: The process's redactor.
+        """
+        key = cls.key(field.key)
+        kind, raw = field.type, field.value
+        if redactor.secret_like(key):
+            return [(key, SECRET)]
+        if kind in ("quoted", "path", "url", "pseudo"):
+            return cls.value(
+                LogField("size_of", key + "_bytes", cls.text_of(raw)), "info", redactor
+            )
+        if kind == "site":  # the sampler's own note: a message literal
+            return [(key, f'"{cls.message(cls.text_of(raw))}"')]
+        pairs = cls.value(field, "info", redactor)
+        if kind == "error":
+            message = raw.get("message", "") if isinstance(raw, dict) else ""
+            klass = pairs[0][1].rsplit(".", 1)[-1]
+            size = cls.value(
+                LogField("size_of", key + "_bytes", cls.text_of(message)), "info", redactor
+            )
+            return [(key, klass if LogContentGuard.allows_value(klass) else "Error"), *size]
+        # The others are typed already; an enum or a version in a form that could be a path is not.
+        otherwise = {"enum": "other", "version": "[version]", "addr": ADDR}.get(kind, "[type]")
+        return [(k, v if LogContentGuard.allows_value(v) else otherwise) for k, v in pairs]
 
     @classmethod
     def address(cls, text: str, level: str) -> str:
@@ -194,7 +225,11 @@ class LogLineFormatter:
         parts: list[str] = []
         for field in fields:
             try:
-                pairs = cls.value(field, name.lower(), redactor)
+                pairs = (
+                    cls.content_free_value(field, redactor)
+                    if redactor.content_free
+                    else cls.value(field, name.lower(), redactor)
+                )
             except Exception:  # noqa: BLE001 - a bad value never fails the caller
                 pairs = [(cls.key(field.key), "[error]")]
             parts.extend(f"{key}={written}" for key, written in pairs)
