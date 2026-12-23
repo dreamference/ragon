@@ -1822,10 +1822,11 @@ if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
     # out of the install log. 0: a node of that primary now. 4: none was found, and this is the first
     # machine instead.
     request_pairing() {
-        local in=0 out=1
-        if [ ! -t 0 ]; then exec {in}< /dev/tty; fi
-        if [ ! -t 1 ] && (exec > /dev/tty) 2>/dev/null; then exec {out}> /dev/tty; fi
-        "$VENV_DIR/bin/ragon-admin" node request --installer <&"$in" >&"$out"
+        # Fixed numbers: bash picks a free one (`exec {in}<`) only from 4.1 on, and a Mac's own is 3.2.
+        exec 7<&0 8>&1
+        if [ ! -t 0 ]; then exec 7< /dev/tty; fi
+        if [ ! -t 1 ] && (exec > /dev/tty) 2>/dev/null; then exec 8> /dev/tty; fi
+        "$VENV_DIR/bin/ragon-admin" node request --installer <&7 >&8 7<&- 8>&-
     }
     PAIRED=0
     if [ "$INSTALL_KIND" = join ]; then
