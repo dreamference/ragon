@@ -10,52 +10,51 @@ resume keep it; a fork gets a new one.
 """
 
 import hashlib
+import json
 from collections.abc import Mapping
 from typing import Final
 
-LEADING_BYTES: Final[int] = 8192  # about 2,048 tokens of leading messages
+from dreamference.node.group_endpoint.conversation_start import ConversationStart
+
 USER_ROLE: Final[str] = "user"
+ASKING_ROLES: Final[tuple[str, ...]] = ("system", "developer", USER_ROLE)
 
 
 def _text(content: object) -> str:
-    """Flatten a message's content (a string or a list of parts) to text."""
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        parts = []
-        for part in content:
-            if isinstance(part, str):
-                parts.append(part)
-            elif isinstance(part, Mapping) and isinstance(part.get("text"), str):
-                parts.append(part["text"])
-        return "".join(parts)
-    return ""
+    """Flatten a message's content (a string or a list of parts) to text; an image as it came."""
+    if not isinstance(content, list):
+        return content if isinstance(content, str) else ""
+    texts = [part.get("text") if isinstance(part, Mapping) else part for part in content]
+    return "".join(
+        text if isinstance(text, str) else json.dumps(part, sort_keys=True)
+        for text, part in zip(texts, content, strict=True)
+    )
 
 
-def _leading(body: Mapping[str, object]) -> bytes:
-    """Bytes of the system prompt and the first user message."""
-    out: list[str] = []
-    instructions = body.get("instructions")
-    if isinstance(instructions, str):
-        out.append("system:" + instructions)
+def _start(body: Mapping[str, object]) -> tuple[str | None, bool]:
+    """What a conversation begins with: all that stands before the model's first answer.
+
+    Every later turn repeats it. All of it counts: clients with a long system prompt, or with a
+    first message of their own, differ only behind that.
+
+    Returns:
+        That text, None without a message of the user, and whether an answer follows it.
+    """
+    said = [f"system:{_text(body[name])}" for name in ("instructions", "system") if body.get(name)]
     messages = body.get("messages")
     if not isinstance(messages, list):
         messages = body.get("input")
     if isinstance(messages, str):
-        messages = [{"role": "user", "content": messages}]
-    seen_user = False
+        messages = [{"role": USER_ROLE, "content": messages}]
+    asked = answered = False
     for message in messages if isinstance(messages, list) else []:
-        if not isinstance(message, Mapping):
-            continue
-        role = message.get("role")
-        if role in ("system", "developer"):
-            out.append(f"{role}:{_text(message.get('content'))}")
-        elif role == USER_ROLE:
-            out.append("user:" + _text(message.get("content")))
-            seen_user = True
-        if seen_user:
+        role = message.get("role") if isinstance(message, Mapping) else None
+        if role not in ASKING_ROLES:
+            answered = True
             break
-    return "\x00".join(out).encode("utf-8")[:LEADING_BYTES]
+        said.append(f"{role}:{_text(message.get('content'))}")
+        asked = asked or role == USER_ROLE
+    return (json.dumps(said) if asked else None), answered
 
 
 def _session(
@@ -97,7 +96,7 @@ def named_session_key(
 ) -> str | None:
     """Derive the session key of a request that names its session; None when it does not.
 
-    The placement policy takes this one: a request without a session id has no home (A65).
+    The placement policy takes this one, and `conversation_start` for a request without a session id.
 
     Args:
         headers: Request headers (names matched case-insensitively).
@@ -105,7 +104,7 @@ def named_session_key(
         user: The user id the key is scoped by.
 
     Returns:
-        `session_key`'s answer, or None where that would be a hash of the leading messages.
+        `session_key`'s answer, or None where that would be a hash of the start.
     """
     source = _session(headers, body, None)
     return _digest(user, source) if source else None
@@ -130,7 +129,24 @@ def session_key(
         A hex digest, stable for requests sharing a cached prefix.
     """
     source = _session(headers, body, response_keys)
-    return _digest(user, source or "leading:" + _leading(body).decode("utf-8", "replace"))
+    return _digest(user, source or f"start:{_start(body)[0] or ''}")
+
+
+def conversation_start(body: Mapping[str, object], user: str) -> ConversationStart | None:
+    """Derive the fingerprint of a conversation's start, for a request without a session id (A34).
+
+    Two conversations of a user that begin with the same words have the same one, so it is only a
+    hint where the history may be. It is not a session: it must not go to a node as one.
+
+    Args:
+        body: The parsed JSON body.
+        user: The user id the key is scoped by.
+
+    Returns:
+        It with a hex digest as its key; None when the body has no message of the user.
+    """
+    start, answered = _start(body)
+    return None if start is None else ConversationStart(_digest(user, f"start:{start}"), answered)
 
 
 def session_group(headers: Mapping[str, str], user: str) -> str | None:

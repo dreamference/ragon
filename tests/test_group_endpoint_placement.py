@@ -5,6 +5,7 @@ The random event sequences are in ``test_group_endpoint_placement_random.py``.
 
 import pytest
 
+from dreamference.node.group_endpoint.conversation_start import ConversationStart
 from dreamference.node.group_endpoint.placement import HOME, LEAST_LOADED, PRIMARY, Placement
 from dreamference.node.group_endpoint.placement_request import BACKGROUND
 from dreamference.node.group_endpoint.placement_step import PlacementStep
@@ -454,3 +455,74 @@ def test_a_removed_node_loses_its_reading_and_a_drained_one_keeps_it() -> None:
 def test_a_speed_that_is_no_positive_number_is_refused(speed: float) -> None:
     with pytest.raises(ValueError, match="speed"):
         Door().policy.set_speed("a", speed)
+
+
+FIRST, LATER = (ConversationStart("begins like this", later) for later in (False, True))
+
+
+def test_a_later_turn_without_a_session_id_goes_to_the_node_that_had_the_start() -> None:
+    door = Door(a=3, b=3)
+    door.policy.end(door.send(session=FIRST)[0])
+    door.send(session="work on a")
+    door.send(session="work on b")
+    door.send(session="more on a")
+    assert door.send(session=LATER)[1:] == ("a", HOME)
+    assert door.send(user="v", session=LATER)[1:] == ("b", LEAST_LOADED), "of its own user only"
+
+
+def test_first_turns_that_begin_alike_spread_over_the_nodes() -> None:
+    door = Door(a=2, b=2)
+    assert [door.send(session=FIRST)[1] for _ in range(4)] == ["a", "b", "a", "b"]
+
+
+def test_a_later_turn_waits_for_its_node_and_then_moves() -> None:
+    door = Door(a=1, b=1)
+    door.send(session=FIRST)
+    waiting = door.ask(session=LATER)
+    assert door.at(4.9) == PlacementStep()
+    assert door.at(5) == sent((waiting, "b", LEAST_LOADED))
+    door.policy.end(waiting)
+    assert door.send(session=LATER)[1:] == ("b", HOME)
+
+
+def test_requests_that_begin_alike_are_one_session_each_for_the_user_cap() -> None:
+    door = Door(user_sessions=2, a=9)
+    door.send(session=FIRST)
+    door.send(session=LATER)
+    door.ask(session=LATER)
+
+
+@pytest.mark.parametrize("how", ["all dropped", "removed"])
+def test_a_node_without_histories_is_no_home_for_a_start(how: str) -> None:
+    door = Door(a=2, b=2)
+    door.send(session=FIRST)
+    if how == "removed":
+        door.policy.node_removed("a")
+        door.ready("a", 2)
+    else:
+        door.policy.histories_dropped("a", None, door.policy.sent)
+    assert door.send(session=LATER)[1:] == ("b", LEAST_LOADED)
+
+
+def test_starts_that_never_come_back_push_no_session_out() -> None:
+    door = Door(a=9)
+    door.policy._table._max_entries = door.policy._starts._max_entries = 3
+    door.policy.end(door.send(session="s")[0])
+    door.send(session=ConversationStart("long", later=False))
+    for number in range(50):
+        door.policy.end(door.send(session=ConversationStart(f"once-{number}", later=False))[0])
+    assert (len(door.policy._table), len(door.policy._starts)) == (1, 3)
+    door.ready("b", 9)
+    assert door.send(session="s")[1:] == ("a", HOME)
+    assert door.send(session=ConversationStart("long", later=True))[1:] == ("a", HOME)
+    assert door.send(session=ConversationStart("once-0", later=True))[1:] == ("b", LEAST_LOADED)
+
+
+def test_the_starts_go_back_to_their_size_after_a_burst() -> None:
+    door = Door(a=9)
+    door.policy._starts._max_entries = 2
+    burst = [door.send(session=ConversationStart(f"{n}", later=False))[0] for n in range(5)]
+    assert len(door.policy._starts) == 5
+    for request_id in burst:
+        door.policy.end(request_id)
+    assert len(door.policy._starts) == 2
