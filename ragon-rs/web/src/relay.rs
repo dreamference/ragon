@@ -604,6 +604,9 @@ impl Tab {
             self.server.chat_repos.resolve_pending_approval(&id.to_string());
         }
         check_bridge_repo_turn(&self.server, self.bridge, &vetted)?;
+        if self.bridge && crate::phone_browser::on(&self.server.config.codex_home) {
+            crate::phone_browser::name_thread(&mut vetted);
+        }
         if let Some(thread_id) = vetted.pointer("/params/threadId").and_then(Value::as_str) {
             self.server.chat_repos.note_tab_thread(self.shared.tab_id, thread_id);
         }
@@ -1089,6 +1092,10 @@ pub fn deliver(
             if !shared.bridge && is_phone_automation_request(server, shared, &method, &value) {
                 return;
             }
+            // So with what the browser asks in a phone's thread (phone_browser.rs).
+            if !shared.bridge && crate::phone_browser::is_question(&method, &value) {
+                return;
+            }
             shared.pending.lock().unwrap_or_else(|p| p.into_inner()).insert(key.clone());
             if matches!(
                 method.as_str(),
@@ -1199,6 +1206,27 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("codex")).unwrap();
         Server::new(crate::server::Config::for_test(&dir, dir.join("codex"), 9)).unwrap()
+    }
+
+    #[tokio::test]
+    async fn what_the_browser_asks_reaches_the_bridge_tab_only_and_only_it_can_answer() {
+        let server = phone_test_server("phone-browser");
+        let ask = |name: &str| {
+            json!({"id": 6, "method": "mcpServer/elicitation/request", "params": {
+                "threadId": "t", "turnId": "u", "serverName": name, "mode": "form", "message": "Open?", "requestedSchema": {}}})
+            .to_string()
+        };
+        let (up_tx, _up_rx) = mpsc::unbounded_channel();
+        for (bridge, name, delivered) in
+            [(false, "ragon_browser", false), (true, "ragon_browser", true), (false, "notes", true), (true, "notes", true)]
+        {
+            let shared = if bridge { Shared::for_bridge_tab(7) } else { Shared::for_tab(7) };
+            let (out, mut rx) = mpsc::unbounded_channel();
+            deliver(&server, &shared, &out, 7, &ask(name), &up_tx);
+            assert_eq!(rx.try_recv().is_ok(), delivered, "bridge={bridge} server={name}");
+            // What a tab was never shown, the policy lets it not answer.
+            assert_eq!(shared.pending.lock().unwrap().contains("6"), delivered);
+        }
     }
 
     #[tokio::test]
