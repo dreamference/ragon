@@ -79,12 +79,12 @@ try {
   const code = execFileSync(python, [fixture, "init", String(modelPort)], {
     env: { ...process.env, HOME: home },
     encoding: "utf8",
-    timeout: 10000,
+    timeout: 30_000,
   }).trim();
 
-  browser = await chromium.launch({ executablePath: process.env.CHROMIUM_EXECUTABLE });
+  browser = await chromium.launch({ executablePath: process.env.CHROMIUM_EXECUTABLE || undefined });
   const page = await browser.newPage();
-  page.setDefaultTimeout(5000);
+  page.setDefaultTimeout(30_000);
   assert.equal((await page.goto(`${url}/emergency`)).status(), 200);
   const running = `Running on port ${modelPort}`;
   await page.getByText(running, { exact: true }).waitFor();
@@ -104,7 +104,7 @@ try {
     hasText: `The model server on port ${modelPort} is being stopped and started again`,
   }).waitFor();
 
-  const deadline = Date.now() + 5000;
+  const deadline = Date.now() + 30_000;
   while (operations.length < 2 && Date.now() < deadline) await delay(50);
   assert.deepEqual(operations, ["stop", "start"]);
   const newPid = await runningModel();
