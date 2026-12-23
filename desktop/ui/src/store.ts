@@ -17,6 +17,7 @@ import type { TurnError } from "./protocol/v2/TurnError";
 import type { TurnPlanStep } from "./protocol/v2/TurnPlanStep";
 import type { TurnStatus } from "./protocol/v2/TurnStatus";
 
+import type { AdvisorProgress } from "./rpc";
 import { isAdvisorHook } from "./advisor";
 import { isAskThread } from "./ask";
 import { turnErrorText } from "./composer";
@@ -37,7 +38,21 @@ export interface TurnView {
   checklist?: Checklist | null;
   /** Each MCP tool call's progress messages, by item id (`item/mcpToolCall/progress`, DESKTOP §16 B11). */
   progress?: Record<string, string[]>;
+  advisor?: AdvisorEntry[];
+  advisorInterrupted?: boolean;
+  /** The advisor's hook runs that ended and did not start again: a preview that arrives late is not shown. */
+  advisorEnded?: string[];
 }
+
+/** One consult's answer, or its preview. Every Stop consult of a turn has the same hook run id. */
+export interface AdvisorEntry {
+  id: string;
+  startedAt?: bigint;
+  text: string;
+  complete: boolean;
+}
+
+const ADVISOR_FINDING = "Advisor finding about your task. Check it against the code; you may reject it.\n";
 
 /** The agent's to-do list for a turn: its steps with their status, and why it changed, if it said. */
 export interface Checklist {
@@ -124,6 +139,8 @@ export type Action =
   | { type: "reread"; thread: Thread }
   | { type: "select"; threadId: string | null }
   | { type: "notification"; notification: ServerNotification }
+  | { type: "advisorProgress"; progress: AdvisorProgress }
+  | { type: "advisorInterrupted"; threadId: string; turnId: string; interrupted: boolean }
   | { type: "serverRequest"; request: ServerRequest }
   | { type: "answered"; id: RequestId }
   | { type: "archived"; threadId: string }
@@ -175,7 +192,15 @@ export function mergedTurns(snapshot: TurnView[], known: TurnView[]): TurnView[]
       const longer = streamed?.type === "agentMessage" && item.type === "agentMessage" && streamed.text.length > item.text.length;
       return longer ? streamed : item;
     });
-    return { ...turn, items: [...items, ...before.items.filter((item) => !listed.has(item.id))], diff: turn.diff ?? before.diff, checklist: turn.checklist ?? before.checklist ?? null };
+    return {
+      ...turn,
+      items: [...items, ...before.items.filter((item) => !listed.has(item.id))],
+      diff: turn.diff ?? before.diff,
+      checklist: turn.checklist ?? before.checklist ?? null,
+      advisor: before.advisor?.filter((entry) => entry.complete || turn.status === "inProgress"),
+      advisorInterrupted: before.advisorInterrupted,
+      advisorEnded: before.advisorEnded,
+    };
   });
   const inSnapshot = new Set(snapshot.map((turn) => turn.id));
   return [...merged, ...known.filter((turn) => turn.status === "inProgress" && !inSnapshot.has(turn.id))];
@@ -276,6 +301,7 @@ function onNotification(state: WorkState, notification: ServerNotification): Wor
           error: turn.error,
           at: turn.completedAt ?? Math.floor(Date.now() / 1000),
           durationMs: turn.durationMs ?? existing.durationMs ?? null,
+          advisor: existing.advisor?.filter((entry) => entry.complete),
           // ragon's completion lists only some of the turn's items (the answer); every item streamed
           // during the turn stays, each one the completion names is updated in place, new ones last.
           items: turn.items.reduce((items, item) => upsertItem({ ...existing, items }, item).items, existing.items),
@@ -366,10 +392,25 @@ function onNotification(state: WorkState, notification: ServerNotification): Wor
     case "error":
       return onError(state, notification.params);
     case "hook/started": {
-      const { threadId, run } = notification.params;
-      return isAdvisorHook(run.statusMessage) ? { ...state, advisorRuns: { ...state.advisorRuns, [run.id]: threadId } } : state;
+      const { threadId, turnId, run } = notification.params;
+      if (!isAdvisorHook(run.statusMessage)) return state;
+      const started = withThread(state, threadId, (view) => view.activeTurnId !== null && view.activeTurnId === turnId
+        ? withTurn(view, turnId, (turn) => ({ ...turn, advisorEnded: turn.advisorEnded?.filter((id) => id !== run.id) })) : view);
+      return { ...started, advisorRuns: { ...started.advisorRuns, [run.id]: threadId } };
     }
     case "hook/completed": {
+      const { threadId, turnId, run } = notification.params;
+      const answer = run.entries.find((entry) => (entry.kind === "context" || entry.kind === "feedback") && entry.text.startsWith(ADVISOR_FINDING));
+      if (turnId && (answer || isAdvisorHook(run.statusMessage))) {
+        state = withThread(state, threadId, (view) => view.activeTurnId === turnId ? withTurn(view, turnId, (turn) => {
+          // Only this run's own preview goes; an answer an earlier run of the hook gave stays.
+          const advisor = turn.advisor?.filter((entry) => entry.id !== run.id || entry.complete) ?? [];
+          const text = answer?.text.slice(ADVISOR_FINDING.length).trim();
+          const repeated = advisor.some((entry) => entry.id === run.id && entry.startedAt === run.startedAt && entry.text === text);
+          if (text && !turn.advisorInterrupted && !repeated) advisor.push({ id: run.id, startedAt: run.startedAt, text, complete: true });
+          return { ...turn, advisor, advisorEnded: [...(turn.advisorEnded ?? []).filter((id) => id !== run.id), run.id] };
+        }) : view);
+      }
       // A hook's warning or error is said to the user (a snapshot hook that could not keep the
       // folder's Undo is the case that matters: a change then has no way back). Stop, feedback and
       // context entries are for the model, not the window.
@@ -524,6 +565,21 @@ export function reduce(state: WorkState, action: Action): WorkState {
       return { ...state, selected: action.threadId };
     case "notification":
       return onNotification(state, action.notification);
+    case "advisorProgress": {
+      const { threadId, turnId, runId, text } = action.progress;
+      if (!text.trim()) return state;
+      return withThread(state, threadId, (view) => view.activeTurnId === turnId ? withTurn(view, turnId, (turn) => {
+        if (turn.advisorInterrupted || turn.advisorEnded?.includes(runId)) return turn;
+        const advisor = turn.advisor?.filter((entry) => entry.id !== runId || entry.complete) ?? [];
+        return { ...turn, advisor: [...advisor, { id: runId, text, complete: false }] };
+      }) : view);
+    }
+    case "advisorInterrupted":
+      return withThread(state, action.threadId, (view) => view.activeTurnId === action.turnId ? withTurn(view, action.turnId, (turn) => ({
+        ...turn,
+        advisor: action.interrupted ? turn.advisor?.filter((entry) => entry.complete) : turn.advisor,
+        advisorInterrupted: action.interrupted,
+      })) : view);
     case "serverRequest":
       return {
         ...state,

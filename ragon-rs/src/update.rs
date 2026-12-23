@@ -696,7 +696,30 @@ fn run_night_migration(admin: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Where `update_release` looks for the release and what it trusts. Production is always
+/// [`ReleaseSource::github`]; the end-to-end tests in this file hand it a loopback server, a
+/// temporary install folder and their own signing key, so the real download, signature check
+/// and swap run without GitHub.
+struct ReleaseSource {
+    api: String,
+    install_dir: Option<PathBuf>,
+    extra_keys: Vec<[u8; 32]>,
+    offer_prerelease: bool,
+    /// The release this process counts as running; production passes its own build's.
+    running: Option<&'static str>,
+}
+
+impl ReleaseSource {
+    fn github() -> Self {
+        Self { api: api_base(), install_dir: None, extra_keys: Vec::new(), offer_prerelease: false, running: RAGON_VERSION }
+    }
+}
+
 async fn update_release() -> anyhow::Result<()> {
+    update_release_from(ReleaseSource::github()).await
+}
+
+async fn update_release_from(source: ReleaseSource) -> anyhow::Result<()> {
     let Some(target) = target() else {
         bail!(
             "`ragon update` has no release builds for {} on {}; releases carry Linux, macOS and Windows builds",
@@ -704,9 +727,15 @@ async fn update_release() -> anyhow::Result<()> {
             std::env::consts::OS
         );
     };
+    let installed_node = || {
+        source.install_dir.is_none().then(crate::node_update::installed).flatten()
+    };
+    let installed_mac = || {
+        source.install_dir.is_none().then(crate::mac_node_update::installed).flatten()
+    };
     // On a Windows node, `ragon` in a new shell is the node's own copy (C:\Ragon\bin is on the
     // machine PATH); it must not update itself, so it stops before anything is downloaded.
-    if let Some(node) = crate::node_update::installed() {
+    if let Some(node) = installed_node() {
         crate::node_update::refuse_node_own(&std::env::current_exe()?, &node)?;
         // A job running on the node would make the swap refuse after the whole release (engine
         // included) was downloaded and staged; ask first. The swap asks again before it stops.
@@ -714,7 +743,7 @@ async fn update_release() -> anyhow::Result<()> {
     }
     // A Mac node's daemon runs its own root-owned copy of ragon: that one must not update itself
     // either, and a busy node is refused before the release is downloaded.
-    if let Some(mac) = crate::mac_node_update::installed() {
+    if let Some(mac) = installed_mac() {
         crate::mac_node_update::refuse_node_own(&std::env::current_exe()?, &mac)?;
         crate::mac_node_update::refuse_busy_node(&mac)?;
     }
@@ -722,17 +751,24 @@ async fn update_release() -> anyhow::Result<()> {
         .ok()
         .filter(|repo| !repo.is_empty())
         .unwrap_or_else(|| RELEASE_REPO.to_string());
-    let token = github_token(&repo);
-    let client = reqwest::Client::builder()
+    let token = if source.install_dir.is_none() {
+        github_token(&repo)
+    } else {
+        None
+    };
+    let mut client = reqwest::Client::builder()
         .user_agent(format!("ragon/{}", RAGON_VERSION.unwrap_or("source")))
-        .connect_timeout(Duration::from_secs(15))
-        .build()?;
+        .connect_timeout(Duration::from_secs(15));
+    if source.install_dir.is_some() {
+        client = client.no_proxy().timeout(Duration::from_secs(15));
+    }
+    let client = client.build()?;
     let authorized = |url: &str, request: reqwest::RequestBuilder| match &token {
         Some(token) if sends_token(url) => request.bearer_auth(token),
         _ => request,
     };
 
-    let latest_url = format!("{}repos/{repo}/releases/latest", api_base());
+    let latest_url = format!("{}repos/{repo}/releases/latest", source.api);
     let response = authorized(
         &latest_url,
         client
@@ -751,7 +787,7 @@ async fn update_release() -> anyhow::Result<()> {
     }
     let release: serde_json::Value = response.error_for_status()?.json().await?;
     let tag = release["tag_name"].as_str().unwrap_or_default();
-    if !offered_as_update(&release) {
+    if !source.offer_prerelease && !offered_as_update(&release) {
         bail!(
             "GitHub named {tag} as the latest release of {repo}, but it is a draft or a \
              pre-release; pre-releases are never offered as updates (install one by hand with \
@@ -760,7 +796,10 @@ async fn update_release() -> anyhow::Result<()> {
     }
     let latest = tag.trim_start_matches('v');
 
-    let exe = std::env::current_exe()?.canonicalize()?;
+    let exe = match &source.install_dir {
+        Some(dir) => dir.canonicalize()?.join("ragon"),
+        None => std::env::current_exe()?.canonicalize()?,
+    };
     let install_dir = exe
         .parent()
         .context("the running executable has no parent directory")?;
@@ -775,10 +814,10 @@ async fn update_release() -> anyhow::Result<()> {
     // Only one that is older than the release: an rc installed with -Version is not moved back.
     // Or one on the release that lacks the release's sidecars (left so by the updater from before
     // them): it is updated to its own tag, which adds the signed archive.
-    let node = crate::node_update::installed().filter(|node| node_due(node, tag));
+    let node = installed_node().filter(|node| node_due(node, tag));
     // A Mac node (install.sh --role node), older than the release: its engine and the daemon's
     // ragon move with the client.
-    let mac = crate::mac_node_update::installed().filter(|mac| mac_node_older(mac, tag));
+    let mac = installed_mac().filter(|mac| mac_node_older(mac, tag));
     let has_node = |node: &Option<crate::node_update::NodeInstall>| node.is_some() || mac.is_some();
 
     let runner_missing = runner_missing_beside(install_dir);
@@ -788,7 +827,7 @@ async fn update_release() -> anyhow::Result<()> {
     // earlier) is current but has no plugin mirror: the next `ragon update` adds it.
     let mirror_missing = plugin_mirror_missing_beside(install_dir);
     let sibling_missing = any_binary_sibling_missing_beside(install_dir) || mirror_missing;
-    let version_decision = decide(RAGON_VERSION, latest);
+    let version_decision = decide(source.running, latest);
     if should_short_circuit_before_manifest(
         &version_decision,
         sibling_missing,
@@ -810,7 +849,7 @@ async fn update_release() -> anyhow::Result<()> {
             false
         }
         Decision::Install => {
-            match RAGON_VERSION {
+            match source.running {
                 Some(current) => println!("⬆️  Updating Ragon {current} → {latest}"),
                 None => println!("⬆️  This ragon was built from source; installing release {latest}"),
             }
@@ -846,7 +885,8 @@ async fn update_release() -> anyhow::Result<()> {
         }
     };
 
-    let trusted = release_signature::trusted_keys()?;
+    let mut trusted = release_signature::trusted_keys()?;
+    trusted.extend(source.extra_keys.iter().copied());
     let (all_sums, sums, signed_sums) =
         verify_target_manifests(&assets, &download, tag, &sums_asset, &target, &trusted, true)
             .await?;
@@ -913,7 +953,10 @@ async fn update_release() -> anyhow::Result<()> {
     // The desktop app, downloaded and checked against the signed SHA256SUMS with everything else,
     // before anything is replaced. Written here, not by a browser: no quarantine mark, no Mark of
     // the Web.
-    let work = std::env::temp_dir().join(format!("ragon-update-{}", std::process::id()));
+    let work = match &source.install_dir {
+        Some(dir) => dir.join(".update-work"),
+        None => std::env::temp_dir().join(format!("ragon-update-{}", std::process::id())),
+    };
     let mut staged_app: Option<(PathBuf, PathBuf, AppRecord)> = None;
     if let Some((record_file, record)) = app {
         let asset = desktop_app_asset(assets.keys().copied(), std::env::consts::OS, std::env::consts::ARCH);
@@ -1024,7 +1067,7 @@ async fn update_release() -> anyhow::Result<()> {
         return node_result;
     }
     if let Err(error) = install_binaries_async(
-        install_dir, &exe_name, latest, RAGON_VERSION, binaries,
+        install_dir, &exe_name, latest, source.running, binaries,
     )
     .await
     {
@@ -3865,3 +3908,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "update_e2e.rs"]
+mod e2e;

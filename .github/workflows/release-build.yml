@@ -506,8 +506,8 @@ jobs:
           RAGON_REAL_E2E=1 xvfb-run -a npx playwright test -c e2e/playwright.config.ts 'real-(?!gate-approval\.).*\.e2e\.ts$' 2>&1 | tee e2e-real.log
           # The approval specs have their own step and count, below.
           # Every other spec of the real-*.e2e.ts files ran: a skip or a missing spec is a spec that guarded nothing.
-          # real-command-review.e2e.ts has its own opt-in and is not part of the count.
-          expected=$(find e2e -name 'real-*.e2e.ts' ! -name 'real-command-review.e2e.ts' ! -name 'real-gate-approval.e2e.ts' -exec cat {} + | grep -cE '^[[:space:]]*test\(')
+          # real-command-review.e2e.ts and real-node.e2e.ts have their own opt-in and are not part of the count.
+          expected=$(find e2e -name 'real-*.e2e.ts' ! -name 'real-command-review.e2e.ts' ! -name 'real-gate-approval.e2e.ts' ! -name 'real-node.e2e.ts' -exec cat {} + | grep -cE '^[[:space:]]*test\(')
           grep -Eq "^ +$expected passed([[:space:]]|$)" e2e-real.log || { echo "the packaged-app specs did not all pass"; exit 1; }
           if grep -Eq '^ +[0-9]+ (skipped|failed)' e2e-real.log; then echo "packaged-app specs skipped or failed"; exit 1; fi
       # Tracker #292: shellApprovalDeny is off by default. Run both switch states, the actual
@@ -904,6 +904,14 @@ jobs:
             CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target-standalone" \
               ~/.cargo/bin/cargo test --release --manifest-path "$src/$crate/Cargo.toml"
           done
+      - name: Test Night Shift CLI against the Rust automation store
+        run: |
+          src="$HOME/.cache/dreamference/ragon-codex/src/codex-rs/ragon"
+          export CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target-standalone"
+          ~/.cargo/bin/cargo build --release --manifest-path "$src/automations/Cargo.toml" --example night_cli_probe
+          export RAGON_NIGHT_CLI_PROBE="$CARGO_TARGET_DIR/release/examples/night_cli_probe"
+          test -x "$RAGON_NIGHT_CLI_PROBE"
+          RAGON_RELEASE_GATE=1 python -m pytest -q -rs tests/test_night_cli_real.py
       # Audit row 155: the desk PATH reaches a sandboxed shell. Without RAGON_SANDBOX_TEST the test above
       # returns ok having run nothing; here it runs against the ragon this job built, and the release
       # gate turns a missing binary or python3 into a failure.
@@ -953,17 +961,17 @@ jobs:
           CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target" \
           CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \
             ~/.cargo/bin/cargo test --release -p ragon-launcher --test sandbox_workspace_write -- --nocapture
-      # The four leaf crates no workspace member depends on: they inherit the Codex workspace's
-      # package settings, so they build only as members of it. The build and the steps above are
+      # Leaf crates no workspace member depends on. Some inherit the Codex workspace's
+      # package settings and build only as members of it. The build and the steps above are
       # done, so this step lists them as members of the export's workspace (the lockfile may gain
       # their entries; no later step reads it) and tests them there.
       - name: Test the leaf ragon-rs crates
         run: |
           cd "$HOME/.cache/dreamference/ragon-codex/src/codex-rs"
-          sed -i 's|^members = \[|members = [\n    "ragon/image-search",\n    "ragon/names",\n    "ragon/profile",\n    "ragon/search-service",|' Cargo.toml
+          sed -i 's|^members = \[|members = [\n    "ragon/image-search",\n    "ragon/names",\n    "ragon/profile",\n    "ragon/search-service",\n    "ragon/watchdog",|' Cargo.toml
           CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target" \
           CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \
-            ~/.cargo/bin/cargo test --release -p ragon-image-search -p ragon-names -p ragon-profile -p ragon-search-service
+            ~/.cargo/bin/cargo test --release -p ragon-image-search -p ragon-names -p ragon-profile -p ragon-search-service -p ragon-primary-watchdog
       - name: Check the documented commands against the built launcher
         run: |
           launcher="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
@@ -1099,6 +1107,32 @@ jobs:
         run: |
           export RAGON_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
           python -m pytest tests/test_sandbox_binary.py -q -rs
+
+      # The shipped web pages in a real Chromium against the real router and accounts service
+      # (ragon-rs/web/tests/browser_real.rs). Gated by RAGON_BROWSER_TESTS, which is set here and
+      # nowhere else; the other jobs skip these tests.
+      - name: Test the web pages in a real browser (shipped TypeScript builders)
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/pw-browsers
+        run: |
+          npm install --prefix "$RUNNER_TEMP/pw" playwright@1.63.0 typescript@5
+          pip install pytest
+          "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install --with-deps chromium
+          cd "$HOME/.cache/dreamference/ragon-codex/src/codex-rs"
+          RAGON_BROWSER_TESTS=1 RAGON_PLAYWRIGHT_DIR="$RUNNER_TEMP/pw" RAGON_PYTHON="$(command -v python)" \
+          RAGON_REPO_ROOT="$GITHUB_WORKSPACE" \
+          CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target" \
+          CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \
+            ~/.cargo/bin/cargo test --release -p ragon-web-server --test browser_real -- --test-threads=1
+      # Settings in a real browser against the ragon this job just built (tests/test_settings_page_browser.py).
+      # RAGON_E2E_REQUIRE=1 makes a missing gate a failure, so this cannot go green unrun.
+      - name: Test Settings in a real browser
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/pw-browsers
+        run: |
+          bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
+          RAGON_E2E_RAGON="$bin/ragon" RAGON_E2E_PLAYWRIGHT_DIR="$RUNNER_TEMP/pw" RAGON_E2E_REQUIRE=1 \
+            python -m pytest tests/test_settings_page_browser.py -q -p no:cacheprovider
       - name: Package
         run: |
           bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"

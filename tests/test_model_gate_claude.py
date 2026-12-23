@@ -329,8 +329,8 @@ def test_the_conversation_reaches_the_engine_in_its_own_shape(gate):
                 },
             ],
         },
-        {"role": "tool", "tool_call_id": "toolu_b", "content": "Error: gone"},
         {"role": "tool", "tool_call_id": "toolu_a", "content": "4 C"},
+        {"role": "tool", "tool_call_id": "toolu_b", "content": "Error: gone"},
         {"role": "user", "content": "So?"},
         {"role": "system", "content": "Be brief."},
     ]
@@ -338,12 +338,51 @@ def test_the_conversation_reaches_the_engine_in_its_own_shape(gate):
 
 
 def test_a_trailing_assistant_turn_is_asked_to_be_continued(gate):
+    gate.engine.server.owner = "sglang"
     turns = [*ASK["messages"], {"role": "assistant", "content": "The answer is"}]
     asked, compat = gate.sent(messages=turns)
     assert asked["continue_final_message"] is True
     assert compat == "mapped=prefill"
     turns[-1] = {"role": "assistant", "content": "The answer is "}
     assert "trailing whitespace" in gate.refused(messages=turns)
+
+
+def test_a_started_answer_is_not_called_continued_on_ragon_serve(gate):
+    # ragon-serve reads no `continue_final_message`: its model sees one more user message.
+    assert gate.engine.server.owner == "ragon-engine"
+    turns = [{"role": "user", "content": "Give JSON"}, {"role": "assistant", "content": "{"}]
+    asked, compat = gate.sent(messages=turns)
+    assert asked["messages"] == turns
+    assert compat == "ignored=prefill"
+
+
+@pytest.mark.parametrize("order", [(0, 1, 2), (2, 0, 1), (2, 1, 0)])
+def test_tool_results_in_any_order_reach_the_engine_in_the_order_of_the_calls(gate, order):
+    cities = [("toolu_z", "Oslo", "4 C"), ("toolu_a", "Rome", "30 C"), ("toolu_m", "Bonn", "9 C")]
+    calls = [
+        {"type": "tool_use", "id": call, "name": "get_weather", "input": {"city": city}}
+        for call, city, _ in cities
+    ]
+    results = [
+        {"type": "tool_result", "tool_use_id": call, "content": degrees}
+        for call, _, degrees in (cities[place] for place in order)
+    ]
+    # Text between the results stays behind them, as before.
+    results.insert(1, {"type": "text", "text": "Which is warmest?"})
+    asked, _ = gate.sent(
+        messages=[
+            *ASK["messages"],
+            {"role": "assistant", "content": calls},
+            {"role": "user", "content": results},
+        ]
+    )
+    assert asked["messages"][2:] == [
+        *(
+            {"role": "tool", "tool_call_id": call, "content": degrees}
+            for call, _, degrees in cities
+        ),
+        {"role": "user", "content": "Which is warmest?"},
+    ]
 
 
 def test_sampling_and_the_output_format_reach_the_engine(gate):
@@ -537,6 +576,18 @@ def test_every_claude_name_and_node_alias_is_served_by_the_node_model(gate, name
     assert (status, body["model"], headers["ragon-served-model"]) == (200, MODEL, MODEL)
     assert headers["ragon-compat"] == "mapped=model"
     assert gate.engine.generated[-1]["model"] == MODEL
+
+
+@pytest.mark.parametrize("name", ["模型+x", "base+é", "a:b\r\nset-cookie: x=1", "a+b\n", "a+\x7f"])
+def test_a_name_no_header_can_carry_is_not_found(gate, name):
+    before = len(gate.engine.generated)
+    status, headers, body = gate.ask(model=name)
+    assert (status, body["error"]) == (
+        404,
+        {"type": "not_found_error", "message": f"model: {name}"},
+    )
+    assert "ragon-served-model" not in headers and "set-cookie" not in headers
+    assert len(gate.engine.generated) == before
 
 
 def test_an_unknown_name_is_not_found(gate):

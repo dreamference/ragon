@@ -62,6 +62,10 @@ CLAUDE_SHORT_NAMES: Final[tuple[str, ...]] = ("fable", "haiku", "mythos", "opus"
 # The suffix a Claude client puts on a name to ask for the longer context.
 LONG_CONTEXT: Final[str] = "[1m]"
 ADAPTER_MARKS: Final[str] = "+:"
+# Who ragon-serve's model list says owns its model. It reads no `continue_final_message`: a trailing
+# assistant turn reaches its model as one more user message.
+RAGON_SERVE_OWNER: Final[str] = "ragon-engine"
+PREFILL: Final[str] = "prefill"
 
 ROLE_USER: Final[str] = "user"
 ROLE_ASSISTANT: Final[str] = "assistant"
@@ -275,8 +279,22 @@ class ModelGateClaude:
         return found
 
     @classmethod
+    def continues(cls, listed: object) -> bool:
+        """Whether the engine with this model list continues a trailing assistant turn."""
+        rows = listed.get("data") if isinstance(listed, dict) else None
+        return not any(
+            isinstance(row, dict) and row.get("owned_by") == RAGON_SERVE_OWNER for row in rows or ()
+        )
+
+    @classmethod
     def to_chat(
-        cls, record: dict[str, Any], version: str, served: dict[str, str], notes: ClaudeNotes
+        cls,
+        record: dict[str, Any],
+        version: str,
+        served: dict[str, str],
+        notes: ClaudeNotes,
+        *,
+        continues: bool = True,
     ) -> dict[str, Any]:
         """The engine's chat request for a Messages request.
 
@@ -285,6 +303,7 @@ class ModelGateClaude:
             version: The API version it is validated under.
             served: The served id each name of the node stands for, the default model first.
             notes: Takes what is ignored or mapped.
+            continues: Whether the engine continues a trailing assistant turn (`continues()`).
 
         Returns:
             dict[str, Any]: The body for `/v1/chat/completions`.
@@ -310,7 +329,7 @@ class ModelGateClaude:
         if chat["messages"][-1]["role"] == ROLE_ASSISTANT:
             # The API continues a trailing assistant turn; an engine without the switch starts a new one.
             chat["continue_final_message"] = True
-            notes.map("prefill")
+            notes.add("mapped" if continues else "ignored", PREFILL)
         chat |= cls.sampling(record, version)
         chat |= cls.output_format(record.get("output_config"), notes)
         return chat | cls.tools(record, notes)
@@ -332,14 +351,16 @@ class ModelGateClaude:
     def served_model(cls, name: str, served: dict[str, str]) -> str | None:
         """The served id a name stands for (§3.4); None for an unknown name.
 
-        A name with an adapter's separator goes on as it is: the adapter rules decide on it.
+        A name with an adapter's separator goes on as it is: the adapter rules decide on it. It is
+        also said in an answer header, so one a header cannot carry is no name of this node.
         """
         if name in served:
             return served[name]
         plain = name.removesuffix(LONG_CONTEXT)
         if served and (plain.startswith(CLAUDE_PREFIX) or plain in CLAUDE_SHORT_NAMES):
             return next(iter(served.values()))
-        return name if any(mark in name for mark in ADAPTER_MARKS) else None
+        fits = name.isascii() and name.isprintable()
+        return name if fits and any(mark in name for mark in ADAPTER_MARKS) else None
 
     @classmethod
     def max_tokens(cls, record: dict[str, Any]) -> int:
@@ -615,12 +636,17 @@ class ModelGateClaude:
     def user_turn(
         cls, blocks: list[dict[str, Any]], where: str, calls: list[str], notes: ClaudeNotes
     ) -> list[dict[str, Any]]:
-        """A user turn: its tool results as tool messages, then the rest as one user message."""
+        """A user turn: its tool results as tool messages, then the rest as one user message.
+
+        The client may send the results in any order. They go on in the order of the calls, since an
+        engine's chat template may write no ids and leave the model only the order to go by.
+        """
         out: list[dict[str, Any]] = []
         for block in blocks:
             if block["type"] == TOOL_RESULT:
                 out.append(cls.tool_message(block, where, notes))
         cls.check_answered(calls, [message["tool_call_id"] for message in out], where)
+        out.sort(key=lambda message: calls.index(message["tool_call_id"]))
         rest = [block for block in blocks if block["type"] != TOOL_RESULT]
         content = cls.content(cls.parts(rest, where, notes))
         return [*out, {"role": ROLE_USER, "content": content}] if content else out
