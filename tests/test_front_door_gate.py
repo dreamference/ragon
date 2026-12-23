@@ -98,7 +98,9 @@ class Engine:
                     text = f"sglang:num_running_reqs {engine.load}\nragon:batch {engine.cap}\n"
                     self.reply(200, text.encode(), "text/plain")
                 else:
-                    self.reply(404, b"{}")
+                    # As the real engine answers a route it does not have.
+                    error = {"message": f"no route for GET {self.path}", "type": "not_found"}
+                    self.reply(404, json.dumps({"error": error}).encode())
 
             def do_POST(self):
                 engine.heads.append((self.raw_requestline + bytes(self.headers)).decode("latin-1"))

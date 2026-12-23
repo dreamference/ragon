@@ -25,6 +25,7 @@ from dreamference.accounts import AccountsService, AccountsStore
 from dreamference.node.cluster_name import ClusterName
 from dreamference.node.cluster_tls import ClusterTls
 from dreamference.node.node_certificate import NodeCertificate
+from dreamference.vllm_server.model_gate_compat import ModelGateCompat
 from dreamference.vllm_server.model_gate_placement import SETTINGS_FILE
 from tests.test_cluster_certificates import (  # noqa: F401 - fixtures
     NODE,
@@ -304,6 +305,20 @@ def test_a_node_whose_stop_reports_a_failure_is_started_again(rig):
         assert box.process.poll() is None and box.is_open(box.link)
 
 
+def test_an_answer_that_comes_while_the_stop_command_still_returns_is_no_output_of_the_dead_node(
+    rig,
+):
+    for node in rig.data["nodes"].values():
+        node["stop"] = [
+            sys.executable,
+            "-c",
+            f"{CONTROL}; import time; time.sleep(8)",
+            node["stop"][-1],
+        ]
+    code, (row,), said = rig.run("node-dies-before-the-first-token")
+    assert (code, row["result"]) == (suite.GOOD, "pass"), said
+
+
 def test_a_retry_shows_nothing_when_the_answer_began_before_the_node_died(rig):
     rig.data["slow_prompt_words"] = 1
     code, (row,), said = rig.run("node-dies-before-the-first-token")
@@ -330,8 +345,8 @@ class NoCluster:
         ("queue-position", suite.NotAsAskedError("position 7"), "fail"),
         ("queue-position", ConnectionResetError(), "fail"),
         ("queue-position", None, "unexpected-pass"),
-        ("user-cap", suite.MissingError("gone"), "fail"),
-        ("user-cap", None, "pass"),
+        ("node-dies-in-the-answer", suite.MissingError("gone"), "fail"),
+        ("node-dies-in-the-answer", None, "pass"),
     ],
 )
 def test_only_a_missing_feature_with_an_issue_fails_as_expected(monkeypatch, name, raised, result):
@@ -381,6 +396,16 @@ class Told(suite.Suite):
         pass
 
 
+def no_route(path=suite.QUEUE):
+    """What the engine behind the door says to a route nobody has."""
+    return (404, {"error": {"message": f"no route for GET {path}", "type": "not_found"}})
+
+
+def unknown_url(path=suite.QUEUE):
+    """What the door's gate says to a route it knows it has not."""
+    return (404, ModelGateCompat.unknown_url(path))
+
+
 def places(*positions):
     return [(200, {"position": position}) for position in positions]
 
@@ -392,8 +417,13 @@ def places(*positions):
         (places(1, 1, 1, None, 1, None), "fail"),  # the same for everybody who waits
         (places(1, 2, 1, None, 2, None), "fail"),  # it does not move up
         (places(1, 2, 1, 1, 1, None), "fail"),  # one that runs still has a position
-        ([(404, {"error": {"code": "not_found"}})], "expected-fail"),
-        ([(404, None)], "expected-fail"),
+        ([no_route()], "expected-fail"),
+        ([unknown_url()], "expected-fail"),
+        ([no_route("/ragon/v1/another")], "fail"),
+        ([unknown_url("/ragon/v1/another")], "fail"),
+        ([(404, {"error": {"code": "session_not_found"}})], "fail"),
+        ([(404, {"error": {"code": "not_found"}})], "fail"),
+        ([(404, None)], "fail"),
         ([(404, {"error": {"code": "no_queue"}})], "fail"),
         ([(500, None)], "fail"),
         ([(401, {"error": {"code": "invalid_api_key"}})], "fail"),
@@ -404,16 +434,65 @@ def test_only_a_position_that_moves_counts_and_only_a_missing_route_is_expected(
     assert suite.run_scenario(Told(*answers), "queue-position")["result"] == result
 
 
-def test_a_request_that_the_door_does_not_know_as_waiting_does_not_wait():
-    class Silent(Waiting):
-        status, heard, ended = 0, threading.Event(), threading.Event()
+class Silent(Waiting):
+    """A request whose answer has no head yet."""
 
-    Silent.heard.wait = lambda _: False
+    status, heard, ended = 0, threading.Event(), threading.Event()
+
+
+def test_a_request_that_the_door_does_not_know_as_waiting_does_not_wait(monkeypatch):
+    monkeypatch.setattr(Silent.heard, "wait", lambda _: False)
     held = [type("Held", (), {"heard_s": 0.1})]
-    for answer in (*places(1), (404, None)):
-        suite.Suite.must_wait(Told(answer), Silent(), held, "all is full")
+    assert suite.Suite.must_wait(Told(*places(1)), Silent(), held, "all is full") is True
+    assert suite.Suite.must_wait(Told(no_route()), Silent(), held, "all is full") is False
     with pytest.raises(suite.NotAsAskedError, match="does not wait although all is full"):
         suite.Suite.must_wait(Told(*places(None)), Silent(), held, "all is full")
+    with pytest.raises(suite.NotAsAskedError, match="status 404"):
+        lost = (404, {"error": {"code": "session_not_found"}})
+        suite.Suite.must_wait(Told(lost), Silent(), held, "all is full")
+
+
+class Late(Told):
+    """A door without the route, where the one request too many only has a late head."""
+
+    must_wait = suite.Suite.must_wait
+
+    def __init__(self):
+        super().__init__(no_route())
+        self.cluster = type("Cluster", (), {"user_cap": 1, "keys": ["a", "b"]})
+
+    @contextlib.contextmanager
+    def full(self):
+        yield [self.holder()], self.excess()
+
+    def hold(self, key):
+        self.held_before = getattr(self, "held_before", 0) + 1
+        return self.holder() if self.held_before == 1 else self.excess()
+
+    def send(self, *_):
+        other = Waiting()
+        other.completed, other.ended = True, threading.Event()
+        other.ended.set()
+        return other
+
+    @staticmethod
+    def holder():
+        held = Waiting()
+        held.heard_s, held.ended = 0.1, threading.Event()
+        return held
+
+    @staticmethod
+    def excess():
+        late = Silent()
+        late.heard = threading.Event()
+        late.heard.wait = lambda _: False
+        return late
+
+
+@pytest.mark.parametrize("name", ["queue-when-all-seats-are-taken", "user-cap"])
+def test_late_headers_alone_do_not_show_that_a_request_waited(name):
+    row = suite.run_scenario(Late(), name)
+    assert (row["result"], row.get("issue")) == ("expected-fail", 1112), row
 
 
 @pytest.mark.parametrize(

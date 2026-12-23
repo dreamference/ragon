@@ -66,8 +66,19 @@ OK: Final[int] = 200
 NOT_FOUND: Final[int] = 404
 # What a node that takes the primary only says to a client; 0 is no connection.
 REFUSED: Final[tuple[int, ...]] = (0, 401, 403, NOT_FOUND)
-# A primary that has the queue's route and no nodes.
-NO_QUEUE: Final[str] = "no_queue"
+# What is said to a route nobody has: by the engine behind the door, and by the door's gate. Every
+# other 404 is a fault, such as that of a queue route that does not find the request.
+NO_ROUTE: Final[tuple[dict[str, Any], ...]] = (
+    {"error": {"message": f"no route for GET {QUEUE}", "type": "not_found"}},
+    {
+        "error": {
+            "message": f"Unknown path {QUEUE}",
+            "type": "invalid_request_error",
+            "param": None,
+            "code": "unknown_url",
+        }
+    },
+)
 # How long a request that must wait is watched: this, or this many times what the slowest of the
 # same requests with a seat took to say anything.
 WATCH_S: Final[float] = 3.0
@@ -413,11 +424,15 @@ class Suite:
         self.until("an answer on every seat", lambda: all(t.began.is_set() for t in held))
         yield held, self.hold(keys[-1])
 
-    def must_wait(self, turn: Turn, held: Sequence[Turn], why: str) -> None:
+    def must_wait(self, turn: Turn, held: Sequence[Turn], why: str) -> bool:
         """Watches a request that must not be answered yet.
 
         A slow answer is not a wait: the same requests with a seat show how long an answer takes to
-        begin, and a door that tells the place in the queue must know the request.
+        begin, and the door must give the request a place in the queue.
+
+        Returns:
+            True when the door says that the request waits; False when the door has no route for the
+            place, so that nothing shows a wait (`proven` says so at the scenario's end).
         """
         if turn.heard.wait(max(WATCH_S, SLOWER * max(one.heard_s for one in held))):
             if turn.status == OK:
@@ -425,9 +440,26 @@ class Suite:
             self.until("the end of a refused request", turn.ended.is_set)
         if turn.ended.is_set():
             raise NotAsAskedError(f"a request was refused at once although it may wait: {turn}")
-        status, said = self.get(QUEUE, turn.key, turn.session)
-        if status == OK and not (isinstance(said, dict) and said.get(POSITION)):
+        try:
+            place = self.position(turn)
+        except MissingError:
+            return False
+        if not place:
             raise NotAsAskedError(f"the door says that a request does not wait although {why}")
+        return True
+
+    @staticmethod
+    def proven(waited: bool) -> None:
+        """Ends a scenario whose other checks passed.
+
+        Raises:
+            MissingError: When nothing showed that the request waited.
+        """
+        if not waited:
+            raise MissingError(
+                "not shown: late headers alone do not show a wait, and the door has no route for "
+                "the place in the queue"
+            )
 
     @staticmethod
     def still_held(held: Sequence[Turn]) -> None:
@@ -444,10 +476,12 @@ class Suite:
         before = self.settled()
         turn = self.send(self.cluster.keys[0], f"{prompt}\n{SHORT}", SHORT_TOKENS, session)
         time.sleep(KILL_AFTER_S)
+        # Asked before the stop: while the stop command still returns, another node may answer.
+        began = turn.began.is_set()
         with self.killed(home):
-            began = turn.began.is_set()
             self.until("the end of the answer", turn.ended.is_set)
-            if began:
+            # Cut after its first token: that token was of the node that died, so no retry is due.
+            if began or (turn.began.is_set() and turn.told == CUT_CODE):
                 raise NotAsAskedError(
                     "not shown: the answer began first; raise `slow_prompt_words`"
                 )
@@ -483,10 +517,11 @@ class Suite:
     def queue_when_all_seats_are_taken(self) -> None:
         """R28: one more request waits and is answered when a seat is free."""
         with self.full() as (held, more):
-            self.must_wait(more, held, "all seats were taken")
+            waited = self.must_wait(more, held, "all seats were taken")
             self.still_held(held)
             held[0].leave()
             self.until("an answer once a seat is free", more.began.is_set)
+        self.proven(waited)
 
     def queue_position(self) -> None:
         """R28: each user who waits sees the position in the queue, and it moves up."""
@@ -507,25 +542,22 @@ class Suite:
             self.has_position(second, None)
 
     def has_position(self, turn: Turn, position: int | None) -> None:
-        """Asks for a request's position as its client does.
+        """Checks the position the door gives a request."""
+        if (told := self.position(turn)) != position:
+            raise NotAsAskedError(f"a request has position {told}, not {position}")
+
+    def position(self, turn: Turn) -> object:
+        """Asks for a request's position as its client does; None for one that does not wait.
 
         Raises:
-            MissingError: When the door does not know the route; any other error is a fault.
+            MissingError: When nothing has the route; any other error is a fault.
         """
         status, said = self.get(QUEUE, turn.key, turn.session)
-        said = said if isinstance(said, dict) else {}
-        if status == NOT_FOUND and self.error_code(said) != NO_QUEUE:
+        if status == NOT_FOUND and said in NO_ROUTE:
             raise MissingError(f"the door tells no position (status {status})")
-        if status != OK or POSITION not in said:
+        if status != OK or not isinstance(said, dict) or POSITION not in said:
             raise NotAsAskedError(f"the door was asked for a position: status {status}")
-        if said[POSITION] != position:
-            raise NotAsAskedError(f"a request has position {said[POSITION]}, not {position}")
-
-    @staticmethod
-    def error_code(said: dict[str, Any]) -> str:
-        """The code of an error answer."""
-        error = said.get("error")
-        return str(error.get("code")) if isinstance(error, dict) else ""
+        return said[POSITION]
 
     def user_cap(self) -> None:
         """R26: a user's session over the cap waits, and nobody else does."""
@@ -533,7 +565,7 @@ class Suite:
         held = [self.hold(first) for _ in range(self.cluster.user_cap)]
         self.until("the user's answers", lambda: all(turn.began.is_set() for turn in held))
         more = self.hold(first)
-        self.must_wait(more, held, "its user was at the cap")
+        waited = self.must_wait(more, held, "its user was at the cap")
         other = self.send(second, SHORT, SHORT_TOKENS, self.name())
         self.until("the other user's answer", other.ended.is_set)
         if not other.completed:
@@ -543,6 +575,7 @@ class Suite:
             raise NotAsAskedError("a request ran although its user was at the cap")
         held[0].leave()
         self.until("an answer once the user is below the cap", more.began.is_set)
+        self.proven(waited)
 
     def node_takes_the_primary_only(self) -> None:
         """R35, R36: a client with a good key gets nothing from a node itself."""
@@ -602,7 +635,12 @@ SCENARIOS: Final[dict[str, Callable[[Suite], None]]] = {
     "node-takes-the-primary-only": Suite.node_takes_the_primary_only,
 }
 # What a scenario waits for (dreamference/ragon-tracker). Only `MissingError` counts as expected.
-OPEN_ISSUES: Final[dict[str, int]] = {"queue-position": 1112, "node-takes-the-primary-only": 1118}
+OPEN_ISSUES: Final[dict[str, int]] = {
+    "queue-when-all-seats-are-taken": 1112,
+    "queue-position": 1112,
+    "user-cap": 1112,
+    "node-takes-the-primary-only": 1118,
+}
 
 
 def run_scenario(suite: Suite, name: str) -> dict[str, Any]:
