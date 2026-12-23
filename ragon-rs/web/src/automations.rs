@@ -1015,6 +1015,13 @@ fn fetch_owner_views(pairing: &VerifiedPairing) -> Result<Vec<Value>, OwnerFetch
         }
     };
 
+    // A node of the cluster accepts only the link: it runs no automation, so it has none to list.
+    if reply.status == 403
+        && serde_json::from_slice::<Value>(&reply.body)
+            .is_ok_and(|body| body.pointer("/error/code").and_then(Value::as_str) == Some(crate::primary_only::PRIMARY_ONLY_CODE))
+    {
+        return Ok(Vec::new());
+    }
     if reply.status != 200 {
         return Err(OwnerFetchError::Failed(api_error(
             502,

@@ -106,13 +106,23 @@ class ForgeBind:
     def advertised_addresses(cls) -> list[str]:
         """Return the LAN addresses the forge listens on now: none while the node is not advertised.
 
+        A read-only mirror on a node that accepts only its primary listens on loopback too: its
+        repositories arrive by its own pull, so no other machine needs the port. A forge of record
+        stays on the LAN wherever it runs: git goes directly to its machine (FrontDoor OP35).
+
         Returns:
             list[str]: `lan_addresses()` once `node enable` has run and `node disable` has not,
             else an empty list (loopback only).
         """
+        from dreamference.forge.forge_settings import ROLE_MIRROR, ForgeSettings
+        from dreamference.node.node_primary_only import NodePrimaryOnly
         from dreamference.node.node_settings import NodeSettings
 
-        return cls.lan_addresses() if NodeSettings.advertised() else []
+        if not NodeSettings.advertised():
+            return []
+        if ForgeSettings.role() == ROLE_MIRROR and NodePrimaryOnly.on():
+            return []
+        return cls.lan_addresses()
 
     @classmethod
     def publish_arguments(

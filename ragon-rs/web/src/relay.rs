@@ -364,9 +364,16 @@ pub async fn run_tab_held(
     };
     let mut check_device = tokio::time::interval(Duration::from_secs(30));
     check_device.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    // A machine that becomes a node of a cluster closes its open tabs too (primary_only.rs).
+    let mut check_role = tokio::time::interval(Duration::from_secs(5));
+    check_role.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut session_ended = false;
     loop {
         let frame = tokio::select! {
+            _ = check_role.tick() => {
+                if tab.server.primary.closed().is_some() { break; }
+                continue;
+            }
             _ = &mut writer_closed => break,
             _ = session_end(&mut public_ended) => {
                 session_ended = true;
