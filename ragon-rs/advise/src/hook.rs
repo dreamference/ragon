@@ -63,7 +63,7 @@ pub struct Env {
     pub paired: bool,
     /// The wait limit: 3 minutes interactive, 20 minutes for a background task (rulings 76, 77).
     pub wait: Duration,
-    deadline: Option<Instant>,
+    pub(crate) deadline: Option<Instant>,
     /// How long to wait behind another consult before skipping.
     pub queue_wait: Duration,
     pub probe_timeout: Duration,
@@ -75,6 +75,14 @@ pub struct Env {
     pub cap_chars: usize,
     pub short_context: bool,
     effort_rule: bool,
+    pub stream: bool,
+}
+
+pub fn advisor_home(var: &dyn Fn(&str) -> Option<String>) -> PathBuf {
+    var("RAGON_ADVISOR_HOME").map(PathBuf::from).unwrap_or_else(|| {
+        let codex = var("CODEX_HOME").map(PathBuf::from).or_else(|| var("HOME").map(|h| PathBuf::from(h).join(".codex")));
+        codex.unwrap_or_else(|| PathBuf::from(".codex")).join("advisor")
+    })
 }
 
 impl Env {
@@ -97,6 +105,7 @@ impl Env {
             cap_chars: packet::DEFAULT_CAP_CHARS,
             short_context: false,
             effort_rule: false,
+            stream: false,
         }
     }
 
@@ -126,10 +135,7 @@ impl Env {
     /// variables.
     pub fn from_vars(setup: Option<crate::setup::Setup>, lookup: &dyn Fn(&str) -> Option<String>) -> Env {
         let var = |name: &str| lookup(name).filter(|v| !v.is_empty());
-        let home = var("RAGON_ADVISOR_HOME").map(PathBuf::from).unwrap_or_else(|| {
-            let codex = var("CODEX_HOME").map(PathBuf::from).or_else(|| var("HOME").map(|h| PathBuf::from(h).join(".codex")));
-            codex.unwrap_or_else(|| PathBuf::from(".codex")).join("advisor")
-        });
+        let home = advisor_home(&var);
         let mut env = Env::new(&home);
         env.url = var("RAGON_ADVISOR_URL");
         env.token = var("RAGON_ADVISOR_TOKEN");
@@ -174,7 +180,7 @@ impl Env {
 
     /// Whether the user pressed the skip key since the hook started. Compares the file's time with
     /// its own earlier one, never with the clock, which can run ahead of file times.
-    fn skip_pressed(&self) -> bool {
+    pub(crate) fn skip_pressed(&self) -> bool {
         self.skip_time().is_some_and(|time| self.skip_before != Some(Some(time)))
     }
 
@@ -213,7 +219,7 @@ struct Ended {
 
 impl Ended {
     fn notice(&self, env: &Env) -> Option<&str> {
-        if self.too_long {
+        if self.too_long || (env.stream && self.reason == crate::stream::NO_ANSWER && env.deadline.is_none()) {
             return Some(&self.reason);
         }
         (env.deadline.is_some() && !self.user_skipped).then_some(NO_ANSWER)
@@ -229,7 +235,13 @@ fn skipped_by_user() -> Ended {
 }
 
 /// Wait for a validated answer or a skip. With the time limit enabled the worker also owns the probe.
-fn consult(env: &Env, system: &'static str, user: Option<String>, effort: &'static str) -> Result<Answer, Ended> {
+fn consult(
+    env: &Env,
+    system: &'static str,
+    user: Option<String>,
+    effort: &'static str,
+    display: &mut (impl FnMut(&str) -> io::Result<()> + Send),
+) -> Result<Answer, Ended> {
     if !env.set_up {
         return Err(ended("skipped", "advisor is not set up"));
     }
@@ -265,6 +277,28 @@ fn consult(env: &Env, system: &'static str, user: Option<String>, effort: &'stat
             .ok_or_else(|| ended("timeout", "advisor wait limit reached")),
         None => Ok(None),
     };
+    if env.stream {
+        let model = match model {
+            Some(model) => model,
+            None => {
+                let timeout = probe_timeout.min(remaining()?.unwrap_or(probe_timeout));
+                let ep = endpoint.clone();
+                let (tx, rx) = mpsc::channel();
+                std::thread::spawn(move || { let _ = tx.send(probe_model(&ep, timeout)); });
+                wait_for_answer(deadline, env, Instant::now, |wait| rx.recv_timeout(wait))?
+            }
+        };
+        let result = crate::stream::consult(&endpoint, &model, &user_text, env, deadline, display);
+        return result.map_err(|error| match error {
+            crate::stream::Error::Cancelled => {
+                env.take_skip();
+                skipped_by_user()
+            }
+            crate::stream::Error::Busy => ended("skipped", "advisor busy: queue wait limit reached"),
+            crate::stream::Error::Failed => ended("error", crate::stream::NO_ANSWER),
+            crate::stream::Error::Timeout => ended("timeout", crate::stream::NO_ANSWER),
+        });
+    }
     let (tx, rx) = mpsc::channel();
     let queue_wait = env.queue_wait;
     let short_context = env.short_context;
@@ -305,12 +339,12 @@ fn consult(env: &Env, system: &'static str, user: Option<String>, effort: &'stat
     wait_for_answer(deadline, env, Instant::now, |wait| rx.recv_timeout(wait))
 }
 
-fn wait_for_answer(
+fn wait_for_answer<T>(
     deadline: Instant,
     env: &Env,
     now: impl Fn() -> Instant,
-    mut receive: impl FnMut(Duration) -> Result<Result<Answer, Ended>, mpsc::RecvTimeoutError>,
-) -> Result<Answer, Ended> {
+    mut receive: impl FnMut(Duration) -> Result<Result<T, Ended>, mpsc::RecvTimeoutError>,
+) -> Result<T, Ended> {
     let timeout = || ended("timeout", format!("no answer within the wait limit of {} s", env.wait_limit().as_secs()));
     loop {
         let poll = Duration::from_millis(25);
@@ -343,7 +377,13 @@ fn git_head(cwd: &Path) -> String {
     ragon_safegit::output(cwd, &["rev-parse", "HEAD"]).ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default()
 }
 
-fn consult_packet(env: &Env, items: &[Item], question: &str, full: impl FnOnce() -> Option<String>) -> (Result<Answer, Ended>, u128) {
+fn consult_packet(
+    env: &Env,
+    items: &[Item],
+    question: &str,
+    full: impl FnOnce() -> Option<String>,
+    display: &mut (impl FnMut(&str) -> io::Result<()> + Send),
+) -> (Result<Answer, Ended>, u128) {
     let (system, user) = if env.short_context {
         match packet::short(items, question) {
             Ok(user) => (packet::SHORT_SYSTEM_PROMPT, Some(user)),
@@ -353,7 +393,7 @@ fn consult_packet(env: &Env, items: &[Item], question: &str, full: impl FnOnce()
         (packet::SYSTEM_PROMPT, full())
     };
     let started = Instant::now();
-    let result = consult(env, system, user, gate::reasoning_effort(env.effort_rule, question));
+    let result = consult(env, system, user, gate::reasoning_effort(env.effort_rule, question), display);
     (result, started.elapsed().as_millis())
 }
 
@@ -571,9 +611,16 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
     }
     let env = &found;
     let current_diff = diff();
+    // Opened at the first words, after the packet's git commands: a child started while the preview is
+    // open would hold its locks, and the terminal would miss the words for that long.
+    let mut preview = None;
+    let mut display = |text: &str| match preview.get_or_insert_with(|| store.preview(&session)) {
+        Some(preview) => preview.append(text),
+        None => Ok(()),
+    };
     let (result, millis) = consult_packet(env, &items, &question, || packet::build(&Inputs {
         items: &items, ledger: &ledger(&rollout_text, &cwd), diff: &current_diff.text, question: &question, cap_chars: env.cap_chars,
-    }));
+    }), &mut display);
 
     // The consult counts as asked even when it failed: the same gate does not fire again at once.
     state.consult_at = items.len();
@@ -626,17 +673,21 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
 /// `ragon advise "<question>"`: one manual consult about the current directory; returns the advice
 /// text or the reason there is none.
 pub fn ask(env: &Env, question: &str, cwd: &Path) -> Result<String, String> {
+    ask_answer(env, question, cwd, |_| Ok(())).map(|answer| answer.render())
+}
+
+pub fn ask_answer(env: &Env, question: &str, cwd: &Path, mut display: impl FnMut(&str) -> io::Result<()> + Send) -> Result<Answer, String> {
     let mut env = env.clone();
     env.note_old_skip();
     let env = &env;
     let store = Store::new(&env.home);
     let (result, millis) = consult_packet(env, &[], question, || packet::build(&Inputs {
         items: &[Item::User(question.to_owned())], ledger: "", diff: &git_diff(cwd, "HEAD").text, question, cap_chars: env.cap_chars,
-    }));
+    }), &mut display);
     match result {
         Ok(answer) => {
             store.record_call("manual", "manual", 1, "answered", millis);
-            Ok(answer.render())
+            Ok(answer)
         }
         Err(failure) => {
             store.log("manual", "manual", failure.outcome, &failure.reason);
