@@ -316,3 +316,54 @@ fn candidate_sockets_never_share_the_owner_socket_with_a_second_home() {
     let explicit = candidate_sockets(&owner_codex, Some(home), Some(Path::new("/tmp/custom.sock")));
     assert_eq!(explicit, vec![PathBuf::from("/tmp/custom.sock")]);
 }
+
+#[test]
+fn the_production_air_gap_reader_reads_the_chats_own_level() {
+    use ragon_automations_runner::run::{Host, SystemHost};
+    use std::path::Path;
+    use std::process::Command;
+
+    const CHILD: &str = "RAGON_AUTOMATION_CHAT_READER_FIXTURE";
+    if let Some(expected) = std::env::var_os(CHILD) {
+        assert_eq!(SystemHost.airgapped_in_thread("thr-x", Path::new(".")), expected == "on");
+        // The folder's own answer never looks at a chat.
+        assert!(!SystemHost.airgapped_on(Path::new(".")));
+        return;
+    }
+    // (the chat's level file, the environment, what the turn runs at)
+    for (level, environment, expected) in [
+        (Some("on"), None, "on"),
+        (Some("on"), Some("off"), "on"),
+        (Some("not a level"), None, "on"),
+        (Some(""), None, "on"),
+        (Some("off"), None, "off"),
+        (None, None, "off"),
+        (None, Some("off"), "off"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("codex-home");
+        let file = home.join(ragon_airgapped::SESSION_DIR).join("thr-x");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        if let Some(level) = level {
+            std::fs::write(&file, level).unwrap();
+        }
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        cmd.args(["--exact", "the_production_air_gap_reader_reads_the_chats_own_level"])
+            .current_dir(dir.path())
+            .env_clear()
+            .env("HOME", dir.path())
+            .env("USERPROFILE", dir.path())
+            .env("CODEX_HOME", &home)
+            .env(CHILD, expected);
+        if let Some(value) = environment {
+            cmd.env(ragon_airgapped::ENV_VAR, value);
+        }
+        let output = cmd.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{level:?} {environment:?}: {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+    }
+}
