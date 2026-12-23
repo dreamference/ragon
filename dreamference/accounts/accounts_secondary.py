@@ -13,7 +13,6 @@ the primary unreachable, a forwarded route answers 503 and an uncached live chec
 import base64
 import hashlib
 import json
-import re
 import ssl
 import time
 import urllib.error
@@ -23,13 +22,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Final
 
-from dreamference.accounts.accounts_oauth import (
-    DEVICE_PAGE_PATH,
-    ME_PATH,
-    WEB_PORT_ON_PRIMARY,
-    AccountsOauth,
-    Answer,
-)
+from dreamference.accounts.accounts_oauth import ME_PATH, AccountsOauth, Answer
 from dreamference.accounts.accounts_source import (
     CLIENT_ADDRESS_HEADER,
     LOCAL_SOURCE,
@@ -319,8 +312,6 @@ class AccountsSecondary:
             return self.userinfo(headers)
         if route == ME_PATH + "/keys" and method == "POST":  # noqa: PLR2004
             return self.no_minting()
-        if route == DEVICE_PAGE_PATH and method == METHOD_GET:
-            return self.device_page()
         if not self.forwarded(route):
             return AccountsOauth.api_error(404, "unknown_url", f"Unknown path {route}.")
         target = route + (f"?{split.query}" if split.query else "")
@@ -343,11 +334,6 @@ class AccountsSecondary:
         if route == PLUGIN_FEATURED_ROUTE:
             return 200, {}, []
         return None
-
-    def device_page(self) -> Answer:
-        """Sends the browser to the primary's page: a forwarded redirect would be followed here."""
-        host = re.sub(r":\d+$", "", urllib.parse.urlsplit(self.primary_url).netloc)
-        return 302, {"Location": f"https://{host}:{WEB_PORT_ON_PRIMARY}/device"}, {}
 
     def no_minting(self) -> Answer:
         """The 403 for a key minted here: a secondary never mints (as `ragon-admin node user key`)."""
