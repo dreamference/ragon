@@ -1381,3 +1381,5 @@
 /ragon-rs/src/browser_first_run.rs                @dreamference/agent
 /desktop/ui/src/ComposerView.test.tsx              @dreamference/desktop
 /tests/test_remote_public_web_cli.py @dreamference/nodes @dreamference/security
+/codex-patches/0053-ragon-implicit-daemon.patch @dreamference/agent
+/tests/test_remote_implicit_daemon.py          @dreamference/agent

@@ -369,6 +369,45 @@ pub async fn parse<T: clap::Parser>() -> anyhow::Result<T> {
     Ok(help::parse::<T>(args))
 }
 
+// Set only after a normal launcher invocation has prepared its configuration. The TUI
+// uses this solely for implicit local daemon selection, before it probes the control socket.
+static IMPLICIT_DAEMON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn implicit_daemon_allowed() -> bool {
+    IMPLICIT_DAEMON.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The original argument parse distinguishes user settings from the launcher's injected -c
+/// arguments, even when the user explicitly supplied the same key and value as the launcher.
+fn ordinary_daemon_launch(command: &Command, args: &[OsString], home: &Path) -> bool {
+    let enabled = std::fs::read_to_string(home.join("config.toml"))
+        .ok()
+        .and_then(|text| text.parse::<toml::Table>().ok())
+        .and_then(|config| config.get("features")?.get("remote_sessions")?.as_bool())
+        .unwrap_or(false);
+    enabled
+        && command.clone().try_get_matches_from(args).is_ok_and(|matches| {
+            matches.subcommand_name().is_none()
+                && [
+                    "raw_overrides",
+                    "enable",
+                    "disable",
+                    "web_search",
+                    "auto_review",
+                    "worktree",
+                    "no_daemon",
+                    "config_profile_v2",
+                    "strict_config",
+                    "bypass_hook_trust",
+                    "oss",
+                    "remote",
+                    "remote_auth_token_env",
+                ]
+                .iter()
+                .all(|id| matches.value_source(id) != Some(clap::parser::ValueSource::CommandLine))
+        })
+}
+
 /// Rewrites the command line so Codex talks to the local model, doing the setup that requires.
 ///
 /// `command` is Codex's root CLI definition, used to find the subcommand. Returns the arguments
@@ -1215,6 +1254,15 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     // The vendor's channels stay shut whatever a project's `.codex/config.toml` says (plugins.rs).
     let args = compat_tui::with_settings(args, &plugins::vendor_settings());
     let args = compat_hooks::with_hooks(args, hook_plan, &codex_home);
+    let implicit_daemon = interactive
+        && configured.level == airgapped::Level::Off
+        && compat_mode.mode == compat::Mode::Off
+        && !refine::enabled_now()
+        && std::env::var_os("RAGON_API_KEY").is_none()
+        && std::env::var_os("OPENAI_API_KEY").is_none()
+        && adapter_flag.is_none()
+        && ordinary_daemon_launch(command, &original, &codex_home);
+    IMPLICIT_DAEMON.store(implicit_daemon, std::sync::atomic::Ordering::Relaxed);
     Ok(if app_server { with_configured_model(args, &session_model) } else { args })
 }
 

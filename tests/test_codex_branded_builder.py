@@ -604,6 +604,8 @@ def test_the_patches_stay_small():
     # #891 alone (owner, 2026-12-22): the shared realtime hook is allowed past the cap by its
     # size, 5,699 bytes. No other patch can use these bytes.
     assert sizes.pop("0055-ragon-shared-realtime.patch") <= 5_699
+    # #885 alone (owner, 2026-12-22): the shared local daemon goes past the cap by its size.
+    assert sizes.pop("0053-ragon-implicit-daemon.patch") <= 5_216
     # 0056 tells ragon-rs/src/turn_trace.rs when a traced turn starts and ends (1,337 bytes).
     assert sizes.pop("0056-turn-trace.patch") <= 1_337
     assert sum(sizes.values()) - sign_in_growth < 132_500
