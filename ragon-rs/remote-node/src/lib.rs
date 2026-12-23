@@ -50,6 +50,9 @@
 //! - [`primary_pin`]: the one primary this node follows, pinned at pairing.
 //! - [`cluster_certificate`]: the key, the request, and the checked and installed answer.
 //! - [`cluster_port`]: the TLS of the node port, which accepts that primary only.
+//! - [`node_doors`]: the node port itself, and the public model port of a paired node, which serves
+//!   this machine alone; [`primary_only`], when it does and what other machines are told;
+//!   [`link_report`], what the primary reads there.
 //!
 //! What stays as it is: NetBird itself (0.80.0, unpatched, scripts/build_netbird_server.sh), the
 //! box (a Linux machine, deployed over SSH as today), the enrolment protocol (already in Rust on
@@ -65,14 +68,19 @@ pub mod cluster_port;
 pub mod confine;
 pub mod control_plane;
 pub mod inventory;
+pub mod link_report;
 pub mod management;
+pub mod node_doors;
+mod node_http;
 pub mod pairing_request;
 pub mod pairing_wire;
 pub mod paths;
 pub mod peer;
+pub mod primary_only;
 pub mod primary_pin;
 pub mod public_cert;
 pub mod public_cert_task;
+mod served_model;
 pub mod setup;
 pub mod setup_run;
 pub mod status;
