@@ -18,8 +18,15 @@ pub struct UpdateLock {
 /// On Windows every user may create that folder, and what is in it can stop each start of `ragon`, an
 /// update and an uninstall. So all three ask this first, as `ragon-rescue` does. `trusted` says whether
 /// nobody but an administrator can change a path; the real one is [`crate::only_administrators_write`].
-pub fn ignored(_layout: &Layout, _trusted: fn(&Path) -> Result<()>) -> Option<String> {
-    None
+pub fn ignored(layout: &Layout, trusted: fn(&Path) -> Result<()>) -> Option<String> {
+    // The record too: a user's own file stays theirs in a folder that was closed later.
+    [layout.state.clone(), layout.record()]
+        .iter()
+        .filter(|path| match path.symlink_metadata() {
+            Ok(_) => true,
+            Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+        })
+        .find_map(|path| trusted(path).err())
 }
 
 /// Ask before the first download, and keep the answer until the update is over.
