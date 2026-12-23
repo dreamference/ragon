@@ -23,7 +23,7 @@ ragon node remote place
 
 `ragon --remote` trusts the certificate your computer pinned for the primary when you signed in. If `ragon` uses the model of another node and that node's certificate is configured and readable, the connection trusts that certificate too. It uses your signed-in account, so there is nothing to paste. An address you type after `--remote` goes to Codex unchanged, without your account's token.
 
-If the primary does not answer within 20 seconds, a bare `ragon --remote` stops with a message that names the node and suggests checking that the primary is up; it does not wait for it. While the node answers but its model server is still loading, it waits and shows the progress. A node you name by its address still takes you in with the sign-in it has cached; with nothing cached it answers "authentication server unreachable".
+If the primary does not answer within 20 seconds, a bare `ragon --remote` stops with a message that names the node and suggests checking that the primary is up; it does not wait for it. While the node answers but its model server is still loading, it waits and shows the progress. A node you name by its address still takes you in with the sign-in it has cached; with nothing cached it answers "authentication server unreachable". While the primary cannot be reached, that node opens the sessions it already holds and refuses a new one with a message that names the primary.
 
 ## One list for all nodes
 

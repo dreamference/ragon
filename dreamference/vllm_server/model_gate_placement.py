@@ -116,6 +116,11 @@ NODE_REFUSED: Final[str] = (
     "A session cannot run on another node: nodes only compute the model, and every session runs on "
     "the primary, {primary}. Start it without naming a node."
 )
+PRIMARY_AWAY: Final[str] = (
+    "A new session cannot start now: nodes only compute the model, every session runs on the primary, "
+    "and the primary, {primary}, cannot be reached. Start it when the primary is back. A session this "
+    "node already holds can still be opened."
+)
 ACCOUNT_TICKET_LIMIT: Final[int] = 16
 STAMP_DIGITS: Final[int] = 14
 # A receiver reads a stamp in milliseconds or in seconds; a sender still stamps in seconds, the
@@ -185,6 +190,8 @@ class Decision:
     receipt: str | None = None
     node: str = ""
     reason: str = ""
+    # Why the client may start no session on this attach; empty when it may.
+    held_only: str = ""
 
 
 def b64(raw: bytes) -> str:

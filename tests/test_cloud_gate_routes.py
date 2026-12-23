@@ -1066,7 +1066,9 @@ def test_requested_attempts_finish_independently_under_one_cloud_task(tmp_path):
     async def go():
         async with cluster(tmp_path) as c:
             turn_on(c, "P", "S")
-            set_remote_sessions(c.nodes["P"]["state"], True)
+            state = c.nodes["P"]["state"]
+            (state / mgc.STORE_DIR).mkdir(mode=0o700)
+            set_remote_sessions(state, True)
             payload = {**CREATE, "new_task": {"environment_id": environment(c)}}
             payload["metadata"] = {"best_of_n": 2}
             path = "/backend-api/wham/tasks"
@@ -1074,7 +1076,8 @@ def test_requested_attempts_finish_independently_under_one_cloud_task(tmp_path):
             assert status(made) == 200
             identifier = json.loads(body(made))["id"]
             await asyncio.gather(*c.nodes["P"]["gate"].cloud_jobs)
-            main, sibling = sorted(spooled(c), key=lambda job: job["task_id"] != identifier)
+            main, sibling = sorted(spooled(c, "P"), key=lambda job: job["task_id"] != identifier)
+            assert spooled(c, "S") == []  # every attempt runs on the primary
             assert main["task_id"] == identifier != sibling["task_id"]
 
             async def get(url, bearer=ALICE):
@@ -1092,17 +1095,18 @@ def test_requested_attempts_finish_independently_under_one_cloud_task(tmp_path):
             assert status(await user_call(c, "GET", sibling_url, BOB)) == 404
 
             async def finish(job, result):
-                return await node_call(c, "P", "POST", mgc.REPORT_PATH, result, caller="S", key=KEY)
+                left = {**report_doc(job, result), "created_at": time.time()}
+                return await asyncio.to_thread(default_report_sender, state, left)
 
             alternate = {**GOOD, "diff": DIFF.replace("+y", "+second")}
-            assert status(await finish(sibling, report_doc(sibling, alternate))) == 200
+            assert await finish(sibling, alternate) == 200
             after_sibling = (await get(detail_url))["current_assistant_turn"]
             assert after_sibling == pending
             (completed_sibling,) = (await get(sibling_url))["sibling_turns"]
             assert completed_sibling["id"] == other["id"]
             assert completed_sibling["turn_status"] == mgc.COMPLETED
             assert completed_sibling["output_items"][-1]["output_diff"]["diff"] == alternate["diff"]
-            assert status(await finish(main, report_doc(main, GOOD))) == 200
+            assert await finish(main, GOOD) == 200
 
             done = await get(detail_url)
             assert done["current_assistant_turn"]["id"] == pending["id"]

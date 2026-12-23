@@ -745,3 +745,112 @@ def test_input_left_for_a_node_the_rules_now_keep_from_its_user_is_not_delivered
     heads, held = run(go())
     assert heads == []  # no courier, no ticket for the node reserved for another account
     assert [entry["token"] for entry in held] == ["t1"]  # kept, not dropped
+
+
+# -- a node whose primary cannot be reached -----------------------------------------------------
+
+
+async def attach_with_the_primary_down(c, extra=b""):
+    """An attach at S with a cached sign-in while P and the account service are both gone."""
+    warm = await attach_at(c.nodes["S"], ALICE)
+    warm[1].close()
+    c.accounts.down = True
+    c.nodes["P"]["gate"].server.close()
+    await c.nodes["P"]["gate"].server.wait_closed()
+    reader, writer, head = await attach_at(c.nodes["S"], ALICE, extra)
+    assert head.startswith(b"HTTP/1.1 101 "), head
+    return reader, writer, head
+
+
+@pytest.mark.parametrize("managed", [False, True])
+@pytest.mark.parametrize(
+    ("method", "params"),
+    [
+        ("thread/start", {"model": None}),
+        ("thread/start", None),
+        ("thread/fork", {"threadId": "S-old"}),
+        ("thread/resume", {"threadId": "S-old", "history": [{"type": "message"}]}),
+        ("review/start", {"threadId": "S-old", "delivery": "detached"}),
+    ],
+)
+def test_a_node_starts_no_session_while_its_primary_is_down_and_names_the_primary(
+    tmp_path, monkeypatch, method, params, managed
+):
+    if managed:
+        monkeypatch.setattr(ModelGateService, "managed_settings", lambda *_: {"model": "m"})
+
+    async def go():
+        async with cluster(tmp_path) as c:
+            reader, writer, _ = await attach_with_the_primary_down(c)
+            await call(reader, writer, 1, "initialize", {"clientInfo": {"name": "t"}})
+            refused = await call(reader, writer, 2, method, params)
+            listed = await call(reader, writer, 3, "thread/list", {})
+            writer.close()
+            return refused, listed, c.nodes["S"]["app"].methods()
+
+    refused, listed, methods = run(go())
+    assert "the primary, P," in refused["error"]["message"], refused
+    assert listed["result"]["data"][0]["id"] == "S-old"  # the connection goes on
+    assert methods == ["initialize", "thread/list"]
+
+
+def test_a_session_the_node_holds_is_read_and_resumed_while_its_primary_is_down(tmp_path):
+    asked = [
+        ("thread/read", {"threadId": "S-old"}),
+        ("thread/resume", {"threadId": "S-old", "history": None}),
+        ("turn/start", {"threadId": "S-old", "input": []}),
+        ("review/start", {"threadId": "S-old", "delivery": "inline"}),
+    ]
+
+    async def go():
+        async with cluster(tmp_path) as c:
+            extra = b"Sec-WebSocket-Extensions: permessage-deflate\r\n"
+            reader, writer, _ = await attach_with_the_primary_down(c, extra)
+            answers = [
+                await call(reader, writer, ident, method, params)
+                for ident, (method, params) in enumerate(asked)
+            ]
+            writer.write(frame(CLOSE, b"\x03\xe8", masked=True))
+            await writer.drain()
+            closed = await asyncio.wait_for(read_frame(reader), 5)
+            app = c.nodes["S"]["app"]
+            sent = [json.loads(p) for op, p in app.frames if op == TEXT]
+            return answers, sent, closed, app.heads[-1]
+
+    answers, sent, closed, head = run(go())
+    assert all("result" in answer for answer in answers), answers
+    assert [(message["method"], message["params"]) for message in sent] == asked
+    assert closed == (CLOSE, b"\x03\xe8")
+    assert b"extensions" not in head.lower()  # the gate reads the messages
+
+
+def test_a_refusal_never_lands_inside_a_message_the_app_server_sends_in_parts():
+    """`HeldSessions` writes to the client beside the app-server's own frames."""
+
+    class Sink:
+        def __init__(self):
+            self.sent = b""
+
+        def write(self, data):
+            self.sent += data
+
+        async def drain(self):
+            await asyncio.sleep(0)
+
+    async def go():
+        source, sink = asyncio.StreamReader(), Sink()
+        held = mgr.HeldSessions(mgr.WsLink(source, sink, server_side=True), "no")
+        relay = asyncio.ensure_future(held.relay(mgr.WsLink(source, sink, server_side=False)))
+        source.feed_data(b"\x01\x02ab")  # the first part of a text message
+        await asyncio.sleep(0.01)
+        refusal = asyncio.ensure_future(held.refused(b'{"id":7,"method":"thread/start"}'))
+        await asyncio.sleep(0.01)
+        source.feed_data(b"\x80\x02cd")  # its last part
+        assert await refusal
+        source.feed_eof()
+        with pytest.raises(asyncio.IncompleteReadError):
+            await relay
+        return sink.sent
+
+    sent = run(go())
+    assert sent.startswith(b"\x01\x02ab\x80\x02cd\x81") and b'"id":7' in sent

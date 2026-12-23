@@ -2249,6 +2249,62 @@ class WsLink:
             self.writer.close()
 
 
+class HeldSessions:
+    """A client of a node whose primary cannot be reached: it uses the sessions the node holds.
+
+    What would start a new one is answered with the reason and never reaches the app-server.
+    """
+
+    def __init__(self, client: WsLink, reason: str) -> None:
+        """Wraps the client's side of an attach."""
+        self.client = client
+        self.reason = reason
+        self.sending = asyncio.Lock()  # held from the first part of a message to its last
+
+    @classmethod
+    def starts(cls, message: dict[str, Any]) -> bool:
+        """Whether the app-server would make a new thread for this message."""
+        params = message.get("params")
+        given = params if isinstance(params, dict) else {}
+        method = message.get("method")
+        return (
+            method in ("thread/start", "thread/fork")
+            or (method == "thread/resume" and given.get("history") is not None)
+            or (method == "review/start" and given.get("delivery") == "detached")
+        )
+
+    async def refused(self, data: bytes) -> bool:
+        """Answers a client's message that would start a session; False when it may go on."""
+        try:
+            message = WsLink.object_of(data)
+        except ValueError:
+            return False  # the app-server answers it
+        if not self.starts(message):
+            return False
+        async with self.sending:
+            await self.client.send(error_of(message.get("id"), INVALID_REQUEST, self.reason))
+        return True
+
+    async def relay(self, server: WsLink) -> None:
+        """Copies the app-server's frames to the client, so that a refusal goes between messages."""
+        while True:
+            final, opcode, payload = await server.read_frame()
+            if opcode >= 0x8:
+                await self.write(final, opcode, payload)
+                continue
+            async with self.sending:
+                await self.write(final, opcode, payload)
+                while not final:
+                    final, opcode, payload = await server.read_frame()
+                    await self.write(final, opcode, payload)
+
+    async def write(self, final: bool, opcode: int, payload: bytes) -> None:
+        """One frame to the client; a part of a message stays a part."""
+        frame = self.client.frame(opcode, payload)
+        self.client.writer.write(frame if final else bytes([opcode]) + frame[1:])
+        await self.client.writer.drain()
+
+
 class Handshake:
     """The WebSocket opening handshake of RFC 6455, both sides, with no extension and no subprotocol.
 

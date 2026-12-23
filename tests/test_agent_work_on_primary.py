@@ -17,7 +17,14 @@ from datetime import datetime
 from pathlib import Path
 
 import pytest
-from test_cloud_gate_routes import CREATE, GOOD, environment, turn_on, user_call
+from test_cloud_gate_routes import (
+    CREATE,
+    GOOD,
+    environment,
+    set_remote_sessions,
+    turn_on,
+    user_call,
+)
 from test_model_gate_placement import (
     ALICE,
     TEXT,
@@ -125,6 +132,25 @@ def test_a_cloud_task_runs_on_the_primary_and_its_result_reaches_the_user(tmp_pa
 
     turn = json.loads(body(run(go())))["current_assistant_turn"]
     assert turn["turn_status"] == "completed"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the spool needs fcntl and folder descriptors")
+def test_every_attempt_of_a_cloud_task_runs_on_the_primary(tmp_path):
+    async def go():
+        async with cluster(tmp_path) as c:
+            turn_on(c, "P", "S")
+            set_remote_sessions(c.nodes["P"]["state"], True)
+            payload = json.loads(json.dumps(CREATE))
+            payload["new_task"]["environment_id"] = environment(c)
+            payload["metadata"] = {"best_of_n": 3}
+            answer = await user_call(c, "POST", "/backend-api/wham/tasks", ALICE, payload)
+            await asyncio.gather(*c.nodes["P"]["gate"].cloud_jobs)
+            tasks = c.nodes["P"]["gate"].cloud.load()["tasks"].values()
+            return answer, spooled(c, "P"), spooled(c, "S"), {task["node_id"] for task in tasks}
+
+    answer, on_primary, on_node, placed = run(go())
+    assert status(answer) == 200 and placed == {"P"}
+    assert len(on_primary) == 3 and on_node == []
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the spool needs fcntl and folder descriptors")

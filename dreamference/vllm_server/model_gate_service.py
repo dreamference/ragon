@@ -52,7 +52,7 @@ import sys
 import time
 import urllib.parse
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Coroutine
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
@@ -1722,7 +1722,7 @@ class ModelGateService:
             headers,
             (user, context[0]),
             (decision.target, decision.ticket),
-            (config, decision.receipt, managed),
+            (config, decision.receipt, managed, decision.held_only),
         )
 
     async def answer_claude(
@@ -2111,7 +2111,8 @@ class ModelGateService:
         """Where an admitted attach goes: to the primary, here or forwarded (FrontDoor R48).
 
         Without `placement.json` it is always here. A secondary asks the primary with the user's
-        own bearer and serves here only when the primary cannot be reached at all.
+        own bearer. When the primary cannot be reached at all it serves the sessions it holds, and
+        starts no new one (`held_only`).
         """
         maint = self.placement.check_maintenance()
         if maint is not None:
@@ -2128,8 +2129,10 @@ class ModelGateService:
             )
         decided = await self.placement.ask_primary(config, bearer, {})
         if decided is None:
-            self.log(f"placement: primary unreachable, serving user={user} here")
-            return local
+            self.log(f"placement: primary unreachable, user={user} gets the sessions held here")
+            primary = config.primary.node_id if config.primary else "unknown"
+            reason = gate_placement.PRIMARY_AWAY.format(primary=primary)
+            return gate_placement.Decision(gate_placement.LOCAL, held_only=reason)
         return decided
 
     async def attach_ticketed(
@@ -2181,7 +2184,7 @@ class ModelGateService:
                 )
                 return
         await self.carry_session(
-            reader, writer, headers, (user, peer_address), route, (config, None, {})
+            reader, writer, headers, (user, peer_address), route, (config, None, {}, "")
         )
 
     async def attach_relay_ticket(
@@ -2597,7 +2600,7 @@ class ModelGateService:
         headers: list[tuple[bytes, bytes]],
         who: tuple[str, str],
         route: tuple["Target | None", str | None] = (None, None),
-        placement: tuple["Config | None", str | None, dict[str, Any]] = (None, None, {}),
+        placement: tuple["Config | None", str | None, dict[str, Any], str] = (None, None, {}, ""),
     ) -> None:
         """Carries an admitted attach to the app-server's socket (or another node) and copies bytes.
 
@@ -2611,13 +2614,14 @@ class ModelGateService:
             headers: The client's upgrade headers.
             who: The user's name and the client's address.
             route: The other node and its ticket when the attach is forwarded; else both None.
-            placement: Configuration and primary receipt for recording a successful attach, and the
-                account's managed settings. With any, the client's messages are read, and the ones
+            placement: Configuration and primary receipt for recording a successful attach, the
+                account's managed settings, and why this client may start no session here
+                (`Decision.held_only`). With any settings, the client's messages are read, and the ones
                 that load a thread get them; the answers are copied as ever.
         """
         user, peer_address = who
-        config, receipt, managed = placement
-        if managed:  # its messages are read here, so they come without a compression
+        config, receipt, managed, held_only = placement
+        if managed or held_only:  # its messages are read here, so they come without a compression
             headers = [pair for pair in headers if pair[0] != EXTENSIONS_HEADER]
         opened = await self.open_session(headers, route)
         if opened is None:
@@ -2645,10 +2649,13 @@ class ModelGateService:
                         self.auth.credential(headers),
                     )
             self.log(f"session attached user={user} from {peer_address}")
-            tasks = [
-                asyncio.ensure_future(self.pipe_client(reader, upstream_writer, managed)),
-                asyncio.ensure_future(self.pipe(upstream_reader, writer)),
-            ]
+            if held_only:
+                tasks = self.pipe_held((reader, writer), opened[:2], managed, held_only)
+            else:
+                tasks = [
+                    asyncio.ensure_future(self.pipe_client(reader, upstream_writer, managed)),
+                    asyncio.ensure_future(self.pipe(upstream_reader, writer)),
+                ]
             self.count_session(route[0], 1)
             counted = True
             await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
@@ -2674,6 +2681,30 @@ class ModelGateService:
         # A client that breaks the rules or goes away ends the session, as with the plain copy.
         with contextlib.suppress(ValueError, asyncio.IncompleteReadError, ConnectionError):
             await ManagedConfig.carry(client, server, managed, module.MAX_MESSAGE)
+
+    def pipe_held(
+        self,
+        client: tuple[asyncio.StreamReader, asyncio.StreamWriter],
+        upstream: tuple[asyncio.StreamReader, asyncio.StreamWriter],
+        managed: dict[str, Any],
+        reason: str,
+    ) -> list[asyncio.Task]:
+        """The two copies of an attach that may start no session (`HeldSessions`)."""
+        module = self.load_router()
+        near = module.WsLink(*client, server_side=True)
+        far = module.WsLink(*upstream, server_side=False)
+        held = module.HeldSessions(near, reason)
+
+        async def quietly(copy: Coroutine[Any, Any, None]) -> None:
+            # A side that breaks the rules or goes away ends the session, as with the plain copy.
+            with contextlib.suppress(ValueError, asyncio.IncompleteReadError, ConnectionError):
+                await copy
+
+        carry = ManagedConfig.carry(near, far, managed, module.MAX_MESSAGE, held.refused)
+        return [
+            asyncio.ensure_future(quietly(carry)),
+            asyncio.ensure_future(quietly(held.relay(far))),
+        ]
 
     def count_session(self, target: "Target | None", step: int) -> None:
         """Counts a carried session: on this node's app-server, or forwarded to another node."""
