@@ -12,7 +12,13 @@ class El {
   set textContent(v) { this._t = v; if (v === "") this.children = []; }
   get textContent() { return this._t; }
 }
-const flush = () => new Promise((r) => setTimeout(r, 5));
+// The scripted relay's answers still on their way. `flush` waits for them, not for a time: a timer
+// of Windows ticks every 15 ms, so a fixed 5 ms could end before an answer of 0 ms.
+let pending = 0;
+const later = (fn) => { pending += 1; setTimeout(() => { pending -= 1; fn(); }, 0); };
+const flush = async () => {
+  for (let quiet = 0; quiet < 2; quiet = pending ? 0 : quiet + 1) await new Promise((r) => setTimeout(r, 2));
+};
 
 async function page({ reject, holdDecision, holdTurn, taskResponse }) {
   const els = {};
@@ -22,7 +28,7 @@ async function page({ reject, holdDecision, holdTurn, taskResponse }) {
   };
   let socket;
   class WebSocket {
-    constructor() { socket = this; this.sent = []; setTimeout(() => this.onopen(), 0); }
+    constructor() { socket = this; this.sent = []; later(() => this.onopen()); }
     send(text) {
       const f = JSON.parse(text); this.sent.push(f);
       const m = f.message || {};
@@ -32,7 +38,7 @@ async function page({ reject, holdDecision, holdTurn, taskResponse }) {
         this.releaseDecision = () => this.onmessage({ data: JSON.stringify(answer) });
         return;
       }
-      setTimeout(() => {
+      later(() => {
         this.onmessage({ data: JSON.stringify(answer) });
         const inner = m.message;
         if (holdTurn && inner?.method === "turn/start") {
@@ -41,7 +47,7 @@ async function page({ reject, holdDecision, holdTurn, taskResponse }) {
         }
         if (m.type === "work/send" && inner && inner.id !== undefined && inner.method)
           this.emit({ id: inner.id, result: inner.method === "thread/list" ? { data: [{ id: "t1", preview: "one" }, { id: "t2", preview: "two" }] } : {} });
-      }, 0);
+      });
     }
     emit(payload) { this.onmessage({ data: JSON.stringify({ event: { channel: "work://message", payload } }) }); }
     close() { this.onclose(); }
