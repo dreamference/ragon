@@ -848,8 +848,10 @@ jobs:
   # Electron): desktop/electron packaged natively on each runner with this run's ragon.exe and
   # codex-code-mode-host.exe inside, its tests and typecheck first, then the same hidden audit
   # session the Mac preview runs (the window opens, the bundled app-server starts, the app quits by
-  # itself), from where the installer put it. An NSIS installer (windows/installer.nsi), per user and
-  # unsigned like the rest of the Windows preview, installed, started and uninstalled here.
+  # itself), from where the installer put it. An NSIS installer (windows/installer.nsi), per user,
+  # installed, started and uninstalled here. The app, the uninstaller and the installer are signed when
+  # the release asks for it (`sign`) and its environment has the certificate; every other run builds
+  # them unsigned and says so. windows-signing.yml runs the signing with a test certificate.
   desktop:
     name: Desktop app - ${{ matrix.target }}
     needs: ragon
