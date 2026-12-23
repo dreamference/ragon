@@ -1322,19 +1322,9 @@ impl PageInspection {
             for &fid in &meta.field_ids {
                 if let Some(fctrl) = self.controls.get(&fid) {
                     let secret = fctrl.secret_kind().is_some();
-                    let filled = fctrl.is_filled(self.browser_user_rules);
-                    let value = if secret {
-                        if filled {
-                            "[masked]".to_owned()
-                        } else {
-                            String::new()
-                        }
-                    } else if let Some((_, text)) = typed.filter(|(id, _)| *id == fid) {
-                        typed_listed = true;
-                        text.to_owned()
-                    } else {
-                        fctrl.current_value().unwrap_or_default().to_owned()
-                    };
+                    let replacement = typed.filter(|(id, _)| *id == fid).map(|(_, text)| text);
+                    typed_listed |= replacement.is_some();
+                    let value = fctrl.prompt_value(replacement, self.browser_user_rules);
                     form_fields.push(FormField {
                         name: fctrl.field_name(),
                         value,
@@ -1348,7 +1338,7 @@ impl PageInspection {
         {
             form_fields.push(FormField {
                 name: fctrl.field_name(),
-                value: text.to_owned(),
+                value: fctrl.prompt_value(Some(text), self.browser_user_rules),
                 secret: false,
             });
         }
@@ -1629,8 +1619,35 @@ impl ControlInfo {
         None
     }
 
+    /// Whether the value stays out of tool results and prompts: a secret, or under
+    /// `features.browser_user_rules` any field the browser can fill from a saved card, such as
+    /// the cardholder's name. Unlike a secret, such a field may still be typed into and sent.
+    fn masks_value(&self, browser_user_rules: bool) -> bool {
+        self.secret_kind().is_some()
+            || (browser_user_rules && self.is_field_candidate() && self.has_card_autocomplete())
+    }
+
+    fn has_card_autocomplete(&self) -> bool {
+        self.attr("autocomplete").is_some_and(|tokens| {
+            tokens
+                .split_ascii_whitespace()
+                .any(|token| token.to_ascii_lowercase().starts_with("cc-"))
+        })
+    }
+
+    /// The field's value as an approval prompt shows it; `replacement` is the text about to be
+    /// typed over it.
+    fn prompt_value(&self, replacement: Option<&str>, browser_user_rules: bool) -> String {
+        if !self.masks_value(browser_user_rules) {
+            return replacement.or_else(|| self.current_value()).unwrap_or_default().to_owned();
+        }
+        let filled =
+            replacement.map_or_else(|| self.is_filled(browser_user_rules), |text| !text.is_empty());
+        if filled { "[masked]".to_owned() } else { String::new() }
+    }
+
     fn triggers_autofill_popup(&self) -> bool {
-        if self.secret_kind().is_some() {
+        if self.secret_kind().is_some() || self.has_card_autocomplete() {
             return true;
         }
         let Some(ac) = self.attr("autocomplete") else {
@@ -1638,7 +1655,7 @@ impl ControlInfo {
         };
         ac.split_ascii_whitespace().any(|tok| {
             let lower = tok.to_ascii_lowercase();
-            lower == "username" || lower == "webauthn" || lower.starts_with("cc-")
+            lower == "username" || lower == "webauthn"
         })
     }
 
@@ -2125,7 +2142,7 @@ struct AxNodeSummary {
     selected: Option<bool>,
 }
 
-/// The backend ids of every control on the active page that holds a secret (§6.1): the DOM
+/// The backend ids of every control on the active page whose value is masked (§6.1): the DOM
 /// classification the acting tools use, for the snapshot, find and read tools to hide their
 /// values with. A page that cannot be inspected yields none; the AX-only checks still apply.
 pub(crate) fn secret_backend_ids(
@@ -2136,7 +2153,7 @@ pub(crate) fn secret_backend_ids(
         Ok(inspection) => inspection
             .controls
             .values()
-            .filter(|ctrl| ctrl.secret_kind().is_some())
+            .filter(|ctrl| ctrl.masks_value(inspection.browser_user_rules))
             .map(|ctrl| ctrl.backend_node_id)
             .collect(),
         Err(_) => std::collections::HashSet::new(),
@@ -3731,7 +3748,7 @@ fn parse_select_values(arguments: &Value) -> Result<Vec<String>, String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::collections::HashSet;
     use crate::devtools::DevToolsPipe;
@@ -6484,7 +6501,6 @@ mod tests {
         browser_user_rules: bool,
     ) -> MutationFixture {
         let dir = crate::downloads::canonical_tempdir();
-        let requirements = dir.path().join("req.toml");
         if browser_user_rules {
             std::fs::write(
                 dir.path().join("config.toml"),
@@ -6492,8 +6508,6 @@ mod tests {
             )
             .unwrap();
         }
-        let channel = channel_in(dir.path());
-        let turn = FakeTurnOwner::start(&channel, "turn-1");
         let mut root = ax_root("Notes");
         root["childIds"] = json!(["10", "11", "12", "13", "14", "15", "16", "17"]);
         let mut pwd_ax = ax_labeled(11, "textbox", "Current password", true, &[]);
@@ -6579,6 +6593,18 @@ mod tests {
             pages.insert(copy.url.clone(), copy);
         }
         pages.insert(page.url.clone(), page);
+        open_mutation_fixture(dir, pages, page_url, attached)
+    }
+
+    fn open_mutation_fixture(
+        dir: tempfile::TempDir,
+        pages: HashMap<String, MockPage>,
+        page_url: &str,
+        attached: bool,
+    ) -> MutationFixture {
+        let requirements = dir.path().join("req.toml");
+        let channel = channel_in(dir.path());
+        let turn = FakeTurnOwner::start(&channel, "turn-1");
         let (runtime, state, recorded) = ActMockState::spawn_as(pages, attached);
         let session = BrowserSession::with_runtime(runtime)
             .with_user_rules_from_config(dir.path(), &requirements);
@@ -7661,6 +7687,132 @@ mod tests {
         );
         assert_eq!(typed["result"]["isError"], false, "{typed}");
         assert!(!prompts.iter().any(|p| p.contains("Carry-over")), "{prompts:?}");
+    }
+
+    pub(crate) const CARD_PAGE: &str = "http://127.0.0.1:8080/checkout";
+    pub(crate) const CARDHOLDER: &str = "synthetic-cardholder-value";
+
+    /// A checkout form whose cardholder name the browser filled from a saved card. The name shows
+    /// in a combobox that is not editable, so no other rule hides it.
+    fn saved_card_pages() -> HashMap<String, MockPage> {
+        let mut root = ax_root("Checkout");
+        root["childIds"] = json!(["10", "12"]);
+        let mut value = ax_labeled(11, "StaticText", CARDHOLDER, false, &[]);
+        value["parentId"] = json!("10");
+        let holder = [("name", "holder"), ("autocomplete", "section-pay billing CC-NAME")];
+        let page = MockPage {
+            url: CARD_PAGE.to_owned(),
+            title: "Checkout".to_owned(),
+            loader_id: "l1".to_owned(),
+            ax_nodes: vec![
+                root,
+                ax_labeled(10, "combobox", "Cardholder", false, &["11"]),
+                value,
+                ax_labeled(12, "button", "Save", false, &[]),
+            ],
+            dom_root: dom_doc(vec![dom_el(
+                5,
+                "form",
+                &[("action", "/save"), ("method", "post")],
+                vec![
+                    dom_el(10, "input", &holder, vec![]),
+                    dom_el(12, "button", &[], vec![dom_text("Save")]),
+                ],
+            )]),
+            focused_id: None,
+            field_values: [(10, CARDHOLDER.to_owned())].into(),
+            checked_ids: HashSet::new(),
+            selected_options: HashMap::new(),
+            click_navigations: HashMap::new(),
+            click_labels: HashMap::new(),
+            zero_box_ids: HashSet::new(),
+        };
+        [(page.url.clone(), page)].into()
+    }
+
+    /// The user's own browser with [`CARD_PAGE`], for the tests of the reverse route.
+    pub(crate) fn saved_card_browser() -> BrowserRuntime {
+        ActMockState::spawn_as(saved_card_pages(), true).0
+    }
+
+    /// `call` runs one tool and returns its text and the prompts it raised, all denied. With the
+    /// rules on the saved name is in no output and no prompt; with them off nothing changes.
+    pub(crate) fn assert_saved_card_visibility(
+        rules: bool,
+        mut call: impl FnMut(&'static str, Value) -> (String, Vec<String>),
+    ) {
+        let mut save = None;
+        for (tool, args, expected) in [
+            ("browser_snapshot", json!({}), "Cardholder"),
+            ("browser_read", json!({}), "Save"),
+            ("browser_find", json!({"text": "Cardholder"}), "Cardholder"),
+            ("browser_snapshot", json!({}), "button \"Save\""),
+        ] {
+            let (output, prompts) = call(tool, args);
+            assert!(prompts.is_empty(), "{tool}: {prompts:?}");
+            assert!(output.contains(expected), "{tool}: {output}");
+            assert_eq!(output.contains(CARDHOLDER), !rules, "{tool}: {output}");
+            save = output
+                .lines()
+                .find(|line| line.contains("button \"Save\""))
+                .and_then(|line| line.split("[ref=").nth(1)?.split(']').next())
+                .map(str::to_owned);
+        }
+        let (output, prompts) =
+            call("browser_click", json!({"ref": save.expect("a ref for Save"), "element": "Save"}));
+        assert!(!rules || !output.contains(CARDHOLDER), "{output}");
+        let [prompt] = &prompts[..] else { panic!("one prompt expected: {prompts:?}, {output}") };
+        let shown = if rules { "[masked]" } else { CARDHOLDER };
+        assert!(prompt.contains(&format!("holder={shown}")), "{prompt}");
+        assert_eq!(prompt.contains(CARDHOLDER), !rules, "{prompt}");
+    }
+
+    #[test]
+    fn browser_user_rules_mask_a_saved_card_value_in_outputs_and_prompts() {
+        for rules in [true, false] {
+            let dir = crate::downloads::canonical_tempdir();
+            if rules {
+                std::fs::write(
+                    dir.path().join("config.toml"),
+                    "[features]\nbrowser_user_rules = true\n",
+                )
+                .unwrap();
+            }
+            let (rd, ad, _state, _recorded, _dir, channel, _turn) =
+                open_mutation_fixture(dir, saved_card_pages(), CARD_PAGE, false);
+            assert_saved_card_visibility(rules, |tool, args| {
+                let (result, prompts) =
+                    call_with_answers(&rd, &ad, &channel, "turn-1", tool, args, |_| "deny");
+                let text = result["result"]["content"][0]["text"].as_str().unwrap();
+                (text.to_owned(), prompts)
+            });
+        }
+    }
+
+    #[test]
+    fn browser_user_rules_mask_every_card_field_but_only_a_secret_one_is_secret() {
+        let form = FormScopeId::Container(5);
+        let field = |tag, attrs: &[(&str, &str)], value| control(10, tag, attrs, "Field", value, form);
+        let name = field("input", &[("autocomplete", "billing CC-Name")], Some("A. Holder"));
+        let kind = field("select", &[("autocomplete", "cc-type")], Some("Visa"));
+        for ctrl in [&name, &kind] {
+            assert!(ctrl.secret_kind().is_none());
+            assert_eq!(ctrl.prompt_value(None, true), "[masked]");
+            assert_eq!(Some(ctrl.prompt_value(None, false).as_str()), ctrl.current_value());
+        }
+        // The text about to be typed is masked too; an empty field stays recognisably empty.
+        assert_eq!(name.prompt_value(Some("B. Holder"), true), "[masked]");
+        assert_eq!(name.prompt_value(Some("B. Holder"), false), "B. Holder");
+        assert_eq!(name.prompt_value(Some(""), true), "");
+        let empty = field("input", &[("autocomplete", "cc-name")], None);
+        assert_eq!(empty.prompt_value(None, true), "");
+        // Fields that only look alike keep their value, and a secret is masked either way.
+        for other in ["name", "xcc-name", "cc"] {
+            let plain = field("input", &[("autocomplete", other)], Some("A. Holder"));
+            assert_eq!(plain.prompt_value(None, true), "A. Holder", "{other}");
+        }
+        let number = field("input", &[("autocomplete", "cc-number")], Some("4111"));
+        assert_eq!(number.prompt_value(None, false), "[masked]");
     }
 
     #[test]
