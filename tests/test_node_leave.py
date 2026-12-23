@@ -19,6 +19,8 @@ from pathlib import Path
 import pytest
 
 from dreamference.admin.runner import AdminRunner
+from dreamference.advisor.link_authorization import LEFT_OVER, STATE_REL
+from dreamference.advisor.link_binding import PEERS_NAME
 from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
 from dreamference.config.file_lock import FileLock
 from dreamference.node.cluster_authority import ClusterAuthority
@@ -893,6 +895,26 @@ def test_an_older_node_keeps_the_key_until_its_certificate_is_gone(paired, monke
     codes["certificate-install"] = 0
     NodePoolCheck.tell_removed()
     assert asked[-1] == "unpair"
+
+
+@pytest.mark.parametrize("release", ["this one", "without cluster-leave"])
+def test_a_removal_names_the_node_that_keeps_parts_of_an_advisor_setup(
+    paired, monkeypatch, capsys, release
+):
+    """#1554: `node remove` on a primary, for a node that has only the peer file of a setup."""
+    write(paired[NODE].home, f"{STATE_REL}/{PEERS_NAME}", "ssh-ed25519 K")
+    if release != "this one":
+        said = answer(0, out="unpaired")
+        said.stderr = f"{LEFT_OVER}\n"
+        codes = {"cluster-leave": answer(2), "unpair": said}
+        monkeypatch.setattr(
+            NodePairing, "run", lambda _, request, **__: codes.get(request, answer(0, out="{}"))
+        )
+    assert remove(NAME, "--yes") == 0
+    shown = "".join(capsys.readouterr())
+    assert f"run `ragon-admin advisor remove` on {NAME} to delete them." in shown
+    assert ("service-key" in shown) == (release != "this one")
+    assert RemovedNodes.all() == []
 
 
 def test_what_is_left_to_do_by_hand_is_shown_until_it_was_read(paired, monkeypatch, capsys):

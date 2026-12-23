@@ -24,7 +24,8 @@ from dreamference.advisor import (
     StubAdvisorEngine,
     link_authorization,
 )
-from dreamference.advisor.link_authorization import STATE_REL, LinkAuthorization
+from dreamference.advisor.link_authorization import LEFT_OVER, STATE_REL, LinkAuthorization
+from dreamference.advisor.link_binding import PEERS_NAME
 from dreamference.advisor.own_stage import OwnStage
 from dreamference.advisor.service import AdvisorService
 from dreamference.advisor.setup_snapshot import SetupSnapshot
@@ -2589,6 +2590,121 @@ def test_an_approved_pairing_leaves_alone_what_a_cut_off_end_left_here(
     assert _contents(env.root) == left
     assert FINISH in capsys.readouterr().err
     assert run(env, "remove") == 0 and not (env.root / "link.peers").exists()
+
+
+@pytest.fixture
+def inert():
+    """Only the peer file of an earlier setup is here, and its node is still paired."""
+    path = Path.home() / STATE_REL / PEERS_NAME
+    path.parent.mkdir(parents=True)
+    path.write_text("ssh-ed25519 AAAApeer")
+    _let_in("ssh-ed25519 AAAApeer")
+    yield path
+    path.chmod(0o600)
+
+
+@pytest.mark.parametrize("available", [True, False])
+def test_unpair_can_leave_an_unused_peer_file_in_place(inert, capsys, available):
+    """#1556: whom an earlier setup was made with is asked only when a whole setup is here."""
+    if not available:
+        inert.chmod(0)
+        with pytest.raises(PermissionError):
+            inert.read_bytes()
+    assert NodeServe.serve("unpair", PEER_TAG) == 0, capsys.readouterr().err
+    said = capsys.readouterr()
+    assert said.out == "unpaired\n" and FINISH in said.err
+    assert PEER_TAG not in NodeServe.authorized_keys().read_text()
+    inert.chmod(0o600)
+    assert inert.read_text() == "ssh-ed25519 AAAApeer"
+
+
+@pytest.mark.parametrize("request_line", ["revoke-push", "cluster-leave", "certificate", "wipe"])
+def test_no_other_request_needs_an_unused_peer_file(inert, request_line, monkeypatch):
+    monkeypatch.setattr(NodeCertificateReceiver, "_authorised", lambda sent: ("", ""))
+    monkeypatch.setattr(NodeCertificateReceiver, "install", lambda *_: None)
+    inert.chmod(0)
+    if request_line == "revoke-push":
+        assert NodeServe.revoke_push(PEER_TAG)
+    elif request_line == "cluster-leave":
+        assert _leave(monkeypatch) == 0
+    elif request_line == "certificate":
+        assert _served(monkeypatch, "certificate-install")
+    else:
+        assert _wipe(monkeypatch, PEER_TAG) == (0, ["data"])
+    kept = request_line == "certificate"  # it ends no pairing
+    assert (PEER_TAG in NodeServe.authorized_keys().read_text()) == kept
+
+
+def test_a_peer_file_that_cannot_be_read_keeps_the_pairing_of_a_registered_stage(
+    env, windows_scm, windows_pair, capsys
+):
+    auth = _let_in("ssh-ed25519 AAAApeer")
+    (env.root / PEERS_NAME).chmod(0)
+    assert NodeServe.serve("unpair", PEER_TAG) == 1
+    said = capsys.readouterr().err
+    assert PEERS_NAME in said and "authorized_keys" not in said
+    assert windows_scm.running and PEER_TAG in auth.read_text()
+
+
+def test_a_peer_file_that_cannot_be_read_says_nothing_of_another_profiles_stage(
+    env, windows_scm, other_profile
+):
+    auth = _let_in("ssh-ed25519 AAAApeer")
+    (env.root / PEERS_NAME).chmod(0)
+    assert NodeServe.serve("unpair", PEER_TAG) == 0 and PEER_TAG not in auth.read_text()
+    assert windows_scm.running and env.windows_service.configuration() == other_profile
+
+
+@pytest.mark.parametrize("where", ["local", "remote"])
+def test_operator_sees_recovery_command_after_successful_unpair(
+    tmp_path, monkeypatch, capsys, where
+):
+    """#1554: the person sits at this box, also when the other one has the left-over."""
+    here, there = tmp_path / "primary", tmp_path / "secondary"
+    monkeypatch.setenv("HOME", str(here))
+    record = {"name": "peer-fixture", "node": "a" * 32}
+    NodePairing.publish(record)
+    left = (there if where == "remote" else here) / STATE_REL / PEERS_NAME
+    left.parent.mkdir(parents=True)
+    left.write_text("ssh-ed25519 AAAApeer")
+    with monkeypatch.context() as other:
+        other.setenv("HOME", str(there))
+        auth = _let_in("ssh-ed25519 AAAApeer")
+
+    def request(record, operation):
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            monkeypatch.context() as other,
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(err),
+        ):
+            other.setenv("HOME", str(there))
+            code = NodeServe.serve(operation, PEER_TAG)
+        return subprocess.CompletedProcess([], code, out.getvalue(), err.getvalue())
+
+    monkeypatch.setattr(NodePairing, "run", request)
+    monkeypatch.setattr(NodeCertificate, "withdraw", lambda *_: True)
+    assert NodePairing.remove("peer-fixture")
+    assert left.exists() and PEER_TAG not in auth.read_text()
+    assert NodePairing.stored(record["node"]) is None
+    node = "peer-fixture" if where == "remote" else "this node"
+    said = capsys.readouterr().err
+    assert f"run `ragon-admin advisor remove` on {node} to delete them" in said
+    assert said.count("ragon-admin advisor remove") == 1
+
+
+@pytest.mark.parametrize("left", [False, True])
+def test_of_what_a_node_says_as_it_unpairs_only_the_left_over_is_shown(
+    windows_pair, windows_scm, monkeypatch, capsys, left
+):
+    """An older release says nothing of it; a banner of ssh is no news either."""
+    noise = "\x1b[2Ja banner\n" + (f"⚠️  {LEFT_OVER}\x1b[2J\n" if left else "") + "bye\n"
+    done = subprocess.CompletedProcess([], 0, "unpaired\n", noise)
+    monkeypatch.setattr(NodePairing, "run", lambda *_, **__: done)
+    capsys.readouterr()
+    assert NodePairing.remove("stage-peer")
+    shown = LEFT_OVER.replace("this node", "stage-peer")
+    assert capsys.readouterr().err == (f"⚠️  {shown}\n" if left else "")
 
 
 def _cut_off_after_the_deregistration(monkeypatch, request: Callable[[], object]) -> None:
