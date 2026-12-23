@@ -13406,6 +13406,7 @@ dependencies = [
  "ragon-log",
  "ragon-node-monitor",
  "ragon-safegit",
+ "ragon-signal",
  "ragon-supervisor",
  "rand 0.9.3",
  "rcgen",

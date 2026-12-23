@@ -1,8 +1,9 @@
 //! The answers-only link (MESSENGER_GROUPS GR-9) against the built app-server: a thread starts, its
-//! web search is answered by the server, and the turn completes. Only the model and the search
-//! program are stand-ins.
+//! web search is answered by the server, and the turn completes. The Signal bridge's own code asks the
+//! same way on its path (tracker #614). Only the model and the search program are stand-ins.
 #![cfg(unix)]
 
+use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -62,11 +63,19 @@ async fn start_model(requests: Arc<Mutex<Vec<Value>>>) -> u16 {
             json!({ "type": "function_call", "id": "fc-1", "call_id": "call-1", "name": "ragon_search", "arguments": "{\"query\":\"fixture question\"}" })
         };
         let usage = json!({ "input_tokens": 1, "input_tokens_details": null, "output_tokens": 1, "output_tokens_details": null, "total_tokens": 2 });
-        let events = [
+        let mut events = vec![
             json!({ "type": "response.created", "response": { "id": "resp-1" } }),
-            json!({ "type": "response.output_item.done", "item": item }),
-            json!({ "type": "response.completed", "response": { "id": "resp-1", "usage": usage } }),
         ];
+        if searched {
+            // A messenger bridge reads an answer as it is streamed.
+            let empty = json!({ "type": "message", "role": "assistant", "id": "msg-1", "content": [] });
+            events.push(json!({ "type": "response.output_item.added", "output_index": 0, "item": empty }));
+            for part in ["ANSWER_", "DONE"] {
+                events.push(json!({ "type": "response.output_text.delta", "item_id": "msg-1", "output_index": 0, "content_index": 0, "delta": part }));
+            }
+        }
+        events.push(json!({ "type": "response.output_item.done", "item": item }));
+        events.push(json!({ "type": "response.completed", "response": { "id": "resp-1", "usage": usage } }));
         let stream: String = events
             .iter()
             .map(|event| {
@@ -147,66 +156,107 @@ impl Drop for Cleanup {
     }
 }
 
+/// `ragon web` with the built app-server, in a folder of its own.
+struct Live {
+    server: Arc<Server>,
+    port: u16,
+    requests: Arc<Mutex<Vec<Value>>>,
+    stop: tokio::sync::oneshot::Sender<()>,
+    serving: tokio::task::JoinHandle<std::io::Result<()>>,
+    _cleanup: Cleanup,
+}
+
+impl Live {
+    async fn start(name: &str, ragon: &Path) -> Live {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("ragon-answers-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let cleanup = Cleanup(root.clone());
+        let (home, codex_home, runtime, bin) = (
+            root.join("home"),
+            root.join("codex-home"),
+            root.join("run"),
+            root.join("bin"),
+        );
+        for dir in [&home, &bin] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        auth::private_dir(&runtime).unwrap();
+        // The server runs the search program beside the ragon it was started with.
+        // Codex's own tests run with this variable set, under which the launcher leaves the model's address alone.
+        let start = format!("#!/bin/sh\nunset RAGON_UPSTREAM_TESTS\nexec '{}' \"$@\"\n", ragon.display());
+        std::fs::write(bin.join("ragon"), start).unwrap();
+        std::fs::set_permissions(bin.join("ragon"), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let search = bin.join("ragon-search");
+        std::fs::write(&search, "#!/bin/sh\n[ \"$5\" = 'fixture question' ] && printf '%s' '{\"results\":[{\"title\":\"SEARCH_ROW\"}]}'\n").unwrap();
+        std::fs::set_permissions(&search, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let model = start_model(requests.clone()).await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let state = auth::state_dir(&codex_home);
+        std::fs::create_dir_all(&state).unwrap();
+        let env = [
+            ("HOME", home.display().to_string()),
+            ("CODEX_HOME", codex_home.display().to_string()),
+            ("XDG_RUNTIME_DIR", runtime.display().to_string()),
+            (
+                "DREAMFERENCE_VLLM_HOST",
+                format!("http://127.0.0.1:{model}"),
+            ),
+            ("DREAMFERENCE_RAGON_GMAIL", "0".to_string()),
+            ("DREAMFERENCE_RAGON_CODE_TOOLS", "0".to_string()),
+            ("DREAMFERENCE_RAGON_DOCS", "0".to_string()),
+        ];
+        let config = Config {
+            socket: runtime.join("app-server.sock"),
+            launch: Launch {
+                ragon: bin.join("ragon"),
+                env: env.map(|(name, value)| (name.to_string(), value)).to_vec(),
+                log: state.join("app-server.log"),
+            },
+            ..Config::for_test(&root, codex_home.clone(), port)
+        };
+        let server = Server::new(config).unwrap();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let serving = tokio::spawn(server::serve(server.clone(), vec![listener], async move {
+            let _ = stopped.await;
+        }));
+        Live { server, port, requests, stop, serving, _cleanup: cleanup }
+    }
+
+    /// The search ran, and the model was offered it and none of the owner's tools.
+    fn asked_as_a_stranger(&self) {
+        let requests = self.requests.lock().unwrap();
+        let output = requests
+            .iter()
+            .flat_map(|request| request["input"].as_array().unwrap())
+            .find(|item| item["type"] == "function_call_output")
+            .unwrap();
+        assert!(output.to_string().contains("SEARCH_ROW"), "{output}");
+        let offered = requests[0]["tools"].to_string();
+        assert!(offered.contains("ragon_search"), "{offered}");
+        for own in ["exec_command", "shell_command", "apply_patch", "view_image"] {
+            assert!(
+                !offered.contains(&format!("\"{own}\"")),
+                "a stranger's model is offered {own}: {offered}"
+            );
+        }
+    }
+
+    async fn end(self) {
+        let _ = self.stop.send(());
+        self.serving.await.unwrap().unwrap();
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_answers_only_link_searches_and_answers_on_the_built_app_server() {
-    use std::os::unix::fs::PermissionsExt;
     let Some(ragon) = built_ragon() else { return };
-    let root = std::env::temp_dir().join(format!("ragon-answers-real-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    let _cleanup = Cleanup(root.clone());
-    let (home, codex_home, runtime, bin) = (
-        root.join("home"),
-        root.join("codex-home"),
-        root.join("run"),
-        root.join("bin"),
-    );
-    for dir in [&home, &bin] {
-        std::fs::create_dir_all(dir).unwrap();
-    }
-    auth::private_dir(&runtime).unwrap();
-    // The server runs the search program beside the ragon it was started with.
-    // Codex's own tests run with this variable set, under which the launcher leaves the model's address alone.
-    let start = format!("#!/bin/sh\nunset RAGON_UPSTREAM_TESTS\nexec '{}' \"$@\"\n", ragon.display());
-    std::fs::write(bin.join("ragon"), start).unwrap();
-    std::fs::set_permissions(bin.join("ragon"), std::fs::Permissions::from_mode(0o700)).unwrap();
-    let search = bin.join("ragon-search");
-    std::fs::write(&search, "#!/bin/sh\n[ \"$5\" = 'fixture question' ] && printf '%s' '{\"results\":[{\"title\":\"SEARCH_ROW\"}]}'\n").unwrap();
-    std::fs::set_permissions(&search, std::fs::Permissions::from_mode(0o700)).unwrap();
-
-    let requests = Arc::new(Mutex::new(Vec::new()));
-    let model = start_model(requests.clone()).await;
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let state = auth::state_dir(&codex_home);
-    std::fs::create_dir_all(&state).unwrap();
-    let env = [
-        ("HOME", home.display().to_string()),
-        ("CODEX_HOME", codex_home.display().to_string()),
-        ("XDG_RUNTIME_DIR", runtime.display().to_string()),
-        (
-            "DREAMFERENCE_VLLM_HOST",
-            format!("http://127.0.0.1:{model}"),
-        ),
-        ("DREAMFERENCE_RAGON_GMAIL", "0".to_string()),
-        ("DREAMFERENCE_RAGON_CODE_TOOLS", "0".to_string()),
-        ("DREAMFERENCE_RAGON_DOCS", "0".to_string()),
-    ];
-    let config = Config {
-        socket: runtime.join("app-server.sock"),
-        launch: Launch {
-            ragon: bin.join("ragon"),
-            env: env.map(|(name, value)| (name.to_string(), value)).to_vec(),
-            log: state.join("app-server.log"),
-        },
-        ..Config::for_test(&root, codex_home.clone(), port)
-    };
-    let server = Server::new(config).unwrap();
-    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let serving = tokio::spawn(server::serve(server.clone(), vec![listener], async move {
-        let _ = stopped.await;
-    }));
-
-    let cookie = ask_client::sign_in_answers(&server.config.state_dir, port)
+    let live = Live::start("link", &ragon).await;
+    let port = live.port;
+    let cookie = ask_client::sign_in_answers(&live.server.config.state_dir, port)
         .await
         .unwrap();
     let mut upgrade = format!("ws://127.0.0.1:{port}/ws")
@@ -261,22 +311,23 @@ async fn an_answers_only_link_searches_and_answers_on_the_built_app_server() {
         link.seen
     );
 
-    let requests = requests.lock().unwrap();
-    let output = requests
-        .iter()
-        .flat_map(|request| request["input"].as_array().unwrap())
-        .find(|item| item["type"] == "function_call_output")
+    live.asked_as_a_stranger();
+    live.end().await;
+}
+
+/// GR-9: what the Signal bridge does with the tag of someone who is not a named member, with its own
+/// code and the credential it is paired with.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_signal_bridge_answers_a_stranger_through_the_built_app_server() {
+    let Some(ragon) = built_ragon() else { return };
+    let live = Live::start("signal", &ragon).await;
+    let (_, token) = auth::add_device(&live.server.config.state_dir, "signal-bridge").unwrap();
+    let credential = format!("{}={token}", auth::DEVICE_COOKIE);
+    let (thread, answer) = ragon_signal::agent::answer(live.port, &credential, "a stranger's question", Duration::from_secs(60))
+        .await
         .unwrap();
-    assert!(output.to_string().contains("SEARCH_ROW"), "{output}");
-    let offered = requests[0]["tools"].to_string();
-    assert!(offered.contains("ragon_search"), "{offered}");
-    for own in ["exec_command", "shell_command", "apply_patch", "view_image"] {
-        assert!(
-            !offered.contains(&format!("\"{own}\"")),
-            "a stranger's model is offered {own}: {offered}"
-        );
-    }
-    drop(requests);
-    let _ = stop.send(());
-    serving.await.unwrap().unwrap();
+    assert!(!thread.is_empty());
+    assert_eq!(answer, "ANSWER_DONE");
+    live.asked_as_a_stranger();
+    live.end().await;
 }
