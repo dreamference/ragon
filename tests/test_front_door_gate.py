@@ -22,6 +22,8 @@ from dreamference.accounts import AccountsService, AccountsStore
 from dreamference.admin.runner import AdminRunner
 from dreamference.node.cluster_tls import ClusterTls
 from dreamference.node.group_endpoint.door_nodes import NODES_FILE, SERVED_FILE
+from dreamference.node.group_endpoint.door_request import DoorRequest
+from dreamference.node.group_endpoint.placement_request import INTERACTIVE
 from dreamference.node.group_endpoint.session_key import session_key
 from dreamference.node.node_certificate import NodeCertificate
 from dreamference.node.node_pairing import NodePairing
@@ -46,6 +48,7 @@ from tests.test_node_report import Rig, _free_port, _raw
 PRIMARY = "primary-node"
 RESPONSES = "/v1/responses"
 CHAT = "/v1/chat/completions"
+ASK = "GET /ragon/v1/queue HTTP/1.1\r\nHost: gate\r\nthread-id: {}\r\n\r\n"
 USAGE = {"input_tokens": 7, "output_tokens": 3}
 
 
@@ -433,6 +436,41 @@ def test_the_cap_on_a_user_that_admin_saves_counts_at_once(machines, admin):
             a.engine.free.set()
             b.engine.free.set()
             assert b"Hello" in b"".join(iter(lambda: waits.recv(65536), b""))
+
+
+def test_a_waiting_client_learns_its_place_and_nothing_else(machines):
+    front = machines[0]
+    (front.folder / SETTINGS_FILE).write_text('{"version": 1, "user_cap": 9, "nodes": {}}')
+    body = {"model": "m", "input": "hi", "stream": True}
+
+    def running():
+        return sum(machine.engine.running for machine in machines)
+
+    def place(thread):
+        whole = _raw(front.port, ASK.format(thread).encode())
+        head, _, answer = whole.partition(b"\r\n\r\n")
+        assert b" 200 " in head.splitlines()[0], whole
+        return json.loads(answer)
+
+    front.turn("before")
+    for machine in machines:
+        machine.engine.free.clear()
+    seats = [front.send(body, f"thread-id: busy-{number}") for number in range(6)]
+    front.until(lambda: running() == 6)
+    assert place("busy-0") == {"position": None}, "it runs"
+    first = front.send(body, "thread-id: first")
+    front.until(lambda: place("first") == {"position": 1})
+    second = front.send(body, "thread-id: second")
+    front.until(lambda: place("second") == {"position": 2})
+    assert place("first") == {"position": 1}
+    assert place("nobody") == {"position": None}
+    seats.pop().close()  # its seat goes to the first
+    front.until(lambda: place("second") == {"position": 1})
+    assert place("first") == {"position": None}
+    seats.pop().close()
+    front.until(lambda: place("second") == {"position": None})
+    for link in (*seats, first, second):
+        link.close()
 
 
 def test_a_node_that_is_held_or_gone_costs_no_request(machines):
@@ -895,6 +933,15 @@ def test_a_running_request_counts_when_the_front_door_sees_the_first_cap_itself(
     assert seats == ["alice", 7]
 
 
+def test_a_primary_without_nodes_has_no_queue(tmp_path, primary):  # noqa: F811
+    front = Machine(tmp_path, PRIMARY, Engine("m"))
+    try:
+        answer = _raw(front.port, ASK.format("s1").encode())
+        assert answer.startswith(b"HTTP/1.1 404 "), answer
+    finally:
+        front.close()
+
+
 def test_nothing_of_the_front_door_is_loaded_without_nodes(tmp_path):
     gate = ModelGateService(("127.0.0.1", 0), ("127.0.0.1", 1), str(tmp_path))
     made = ModelGateNodes(gate, None, tmp_path)
@@ -940,6 +987,58 @@ def test_a_node_learns_a_scope_and_a_session_and_no_user(tmp_path):
     nobody = asked([], None, "192.0.2.1")
     assert scope_of(nobody) is None
     assert nobody.session != asked([], None, "192.0.2.2").session
+
+
+MARKS = {
+    "header": (["X-Ragon-Class: background"], {}),
+    "turn": (['x-codex-turn-metadata: {"ragon_class": "background"}'], {}),
+    "body": ([], {"client_metadata": {"x-codex-turn-metadata": '{"ragon_class": "background"}'}}),
+}
+
+
+@pytest.mark.parametrize("mark", MARKS)
+def test_work_nobody_waits_for_goes_after_what_a_person_asked_later(machines, mark):
+    # ragon-tracker #1111: an automation's and a benchmark's requests are of the background class.
+    front, a, b = machines
+    (front.folder / SETTINGS_FILE).write_text('{"version": 1, "user_cap": 20, "nodes": {}}')
+    headers, fields = MARKS[mark]
+    body = {"model": "m", "input": "hi", "stream": True}
+    engines = (a.engine, b.engine, front.engine)
+    for engine in engines:
+        engine.free.clear()
+
+    def running():
+        return sum(engine.running for engine in engines)
+
+    with contextlib.ExitStack() as links:
+        first, *_ = [links.enter_context(front.send(body)) for _ in range(6)]
+        front.until(lambda: running() == 6)
+        marked = links.enter_context(front.send({**body, **fields, "input": "auto"}, *headers))
+        time.sleep(0.3)
+        links.enter_context(front.send({**body, "input": "typed"}))
+        time.sleep(0.3)
+
+        def asked():
+            return [json.loads(each)["input"] for engine in engines for each in engine.bodies]
+
+        assert len(asked()) == 6, "no seat is free: both wait"
+        first.close()  # its client leaves, and one seat is free
+        front.until(lambda: len(asked()) == 7)
+        assert "typed" in asked() and "auto" not in asked()
+        for engine in engines:
+            engine.free.set()
+        answer = b"".join(iter(lambda: marked.recv(65536), b""))
+        assert answer.startswith(b"HTTP/1.1 200 ") and b"Hello" in answer
+    told = "".join("".join(node.engine.heads) for node in (a, b)).lower()
+    assert "ragon-class" not in told and "ragon_class" not in told, "a node is told no class"
+    assert not any(b"ragon_class" in each for node in (a, b) for each in node.engine.bodies)
+
+
+@pytest.mark.parametrize("class_", ["", "interactive", "urgent"])
+def test_only_background_steps_back(class_):
+    head = [(b"x-ragon-class", class_.encode()), (b"x-codex-turn-metadata", b"{no json")]
+    made = DoorRequest.build(RESPONSES, head, b'{"input": "hi", "client_metadata": 1}', "u", None)
+    assert made.klass == INTERACTIVE
 
 
 def routed(front):

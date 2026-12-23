@@ -4,24 +4,30 @@ import hashlib
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Final, Self
+from typing import Any, Final, Self
 
 from dreamference.node.group_endpoint.conversation_start import ConversationStart
 from dreamference.node.group_endpoint.forked_session import ForkedSession
 from dreamference.node.group_endpoint.forward_request import ForwardRequest
-from dreamference.node.group_endpoint.placement_request import INTERACTIVE
+from dreamference.node.group_endpoint.placement_request import BACKGROUND, INTERACTIVE
 from dreamference.node.group_endpoint.request_length import request_length
 from dreamference.node.group_endpoint.session_key import (
     conversation_start,
     named_session_key,
     parent_session_key,
     session_group,
+    turn_metadata,
 )
 
 # How `anonymous` begins.
 ANONYMOUS: Final[str] = "address "
 # What stands between the base and the adapter in a model id (`model_gate_adapters.py`).
 ADAPTER: Final[str] = "+"
+# How work that nobody waits for says so: `ragon` sends the header with every request of an
+# automation or a benchmark run (ragon-rs/src/request_class.rs), and a heartbeat, which runs in the
+# user's own session, names the key in its turn's metadata.
+CLASS_HEADER: Final[str] = "x-ragon-class"
+CLASS_KEY: Final[str] = "ragon_class"
 
 
 @dataclass(frozen=True)
@@ -35,8 +41,7 @@ class DoorRequest:
         group: The session it counts as for the cap on a user's sessions.
         shortest: The tokens it has at least.
         length: The tokens it may well have.
-        klass: Its class, which decides how long it may wait. Nothing marks a request as
-            background yet: that comes with ragon-tracker #1111.
+        klass: Its class, which decides who goes first and how long it may wait: `request_class`.
         start: Without a session: the start of its conversation, if it has one.
         parent: The key of the session its session was forked from; None when it is no fork.
     """
@@ -93,7 +98,22 @@ class DoorRequest:
         start = None if session else conversation_start(record, user)
         group = session_group(named, user)
         parent = parent_session_key(named, record, user)
-        return cls(forward, user, session, group, shortest, length, start=start, parent=parent)
+        klass = request_class(named, record)
+        return cls(forward, user, session, group, shortest, length, klass, start, parent)
+
+
+def request_class(headers: Mapping[str, str], record: Mapping[str, Any]) -> str:
+    """The class a request names for itself; interactive unless it says background.
+
+    A client can only step back with it, so its word is enough.
+
+    Args:
+        headers: The client's headers, names in lower case.
+        record: The request's body.
+    """
+    named: list[object] = [headers.get(CLASS_HEADER, "").strip().lower()]
+    named += [turn.get(CLASS_KEY) for turn in turn_metadata(headers, record)]
+    return BACKGROUND if BACKGROUND in named else INTERACTIVE
 
 
 def anonymous(address: str) -> str:

@@ -2,16 +2,10 @@ import { vetAdminInputs } from "../../../../../shared/policy";
 import { en } from "../../english";
 import { inputRisk, mockPrimary, type Action, type AdminTransport, type Job, type NodeInfo, type Request } from "../../transport";
 import type { AlertRow, MetricSample, RawProblem } from "./dashboardModel";
+import { tagActions } from "./tagActions";
 
 const fleetActions: Action[] = [
-  { id: "fleet.tag.set", area: "nodes", label: en.tagSet, risk: "change",
-    inputs: { node: { label: en.targetNode, kind: "pick:node.list" }, tag: { label: en.tag, kind: "name" } },
-    effect: (_node, inputs) => en.tagSetEffect(String(inputs.tag || "<tag>"), String(inputs.node || "<node>")),
-    command: inputs => `ragon-admin admin-exec # fleet.tag.set ${inputs.node || "<node>"} ${inputs.tag || "<tag>"}` },
-  { id: "fleet.tag.remove", area: "nodes", label: en.tagRemove, risk: "change",
-    inputs: { node: { label: en.targetNode, kind: "pick:node.list" }, tag: { label: en.tag, kind: "name" } },
-    effect: (_node, inputs) => en.tagRemoveEffect(String(inputs.tag || "<tag>"), String(inputs.node || "<node>")),
-    command: inputs => `ragon-admin admin-exec # fleet.tag.remove ${inputs.node || "<node>"} ${inputs.tag || "<tag>"}` },
+  ...tagActions,
   { id: "fleet.run", area: "nodes", label: en.fleetRun, risk: "read",
     when: inputs => inputs.action === "update.run" ? "risky" : undefined,
     inputs: { action: { label: en.fleetAction, kind: ["status", "host.check", "update.run"] },

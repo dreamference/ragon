@@ -7,7 +7,6 @@
     {"filename": "ragon-rs/supervisor/src/confine.rs", "summary": {"lines": {"count": 193, "covered": 191}, "regions": {"count": 499, "covered": 492}}},
     {"filename": "ragon-rs/supervisor/src/core.rs", "summary": {"lines": {"count": 384, "covered": 375}, "regions": {"count": 691, "covered": 678}}},
     {"filename": "ragon-rs/supervisor/src/counters.rs", "summary": {"lines": {"count": 41, "covered": 41}, "regions": {"count": 72, "covered": 72}}},
-    {"filename": "ragon-rs/supervisor/src/distribution.rs", "summary": {"lines": {"count": 287, "covered": 274}, "regions": {"count": 504, "covered": 480}}},
     {"filename": "ragon-rs/supervisor/src/firewall.rs", "summary": {"lines": {"count": 170, "covered": 169}, "regions": {"count": 356, "covered": 355}}},
     {"filename": "ragon-rs/supervisor/src/fleet.rs", "summary": {"lines": {"count": 1236, "covered": 1209}, "regions": {"count": 2902, "covered": 2827}}},
     {"filename": "ragon-rs/supervisor/src/footprint.rs", "summary": {"lines": {"count": 86, "covered": 86}, "regions": {"count": 190, "covered": 180}}},

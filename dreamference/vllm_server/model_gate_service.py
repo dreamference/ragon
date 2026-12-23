@@ -1423,6 +1423,10 @@ class ModelGateService:
             or await self.answer_relay_account(reader, writer, request, peer_address)
             or await self.control.answer(reader, writer, request)
             or await self.answer_cloud_route(reader, writer, request, peer_address)
+            or (
+                self.nodes is not None
+                and await self.nodes.answer_queue(writer, request, (peer_address, head))
+            )
         ):
             return True
         return await self.answer_front_door(reader, writer, request, (peer_address, head))
@@ -1699,7 +1703,7 @@ class ModelGateService:
         Without placement data only a node that names itself as its own primary counts: a missing
         or malformed record, and a node with no primary yet, prove nothing.
         """
-        if not self.control.enabled(self.state_dir):
+        if not self.remote_sessions_on():
             return False
         if config is not None:
             return config.role == gate_placement.PRIMARY

@@ -36,7 +36,7 @@ Figures carry a tag: **[P]** published by the vendor, **[E]** an estimate from a
 - The model server is `ragon-serve`, never llama.cpp or a second engine family (Windows node decision of 2026-11-06).
 - Engine rows run on the strongest model only, with a quality night for every change that changes output (engine rules of the fleet).
 - A node runs unattended: back after a reboot or a power cut with nobody signed in (WINDOWS_NODE §1.1).
-- On Windows the engine is native and the sidecars and the forge run in the Ragon WSL2 distribution, as on Windows AMD (owner Q117 of 2026-11-10, which replaced WN2's native route; `docs/dev/windows-engine-phase1.md`). RTX-c's "no WSL2" is about the engine.
+- On Windows the engine is native and the sidecars are native too, as on Windows AMD (owner ruling of 2026-12-15, which withdrew the WSL2 distribution of Q117; `docs/dev/windows-engine-phase1.md`).
 
 ---
 

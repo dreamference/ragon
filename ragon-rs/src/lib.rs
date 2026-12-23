@@ -118,6 +118,7 @@ pub mod remote_default;
 pub mod remote_join;
 pub mod remote_place;
 pub mod remote_wait;
+pub mod request_class;
 pub mod sandbox_share;
 #[cfg(any(target_os = "linux", windows))]
 pub mod signal;
@@ -1314,6 +1315,8 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     let args = summary_cap::prepare(args, &codex_home);
     // The share scope header for the model server's prefix cache (share_scope.rs).
     let args = share_scope::prepare(args, &session_dir);
+    // Unattended work says so to the primary (request_class.rs).
+    let args = request_class::prepare(args);
     // The catalog is named on the command line for every prompt, `default` (`model_catalog.json`)
     // included: a `.codex/config.toml` in a trusted folder (plain Codex's own, when the home is a
     // trusted project and Ragon runs there) is a project layer that would otherwise replace the one
@@ -2667,6 +2670,7 @@ pub fn with_endpoint_args(args: Vec<OsString>, host: &str) -> Vec<OsString> {
             .any(|value| value.split_once('=').is_some_and(|(name, _)| name.trim() == key))
     };
     let gate = reachable_gate(host.trim_end_matches('/'));
+    ragon_queue::set_gate(&gate);
     let quoted = |text: String| serde_json::Value::String(text).to_string();
     let mut injected: Vec<OsString> = Vec::new();
     let base_key = format!("model_providers.{PROVIDER}.base_url");
@@ -4281,6 +4285,23 @@ args = ["apps", "serve", "gmail"]
         let gate = format!("https://fixture.local:{port}");
         assert_eq!(auth::secure_gate(&address, &home, "fixture", "fixture").await.unwrap(),
                    auth::Secured::Https(gate.clone()));
+        // The same for the remembered node's plain address in DREAMFERENCE_VLLM_HOST, as a client's
+        // automations name it (ragon-tracker #1111): no browse, and never plain HTTP to a gate
+        // with accounts.
+        let node = format!(r#"{{"node": "fixture", "name": "fixture", "address": "::ffff:127.0.0.1", "model_port": {port}}}"#);
+        std::fs::write(home.join("node.json"), node).unwrap();
+        // A Night Shift run finds it without a browse, whether or not a setting names it.
+        assert_eq!(node::known_host().await.unwrap(), gate);
+        // SAFETY: this process runs this test alone.
+        unsafe { std::env::set_var("DREAMFERENCE_VLLM_HOST", &address) };
+        assert_eq!(node::resolve_host(false).await.unwrap(), gate);
+        assert_eq!(node::known_host().await.unwrap(), gate);
+        // The session's primary instead of a remembered one, as the scheduler of a session passes it on.
+        let node = std::fs::read_to_string(home.join("node.json")).unwrap();
+        std::fs::remove_file(home.join("node.json")).unwrap();
+        // SAFETY: as above.
+        unsafe { std::env::set_var("RAGON_SESSION_NODE", node) };
+        assert_eq!(node::resolve_host(false).await.unwrap(), gate);
         let (model, _) = wait_for_model_within(&gate, MAX_WAIT, Duration::from_secs(1)).await.unwrap();
         assert_eq!(model.id, "stub");
         assert!(auth::start(&gate, &home, true).await.unwrap());

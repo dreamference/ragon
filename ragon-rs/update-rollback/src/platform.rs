@@ -1,4 +1,4 @@
-//! Where a Mac and a Windows installation keep their parts (§3 of the spec).
+//! Where a Linux, a Mac and a Windows installation keep their parts (§3 of the spec).
 
 use crate::files::at;
 use crate::{Layout, Old, RESERVE_BYTES, Result};
@@ -12,6 +12,14 @@ pub struct Folders {
 }
 
 impl Folders {
+    /// Spark and AMD Linux.
+    pub fn linux() -> Self {
+        Self {
+            generations: "/usr/local/lib/ragon-generations".into(),
+            state: "/var/lib/ragon-update".into(),
+        }
+    }
+
     pub fn mac() -> Self {
         Self {
             generations: "/usr/local/lib/ragon-generations".into(),
@@ -32,8 +40,11 @@ impl Folders {
         if cfg!(target_os = "macos") {
             return Ok(Self::mac());
         }
+        if cfg!(target_os = "linux") {
+            return Ok(Self::linux());
+        }
         if !cfg!(windows) {
-            return Err("Update rollback works only on a Mac and on Windows.".into());
+            return Err("Update rollback works only on Linux, on a Mac and on Windows.".into());
         }
         let folder = |name: &str| {
             std::env::var_os(name)
@@ -80,6 +91,8 @@ pub struct Installed {
     pub app: Option<PathBuf>,
     /// `/usr/local/lib/ragon`, or `%ProgramFiles%\Ragon`.
     pub node: Option<PathBuf>,
+    /// The Python environment, which makes a Linux machine a node.
+    pub venv: Option<PathBuf>,
     /// The id of the user a client-only install belongs to.
     pub user: Option<String>,
 }
@@ -87,7 +100,8 @@ pub struct Installed {
 const MIRROR: &str = "plugins-mirror.tar.zst";
 
 impl Layout {
-    pub fn mac(folders: &Folders, installed: &Installed) -> Self {
+    /// Linux and a Mac.
+    pub fn unix(folders: &Folders, installed: &Installed) -> Self {
         let node = |root: &Path| {
             // `engine` is a link to the folder of the installed engine.
             vec![
@@ -109,8 +123,9 @@ impl Layout {
     }
 
     fn of(folders: &Folders, installed: &Installed, node: impl FnOnce(&Path) -> Vec<Old>) -> Self {
-        let own = |folder: &Path| match (&installed.node, &installed.user) {
-            (None, Some(user)) => folder.join(user),
+        let is_node = installed.node.is_some() || installed.venv.is_some();
+        let own = |folder: &Path| match &installed.user {
+            Some(user) if !is_node => folder.join(user),
             _ => folder.to_path_buf(),
         };
         let state = own(&folders.state);
@@ -126,6 +141,7 @@ impl Layout {
         }
         old.extend(installed.app.clone().map(|app| Old::new(app, "app")));
         old.extend(installed.node.as_deref().map(node).into_iter().flatten());
+        old.extend(installed.venv.clone().map(|venv| Old::new(venv, "venv")));
         old.retain(|old| old.path.exists());
         Self {
             generations: own(&folders.generations),
