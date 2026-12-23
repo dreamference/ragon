@@ -116,15 +116,38 @@ test("the CSP is default-src 'none' with no connect-src and only the resource sc
   expect(csp).not.toMatch(/unsafe|https?:|\*/);
 });
 
-test("the bundle is empty and the page has no inline script or handler", () => {
+test("the page loads the bridge, then the panel, and has no inline script or handler", () => {
   activate(context, { env: {}, dirExists: () => false });
   const view = { webview: new FakeWebview() };
   (registered.views[0].provider as { resolveWebviewView(v: unknown): void }).resolveWebviewView(view);
   expect(view.webview.html).not.toMatch(/<script>|\son\w+=/);
-  for (const file of ["main.js", "main.css"]) {
-    const text = readFileSync(new URL(`../media/${file}`, import.meta.url), "utf8");
-    expect(text.replace(/\/\*[\s\S]*?\*\//g, "").trim()).toBe("");
-  }
+  expect([...view.webview.html.matchAll(/<script\b[^>]*>/g)].map(([tag]) => tag)).toEqual([
+    '<script src="vscode-resource:/ext/media/preload.js">',
+    '<script src="vscode-resource:/ext/media/main.js">',
+  ]);
+});
+
+test("the panel's preferences are kept in the editor's global state, for every panel", async () => {
+  const kept = new Map<string, unknown>();
+  const globalState = { get: (key: string) => kept.get(key), update: async (key: string, value: unknown) => void kept.set(key, value) };
+  activate({ ...(context as object), globalState } as never, { env: {}, dirExists: () => false });
+  const open = () => {
+    const view = { webview: new FakeWebview() };
+    (registered.views[0].provider as { resolveWebviewView(v: unknown): void }).resolveWebviewView(view);
+    return view.webview;
+  };
+  const first = open();
+  first.receive({ ragonRequest: 1, message: { type: "prefs/read" } });
+  first.receive({ ragonRequest: 2, message: { type: "prefs/write", values: { fontScale: 1.1 } } });
+  await vi.waitFor(() => expect(first.posted).toContainEqual({ ragonReply: 2, result: { fontScale: 1.1 } }));
+  expect(first.posted).toContainEqual({ ragonReply: 1, result: {} });
+  first.receive({ ragonRequest: 3, message: { type: "prefs/write", values: { sidebarHidden: true } } });
+  await vi.waitFor(() => expect(first.posted).toContainEqual({ ragonReply: 3, result: { fontScale: 1.1, sidebarHidden: true } }));
+  first.receive({ ragonRequest: 4, message: { type: "prefs/write", values: [] } });
+  await vi.waitFor(() => expect(first.posted).toContainEqual({ ragonReply: 4, error: expect.stringMatching(/changed values/) }));
+  const second = open();
+  second.receive({ ragonRequest: 1, message: { type: "prefs/read" } });
+  await vi.waitFor(() => expect(second.posted).toContainEqual({ ragonReply: 1, result: { fontScale: 1.1, sidebarHidden: true } }));
 });
 
 const nls = JSON.parse(readFileSync(new URL("../package.nls.json", import.meta.url), "utf8"));

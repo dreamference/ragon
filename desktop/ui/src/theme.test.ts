@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { DEFAULT_PREFS, appearanceFor, cleanAppearance, sanitize } from "./prefs";
 import { ThemeFollower, isThemeChoice, resolveTheme, type ThemeHost } from "./theme";
 
-function page(options: { host?: "electron" | "web"; preset?: string; dark?: boolean; stored?: unknown } = {}) {
+function page(options: { host?: "electron" | "web" | "ide"; preset?: string; dark?: boolean; stored?: unknown } = {}) {
   const system = { dark: options.dark ?? false, listeners: [] as (() => void)[] };
   const messages: ((data: unknown) => void)[] = [];
   const root = { dataset: (options.preset ? { theme: options.preset } : {}) as Record<string, string | undefined> };
@@ -44,6 +44,16 @@ describe("the theme", () => {
     expect(resolveTheme("system", false)).toBe("light");
     expect(resolveTheme("light", true)).toBe("light");
     expect(resolveTheme("dark", false)).toBe("dark");
+  });
+
+  it("in the editor, is the editor's: no stored or chosen theme changes it", () => {
+    const panel = page({ host: "ide", dark: true, stored: "light" });
+    const follower = new ThemeFollower(panel.host);
+    expect(panel.root.dataset.theme).toBe("dark");
+    follower.setChoice("light");
+    expect(panel.root.dataset.theme).toBe("dark");
+    panel.setSystem(false);
+    expect(panel.root.dataset.theme).toBe("light");
   });
 
   it("in a browser, follows the system live under System and the stored choice before any render", () => {

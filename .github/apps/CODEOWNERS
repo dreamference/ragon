@@ -1139,3 +1139,6 @@
 /tests/test_model_gate_openai.py                 @dreamference/nodes @dreamference/models
 /tests/test_gate_client_smokes.py                @dreamference/nodes @dreamference/models
 /tests/client_smokes/                            @dreamference/nodes @dreamference/models
+/desktop/ui/vite.ide.config.ts                   @dreamference/desktop
+/desktop/ui/src/ide/absent.tsx                   @dreamference/desktop
+/desktop/ui/src/AppEditor.test.tsx               @dreamference/desktop

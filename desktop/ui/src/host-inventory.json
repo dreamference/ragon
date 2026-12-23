@@ -582,13 +582,6 @@
    "note": "web-only (chat repos, phone, resume, git bar): ide takes the non-web branch; hiding the view is the ide view row's"
   },
   {
-   "file": "boot.tsx",
-   "in": "?",
-   "text": "startTheme(browserThemeHost(host() === \"electron\" ? \"electron\" : \"web\", STORAGE_KEY));",
-   "decision": "keep",
-   "note": "Electron-only: ide takes the non-electron branch; hiding the surface (spec 3.3 hidden list) is the ide view row's, not this one"
-  },
-  {
    "file": "bridge.ts",
    "in": "host",
    "text": "return window.ragonWindowType === \"electron\" || window.ragonWindowType === \"ide\" ? window.ragonWindo",
@@ -926,8 +919,15 @@
   },
   {
    "file": "theme.ts",
+   "in": "ThemeFollower",
+   "text": "if (page.host === \"ide\") this.choice = \"system\";",
+   "decision": "ide",
+   "note": "the panel's theme is the editor's, never a stored choice"
+  },
+  {
+   "file": "theme.ts",
    "in": "resolveTheme",
-   "text": "if (page.host !== \"electron\") {",
+   "text": "if (page.host === \"web\") {",
    "decision": "keep",
    "note": "ide takes the page's own theme path (the webview CSS follows the editor's theme class)"
   },
@@ -947,10 +947,24 @@
   },
   {
    "file": "theme.ts",
+   "in": "setChoice",
+   "text": "if (this.page.host === \"ide\") return;",
+   "decision": "ide",
+   "note": "the panel's theme is the editor's, never a stored choice"
+  },
+  {
+   "file": "theme.ts",
    "in": "resolveTheme",
    "text": "if (this.page.host === \"electron\") this.fromApp = next === \"system\" ? null : next;",
    "decision": "keep",
    "note": "ide takes the page's own theme path (the webview CSS follows the editor's theme class)"
+  },
+  {
+   "file": "theme.ts",
+   "in": "browserThemeHost",
+   "text": "if (host === \"ide\") return editorThemeHost(document);",
+   "decision": "ide",
+   "note": "the panel reads the theme from the class VS Code puts on the body"
   }
  ]
 }
