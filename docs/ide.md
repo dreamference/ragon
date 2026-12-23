@@ -17,7 +17,22 @@ Use Ragon in your editor to start chats, review changes and respond to approvals
 
 The composer can include editor context such as the active file and selection. Check the context chip before sending. Use **Add file to thread** or **Add selection** to attach something specific.
 
-Review a proposed change in the editor's diff view and choose **Accept** or **Decline**. If the file has unsaved edits, save or revert them before accepting the change. Command approvals show the command and its working folder.
+In the **Ask for approval** mode, Ragon edits files in the open folder and asks before anything else. Choose **View changes** under an edit to see its diff in the Ragon view. An approval card shows the command and the reason for it; choose **Allow once** or **Deny**.
+
+![VS Code with the Ragon view beside the changed file: Ragon edited cart.py and asks to run the project's tests.](assets/ide/vscode.png){ width="1280" height="800" loading="lazy" }
+
+### Review changes in the editor's diff view
+
+Ragon can also open a change in the editor's own diff view. This is new and switched off by default. To turn it on, add this to `~/.ragon/config.toml` and reload the editor window. If the file already has a `[features]` section, add only the second line to it.
+
+```toml
+[features]
+ide_native_diffs = true
+```
+
+To be asked before every edit, choose **Read only** in the message box. When Ragon asks to apply a change, run **Ragon: Open native diff** from the Command Palette. Then use the check mark or the cross above the diff to accept or decline it. If the file has unsaved edits, save or revert them first.
+
+![A proposed change to cart.py in the VS Code diff view, beside the Ragon view that asks whether to apply it.](assets/ide/vscode-diff.png){ width="1280" height="800" loading="lazy" }
 
 ## Install offline
 
