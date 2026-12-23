@@ -162,6 +162,9 @@ pub struct Server {
     /// The folder of the node's CA, set by `serve` when it serves TLS: `/ragon/v1/ca.pem` answers
     /// from it (a Windows node has no gate on port 8000 that would, node_tls.rs).
     node_ca_dir: std::sync::OnceLock<PathBuf>,
+    /// The primary's door (door.rs), taken by `serve_with`.
+    #[cfg(unix)]
+    door: std::sync::Mutex<Option<tokio::net::UnixListener>>,
     /// Set by `serve` under a node's supervisor: its folder (`RAGON_NODE_DIR`), whose state file names
     /// the sidecars' ports and states at each request (node_sidecars.rs).
     node_dir: std::sync::OnceLock<PathBuf>,
@@ -245,6 +248,8 @@ impl Server {
             admin: crate::admin::Admin::new(),
             automations: crate::automations::Routes::default(),
             node_ca_dir: std::sync::OnceLock::new(),
+            #[cfg(unix)]
+            door: std::sync::Mutex::new(None),
             node_dir: std::sync::OnceLock::new(),
             cloud_notices_file: std::sync::OnceLock::new(),
             config,
@@ -273,6 +278,14 @@ impl Server {
             Some(dir) => Some(crate::node_sidecars::forge_password_file(dir)),
             None => crate::forge::password_file(self.config.user_config.as_deref()),
         }
+    }
+
+    /// Also serves the clients of the primary's door, under `names` and the cluster's name, which is
+    /// read below `home` (door.rs).
+    #[cfg(unix)]
+    pub fn open_door(&self, listener: tokio::net::UnixListener, home: &std::path::Path, names: &[String]) {
+        self.addresses.open_door((home.to_path_buf(), crate::door::cluster_host), names);
+        *self.door.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(listener);
     }
 
     /// Names the folder of the node's CA, whose certificate `/ragon/v1/ca.pem` then serves.
@@ -2656,6 +2669,18 @@ pub async fn serve_with(
                 tasks.push(tokio::spawn(async move { axum::serve(listener, app).with_graceful_shutdown(stopped).await }));
             }
         }
+    }
+    #[cfg(unix)]
+    if let Some(listener) = server.door.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
+        let mut stopped = stop.subscribe();
+        let stopped = async move {
+            let _ = stopped.recv().await;
+        };
+        let app = router(server.clone())
+            .layer(axum::middleware::map_request(crate::tls::peer_as_socket_addr))
+            .into_make_service_with_connect_info::<crate::tls::Peer>();
+        let listener = crate::door::DoorListener::new(listener);
+        tasks.push(tokio::spawn(async move { axum::serve(listener, app).with_graceful_shutdown(stopped).await }));
     }
     // Full Access ends within one interval of the node taking it away, not at the thread's next turn.
     let mut stopped = stop.subscribe();

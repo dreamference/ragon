@@ -29,7 +29,7 @@ import pytest
 from dreamference import release_signature
 from dreamference.chat.desktop_installer import DesktopInstaller
 from dreamference.chat.desktop_runner import DesktopRunner
-from dreamference.node import fleet_bundle, node_provisioner
+from dreamference.node import fleet_bundle, node_provisioner, node_push_session
 from dreamference.node.fleet_bundle import FleetBundle
 from dreamference.node.node_provisioner import NodeProvisioner
 from dreamference.runner import codex_branded_builder
@@ -360,6 +360,7 @@ echo "\$*" >> "\$HOME/pip.log"
 cat > "$3/bin/ragon-admin" <<'ADMIN'
 #!/bin/sh
 echo "\$*" >> "\$HOME/admin.log"
+[ -n "\${FAKE_NAME_TAKEN:-}" ] && case "\$*" in "node door --install --yes"|*"--name ragon") exit 3;; esac
 case ",\${FAKE_ADMIN_FAIL:-}," in *",\$1 \$2,"*) echo "ragon-admin \$1 \$2 failed"; exit 1;; esac
 [ "\$1 \$2" = "\${FAKE_ADMIN_HANGUP:-}" ] && kill -HUP \$PPID
 [ "\$1 \$2" = "node id" ] && echo 0123456789abcdef
@@ -1199,6 +1200,66 @@ def fresh_gb10(home):
     return {"FAKE_NO_VENV": "1", "FAKE_GROUPS": "tester adm sudo"}
 
 
+def test_a_taken_cluster_name_is_asked_for_again_or_named_as_a_step(tmp_path, release_server):
+    """FRONTDOOR OP20: exit code 3 of `node door` is a name another machine has."""
+    env = {"FAKE_NAME_TAKEN": "1", "FAKE_GROUPS": "tester docker"}
+    server = release_server(node_release())
+    asked = tmp_path / "asked"
+    asked.mkdir()
+    # The first answer is the updates' question's, if there is one; a taken name is asked again.
+    result = run_install(
+        asked, server, gpu="NVIDIA GB10", env_extra=env, terminal_input="ragon\noffice\n"
+    )
+    doors = [line for line in logged(asked, "admin.log").splitlines() if "node door" in line]
+    assert doors == [
+        "node door --install --yes",
+        "node door --install --yes --name ragon",
+        "node door --install --yes --name office",
+    ], result.stdout + result.stderr
+    assert "✅ the cluster's door on port 443" in result.stdout
+    alone = tmp_path / "alone"
+    alone.mkdir()
+    result = run_install(alone, server, gpu="NVIDIA GB10", env_extra=env)
+    doors = [line for line in logged(alone, "admin.log").splitlines() if "node door" in line]
+    assert doors == ["node door --install --yes"]
+    assert "--name <name>` takes another" in result.stdout
+    assert result.returncode == 1
+    left = tmp_path / "left"
+    left.mkdir()
+    result = run_install(left, server, gpu="NVIDIA GB10", env_extra=env, terminal_input="\n\n\n")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "\u26aa the cluster's name: the machine this one joins has it" in result.stdout
+
+
+@pytest.mark.parametrize("terminal", [None, "\n"])
+def test_a_machine_that_node_push_adds_leaves_the_name_to_its_primary(
+    tmp_path, release_server, terminal
+):
+    """The primary has the cluster's name, so the pushed install asks for none and succeeds."""
+    line = next(
+        row
+        for row in node_push_session.INSTALL.splitlines()
+        if '"$installer"' in row and "--role" in row
+    )
+    words = shlex.split(line.removesuffix("</dev/null"))
+    at = words.index("bash")
+    env = {"FAKE_NAME_TAKEN": "1", "FAKE_GROUPS": "tester docker"}
+    env |= dict(word.split("=", 1) for word in words[:at])
+    result = run_install(
+        tmp_path,
+        release_server(node_release()),
+        *words[at + 2 :],
+        gpu="NVIDIA GB10",
+        env_extra=env,
+        terminal_input=terminal,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    doors = [row for row in logged(tmp_path, "admin.log").splitlines() if "node door" in row]
+    assert doors == ["node door --install --yes"]
+    assert "Another name for this cluster" not in result.stdout
+    assert "the machine this one joins has it" in result.stdout
+
+
 def test_a_fresh_gb10_with_no_terminal_gets_every_step_and_asks_nothing(tmp_path, release_server):
     # Installing on a fresh GB10 over ssh: with no terminal, host setup and
     # advertising were silently left out, lingering was never turned on, and a missing
@@ -1211,6 +1272,7 @@ def test_a_fresh_gb10_with_no_terminal_gets_every_step_and_asks_nothing(tmp_path
     assert admin == [
         "host setup --yes",
         "node id",
+        "node door --install --yes",
         "node enable --yes",
         "model download",
         "server start",
@@ -1501,6 +1563,7 @@ def test_a_node_installs_the_file_index_and_what_it_loads(tmp_path, release_serv
     assert admin == [
         "host setup --yes",
         "node id",
+        "node door --install --yes",
         "node enable --yes",
         "docs setup",
         "model download",
