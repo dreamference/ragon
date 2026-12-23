@@ -36,6 +36,12 @@ def write_key(path: Path) -> Ed25519PrivateKey:
     return key
 
 
+def read_key(path: Path | str) -> Ed25519PrivateKey:
+    key = serialization.load_ssh_private_key(Path(path).read_bytes(), None)
+    assert isinstance(key, Ed25519PrivateKey)
+    return key
+
+
 def public_line(key: Ed25519PrivateKey) -> str:
     raw = key.public_key().public_bytes(
         serialization.Encoding.OpenSSH, serialization.PublicFormat.OpenSSH
@@ -80,7 +86,8 @@ class StagePeer:
     """Listens as stage 1 and gives `keys` the public key that the box under test must pin.
 
     `reply` changes what comes back: "error" (the engine's answer to another identity), "silent" (TLS,
-    then nothing), "http" (another program behind the same key) or "short" (a frame cut off).
+    then nothing), "http" (another program behind the same key), "short" (a frame cut off), "ack" (it takes
+    any HELLO) or "other error" (an ERROR about something else). `key` and `port` are new ones when not given.
     """
 
     identity: ClassVar[dict[str, str | int]] = {
@@ -94,13 +101,21 @@ class StagePeer:
         "window": 64 << 20,
     }
 
-    def __init__(self, keys, *, reply: str = "error", pinned: bool = True) -> None:
+    def __init__(
+        self,
+        keys,
+        *,
+        reply: str = "error",
+        pinned: bool = True,
+        key: Ed25519PrivateKey | None = None,
+        port: int = 0,
+    ) -> None:
         self.reply = reply
         self.adopted = 0  # the connections it took as its new link
         self.hellos: list[
             bytes
         ] = []  # the first header and payload of each client that proved its key
-        key = Ed25519PrivateKey.generate()
+        key = key or Ed25519PrivateKey.generate()
         keys.peer = public_line(key if pinned else Ed25519PrivateKey.generate())
         self._context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         self._context.minimum_version = ssl.TLSVersion.TLSv1_3
@@ -115,7 +130,7 @@ class StagePeer:
             trusted = StageHello.certificate(own).public_bytes(serialization.Encoding.PEM)
             self._context.load_verify_locations(cadata=trusted.decode())
             self._context.verify_mode = ssl.CERT_REQUIRED
-        self.listener = socket.create_server(("localhost", 0))
+        self.listener = socket.create_server(("localhost", port))
         self.port = self.listener.getsockname()[1]
         threading.Thread(target=self._serve, daemon=True).start()
 
@@ -150,6 +165,10 @@ class StagePeer:
             )
         elif self.reply == "short":
             link.sendall(self._frame(head, 22, b"\x03\x00\x00\x00other")[:-2])
+        elif self.reply == "ack":
+            link.sendall(self._frame(head, 2, body))
+        elif self.reply == "other error":
+            link.sendall(self._frame(head, 22, b"\x02\x00\x00\x00protocol"))
         elif json.loads(body) == self.identity:
             self.adopted += 1
             link.sendall(self._frame(head, 2, body))

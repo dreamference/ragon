@@ -3,7 +3,7 @@
 import json
 import os
 import re
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +23,9 @@ class AdvisorState:
 
     `url` and `ca_file` are the engine's address and pinned CA; the launcher exports them as
     RAGON_ADVISOR_URL and RAGON_ADVISOR_CA only while `installed` is true.
+
+    `files` (name to bytes), `build`, `manifest` and `split` are what setup verified: the model files,
+    the engine program's SHA-256, the pinned manifest's digest and the layers of each half.
     """
 
     installed: bool = False
@@ -33,6 +36,16 @@ class AdvisorState:
     peer_node: str = ""
     url: str = ""
     ca_file: str = ""
+    files: dict[str, int] = field(default_factory=dict)
+    build: str = ""
+    manifest: str = ""
+    split: str = ""
+
+    def forget_setup(self) -> None:
+        """Clears what a setup recorded about the half that ran here."""
+        self.installed, self.half = False, None
+        self.url = self.ca_file = ""
+        self.files, self.build, self.manifest, self.split = {}, "", "", ""
 
     @staticmethod
     def _path(root: Path) -> Path:
@@ -65,6 +78,7 @@ class AdvisorState:
     def _typed(known: dict[str, Any]) -> bool:
         """Whether every recorded field has the type the state declares (a bool is no half)."""
         half = known.get("half")
+        files = known.get("files", {})
         target = known.get("previous_target")
         return (
             isinstance(known.get("installed", False), bool)
@@ -74,6 +88,9 @@ class AdvisorState:
             and isinstance(known.get("peer_node", ""), str)
             and isinstance(known.get("url", ""), str)
             and isinstance(known.get("ca_file", ""), str)
+            and all(isinstance(known.get(name, ""), str) for name in ("build", "manifest", "split"))
+            and isinstance(files, dict)
+            and all(type(size) is int for size in files.values())
             and (target is None or isinstance(target, str))
         )
 

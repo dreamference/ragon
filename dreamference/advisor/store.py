@@ -13,6 +13,7 @@ from dreamference.advisor.model_hash_error import ModelHashError
 from dreamference.advisor.model_source import ModelSource
 
 GB: Final[float] = 1e9
+WEIGHTS: Final[str] = "*.safetensors"
 CHANGED: Final[str] = (
     "the model files were deleted or changed while this setup ran; run the setup again"
 )
@@ -157,6 +158,35 @@ class ModelStore:
                 raise RuntimeError(CHANGED)
             self._download(source, entry, self._path(entry))
         return [entry.name for entry in missing]
+
+    def inventory(self) -> dict[str, int]:
+        """The name and the size of every file the last `fetch` verified, as they were hashed."""
+        root = self.dir.resolve()
+        return {
+            path.relative_to(root).as_posix(): size for path, (_, size, _) in self._verified.items()
+        }
+
+    def foreign(self, files: dict[str, int]) -> list[str]:
+        """The weight files here that the inventory `files` does not list.
+
+        The engine counts every weight file in the folder into the model's identity, so one more
+        makes it another model.
+        """
+        return sorted(path.name for path in self.dir.glob(WEIGHTS) if path.name not in files)
+
+    def holds(self, files: dict[str, int]) -> bool:
+        """Whether every file of the inventory `files` is here with its size, and no foreign one.
+
+        It reads no contents: 44 files take well under a millisecond.
+        """
+        try:
+            return (
+                bool(files)
+                and all((self.dir / name).stat().st_size == size for name, size in files.items())
+                and not self.foreign(files)
+            )
+        except OSError:
+            return False
 
     def present(self) -> bool:
         """True when any model file is stored."""

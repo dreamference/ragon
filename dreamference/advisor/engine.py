@@ -19,5 +19,8 @@ class AdvisorEngine(Protocol):
     def healthy(self) -> bool:
         """Whether the pair answers: this half serves and the other one replied."""
 
+    def identity(self) -> tuple[str, str]:
+        """The engine program's digest and the layers of each half; the other box must have the same."""
+
     def endpoint(self) -> tuple[str, str]:
         """The address the loaded half answers on and the path of its pinned CA PEM ("" when none)."""

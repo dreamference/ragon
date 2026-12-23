@@ -13,7 +13,7 @@ from test_advisor_real import FAKE_STAGE, _chat, _free_port, _tokenizer_json, fa
 from dreamference.advisor import AdvisorState, HuggingFaceSource, ModelStore
 
 FAKE_SSH = """#!{python}
-import sys
+import json, os, sys
 operation, *rest = sys.argv[-1].split()
 if operation == "advisor-probe":
     sys.stdout.buffer.write(bytes(int(rest[0])))
@@ -21,6 +21,9 @@ elif operation == "advisor-key":
     print(open({peer!r}).read())
 elif operation == "advisor-status":
     print(open({status!r}).read())
+elif operation == "advisor-record":  # half 1 of the setup of this box
+    state = json.load(open(os.path.expanduser("~/.local/share/dreamference/advisor/state.json")))
+    print(json.dumps({{"half": 1, **{{name: state[name] for name in ("build", "manifest", "split")}}}}))
 else:
     sys.exit(2)
 """
@@ -110,7 +113,8 @@ def paired(shipped, tmp_path: Path, monkeypatch) -> Path:
     NodePairing.key_path().parent.mkdir(parents=True)
     own = write_key(NodePairing.key_path())
     Path(f"{NodePairing.key_path()}.pub").write_text(f"{public_line(own)} me@box\n")
-    _program(tmp_path / "bin", "far-end", FAKE_SSH)
+    for name in ("far-end", "ssh"):  # this process's ssh, and the front's own
+        _program(tmp_path / "bin", name, FAKE_SSH)
     read = SshReply.read
     monkeypatch.setattr(
         SshReply, "read", lambda argv, **limits: read(["far-end", *argv[1:]], **limits)

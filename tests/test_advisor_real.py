@@ -12,6 +12,7 @@ import subprocess
 import sys
 import threading
 import time
+import tracemalloc
 import uuid
 from pathlib import Path
 
@@ -227,6 +228,32 @@ def test_engine_reports_a_dead_start(root: Path) -> None:
     with pytest.raises(RuntimeError, match="stopped at start: refused: 12 GB of memory is free"):
         engine.load(Path("/m"), 1)
     assert not (root / "engine.pid").exists()
+
+
+def test_a_dead_start_reads_only_the_end_of_a_long_log(root: Path) -> None:
+    stage = _stage(root / "stage", "import sys\nprint('x' * (32 << 20))\nsys.exit('refused')")
+    engine = ProcessAdvisorEngine(root, lambda: "h", binary=str(stage))
+    tracemalloc.start()
+    try:
+        with pytest.raises(RuntimeError, match="stopped at start: refused"):
+            engine.load(Path("/m"), 1)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 4 << 20, f"{peak >> 20} MB for a message of 200 characters"
+
+
+def test_a_pack_listed_without_sizes_still_needs_its_space(tmp_path: Path) -> None:
+    from dreamference.advisor.packed_advisor_source import FORMAT, PackedAdvisorSource
+
+    (tmp_path / "stage-0.safetensors").write_bytes(b"w" * 1000)
+    listed = [
+        {"name": "stage-0.safetensors", "sha256": "0" * 64, "half": 0},
+        {"name": "on-the-other-box.safetensors", "sha256": "1" * 64, "half": 1},
+    ]
+    (tmp_path / "manifest.json").write_text(json.dumps({"format": FORMAT, "files": listed}))
+    sizes = {entry.name: entry.size for entry in PackedAdvisorSource(tmp_path).manifest()}
+    assert sizes["stage-0.safetensors"] == 1000
 
 
 def test_fresh_pair_remove_and_setup_again_keeps_the_model(tmp_path: Path) -> None:
@@ -492,11 +519,43 @@ def test_a_stale_pid_is_neither_healthy_nor_signalled(
 
 def _own_process_engine(root: Path, half: int) -> ProcessAdvisorEngine:
     """An engine whose saved process is this test, so the test holds the sockets itself."""
-    engine = ProcessAdvisorEngine(root, lambda: None)
+    engine = ProcessAdvisorEngine(root, lambda: None, binary=sys.executable)
+    (root / "model").mkdir()
+    (root / "model" / "a.safetensors").write_bytes(b"weight")
     pid = os.getpid()
     (root / "engine.pid").write_text(f"{pid} {engine._start_identity(pid)}")
-    AdvisorState(installed=True, half=half).write(root)
+    build, split = engine.identity()
+    files = {"a.safetensors": 6}
+    AdvisorState(
+        installed=True, half=half, files=files, build=build, manifest="m", split=split
+    ).write(root)
     return engine
+
+
+FAR_HALF_1 = """#!{python}
+import json, sys
+state = json.load(open({state!r}))
+if sys.argv[-1] != "advisor-record":
+    sys.exit(2)
+print(json.dumps({{"half": 1, **{{name: state[name] for name in ("build", "manifest", "split")}}}}))
+"""
+
+
+def _far_half_1(folder: Path, root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pairs this box with "peer", whose half 1 belongs to whatever setup `root` records."""
+    from dreamference.node.node_pairing import NodePairing
+
+    path = NodePairing.record_path("a" * 32)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"node": "a" * 32, "name": "peer", "user": "u"}))
+    NodePairing.known_hosts().parent.mkdir(parents=True, exist_ok=True)
+    with NodePairing.known_hosts().open("a") as hosts:
+        hosts.write(f"{NodePairing.host_alias('a' * 32)} ssh-ed25519 AAAAhost\n")
+    ssh = folder / "far-bin" / "ssh"
+    ssh.parent.mkdir()
+    ssh.write_text(FAR_HALF_1.format(python=sys.executable, state=str(root / "state.json")))
+    ssh.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{ssh.parent}{os.pathsep}{os.environ['PATH']}")
 
 
 def test_live_stage_status_requires_its_own_endpoint(root: Path) -> None:
@@ -751,13 +810,16 @@ def _chat(url: str, content: str = "hi") -> tuple[int, dict]:
         return error.code, json.load(error)
 
 
-def test_combined_setup_serves_http_end_to_end(tmp_path: Path) -> None:
+def test_combined_setup_serves_http_end_to_end(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Setup, link files, endpoint, one answer, a lost peer and remove, on one fresh half-0 box.
 
     The spawned process is the real `dreamference.advisor.http_server` over a fake stage program;
     the peer replies over the stage link. The assertions use the launcher client's own two calls.
     """
     root = tmp_path / "fresh"
+    _far_half_1(tmp_path, root, monkeypatch)
     (root / "model").mkdir(parents=True)
     _tokenizer_json(root / "model" / "tokenizer.json")
     stage = tmp_path / "stage"
@@ -832,7 +894,7 @@ def test_the_front_refuses_bad_requests_and_reports_stage_failures(tmp_path: Pat
         return subprocess.CompletedProcess(argv, 5, b"", b"")
 
     server = AdvisorHttpServer(
-        StageGenerator(["stage"], tmp_path, run=run, decode=lambda c, i: ""), 0
+        StageGenerator(["stage"], tmp_path, run=run, decode=lambda c, i: ""), lambda: False, 0
     )
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -883,6 +945,15 @@ class GoodLink:
         return LinkReading(1.0, 9000.0)
 
 
+def _both_halves(url: str) -> Response:
+    """`fake_get` with tensors of both halves in every weight file, as in the pinned release."""
+    if not url.endswith("model.safetensors.index.json"):
+        return fake_get(url)
+    names = ("a", "b", "mixed")
+    weights = {f"model.layers.{n}.{x}": f"{x}.safetensors" for n in (3, 30) for x in names}
+    return Response(json.dumps({"weight_map": weights}).encode())
+
+
 class Box:
     """One half-0 box: the real service, engine and front; the stage program and the peer are fixtures."""
 
@@ -895,7 +966,7 @@ class Box:
             self.root, lambda: self.peer_address, binary=str(_stage(folder / "stage", stage))
         )
         self.engine.port, self.engine.link_port = _free_port(), self.peer.port
-        source = HuggingFaceSource("r/m", fake_get)
+        source = HuggingFaceSource("r/m", _both_halves)
         pin = ModelStore.manifest_digest(source.manifest())
         env = AdvisorEnv(self.root, self.engine, source, self.host, GoodLink(), self.keys, pin)
         self.service = AdvisorService(env, self.lines.append)
@@ -913,6 +984,7 @@ def box(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("PYTHONPATH", str(Path(__file__).resolve().parent.parent))
     (tmp_path / "scratch").mkdir()
     monkeypatch.setenv("TMPDIR", str(tmp_path / "scratch"))
+    _far_half_1(tmp_path, tmp_path / "advisor", monkeypatch)
     made: list[Box] = []
 
     def make(stage: str = "") -> Box:
@@ -1214,10 +1286,52 @@ def test_a_pair_without_its_model_is_not_healthy(box) -> None:
     assert "model: missing (0 bytes)" in one.lines
 
 
+@pytest.mark.parametrize(
+    "loss", ["a weight file", "a short weight file", "a small file", "one weight more", "the program",
+             "another program"],
+)  # fmt: skip
+def test_a_half_that_is_not_whole_is_not_healthy_until_it_is_again(box, loss: str) -> None:
+    one = box()
+    assert one.service.setup(0, "peer") == 0, one.lines
+    assert one.service.status() == 0, one.lines
+    model, program = one.service.store.dir, Path(one.engine.binary)
+    path = {
+        "a weight file": model / "mixed.safetensors",
+        "a short weight file": model / "mixed.safetensors",
+        "a small file": model / "config.json",
+        "one weight more": model / "extra.safetensors",
+    }.get(loss, program)
+    kept = path.read_bytes() if path.exists() else None
+    if loss == "a short weight file":
+        path.write_bytes(kept[:-1])
+    elif loss in ("one weight more", "another program"):
+        path.write_bytes((kept or b"") + b"\n# more\n")
+    else:
+        path.unlink()
+    one.lines.clear()
+    assert one.service.status() == 1
+    assert not one.engine._ready()  # what the launcher asks
+    assert any(line.startswith("engine: NOT answering") for line in one.lines)
+    if path.parent == model:
+        assert any(line.startswith("model: incomplete") for line in one.lines), one.lines
+        advice = "Move what is not" if loss == "one weight more" else "Run the setup again"
+        assert any(line.startswith(advice) for line in one.lines), one.lines
+    if loss == "the program":
+        assert any("is not installed" in line for line in one.lines), one.lines
+    if kept is None:
+        path.unlink()
+    else:
+        path.write_bytes(kept)
+        path.chmod(0o755)
+    assert one.service.status() == 0, one.lines
+
+
 # ---- the pair answers only when the other half does ---------------------------------------------
 
 
-@pytest.mark.parametrize("peer", ["an open port", "silent", "http", "short", "another key"])
+@pytest.mark.parametrize(
+    "peer", ["an open port", "silent", "http", "short", "ack", "other error", "another key"]
+)
 def test_a_peer_that_is_no_advisor_stage_does_not_make_the_pair_healthy(box, peer: str) -> None:
     one = box()
     one.peer.close()
@@ -1322,12 +1436,12 @@ def test_a_disk_without_room_is_refused_before_anything_is_fetched(
     source, opened = one.service.env.source, []
     fetch = source.open
     source.open = lambda name: opened.append(name) or fetch(name)
-    _free(monkeypatch, 17)  # half 0 needs 6 + 10 + 2 bytes
+    _free(monkeypatch, 23)  # half 0 needs 6 + 6 + 10 + 2 bytes
     assert one.service.setup(0, "peer") == 1
     assert opened == [] and not one.service.store.present()
     assert any("still to download" in line and "free" in line for line in one.lines), one.lines
     assert one.host.target == "graphical.target" and one.files() == {}
-    _free(monkeypatch, 18)
+    _free(monkeypatch, 24)
     assert one.service.setup(0, "peer") == 0, one.lines
     assert any("The model takes" in line for line in one.lines)
     assert one.service.remove() == 0

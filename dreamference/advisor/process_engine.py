@@ -14,18 +14,25 @@ from pathlib import Path
 from typing import Final
 
 from dreamference.advisor.http_constants import DEFAULT_PORT, HOST, MODELS_PATH
+from dreamference.advisor.installed_stage import InstalledStage
 from dreamference.advisor.link_binding import KEY_NAME, PEERS_NAME
+from dreamference.advisor.stage_record import HALVES, StageRecord
 from dreamference.advisor.state import AdvisorState
 
 ENGINE_BINARY: Final[str] = "ragon-glm53-pair"
 FIRST_LAYER_OF_HALF_1: Final[int] = 24
 LAST_LAYER: Final[int] = 44
+LAYERS: Final[tuple[str, str]] = (
+    f"0-{FIRST_LAYER_OF_HALF_1 - 1}",
+    f"{FIRST_LAYER_OF_HALF_1}-{LAST_LAYER}",
+)
 LINK_PORT: Final[int] = 7611
 STOP_WAIT_S: Final[float] = 10.0
 KILL_WAIT_S: Final[float] = 60.0  # after SIGKILL the system still frees tens of GB of weights
 START_WAIT_S: Final[float] = 900.0  # half 1 listens only once its weights are loaded
 POLL_S: Final[float] = 0.1
 LOG_LINE_CHARS: Final[int] = 200
+LOG_TAIL_BYTES: Final[int] = 64 * 1024  # the last message is in there; the log only ever grows
 ZOMBIE: Final[str] = "Z"
 PID_NAME: Final[str] = "engine.pid"
 LOG_NAME: Final[str] = "engine.log"
@@ -188,13 +195,11 @@ class ProcessAdvisorEngine:
         link = ["--link-key", str(key), "--link-peers", str(peers)]
         base = [self.binary, "--ckpt", str(model_dir), "--stage", str(half)]
         if half == 1:
-            layers = f"{FIRST_LAYER_OF_HALF_1}-{LAST_LAYER}"
-            return [*base, "--layers", layers, "--listen", str(self.link_port), *link]
+            return [*base, "--layers", LAYERS[1], "--listen", str(self.link_port), *link]
         address = self.peer_address()
         if not address:
             raise RuntimeError("the peer is not on the network")
-        layers = f"0-{FIRST_LAYER_OF_HALF_1 - 1}"
-        return [*base, "--layers", layers, "--peer", f"{address}:{self.link_port}", *link]
+        return [*base, "--layers", LAYERS[0], "--peer", f"{address}:{self.link_port}", *link]
 
     def command(self, stage_argv: list[str], model_dir: Path, half: int) -> list[str]:
         """What is spawned: half 0 runs the HTTP front over the stage command, half 1 the stage itself."""
@@ -204,6 +209,7 @@ class ProcessAdvisorEngine:
             sys.executable, "-m", "dreamference.advisor.http_server",
             "--stage-argv", json.dumps(stage_argv),
             "--ckpt", str(model_dir),
+            "--root", str(self.root),
             "--port", str(self.port),
         ]  # fmt: skip
 
@@ -286,11 +292,19 @@ class ProcessAdvisorEngine:
                     f"see {log}"
                 )
             time.sleep(POLL_S)
-        lines = (
-            log.read_bytes()[logged:].decode("utf-8", "replace").split("\n") if log.exists() else []
-        )
+        lines = self._tail(log, logged).decode("utf-8", "replace").split("\n")
         said = next((line.strip() for line in reversed(lines) if line.strip()), "no message")
         raise RuntimeError(f"the engine stopped at start: {said[:LOG_LINE_CHARS]}; see {log}")
+
+    @staticmethod
+    def _tail(log: Path, start: int) -> bytes:
+        """The end of what was logged after byte `start`, at most `LOG_TAIL_BYTES`."""
+        try:
+            with log.open("rb") as handle:
+                handle.seek(max(start, handle.seek(0, os.SEEK_END) - LOG_TAIL_BYTES))
+                return handle.read(LOG_TAIL_BYTES)
+        except FileNotFoundError:
+            return b""
 
     def unload(self) -> None:
         """Stops the engine and any answer it is computing, waits until both are gone, forgets it.
@@ -332,6 +346,10 @@ class ProcessAdvisorEngine:
             time.sleep(POLL_S)
         return False
 
+    def identity(self) -> tuple[str, str]:
+        """The SHA-256 of the stage program, which the engine compares too, and the layers' split."""
+        return InstalledStage(self.root, self.binary).build(), "/".join(LAYERS)
+
     def endpoint(self) -> tuple[str, str]:
         """Half 0 serves HTTP on loopback (no CA); half 1 only listens for the link, so no address."""
         if AdvisorState.read(self.root).half == 1:
@@ -362,7 +380,7 @@ class ProcessAdvisorEngine:
         return states
 
     def _ready(self) -> bool:
-        """Whether half 0's front answers `/v1/models` with a ready model (the peer's stage replied)."""
+        """Whether half 0's front answers `/v1/models` with a ready model."""
         try:
             with urllib.request.urlopen(
                 f"http://{HOST}:{self.port}{MODELS_PATH}", timeout=PROBE_TIMEOUT_S
@@ -371,19 +389,29 @@ class ProcessAdvisorEngine:
         except (OSError, ValueError, KeyError, IndexError, TypeError):
             return False
 
-    def healthy(self) -> bool:
-        """Whether the pair answers: this box's process serves its half, and the other half replied.
-
-        Half 0's front asks the peer's stage over the stage link; half 1 asks half 0 for its verdict.
-        """
+    def _serving(self) -> int | None:
+        """The pid setup recorded, while that very process holds its half's port."""
         pid = self._pid()
         half = AdvisorState.read(self.root).half
-        if pid is None or half not in (0, 1) or not self._alive(pid):
-            return False
+        if pid is None or half not in HALVES or not self._alive(pid):
+            return None
         try:
-            if not self._tcp_states(pid, self._port(half)) & SERVING:
-                return False
-            answers = self._ready() if half == 0 else self.peer_ready()
+            return pid if self._tcp_states(pid, self._port(half)) & SERVING else None
         except OSError:
+            return None
+
+    def record(self) -> StageRecord | None:
+        """What this box's half runs, for the other box; None unless it serves and is whole."""
+        return InstalledStage(self.root, self.binary).record() if self._serving() else None
+
+    def healthy(self) -> bool:
+        """Whether the pair answers: this box's process serves its half, whole, and so does the other.
+
+        Half 0's front asks the peer's stage and compares the two halves (`PairReadiness`); half 1 asks
+        half 0 for that verdict.
+        """
+        pid, own = self._serving(), self.record()
+        if pid is None or own is None:
             return False
+        answers = self._ready() if own.half == 0 else self.peer_ready()
         return answers and self._pid() == pid and self._alive(pid)

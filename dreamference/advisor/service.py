@@ -93,6 +93,8 @@ class AdvisorService:
         state.installed = False  # until this half listens
         state.half, state.peer, state.link = half, peer, link
         state.peer_node = peer_node
+        state.files, state.manifest = self.store.inventory(), self.env.manifest_sha256 or ""
+        state.build, state.split = self.env.engine.identity()
         try:
             self._bring_up(state, own, peer_key, keep_desktop)
         except BaseException as error:
@@ -185,7 +187,7 @@ class AdvisorService:
         return 0
 
     def status(self) -> int:
-        """Prints the state. 0 healthy, 1 not answering or no model, 3 not set up."""
+        """Prints the state. 0 healthy, 1 not answering or the model not whole, 3 not set up."""
         state = AdvisorState.read(self.env.root)
         if self.env.windows:
             return self._windows_status(state)
@@ -199,18 +201,24 @@ class AdvisorService:
             if self.store.present():
                 self.say("model: present (kept from an earlier setup)")
             return 3
-        healthy, present = self.env.engine.healthy(), self.store.present()
+        healthy, whole = self.env.engine.healthy(), self.store.holds(state.files)
+        lost = "" if healthy else self.env.engine.unavailable()
+        model = "present" if whole else "incomplete" if self.store.present() else "missing"
         try:
             text_only: bool | None = self.env.system.default_target() == TEXT_TARGET
         except (OSError, subprocess.SubprocessError):
             text_only = None  # status must not need systemctl
         self.say(f"Advisor (Preview): half {state.half}, peer {state.peer}, link {state.link}")
-        self.say(f"engine: {'answering' if healthy else 'NOT answering'}")
-        self.say(f"model: {'present' if present else 'missing'} ({self.store.size_bytes()} bytes)")
+        self.say(f"engine: {'answering' if healthy else 'NOT answering'}{lost and f': {lost}'}")
+        self.say(f"model: {model} ({self.store.size_bytes()} bytes)")
+        if foreign := self.store.foreign(state.files):
+            self.say(f"Move what is not the model's out of {self.store.dir}: {', '.join(foreign)}")
+        elif not whole:
+            self.say("Run the setup again: it downloads only what is missing.")
         self.say(
             f"text-only: {'unknown (systemctl did not answer)' if text_only is None else 'yes' if text_only else 'no'}"
         )
-        return 0 if healthy and present else 1
+        return 0 if healthy and whole else 1
 
     def _not_set_up(self) -> int:
         self.say(
@@ -249,9 +257,7 @@ class AdvisorService:
             (self.env.root / name).unlink(missing_ok=True)
         if state.previous_target:
             self._text_only(state, on=False)
-        state.installed = False
-        state.half = None
-        state.url = state.ca_file = ""
+        state.forget_setup()
         state.write(self.env.root)
         if purge:
             self.store.purge()

@@ -41,7 +41,6 @@ class LinkAuthorization:
             for name in LINK_FILES:
                 (root / name).unlink(missing_ok=True)
             state = AdvisorState.read(root)
-            state.installed, state.half = False, None
+            state.forget_setup()
             state.peer, state.peer_node, state.link = "", "", ""
-            state.url, state.ca_file = "", ""
             state.write(root)
