@@ -20,7 +20,7 @@ from typing import Any, Final
 from dreamference.config.file_lock import FileLock
 from dreamference.node.cluster_tls import ClusterTls
 from dreamference.node.door_node_list import DoorNodeList
-from dreamference.node.node_certificate import NODE_TIMEOUT_S, NodeCertificate
+from dreamference.node.node_certificate import FAILURES, NODE_TIMEOUT_S, NodeCertificate
 from dreamference.node.node_certificate_receiver import NodeCertificateReceiver
 from dreamference.node.node_leave import LEAVE_PURPOSE
 from dreamference.node.node_pairing import (
@@ -95,11 +95,9 @@ class RemovedNodes:
         NodePairing.record_path(node_id).unlink(missing_ok=True)
 
     @classmethod
-    def paired_again(cls, node_id: str) -> None:
-        """Forgets that a node was removed: a pairing begins, and nothing may undo it."""
+    def _forget(cls, node_id: str) -> None:
         with cls._lock():
             cls.path(node_id).unlink(missing_ok=True)
-        NodeCertificate.forget(node_id)
 
     @classmethod
     def drop(cls, node_id: str) -> None:
@@ -119,7 +117,8 @@ class RemovedNodes:
             )
             if done.returncode != 0:
                 raise OSError("Could not remove the node's host pin")
-        cls.paired_again(node_id)
+        cls._forget(node_id)
+        NodeCertificate.forget(node_id)
 
     @classmethod
     def tell(cls, record: dict[str, Any]) -> tuple[bool, str]:
@@ -134,7 +133,7 @@ class RemovedNodes:
         """
         node_id = str(record["node"])
         if NodePairing.record_path(node_id).is_file():
-            cls.paired_again(node_id)
+            cls._forget(node_id)  # paired again: its new certificate and pin stay
             return True, ""
         try:
             if node_id in DoorNodeList.read()["new"]:  # it is being paired again right now
@@ -143,8 +142,8 @@ class RemovedNodes:
             if left:
                 cls.drop(node_id)
                 return True, remark
-        except (OSError, ValueError) as error:
-            remark = str(error)
+        except FAILURES as error:
+            remark = str(error) or type(error).__name__
         cls._note(node_id, remark)
         return False, remark
 
@@ -174,6 +173,7 @@ class RemovedNodes:
             f"({record.get(REASON) or NOT_REACHED}). It is asked every minute to delete them. "
             f"If it is gone for good: {cls.give_up(record['name'])}"
             for record in cls.all()
+            if not NodePairing.record_path(record["node"]).is_file()
         ]
 
     @staticmethod

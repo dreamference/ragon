@@ -159,7 +159,6 @@ def test_a_removed_node_is_out_at_once_and_keeps_nothing_of_the_cluster(paired, 
             assert home not in made.door._placement._pool
             assert await made.where("s1") == stays.node_id
 
-            # The port still shows the certificate it was started with.
             assert ports[home].call(ClusterTls.primary_client_context())[0] is None
             assert ports[stays.node_id].call(ClusterTls.primary_client_context())[0] == b"served"
             leaves_nothing_but_the_owners_files(node, before)
@@ -213,7 +212,14 @@ def test_the_certificate_is_revoked_and_the_row_gone_before_the_node_is_told(pai
 def test_a_node_that_is_off_is_removed_and_told_when_it_is_back(paired, primary, capsys):  # noqa: F811
     paired["offline"].update((NODE, OTHER))
     before = tree(paired[NODE].home)
-    assert remove(NAME, "--yes") == 0
+    port = Port(paired[NODE])
+    try:
+        assert port.call(ClusterTls.primary_client_context())[0] == b"served"
+        assert remove(NAME, "--yes") == 0
+        # Its certificate and port are still there: only the revocation can refuse it.
+        assert port.call(ClusterTls.primary_client_context())[0] is None
+    finally:
+        port.close()
     said = capsys.readouterr().out
     assert "still on it (no route to host)" in said and f"remove {NAME} --local-only" in said
     assert f"daily run: {OTHER_NAME}" in said, "it did not take the new list"
@@ -240,14 +246,20 @@ def test_a_node_that_is_paired_again_is_not_told_to_leave(paired):
     paired["offline"].add(NODE)
     assert remove(NAME, "--yes") == 0
     [record] = RemovedNodes.all()
-    NodePoolCheck.expect(NODE)
-    assert RemovedNodes.all() == []
-    NodePairing._save(paired[NODE].record)
     paired["offline"].clear()
+    NodePoolCheck.expect(NODE)
+    before = tree(paired[NODE].home)
+    NodePoolCheck.tell_removed()
+    assert tree(paired[NODE].home) == before, "its pairing may be saved in this moment"
+    assert len(RemovedNodes.lines()) == 1, "a pairing that is cut off leaves the secrets there"
+    assert NodeCertificate.ensure(paired[NODE].record) == ""
+    NodePairing._save(paired[NODE].record)
+    assert RemovedNodes.lines() == []
     before = tree(paired[NODE].home)
     # A check that had read the record just before.
     assert RemovedNodes.tell(record) == (True, "")
-    assert tree(paired[NODE].home) == before
+    assert tree(paired[NODE].home) == before and RemovedNodes.all() == []
+    assert NodeCertificate.may_hold(NODE)
     assert NodePairing.host_alias(NODE) in NodePairing.known_hosts().read_text()
 
 

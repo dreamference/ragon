@@ -97,7 +97,6 @@ class NodePoolCheck:
         with suppress(OSError, ValueError):
             if NodeCertificate.is_primary():
                 DoorNodeList.welcome(node_id)
-                RemovedNodes.paired_again(node_id)
                 NodePoolTimer.install()
 
     @classmethod
