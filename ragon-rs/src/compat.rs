@@ -582,6 +582,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn startup_summary_counts_compat_shims_in_both_shell_formats() {
+        use crate::compat_hooks::{Group, Handler, Plan, shim_command_for};
+
+        let root = tempfile::tempdir().unwrap();
+        let exe = Path::new("ragon");
+        for windows in [false, true] {
+            let handler = |command| Handler { command, timeout: 60, status_message: None };
+            let plan = Plan {
+                groups: vec![Group {
+                    event: "PreToolUse".into(),
+                    matcher: None,
+                    handlers: vec![
+                        handler(shim_command_for(exe, "example", windows)),
+                        handler(crate::compat_permissions::guard_command_for(exe, &[], windows)),
+                    ],
+                    trusted: true,
+                    context_limit: None,
+                }],
+                notes: Vec::new(),
+            };
+            let summary = read_summary(root.path(), root.path(), &plan, 0, 0, 0);
+            assert!(summary.contains("hooks 1,"), "windows={windows}: {summary}");
+        }
+    }
+
+    #[test]
     fn the_mode_refuses_to_start_on_windows_and_only_there() {
         let refused = refuse_where_unenforced(Mode::Claude, true).unwrap_err().to_string();
         assert_eq!(refused, UNAVAILABLE_ON_WINDOWS);

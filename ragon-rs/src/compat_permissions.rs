@@ -761,6 +761,27 @@ mod tests {
     }
 
     #[test]
+    fn the_fail_closed_patch_recognises_the_guard_command() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../hooks/src/events/pre_tool_use.rs");
+        let source = std::fs::read_to_string(path).unwrap();
+        let (_, gate) = source.split_once("// Ragon: the compat guard fails closed.").unwrap();
+        let (_, check) = gate.split_once(r#".contains(""#).unwrap();
+        let (marker, _) = check.split_once('"').unwrap();
+
+        let exe = Path::new("ragon");
+        let rules = [(Kind::Deny, "Bash(example *)".to_string())];
+        for windows in [false, true] {
+            for rules in [&[][..], &rules[..]] {
+                assert!(
+                    guard_command_for(exe, rules, windows).contains(marker),
+                    "the fail-closed marker is missing (windows={windows})"
+                );
+            }
+            assert!(!crate::compat_hooks::shim_command_for(exe, "example", windows).contains(marker));
+        }
+    }
+
+    #[test]
     fn on_windows_the_guard_takes_its_rules_as_hex_words_and_reads_them_back() {
         let exe = Path::new(r"C:\Users\Jane Doe (x86)\AppData\Local\Programs\Ragon\bin\ragon.exe");
         let rules = [(Kind::Deny, "Bash(echo %PATH% & del *)".to_string()), (Kind::Allow, "Read(./src/**)".to_string())];
