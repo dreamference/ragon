@@ -25,6 +25,7 @@
 .start-row .project-menu { width: 260px; }
 .start-row .project-menu input[type="search"] { margin: 0 0 4px; width: 100%; height: 28px; padding: 4px 8px; font-size: 13px; box-sizing: border-box; }
 .start-row .project-menu .empty { margin: 4px 0; padding: 8px; border: solid var(--line); border-width: 1px 0; font-size: 13px; }
+.start-row .location-menu .empty { margin: 4px 0 0; padding: 8px; border-top: 1px solid var(--line); font-size: 13px; }
 .start-note { color: var(--muted); font-size: 12.5px; display: inline-flex; gap: 6px; align-items: center; }
 .add-menu { width: 260px; }
 .model-menu { width: 255px; }

@@ -71,6 +71,16 @@ describe("StartRow", () => {
     expect(host.querySelector(".location-chip")?.textContent).toContain("Cloud: Spark Cloud");
     expect(host.querySelector("[role=status]")).toBeNull();
   });
+  it("says in the location menu why there is no cloud environment", () => {
+    render(props({ cloudError: "Not signed in. Sign in to your Ragon node first." }));
+    expect(host.textContent).not.toContain("Cloud is not available");
+    click(host.querySelector(".location-chip"));
+    const menu = host.querySelector(".location-menu");
+    expect(menu?.querySelector("[role=status]")?.textContent).toBe("Cloud is not available: Not signed in. Sign in to your Ragon node first.");
+    expect(menu?.querySelectorAll("[role=menuitemradio]").length).toBe(2);
+    render(props({ cloudError: null }));
+    expect(host.querySelector(".location-menu [role=status]")).toBeNull();
+  });
   it("shows chip names and the menus are closed at first", () => {
     render(props());
     expect(host.querySelector(".project-chip")?.textContent).toContain("Choose project");
