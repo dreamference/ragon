@@ -469,6 +469,7 @@ def test_starting_the_gate_stages_the_certificate_and_the_node_info(monkeypatch)
         "primary_id",
         "primary_name",
         "issuer",
+        "cluster",
         "accounts",
         "secondary",
     }

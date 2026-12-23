@@ -6,7 +6,7 @@ import tempfile
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 
-from dreamference.node.node_settings import NodeSettings
+from dreamference.node.node_settings import NODE_PAIRING_V2, NodeSettings
 
 
 @dataclass(frozen=True)
@@ -50,6 +50,15 @@ class SecondaryPairingRecord:
         if {name: type(value) for name, value in data.items()} != kinds:
             return None
         return cls(**data)
+
+    @classmethod
+    def wanted(cls, node_id: str | None) -> bool:
+        """Whether this machine takes part in pairing by request.
+
+        The switch says so, or a request that is still open: `ragon-admin node join` sends one
+        whatever the switch says, because its user has just asked for it.
+        """
+        return NodeSettings.features()[NODE_PAIRING_V2] or cls.read(node_id) is not None
 
     def save(self) -> None:
         """Writes the record whole, readable by this account only."""

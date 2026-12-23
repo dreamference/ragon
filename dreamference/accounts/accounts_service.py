@@ -231,6 +231,37 @@ class AccountsService:
         return cls.systemctl("try-restart", UNIT) == 0
 
     @classmethod
+    def pause(cls, note: Path) -> bool:
+        """Stops a running service for as long as its files are moved; `resume` starts it again.
+
+        Args:
+            note: The file that says so, made before the stop: it outlives a killed command.
+
+        Returns:
+            bool: Whether it ran.
+
+        Raises:
+            OSError: When it runs and did not stop: its files must stay where they are.
+        """
+        if shutil.which("systemctl") is None or not (cls.unit_dir() / UNIT).is_file():
+            return False
+        if cls.systemctl("is-active", "--quiet", UNIT) != 0:
+            return False
+        note.touch()
+        if cls.systemctl("stop", UNIT) != 0:
+            note.unlink()
+            raise OSError(f"the accounts service did not stop: systemctl --user stop {UNIT}")
+        return True
+
+    @classmethod
+    def resume(cls) -> bool:
+        """Starts the service that `pause` stopped, in the role this node has now."""
+        started = cls.systemctl("start", UNIT) == 0
+        if not started:
+            print(f"⚠️  The accounts service did not start: systemctl --user status {UNIT}")  # noqa: T201
+        return started
+
+    @classmethod
     def stop(cls) -> bool:
         """Stops and disables the unit, as `server stop` stops the gate it answers behind.
 
