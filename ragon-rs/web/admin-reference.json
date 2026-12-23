@@ -15979,7 +15979,13 @@
   {
    "path": "night status",
    "help": "Show the timer, the window and the queue of every repository",
-   "options": [],
+   "options": [
+    {
+     "name": "--json",
+     "dest": "json",
+     "help": "Emit JSON output"
+    }
+   ],
    "action": "night.status"
   },
   {
