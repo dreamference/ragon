@@ -494,20 +494,21 @@ class ClusterDoorSetup:
         return (cls.systemctl("is-active", unit).stdout or "").strip()
 
     @classmethod
-    def client_address(cls) -> str | None:
-        """Returns where other computers reach this machine's API, without `/v1` (R14).
-
-        None while another machine has the cluster's name (`taken`): whoever followed that address
-        would trust the other machine and send it their key.
+    def client_address(cls) -> tuple[str | None, str | None]:
+        """Tells where other computers reach this machine's API, without `/v1` (R14).
 
         That is the cluster's name while the door listens. A machine without a door, such as a Mac
         or one not prepared yet, still serves clients on its model port.
+
+        Returns:
+            tuple[str | None, str | None]: The address and None; or None and the reason, while it
+                is not confirmed that the name leads to this machine: whoever followed it could
+                trust another machine and send it their key.
         """
         if ClusterDoor.open_here() and cls.state(SOCKET_UNIT) == ACTIVE:
-            if cls.taken() is not None:
-                return None
-            return f"https://{ClusterName.host()}"
-        return f"https://{socket.gethostname()}{DOMAIN}:{DEFAULT_MODEL_PORT}"
+            lost = cls.taken() or cls.name_problem()
+            return (None, lost) if lost else (f"https://{ClusterName.host()}", None)
+        return f"https://{socket.gethostname()}{DOMAIN}:{DEFAULT_MODEL_PORT}", None
 
     @staticmethod
     def _say(text: str) -> None:

@@ -5,6 +5,7 @@ the gate is a stand-in.
 """
 
 import argparse
+import itertools
 import json
 import re
 import socket
@@ -16,12 +17,12 @@ import pytest
 from dreamference.accounts import AccountsAdmin, AccountsService, AccountsStore
 from dreamference.node.cluster_door_setup import SOCKET_UNIT, ClusterDoorSetup
 from dreamference.node.cluster_name import ClusterName
-from dreamference.node.cluster_name_publisher import TAKEN, ClusterNamePublisher
+from dreamference.node.cluster_name_publisher import TAKEN, WAITING, ClusterNamePublisher
 from dreamference.node.cluster_tls import ClusterTls
 from dreamference.node.node_settings import NodeSettings
 from dreamference.vllm_server.model_gate_auth import AUTH_FILE, CACHE_TTL_S
 from tests.test_cluster_certificates import authority, primary, pytestmark  # noqa: F401
-from tests.test_cluster_door import HOST, door  # noqa: F401
+from tests.test_cluster_door import HOST, door, network  # noqa: F401
 
 CHAT = "/v1/chat/completions"
 PASSWORD = "a-long-enough-pass-1"
@@ -32,9 +33,10 @@ UPGRADE = (
 
 
 @pytest.fixture
-def listening(monkeypatch):
-    """The door's socket unit as systemd reports it."""
+def listening(monkeypatch, network):  # noqa: F811
+    """The door's socket unit as systemd reports it; the network leads its name to this machine."""
     states = {SOCKET_UNIT: "active"}
+    ClusterNamePublisher().step()
     monkeypatch.setattr(ClusterDoorSetup, "state", classmethod(lambda _cls, unit: states[unit]))
     return states
 
@@ -152,8 +154,9 @@ def test_the_printed_lines_make_another_computer_trust_the_address(door, store, 
 
 def test_the_address_follows_the_clusters_name_and_the_door(listening, monkeypatch):
     ClusterName.set("lab")
-    assert ClusterDoorSetup.client_address() == "https://lab.local"
-    old = f"https://{socket.gethostname()}.local:8000"
+    ClusterNamePublisher().step()
+    assert ClusterDoorSetup.client_address() == ("https://lab.local", None)
+    old = (f"https://{socket.gethostname()}.local:8000", None)
     listening[SOCKET_UNIT] = "inactive"
     assert ClusterDoorSetup.client_address() == old
     listening[SOCKET_UNIT] = "active"
@@ -161,12 +164,36 @@ def test_the_address_follows_the_clusters_name_and_the_door(listening, monkeypat
     assert ClusterDoorSetup.client_address() == old
 
 
-def test_a_name_that_another_primary_has_is_no_address_for_a_key(store, listening, capsys):
-    ClusterNamePublisher().report(HOST, TAKEN, "another machine answers there")
-    assert ClusterDoorSetup.client_address() is None
-    assert admin(store, "key", "ann") == 0
-    out = capsys.readouterr().out
-    assert re.search("shown once", out) and f"The name {HOST} is taken" in out
-    assert "/v1" not in out and "curl" not in out and "OPENAI" not in out and "ragon-ca" not in out
-    ClusterNamePublisher().report("other.local", TAKEN)
-    assert ClusterDoorSetup.client_address() == f"https://{HOST}", "an old name's state"
+def test_a_key_gets_no_address_until_the_name_leads_to_this_machine(
+    store,
+    listening,
+    network,  # noqa: F811
+    capsys,
+):
+    names = itertools.count()
+
+    def lines():
+        assert admin(store, "key", "ann", "--name", f"key-{next(names)}") == 0
+        return capsys.readouterr().out
+
+    def withheld(why):
+        out = lines()
+        assert "shown once" in out and why in out, out
+        return not re.search("/v1|curl|OPENAI|ragon-ca", out)
+
+    ready = f"OPENAI_BASE_URL=https://{HOST}/v1"
+    publisher = ClusterNamePublisher()
+    assert ready in lines()
+    publisher.report(HOST, TAKEN, "another machine answers there")
+    assert withheld(f"The name {HOST} is taken")
+    # The name is not registered yet, whoever answers there: another machine, or none.
+    publisher.report(HOST, WAITING, "the door is starting")
+    assert withheld("the door is starting")
+    network.taken = {HOST}
+    assert withheld("leads to another machine")
+    # What was true before is not believed once the network says otherwise.
+    publisher.report(HOST, "published")
+    assert withheld("leads to another machine")
+    network.taken = set()
+    publisher.step()
+    assert ready in lines()

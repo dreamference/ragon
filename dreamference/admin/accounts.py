@@ -97,8 +97,8 @@ TEXT: Final[dict[str, str]] = {
     "reset_sent": "Reset link {sent}. It is never shown here.",
     "key_revoked": "API key {name} of {user} revoked.",
     "key_created": "API key {name} created for {user}. Other tools use it at {address}/v1.",
-    "key_created_no_address": "API key {name} created for {user}. Do not use it yet: another "
-    "machine has this cluster's name. Run `ragon-admin node door`.",
+    "key_created_no_address": "API key {name} created for {user}. Do not use it yet: "
+    "{problem}. `ragon-admin node door` shows when the name is ready.",
     "limits_saved": "Limits updated for {name}.{undo}",
     "group_saved": "Group {group} saved.",
     "group_removed": "Group {group} removed.",
@@ -805,10 +805,13 @@ class AdminAccounts:
         raw_key = store.mint_key(user["username"], key_name, client=f"admin:{admin}")
         AdminRunner.emit_once("key", raw_key)
         safe_label = KEY_SECRET_IN_LABEL.sub("[redacted]", key_name)
-        address = ClusterDoorSetup.client_address()
+        address, problem = ClusterDoorSetup.client_address()
         return {
             "summary": TEXT["key_created" if address else "key_created_no_address"].format(
-                name=safe_label, user=user["username"], address=address
+                name=safe_label,
+                user=user["username"],
+                address=address,
+                problem=" ".join((problem or "").split()),
             ),
             "fields": {"name": safe_label},
         }
