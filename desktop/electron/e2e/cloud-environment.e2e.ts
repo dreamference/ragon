@@ -41,6 +41,8 @@ interface CloudFixture {
   executedJobs: ExecutedRemoteJob[];
   releaseJobExecution: () => void;
   sawRunningPoll: () => boolean;
+  /** Puts `count` finished tasks at the primary, "Newer task 1" the oldest of them. */
+  addFinishedTasks: (count: number) => void;
   /** Answers every request with this error from now on; null: works again. */
   refuse: (message: string | null) => void;
   close: () => Promise<void>;
@@ -212,16 +214,19 @@ async function createCloudFixture(scratchRoot: string): Promise<CloudFixture> {
       res.end(JSON.stringify({ error: { message: refusal, code: "unavailable" } }));
       return;
     }
-    if (method === "GET" && url === "/backend-api/wham/tasks/list?limit=20") {
-      // As model_gate_cloud.py `listing`: newest first, no environment id and no branch.
-      const items = [...tasks.values()].reverse().map((task) => ({
+    const listing = new URL(url, "https://primary.invalid");
+    if (method === "GET" && listing.pathname === "/backend-api/wham/tasks/list") {
+      // As model_gate_cloud.py `listing`: newest first, no environment id and no branch, an offset cursor.
+      const limit = Number(listing.searchParams.get("limit") ?? "20");
+      const start = Number(listing.searchParams.get("cursor") ?? "0");
+      const items = [...tasks.values()].reverse().slice(start, start + limit).map((task) => ({
         id: task.id,
         title: task.prompt.split("\n")[0].slice(0, 80),
         archived: false,
         task_status_display: { environment_label: task.environmentLabel, latest_turn_status_display: { turn_status: task.status } },
       }));
       res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ items, cursor: null }));
+      res.end(JSON.stringify({ items, cursor: start + limit < tasks.size ? String(start + limit) : null }));
       return;
     }
     if (method === "GET" && url === "/backend-api/wham/environments") {
@@ -331,6 +336,14 @@ async function createCloudFixture(scratchRoot: string): Promise<CloudFixture> {
     executedJobs,
     releaseJobExecution: releaseGate,
     sawRunningPoll: () => runningPolled,
+    addFinishedTasks: (count) => {
+      for (let n = 1; n <= count; n++) {
+        tasks.set(`task_newer_${n}`, {
+          id: `task_newer_${n}`, environmentId: "env_beta", environmentLabel: "Beta Cloud", branch: "main",
+          prompt: `Newer task ${n}`, status: "completed", assistantText: "Done.", diff: "",
+        });
+      }
+    },
     refuse: (message) => { refusal = message; },
     close: () => new Promise<void>((resolve) => server.close(() => resolve())),
   };
@@ -547,6 +560,54 @@ test("1162 a started cloud task opens again after New chat and a restart, and a 
     await expect(view()).toContainText("Completed in Beta Cloud on main.");
     await expect(session.page.getByRole("region", { name: "Resulting diff" })).toContainText("+executed in Beta Cloud on main (branch:main)");
     expect(fixture.executedJobs).toHaveLength(1);
+  } finally {
+    fixture.releaseJobExecution();
+    await session.close();
+    await fixture.close();
+    fs.rmSync(scratchRoot, { recursive: true, force: true });
+  }
+});
+
+test("1162 a cloud task older than the newest twenty is found in the menu and opens", async () => {
+  const scratchRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-1162-pages-"));
+  const fixture = await createCloudFixture(scratchRoot);
+  const session = await openDesktop(fixture.port, fixture.caPem, "on");
+  const { page } = session;
+  const view = page.getByRole("region", { name: "Cloud task" });
+  const menu = page.getByRole("menu", { name: "Work in" });
+  const tasks = menu.getByRole("menuitem", { name: /task/ });
+  const older = menu.getByRole("menuitem", { name: "Show older cloud tasks" });
+  try {
+    await mode(page, "Work");
+    await workIn(session.app, page, fixture.localRepo);
+    await page.locator(".location-chip").click();
+    await menu.getByRole("menuitemradio", { name: "Cloud: Beta Cloud" }).click();
+    const composer = page.getByRole("textbox", { name: "Message", exact: true });
+    await composer.fill("The first task of all");
+    await composer.press("Enter");
+    fixture.releaseJobExecution();
+    await expect(page.getByRole("status", { name: "Cloud task status" })).toHaveText("Completed", { timeout: 15_000 });
+    await view.getByRole("button", { name: "New chat" }).click();
+
+    // 44 newer tasks: the first one is on the third page.
+    fixture.addFinishedTasks(44);
+    await page.locator(".location-chip").click();
+    await expect(menu.getByRole("menuitem", { name: "Newer task 44" })).toBeVisible();
+    await expect(tasks).toHaveCount(21); // twenty and the row for the older ones
+    // A primary that is away for a moment keeps what is shown, and the row to ask again.
+    fixture.refuse("Cloud tasks are unavailable.");
+    await older.click();
+    await expect(menu.getByRole("status")).toHaveText("Earlier cloud tasks could not be read: Cloud tasks are unavailable.");
+    await expect(tasks).toHaveCount(21);
+    fixture.refuse(null);
+    await older.click();
+    await expect(tasks).toHaveCount(41);
+    await expect(menu.getByRole("status")).toHaveCount(0);
+    await older.click();
+    await expect(tasks).toHaveCount(45);
+    await expect(older).toHaveCount(0);
+    await menu.getByRole("menuitem", { name: "The first task of all" }).click();
+    await expect(view).toContainText("Completed in Beta Cloud on main.");
   } finally {
     fixture.releaseJobExecution();
     await session.close();

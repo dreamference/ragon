@@ -700,7 +700,8 @@ export const sshConnections = {
 /** Node-backed cloud execution environments and tasks (desktop/electron/src/cloud-tasks.ts). */
 export const cloud = {
   environments: () => send<CloudEnvironmentsAnswer>({ type: "cloud/environments" }),
-  tasks: () => send<CloudTasksAnswer>({ type: "cloud/tasks" }),
+  /** A page of earlier tasks, newest first; `cursor` is the one the page before answered with. */
+  tasks: (cursor: string | null = null) => send<CloudTasksAnswer>({ type: "cloud/tasks", cursor }),
   create: (input: CloudCreateInput) => send<CloudTaskSnapshot>({ type: "cloud/create", ...input }),
   task: (task: CloudTaskRef) => send<CloudTaskSnapshot>({ type: "cloud/task", ...task }),
 };
