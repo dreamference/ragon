@@ -103,16 +103,14 @@ class LinkAuthorization:
 
     @staticmethod
     def _take(handle: IO[bytes], wait_s: float | None) -> None:
-        if wait_s is None:
-            FileLock.lock(handle)
-            return
-        deadline = time.monotonic() + wait_s
+        """Waits for `wait_s`; None: as long as the system lets it, which on Windows is 10 seconds."""
+        deadline = time.monotonic() + (wait_s or 0)
         while True:
             try:
-                FileLock.lock(handle, wait=False)
+                FileLock.lock(handle, wait=wait_s is None)
                 return
-            except BlockingIOError as error:
-                if time.monotonic() > deadline:
+            except OSError as error:
+                if wait_s is None or time.monotonic() > deadline:
                     raise StageStopError(BUSY) from error
             time.sleep(POLL_S)
 

@@ -20,7 +20,9 @@ from dreamference.advisor import (
     StubAdvisorEngine,
     link_authorization,
 )
-from dreamference.advisor.link_authorization import STATE_REL
+from dreamference.advisor.link_authorization import STATE_REL, LinkAuthorization
+from dreamference.advisor.own_stage import OwnStage
+from dreamference.advisor.service import AdvisorService
 from dreamference.advisor.store import ModelStore
 from dreamference.advisor.systemd_host import SystemdHost
 from dreamference.advisor.windows_service_manager import WindowsServiceManager
@@ -1172,6 +1174,12 @@ def windows_pair(env, windows_scm, windows_setup, monkeypatch):
     return record
 
 
+def _where(step: str) -> str:
+    """The step, and whether this thread asks another box while it holds a lock."""
+    held = LinkAuthorization._held.__dict__.get("names")
+    return f"{step} under a lock" if held else step
+
+
 @pytest.mark.parametrize("confirm", [False, True])
 def test_windows_setup_is_kept_until_the_unpairing_is_confirmed(
     env, windows_scm, windows_pair, monkeypatch, confirm
@@ -1182,12 +1190,12 @@ def test_windows_setup_is_kept_until_the_unpairing_is_confirmed(
         NodePairing,
         "run",
         lambda *a, **k: (
-            asked.append(windows_scm.running)
+            asked.append((windows_scm.running, _where("asked")))
             or subprocess.CompletedProcess([], 0 if confirm else 255)
         ),
     )
     message = NodePairing.forget(windows_pair)
-    assert asked == [False] and not windows_scm.running
+    assert asked == [(False, "asked")] and not windows_scm.running
     assert bool(message) == (not confirm)
     assert NodePairing.record_path(windows_pair["node"]).exists() == (not confirm)
     assert AdvisorState.read(env.root).installed == (not confirm)
@@ -1355,9 +1363,10 @@ NO_PROOF = {
 }
 
 
+@pytest.mark.usefixtures("windows_pair")
 @pytest.mark.parametrize("missing", NO_PROOF)
 def test_without_proof_no_command_acts_on_the_stage_or_ends_a_pairing(
-    env, windows_scm, windows_pair, missing, monkeypatch, capsys
+    env, windows_scm, ask, missing, monkeypatch, capsys
 ):
     """Half, peer, folder and program are all this profile's own; they prove nothing."""
     NO_PROOF[missing](env, windows_scm)
@@ -1365,8 +1374,8 @@ def test_without_proof_no_command_acts_on_the_stage_or_ends_a_pairing(
     auth = _let_in("ssh-ed25519 AAAApeer")
     asked = []
     monkeypatch.setattr(NodePairing, "run", lambda *a, **k: asked.append(a))
-    for command in ("status", "start", "stop", "restart"):
-        assert run(env, command) == 1
+    for command in ("status", "start", "stop", "restart", "setup"):
+        assert not ask(command)
         assert "has no matching record in this profile" in capsys.readouterr().out
     for name in ("stage-peer", "bystander"):
         assert not NodePairing.remove(name)
@@ -1377,7 +1386,8 @@ def test_without_proof_no_command_acts_on_the_stage_or_ends_a_pairing(
     assert len(NodePairing.paired()) == 2
     assert run(env, "remove") == 0
     assert NodeServe.serve("unpair", PEER_TAG) == 0
-    assert NodePairing.forget(windows_pair, ask_node=False) == ""
+    peer = {"name": "stage-peer", "node": "a" * 32}
+    assert NodePairing.forget(peer, ask_node=False) == ""
 
 
 def test_the_name_of_a_removed_peer_does_not_pass_its_stage_on(env, windows_scm, windows_pair):
@@ -1482,6 +1492,7 @@ def ask(env, windows_setup, monkeypatch):
 def box_is_held(windows_pair, windows_scm, tmp_path, monkeypatch):
     """A process of another profile holds the box until the returned function is called."""
     monkeypatch.setattr(link_authorization, "BOX_WAIT_S", 0.2)
+    monkeypatch.setattr(NodePairing, "run", lambda *a, **k: pytest.fail("asked the other box"))
     machine = WindowsServiceManager.machine_folder()
     monkeypatch.setattr(subprocess, "run", REAL_RUN)
     other = subprocess.Popen(
@@ -1519,6 +1530,51 @@ def test_a_change_from_another_profile_keeps_every_command_out(
     assert run(env, "status") == 0  # reads only, and waits for nobody
     box_is_held()
     assert run(env, "restart") == 0
+
+
+def _replace(env, windows_setup, root: Path) -> None:
+    """Another profile removes the stage of this box and sets up its own."""
+    first, env.root = env.root, root
+    assert run(env, "remove") == 0 and run(env, *windows_setup) == 0
+    env.root = first
+
+
+def test_a_stage_that_replaced_the_stopped_one_is_not_deregistered(
+    env, windows_scm, windows_pair, windows_setup, tmp_path, monkeypatch
+):
+    """The id is read again right before the deletion; an administrator needs no lock for theirs."""
+    stop, stopped = OwnStage.stop, []
+
+    def replaced(stage):
+        ran = stop(stage)
+        if not stopped:
+            stopped.append(1)
+            _replace(env, windows_setup, tmp_path / "Second Profile")
+        return ran
+
+    monkeypatch.setattr(OwnStage, "stop", replaced)
+    assert NodePairing.forget(windows_pair, ask_node=False) == ""
+    assert stopped and windows_scm.running
+    env.root = tmp_path / "Second Profile"
+    assert run(env, "status") == 0
+
+
+def test_setup_leaves_a_stage_that_another_profile_registers_during_the_download(
+    env, windows_scm, windows_setup, tmp_path, monkeypatch, capsys
+):
+    fetch, fetched = AdvisorService._fetch, []
+
+    def overtaken(service, *arguments):
+        if not fetched:
+            fetched.append(1)
+            _replace(env, windows_setup, tmp_path / "Second Profile")
+        return fetch(service, *arguments)
+
+    monkeypatch.setattr(AdvisorService, "_fetch", overtaken)
+    assert run(env, *windows_setup) == 1
+    assert "The registered Windows Advisor stage" in capsys.readouterr().out
+    env.root = tmp_path / "Second Profile"
+    assert run(env, "status") == 0
 
 
 def test_remove_leaves_a_stage_that_another_profile_registers_meanwhile(
@@ -1651,8 +1707,10 @@ def cluster(env, windows_pair, monkeypatch):
     monkeypatch.setattr(NodeCertificate, "revoke", lambda node: done.append("certificate"))
     monkeypatch.setattr(NodeRemove, "_revoke", lambda node, store: (done.append("keys") or [], []))
     monkeypatch.setattr(NodeRemove, "_spread", lambda removal: [])
-    monkeypatch.setattr(NodeRemove, "_confirm_wipe", lambda *a: done.append("wipe"))
-    monkeypatch.setattr(RemovedNodes, "tell", lambda removal: done.append("told") or (True, ""))
+    monkeypatch.setattr(NodeRemove, "_confirm_wipe", lambda *a: done.append(_where("wipe")))
+    monkeypatch.setattr(
+        RemovedNodes, "tell", lambda removal: done.append(_where("told")) or (True, "")
+    )
     return done
 
 
