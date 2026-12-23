@@ -1326,6 +1326,7 @@
   "admin.shell.catalogueText.fields.job": "ジョブ",
   "admin.shell.catalogueText.fields.join": "参加を許可",
   "admin.shell.catalogueText.fields.kind": "種類",
+  "admin.shell.catalogueText.fields.localOnly": "プライマリノードのみをクリーンアップ",
   "admin.shell.catalogueText.fields.maxChars": "最大文字数",
   "admin.shell.catalogueText.fields.mesh": "メッシュ",
   "admin.shell.catalogueText.fields.model": "モデル",

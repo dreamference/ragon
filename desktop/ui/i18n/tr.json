@@ -1326,6 +1326,7 @@
   "admin.shell.catalogueText.fields.job": "İş",
   "admin.shell.catalogueText.fields.join": "Katılıma izin ver",
   "admin.shell.catalogueText.fields.kind": "Tür",
+  "admin.shell.catalogueText.fields.localOnly": "Yalnızca birincil düğümde temizle",
   "admin.shell.catalogueText.fields.maxChars": "En fazla karakter",
   "admin.shell.catalogueText.fields.mesh": "Örgü ağ",
   "admin.shell.catalogueText.fields.model": "Model",
