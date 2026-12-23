@@ -59,6 +59,13 @@ environment. This first version sends over HTTPS only, also on the home LAN, and
 supervisor in Rust runs the writer: on a Mac or a Windows node. The gauges of the node monitor stay on
 the machine.
 
+A record leaves only with `exportable: true`, the optional field its producer sets when it knew the
+session and the folders of the turn and the air gap was off there from the turn's beginning until the
+record was made. The web service and the launcher set it; records of messengers, the desktop app and
+the gate stay local until they do. Setting the collector looks its name up once and stores the
+addresses as approved: an answer with any other address ends the export until the collector is set
+again. Admin reports the air gap as on after the next exporter has answered that it reads it as on.
+
 | Field | Type and scope |
 |---|---|
 | `schema_version` | Integer, fixed at 1 for the local record envelope. |
