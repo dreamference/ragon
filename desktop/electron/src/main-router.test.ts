@@ -1147,6 +1147,25 @@ it("delivers the cached initialize reply to the requesting window", async () => 
   expect(input).toHaveBeenCalledOnce();
 });
 
+it("sends a turn interruption only from the window that currently owns the composer", async () => {
+  const f = fixture();
+  const { input } = startChild(f);
+  await f.handle({ type: "work/start" }, f.own);
+  const other = { ...f.own, webContents: { id: 2 } } as BrowserWindow;
+  f.hub.open("2", "full");
+  await f.handle({ type: "window/showing", view: "work", thread }, other);
+
+  const request = { id: 7, method: "turn/interrupt", params: { threadId: thread, turnId: "turn-1" } };
+  const interrupt = { type: "work/send", message: request } as const;
+  await expect(f.handle(interrupt, other)).rejects.toThrow("composer of this thread is in another window");
+  expect(input).not.toHaveBeenCalled();
+
+  await f.handle({ type: "window/take", thread }, other);
+  await expect(f.handle(interrupt, f.own)).rejects.toThrow("composer of this thread is in another window");
+  await expect(f.handle(interrupt, other)).resolves.toBeNull();
+  expect(input).toHaveBeenCalledExactlyOnceWith(JSON.stringify({ ...request, id: "2\u241f7" }) + "\n");
+});
+
 it("writes a vetted approval reply and updates the pet", async () => {
   const f = fixture();
   const { input, child } = startChild(f);
