@@ -34,12 +34,16 @@ NODES_FILE: Final[str] = "frontdoor-nodes.json"
 PACKAGE_DIR: Final[str] = "frontdoor"
 FRONT_DOOR: Final[str] = "dreamference.node.group_endpoint.front_door"
 POST: Final[str] = "POST"
+# `PATHS` of `forward_request.py`, which is loaded only when requests are placed.
+MODEL_PATHS: Final[tuple[str, ...]] = ("/v1/responses", "/v1/chat/completions", "/v1/completions")
 # `STATE_CLOSED` of `model_gate_service.py`, and what its `respond_backend` answers.
 CLOSED: Final[str] = "closed"
 BACKEND_PATHS: Final[str] = "/backend-api/"
 CHUNKED: Final[str] = "chunked"
 # What the gate reads whole (`BODY_LIMIT` of `model_gate_service.py`).
 BODY_LIMIT: Final[int] = 64 << 20
+# How often a gate without nodes looks whether there are some now.
+FOLLOW_S: Final[float] = 5.0
 SCOPE_HEADER: Final[bytes] = b"x-ragon-share-scope"
 # The id of a primary whose own is not known; it is written nowhere.
 PRIMARY: Final[str] = "primary"
@@ -66,11 +70,21 @@ class ModelGateNodes:
         self.state_dir = Path(gate.state_dir)
         self.front: Any = None
         self.problem = ""
+        # The requests the own engine got while none were placed: the task that carries each, with
+        # its headers, the account's subject, the client's address, and its number once counted.
+        self.direct: dict[
+            asyncio.Task[Any], tuple[list[tuple[bytes, bytes]], str | None, str, int | None]
+        ] = {}
 
     def close(self) -> None:
         """Stops the checks of the nodes."""
         if self.front is not None:
             self.front.close()
+
+    async def watch(self) -> None:
+        """Find the nodes without waiting for a request, so Admin sees their states (R54)."""
+        while not self.active():
+            await asyncio.sleep(FOLLOW_S)
 
     def takes(self, method: str, path: str, framing: tuple[str, int]) -> bool:
         """Whether the gate must read this request's body, because a node may answer it.
@@ -86,11 +100,14 @@ class ModelGateNodes:
         return self.active() and path in self.module("forward_request").PATHS
 
     def active(self) -> bool:
-        """Whether the cluster has nodes; the first time it has, the FrontDoor starts."""
+        """Whether the FrontDoor places the requests; it starts the first time there is a reason.
+
+        That is a node, or a cap Admin saved (R55), which counts on a primary without nodes too.
+        """
         if self.front is None:
             listed = self.gate.read_json(self.state_dir / NODES_FILE)
             rows = None if listed is None else listed.get("nodes")
-            if not rows or not isinstance(rows, dict):
+            if not (rows and isinstance(rows, dict)) and not self.capped():
                 return False
             try:
                 self.front = self.load()
@@ -101,15 +118,60 @@ class ModelGateNodes:
                 return False
         if not self.front.active:
             self.front.follow()
+        if self.direct and self.front.active:
+            self.count_direct()  # also when the front door itself saw the reason first
         return bool(self.front.active)
+
+    def goes_direct(
+        self, request: tuple[str, str, list[tuple[bytes, bytes]]], subject: str | None, address: str
+    ) -> None:
+        """Remember a model request of this task that the own engine gets, until the task ends.
+
+        Only while none are placed: placing may begin before it ends, and then it has a seat. What
+        goes this way later cannot be placed and takes no counted seat.
+
+        Args:
+            request: Its method, path and headers.
+            subject: The account's subject, None without a credential.
+            address: The client's address.
+        """
+        method, path, headers = request
+        if method == POST and path in MODEL_PATHS and not self.active():
+            task = asyncio.current_task()
+            if task is not None and task not in self.direct:
+                self.direct[task] = (headers, subject, address, None)
+                task.add_done_callback(self.direct_over)
+
+    def direct_over(self, task: asyncio.Task[Any]) -> None:
+        """A task that `goes_direct` remembered has ended: its seat is free."""
+        *_, number = self.direct.pop(task)
+        if number is not None:
+            self.front.over(number)
+
+    def count_direct(self) -> None:
+        """Give each remembered request its seat, as requests are placed from now on."""
+        for task, (headers, subject, address, number) in self.direct.items():
+            if number is None:
+                user = subject or self.module("door_request").anonymous(address)
+                number = self.front.runs_already(user, headers)
+                self.direct[task] = (headers, subject, address, number)
+
+    def capped(self) -> bool:
+        """Whether Admin saved a cap."""
+        saved = self.gate.placement.node_settings() or {"user_cap": None, "nodes": {}}
+        return bool(saved["user_cap"] or any(row.get("cap") for row in saved["nodes"].values()))
+
+    def has_nodes(self) -> bool:
+        """Whether the cluster has nodes."""
+        return self.active() and bool(self.front.has_nodes)
 
     def open_while_held(self, method: str, path: str, framing: tuple[str, int]) -> bool:
         """Whether a request is served although a run holds this machine; arguments as `takes`.
 
         That is what a node may answer and what the gate answers itself, not the own engine.
         """
-        return self.takes(method, path, framing) or (
-            path.startswith(BACKEND_PATHS) and self.active()
+        return self.has_nodes() and (
+            self.takes(method, path, framing) or path.startswith(BACKEND_PATHS)
         )
 
     @contextlib.contextmanager
@@ -123,6 +185,9 @@ class ModelGateNodes:
         if method != POST or not self.active() or path not in self.module("forward_request").PATHS:
             yield
             return
+        if asyncio.current_task() in self.direct:
+            yield  # placing began just now, and `count_direct` gave it its seat
+            return
         with self.front.own_seat():
             yield
 
@@ -131,6 +196,8 @@ class ModelGateNodes:
         state = self.gate.state(str(self.state_dir))
         if state["state"] == CLOSED:
             return str(self.gate.refusal(state)["error"]["message"])
+        if self.front is not None and not self.front.has_nodes:
+            return ""  # maintenance stops no model request then
         maintenance = self.gate.placement.check_maintenance()
         return "" if maintenance is None else str(maintenance.message)
 
@@ -190,7 +257,10 @@ class ModelGateNodes:
         method, path, headers = request
         user, subject, address = caller
         head, body, adapter = forward
-        if body is None or adapter is not None or not self.takes(method, path, ("", len(body))):
+        if adapter is not None:
+            return None
+        if body is None or not self.takes(method, path, ("", len(body))):
+            self.goes_direct(request, subject, address)
             return None
         asked = self.asked(path, head, body, (subject, address))
         if asked is None:

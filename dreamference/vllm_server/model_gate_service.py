@@ -1556,7 +1556,7 @@ class ModelGateService:
 
         None without nodes, as maintenance then stops no model request, and for a run's own.
         """
-        if method != POST or self.nodes is None or not self.nodes.active():
+        if method != POST or self.nodes is None or not self.nodes.has_nodes():
             return None
         if self.from_networks(peer, state.get("networks") or []):
             return None
@@ -3898,13 +3898,15 @@ class ModelGateService:
         server = self.server
         assert server is not None
         reporting = asyncio.create_task(self.report.run()) if self.report is not None else None
+        watching = asyncio.create_task(self.nodes.watch()) if self.nodes is not None else None
         try:
             async with server:
                 await server.serve_forever()
         finally:
             if reporting is not None:
                 reporting.cancel()
-            if self.nodes is not None:
+            if watching is not None:
+                watching.cancel()
                 self.nodes.close()
             if self.key_usage is not None:
                 await self.key_usage.close()
