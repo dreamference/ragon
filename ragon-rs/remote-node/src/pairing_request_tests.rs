@@ -259,7 +259,7 @@ fn the_list_is_numbered_and_may_not_steer_the_terminal() {
     let mut machine = Machine::new();
     let primary = Primary { title: "lab\x1b[2J\u{202e}".into(), address: "192.0.2.7".into(), port: 8080, node: PRIMARY.into() };
     machine.primaries = vec![primary];
-    let choose = |input: &str| part(&machine, input, false, |mut flow| flow.choose().map_err(|_| ()));
+    let choose = |input: &str| part(&machine, input, false, |mut flow| flow.choose(&machine.primaries).map_err(|_| ()));
     let (choice, said) = choose("1\n");
     assert_eq!(choice, Ok(("192.0.2.7".into(), 8080, Some(PRIMARY.into()))));
     assert!(said.starts_with("  1. lab[2J (192.0.2.7)\n"), "{said:?}");
@@ -268,6 +268,22 @@ fn the_list_is_numbered_and_may_not_steer_the_terminal() {
     assert_eq!(said.matches("Choose a listed number or").count(), 3);
     assert_eq!(choose("primary.example\n").0, Ok(("primary.example".into(), 8000, None)));
     assert_eq!(run(&machine, "\n", false).0, 0, "Enter cancels");
+}
+
+/// FRONTDOOR R2: the installer's "Add to my cluster" takes 0 for a member and 4 for a first machine.
+#[test]
+fn a_machine_that_joins_can_be_the_first_one_and_never_ends_well_unpaired() {
+    let mut machine = Machine::new();
+    let join = |machine: &Machine, input: &str| part(machine, input, false, |flow| flow.joining().run(false));
+    for (input, code) in [("\n", 4), ("Yes\n", 4), ("n\n\n", 1), ("", 130)] {
+        let (answer, said) = join(&machine, input);
+        assert!(answer == code && said.starts_with(&format!("{NONE_FOUND}\n{OFFER_FIRST}")), "{input:?}: {answer} {said}");
+    }
+    machine.primaries = vec![Primary { title: "lab".into(), address: "192.0.2.7".into(), port: 8080, node: PRIMARY.into() }];
+    let (code, said) = join(&machine, "\n");
+    assert!(code == 1 && said.starts_with(&format!("{FOUND}\n  1. lab (192.0.2.7)\n")), "{code} {said}");
+    machine.terminal = false;
+    assert_eq!(join(&machine, "").0, 1, "the installer hears that nothing was asked");
 }
 
 #[test]

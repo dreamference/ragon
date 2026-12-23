@@ -8,6 +8,8 @@
 // start-up would be a finding of the egress audit's app session. No Electron here.
 
 import { execFile } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
 
 import { command } from "./platform";
 
@@ -123,4 +125,81 @@ export class Nodes {
     }
     return run(ragon, ["node", "use", choice]).then((output) => output.trim());
   }
+}
+
+/** The installer's one question (specs/DREAMFERENCE_FRONTDOOR.md R2): what this machine is. */
+export type InstallKind = "first" | "join";
+/** What the first start needs of it: whether to ask, this node's own id, and how a primary adds it. */
+export interface InstallQuestion {
+  ask: boolean;
+  self: string | null;
+  /** What to run on the chosen primary; null when there is nothing to ask. */
+  command: string | null;
+}
+
+export interface Machine {
+  platform: NodeJS.Platform;
+  home: string;
+  hostname: string;
+  user: string;
+  env: NodeJS.ProcessEnv;
+  /** The root the system paths hang from; the tests point it at their own folder. */
+  root?: string;
+}
+
+/** Where the installers of the Mac and Windows nodes leave their mark, and the node's id. */
+function nodeFiles({ platform, env, root = "/" }: Machine): { installed: string; id: string } | null {
+  if (platform === "darwin") {
+    return {
+      installed: path.join(root, "Library/LaunchDaemons/ai.dreamference.ragon-node.plist"),
+      id: path.join(root, "Library/Application Support/Ragon/.config/dreamference/node-id"),
+    };
+  }
+  if (platform === "win32" && env.ProgramData) {
+    const id = path.join(env.ProgramData, "Ragon", "node-id");
+    return { installed: id, id };
+  }
+  return null;
+}
+
+const NODE_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$/;
+/** An account or host name that reads as one plain word in a shell. */
+const WORD = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,252}$/;
+/** The account a primary logs in to on a Windows node (`$NodeJobAccount` in install.ps1). */
+export const WINDOWS_JOB_ACCOUNT = "RagonJob";
+
+export const installKindFile = (home: string) => path.join(home, ".config", "dreamference", "install-kind");
+
+function readWord(file: string): string {
+  try {
+    return fs.readFileSync(file, "utf8").trim();
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * Whether this first start asks the installer's question: only on a Mac or Windows machine with the
+ * node installed (OP26: a client is never asked) whose installer has no answer saved. Reads files
+ * only: a browse at start-up would be a finding of the egress audit.
+ */
+export function installQuestion(machine: Machine): InstallQuestion {
+  const files = nodeFiles(machine);
+  // The installers keep "Add to my cluster" in a file of its own until the machine is paired.
+  const joining = path.join(path.dirname(installKindFile(machine.home)), "joins-cluster");
+  const answered = ["first", "join"].includes(readWord(installKindFile(machine.home))) || fs.existsSync(joining);
+  if (!files || answered || !fs.existsSync(files.installed)) return { ask: false, self: null, command: null };
+  const id = readWord(files.id);
+  const self = NODE_ID.test(id) ? id : null;
+  const user = machine.platform === "win32" ? WINDOWS_JOB_ACCOUNT : machine.user;
+  const name = self ?? (WORD.test(machine.hostname) ? machine.hostname : "<this machine>");
+  return { ask: true, self, command: `ragon-admin node add ${name} --user ${WORD.test(user) ? user : "<account>"}` };
+}
+
+/** Saves the answer where the installers save theirs, so that neither asks again. */
+export function saveInstallKind(home: string, kind: unknown): void {
+  if (kind !== "first" && kind !== "join") throw new Error("unknown kind of install");
+  const file = installKindFile(home);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, `${kind}\n`);
 }

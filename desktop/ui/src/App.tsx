@@ -135,6 +135,7 @@ import { PathMenu, pathOf, type PathAction, type PathMenuState } from "./PathMen
 import { QuestionCard } from "./QuestionCard";
 import { BrowserFirstRunCard } from "./BrowserFirstRunCard";
 import { decodeFirstRun, firstRunPath, firstRunToShow, parseBrowserComposer, parseFirstRun, switchablePath, withSeen, type BrowserFirstRun } from "./browserFirstRun";
+import { InstallQuestionPage } from "./InstallQuestionPage";
 import { showsWelcome, WelcomeDialog, type WelcomeChoice } from "./WelcomeDialog";
 import { accountView, chipText, isGate, type AccountState, type AdminState } from "./account";
 import { AccountGate, ReplacedDialog } from "./AccountGate";
@@ -465,6 +466,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const [pathMenu, setPathMenu] = useState<PathMenuState | null>(null);
   /** The first-run page (DESKTOP §16 B6), decided once the threads and preferences are read. */
   const [welcome, setWelcome] = useState(false);
+  const [installAsk, setInstallAsk] = useState<bridge.InstallQuestion | null>(null);
   /** Files from answers (DESKTOP §16 B30): the list of what Ask's questions' folders hold. */
   const [askFilesOpen, setAskFilesOpen] = useState(false);
   /** The plugin a `ragon://plugins/<id>` link named, shown first in Skills and tools › Plugins (DESKTOP §16 B19). */
@@ -770,7 +772,12 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       ]);
       dispatch({ type: "threads", list: list.data });
       setChatsRead(true);
-      if (showsWelcome(stored.welcomed, list.data.length, !POPOUT)) setWelcome(true);
+      if (showsWelcome(stored.welcomed, list.data.length, !POPOUT)) {
+        // A Mac or Windows node whose installer had nobody to ask (FRONTDOOR R2): its question comes first.
+        const question = HOST === "electron" ? await bridge.nodes.installQuestion().catch(() => null) : null;
+        if (question?.ask) setInstallAsk(question);
+        setWelcome(true);
+      }
       // The rest of the list, page by page (DESKTOP §16 B10): an older project no longer vanishes.
       if (list.nextCursor) {
         const first = list.nextCursor;
@@ -4459,7 +4466,11 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           replacePassword={HOST === "electron" ? bridge.account.replacePassword : undefined}
           onSignedIn={() => void readAccountRef.current()} onRetry={() => void readAccountRef.current()} onDismiss={() => setAccountPutAway(true)} />
       ) : null}
-      {welcome && !accountGate ? <WelcomeDialog quickShortcut={keyLabel(prefs.quickEntryShortcut)} onChoose={chooseWelcome} /> : null}
+      {welcome && !accountGate && installAsk ? (
+        <InstallQuestionPage question={installAsk} list={bridge.nodes.list}
+          save={(kind) => bridge.nodes.saveInstallKind(kind).then(() => undefined, notice)} onDone={() => setInstallAsk(null)} />
+      ) : null}
+      {welcome && !accountGate && !installAsk ? <WelcomeDialog quickShortcut={keyLabel(prefs.quickEntryShortcut)} onChoose={chooseWelcome} /> : null}
       {pathMenu ? (
         <PathMenu menu={pathMenu} canAttach={view === "work" && canCompose} canReveal={HOST === "electron"} onClose={closePathMenu}
           onAction={(action) => void pathAction(action, pathMenu.path)} />
