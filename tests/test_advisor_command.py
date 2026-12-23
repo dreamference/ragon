@@ -2162,7 +2162,7 @@ def test_a_linux_setup_asks_its_peer_only_without_the_lock(env, monkeypatch):
 def test_nobody_sets_up_or_starts_a_stage_while_a_removal_deletes(
     env, watch, windows_setup, tmp_path, path, monkeypatch
 ):
-    """At the first deletion another profile sets up, and this profile starts its stage."""
+    """While this node deletes, another profile sets up and this profile starts its stage."""
     other = replace(env, root=tmp_path / "Second Profile", probe=FakeProbe(), keys=NoSsh())
     other.source = FakeSource()
     codes: dict[str, int] = {}
@@ -2184,7 +2184,9 @@ def test_nobody_sets_up_or_starts_a_stage_while_a_removal_deletes(
 
     revoke = NodeCertificate.revoke
     monkeypatch.setattr(NodeCertificate, "revoke", lambda node: (both(), revoke(node)))
-    if not path.startswith("primary"):
+    wipe = NodeRemove.wipe_here
+    monkeypatch.setattr(NodeRemove, "wipe_here", lambda: (both(), wipe())[1])
+    if path != "wipe" and not path.startswith("primary"):
         watch.on_delete = both
     watch.on = True
     assert ENDS[path][0](monkeypatch)
@@ -2193,9 +2195,9 @@ def test_nobody_sets_up_or_starts_a_stage_while_a_removal_deletes(
     assert codes["set up"] == 1 and codes["then"] is False
     if path != "certificate":  # that one keeps the setup, which may start again afterwards
         assert watch.scm.image is None and not watch.scm.running
-        # A removal that asks the node after its first deletions lets a start in while it asks, and
+        # This one asks the node after its first deletions. It lets a start in while it asks, and
         # stops that stage before the rest.
-        assert "primary" in path or codes["start"] == 1
+        assert path == "no primary" or codes["start"] == 1
 
 
 class NoSsh:
