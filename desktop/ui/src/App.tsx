@@ -3547,7 +3547,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       bridge.contextMenu(event.clientX, event.clientY, editable, window.getSelection()?.toString() ?? "").catch(() => {});
     }}>
       <aside className="sidebar" aria-label={desktopText("chats")}>
-        <SpaceRail spaces={spaces} pinned={prefs.pinnedSpaces} homeActive={!scheduledOpen && extensions === null && !activityOpen}
+        <SpaceRail spaces={spaces} pinned={prefs.pinnedSpaces} homeActive={!scheduledOpen && extensions === null && !activityOpen} scheduledActive={scheduledOpen} customizeActive={!scheduledOpen && extensions !== null}
           onPin={(id) => updatePrefs({ pinnedSpaces: prefs.pinnedSpaces.includes(id) ? prefs.pinnedSpaces.filter((entry) => entry !== id) : [...prefs.pinnedSpaces, id] })}
           onHome={goHome} onScheduled={() => openSpace("scheduled")} onCustomize={() => openSpace("customize")} scheduledBadge={nightUnseen}
           avatar={POPOUT ? null : (
@@ -4289,7 +4289,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           }}
           onSettings={() => setSettingsOpen(true)} onClose={() => setSearchOpen(false)} />
       ) : null}
-      {extensions ? <ExtensionsView sidebar={scheduledOpen ? null : pageSide} thread={selected?.thread.id ?? null} airgapped={airgap?.level === "on"} client={client} listen={listen} cwd={composeRoot} tab={extensions} setTab={setExtensions} onClose={() => { setExtensions(null); setPluginFocus(null); }} notice={notice} focusPlugin={pluginFocus} /> : null}
+      {extensions ? <ExtensionsView sidebar={scheduledOpen ? null : pageSide} thread={selected?.thread.id ?? null} airgapped={airgap?.level === "on"} client={client} listen={listen} cwd={composeRoot} tab={extensions} setTab={setExtensions} onImport={() => { setSettingsPage("import"); setSettingsOpen(true); }}
+        noteHidden={prefs.skillsNoteHidden} onHideNote={() => updatePrefs({ skillsNoteHidden: true })} onClose={() => { setExtensions(null); setPluginFocus(null); }} notice={notice} focusPlugin={pluginFocus} /> : null}
       {fileSearch !== null && composeRoot ? (
         <FileSearch root={composeRoot} search={searchFiles} initial={fileSearch}
           front={paneActive?.kind === "file" && tabsShown ? paneActive.path : null}

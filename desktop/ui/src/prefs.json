@@ -136,6 +136,10 @@
       "default": false,
       "type": "boolean"
     },
+    "skillsNoteHidden": {
+      "default": false,
+      "type": "boolean"
+    },
     "pinnedSpaces": {
       "default": [],
       "type": "strings"
