@@ -160,7 +160,7 @@ fn status(env: &ragon_advise::Env, config: Option<&str>, discover: &dyn Fn() -> 
     let found = discover();
     let resolved = resolve_and_remember(&found, env, config);
     let suggestion = if resolved.is_none() {
-        found.unpaired.iter().find(|advert| advert.advisor).map(peer)
+        found.unpaired.iter().find(|advert| advert.advisor && !advert.behind).map(peer)
     } else {
         None
     };

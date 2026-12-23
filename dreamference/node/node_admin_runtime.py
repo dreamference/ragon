@@ -259,6 +259,7 @@ class NodeAdminRuntime:
                     path.unlink(missing_ok=True)
                 else:
                     ModelGateTls.write_private(path, contents)
+            NodeSettings.advertise()
             raise
         return True
 
