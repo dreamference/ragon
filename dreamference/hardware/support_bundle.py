@@ -70,6 +70,11 @@ MAX_TOTAL_RAW_BYTES: Final[int] = 4 * 1024 * 1024
 MAX_ARCHIVE_BYTES: Final[int] = 16 * 1024 * 1024
 MAX_ARCHIVE_ENTRIES: Final[int] = 128
 RESERVED_HEADER_ENTRIES: Final[int] = 4
+# The texts of a user's turns (ragon-rs/log/src/content_debug.rs), which only that user adds, by name.
+CONTENT_DEBUG_DIR: Final[str] = "content-debug"
+CONTENT_RECORD_RE: Final[re.Pattern[str]] = re.compile(r"[0-9]{13}-[0-9a-f]{8}")
+CONTENT_RECORDS_ARCHIVE_ROOT: Final[str] = "debug-records"
+MAX_CONTENT_RECORDS: Final[int] = 8
 READ_CHUNK_BYTES: Final[int] = 65536
 VERSION_TIMEOUT_SECONDS: Final[int] = 5
 MAX_VERSION_LINE_CHARS: Final[int] = 120
@@ -157,6 +162,7 @@ SKIP_DIR_NAMES: Final[frozenset[str]] = frozenset(
         "ask",
         "backups",
         "nodes",
+        "content-debug",
     }
 )
 
@@ -1645,6 +1651,7 @@ class SupportBundle:
         home: Path | None = None,
         extra_secrets: Iterable[str] = (),
         exclude_dir: Path | None = None,
+        content_records: Sequence[str] = (),
     ) -> dict[str, int | str]:
         """Collect, scrub, verify, and atomically write a support bundle to `destination`.
 
@@ -1654,6 +1661,9 @@ class SupportBundle:
             home: Optional home directory override for tests.
             extra_secrets: Additional literal secrets to scrub and assert absent.
             exclude_dir: Optional directory (such as the active job folder) to skip during log scan.
+            content_records: Names of `ragon content-debug` records to add. They hold what the user
+                asked and the answers, so only the user names them, one by one: no job, setting or
+                log level fills this in.
 
         Returns:
             dict[str, int | str]: Metadata only (`node`, `fileName`, `byteSize`, `sha256`,
@@ -1674,13 +1684,19 @@ class SupportBundle:
         if home is not None:
             redactor.home = str(base_home).rstrip("/\\")
 
+        record_entries, record_redacted = cls._collect_content_records(
+            content_records, home, redactor=redactor, extra_secrets=secrets_tuple
+        )
         entries, redacted_count = cls._collect_entries(
             own_node,
             base_home,
             redactor=redactor,
             extra_secrets=secrets_tuple,
             exclude_dir=exclude_dir or destination.parent,
+            reserved=RESERVED_HEADER_ENTRIES + len(record_entries),
         )
+        entries.extend(record_entries)
+        redacted_count += record_redacted
         archive_bytes = cls._pack_entries(entries, extra_secrets=secrets_tuple)
         cls._write_atomic_private(destination, archive_bytes)
         try:
@@ -1707,6 +1723,46 @@ class SupportBundle:
         return raw.strip() if raw is not None else ""
 
     @classmethod
+    def _collect_content_records(
+        cls,
+        names: Sequence[str],
+        home: Path | None,
+        *,
+        redactor: LogRedactor,
+        extra_secrets: Sequence[str],
+    ) -> tuple[list[tuple[str, str]], int]:
+        """The named records of the texts of turns; one that cannot be added fails the bundle."""
+        if not names:
+            return [], 0
+        from dreamference.runner.codex_installer import CodexInstaller
+
+        wanted = tuple(dict.fromkeys(names))
+        if len(wanted) > MAX_CONTENT_RECORDS:
+            raise SupportBundleError(f"A bundle takes at most {MAX_CONTENT_RECORDS} records.")
+        ragon_home = home / ".ragon" if home is not None else Path(CodexInstaller.home_dir())
+        directory = ragon_home / CONTENT_DEBUG_DIR
+        entries: list[tuple[str, str]] = []
+        redacted = 0
+        for name in wanted:
+            path = directory / f"{name}.jsonl"
+            if (
+                not CONTENT_RECORD_RE.fullmatch(name)
+                or directory.is_symlink()
+                or not path.is_file()
+            ):
+                raise SupportBundleError(f"No content-debug record {name!r}.")
+            raw = cls._tail_utf8_if_safe(path, MAX_MEMBER_BYTES)
+            clean, count = cls.redact_text(
+                raw or "", redactor=redactor, extra_secrets=extra_secrets
+            )
+            clean = cls._trim_to_member_cap(clean)
+            if not clean.strip():
+                raise SupportBundleError(f"The content-debug record {name} does not fit a bundle.")
+            entries.append((f"{CONTENT_RECORDS_ARCHIVE_ROOT}/{name}.jsonl", clean))
+            redacted += count
+        return entries, redacted
+
+    @classmethod
     def _collect_entries(
         cls,
         node_id: str,
@@ -1715,6 +1771,7 @@ class SupportBundle:
         redactor: LogRedactor,
         extra_secrets: Sequence[str],
         exclude_dir: Path,
+        reserved: int = RESERVED_HEADER_ENTRIES,
     ) -> tuple[list[tuple[str, str]], int]:
         entries: list[tuple[str, str]] = []
         redacted_total = 0
@@ -1761,6 +1818,7 @@ class SupportBundle:
             redactor=redactor,
             extra_secrets=extra_secrets,
             exclude_dir=exclude_dir,
+            reserved=reserved,
         )
         entries.extend(log_entries)
         redacted_total += log_redacted
@@ -1850,6 +1908,7 @@ class SupportBundle:
         redactor: LogRedactor,
         extra_secrets: Sequence[str],
         exclude_dir: Path,
+        reserved: int,
     ) -> tuple[list[tuple[str, str]], int]:
         roots = (
             ("state", base_home / ".local" / "state" / "dreamference"),
@@ -1867,7 +1926,7 @@ class SupportBundle:
                 if content_free and not cls._is_component_log(arc_rel, component):
                     continue
                 if (
-                    len(collected) >= MAX_ARCHIVE_ENTRIES - RESERVED_HEADER_ENTRIES
+                    len(collected) >= MAX_ARCHIVE_ENTRIES - reserved
                     or budget >= MAX_TOTAL_RAW_BYTES
                 ):
                     return collected, redacted
