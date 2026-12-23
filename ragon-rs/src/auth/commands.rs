@@ -562,45 +562,56 @@ pub fn read_line(input: &mut dyn BufRead) -> anyhow::Result<String> {
 }
 
 #[cfg(unix)]
-fn with_echo_off<T>(body: impl FnOnce() -> T) -> T {
+fn with_echo_off<T>(body: impl FnOnce() -> anyhow::Result<T>) -> anyhow::Result<T> {
     // SAFETY: termios calls on stdin with a zeroed struct the call fills; the old state is restored.
     unsafe {
         let mut old: libc::termios = std::mem::zeroed();
         if libc::tcgetattr(0, &raw mut old) != 0 {
-            return body();
+            return Err(std::io::Error::last_os_error().into());
         }
         let mut quiet = old;
         quiet.c_lflag &= !libc::ECHO;
-        libc::tcsetattr(0, libc::TCSANOW, &raw const quiet);
+        if libc::tcsetattr(0, libc::TCSANOW, &raw const quiet) != 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
         let result = body();
-        libc::tcsetattr(0, libc::TCSANOW, &raw const old);
+        if libc::tcsetattr(0, libc::TCSANOW, &raw const old) != 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
         result
     }
 }
 
 #[cfg(windows)]
-fn with_echo_off<T>(body: impl FnOnce() -> T) -> T {
+fn with_echo_off<T>(body: impl FnOnce() -> anyhow::Result<T>) -> anyhow::Result<T> {
     use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
     use windows_sys::Win32::System::Console::{
         ENABLE_ECHO_INPUT, GetConsoleMode, GetStdHandle, STD_INPUT_HANDLE, SetConsoleMode,
     };
-    // SAFETY: Win32 console mode queries/restores on STD_INPUT_HANDLE when it is a console.
+
+    // SAFETY: the mode word is initialized, and the standard input handle is checked before use.
     unsafe {
         let handle = GetStdHandle(STD_INPUT_HANDLE);
-        let mut old: u32 = 0;
-        if handle == 0 || handle == INVALID_HANDLE_VALUE || GetConsoleMode(handle, &raw mut old) == 0 {
-            return body();
+        if handle == 0 || handle == INVALID_HANDLE_VALUE {
+            bail!("Cannot hide password input on this terminal.");
         }
-        let _ = SetConsoleMode(handle, old & !ENABLE_ECHO_INPUT);
+        let mut mode = 0;
+        if GetConsoleMode(handle, &mut mode) == 0
+            || SetConsoleMode(handle, mode & !ENABLE_ECHO_INPUT) == 0
+        {
+            return Err(std::io::Error::last_os_error().into());
+        }
         let result = body();
-        let _ = SetConsoleMode(handle, old);
+        if SetConsoleMode(handle, mode) == 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
         result
     }
 }
 
 #[cfg(not(any(unix, windows)))]
-fn with_echo_off<T>(body: impl FnOnce() -> T) -> T {
-    body()
+fn with_echo_off<T>(_body: impl FnOnce() -> anyhow::Result<T>) -> anyhow::Result<T> {
+    bail!("Cannot hide password input on this terminal.")
 }
 
 fn prompt(out: &mut dyn Write, input: &mut dyn BufRead, label: &str, secret: bool, tty: bool) -> anyhow::Result<String> {
@@ -682,6 +693,9 @@ pub async fn run_login(primary: &Primary, cmd: Cmd, io: &mut Io<'_>) -> anyhow::
             writeln!(io.out, "Sign in to {}", primary.node_name())?;
             if primary.primary_name() != primary.node_name() {
                 writeln!(io.out, "(accounts kept by {})", primary.primary_name())?;
+            }
+            if super::client_password_only() {
+                return Ok(Outcome::done(account_form(primary, io, false).await?));
             }
             writeln!(io.out, "  1. Sign in to {}", primary.primary_name())?;
             writeln!(io.out, "  2. Create an account on {}", primary.primary_name())?;

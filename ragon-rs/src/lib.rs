@@ -3887,6 +3887,12 @@ args = ["apps", "serve", "gmail"]
     }
 
     #[test]
+    fn a_standalone_executor_never_waits_for_a_model() {
+        let args = vec!["exec-server".to_string(), "--remote".to_string(), "https://primary".to_string()];
+        assert!(!needs_model(&codex_like(), &args, Some(0)));
+    }
+
+    #[test]
     fn gmail_is_advertised_only_for_connected_accounts() {
         assert_eq!(
             parse_gmail_status(&json!({"connected": true, "email": "a@x.com, b@y.com"})),

@@ -255,7 +255,7 @@ test("SIGTERM quits the app, the agent's server with it", async () => {
     }, { timeout: 5_000 }).toBe("gone");
   } finally {
     if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
-    fs.rmSync(home, { recursive: true, force: true });
+    fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
 });
 
@@ -322,6 +322,6 @@ test("SIGTERM quits the app while a read of the user's folders hangs", async () 
     expect(await ended).toBe(true);
   } finally {
     if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
-    fs.rmSync(home, { recursive: true, force: true });
+    fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
 });

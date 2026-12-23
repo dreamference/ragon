@@ -62,6 +62,9 @@ SINGLE_FILE_CONTAINER_SCRIPTS: Final[frozenset[str]] = frozenset(
         "dreamference/vllm_server/model_gate_router.py",  # staged beside the gate's service, stdlib only
         "dreamference/vllm_server/model_gate_cloud.py",  # staged beside the gate's service, stdlib only
         "dreamference/vllm_server/model_gate_control_access.py",  # staged beside the gate's service, stdlib only
+        "dreamference/vllm_server/model_gate_claude.py",  # staged beside the gate's service, stdlib only
+        "dreamference/vllm_server/model_gate_claude_route.py",  # staged beside the gate's service, stdlib only
+        "dreamference/vllm_server/model_gate_openai.py",  # staged beside the gate's service, stdlib only
         "dreamference/vllm_server/model_gate_control.py",  # staged beside the gate's service, stdlib only
     }
 )

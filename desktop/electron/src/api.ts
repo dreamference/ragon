@@ -3,6 +3,7 @@
 // (specs/DREAMFERENCE_RAGON_DESKTOP_ELECTRON.md §3). `desktop/ui/src/bridge.ts` holds the page's
 // copy of these shapes.
 
+import type { WorkTarget } from "./args";
 import type { TerminalSession } from "./terminal-mirror";
 import type { WindowsState } from "./windows";
 
@@ -165,6 +166,9 @@ export type FromView =
   /** Settings › Node (nodes.ts): the nodes on the network, by name, and the choice of one. */
   | { type: "node/list" }
   | { type: "node/use"; choice: string }
+  /** Settings › Connections › SSH: local discovery and desktop-only choices. */
+  | { type: "ssh/list" }
+  | { type: "ssh/update"; alias: string; choice: "enabled" | "removed" }
   /** Settings › Notifications, Connections: read-only status of the messenger bridges or the paired devices (nodes.ts). */
   | { type: "status/text"; kind: "messengers" | "devices" }
   /** Quit and start again, so the agent's server resolves the node chosen (Settings › Node). */
@@ -255,7 +259,7 @@ export type ForView =
   | { channel: "work://protocol-error"; payload: string }
   | { channel: "work://exit"; payload: number | null }
   /** A link (`ragon://…`) or a second `ragon app` asked for something: the app window shows it. */
-  | { channel: "link"; payload: { cwd: string | null; thread: string | null; prompt?: string | null; page?: string; plugin?: string; send?: boolean } }
+  | { channel: "link"; payload: WorkTarget }
   /** Quick Entry's box was asked for (quick.ts): it clears and takes the focus. */
   | { channel: "quick://open"; payload: null }
   /** A bottom-panel task started, wrote output, or ended (tasks.ts). */

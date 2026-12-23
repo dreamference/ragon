@@ -814,9 +814,15 @@ def write_table(rows: list[dict], args: argparse.Namespace) -> None:
     """Print one tab-separated line per component."""
     metric_label = "Branches"
     if args.rust_json is not None and args.rust_metric == REGIONS:
-        metric_label = (
-            "Rust regions" if args.python_json is None else "Python branches / Rust regions"
-        )
+        # Only Rust has regions: the Python and TypeScript rows of the same column show branches.
+        languages = [
+            name
+            for name, given in (("Python", args.python_json), ("TypeScript", args.ts_json))
+            if given
+        ]
+        metric_label = "Rust regions"
+        if languages:
+            metric_label = f"{' and '.join(languages)} branches / {metric_label}"
     sys.stdout.write(
         f"Component\tReported files\tLines (covered/total)\t{metric_label} (covered/total)"
         "\tCan-it-fail (killed/sample)\n"

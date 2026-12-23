@@ -21,6 +21,7 @@ export function useDesktopText() {
   const locale = useContext(DesktopLanguage);
   const admin = createAdminI18n(locale ?? "en");
   return {
+    locale,
     text: (key: DesktopMessage) => desktopLabel(key, locale),
     shared: (key: AdminMessage) => admin.t(key),
   };

@@ -1914,7 +1914,7 @@ class WsLink:
         key = secrets.token_bytes(4)
         return head + key + bytes(byte ^ key[index % 4] for index, byte in enumerate(payload))
 
-    async def read_frame(self) -> tuple[bool, int, bytes]:
+    async def read_frame(self, limit: int = MAX_MESSAGE) -> tuple[bool, int, bytes]:
         """One frame: (final, opcode, payload). Raises ValueError for a break of the rules."""
         first, second = await self.reader.readexactly(2)
         if first & 0x70:
@@ -1929,7 +1929,7 @@ class WsLink:
             size = struct.unpack(">H", await self.reader.readexactly(2))[0]
         elif size == 127:
             size = struct.unpack(">Q", await self.reader.readexactly(8))[0]
-        if size > MAX_MESSAGE:
+        if size > limit:
             msg = "frame too large"
             raise ValueError(msg)
         key = await self.reader.readexactly(4) if masked else b""
@@ -1943,12 +1943,29 @@ class WsLink:
         return bool(first & 0x80), opcode, payload
 
     async def recv(self) -> dict[str, Any] | None:
-        """The next JSON object; pings are answered here; None at a close."""
-        text = b""
+        """The next JSON object, or None at a close."""
+        text = await self.recv_message(0x1)
+        return self.object_of(text) if text is not None else None
+
+    async def recv_binary(self, limit: int = MAX_MESSAGE) -> bytes | None:
+        """The next binary message, or None at a close."""
+        return await self.recv_message(0x2, limit)
+
+    async def send_binary(self, payload: bytes) -> None:
+        """Send an opaque binary message from the executor or harness."""
+        if self.closed or len(payload) > MAX_MESSAGE:
+            msg = "link closed or message too large"
+            raise ConnectionError(msg)
+        self.writer.write(self.frame(0x2, payload))
+        await self.writer.drain()
+
+    async def recv_message(self, message_opcode: int, limit: int = MAX_MESSAGE) -> bytes | None:
+        """The next message of the requested type, with control frames handled here."""
+        data = bytearray()
         started = False
         while True:
             try:
-                final, opcode, payload = await self.read_frame()
+                final, opcode, payload = await self.read_frame(limit)
             except (asyncio.IncompleteReadError, ConnectionError):
                 return None
             if opcode == 0x8:
@@ -1962,17 +1979,16 @@ class WsLink:
                 continue
             if opcode == 0xA:
                 continue
-            if opcode not in (0x0, 0x1) or (opcode == 0x0) != started:
+            if opcode not in (0x0, message_opcode) or (opcode == 0x0) != started:
                 msg = "frame order or binary"
                 raise ValueError(msg)
             started = True
-            text += payload
-            if len(text) > MAX_MESSAGE:
+            if len(data) + len(payload) > limit:
                 msg = "message too large"
                 raise ValueError(msg)
+            data.extend(payload)
             if final:
-                break
-        return self.object_of(text)
+                return bytes(data)
 
     @classmethod
     def object_of(cls, text: bytes) -> dict[str, Any]:

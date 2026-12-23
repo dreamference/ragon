@@ -26,7 +26,7 @@ import type { HookMetadata } from "./protocol/v2/HookMetadata";
 import { offeredServers } from "./mcprecommended";
 import { RULE_LABELS, ruleEdits, toolRules, type ToolRule } from "./mcptools";
 import { bundleRemoval } from "./mcpbundleform";
-import { configured, removable, serverEnabled, serverForm, serverValue, startupLabel, type McpServerForm, type Startup } from "./mcpservers";
+import { configured, removable, serverEnabled, serverForm, serverValue, signInLabel, startupLabel, type McpServerForm, type Startup } from "./mcpservers";
 import { McpServerAdd } from "./McpServerAdd";
 import { friendlyName, oneLine, splitSkills } from "./skillcards";
 import { PluginsTab } from "./PluginsTab";
@@ -302,7 +302,7 @@ export function ExtensionsView(props: { client: RpcClient; listen: Listen; cwd: 
                       )}</td>
                       <td className="planned-note">
                         {startupLabel(server, serverEnabled(config, server.name) && server.runtimeStatus !== "disabled", startups[server.name])}
-                        {signinEnabled && server.authStatus === "oAuth" ? <div>{server.toolsError || !serverEnabled(config, server.name) ? "Signed in" : "Connected"}</div> : null}
+                        {signinEnabled && server.authStatus === "oAuth" ? <div>{signInLabel(server, serverEnabled(config, server.name) && server.runtimeStatus !== "disabled", startups[server.name])}</div> : null}
                         {signinEnabled && authError?.name === server.name ? <div role="alert">{authError.message}</div> : null}
                         {signinEnabled && awaitingBrowser === server.name ? <div role="status">Finish signing in in your browser.</div> : null}
                       </td>
