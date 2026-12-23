@@ -80,7 +80,10 @@ RUN_AGAIN: Final = "run `ragon-admin node request` again to finish it."
 FIRST_MACHINE: Final = 4
 # The words of contracts/install-question.json, which every installer shows (a test compares them).
 FOUND: Final = "Primaries on this network:"
-NONE_FOUND: Final = "No primary was found on this network."
+NONE_FOUND: Final = (
+    "No primary was found on this network. "
+    "A first machine is listed once its first account is made."
+)
 OFFER_FIRST: Final = "Make this the first machine instead? [Y/n] "
 Choice = tuple[str, int, str | None]
 Opened = tuple[PrimaryLink, Choice, dict[str, str], str]
