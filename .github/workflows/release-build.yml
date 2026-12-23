@@ -1000,6 +1000,21 @@ jobs:
           run_one -p ragon-chat --test telegram real_app_server_command_approval_declined_stays_unrun_and_approved_runs
           run_one -p ragon-signal --lib serve::tests::group_reply_during_pending_command_approval_is_ignored_and_expires_declined
           run_one -p ragon-web-server --test answers_real an_answers_only_link_searches_and_answers_on_the_built_app_server
+      # #1286: Exercise the phone's browser through the built app-server with sandboxed Chromium.
+      - name: Phone browser approvals against the built ragon
+        env:
+          RAGON_BROWSER_EXECUTABLE: ${{ steps.chromium.outputs.executable }}
+          RAGON_RELEASE_GATE: "1"
+        run: |
+          set -o pipefail
+          export RAGON_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
+          test -x "$RAGON_BIN"
+          test -x "$RAGON_BROWSER_EXECUTABLE"
+          cd "$HOME/.cache/dreamference/ragon-codex/src/codex-rs"
+          CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target" \
+          CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \
+            ~/.cargo/bin/cargo test --release -p ragon-chat --test real_browser -- --nocapture 2>&1 | tee "$RUNNER_TEMP/phone-browser.log"
+          grep -q '^test result: ok\. 3 passed;' "$RUNNER_TEMP/phone-browser.log" || { echo "::error::not all phone browser approval tests ran"; exit 1; }
       # Tracker #1237: a phone message through the built `ragon chat serve`, `ragon web` and app-server to
       # a stand-in model and back. Without a binary the file skips; the release gate turns that into a
       # failure, and anything but both cases passed fails on the count.
