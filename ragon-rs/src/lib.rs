@@ -424,12 +424,13 @@ fn ordinary_daemon_launch(command: &Command, args: &[OsString], home: &Path) -> 
 /// `command` is Codex's root CLI definition, used to find the subcommand. Returns the arguments
 /// unchanged when the command never reaches a model, e.g. `--version`.
 pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Result<Vec<OsString>> {
-    daemon_env::note();
     // No tool the agent starts reaches `sudo` (RQ-9.2): `main` set the flag before the runtime was
     // built (patch 0014); this repeats it for the thread running here, refusing on failure.
     if no_new_privs::starts_agents(&args) {
         no_new_privs::set().map_err(anyhow::Error::msg)?;
     }
+    // The environment as the terminal gave it, before anything below changes it (#885).
+    daemon_env::note();
     // `--refine`/`--no-refine` are Ragon's (refine.rs), already turned into its variable.
     let args = refine::without_flags(args);
     // `--compat` is the launcher's too (compat.rs): already turned into its variable, checked below.
