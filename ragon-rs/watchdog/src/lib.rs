@@ -10,6 +10,7 @@ pub mod reclaim;
 pub mod repair;
 pub mod rollback;
 pub mod service;
+pub mod shared;
 pub mod status;
 
 pub use ledger::FileLedger;
