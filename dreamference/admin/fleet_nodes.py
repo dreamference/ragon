@@ -41,6 +41,7 @@ UNKNOWN: Final[str] = "unknown"
 UNPAIRED: Final[str] = "unpaired"
 # An older release paired the node, and it works as it did there until the admin pairs it (R57).
 OLD_WAY: Final[str] = "old-way"
+NO_PRIMARY_ID: Final[str] = "no-primary-id"
 
 # English source of every sentence the page shows.
 TEXT: Final[dict[str, str]] = {
@@ -77,6 +78,7 @@ REASONS: Final[dict[str, str]] = {
     "build": "The node serves another build of the model than the primary.",
     "generation": "The node's answer to the self-test was wrong.",
     "speed": "The node is much slower than its hardware should be.",
+    NO_PRIMARY_ID: "The node's old pairing does not name this primary. Add the node again.",
     "operator": "The node is in maintenance.",
     "bench": "A benchmark holds the node.",
     "night": "Night Shift holds the node.",
@@ -126,8 +128,10 @@ class FleetNodes:
         for record in NodePairing.paired():
             node = str(record["node"])
             if OldWayNodes.waits(record):  # the gate gives it nothing, so there is nothing to tell
-                waits = {"state": OLD_WAY, "reason": ""}
-                rows.append(cls._row(node, str(record["name"]), waits, {}))
+                add = OldWayNodes.add_command(record)
+                waits = {"state": OLD_WAY, "reason": NO_PRIMARY_ID if add else ""}
+                row = cls._row(node, str(record["name"]), waits, {})
+                rows.append({**row, "addCommand": add})
                 continue
             seen = live["nodes"].get(node)
             row = cls._row(node, str(record["name"]), seen, saved["nodes"].get(node, {}))
@@ -220,6 +224,7 @@ class FleetNodes:
             "cap": saved.get("cap"),
             "lastError": None,
             "secretsLeft": False,
+            "addCommand": None,
         }
 
     @classmethod

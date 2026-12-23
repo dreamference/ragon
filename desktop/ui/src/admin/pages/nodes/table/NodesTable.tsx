@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { formatDateTime } from "../../../../i18n";
-import { Dialog } from "../../../ActionForm";
+import { Dialog, OnceValueRow } from "../../../ActionForm";
 import { askAnchor, askRow } from "../../../ask/anchors";
 import type { AdminTransport, Session } from "../../../transport";
 import { usePrimaryRun } from "../primaryRun";
@@ -14,6 +14,7 @@ interface Controls {
   busy: boolean;
   drain(row: NodeRow): void;
   pair(row: NodeRow): void;
+  addAgain(row: NodeRow): void;
   saveCap(row: NodeRow, cap: number | null): void;
   saveUserCap(cap: number | null): void;
 }
@@ -40,7 +41,9 @@ function CapForm({ label, button, hint, value, most, disabled, save, anchor, con
 }
 
 /** What stands under the state: the page's own words for a reason, and what the primary adds to them. */
-function explained({ state, reason, detail }: NodeRow): [string, string] {
+function explained({ state, reason, detail, addCommand }: NodeRow): [string, string] {
+  // The primary's sentence says the same, in English.
+  if (state === "old-way" && addCommand !== null) return [text.oldWayAgain, ""];
   if (state === "old-way") return [text.oldWay, detail];
   if (state === "held-out" && reason === "version") return [text.reasonVersion, detail];
   // The primary's sentence says the same as these two, in English.
@@ -50,7 +53,7 @@ function explained({ state, reason, detail }: NodeRow): [string, string] {
   return ["", detail || (state === "certificate" || state === "held-out" ? reason : "")];
 }
 
-function Row({ row, offered, busy, drain, pair, saveCap }: { row: NodeRow } & Omit<Controls, "saveUserCap">) {
+function Row({ row, offered, busy, drain, pair, addAgain, saveCap }: { row: NodeRow } & Omit<Controls, "saveUserCap">) {
   const seats = seatsInUse(row);
   const oldWay = row.state === "old-way";
   const paired = row.state !== "unpaired" && !oldWay;
@@ -70,7 +73,9 @@ function Row({ row, offered, busy, drain, pair, saveCap }: { row: NodeRow } & Om
       type="button" data-admin-control="nodes.drain" disabled={busy || !offered(row.drained ? "node.undrain" : "node.drain")}
       aria-label={(row.drained ? text.undrainNode : text.drainNode)(row.name || row.id)} onClick={() => drain(row)}>
       {row.drained ? text.undrain : text.drain}</button>}
-      {oldWay && <button {...askRow("nodes", "node.upgrade", row.id)} type="button" data-admin-control="nodes.pair"
+      {oldWay && row.addCommand !== null && <button type="button" data-admin-control="nodes.add-again"
+        aria-label={text.addAgainNode(row.name || row.id)} onClick={() => addAgain(row)}>{text.addAgain}</button>}
+      {oldWay && row.addCommand === null && <button {...askRow("nodes", "node.upgrade", row.id)} type="button" data-admin-control="nodes.pair"
         disabled={busy || !offered("node.upgrade")} aria-label={text.pairNode(row.name || row.id)} onClick={() => pair(row)}>{text.pair}</button>}</td>
   </tr>;
 }
@@ -102,6 +107,7 @@ export function NodesTable({ session, transport, openJob }: { session: Session; 
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ text: string; failed?: boolean }>();
   const [asked, setAsked] = useState<NodeRow>();
+  const [again, setAgain] = useState<NodeRow>();
   const { run, dialog } = usePrimaryRun(session, transport);
   // Only the newest read is shown: an answer from before a change must not undo it on the page.
   const newest = useRef(0);
@@ -149,13 +155,18 @@ export function NodesTable({ session, transport, openJob }: { session: Session; 
     {notice?.failed && <p role="alert">{notice.text}</p>}
     {unread && <p role="alert">{text.failed}</p>}
     {view && <NodesBody view={view} busy={busy} offered={id => transport.catalogue(transport.primary).some(entry => entry.id === id)}
-      drain={setAsked} pair={row => void change("node.upgrade", { name: row.id }, row)} saveCap={(row, cap) => void change("fleet.cap.set", { node: row.id, ...capInputs(cap) }, row)}
+      drain={setAsked} addAgain={setAgain} pair={row => void change("node.upgrade", { name: row.id }, row)} saveCap={(row, cap) => void change("fleet.cap.set", { node: row.id, ...capInputs(cap) }, row)}
       saveUserCap={cap => void change("fleet.user-cap.set", capInputs(cap))} />}
     <button type="button" data-admin-control="nodes.refresh" disabled={busy} onClick={() => void load()}>{text.refresh}</button>
     {asked && <Dialog title={(asked.drained ? text.undrainNode : text.drainNode)(asked.name || asked.id)} close={() => decide(asked, false)}>
       <p>{(asked.drained ? text.undrainConfirm : text.drainConfirm)(asked.name || asked.id)}</p>
       <button type="button" data-admin-control="nodes.drain-cancel" onClick={() => decide(asked, false)}>{text.cancel}</button>
       <button type="button" data-admin-control="nodes.drain-confirm" onClick={() => decide(asked, true)}>{text.confirm}</button>
+    </Dialog>}
+    {again?.addCommand && <Dialog title={text.addAgainNode(again.name || again.id)} close={() => setAgain(undefined)}>
+      <p>{text.addAgainHow(again.name || again.id, view?.nodes.find(row => row.primary)?.name || transport.primary)}</p>
+      <OnceValueRow label={text.addAgainCommand} value={again.addCommand} />
+      <button type="button" data-admin-control="nodes.add-again-close" onClick={() => setAgain(undefined)}>{text.close}</button>
     </Dialog>}
     {dialog}
   </section>;

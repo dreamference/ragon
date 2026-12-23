@@ -191,7 +191,7 @@ describe("drain", () => {
   it("is added again, not paired, when its pairing does not name the primary", async () => {
     const command = "ragon-admin node add kappa --user ana";
     const nodes = answer().nodes.map(each =>
-      each.name === "kappa" ? { ...each, reason: "no-primary-id", detail: "In English.", addCommand: command } : { ...each, addCommand: null });
+      each.name === "kappa" ? { ...each, reason: "no-primary-id", detail: "In English.", addCommand: command } : each);
     const { transport, run } = primary(everything, { read: async () => ({ ...answer(), nodes }) });
     await open(transport);
     expect(host.querySelectorAll("[data-admin-control='nodes.pair']")).toHaveLength(0);
