@@ -2733,6 +2733,7 @@ class DreamferenceCLIController:
         from dreamference.accounts import AccountsAdmin, AccountsMigrate
         from dreamference.accounts.accounts_enterprise_admin import AccountsEnterpriseAdmin
         from dreamference.accounts.accounts_key_admin import AccountsKeyAdmin
+        from dreamference.node.cluster_role import ClusterRole
 
         AccountsAdmin.add_unlock_parser(subparsers)
         node_parser = subparsers.add_parser(
@@ -2776,6 +2777,7 @@ class DreamferenceCLIController:
         AccountsKeyAdmin.add_parser(node_subparsers)
         AccountsEnterpriseAdmin.add_parser(node_subparsers)
         AccountsMigrate.add_parser(node_subparsers)
+        ClusterRole.add_parser(node_subparsers)
         EmergencyCommand.add_parser(node_subparsers)
         node_enable_parser = node_subparsers.add_parser(
             "enable",
@@ -5835,6 +5837,8 @@ class DreamferenceCLIController:
             from dreamference.accounts.accounts_key_admin import COMMAND as SIGNING_KEY_COMMAND
             from dreamference.accounts.accounts_key_admin import AccountsKeyAdmin
             from dreamference.node import NodeAdvertiser
+            from dreamference.node.cluster_role import COMMANDS as CLUSTER_ROLE_COMMANDS
+            from dreamference.node.cluster_role import ClusterRole
 
             if EmergencyCommand.handles(args.node_command):
                 sys.exit(EmergencyCommand.run(args))
@@ -5842,6 +5846,8 @@ class DreamferenceCLIController:
                 sys.exit(AccountsMigrate.run_primary(args))
             if args.node_command == AccountsMigrate.MIGRATE_COMMAND:
                 sys.exit(AccountsMigrate.run_migrate(args))
+            if args.node_command in CLUSTER_ROLE_COMMANDS:
+                sys.exit(ClusterRole.run(args))
             if args.node_command == _ARG_USER:
                 sys.exit(AccountsAdmin.run(args))
             if args.node_command == SIGNING_KEY_COMMAND:

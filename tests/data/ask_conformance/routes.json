@@ -79,7 +79,6 @@
   ["POST", "/nodes/{nodeId}/membership:drain", "node.drain", false],
   ["POST", "/nodes/{nodeId}/membership:enable", "node.enable", false],
   ["POST", "/nodes/{nodeId}/membership:fetch", "node.fetch", false],
-  ["POST", "/nodes/{nodeId}/membership:join-code", "node.join-code", true],
   ["POST", "/nodes/{nodeId}/membership:migrate", "node.migrate", true],
   ["POST", "/nodes/{nodeId}/membership:power-cycle", "node.power-cycle", false],
   ["POST", "/nodes/{nodeId}/membership:prepare", "node.prepare", false],

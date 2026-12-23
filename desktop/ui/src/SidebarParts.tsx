@@ -111,7 +111,7 @@ export function AvatarMenu(props: {
   onToggleTheme?: () => void;
 }) {
   const [open, setOpen] = useState(false);
-  const { shared } = useDesktopText();
+  const { text, shared } = useDesktopText();
   const [help, setHelp] = useState(false);
   const ref = useDismiss(open, () => { setOpen(false); setHelp(false); });
   const done = (run: () => void) => () => { setOpen(false); setHelp(false); run(); };
@@ -129,7 +129,7 @@ export function AvatarMenu(props: {
             {props.line ? <span className="account-detail">{props.line}</span> : null}
           </span>
           <button role="menuitem" onClick={done(props.onSettings)}><Icon name="settings" size={16} />{shared("admin.shell.areas.settings")}<span className="menu-key">{props.settingsKey}</span></button>
-          {props.onToggleTheme ? <button role="menuitem" onClick={done(props.onToggleTheme)}><Icon name={props.shownTheme === "dark" ? "sun" : "moon"} size={16} />{props.shownTheme === "dark" ? "Light theme" : "Dark theme"}</button> : null}
+          {props.onToggleTheme ? <button role="menuitem" onClick={done(props.onToggleTheme)}><Icon name={props.shownTheme === "dark" ? "sun" : "moon"} size={16} />{props.shownTheme === "dark" ? text("lightTheme") : text("darkTheme")}</button> : null}
           <hr className="chat-menu-sep" />
           <span className="menu-anchor" role="presentation">
             <button role="menuitem" aria-haspopup="menu" aria-expanded={help} onClick={() => setHelp(!help)}><Icon name="info" size={16} />Help<span className="menu-key"><Icon name="chevronRight" size={12} /></span></button>
@@ -221,11 +221,12 @@ export interface FirstStep { id: string; label: string; done: boolean; run: () =
 
 /** The card of a new installation above the sidebar's foot: what to try first, ticked off as it is done. */
 export function FirstSteps(props: { steps: FirstStep[]; onClose: () => void }) {
+  const { text } = useDesktopText();
   const done = props.steps.filter((step) => step.done).length;
   if (done === props.steps.length) return null;
   return (
-    <section className="first-steps" aria-label="First steps">
-      <header><strong>First steps</strong><span>{done} of {props.steps.length}</span><button className="icon" aria-label="Close First steps" title="Close" onClick={props.onClose}><Icon name="x" size={14} /></button></header>
+    <section className="first-steps" aria-label={text("firstSteps")}>
+      <header><strong>{text("firstSteps")}</strong><span>{text("stepsDone").replace("{done}", String(done)).replace("{total}", String(props.steps.length))}</span><button className="icon" aria-label={text("closeFirstSteps")} title={text("close")} onClick={props.onClose}><Icon name="x" size={14} /></button></header>
       <span className="meter" aria-hidden="true"><span style={{ width: `${(100 * done) / props.steps.length}%` }} /></span>
       {props.steps.map((step) => (
         <button key={step.id} className={`first-step${step.done ? " done" : ""}`} disabled={step.done} onClick={step.run}><span className="first-step-mark" aria-hidden="true">{step.done ? <Icon name="check" size={12} /> : null}</span>{step.label}</button>
@@ -380,9 +381,10 @@ export function SearchPalette(props: { chats: PaletteChat[]; actions: { id: stri
 
 /** The sidebar's foot (Q4, Q17): node status where Codex shows its usage line, the air-gapped mark beside it. */
 export function SidebarFoot(props: { node: { text: string; tone: "ok" | "warn"; detail: string } | null; airgapped: { level: string; source: string } | null; advisor?: { state: string; text: string } | null; children?: ReactNode }) {
+  const { text } = useDesktopText();
   if (!props.node && !props.airgapped && !props.advisor && !props.children) return null;
   return (
-    <div className="sidebar-foot" role="contentinfo" aria-label="Node status">
+    <div className="sidebar-foot" role="contentinfo" aria-label={text("nodeStatus")}>
       {props.node ? <span className={`node-status ${props.node.tone}`} title={props.node.detail}><span className="status-dot-inline" aria-hidden="true" />{props.node.text}</span> : null}
       {props.airgapped ? <span className="airgap-mark" title={`${props.airgapped.source}`}><Icon name="shield" size={12} />Air-gapped</span> : null}
       {props.advisor ? <span className={`advisor-line ${props.advisor.state}`} role="status">Advisor: {props.advisor.text}</span> : null}

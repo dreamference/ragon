@@ -5,6 +5,7 @@ import { StoragePage } from "./pages/storage/StoragePage";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { NodePlacement } from "./pages/placement/Placement";
 import { MovePage } from "./pages/nodes/move/MovePage";
+import { AuthorityCard } from "./pages/nodes/authority/AuthorityCard";
 import { adminLocale, adminLocaleAttributes, applyAdminDocument } from "../i18n";
 import { Icon, type IconName } from "../icons";
 import { ActionForm, AdminPreview, Dialog } from "./ActionForm";
@@ -181,6 +182,8 @@ export function AdminPage({
   const heading = area === "dashboard" ? en.fleetOverview : area === "audit" ? en.fleetAudit
     : area === "keys" ? areas.keys : area === "usage" ? usageText.heading : area === "traces" ? areas.traces : en.page(areas[area], node.name);
   return <><h1>{heading}</h1>
+    {area === "nodes" && transport.authority &&
+      <AuthorityCard key={transport.primary} load={transport.authority} save={save} />}
     {area === "dashboard" ? <>
       {node.id === transport.primary && session.accounts && canAdmin(session) && transport.pairing &&
         <PairingPanel key={JSON.stringify([node.id, session.user])} api={transport.pairing} />}
@@ -495,6 +498,7 @@ export function AdminLayout({ session, transport, modes, phone, initialArea = "d
     </aside>
     <main ref={main}><AdminPreview.Provider value={transport.preview === true}>{askBox.button}<label>{en.node} <select value={node.id} data-admin-control="target-node" onChange={event => openArea(activeArea, event.target.value)}>
       {transport.nodes.map(item => <option key={item.id} value={item.id}>● {item.name} · {en[item.state]}</option>)}</select></label>
+      {node.publicPage && <p className="public-page-notice" role="note">{en.publicPage(node.publicPage, "ragon-admin web public disable")}</p>}
       {node.publicCertificateWarning && <p className="public-cert-warning" role="alert">{node.publicCertificateWarning}</p>}
       {transport.preview && <p className="admin-preview">{en.preview}</p>}
       {firstRunOffer && <FirstRunOffer

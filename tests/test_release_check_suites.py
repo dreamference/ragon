@@ -288,6 +288,14 @@ def test_the_launcher_accounts_suite_is_in_the_gate_requires_the_candidate_and_f
     assert "skipped" in (rcs.verdict(suite, [], _counts(tmp_path, 4, 4, 0), 0) or "")
 
 
+def test_the_cloud_attempts_suite_requires_the_candidate_and_fails_on_skips(tmp_path: Path) -> None:
+    suite = next(s for s in rcs.SUITES if s.name == "cloud-attempts")
+    assert suite.targets == ("tests/test_cloud_attempt_picker_tui.py",)
+    assert rcs.unarmed(suite, {}) == ["RAGON_E2E_RAGON"]
+    assert suite.sets["RAGON_E2E_REQUIRE"] == "1"
+    assert "skipped" in (rcs.verdict(suite, [], _counts(tmp_path, 2, 2, 0), 0) or "")
+
+
 def _workflow_steps() -> list[dict]:
     data = yaml.safe_load((ROOT / ".github" / "workflows" / "release-check-suites.yml").read_text())
     return data["jobs"]["suites"]["steps"]
@@ -492,3 +500,10 @@ def test_a_suite_does_not_start_without_its_submodule(
     assert "submodule not fetched: codex" in (rcs.run(suite, {}) or "")
     (tmp_path / "codex" / "codex-rs").mkdir()
     assert rcs.run(suite, {}) == "no test files matched"
+
+
+def test_the_forge_suite_runs_the_backup_round_trip() -> None:
+    # No push to a release line starts forge-container.yml, so this suite is what runs it (#150).
+    suite = next(s for s in rcs.SUITES if s.name == "forge-private")
+    assert "tests/test_forge_backup.py" in suite.targets
+    assert suite.sets == {"RAGON_FORGE_CONTAINER_TESTS": "1"}

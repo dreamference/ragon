@@ -21,6 +21,7 @@ WORKFLOWS: Final = Path(__file__).resolve().parents[1] / ".github" / "workflows"
 HEAD: Final = "a" * 40
 WORKFLOW: Final = "rust-lint.yml"
 SECOND_WORKFLOW: Final = "search-service-conformance.yml"
+COVERAGE_WORKFLOW: Final = "coverage-change.yml"
 RUST_JOB: Final = "lint (ragon-web-rs)"
 RUN_ENDPOINT: Final = "repos/example/project/actions/runs/42"
 JOBS_ENDPOINT: Final = f"{RUN_ENDPOINT}/attempts/2/jobs?per_page=100"
@@ -102,7 +103,9 @@ def replay_landing(
     incomplete: bool = False,
     event: str = "merge_group",
 ) -> tuple[int, str]:
-    """Run the CLI against two hosted workflows that claim overall success."""
+    """Run the CLI against hosted workflows; the first two claim overall success."""
+    changed = dict(override or {})
+    coverage = changed.pop("coverage", "success")
     run = {
         "id": 42,
         "head_sha": HEAD,
@@ -111,9 +114,15 @@ def replay_landing(
         "status": "completed",
         "conclusion": "success",
         "run_attempt": 2,
-        **(override or {}),
+        **changed,
     }
     second = {**run, "id": 43, "path": f".github/workflows/{SECOND_WORKFLOW}"}
+    third = {
+        **run,
+        "id": 44,
+        "path": f".github/workflows/{COVERAGE_WORKFLOW}",
+        "conclusion": coverage,
+    }
     rust_jobs = [
         job(name)
         for name in (
@@ -133,6 +142,11 @@ def replay_landing(
             ]
         if endpoint == "repos/example/project/actions/runs/43/attempts/2/jobs?per_page=100":
             return [{"total_count": 1, "jobs": [{**job("conformance"), "run_id": 43}]}]
+        if endpoint == "repos/example/project/actions/runs/44/attempts/2/jobs?per_page=100":
+            measured = {**job("Coverage of the changed code"), "run_id": 44}
+            return [{"total_count": 1, "jobs": [measured]}]
+        if endpoint == f"repos/example/project/actions/workflows/{COVERAGE_WORKFLOW}/runs?{query}":
+            return [{"total_count": 1, "workflow_runs": [third]}]
         if endpoint == f"repos/example/project/actions/workflows/{WORKFLOW}/runs?{query}":
             workflow_run = run_calls.pop(0)
             return [{"total_count": 1, "workflow_runs": [workflow_run]}]
@@ -195,6 +209,13 @@ class TestRequiredCIJobs(unittest.TestCase):
                 self.assertEqual(status, 1)
                 self.assertIn(message, errors)
 
+    def test_a_red_coverage_check_stops_the_landing(self) -> None:
+        code, errors = replay_landing(
+            job(RUST_JOB), event="pull_request", override={"coverage": "failure"}
+        )
+        self.assertEqual(code, 1)
+        self.assertIn(f"{COVERAGE_WORKFLOW}: workflow concluded failure", errors)
+
     def test_pull_request_proof_uses_the_pull_request_event(self) -> None:
         self.assertEqual(replay_landing(job(RUST_JOB), event="pull_request"), (0, ""))
         self.assertEqual(
@@ -219,9 +240,14 @@ class TestRequiredCIJobs(unittest.TestCase):
         self.assertEqual(
             step["env"]["PROOF_HEAD"], "${{ github.event.pull_request.head.sha || github.sha }}"
         )
-        self.assertEqual(set(required_ci.LANDING_JOBS), {WORKFLOW, SECOND_WORKFLOW})
-        for name in (WORKFLOW, SECOND_WORKFLOW):
+        required = {WORKFLOW, SECOND_WORKFLOW, COVERAGE_WORKFLOW}
+        self.assertEqual(set(required_ci.LANDING_JOBS), required)
+        for name in required:
             self.assertEqual(workflow(name)[True]["merge_group"], trigger)
+        # A pull request the coverage check skips by path would wait here for ever.
+        self.assertIsNone(workflow(COVERAGE_WORKFLOW)[True]["pull_request"])
+        [check] = workflow(COVERAGE_WORKFLOW)["jobs"].values()
+        self.assertEqual(required_ci.LANDING_JOBS[COVERAGE_WORKFLOW], (check["name"],))
 
     def test_candidate_rejects_a_missing_or_skipped_desktop_matrix_leg(self) -> None:
         inputs = release_defaults()
@@ -445,3 +471,76 @@ class TestRequiredCIJobs(unittest.TestCase):
                         ["bash", "-c", step["run"]], env=env, capture_output=True, check=False
                     )
                     self.assertEqual(result.returncode, int(disabled in required))
+
+
+class TestBuildHostSteps(unittest.TestCase):
+    """Replay the reports of landings that are tested on build hosts, where no hosted run exists."""
+
+    PLAN: Final = {
+        "python": ["tests/test_a.py"],
+        "node": {"ide/vscode": ["src/a.ts"]},
+        "crates": ["ragon-chat"],
+        "alone": [],
+    }
+    NAMES: Final = ("python", "rust", "ide/vscode-types", "ide/vscode-package", "ide/vscode")
+
+    def check(self, steps: list[tuple[str, str]], **changed: object) -> tuple[int, str]:
+        """Run the program as a landing does, with the report on its standard input."""
+        report = {
+            "head": HEAD,
+            "plan": self.PLAN,
+            "steps": [{"name": name, "conclusion": conclusion} for name, conclusion in steps],
+            **changed,
+        }
+        script = Path(required_ci.__file__)
+        result = subprocess.run(
+            [sys.executable, str(script), "build-hosts", "--head", HEAD],
+            input=json.dumps(report),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return result.returncode, result.stdout + result.stderr
+
+    def test_every_planned_step_ran(self) -> None:
+        # each host installs for itself, so that step may come twice
+        green = [("install", "success"), ("install", "success")]
+        green += [(name, "success") for name in self.NAMES]
+        self.assertEqual(
+            self.check(green), (0, f"All {len(self.NAMES)} required CI jobs passed on {HEAD}.\n")
+        )
+        green[2] = ("python", "known-red")
+        self.assertEqual(self.check(green)[0], 0)
+
+    def test_a_skipped_missing_red_or_doubled_step_refuses(self) -> None:
+        for name in self.NAMES:
+            others = [(other, "success") for other in self.NAMES if other != name]
+            for steps, reason in (
+                ([], "missing"),
+                ([(name, "skipped")], "skipped"),
+                ([(name, "failure")], "failure"),
+                ([(name, "")], "no conclusion"),
+                ([(name, "success")] * 2, "ambiguous step name"),
+            ):
+                with self.subTest(name=name, reason=reason):
+                    code, said = self.check(others + steps)
+                    self.assertEqual(code, 1)
+                    self.assertIn(f"Required CI job failed: {name}: {reason}\n", said)
+
+    def test_a_step_outside_the_plan_that_failed_refuses(self) -> None:
+        steps = [(name, "success") for name in self.NAMES]
+        self.assertEqual(self.check([*steps, ("install", "failure")])[0], 1)
+
+    def test_a_report_that_proves_nothing_refuses(self) -> None:
+        steps = [(name, "success") for name in self.NAMES]
+        empty = {"python": [], "node": {}, "crates": [], "alone": []}
+        for changed, reason in (
+            ({"head": "b" * 40}, "different commit"),
+            ({"plan": empty}, "no tests"),
+            ({"plan": {**self.PLAN, "node": {"new/app": ["a.ts"]}}}, "new/app"),
+            ({"plan": {}}, "could not be verified"),
+        ):
+            with self.subTest(reason=reason):
+                code, said = self.check(steps, **changed)
+                self.assertEqual(code, 1)
+                self.assertIn(reason, said)

@@ -47,7 +47,7 @@ use crate::server::Server;
 
 pub const UNIT_NAME: &str = "ragon-web.service";
 
-const USAGE: &str = "Usage: ragon web start [--lan] [--port N] | stop | status | open [--no-browser | --print-url] | pair | devices [--scope <device> watch|control] | revoke <device> | owner-pairing <issue|register|remove> | serve [--lan] [--port N] [--accounts-port N] | ask [--port N] <question>";
+const USAGE: &str = "Usage: ragon web start [--lan] [--port N] | stop | status | open [--no-browser | --print-url] | pair | phone [on|off] [--primary <127.0.0.1:PORT|default>] | devices [--scope <device> watch|control] | revoke <device> | owner-pairing <issue|register|remove> | serve [--lan] [--port N] [--accounts-port N] | ask [--port N] <question>";
 
 /// What the launcher tells `ragon web`.
 #[derive(Clone, Debug)]
@@ -828,6 +828,7 @@ pub async fn run_cli_with_runner_gate(
         Some("open") if words.contains(&"--print-url") => print_login_url(&state),
         Some("open") => open(&state, words.contains(&"--no-browser")),
         Some("pair") => pair(&state),
+        Some("phone") => phone_command(&words[1..], &environment),
         Some("owner-pairing") => owner_pairing_command(&words[1..], &environment),
         Some("devices") if words.get(1) == Some(&"--scope") => match (words.get(2), words.get(3).copied().and_then(auth::Scope::parse)) {
             (Some(which), Some(scope)) => set_scope(&state, which, scope),
@@ -1305,6 +1306,7 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
         }
         let folder = crate::public_wiring::name_folder(&environment.home, &running.name, running.staging);
         let _ = server.public_certificate.set((folder, running.name.clone()));
+        let _ = server.public_page.set((running.name.clone(), running.closed_flag()));
         eprintln!(
             "Public page for {} on loopback {} (TLS) and {} (port 80){}",
             running.name,
@@ -1560,6 +1562,67 @@ fn pair(state: &Path) -> i32 {
     println!("For another computer's sync agent, run `ragon sync enable` there and type this code: {} {}", &code[..4], &code[4..]);
     println!("It works once, for ten minutes.");
     0
+}
+
+/// `ragon web phone [on|off] [--primary ADDRESS|default]`: the phone page's switch and the gate its
+/// cloud tasks go to, and where to open the page. The internet route is not switched here.
+fn phone_command(args: &[&str], environment: &Environment) -> i32 {
+    const USAGE: &str = "Usage: ragon web phone [on|off] [--primary <127.0.0.1:PORT|default>]";
+    let (switch, primary) = match args {
+        [] => (None, None),
+        ["on"] => (Some(true), None),
+        ["off"] => (Some(false), None),
+        ["--primary", address] => (None, Some(*address)),
+        ["on", "--primary", address] => (Some(true), Some(*address)),
+        ["help" | "--help" | "-h"] => {
+            println!("{USAGE}");
+            return 0;
+        }
+        _ => {
+            eprintln!("{USAGE}");
+            return 2;
+        }
+    };
+    if let crate::primary_only::Role::Secondary(primary) = crate::primary_only::role(&environment.home) {
+        eprintln!("The phone page is served by the primary ({primary}): run `ragon web phone` there.");
+        return 1;
+    }
+    let address = primary.filter(|address| *address != "default");
+    if let Some(address) = address.filter(|address| !crate::phone::is_loopback(address)) {
+        eprintln!("`{address}` is not an address on this machine: --primary takes 127.0.0.1:PORT, or `default`.");
+        return 2;
+    }
+    let state = environment.state_dir();
+    let written = primary.map_or(Ok(()), |_| crate::phone::set_primary(&state, address)).and_then(|()| switch.map_or(Ok(()), |on| crate::phone::set_page(&state, on)));
+    if let Err(err) = written {
+        eprintln!("Could not change the phone page's settings: {err}");
+        return 1;
+    }
+    let port = running_port(&state);
+    println!("{}", phone_lines(&state, port, probe(&state, port).as_ref()));
+    0
+}
+
+/// What `ragon web phone` says: whether the page is on, where to open it, and where a cloud task goes.
+fn phone_lines(state: &Path, port: u16, health: Option<&Value>) -> String {
+    if !crate::phone::page_on(state) {
+        return "The phone page is off. Switch it on with `ragon web phone on`.".to_string();
+    }
+    let reach = match health {
+        None => "The Ragon web server is not running: start it with `ragon web start --lan`.".to_string(),
+        Some(health) if health.get("lan").and_then(Value::as_bool) != Some(true) => {
+            "The Ragon web server answers on this machine only: `ragon web start --lan` opens it to the phone.".to_string()
+        }
+        Some(_) => "On the phone, open /phone at the address of your Web UI and sign in with your Ragon account.".to_string(),
+    };
+    let gate = match std::fs::symlink_metadata(state.join(crate::phone::PRIMARY_MARKER)) {
+        Err(_) => "this machine's own gate".to_string(),
+        Ok(_) => match crate::phone::primary_address(state) {
+            Some(address) => address,
+            None => return format!("The phone page is on: http://127.0.0.1:{port}/phone\n{reach}\nThe address for cloud tasks is not usable: set it with `ragon web phone --primary <127.0.0.1:PORT|default>`."),
+        },
+    };
+    format!("The phone page is on: http://127.0.0.1:{port}/phone\n{reach}\nCloud tasks go to {gate} with this node's sign-in: run `ragon login` here once.")
 }
 
 async fn ask_command(args: &[String], state: &Path) -> i32 {

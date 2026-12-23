@@ -18,8 +18,8 @@ The calendar is written as an `RRULE`, the format calendar applications use. Eac
 fresh git worktree, so your checkout is not touched. Add `--local` to work in the folder itself.
 A run stops after 30 minutes; `--max-minutes` sets 1 to 90.
 
-In the [desktop app](../apps/desktop/use.md), **Scheduled** in the sidebar shows the same tasks and
-their results.
+In the desktop app, **Scheduled** in the sidebar shows the same tasks and their results once you
+[switch automations on](../apps/desktop/automations.md).
 
 Scheduled tasks cannot open web pages unless
 [you allow it](../apps/desktop/browser.md#let-scheduled-tasks-read-web-pages).

@@ -65,6 +65,7 @@ pub mod compat_keys;
 pub mod compat_print;
 pub mod compat_tui;
 pub mod compaction;
+pub mod daemon_env;
 pub mod delegate;
 pub mod desk_path;
 pub mod desk_release;
@@ -101,6 +102,7 @@ pub mod node_job_macos;
 pub mod node_command;
 mod node_model_transfer;
 pub mod node_pairing;
+pub mod node_request;
 pub mod notice;
 pub mod plugins;
 pub mod power_hint;
@@ -373,10 +375,51 @@ pub fn require_runner_ready_for_client_scheduler(
 /// `T::parse()`; taking `T` lets the launcher read Codex's own option definitions (see
 /// [`first_positional`]) instead of keeping a copy of them.
 pub async fn parse<T: clap::Parser>() -> anyhow::Result<T> {
+    // Before anything is read or written: this may be the program of another version (update_rollback.rs).
+    update_rollback::hand_over_at_start();
     let mut command = T::command();
     command.build();
     let args = prepare_args(&command, std::env::args_os().collect()).await?;
     Ok(help::parse::<T>(args))
+}
+
+// Set only after a normal launcher invocation has prepared its configuration. The TUI
+// uses this solely for implicit local daemon selection, before it probes the control socket.
+static IMPLICIT_DAEMON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn implicit_daemon_allowed() -> bool {
+    IMPLICIT_DAEMON.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The original argument parse distinguishes user settings from the launcher's injected -c
+/// arguments, even when the user explicitly supplied the same key and value as the launcher.
+fn ordinary_daemon_launch(command: &Command, args: &[OsString], home: &Path) -> bool {
+    let enabled = std::fs::read_to_string(home.join("config.toml"))
+        .ok()
+        .and_then(|text| text.parse::<toml::Table>().ok())
+        .and_then(|config| config.get("features")?.get("remote_sessions")?.as_bool())
+        .unwrap_or(false);
+    enabled
+        && command.clone().try_get_matches_from(args).is_ok_and(|matches| {
+            matches.subcommand_name().is_none()
+                && [
+                    "raw_overrides",
+                    "enable",
+                    "disable",
+                    "web_search",
+                    "auto_review",
+                    "worktree",
+                    "no_daemon",
+                    "config_profile_v2",
+                    "strict_config",
+                    "bypass_hook_trust",
+                    "oss",
+                    "remote",
+                    "remote_auth_token_env",
+                ]
+                .iter()
+                .all(|id| matches.value_source(id) != Some(clap::parser::ValueSource::CommandLine))
+        })
 }
 
 /// Rewrites the command line so Codex talks to the local model, doing the setup that requires.
@@ -389,6 +432,8 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     if no_new_privs::starts_agents(&args) {
         no_new_privs::set().map_err(anyhow::Error::msg)?;
     }
+    // The environment as the terminal gave it, before anything below changes it (#885).
+    daemon_env::note();
     // `--refine`/`--no-refine` are Ragon's (refine.rs), already turned into its variable.
     let args = refine::without_flags(args);
     // `--compat` is the launcher's too (compat.rs): already turned into its variable, checked below.
@@ -526,7 +571,7 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     {
         std::process::exit(app::open(&user_args[index + 1..]).await);
     }
-    // `update --rollback` answers from the record; every other `update` is Codex's (update_rollback.rs).
+    // `update --rollback` and its set-up answer from the record; every other `update` is Codex's (update_rollback.rs).
     if let Some(index) = subcommand
         && user_args[index] == "update"
         && let Some(code) = update_rollback::run(&user_args[index + 1..])
@@ -1254,6 +1299,28 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     // The vendor's channels stay shut whatever a project's `.codex/config.toml` says (plugins.rs).
     let args = compat_tui::with_settings(args, &plugins::vendor_settings());
     let args = compat_hooks::with_hooks(args, hook_plan, &codex_home);
+    let implicit_daemon = interactive
+        && configured.level == airgapped::Level::Off
+        && compat_mode.mode == compat::Mode::Off
+        && !refine::enabled_now()
+        && std::env::var_os("RAGON_API_KEY").is_none()
+        && std::env::var_os("OPENAI_API_KEY").is_none()
+        && adapter_flag.is_none()
+        && ordinary_daemon_launch(command, &original, &codex_home);
+    // A command runs with the daemon's environment, so only a terminal with the same one joins.
+    let shares = implicit_daemon && daemon_env::may_join(&codex_home);
+    if implicit_daemon && !shares {
+        notice::say("ragon: this terminal's environment differs from the shared server's, so this chat runs on its own.");
+    }
+    let given = |word: &str| user_args.iter().any(|arg| arg == word);
+    let starts_daemon = app_server && given("daemon") || subcommand.is_some_and(|index| user_args[index] == "remote-control");
+    // Codex also asks `app-server --managed-daemon --help` whether the option exists.
+    if app_server && given("--managed-daemon") && given("--listen") {
+        daemon_env::record(&codex_home);
+    } else if shares || starts_daemon {
+        daemon_env::pass_on();
+    }
+    IMPLICIT_DAEMON.store(shares, std::sync::atomic::Ordering::Relaxed);
     Ok(if app_server { with_configured_model(args, &session_model) } else { args })
 }
 
@@ -1331,7 +1398,12 @@ async fn with_browser_server(
     let Some(binary) = binary else { return args };
     if state != BrowserUse::On {
         return if composer && state == BrowserUse::OffBySettings && app_server {
-            compat_tui::with_settings(args, &browser_declaration(binary, false))
+            // The chat that `@Browser` switches on has the browser's tools from its first message.
+            let mut settings = browser_declaration(binary, false);
+            if cli_layer.get("mcp_optional_startup_grace_ms").is_none() {
+                settings.push(format!("mcp_optional_startup_grace_ms={}", code_index::STARTUP_GRACE_MS));
+            }
+            compat_tui::with_settings(args, &settings)
         } else {
             args
         };
@@ -2735,6 +2807,7 @@ mod tests {
         let switchable = declare(&app, false, true).await;
         assert_eq!(switchable[2], command.as_str());
         assert!(switchable.contains(&OsString::from("mcp_servers.ragon_browser.enabled=false")));
+        assert!(switchable.contains(&OsString::from(grace.as_str())), "a chat switched on has its tools at once");
         assert_eq!(serde_json::from_slice::<serde_json::Value>(&std::fs::read(&marker)?)?["switchable"], true);
         assert_eq!(declare(&[], true, false).await, ["ragon"]);
         assert!(marker.exists(), "a terminal leaves the desktop state alone");

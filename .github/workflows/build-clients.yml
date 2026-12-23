@@ -163,6 +163,11 @@ jobs:
           scripts/macos/sign_binaries.sh "$RAGON_BIN"
           # The host starts under the hardened runtime (its V8 starts only with a cell to run).
           "$RAGON_BIN/codex-code-mode-host" --help | head -3
+      - name: Start ragon-rescue
+        if: runner.os == 'macOS'
+        # It has no installation to act on here, and says so.
+        run: |
+          { "$RAGON_BIN/ragon-rescue" --status || true; } | grep "not set up"
       - name: Test the web commands
         working-directory: ragon-web-rs
         # rustup's shims sit in ~/.cargo/bin when the build installed it, elsewhere when the
@@ -270,7 +275,7 @@ jobs:
         run: |
           staging="$RUNNER_TEMP/ragon-client-${{ matrix.target }}"
           mkdir -p "$staging"
-          for name in ragon codex-code-mode-host ragon-search ragon-fetch ragon-code ragon-docs ragon-signal ragon-automation-run-one ragon-automations; do
+          for name in ragon codex-code-mode-host ragon-search ragon-fetch ragon-code ragon-docs ragon-signal ragon-automation-run-one ragon-automations ragon-rescue; do
             if [[ -f "$RAGON_BIN/$name" ]]; then cp -p "$RAGON_BIN/$name" "$staging/"; fi
           done
           ditto -c -k --keepParent "$staging" "$staging.zip"

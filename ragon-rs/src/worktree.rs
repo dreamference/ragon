@@ -217,7 +217,7 @@ fn plain(path: PathBuf) -> PathBuf {
 }
 
 #[cfg(unix)]
-fn process_alive(pid: u32) -> bool {
+pub(crate) fn process_alive(pid: u32) -> bool {
     let Ok(pid) = libc::pid_t::try_from(pid) else { return false };
     // SAFETY: signal 0 only asks whether the process exists; nothing is sent.
     let result = unsafe { libc::kill(pid, 0) };
@@ -225,7 +225,7 @@ fn process_alive(pid: u32) -> bool {
 }
 
 #[cfg(windows)]
-fn process_alive(pid: u32) -> bool {
+pub(crate) fn process_alive(pid: u32) -> bool {
     crate::airgapped::process_alive(pid)
 }
 

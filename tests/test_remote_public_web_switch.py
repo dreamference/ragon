@@ -18,6 +18,7 @@ from dreamference.remote.remote_public_web_store import PublicWebStore
 from dreamference.remote.remote_public_web_switch import PublicWebSwitch
 from dreamference.remote.remote_public_web_tunnel import PUBLIC_TUNNEL_UNIT, PublicWebTunnel
 
+pytestmark = pytest.mark.usefixtures("systemd_page")
 NAME = "node.example.test"
 BOX = "box.example.org"
 

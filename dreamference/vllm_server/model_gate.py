@@ -830,13 +830,15 @@ class ModelGate:
         otherwise the primary is not known here yet.
 
         Returns:
-            dict[str, Any]: `node_id`, `name`, `primary_id`, `primary_name` and `issuer`, and
+            dict[str, Any]: `node_id`, `name`, `primary_id`, `primary_name`, `issuer` and
+            `cluster` (a primary's cluster name, which a node that joins it keeps), and
             `secondary` (a primary is pinned), which the gate's credential check reads, and
             `claude_api` and `openai_api_gaps` (two switches); `/ragon/v1/info` serves none of them.
         """
         from dreamference import __version__
         from dreamference.accounts.accounts_service import AccountsService
         from dreamference.accounts.accounts_store import AccountsStore
+        from dreamference.node.cluster_name import ClusterName
         from dreamference.node.node_identity import NodeIdentity
         from dreamference.node.node_settings import NodeSettings
 
@@ -851,6 +853,7 @@ class ModelGate:
             "primary_id": node_id if primary else None,
             "primary_name": name if primary else None,
             "issuer": AccountsService.issuer(name) if primary else None,
+            "cluster": ClusterName.label() if primary else None,
             "accounts": NodeSettings.accounts_enabled(),
             "secondary": NodeSettings.pinned_primary() is not None,
             **({"claude_api": True} if NodeSettings.claude_api() else {}),
@@ -881,10 +884,13 @@ class ModelGate:
             revision: The pinned revision; None when the recipe pins none.
         """
         from dreamference import __version__
+        from dreamference.hardware.seat_caps import SeatCaps
 
         GATE_DIR.mkdir(parents=True, exist_ok=True)
         build = f"{model}@{revision}" if revision else model
-        cls._write(GATE_DIR / SERVED_FILE, {"version": __version__, "build": build})
+        # The gate runs without this package, so it gets this machine's cap here.
+        served = {"version": __version__, "build": build, "seats": SeatCaps.here()}
+        cls._write(GATE_DIR / SERVED_FILE, served)
 
     @classmethod
     def write_remote_session_features(cls) -> None:

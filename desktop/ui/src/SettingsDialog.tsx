@@ -813,8 +813,15 @@ function TextDialog({ title, note, value, placeholder, onSave, onClose }: { titl
   const leave = () => { if (text === value || window.confirm("Close without saving what you wrote?")) onClose(); };
   return (
     <dialog ref={dialog} className="dialog ssh-add-dialog text-dialog" aria-label={title}
-      onKeyDown={(event) => { if (event.key === "Escape") event.stopPropagation(); }}
-      onCancel={(event) => { event.preventDefault(); leave(); }}>
+      onKeyDown={(event) => {
+        if (event.key !== "Escape") return;
+        // Chromium can make consecutive native cancel events non-cancelable.
+        event.preventDefault();
+        event.stopPropagation();
+        leave();
+      }}
+      onCancel={(event) => { event.preventDefault(); leave(); }}
+      onClose={onClose}>
       <h2>{title}</h2>
       <p className="dialog-note">{note}</p>
       <textarea rows={12} aria-label={title} value={text} placeholder={placeholder} onChange={(event) => setText(event.target.value)} />

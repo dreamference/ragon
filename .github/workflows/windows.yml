@@ -120,6 +120,17 @@ jobs:
             cp -r "ragon-rs/$crate" "$RUNNER_TEMP/$crate"
             (cd "$RUNNER_TEMP/$crate" && cargo test --release)
           done
+      # Log rotation and the telemetry writer take a file lock, which Windows grants on other terms.
+      - name: Test the log crate's files and locks
+        shell: bash
+        run: |
+          set -euo pipefail
+          tree="$RUNNER_TEMP/log-crate"
+          rm -rf "$tree"
+          mkdir -p "$tree/ragon-rs" "$tree/specs"
+          cp -r ragon-rs/log ragon-rs/vectors "$tree/ragon-rs/"
+          cp specs/DREAMFERENCE_OBSERVABILITY.md "$tree/specs/"
+          cd "$tree/ragon-rs/log" && cargo test --release --test behaviour --test telemetry
       - name: Test the Windows sidecars for the nightly gate
         if: github.workflow == 'Release dry run' && matrix.target == 'x86_64-pc-windows-msvc'
         shell: bash
@@ -220,6 +231,8 @@ jobs:
           "$bin/ragon.exe" --help > /dev/null
           "$bin/ragon-search.exe" --help > /dev/null
           "$bin/ragon-code.exe" --help > /dev/null
+          # It has no installation to act on here, and says so.
+          { "$bin/ragon-rescue.exe" --status || true; } | grep "not set up"
       - name: Sign and verify Windows client programs
         shell: pwsh
         env:
@@ -1110,3 +1123,8 @@ jobs:
       - name: A damaged desktop app installer is refused under Windows PowerShell 5.1
         shell: powershell
         run: .\tests\windows\install-setup-checksum.tests.ps1
+      # The same stand-in release: unsigned or swapped it is refused, -Source installs it offline,
+      # -NoPath and -NoApp leave PATH and the app alone, and wrong arguments change nothing.
+      - name: install.ps1's refusals and parameters under Windows PowerShell 5.1
+        shell: powershell
+        run: .\tests\windows\install-refusals.tests.ps1

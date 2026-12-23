@@ -32,7 +32,8 @@ from dreamference.node.node_pairing import (
     WIPE_TOKEN_PREFIX,
     NodePairing,
 )
-from dreamference.node.node_settings import NODE_PAIRING_V2, NodeSettings
+from dreamference.node.node_settings import NodeSettings
+from dreamference.node.secondary_pairing_record import SecondaryPairingRecord
 
 WINDOWS: Final[str] = "win32"
 WINDOWS_OS: Final[str] = "nt"
@@ -424,6 +425,27 @@ class NodeServe:
         return True
 
     @classmethod
+    def revoke_all(cls) -> int:
+        """Removes every pairing key of this node, staged ones included; the user's own lines stay.
+
+        Returns:
+            int: How many were removed.
+        """
+        try:
+            lines = cls.authorized_keys().read_text(encoding="utf-8").splitlines()
+        except FileNotFoundError:
+            return 0
+        tags = {
+            found[1]
+            for line in lines
+            if line.startswith('command="') and line.rstrip().endswith(KEY_COMMENT)
+            if (found := re.search(rf"--key ((?:{PAIRING_PROBE_PREFIX})?[0-9a-f]{{16}})\b", line))
+        }
+        for tag in tags:
+            cls.revoke_push(tag) if PAIRING_PROBE_PREFIX not in tag else cls.unauthorize(tag)
+        return len(tags)
+
+    @classmethod
     def revoke_push(cls, tag: str) -> bool:
         """Removes the provisional push key and its wipe token, including on retry.
 
@@ -455,7 +477,7 @@ class NodeServe:
             int: The exit code sent back over SSH.
         """
         if key_tag and key_tag.startswith(PAIRING_PROBE_PREFIX):
-            if request == INFO_OPERATION and NodeSettings.features()[NODE_PAIRING_V2]:
+            if request == INFO_OPERATION and SecondaryPairingRecord.wanted(NodeIdentity.read()):
                 _say(json.dumps({"node": NodeIdentity.read()}))
                 return 0
             if request == UNPAIR_OPERATION:

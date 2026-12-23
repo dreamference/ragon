@@ -7,11 +7,14 @@ Every check runs against a platform adapter. The stand-in node always runs (Linu
 `RAGON_SIDECAR_LIVE=<windows|macos|linux>` adds the live box's real loopback ports for the gate
 rows (SC13, SC14). Set RAGON_IMAGE_SECRET to the test node's image credential and
 RAGON_SIDECAR_PIDS to the JSON object mapping each role to its listener process.
+RAGON_SIDECAR_PORTS maps a role (or `forge-ssh`) to another port than the recorded one;
+`tests/forge_sidecar_live.py` boots a built forge on free ports and runs its cases that way.
 C3 to C5 simulations specify pending behaviour; the production adapter checks below exercise
 the available budget and status decisions.
 """
 
 import os
+import socket
 import sys
 
 import pytest
@@ -112,13 +115,24 @@ def test_c2_the_scan_sees_a_plain_extra_listener():
     assert sc.non_loopback([(wide, SSH_PORT), (wide, 4567)], {SSH_PORT}) == [(wide, 4567)]
 
 
-def test_c2_live_node_listens_on_loopback_only_bar_declared_ports():
+@pytest.mark.parametrize("name", sc.SIDECARS)
+def test_c2_live_node_listens_on_loopback_only_bar_declared_ports(name):
     if not LIVE:
         pytest.skip("RAGON_SIDECAR_LIVE not set: runs on each new platform's gate box")
     live = sc.LivePlatform(LIVE)
-    for name in sc.SIDECARS:
-        declared = {SSH_PORT, HTTP_PORT} if name == "forge" else set()
-        assert sc.non_loopback(live.listening(name), declared) == []
+    declared = {live.port("forge"), live.port("forge-ssh")} if name == "forge" else set()
+    assert sc.non_loopback(live.listening(name), declared) == []
+
+
+@pytest.mark.skipif(not LIVE, reason="requires an installed forge on a gate node")
+def test_live_forge_answers_git_over_ssh():
+    live = sc.LivePlatform(LIVE)
+    port = live.port("forge-ssh")
+    # The forge's own process holds the port, so a system sshd cannot answer for it.
+    assert port in {held for _, held in live.listening("forge")}
+    with socket.create_connection((sc.LOOPBACK, port), timeout=10) as conn:
+        conn.settimeout(10)
+        assert conn.makefile("rb").readline(256).startswith(b"SSH-2.0-")
 
 
 @pytest.mark.parametrize("module_command", ["image", "speech"])
@@ -225,6 +239,31 @@ def test_wired_for_each_new_platform():
     # The live adapter reads the same recorded cases; the gate rows set RAGON_SIDECAR_LIVE.
     live = sc.LivePlatform("windows")
     assert live.base("search") == "http://127.0.0.1:8888"
+
+
+def test_live_ports_move_only_where_the_environment_says(monkeypatch):
+    live = sc.LivePlatform("windows")
+    monkeypatch.setenv("RAGON_SIDECAR_PORTS", '{"forge": 41001, "forge-ssh": 41002}')
+    assert live.base("forge") == "http://127.0.0.1:41001"
+    assert live.port("forge-ssh") == 41002
+    assert live.base("speech") == "http://127.0.0.1:8100"
+    monkeypatch.delenv("RAGON_SIDECAR_PORTS")
+    assert (live.port("forge"), live.port("forge-ssh")) == (HTTP_PORT, SSH_PORT)
+
+
+@pytest.mark.parametrize(
+    "moved", ["[]", '{"forgejo": 41001}', '{"forge": "41001"}', '{"forge": 0}']
+)
+def test_live_ports_refuse_a_map_they_cannot_use(monkeypatch, moved):
+    monkeypatch.setenv("RAGON_SIDECAR_PORTS", moved)
+    with pytest.raises(ValueError, match="RAGON_SIDECAR_PORTS"):
+        sc.LivePlatform("windows").port("forge")
+
+
+@pytest.mark.parametrize("pids", [{"forge": 12}, {"speech": 12, "other": 13}, {"speech": 0}])
+def test_live_scan_refuses_a_process_map_without_the_sidecar(pids):
+    with pytest.raises(ValueError, match="invalid sidecar process map"):
+        sc.LivePlatform("windows", pids=pids).listening("speech", process=lambda pid: None)
 
 
 def test_speech_refuses_the_old_raw_placeholder(node):

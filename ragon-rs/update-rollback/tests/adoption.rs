@@ -419,3 +419,60 @@ fn a_client_only_install_keeps_its_versions_apart_from_other_users() {
         Path::new("/Library/Application Support/Ragon Update")
     );
 }
+
+/// No folder of update rollback, so no record and no lock.
+fn untouched(machine: &Machine) -> bool {
+    !machine.layout.state.exists() && !machine.layout.generations.exists()
+}
+
+#[test]
+fn the_set_up_command_creates_a_record_only_when_a_person_agrees() {
+    for (name, machine_at) in KINDS {
+        let root = tempfile::tempdir().unwrap();
+        let mut machine = machine_at(root.path());
+        let before = machine.old_versions();
+        let no_guards = Err("no guards in this version".to_string());
+        for (enabled, can, answer, words) in [
+            (false, Ok(()), Some("y\n"), "rollback is off"),
+            (true, no_guards, Some("y\n"), "no guards in this version"),
+            (true, Ok(()), None, "Only a person at a terminal"),
+            (true, Ok(()), Some("\n"), "Nothing was changed."),
+            (true, Ok(()), Some("no\n"), "Nothing was changed."),
+        ] {
+            machine.can_set_up = can;
+            let (code, out) = machine.set_up_command(enabled, answer);
+            assert_eq!(code, 1, "{name}: {out}");
+            assert!(out.contains(words), "{name}: {out}");
+            // Whoever is asked is told first that this is unproven; whoever is refused is not asked.
+            assert_eq!(out.contains("[y/N]"), out.contains("unproven"), "{out}");
+            assert!(untouched(&machine), "{name}: {words}");
+        }
+        assert_eq!(machine.old_versions(), before, "{name}");
+
+        let (code, out) = machine.set_up_command(true, Some("yes\n"));
+        assert_eq!(code, 0, "{name}: {out}");
+        assert!(out.contains("unproven") && out.contains("#219"), "{out}");
+        assert!(out.ends_with("Restart this machine to finish.\n"), "{out}");
+        assert_eq!(machine.record().state, State::Adopting);
+        let (code, out) = machine.set_up_command(true, Some("yes\n"));
+        assert_eq!((code, out.lines().count()), (1, 1), "{out}");
+        assert!(out.contains("set up already"), "{out}");
+
+        machine.restart();
+        assert_eq!(machine.resume(), Ok(Outcome::Adopted), "{name}");
+    }
+}
+
+/// The undo needs the same parts as the set-up. Without them it would leave a record that stops every
+/// update, so nothing may be written.
+#[test]
+fn a_machine_without_the_parts_of_the_set_up_gets_no_record() {
+    let root = tempfile::tempdir().unwrap();
+    let mut machine = mac_node(root.path());
+    machine.can_set_up = Err("no guards in this version".into());
+    assert_eq!(
+        machine.adopt(true).unwrap_err(),
+        "no guards in this version"
+    );
+    assert!(untouched(&machine));
+}

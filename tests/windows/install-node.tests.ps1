@@ -164,7 +164,55 @@ function Test-SshConsent {
     } finally { Remove-Item -LiteralPath $Temp -Recurse -Force }
 }
 
+# The pairing offer after the install: only behind the switch, with consent for SSH and at a console.
+function Test-PairingRequest {
+    $Record = [IO.Path]::GetTempFileName()
+    try {
+        $Events = New-Object Collections.Generic.List[string]
+        $State = @{ CanAsk = $true; Answer = "yes"; Fail = $false }
+        $Control = @{
+            CanAsk = { $State.CanAsk }.GetNewClosure()
+            Tell = { param($Line) $Events.Add("tell $Line") }.GetNewClosure()
+            Ask = { param($Line) $Events.Add("ask"); $State.Answer }.GetNewClosure()
+            RunAs = {
+                param($Name, $Password, $Program, $Words)
+                if ($State.Fail) { throw "recorded logon failure" }
+                $Events.Add("run $Name $Password $Program $Words")
+            }.GetNewClosure()
+        }
+        $ByHand = "tell To ask a primary to pair with this PC: runas /user:RagonJob `"cmd /k ragon node request --switched-on`""
+        $Run = "run RagonJob fixture-word C:\r\ragon.exe node request --switched-on"
+
+        Invoke-NodePairingRequest $false $Record "C:\r\ragon.exe" "fixture-word" $Control
+        Check "switched off: no pairing offer" ($Events -join "|") ""
+        Invoke-NodePairingRequest $true "$Record.absent" "C:\r\ragon.exe" "fixture-word" $Control
+        Check "without consent for SSH: no pairing offer" ($Events -join "|") ""
+        $State.CanAsk = $false
+        Invoke-NodePairingRequest $true $Record "C:\r\ragon.exe" "fixture-word" $Control
+        Check "no console: no pairing offer" ($Events -join "|") ""
+        $State.CanAsk = $true
+
+        Invoke-NodePairingRequest $true $Record "C:\r\ragon.exe" "fixture-word" $Control
+        Check "yes makes the request as the job account" ($Events -join "|") "ask|$Run"
+        $Events.Clear()
+        foreach ($Answer in @("", "y", "no")) {
+            $State.Answer = $Answer
+            Invoke-NodePairingRequest $true $Record "C:\r\ragon.exe" "fixture-word" $Control
+            Check "answer '$Answer' makes no request and names the command" ($Events -join "|") "ask|$ByHand"
+            $Events.Clear()
+        }
+        $State.Answer = "yes"
+        Invoke-NodePairingRequest $true $Record "C:\r\ragon.exe" "" $Control
+        Check "a kept account: the command alone" ($Events -join "|") $ByHand
+        $Events.Clear()
+        $State.Fail = $true
+        Invoke-NodePairingRequest $true $Record "C:\r\ragon.exe" "fixture-word" $Control
+        Check "a failed login does not fail the install" ($Events -join "|") "ask|tell The pairing request did not start: recorded logon failure|$ByHand"
+    } finally { Remove-Item -LiteralPath $Record }
+}
+
 Test-SshConsent
+Test-PairingRequest
 if ($SshConsentOnly) {
     if ($Failures) { throw "$Failures of $Count SSH consent checks failed" }
     Write-Host "All $Count SSH consent checks passed."

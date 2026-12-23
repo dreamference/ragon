@@ -30,6 +30,7 @@ from test_accounts_enterprise_links import PASSWORD, Primary
 from dreamference.accounts import AccountsService
 from tests.test_accounts_page_browser import GATE, NODE, PLAYWRIGHT_DIR, RAGON, _free_port
 from tests.test_accounts_page_browser import pytestmark as browser_marks
+from tests.test_accounts_signin_company_browser import provider_stub
 
 pytestmark = [
     *browser_marks,
@@ -130,6 +131,8 @@ def stack(tmp_path):
     node.pass_test()
     env = {name: value for name, value in os.environ.items() if not name.startswith("XDG_")}
     env.update(HOME=str(home), RAGON_ADMIN_BIN=str(admin), RAGON_ACCOUNTS_URL=accounts_url)
+    # A driver clicks faster than a person: on a fast machine it met the limit of five writes in a row.
+    env.update(RAGON_ADMIN_RATE_WRITE_BURST="100")
     log = (tmp_path / "web.log").open("w")
     accounts_port = str(service.server_address[1])
     web = subprocess.Popen(
@@ -168,6 +171,7 @@ def stack(tmp_path):
         assert done.returncode == 0, done.stderr[-3000:]
         return json.loads(done.stdout.strip().splitlines()[-1])
 
+    drive.base = base
     yield node, drive
     # The model server is not there, so the app-server is still starting: a stop does not wait for it.
     web.terminate()
@@ -231,3 +235,28 @@ def test_the_mode_switched_on_the_page_is_the_servers_and_the_sign_in_screen_fol
     assert "Mode: Optional" in seen["optional"]["status"] and seen["optional"]["company"]
     assert node.state.mode() == "optional"
     assert int(node.state.state("policy_revision")) == int(before or 0) + 2
+
+
+def test_an_admin_signed_in_with_the_company_account_opens_admin_and_changes_still_ask_the_password(
+    stack,
+):
+    """Tracker #1289: the company sign-in on the front page opens Admin, not its second step."""
+    node, drive = stack
+    dana = node.store.user_by_name("dana")
+    node.store.reset_password("dana", first=True)  # an unlink needs another way to sign in
+    node.flow.links.unlink(dana["user_id"])
+    status, started = node.start_link(node.session("root"))
+    assert status == 200, started
+    assert node.linking(started)["ok"]
+    before = node.state.state("policy_revision")
+    idp, _url, asked = provider_stub(node, drive.base)
+    try:
+        seen = drive("company")
+    finally:
+        idp.shutdown()
+
+    assert asked  # the browser went to the provider, no password was typed
+    assert "Mode: Optional" in seen["status"]
+    assert seen["refused"]
+    assert node.state.mode() == "optional"
+    assert node.state.state("policy_revision") == before

@@ -12,12 +12,33 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startStub, type Stub } from "../e2e/real-stub";
 import { startPrimary, type Primary } from "../e2e/replaced-primary";
 import { accountState, runRagon, signOut, trustPrimary } from "./account";
-import { docsAdd, docsReindex, docsRemove, docsStatus, locate, syncKnowledge } from "./docs";
+import { type DocsCollection, docsAdd, docsReindex, docsRemove, docsStatus, locate, syncKnowledge } from "./docs";
+import { knowledgeCollection, knowledgeFolder } from "./knowledge";
+import { realRagonDocs, requireRealDocs, withCleanDocsHome } from "./real-ragon";
 import { binName, readConfigFromRealAppServer, writeBin } from "../e2e/node-bin";
 
 const RAGON = process.env.RAGON_REAL_BIN ?? "";
+if (RAGON === "" && requireRealDocs()) {
+  throw new Error("RAGON_REAL_DOCS=1 requires RAGON_REAL_BIN");
+}
+const RAGON_DOCS = RAGON !== "" ? realRagonDocs(RAGON) : null;
 const real = RAGON === "" ? describe.skip : describe;
-const withDocs = RAGON !== "" && process.env.RAGON_REAL_DOCS === "1" ? describe : describe.skip;
+const withDocs = RAGON !== "" && RAGON_DOCS !== null && process.env.RAGON_REAL_DOCS === "1" ? describe : describe.skip;
+
+async function waitForIndexed(ragon: string, name: string, expectedIndexed: number, timeoutMs = 30_000): Promise<DocsCollection> {
+  const deadline = Date.now() + timeoutMs;
+  let last: unknown = null;
+  while (Date.now() < deadline) {
+    const status = await docsStatus(ragon);
+    last = status;
+    const hit = status.collections.find((c) => c.name === name);
+    if (hit && hit.counts.indexed === expectedIndexed && hit.counts.pending === 0 && hit.last_status === "ok") {
+      return hit;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  throw new Error(`timed out waiting for collection ${name} to reach indexed=${expectedIndexed}: ${JSON.stringify(last)}`);
+}
 
 /** A scratch home: the real ragon reads and writes only under it. */
 function scratch(): { home: string; env: NodeJS.ProcessEnv } {
@@ -139,24 +160,54 @@ real("a primary's certificate, from the first connect to a replaced primary", ()
 });
 
 withDocs("project knowledge and cited documents, through the real ragon docs", () => {
-  it("adds a folder, lists it, finds a cited file, reindexes and removes it", async () => {
-    const { home, env } = scratch();
-    Object.assign(process.env, { HOME: env.HOME, USERPROFILE: env.HOME, CODEX_HOME: env.CODEX_HOME, XDG_DATA_HOME: env.XDG_DATA_HOME, XDG_CONFIG_HOME: env.XDG_CONFIG_HOME });
-    const folder = path.join(home, "notes");
-    fs.mkdirSync(folder);
-    fs.writeFileSync(path.join(folder, "alpha.md"), "# Alpha\n\nThe quarterly review is on Tuesday.\n");
-    await syncKnowledge(RAGON, folder, "probe", 1);
-    const status = (await docsStatus(RAGON)) as { collections: { name: string }[] };
-    expect(status.collections.map((c) => c.name)).toContain("probe");
-    const located = await locate(RAGON, "probe/1");
-    expect(path.isAbsolute(located)).toBe(true);
-    expect(located.startsWith(folder)).toBe(true);
-    await expect(docsReindex(RAGON, "probe")).resolves.toEqual(expect.any(String));
-    await expect(docsAdd(RAGON, "relative/folder")).rejects.toThrow("full path");
-    await syncKnowledge(RAGON, folder, "probe", 0);
-    expect(((await docsStatus(RAGON)) as { collections: { name: string }[] }).collections.map((c) => c.name)).not.toContain("probe");
-    await expect(locate(RAGON, "probe/1")).rejects.toThrow();
-    await expect(docsRemove(RAGON, "../x")).rejects.toThrow("not a collection");
+  it("adds a folder, lists it, finds a cited file, reindexes and removes it without touching source files", async () => {
+    await withCleanDocsHome(RAGON_DOCS as string, async (home, codexHome) => {
+      // Settings › Your documents: docsAdd, docsStatus, locate, docsReindex and docsRemove.
+      const notes = path.join(home, "notes");
+      fs.mkdirSync(notes);
+      const alpha = path.join(notes, "alpha.md");
+      const alphaText = "# Alpha\n\nThe quarterly review is on Tuesday.\n";
+      fs.writeFileSync(alpha, alphaText);
+
+      await expect(docsAdd(RAGON, notes)).resolves.toContain("Added `notes`");
+      const indexedNotes = await waitForIndexed(RAGON, "notes", 1);
+      expect(indexedNotes.root).toBe(fs.realpathSync.native(notes));
+      expect(indexedNotes.counts.documents).toBe(1);
+      expect(await locate(RAGON, "notes/1")).toBe(fs.realpathSync.native(alpha));
+
+      const extra = path.join(notes, "extra.md");
+      fs.writeFileSync(extra, "# Extra\n\nAdded before rebuild.\n");
+      await expect(docsReindex(RAGON, "notes")).resolves.toEqual(expect.any(String));
+      await waitForIndexed(RAGON, "notes", 2);
+      await expect(docsAdd(RAGON, "relative/folder")).rejects.toThrow("full path");
+
+      await expect(docsRemove(RAGON, "notes")).resolves.toContain("Removed `notes`");
+      expect((await docsStatus(RAGON)).collections.map((c) => c.name)).not.toContain("notes");
+      await expect(locate(RAGON, "notes/1")).rejects.toThrow();
+      expect(fs.readFileSync(alpha, "utf8")).toBe(alphaText);
+      expect(fs.existsSync(extra)).toBe(true);
+
+      // Project Knowledge ($CODEX_HOME/projects/<id>/knowledge): syncKnowledge create, update and 0-file removal.
+      const kFolder = knowledgeFolder(codexHome, "proj-1");
+      const probe = knowledgeCollection("proj-1");
+      fs.mkdirSync(kFolder, { recursive: true });
+      const kAlpha = path.join(kFolder, "alpha.md");
+      fs.writeFileSync(kAlpha, alphaText);
+
+      await syncKnowledge(RAGON, kFolder, probe, 1);
+      const status = await docsStatus(RAGON);
+      expect(status.collections.map((c) => c.name)).toContain(probe);
+      await waitForIndexed(RAGON, probe, 1);
+      const located = await locate(RAGON, `${probe}/1`);
+      expect(path.isAbsolute(located)).toBe(true);
+      expect(located).toBe(fs.realpathSync.native(kAlpha));
+
+      await syncKnowledge(RAGON, kFolder, probe, 0);
+      expect((await docsStatus(RAGON)).collections.map((c) => c.name)).not.toContain(probe);
+      await expect(locate(RAGON, `${probe}/1`)).rejects.toThrow();
+      await expect(docsRemove(RAGON, "../x")).rejects.toThrow("not a collection");
+      expect(fs.readFileSync(kAlpha, "utf8")).toBe(alphaText);
+    });
   }, 120_000);
 });
 

@@ -136,6 +136,7 @@ nav:
           - Review code changes: apps/desktop/review.md
           - Work with documents: apps/desktop/desk.md
           - Use a browser: apps/desktop/browser.md
+          - Automations: apps/desktop/automations.md
       - VS Code extension: ide.md
       - Phone messengers:
           - Overview: apps/messengers/overview.md
@@ -150,6 +151,7 @@ nav:
   - Nodes:
       - Overview: nodes/overview.md
       - Connect from another computer: nodes/connect.md
+      - Join or start a cluster: nodes/clusters.md
       - Accounts: nodes/accounts.md
       - Air gap: nodes/air-gap.md
       - Enterprise sign-in: nodes/enterprise-sign-in.md
@@ -168,6 +170,7 @@ nav:
       - Overview: reference/overview.md
       - Admin REST API: reference/admin-rest.md
       - Calling the Admin API as a signed-in person: reference/admin-rest-browser.md
+      - Claude API: reference/claude-api.md
       - Architecture:
           - Architecture: reference/architecture.md
           - Privacy & security: reference/privacy.md

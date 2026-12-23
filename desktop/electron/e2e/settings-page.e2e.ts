@@ -144,6 +144,71 @@ test("R33: Personalization holds Memory, then Custom instructions; there is no M
   }
 });
 
+test("personal instructions ask on every Escape and keep the draft when declined", async () => {
+  const { page, close } = await open({
+    prepare: (home) => fs.writeFileSync(path.join(home, ".ragon", "AGENTS.md"), "Saved instructions"),
+  });
+  try {
+    await page.keyboard.press("ControlOrMeta+,");
+    const nav = page.getByRole("navigation", { name: "Settings pages" });
+    await nav.getByRole("button", { name: "Personalization" }).click();
+    const edit = page.getByRole("button", { name: "Edit the personal instructions" });
+    await expect(edit).toHaveText("Edit");
+    await edit.click();
+    const dialog = page.getByRole("dialog", { name: "Personal instructions" });
+    const text = dialog.getByRole("textbox");
+    await text.fill("Unsaved instructions");
+
+    const questions: string[] = [];
+    page.on("dialog", async (prompt) => {
+      questions.push(prompt.message());
+      if (questions.length <= 3) await prompt.dismiss();
+      else await prompt.accept();
+    });
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      await page.keyboard.press("Escape");
+      await expect.poll(() => questions.length).toBe(attempt);
+      expect(questions[attempt - 1]).toBe("Close without saving what you wrote?");
+      await expect(dialog).toBeVisible();
+      await expect(text).toHaveValue("Unsaved instructions");
+    }
+
+    await page.keyboard.press("Escape");
+    await expect.poll(() => questions.length).toBe(4);
+    await expect(dialog).toHaveCount(0);
+    await edit.click();
+    await expect(text).toHaveValue("Saved instructions");
+  } finally {
+    await close();
+  }
+});
+
+test("the dictation dictionary can reopen after a native dialog close", async () => {
+  const { page, close } = await open();
+  try {
+    await page.keyboard.press("ControlOrMeta+,");
+    const nav = page.getByRole("navigation", { name: "Settings pages" });
+    await nav.getByRole("button", { name: "Voice" }).click();
+    const manage = page.getByRole("button", { name: "Manage the words" });
+    await manage.click();
+    const dialog = page.getByRole("dialog", { name: "Words to spell as written" });
+    const text = dialog.getByRole("textbox");
+    await text.fill("A disposable draft");
+    // Bypass the app's dismissal handler to exercise the browser's close event.
+    await dialog.evaluate((element: HTMLDialogElement) => element.close());
+    await manage.click();
+    await expect(dialog).toBeVisible();
+    await expect(text).toHaveValue("");
+    await text.fill("A saved word");
+    await dialog.getByRole("button", { name: "Save" }).click();
+    await expect(page.getByRole("group", { name: "Dictionary" })).toContainText("1 word, given to dictation");
+    await manage.click();
+    await expect(text).toHaveValue("A saved word");
+  } finally {
+    await close();
+  }
+});
+
 test("R34: shortcuts are searched by name or by recorded keys, with several keys per action", async () => {
   const { page, home, close } = await open();
   try {

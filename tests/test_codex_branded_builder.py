@@ -594,6 +594,9 @@ def test_the_patches_stay_small():
     sizes = {Path(p).name: Path(p).stat().st_size for p in CodexBrandedBuilder.patches()}
     sign_in_growth = max(0, sizes["0042-ragon-account-signin-rpc.patch"] - 33_677)
     assert sign_in_growth <= 1_417
+    # #878: 0049 also keeps both cloud task loggers' file under CODEX_HOME, out of the user's checkout.
+    log_growth = max(0, sizes["0049-ragon-cloud-tasks-primary-host.patch"] - 3_345)
+    assert log_growth <= 714
     # BU25 adds only a terminal history hook. Its implementation and tests are in ragon-rs.
     assert sizes.pop("0050-browser-history.patch", 0) <= 857
     # 0051 is the default-off direct exec-server feature and its guard.
@@ -604,9 +607,20 @@ def test_the_patches_stay_small():
     # #891 alone (owner, 2026-12-22): the shared realtime hook is allowed past the cap by its
     # size, 5,699 bytes. No other patch can use these bytes.
     assert sizes.pop("0055-ragon-shared-realtime.patch") <= 5_699
+    # #885 alone (owner, 2026-12-22): the shared local daemon goes past the cap by its size.
+    assert sizes.pop("0053-ragon-implicit-daemon.patch") <= 5_216
     # 0056 tells ragon-rs/src/turn_trace.rs when a traced turn starts and ends (1,337 bytes).
     assert sizes.pop("0056-turn-trace.patch") <= 1_337
-    assert sum(sizes.values()) - sign_in_growth < 132_500
+    # 0054 keeps a cloud attempt's number when an earlier attempt has no patch.
+    assert sizes.pop("0054-cloud-attempt-numbers.patch") <= 2_290
+    # 0057 (a continued chat keeps its place in the list, 4,074 bytes; owner, 2026-12-22)
+    # has its own allowance, so it gives the rest of the series no extra room.
+    assert sizes.pop("0057-fork-in-thread-list.patch") <= 4_074
+    # Tracker #389: 0058 withholds the managed network proxy from every command started while
+    # air-gapped (shell snapshot, sandbox transform, Linux helper, Windows elevated sandbox and
+    # `codex sandbox`). Its allowance is its own size and gives the rest no extra room.
+    assert sizes.pop("0058-airgapped-managed-network.patch") <= 10_001
+    assert sum(sizes.values()) - sign_in_growth - log_growth < 132_500
 
 
 # A Rust source naming a file by include_str!, include_bytes! or CARGO_MANIFEST_DIR plus a path.
