@@ -616,6 +616,10 @@ def test_the_patches_stay_small():
     # 0057 (a continued chat keeps its place in the list, 4,074 bytes; owner, 2026-12-22)
     # has its own allowance, so it gives the rest of the series no extra room.
     assert sizes.pop("0057-fork-in-thread-list.patch") <= 4_074
+    # Tracker #389: 0058 withholds the managed network proxy from every command started while
+    # air-gapped (shell snapshot, sandbox transform, Linux helper, Windows elevated sandbox and
+    # `codex sandbox`). Its allowance is its own size and gives the rest no extra room.
+    assert sizes.pop("0058-airgapped-managed-network.patch") <= 10_175
     assert sum(sizes.values()) - sign_in_growth - log_growth < 132_500
 
 
