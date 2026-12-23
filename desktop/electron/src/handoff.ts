@@ -332,7 +332,7 @@ async function checkIgnored(root: string, existing: string, transfer: Transfer):
  * Take out of the checkout and its index what the import wrote, and nothing else. `head` is the commit
  * the import reached, `stash` the changes it applied on top, `previous` the commit it started from.
  * A file the import did not write keeps its saved content and its staged content, each as it is. Throws
- * before the first change when a file it did write, or one it removed, was changed here since.
+ * before the first change when a file it did write, or one it removed, was changed or deleted here since.
  */
 async function takeBack(root: string, temp: string, head: string, stash: string | null, previous: string): Promise<void> {
   const withIndex = (file: string) => (...args: string[]) => git(root, args, undefined, 60_000, { GIT_INDEX_FILE: path.join(temp, file) });
@@ -345,21 +345,31 @@ async function takeBack(root: string, temp: string, head: string, stash: string 
 
   const imported = new Set([...await names(previous, files), ...await names(previous, staged)]);
   if ((await names("--cached", staged)).some((name) => imported.has(name))) throw new Error("A handed-off file was staged since.");
-  // Git would write over an ignored file without a word.
+  // Git goes from one tree to the other as it switches branches: it refuses before it writes when a file
+  // it has to change is not what the import wrote. The files are compared by content, in an index that
+  // holds no file times: a save in the second of the import can have the time and the size of the import's.
+  const checkout = withIndex("checkout");
+  await checkout("read-tree", files);
+  const kept = await names("--diff-filter=d", previous, files);
+  if (kept.length) {
+    await git(root, ["add", "--refresh", "--pathspec-from-file=-", "--pathspec-file-nul"], kept.join("\0"), 60_000,
+      { GIT_INDEX_FILE: path.join(temp, "checkout"), GIT_LITERAL_PATHSPECS: "1" });
+  }
+  // Two states Git passes over without a word: it makes a deleted file again, and it writes over an ignored one.
+  const lstat = (name: string) => fs.lstat(path.join(root, name)).catch(() => null);
+  for (const name of kept) {
+    for (let at = name; at !== "."; at = path.posix.dirname(at)) {
+      const found = await lstat(at);
+      if (!found || (at !== name && !found.isDirectory())) throw new Error("A handed-off file was deleted since.");
+    }
+  }
   for (const name of await names("--diff-filter=A", files, previous)) {
     for (let at = name; at !== "."; at = path.posix.dirname(at)) {
-      const found = await fs.lstat(path.join(root, at)).catch(() => null);
+      const found = await lstat(at);
       if (found && (at === name || !found.isDirectory())) throw new Error("A file the handoff removed is there again.");
     }
   }
 
-  // Git goes from one tree to the other as it switches branches: what is the same in both stays as it
-  // is, and it refuses before it writes when a file it has to change is not what the import wrote.
-  const index = path.resolve(root, (await git(root, ["rev-parse", "--git-path", "index"])).trim());
-  await fs.copyFile(index, path.join(temp, "checkout")); // for the file times it knows
-  const checkout = withIndex("checkout");
-  await checkout("read-tree", "--reset", files);
-  await checkout("update-index", "-q", "--refresh").catch(() => undefined);
   await checkout("read-tree", "-m", "-u", files, previous);
   await git(root, ["read-tree", "-m", "-i", staged, previous]);
   await git(root, ["update-index", "-q", "--refresh"]).catch(() => undefined);
