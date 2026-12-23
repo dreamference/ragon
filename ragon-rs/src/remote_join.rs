@@ -1764,9 +1764,7 @@ pub fn choose(adverts: &[Advert], named: Option<&str>, remembered: Option<&Node>
             .to_string());
     }
     if let Some(name) = named {
-        return adverts
-            .iter()
-            .find(|advert| crate::node::matches(advert, name))
+        return crate::node::the_one(adverts, name)?
             .cloned()
             .ok_or_else(|| format!("No node named {name} answered on this network."));
     }
@@ -1775,7 +1773,9 @@ pub fn choose(adverts: &[Advert], named: Option<&str>, remembered: Option<&Node>
     {
         return Ok(advert.clone());
     }
-    if let [only] = adverts {
+    // Remote access enters at the primary (FRONTDOOR R16): a node is taken only when named.
+    let adverts = crate::node::primaries(adverts);
+    if let [only] = adverts.as_slice() {
         return Ok(only.clone());
     }
     let main: Vec<&Advert> = adverts.iter().filter(|advert| advert.main).collect();
@@ -3352,7 +3352,7 @@ mod tests {
             proto: 1,
             state: "ready".into(),
             main,
-            advisor: false,
+            ..Advert::default()
         }
     }
 
@@ -3368,6 +3368,14 @@ mod tests {
         assert_eq!(choose(&two, None, Some(&remembered)).unwrap().node.name, "gx10");
         let speech = [one.clone(), advert("bbbb2222", "speech", false)];
         assert_eq!(choose(&speech, None, None).unwrap().node.name, "gx10", "one coding node among several");
+        // A node of the primary's cluster is taken only when it is named.
+        let cluster = [
+            Advert { cluster: "office".into(), ..one.clone() },
+            Advert { behind: true, ..advert("cccc3333", "spark", true) },
+        ];
+        assert_eq!(choose(&cluster, None, None).unwrap().node.name, "gx10");
+        assert_eq!(choose(&cluster, Some("office"), None).unwrap().node.name, "gx10");
+        assert_eq!(choose(&cluster, Some("spark"), None).unwrap().node.name, "spark");
     }
 
     #[test]
