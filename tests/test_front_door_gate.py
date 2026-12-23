@@ -481,7 +481,7 @@ def routed(front):
 
 
 def test_each_finished_request_writes_one_line_and_nothing_it_said(machines):
-    front, a, b = machines
+    front, *_ = machines
     mark = "MARKER7f3c"
 
     def says_it(call, body):
