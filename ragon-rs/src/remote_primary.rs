@@ -539,18 +539,16 @@ fn code(
         )))
         .map_err(|err| format!("Could not listen on enrolment port {}: {err}", super::ENROL_PORT))?;
     let code = enrol_server::new_code();
+    let (tls, pin) = enrol_server::new_tls()?;
     let deadline = tokio::time::Instant::now() + enrol_server::CODE_LIFETIME;
-    println!(
-        "Code: {} {} (valid for ten minutes, for one client on this LAN).",
-        &code[..4],
-        &code[4..]
-    );
-    println!("On the client: ragon node remote join --code {code}");
+    println!("Code: {code}.{pin} (valid for ten minutes, for one client on this LAN).");
+    println!("On the client: ragon node remote join --code {code}.{pin}");
     std::io::Write::flush(&mut std::io::stdout()).map_err(|error| error.to_string())?;
     enrol_server::serve(
         &runtime,
         listener,
         &code,
+        tls,
         deadline,
         profiles_allow_enrolment,
         |client| {

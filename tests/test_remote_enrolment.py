@@ -3,9 +3,13 @@
 The listener binds an ephemeral loopback port of the test's own; nothing else is reached.
 """
 
+import base64
 import datetime
+import hashlib
+import http.client
 import json
 import socket
+import ssl
 import subprocess
 import threading
 import time
@@ -32,10 +36,14 @@ def _free_port():
 
 
 class _Listener:
-    def __init__(self, make_bundle=lambda client: {"setup_key": "K"}):
+    def __init__(self, make_bundle=lambda client: {"setup_key": "K"}, *, minutes=1):
         self.port = _free_port()
         self.minted = []
         self.result = {}
+        tls, self.pin = RemoteEnrolment.pairing_tls()
+        self.client_tls = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        self.client_tls.check_hostname = False
+        self.client_tls.verify_mode = ssl.CERT_NONE
 
         def mint(client):
             self.minted.append(client)
@@ -44,7 +52,7 @@ class _Listener:
         self.thread = threading.Thread(
             target=lambda: self.result.update(
                 outcome=RemoteEnrolment.serve(
-                    CODE, mint, port=self.port, minutes=1, host="127.0.0.1"
+                    CODE, mint, port=self.port, minutes=minutes, host="127.0.0.1", tls=tls
                 )
             )
         )
@@ -58,14 +66,14 @@ class _Listener:
 
     def raw(self, head, body=b"", path="/ragon/enrol", timeout=5):
         """One request with headers exactly as given; returns (status, parsed JSON)."""
-        with socket.create_connection(("127.0.0.1", self.port), timeout=timeout) as sock:
+        with (
+            socket.create_connection(("127.0.0.1", self.port), timeout=timeout) as raw,
+            self.client_tls.wrap_socket(raw) as sock,
+        ):
             sock.sendall(f"POST {path} HTTP/1.1\r\nHost: x\r\n{head}\r\n".encode() + body)
-            sock.shutdown(socket.SHUT_WR)
-            data = b""
-            while chunk := sock.recv(65536):
-                data += chunk
-        status = int(data.split(b" ", 2)[1])
-        return status, json.loads(data.split(b"\r\n\r\n", 1)[1] or b"{}")
+            response = http.client.HTTPResponse(sock)
+            response.begin()
+            return response.status, json.loads(response.read())
 
     def post(self, request, **kwargs):
         body = json.dumps(request).encode()
@@ -84,6 +92,34 @@ class _Listener:
         self.thread.join(10)
         assert not self.thread.is_alive()
         return self.result["outcome"]
+
+
+def test_protected_pairing_uses_tls_and_issues_the_served_certificate_pin():
+    listener = _Listener(minutes=0.1)
+    body = json.dumps(_good()).encode()
+    plain = http.client.HTTPConnection("127.0.0.1", listener.port, timeout=2)
+    try:
+        with pytest.raises((OSError, http.client.RemoteDisconnected)):
+            plain.request("POST", "/ragon/enrol", body=body)
+            plain.getresponse()
+    finally:
+        plain.close()
+
+    # The fixture verifies the pin from the generated code before sending the proof.
+    client = http.client.HTTPSConnection(
+        "127.0.0.1", listener.port, timeout=2, context=listener.client_tls
+    )
+    try:
+        client.connect()
+        assert client.sock.version() == "TLSv1.3"
+        digest = hashlib.sha256(client.sock.getpeercert(binary_form=True)).digest()
+        assert listener.pin == base64.urlsafe_b64encode(digest).decode().rstrip("=")
+        client.request("POST", "/ragon/enrol", body=body)
+        assert client.getresponse().status == 200
+    finally:
+        client.close()
+    assert listener.finish() == "enrolled:laptop"
+    assert listener.minted == ["laptop"]
 
 
 # -- the answer
@@ -254,10 +290,13 @@ def test_a_client_that_connects_and_says_nothing_cannot_hold_the_listener(monkey
 
 
 def test_an_unused_code_expires(monkeypatch):
+    tls, _ = RemoteEnrolment.pairing_tls()
     clock = iter([0.0, 0.0, 61.0, 61.0, 61.0])
     monkeypatch.setattr(module.time, "monotonic", lambda: next(clock))
     assert (
-        RemoteEnrolment.serve(CODE, lambda c: {}, port=_free_port(), minutes=1, host="127.0.0.1")
+        RemoteEnrolment.serve(
+            CODE, lambda c: {}, port=_free_port(), minutes=1, host="127.0.0.1", tls=tls
+        )
         == "expired"
     )
 

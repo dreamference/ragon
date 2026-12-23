@@ -992,10 +992,13 @@ def _free_port():
 
 def _post(port, body):
     request = urllib.request.Request(
-        f"http://127.0.0.1:{port}/ragon/enrol", data=json.dumps(body).encode(), method="POST"
+        f"https://127.0.0.1:{port}/ragon/enrol", data=json.dumps(body).encode(), method="POST"
     )
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
     try:
-        with urllib.request.urlopen(request, timeout=5) as response:
+        with urllib.request.urlopen(request, timeout=5, context=context) as response:
             return response.status, json.loads(response.read())
     except urllib.error.HTTPError as error:
         return error.code, json.loads(error.read())
@@ -1003,6 +1006,7 @@ def _post(port, body):
 
 def test_the_listener_serves_one_client_then_stops():
     port = _free_port()
+    tls, _ = RemoteEnrolment.pairing_tls()
     outcome = {}
     thread = threading.Thread(
         target=lambda: outcome.update(
@@ -1012,6 +1016,7 @@ def test_the_listener_serves_one_client_then_stops():
                 port=port,
                 minutes=1,
                 host="127.0.0.1",
+                tls=tls,
             )
         )
     )
@@ -1037,6 +1042,7 @@ def test_the_listener_serves_one_client_then_stops():
 
 def test_ten_wrong_proofs_withdraw_the_code():
     port = _free_port()
+    tls, _ = RemoteEnrolment.pairing_tls()
     outcome = {}
     thread = threading.Thread(
         target=lambda: outcome.update(
@@ -1046,6 +1052,7 @@ def test_ten_wrong_proofs_withdraw_the_code():
                 port=port,
                 minutes=1,
                 host="127.0.0.1",
+                tls=tls,
             )
         )
     )
@@ -3029,7 +3036,7 @@ def _code_ready(monkeypatch, outcome):
     _set_up()
     monkeypatch.setattr(RemoteAccess, "_node_id", classmethod(lambda cls: NODE_ID))
 
-    def serve(cls, code, mint):
+    def serve(cls, code, mint, *, tls):
         if isinstance(outcome, BaseException):
             raise outcome
         return outcome

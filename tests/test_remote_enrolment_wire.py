@@ -1,4 +1,4 @@
-"""Enrolment over real HTTP with real certificates, and the answer the Rust client verifies (audit row 136).
+"""Enrolment over real HTTPS with real certificates, and the answer the Rust client verifies (audit row 136).
 
 The client side here is plain `urllib` and `hmac` with the label strings written out as the Rust
 client documents them (`ragon-rs/src/remote_join.rs`), not the class under test's own `client_proof`.
@@ -15,6 +15,7 @@ import json
 import os
 import shutil
 import socket
+import ssl
 import threading
 import time
 import urllib.error
@@ -45,10 +46,13 @@ def _hmac(code: str, message: str) -> str:
 
 def _post_when_listening(request: urllib.request.Request) -> dict:
     """Send the request, retrying while the server's own thread has not bound its port yet."""
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
     deadline = time.monotonic() + 10
     while True:
         try:
-            with urllib.request.urlopen(request, timeout=30) as reply:
+            with urllib.request.urlopen(request, timeout=30, context=context) as reply:
                 return json.loads(reply.read())
         except urllib.error.URLError as error:
             if not isinstance(error.reason, ConnectionRefusedError) or time.monotonic() > deadline:
@@ -56,7 +60,7 @@ def _post_when_listening(request: urllib.request.Request) -> dict:
             time.sleep(0.05)
 
 
-def _answer_over_http(monkeypatch) -> dict:
+def _answer_over_https(monkeypatch) -> dict:
     monkeypatch.setattr(socket, "gethostname", lambda: "member-node")  # the bundle's `name`
     RemoteSettings.write(
         {
@@ -76,6 +80,7 @@ def _answer_over_http(monkeypatch) -> dict:
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
+    tls, _ = RemoteEnrolment.pairing_tls()
     outcome = {}
     server = threading.Thread(
         target=lambda: outcome.update(
@@ -85,13 +90,14 @@ def _answer_over_http(monkeypatch) -> dict:
                 port=port,
                 minutes=1,
                 host="127.0.0.1",
+                tls=tls,
             )
         )
     )
     server.start()
     try:
         request = urllib.request.Request(
-            f"http://127.0.0.1:{port}/ragon/enrol",
+            f"https://127.0.0.1:{port}/ragon/enrol",
             data=json.dumps(
                 {
                     "nonce": NONCE,
@@ -108,10 +114,10 @@ def _answer_over_http(monkeypatch) -> dict:
     return answer
 
 
-def test_the_enrolment_answer_over_http_proves_the_code_and_is_the_vector_rust_verifies(
+def test_the_enrolment_answer_over_https_proves_the_code_and_is_the_vector_rust_verifies(
     monkeypatch,
 ):
-    answer = _answer_over_http(monkeypatch)
+    answer = _answer_over_https(monkeypatch)
     # The proof, computed here from the documented label, not by `server_mac`.
     assert answer["mac"] == _hmac(CODE, "ragon-enrol-server|" + NONCE + "|" + answer["bundle"])
     bundle = json.loads(answer["bundle"])
