@@ -77,10 +77,17 @@ test("the manifest names the extension and its floor", () => {
 test("the manifest declares the view and the command that activation registers", () => {
   const views = Object.values(manifest.contributes.views).flat() as { id: string; type: string }[];
   expect(views).toEqual([expect.objectContaining({ id: VIEW_ID, type: "webview" })]);
-  expect(manifest.contributes.commands.map((c: { command: string }) => c.command)).toEqual([OPEN_TAB_COMMAND, OPEN_DIFF_COMMAND, UNDO_TURN_COMMAND]);
+  expect(manifest.contributes.commands.map((c: { command: string }) => c.command)).toEqual([
+    OPEN_TAB_COMMAND, OPEN_DIFF_COMMAND, UNDO_TURN_COMMAND, ACCEPT_DIFF_COMMAND, DECLINE_DIFF_COMMAND,
+  ]);
   expect(manifest.contributes.menus.commandPalette).toEqual([
     { command: OPEN_DIFF_COMMAND, when: "ragon.nativeDiffs" },
     { command: UNDO_TURN_COMMAND, when: "ragon.nativeDiffs" },
+    { command: ACCEPT_DIFF_COMMAND, when: "ragon.nativeDiffs && ragon.approvalPending" },
+    { command: DECLINE_DIFF_COMMAND, when: "ragon.nativeDiffs && ragon.approvalPending" },
+  ]);
+  expect(manifest.contributes.menus["editor/title"].map((c: { command: string }) => c.command)).toEqual([
+    ACCEPT_DIFF_COMMAND, DECLINE_DIFF_COMMAND,
   ]);
 });
 
