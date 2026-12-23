@@ -55,10 +55,13 @@ not a path, so a group never works in one of your own folders.
 Telegram, Discord and WeCom groups cannot have a folder: those companies' servers read the messages,
 and Ragon sends no code there. Use the app for repository work.
 
-- The group sees the answer. It is not offered files.
-- Ragon declines a task's approval requests. Use a direct conversation for work that needs one.
-- Changing or clearing the folder starts a new conversation. The checkout and its files stay on the
-  node.
+- The group sees the answer and what the task changed. It is not offered files.
+- When a task needs approval, the owner or a named member answers in the group. An approved command
+  runs on your node, so name only people you trust with that. Only the owner can approve network
+  access or more permissions. Anyone else gets one line saying who can approve.
+- A request about anything outside the folder is declined without asking.
+- Changing or clearing the folder starts a new conversation and closes open requests. The checkout and
+  its files stay on the node.
 
 ## Read what happened in a group
 
@@ -72,6 +75,6 @@ ragon chat <messenger> group log <group> [count]
 ```
 
 `history` shows the messages and answers. `log` shows your changes to the group and what Ragon
-refused: a message or a stop from someone you have not named, and an approval request from a group
-task. Both show the newest 50 lines, or up to 1,000 with a count. A flood of messages from people you
-have not named is counted once an hour instead of recorded line by line.
+refused: a message, a stop or an approval from someone who may not, and a request of a task that was
+declined without asking. Both show the newest 50 lines, or up to 1,000 with a count. A flood of
+messages from people you have not named is counted once an hour instead of recorded line by line.
