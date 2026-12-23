@@ -189,20 +189,18 @@ Running and steering sessions on your nodes from another computer is coming; see
 [Sessions on other nodes](remote-sessions.md).
 
 **Voice in shared remote sessions** is off until you name a realtime provider that runs on the
-primary itself. Set both values in your own configuration file on the primary,
-`~/.config/dreamference/config.toml`:
+primary itself. It needs two settings on the primary. Turn on
+[the `remote_sessions` switch](remote-sessions.md#what-the-remote_sessions-switch-covers), and name the
+provider's port in your own configuration file, `~/.config/dreamference/config.toml`:
 
 ```toml
-[features]
-remote_sessions = true
-
 [remote_sessions]
 realtime_port = 8166
 ```
 
 `realtime_port` is the port on which the provider listens on `127.0.0.1` (8166 is only an example;
 Ragon does not start a provider). The same setting in a project's `dreamference.toml` or on a secondary
-node has no effect. The port is read when the server starts, so after a change run
+node has no effect. The switch and the port are read when the server starts, so after a change run
 `ragon server stop` and then `ragon server start` on the primary. This also restarts the shared session
 server, which ends the sessions it holds. A value that is not a port number (1 to 65535, without
 quotes) leaves voice off; `ragon server start` then prints a line with the wrong value, and the client
@@ -277,13 +275,10 @@ ragon cloud list
 ragon apply <task_id>
 ```
 
-To run several attempts of a cloud task or to include uncommitted changes, enable the default-off switch in
-`~/.local/state/dreamference/model-gate/config.toml` on the primary:
-
-```toml
-[features]
-remote_sessions = true
-```
+To run several attempts of a cloud task or to include uncommitted changes, turn on
+[the `remote_sessions` switch](remote-sessions.md#what-the-remote_sessions-switch-covers) on the
+primary. While it is off, a task with uncommitted changes is refused with a message that says so; it
+never starts without them.
 
 `ragon cloud exec --attempts 2` runs the task twice, up to four times. `ragon cloud` opens the task
 list; in a task with several attempts, Tab and Shift+Tab move between them. While the switch is off,
