@@ -503,7 +503,7 @@ pub fn desktop_app_asset<'a>(names: impl IntoIterator<Item = &'a str>, os: &str,
 }
 
 /// Runs a tool and fails with its last line of output when it fails.
-fn run_tool(program: &str, args: &[&OsStr]) -> anyhow::Result<()> {
+pub(crate) fn run_tool(program: &str, args: &[&OsStr]) -> anyhow::Result<()> {
     let output = std::process::Command::new(program)
         .args(args)
         .output()
@@ -623,7 +623,7 @@ pub fn install_app_from_deb(
 
 /// Runs a checked NSIS installer silently (`/S`: for this user, no administrator, no window, the
 /// app not started), as install.ps1 does.
-fn install_app_from_setup(setup: &Path) -> anyhow::Result<()> {
+pub(crate) fn install_app_from_setup(setup: &Path) -> anyhow::Result<()> {
     let status = std::process::Command::new(setup)
         .arg("/S")
         .status()

@@ -494,6 +494,12 @@
 /desktop/ui/src/DeskView.tsx                    @dreamference/desktop
 /desktop/ui/src/desk.ts                         @dreamference/desktop
 /desktop/ui/src/desk.test.ts                    @dreamference/desktop
+/desktop/ui/src/desk-approvals.ts               @dreamference/desktop
+/desktop/ui/src/desk-approvals.test.ts          @dreamference/desktop
+/desktop/ui/src/desk-undo.ts                    @dreamference/desktop
+/desktop/ui/src/desk-undo.test.ts               @dreamference/desktop
+/desktop/electron/src/desk-undo.ts              @dreamference/desktop
+/desktop/electron/src/desk-undo.test.ts         @dreamference/desktop
 /dreamference/chat/desktop_installer.py         @dreamference/desktop
 /dreamference/chat/desktop_protocol_types.py    @dreamference/desktop
 /desktop/ui/src/protocol/v2/RagonSignInMode.ts @dreamference/desktop
@@ -926,6 +932,7 @@
 /tests/test_signin_area_addresses.py             @dreamference/quality
 /ragon-rs/src/signin_area_tests.rs               @dreamference/quality
 /ide/                                            @dreamference/desktop
+/ide/vscode/src/approvals.ts                     @dreamference/desktop
 /ide/vscode/src/diff-patch.ts                    @dreamference/desktop
 /ide/vscode/src/diff.ts                          @dreamference/desktop
 /scripts/jetbrains_offline_install.py            @dreamference/desktop
@@ -1101,10 +1108,15 @@
 /desktop/electron/e2e/real-app-init.e2e.ts       @dreamference/desktop
 /desktop/electron/e2e/real-app-delete.e2e.ts @dreamference/desktop
 /desktop/electron/e2e/real-app-side-chat.e2e.ts @dreamference/desktop
+/desktop/electron/e2e/real-app-queue-goal.e2e.ts @dreamference/desktop
+/desktop/electron/e2e/admin-primary.py           @dreamference/desktop
 /.github/workflows/tracker-reference.yml        @dreamference/release
 /tests/test_tracker_reference_workflow.py       @dreamference/release
 /tests/test_cloud_sandbox_linux_ready.py         @dreamference/quality
 /tests/test_accounts_page_browser.py  @dreamference/nodes @dreamference/security
+/tests/admin_signin_driver.js @dreamference/nodes @dreamference/security
+/tests/test_admin_signin_page_browser.py @dreamference/nodes @dreamference/security
+/tests/test_web_user_service.py  @dreamference/quality
 /tests/accounts_page_driver.js  @dreamference/nodes @dreamference/security
 /tests/test_accounts_signin_browser.py  @dreamference/nodes @dreamference/security
 /tests/test_admin_support_bundle_browser.py  @dreamference/quality

@@ -161,8 +161,18 @@ pub fn session_address(gate: &str) -> Result<String, String> {
 /// (`<name>.local` for a node found by address, as `auth::https_gate_for` does), which its
 /// certificate covers; None when the node has no such name.
 pub fn node_address(node: &ragon_node_locator::Node) -> Option<String> {
-    let gate = crate::auth::https_gate_for(&node.model_url(), &node.name)?;
-    session_address(&gate).ok()
+    session_address(&node_gate(node)?).ok()
+}
+
+/// A node's HTTPS gate, by the name its certificate covers.
+fn node_gate(node: &ragon_node_locator::Node) -> Option<String> {
+    crate::auth::https_gate_for(&node.model_url(), &node.name)
+}
+
+/// The HTTPS gate of the primary with this id, found as a bare `--remote` finds it. It blocks for
+/// the length of an mDNS browse when the primary is not the remembered node.
+pub(crate) fn primary_gate(id: &str) -> Option<String> {
+    node_gate(&find_primary(id)?)
 }
 
 /// Where a bare `--remote` goes.

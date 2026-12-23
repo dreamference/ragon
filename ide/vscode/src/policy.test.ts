@@ -62,10 +62,10 @@ const sent = (answer: FromPanel): Record<string, unknown> => {
 };
 
 describe("the extension's policy", () => {
-  it("is the file ragon web compiles in: 74 allowed requests, never fs/writeFile or account/login/start", () => {
+  it("is the file ragon web compiles in: 75 allowed requests, never fs/writeFile or account/login/start", () => {
     const file = readJson("policy.json") as { allowedRequests: string[]; droppedThreadFields: string[] };
     expect([...POLICY.allowedRequests].sort()).toEqual([...file.allowedRequests].sort());
-    expect(POLICY.allowedRequests.size).toBe(74);
+    expect(POLICY.allowedRequests.size).toBe(75);
     expect(POLICY.allowedRequests.has("fs/writeFile")).toBe(false);
     expect(POLICY.allowedRequests.has("account/login/start")).toBe(false);
     expect([...POLICY.droppedThreadFields]).toEqual(file.droppedThreadFields);

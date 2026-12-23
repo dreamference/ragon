@@ -66,6 +66,7 @@ import { Nodes, statusText } from "./nodes";
 import { RemoteAwake, watchExternalPower } from "./remote-awake";
 import { SshConnections } from "./ssh-connections";
 import { createCloudTask, listCloudEnvironments, readCloudTask } from "./cloud-tasks";
+import { isWorkingFolder, listSnapshots, requireDeskWork, snapshotsForTask, undo as deskUndo } from "./desk-undo";
 import { docsAdd, docsReindex, docsRemove, docsStatus, locate, syncKnowledge } from "./docs";
 import { Tasks } from "./tasks";
 import { WindowHub, type WindowKind } from "./windows";
@@ -1339,6 +1340,25 @@ export function createMessageHandler({
         const { command, args } = openCommand(editor, dir, null);
         git.launch(command, args, dir);
         return null;
+      }
+      case "desk/undo-list":
+      case "desk/undo": {
+        // "Undo this change" / "Undo the whole task" (DESK_WORK §6.3): `ragon desk undo` in the folder, vetted in desk-undo.ts.
+        const ragon = findRagon(resourcesPath());
+        if (!ragon) throw new Error("ragon is not installed");
+        const home = codexHome();
+        await requireDeskWork(home);
+        const env = home ? { ...process.env, CODEX_HOME: home } : process.env;
+        const window = String(own.webContents.id);
+        const thread = hub.shown(window);
+        const folder = thread ? server.threadFolder(thread) : undefined;
+        if (!thread || hub.owner(thread) !== window || !folder || !await isWorkingFolder([folder], message.dir)) {
+          throw new Error("Undo works only in the task folder of this window's composer");
+        }
+        const userHome = app.getPath("home");
+        if (message.type === "desk/undo-list") return snapshotsForTask(await listSnapshots(ragon, folder, userHome, env), thread);
+        if (message.target !== "task" && message.target !== "change") throw new Error("unknown undo request");
+        return deskUndo(ragon, folder, thread, message.target, userHome, env);
       }
       case "docs/open": {
         // A citation of the user's documents: the id goes to `ragon docs locate`, the file it names to the system.

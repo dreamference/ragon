@@ -87,6 +87,21 @@ SHA-256 checksum; only a file that Hugging Face does not carry, or whose checksu
 from your DGX Spark. If two machines are provisioned in one command and the download keeps failing on
 the second, it takes the files from the first over their own network. The default is `--model-source copy`.
 
+## Pairing by request
+
+A second node can also ask for the pairing itself, so nobody types its password on the first one.
+This is off by default: set `node_pairing_v2 = true` under `[features]` in
+`~/.config/dreamference/config.toml` on both nodes.
+
+1. On the new node, run `ragon-admin node request` and choose the primary. It shows a code and waits
+   for ten minutes at most.
+2. On the primary, signed in with `ragon login` as an admin, run `ragon-admin node approve`. It lists
+   each waiting request: its ID, the node and the code.
+3. Compare the code on both nodes. If they are the same, run `ragon-admin node approve <request ID>`.
+
+`node approve` renews an expired sign-in by itself. If it says that another `ragon` holds
+`auth.json.lock`, run it again in a moment; a lock left by a crash is cleared after 30 seconds.
+
 ## Restarting a hung node
 
 If a node stops answering, `ragon-admin node power-cycle <node>` switches its smart plug off and on
