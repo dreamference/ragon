@@ -1,0 +1,112 @@
+"""A paired node's own ports accept only its primary (specs/DREAMFERENCE_FRONTDOOR.md R35, R36, R58).
+
+A node is paired when it follows a primary and holds the cluster certificate that pairing gives it.
+From then on the primary reaches its model over mutual TLS on the link port, and the public model
+port and the search service serve this machine alone. A node that was paired before 0.9.12 has no
+certificate and stays as it is until it gets one (R57). So do a single box and a primary.
+
+The gate reads the same two facts at every request (`ModelGateService.primary_only`), so its port
+closes without a restart. The search service has no such check: it moves to loopback.
+"""
+
+import sys
+from typing import Final
+
+from dreamference.node.cluster_tls import NODE_FILE, TRUST_FILE, ClusterTls
+
+# In the node's settings from the moment its ports closed until they opened again.
+CLOSED: Final[str] = "ports_closed"
+MODEL_PORT: Final[str] = "model port"
+WITH_SEARCH: Final[str] = "model port and its web search (port {search})"
+NOTICE: Final[str] = (
+    "🔒 This machine is a node of the cluster of {primary} now. Its {ports} accept only this "
+    "machine and the primary; other machines use {primary}.\n"
+)
+OPEN_AGAIN: Final[str] = (
+    "🔓 This machine is not a node of a cluster any more. Its {ports} accept other machines again, "
+    "as this machine's own settings say.\n"
+)
+SEARCH_LEFT_OPEN: Final[str] = (
+    "⚠️  The web search of this node may still be open to the network: {error}. "
+    "Run `ragon-admin searxng start` here.\n"
+)
+SEARCH_LEFT_CLOSED: Final[str] = (
+    "⚠️  The web search of this machine may still accept only this machine: {error}. "
+    "Run `ragon-admin searxng start` here.\n"
+)
+
+
+class NodePrimaryOnly:
+    """Tells whether this machine is a paired node, and closes and opens its ports."""
+
+    @classmethod
+    def on(cls) -> bool:
+        """Whether this machine follows a primary and holds the certificate of its cluster."""
+        from dreamference.node.node_settings import NodeSettings
+
+        folder = ClusterTls.directory()
+        return NodeSettings.pinned_primary() is not None and all(
+            (folder / name).is_file() for name in (NODE_FILE, TRUST_FILE)
+        )
+
+    @classmethod
+    def apply(cls) -> None:
+        """Closes the ports of a machine that became a paired node, opens those of one that was.
+
+        It says once what changed, and does nothing on any other machine. Safe to repeat: a
+        renewed certificate changes nothing. A fault is said and never raised, because the pairing
+        or its end stands without this step; the next call tries again.
+        """
+        from dreamference.node.node_settings import NodeSettings
+
+        on, closed = cls.on(), NodeSettings.read_value(CLOSED) is True
+        if not on and not closed:
+            return
+        from dreamference.vllm_server.model_gate import GATE_DIR, ModelGate
+
+        search, moved, fault = False, False, None
+        try:
+            if GATE_DIR.is_dir():
+                ModelGate.write_node_info()
+            search, moved = cls._move_search()
+        except Exception as error:  # noqa: BLE001 - see above
+            fault = error
+        if moved or on != closed:
+            cls._tell(on=on, search=search)
+        if fault is not None:
+            left = SEARCH_LEFT_OPEN if on else SEARCH_LEFT_CLOSED
+            sys.stderr.write(left.format(error=fault))
+        if on != closed and (on or fault is None):
+            NodeSettings.write_value(CLOSED, True if on else None)
+
+    @staticmethod
+    def _tell(*, on: bool, search: bool) -> None:
+        from dreamference.chat.searxng_sidecar import SEARXNG_HOST_PORT
+        from dreamference.node.node_settings import LOOPBACK, NodeSettings
+
+        # A search that its own settings keep on this machine did not open.
+        search = search and (on or NodeSettings.search_bind_address() != LOOPBACK)
+        ports = WITH_SEARCH.format(search=SEARXNG_HOST_PORT) if search else MODEL_PORT
+        text = OPEN_AGAIN.format(ports=ports)
+        if on:
+            text = NOTICE.format(primary=NodeSettings.primary_name(), ports=ports)
+        sys.stderr.write(text if search else text.replace(" accept ", " accepts ", 1))
+
+    @staticmethod
+    def _move_search() -> tuple[bool, bool]:
+        """Publishes the search service where the settings now say.
+
+        Returns:
+            tuple[bool, bool]: Whether this machine has one, and whether it moved.
+        """
+        from dreamference.chat.searxng_sidecar import SearxngSidecar
+        from dreamference.node.node_advertiser import NodeAdvertiser
+        from dreamference.node.node_settings import NodeSettings
+
+        published = SearxngSidecar.published_address()
+        if published in ("", NodeSettings.search_bind_address()):
+            return bool(published), False
+        if not SearxngSidecar.start():
+            raise OSError("SearXNG did not start again")
+        NodeAdvertiser.on_searxng_started()
+        return True, True

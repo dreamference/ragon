@@ -82,6 +82,12 @@ class Engine:
                 self.end_headers()
                 self.wfile.write((answer or "").encode())
 
+            def do_POST(self):
+                asked = json.loads(self.rfile.read(int(self.headers["content-length"])))
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(f"generated for {asked['model']}".encode())
+
             def log_message(self, *_):
                 pass
 
@@ -398,6 +404,25 @@ def test_only_the_primary_gets_a_report_and_never_over_plain_http(rig, nodes):  
     public = _raw(rig.port, REPORT.replace(b"\r\n\r\n", b"\r\nconnection: close\r\n\r\n"))
     assert public and b"sessions_busy" not in public
     assert rig.fails(node_id=OTHER) == REFUSED  # this node is not the one that was asked for
+
+
+def test_a_node_that_serves_only_its_primary_still_works_for_it(rig):
+    follows = {"node_id": NODE, "secondary": True, "follows_name": "alpha"}
+    (rig.folder / "node.json").write_text(json.dumps(follows))
+    body = b'{"model": "m", "messages": []}'
+    ask = b"POST /v1/chat/completions HTTP/1.1\r\nhost: node\r\nconnection: close\r\n"
+    ask += b"content-type: application/json\r\ncontent-length: %d\r\n" % len(body)
+    # `x-ragon-peer`: a relay on the node passes on what another machine asked.
+    refused = _raw(rig.port, ask + b"x-ragon-peer: 192.0.2.9\r\n\r\n" + body)
+    assert b" 403 " in refused and b"primary_only" in refused and b"alpha" in refused
+    # A client that sends all before it reads gets the message too, not a reset connection.
+    large = b"x" * (8 << 20)
+    head = b"POST /v1/responses HTTP/1.1\r\nhost: node\r\nx-ragon-peer: 192.0.2.9\r\n"
+    head += b"content-length: %d\r\n\r\n" % len(large)
+    assert b"primary_only" in _raw(rig.port, head + large)
+    answer = _raw(rig.link, ask + b"\r\n" + body, ClusterTls.primary_client_context())
+    assert b" 200 " in answer and b"generated for m" in answer
+    assert b"sessions_busy" in _raw(rig.link, REPORT, ClusterTls.primary_client_context())
 
 
 def test_the_port_opens_with_the_pairing_and_closes_with_the_removal(unpaired):
