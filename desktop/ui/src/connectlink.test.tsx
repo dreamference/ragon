@@ -17,8 +17,8 @@ type Host = { alias: string; enabled: boolean; removed?: true; endpoint: { hostn
 const endpoint = { hostname: "box.example.invalid", user: "fixture", port: "22" };
 const emit = (channel: string, payload: unknown) => window.dispatchEvent(new MessageEvent("message", { data: { channel, payload } }));
 
-/** The desktop app's main process, opened with `target`; what the page sent it. */
-function desktop(target: object, hosts: Host[] = []): Sent[] {
+/** The desktop app's main process, opened with `target`; what the page sent it. `reviewer.on`: it has a local reviewer now. */
+function desktop(target: object, hosts: Host[] = [], reviewer = { on: false }): Sent[] {
   const sent: Sent[] = [];
   const all: Record<string, unknown> = {
     "thread/list": { data: [], nextCursor: null }, "permissionProfile/list": { data: [] }, "model/list": { data: [] }, "config/read": { config: {} },
@@ -29,7 +29,7 @@ function desktop(target: object, hosts: Host[] = []): Sent[] {
   window.electronBridge = {
     sendMessageFromView: async (message: Sent) => {
       sent.push(message);
-      if (message.type === "work/start") return { served_model: "test-model", started: true, ask_root: "/scratch/ask" };
+      if (message.type === "work/start") return { served_model: "test-model", started: true, ask_root: "/scratch/ask", approve_for_me: reviewer.on };
       if (message.type === "work/target") return target;
       if (message.type === "ssh/list") return hosts;
       if (message.type === "ssh/update") {
@@ -150,6 +150,34 @@ describe("the home screen's New tab button (tracker #972)", () => {
     await act(async () => host.querySelector<HTMLButtonElement>('.bar [aria-label="Review"]')!.click());
     await vi.waitFor(() => expect(host.querySelector(".tab-area .new-tab")).not.toBeNull());
     expect(host.querySelector(".bar .new-tab")).toBeNull();
+  });
+});
+
+describe("Approve for me (tracker #971)", () => {
+  it("falls back to Ask for approval when the local reviewer goes away, and stays there when it is back", async () => {
+    const reviewer = { on: true };
+    const sent = desktop({ cwd: null }, [], reviewer);
+    const chip = () => host.querySelector<HTMLButtonElement>(".permission-chip")!;
+    const row = (name: string) => [...host.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')].find((entry) => entry.textContent?.startsWith(name));
+    await act(async () => root.render(<App />));
+    await vi.waitFor(() => expect(button("Mode")).toBeDefined());
+    await press("Mode");
+    await act(async () => row("Work")!.click());
+    await act(async () => chip().click());
+    await vi.waitFor(() => expect(row("Approve for me")).toBeDefined());
+    await act(async () => row("Approve for me")!.click());
+    expect(chip().textContent).toBe("Approve for me");
+    reviewer.on = false;
+    await startAgain(sent);
+    await act(async () => chip().click());
+    expect(row("Approve for me")).toBeUndefined();
+    expect(row("Ask for approval")!.getAttribute("aria-checked")).toBe("true");
+    await act(async () => chip().click());
+    reviewer.on = true;
+    await startAgain(sent);
+    await act(async () => chip().click());
+    expect(row("Approve for me")!.getAttribute("aria-checked")).toBe("false");
+    expect(row("Ask for approval")!.getAttribute("aria-checked")).toBe("true");
   });
 });
 
