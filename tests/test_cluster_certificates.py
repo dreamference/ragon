@@ -461,8 +461,10 @@ def test_a_node_whose_clock_is_behind_accepts_the_authority_and_a_new_revocation
     )
     for behind, good in ((3600, True), (20 * 3600, True), (2 * 86400, False)):
         checked = subprocess.run(
-            ["openssl", "verify", "-x509_strict", "-crl_check", "-attime"]
-            + [str(int(time.time()) - behind), "-CAfile", str(trust), str(leaf)],
+            [
+                *("openssl", "verify", "-x509_strict", "-crl_check"),
+                *("-attime", str(int(time.time()) - behind), "-CAfile", str(trust), str(leaf)),
+            ],
             capture_output=True,
             text=True,
             check=False,

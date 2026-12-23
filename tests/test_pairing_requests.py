@@ -24,6 +24,7 @@ from dreamference.accounts.accounts_service import AccountsService
 from dreamference.accounts.accounts_store import ROLE_ADMIN, ROLE_USER, AccountsStore
 from dreamference.config import config_path_resolver
 from dreamference.config.config_path_resolver import ConfigPathResolver
+from dreamference.node.cluster_certificate_timer import ClusterCertificateTimer
 from dreamference.node.join_transport import (
     PAIRING_APPROVE_PATH,
     PAIRING_COMPLETE_PATH,
@@ -42,6 +43,12 @@ from dreamference.node.node_settings import ROLE_SINGLE, NodeSettings
 from dreamference.node.pairing_completion import PairingCompletion
 from dreamference.node.pairing_proof import PairingProof
 from dreamference.node.pairing_requests import GRANT_TTL_S, PairingRequests
+
+
+@pytest.fixture(autouse=True)
+def certificate_timer(monkeypatch):
+    """The daily renewal starts no systemd unit here; test_cluster_certificates.py proves it."""
+    monkeypatch.setattr(ClusterCertificateTimer, "install", classmethod(lambda cls: True))
 
 
 def test_pairing_requests_imports_without_accounts() -> None:
