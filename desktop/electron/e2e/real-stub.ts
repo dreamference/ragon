@@ -97,7 +97,7 @@ export function patchItem(callId: string, body: string[]): Record<string, unknow
   return { type: "custom_tool_call", call_id: callId, name: "apply_patch", input: ["*** Begin Patch", ...body, "*** End Patch", ""].join("\n") };
 }
 
-export async function startStub(answer: string | StubResponder, ownedBy = "ci", version?: string): Promise<Stub> {
+export async function startStub(answer: string | StubResponder, ownedBy = "ci", version?: string, model = "stub-model"): Promise<Stub> {
   const requests: Record<string, unknown>[] = [];
   const responder: StubResponder = typeof answer === "function" ? answer : () => answer;
   const versionRequests: string[] = [];
@@ -114,7 +114,7 @@ export async function startStub(answer: string | StubResponder, ownedBy = "ci", 
         res.end(body);
       } else if (req.method === "GET" && path === "/v1/models") {
         res.writeHead(200, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ object: "list", data: [{ id: "stub-model", object: "model", owned_by: ownedBy, max_model_len: 32768 }] }));
+        res.end(JSON.stringify({ object: "list", data: [{ id: model, object: "model", owned_by: ownedBy, max_model_len: 32768 }] }));
       } else if (req.method === "POST" && path === "/v1/responses") {
         let request: Record<string, unknown> = {};
         try {
