@@ -1,21 +1,21 @@
 # Advisor (preview)
 
 !!! warning "This release cannot set the advisor up yet"
-    `ragon-admin advisor setup` stops with "The Advisor engine is not part of this build yet." and changes nothing. There are no setup steps to follow until a later release includes the engine.
+    Setup needs the advisor's engine program, `ragon-glm53-pair`, and releases do not include it yet. Without it, `ragon-admin advisor setup` says that the Advisor is not available on this box and changes nothing. There are no setup steps to follow until a release includes the program.
 
 The advisor is a second, larger model that you can ask for advice when a task is stuck. It is planned to run on two nodes of your own, with one half of the model on each. It is a preview, and nothing about your sessions changes while no advisor exists.
 
 ## What it will need
 
 - Two DGX Spark-class nodes on the same network, [paired with each other](../nodes/connect.md).
-- Disk space on each node for its half of the model.
+- About 204 GB of free disk space on each node. Each node keeps all of the model's files, because every file holds parts of both halves.
 - A fast network link between the two nodes.
 
-While an advisor is loaded, it may use nearly all of each node's memory, and those two nodes serve the advisor only.
+While an advisor is set up, it may use nearly all of each node's memory, and those two nodes serve the advisor only.
 
 ## Ask for advice
 
-With no advisor node, `ragon advise` has nobody to ask. When there is one, you ask one question about the project in the current folder:
+Without an advisor set up, `ragon advise` has nobody to ask. When there is one, you ask one question about the project in the current folder:
 
 ```bash
 ragon advise "Why does this test still fail?"
