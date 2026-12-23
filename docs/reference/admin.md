@@ -1276,6 +1276,15 @@ Show the cluster's door: its name, port 443 and the old model port.
 | `--name` | (On the primary) give the cluster this name, for example office, and open the door. |
 | `--yes` | Never wait for a password. |
 
+#### `ragon-admin node upgrade`
+
+Settle what this machine is after an update, or take a node into the cluster.
+
+| Option | Description |
+|---|---|
+| `name` | (On the primary) a node paired before 0.9.12: from now on it accepts only this one. |
+| `--notice` | Only say what the update changed and what is left. |
+
 #### `ragon-admin node check`
 
 (On the primary) find the paired nodes, test those that are due, and show their state.

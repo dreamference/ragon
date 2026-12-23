@@ -1621,9 +1621,18 @@ if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
     # machine's own model server and never looks for another one on the network
     # (specs/DREAMFERENCE_RAGON_NODE.md §6.1, §9).
     admin node id > /dev/null || true
+    # A machine that was set up before: the one with the accounts is the primary, one that follows a
+    # primary works as before and opens no door (4), any other is a primary with no nodes (R56, R57).
+    upgraded=0 role=0
+    if [ "$existing_admin" = 1 ] && [ "${RAGON_JOINS_CLUSTER:-0}" != 1 ]; then
+        upgraded=1
+        admin node upgrade || role=$?
+    fi
     # The door: the web page, sign-in and the models at https://ragon.local (port 443, which only
     # root can open: a system socket, handed to a service of this user).
-    if [ "$NODE_ROOT" = 1 ]; then
+    if [ "$role" = 4 ]; then
+        step off "the cluster's door: not opened on this machine"
+    elif [ "$NODE_ROOT" = 1 ]; then
         say ""
         door=0 joins="${RAGON_JOINS_CLUSTER:-0}"
         admin node door --install --yes || door=$?
@@ -1922,6 +1931,7 @@ if [ "$ROLE" = "node" ]; then
         say "  🔌 Power: for the node to return after a power loss, set \"Restore on AC power loss\" / \"Power on after power failure\" in the PC's firmware; Ragon cannot set it."
     fi
     say ""
+    if [ "${upgraded:-0}" = 1 ]; then admin node upgrade --notice || true; fi
     if [ "$FAILED" = 1 ]; then
         say "⚠️  Not everything succeeded: the lines with ❌ say what to run. Log: $LOG"
     elif [ "$ADVERTISE" = 1 ]; then

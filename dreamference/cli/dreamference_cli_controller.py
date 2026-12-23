@@ -219,6 +219,7 @@ _ARG_SERVER: Final[str] = "server"
 _ARG_SERVE_JOB: Final[str] = "serve-job"
 _ARG_CERTIFICATES: Final[str] = "certificates"
 _ARG_DOOR: Final[str] = "door"
+_ARG_UPGRADE: Final[str] = "upgrade"
 _ARG_ADMIN_HOP: Final[str] = "admin-hop"
 _ARG_ADMIN_EXEC: Final[str] = "admin-exec"
 _ARG_SETUP: Final[str] = "setup"
@@ -3125,6 +3126,20 @@ class DreamferenceCLIController:
             help="(On the primary) give the cluster this name, for example office, and open the door",
         )
         node_door.add_argument("--yes", action="store_true", help="Never wait for a password")
+        node_upgrade = node_subparsers.add_parser(
+            _ARG_UPGRADE,
+            help="Settle what this machine is after an update, or take a node into the cluster",
+        )
+        node_upgrade.add_argument(
+            "name",
+            nargs="?",
+            help="(On the primary) a node paired before 0.9.12: from now on it accepts only this one",
+        )
+        node_upgrade.add_argument(
+            "--notice",
+            action="store_true",
+            help="Only say what the update changed and what is left",
+        )
         node_check = node_subparsers.add_parser(
             _ARG_CHECK,
             help="(On the primary) find the paired nodes, test those that are due, and show their state",
@@ -5913,6 +5928,10 @@ class DreamferenceCLIController:
                 if args.close_model_port:
                     sys.exit(ClusterDoorSetup.close_model_port())
                 sys.exit(ClusterDoorSetup.status())
+            if args.node_command == _ARG_UPGRADE:
+                from dreamference.node.cluster_upgrade import ClusterUpgrade
+
+                sys.exit(ClusterUpgrade.run(notice=args.notice, name=args.name))
             if args.node_command == _ARG_CHECK:
                 from dreamference.node.node_pool_check import NodePoolCheck
 

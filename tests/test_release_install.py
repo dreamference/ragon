@@ -373,6 +373,8 @@ echo "\$*" >> "\$HOME/admin.log"
 case ",\${FAKE_ADMIN_FAIL:-}," in *",\$1 \$2,"*) echo "ragon-admin \$1 \$2 failed"; exit 1;; esac
 [ "\$1 \$2" = "\${FAKE_ADMIN_HANGUP:-}" ] && kill -HUP \$PPID
 [ "\$1 \$2" = "node id" ] && echo 0123456789abcdef
+[ "\$*" = "node upgrade" ] && exit "\${FAKE_UPGRADE:-0}"
+[ "\$*" = "node upgrade --notice" ] && echo "what the update changed"
 [ -t 0 ] && echo "ragon-admin had a terminal on its standard input" >> "\$HOME/admin.log"
 exit 0
 ADMIN
@@ -1295,6 +1297,32 @@ def test_a_taken_cluster_name_is_asked_for_again_or_named_as_a_step(tmp_path, re
     result = run_install(left, server, gpu="NVIDIA GB10", env_extra=env, terminal_input="\n\n\n")
     assert result.returncode == 0, result.stdout + result.stderr
     assert "\u26aa the cluster's name: the machine this one joins has it" in result.stdout
+
+
+def test_an_update_settles_the_role_before_the_door_and_says_what_changed(tmp_path, release_server):
+    """FRONTDOOR R56, R57: only for a machine that was set up before; the notice comes last."""
+    server, env = release_server(node_release()), {"FAKE_GROUPS": "tester docker"}
+
+    def update(**extra):
+        (tmp_path / "admin.log").unlink(missing_ok=True)
+        result = run_install(tmp_path, server, gpu="NVIDIA GB10", env_extra={**env, **extra})
+        assert result.returncode == 0, result.stdout + result.stderr
+        asked = logged(tmp_path, "admin.log").splitlines()
+        return result.stdout, [line for line in asked if line.startswith(("node door", "node up"))]
+
+    said, asked = update()
+    assert asked == ["node door --install --yes"] and "what the update changed" not in said
+    said, asked = update()
+    assert asked == ["node upgrade", "node door --install --yes", "node upgrade --notice"]
+    summary = said.index("━━ Ragon")
+    assert summary < said.index("what the update changed") < said.index("🎉 Done")
+    # A machine that is no primary keeps working and opens no door.
+    said, asked = update(FAKE_UPGRADE="4")
+    assert asked == ["node upgrade", "node upgrade --notice"]
+    assert "⚪ the cluster's door: not opened on this machine" in said
+    # `node push` adds the machine to a cluster and settles its role itself.
+    said, asked = update(RAGON_JOINS_CLUSTER="1")
+    assert asked == ["node door --install --yes"] and "what the update changed" not in said
 
 
 @pytest.mark.parametrize("terminal", [None, "\n"])

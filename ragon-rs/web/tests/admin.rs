@@ -3064,7 +3064,7 @@ async fn rest_peer_info_answers_its_declared_fields_and_keeps_nulls() {
     let fields = json!({
         "node": N1, "name": "node-a", "user": "someone", "version": "0.0.0", "linger": null,
         "model_port": 8000, "model_probe_leaf": "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n",
-        "mem_available": null, "mem_total": 1024, "runner": null
+        "mem_available": null, "mem_total": 1024, "runner": null, "follows": null
     });
     *env.answer.lock().unwrap() = RunAnswer::Done {
         result: json!({ "ok": true, "summary": "described", "fields": fields.clone() }),
