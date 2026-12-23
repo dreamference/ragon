@@ -10,6 +10,10 @@
 #[allow(unused_extern_crates)]
 extern crate ragon_test_home_macros;
 
+#[cfg(unix)]
+#[path = "support/own_main.rs"]
+mod own_main;
+
 #[cfg(not(unix))]
 fn main() {}
 
@@ -42,12 +46,7 @@ mod unix {
             ("a new daemon that is not healthy is replaced by the old one", unhealthy_update),
             ("a new daemon that does not stay up is replaced by the old one", crashing_update),
         ];
-        for (name, test) in tests {
-            print!("test {name} ... ");
-            std::io::stdout().flush().ok();
-            test();
-            println!("ok");
-        }
+        super::own_main::run(tests);
     }
 
     // ---- the fake programs ---------------------------------------------------------------------
