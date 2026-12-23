@@ -4,6 +4,7 @@
 //! CPU values plus node jobs' task limit. Mac and Windows take the node specs' limits once built.
 
 use std::ffi::OsString;
+use std::time::Duration;
 
 use ragon_automations::{DEFAULT_MAX_MINUTES, MAX_MAX_MINUTES, MIN_MAX_MINUTES};
 
@@ -11,13 +12,16 @@ use ragon_automations::{DEFAULT_MAX_MINUTES, MAX_MAX_MINUTES, MIN_MAX_MINUTES};
 pub const DEFAULT_TASK_MEMORY: &str = "8G";
 /// Seconds the scope outlives the runner's own deadline, so the runner records `timed_out` first.
 pub const SCOPE_GRACE_SECS: u64 = 120;
+/// How long a run may wait for the model beyond its minutes: the longest stay of a background
+/// request in the primary's queue (`PlacementLimits.background_wait_s`).
+pub const SEAT_WAIT: Duration = Duration::from_secs(30 * 60);
 
 /// The limits of one run.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Limits {
     /// `MemoryMax` of the scope, such as `8G`.
     pub memory_max: String,
-    /// Minutes the run may last, 1 to 90.
+    /// Minutes the run may work, 1 to 90.
     pub max_minutes: u32,
 }
 
@@ -41,15 +45,15 @@ impl Limits {
         }
     }
 
-    /// The runner's own deadline for the turn.
-    pub fn deadline(&self) -> std::time::Duration {
-        std::time::Duration::from_secs(u64::from(self.max_minutes) * 60)
+    /// How long the run may work, by the runner's own clock.
+    pub fn deadline(&self) -> Duration {
+        Duration::from_secs(u64::from(self.max_minutes) * 60)
     }
 
     /// `systemd-run` arguments up to and including the `--` before the command; the scope is
     /// named `unit` so the runner can stop everything the run started.
     pub fn scope_prefix(&self, unit: &str) -> Vec<String> {
-        let runtime = u64::from(self.max_minutes) * 60 + SCOPE_GRACE_SECS;
+        let runtime = (self.deadline() + SEAT_WAIT).as_secs() + SCOPE_GRACE_SECS;
         let mut argv: Vec<String> = ["systemd-run", "--user", "--scope", "--quiet", "--collect"]
             .iter()
             .map(|s| (*s).to_owned())

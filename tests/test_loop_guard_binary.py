@@ -24,6 +24,8 @@ from typing import ClassVar
 
 import pytest
 
+from dreamference.node.group_endpoint.door_request import DoorRequest
+from dreamference.node.group_endpoint.placement_request import BACKGROUND, INTERACTIVE
 from dreamference.runner.codex_branded_builder import CodexBrandedBuilder
 from dreamference.swe_bench.swe_bench_runner import SweBenchRunner
 
@@ -73,6 +75,7 @@ class StandIn(BaseHTTPRequestHandler):
     script: ClassVar[list[str]] = []
     owner: ClassVar[str] = "sglang"
     bodies: ClassVar[list[dict]] = []
+    heads: ClassVar[list[list[tuple[bytes, bytes]]]] = []
     hung_up: ClassVar[list[int]] = []
 
     def log_message(self, *args):
@@ -96,6 +99,8 @@ class StandIn(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
         StandIn.bodies.append(body)
+        head = [(k.lower().encode(), v.encode()) for k, v in self.headers.items()]
+        StandIn.heads.append(head)
         kind = StandIn.script[min(len(StandIn.bodies), len(StandIn.script)) - 1]
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
@@ -203,7 +208,7 @@ class StandIn(BaseHTTPRequestHandler):
 
 @pytest.fixture
 def server():
-    StandIn.bodies, StandIn.hung_up = [], []
+    StandIn.bodies, StandIn.heads, StandIn.hung_up = [], [], []
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), StandIn)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     yield httpd
@@ -352,3 +357,19 @@ def test_no_server_but_the_engine_gets_the_workload(server, tmp_path):
     assert result.returncode == 0, result.stderr[-3000:]
     metadata = StandIn.bodies[0].get("client_metadata") or {}
     assert not [key for key in metadata if key.startswith("ragon_")]
+
+
+@pytest.mark.skipif(
+    os.environ.get("RAGON_RELEASE_GATE") != "1"
+    and not SweBenchRunner.ragon_reads(RAGON, "DREAMFERENCE_RAGON_CLASS"),
+    reason=f"{RAGON} names no class",
+)
+@pytest.mark.parametrize("named, klass", [("background", BACKGROUND), ("", INTERACTIVE)])
+def test_the_primary_reads_the_class_an_unattended_run_names(server, tmp_path, named, klass):
+    # ragon-tracker #1111, both halves together: what `ragon` sends, as the FrontDoor reads it.
+    StandIn.script = ["answer"]
+    result, _ = run_ragon(server, tmp_path, {**UNTOUCHED, "DREAMFERENCE_RAGON_CLASS": named})
+    assert result.returncode == 0, result.stderr[-3000:]
+    body = json.dumps(StandIn.bodies[0]).encode()
+    asked = DoorRequest.build("/v1/responses", StandIn.heads[0], body, "u", None)
+    assert asked.klass == klass
