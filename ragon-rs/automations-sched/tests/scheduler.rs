@@ -944,6 +944,18 @@ fn a_heartbeat_without_a_place_is_skipped_at_once() {
 }
 
 #[test]
+fn a_night_run_does_not_ask_for_a_place() {
+    // Night Shift has its own lanes; its memory check counts the queue's runs.
+    let sidecar = Sidecar { kind: Some(ragon_automations::SidecarKind::Night), role: Some(ragon_automations::NightRole::Template), ..Sidecar::default() };
+    let mut rig = rig_with(AutomationKind::Cron, HOURLY, "UTC", Some(sidecar));
+    rig.tick(T0 + 10 * MIN);
+    rig.machine.room = Ok(false);
+    rig.tick(T0 + HOUR);
+    assert_eq!(rig.machine.started.len(), 1);
+    assert!(rig.machine.asked.is_empty());
+}
+
+#[test]
 fn a_paused_automation_gives_up_its_turn() {
     let mut rig = rig(HOURLY);
     rig.tick(T0 + 10 * MIN);
