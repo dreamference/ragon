@@ -77,6 +77,18 @@ fn from_process_reads_each_variable_and_ignores_empty_or_unparsable_ones() {
     // The skip file can be moved.
     set("RAGON_ADVISOR_SKIP_FILE", "/tmp/skip-me");
     assert_eq!(Env::from_process().skip_file, PathBuf::from("/tmp/skip-me"));
+    // A skip pressed after the process started, while it still reads its settings and input, counts.
+    let dir = scratch("early-skip");
+    let stub = Stub::start(Mode::Never, vec![]);
+    let skip = dir.join("skip");
+    set("RAGON_ADVISOR_HOME", dir.to_str().unwrap());
+    set("RAGON_ADVISOR_SKIP_FILE", skip.to_str().unwrap());
+    set("RAGON_ADVISOR_URL", &stub.url());
+    set("RAGON_ADVISOR_WAIT_MS", "5000");
+    let env = Env::from_process();
+    std::fs::write(&skip, "").unwrap();
+    assert_eq!(ask(&env, "q", &dir), Err("skipped by the user".to_string()));
+    assert!(stub.requests().is_empty());
     // No HOME and no CODEX_HOME: the relative default.
     clear();
     assert_eq!(Env::from_process().home, PathBuf::from(".codex/advisor"));
