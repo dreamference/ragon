@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gzip
 import json
 import os
 import re
@@ -84,3 +85,31 @@ def test_every_package_install_refreshes_the_package_list_first():
         for step in job["steps"]:
             before, found, _ = step.get("run", "").partition("apt-get install")
             assert not found or "apt-get update" in before, step["name"]
+
+
+def test_a_named_launcher_makes_the_ragon_claude_sessions_required(tmp_path):
+    """`ragon_run` names a run; its launcher goes to the later steps, where a skip is then red."""
+    job = JOBS["claude-sessions"]
+    steps = {step["id"]: step for step in job["steps"] if "id" in step}
+    download, unpack = steps["launcher-download"], steps["launcher"]
+    assert download["if"] == unpack["if"] == "inputs.ragon_run"
+    assert download["with"]["run-id"] == "${{ inputs.ragon_run }}"
+    assert job["permissions"] == {"contents": "read", "actions": "read"}
+    folder = tmp_path / download["with"]["path"].removeprefix("${{ runner.temp }}/")
+    folder.mkdir()
+    launcher = gzip.compress(b"#!/bin/sh\necho the launcher\n")
+    (folder / "ragon-aarch64-unknown-linux-gnu.gz").write_bytes(launcher)
+    later = tmp_path / "env"
+    done = subprocess.run(
+        ["bash", "-e", "-c", unpack["run"]],
+        env={**os.environ, "RUNNER_TEMP": str(tmp_path), "GITHUB_ENV": str(later)},
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=True,
+    )
+    assert done.stdout == "the launcher\n"
+    given = f"RAGON_E2E_RAGON={tmp_path}/ragon\nRAGON_E2E_REQUIRE=1\n"
+    assert later.read_text(encoding="utf-8") == given
+    order = [step.get("id") for step in job["steps"]]
+    assert order.index("launcher") < order.index("sessions") < order.index("ide-sessions")
