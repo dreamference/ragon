@@ -79,6 +79,12 @@ SUITES: tuple[Suite, ...] = (
         needs=("RAGON_E2E_RAGON", "RAGON_E2E_PLAYWRIGHT_DIR"),
         sets={"RAGON_KEYCLOAK_CONTAINER_TESTS": "1", "RAGON_E2E_REQUIRE": "1"},
     ),
+    Suite(
+        "admin-support-bundle",
+        ("tests/test_admin_support_bundle_browser.py",),
+        needs=("RAGON_E2E_RAGON", "RAGON_E2E_PLAYWRIGHT_DIR"),
+        sets={"RAGON_E2E_REQUIRE": "1"},
+    ),
     Suite("forge-private", ("tests/test_forge_private.py",), sets={"RAGON_FORGE_CONTAINER_TESTS": "1"}),
     Suite(
         "refine-exec",

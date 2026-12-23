@@ -1,14 +1,14 @@
 """The shipped web server's Account page, driven in a real browser against a real accounts service.
 
 Fake-tests audit rows 87 (sign-out / revocation), 88 (API-key mint, display, revoke) and 89
-(password change, self-delete). The web server is the candidate's own `ragon web serve`; its account
-adapter forwards to a real accounts service (the Python one, with its real store) that this test
-runs in-process. The browser reads and clicks the page; every outcome is then read from the
-accounts store, not from the page.
-
+(password change, self-delete), plus phone pairing and unlink. The candidate runs its own
+`ragon web serve` and forwards to a real Python accounts service with its real store. The suite
+runs the accounts service in-process and drives the page in Chromium. It checks both the page
+and the outcomes in the service.
 Gated: RAGON_E2E_RAGON is the candidate `ragon` binary and RAGON_E2E_PLAYWRIGHT_DIR a directory whose
-node_modules holds playwright (and a downloaded chromium). RAGON_E2E_REQUIRE=1 turns a missing gate
-into a failure, so the release-check job cannot go green without running it.
+node_modules holds playwright. Install Chromium with PLAYWRIGHT_BROWSERS_PATH=0 for a package-local
+browser, or set PLAYWRIGHT_BROWSERS_PATH to the browser directory. RAGON_E2E_REQUIRE=1 turns a
+missing gate into a failure, so the release-check job cannot go green without running it.
 """
 
 import json
@@ -26,6 +26,7 @@ from pathlib import Path
 import pytest
 
 from dreamference.accounts import (
+    AccountsBindings,
     AccountsError,
     AccountsJwt,
     AccountsOauth,
@@ -137,6 +138,7 @@ def drive(stack, action, **extra):
         STATE=stack["state"],
         PASSWORD=PASSWORD,
         NODE_PATH=str(Path(PLAYWRIGHT_DIR) / "node_modules"),
+        PLAYWRIGHT_BROWSERS_PATH=os.environ.get("PLAYWRIGHT_BROWSERS_PATH", "0"),
         **extra,
     )
     done = subprocess.run(
@@ -238,3 +240,24 @@ def test_self_delete_removes_that_account_and_not_the_other(stack):
     with pytest.raises(AccountsError):
         store.user_by_name("bystander")
     assert store.user_by_name("alice")
+
+
+def test_pairing_a_phone_and_unlinking_it_revokes_only_its_bridge_key(stack):
+    store = stack["store"]
+    bindings = AccountsBindings(store)
+    owner = store.user_by_name("alice")
+    bystander = store.user_by_name("bystander")
+    other_code = bindings.create_code(bystander["user_id"], "telegram")["code"]
+    other = bindings.redeem(other_code, "telegram", "4243")
+
+    drive(stack, "signin")
+    code = drive(stack, "pair", KIND="telegram")["code"]
+    paired = bindings.redeem(code, "telegram", "4242")
+    assert paired["username"] == "alice"
+    assert store.verify_key(paired["key"])["username"] == "alice"
+    drive(stack, "unlink", KIND="telegram", CHAT="4242")
+
+    assert not bindings.list(owner["user_id"])
+    assert store.verify_key(paired["key"]) is None
+    assert [binding["id"] for binding in bindings.list(bystander["user_id"])] == [other["id"]]
+    assert store.verify_key(other["key"])["username"] == "bystander"

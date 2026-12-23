@@ -115,6 +115,7 @@
 /tests/test_admin_remote_map.py                  @dreamference/quality
 /tests/ask_conformance_stage_a.py                @dreamference/quality
 /scripts/ask_conformance_admin.py              @dreamference/quality
+/scripts/ask_conformance_rig/                  @dreamference/quality
 /scripts/desk_eval.py                           @dreamference/quality
 /scripts/browser_eval.py                        @dreamference/quality
 /tests/test_desk_eval.py                        @dreamference/quality
@@ -134,6 +135,8 @@
 /tests/test_signal_stage_runtime.py           @dreamference/messengers
 /scripts/ci/linux_deb_app_smoke.py               @dreamference/quality
 /scripts/qa/                                     @dreamference/quality
+/scripts/qa/emergency_browser_drive.mjs         @dreamference/quality
+/scripts/qa/emergency_browser_fixture.py         @dreamference/quality
 /scripts/qa/hooks_rehearsal.py                   @dreamference/quality @dreamference/messengers
 /scripts/qa/desktop_speech.wav                    @dreamference/quality
 /scripts/qa/desktop_speech_qa.mjs                 @dreamference/quality
@@ -404,6 +407,7 @@
 /desktop/ui/src/admin/pages/first-run/firstRunStore.test.ts @dreamference/desktop
 /desktop/ui/src/admin/stepUpHash.test.ts          @dreamference/desktop
 /desktop/ui/src/admin/refreshJobs.test.ts          @dreamference/desktop
+/desktop/ui/src/admin/kvPool.e2e.mjs            @dreamference/desktop
 /desktop/ui/src/SyncedView.test.tsx           @dreamference/desktop
 /desktop/ui/src/SyncedView.useSynced.test.tsx   @dreamference/desktop
 /desktop/ui/src/admin/pages/audit/auditText.test.ts @dreamference/desktop
@@ -517,6 +521,9 @@
 # Benchmarks
 /dreamference/swe_bench/                        @dreamference/benchmarks
 /scripts/swe_bench_*                            @dreamference/benchmarks
+/scripts/ask_benchmark/                           @dreamference/benchmarks
+/docs/dev/ask-benchmark.md                      @dreamference/benchmarks
+/tests/test_ask_benchmark.py                    @dreamference/benchmarks
 /scripts/engine_ab_remote.sh                    @dreamference/benchmarks
 /scripts/night_local_arm.sh                     @dreamference/benchmarks
 /scripts/ask_evals/                             @dreamference/benchmarks
@@ -545,6 +552,7 @@
 /dreamference/node/secondary_pairing.py          @dreamference/nodes
 /tests/test_secondary_pairing.py                @dreamference/nodes
 /dreamference/accounts/                          @dreamference/nodes @dreamference/security
+/dreamference/accounts/accounts_parallel_server.py        @dreamference/nodes @dreamference/security
 /dreamference/accounts/accounts_enterprise_enforcement.py  @dreamference/nodes @dreamference/security
 /dreamference/accounts/accounts_enterprise_preview.py      @dreamference/nodes @dreamference/security
 /dreamference/accounts/accounts_enterprise_mode_change.py  @dreamference/nodes @dreamference/security
@@ -628,6 +636,7 @@
 /scripts/web_signin_release_check.py          @dreamference/nodes @dreamference/security
 /tests/test_web_signin_release_check.py       @dreamference/nodes @dreamference/security
 /scripts/web_signin_browser_run.py            @dreamference/nodes @dreamference/security
+/scripts/desktop_signin_release_check.py      @dreamference/release @dreamference/desktop
 /scripts/placement_box_proof.py                  @dreamference/nodes
 /tests/test_placement_box_proof.py               @dreamference/nodes
 /tests/test_auth_e2e_script.py                   @dreamference/nodes @dreamference/security
@@ -995,11 +1004,13 @@
 /tests/test_account_page_seam.py              @dreamference/web
 /tests/test_remote_overlay_live.py              @dreamference/quality
 /tests/test_remote_public_web_settings.py        @dreamference/quality
+/.github/workflows/web-account-e2e.yml @dreamference/release @dreamference/web
 /tests/test_misc_gaps_0911_pass5.py             @dreamference/quality
 /tests/login_refresh_harness.js              @dreamference/web
 /tests/test_login_refresh_browser.py          @dreamference/web
 /tests/test_accounts_device_home_units.py        @dreamference/quality
 /tests/test_accounts_bindings_lockout.py         @dreamference/quality
+/tests/test_accounts_device_wrong_attempts_on_settled_rows.py  @dreamference/nodes @dreamference/security
 /tests/test_move_primary_helpers.py            @dreamference/quality
 /scripts/release_check_suites.py              @dreamference/release
 /.github/workflows/release-check-suites.yml   @dreamference/release
@@ -1016,6 +1027,8 @@
 /tests/test_accounts_page_browser.py  @dreamference/nodes @dreamference/security
 /tests/accounts_page_driver.js  @dreamference/nodes @dreamference/security
 /tests/test_accounts_signin_browser.py  @dreamference/nodes @dreamference/security
+/tests/test_admin_support_bundle_browser.py  @dreamference/quality
+/tests/admin_bundle_driver.js  @dreamference/quality
 /tests/test_accounts_signin_company_browser.py  @dreamference/nodes @dreamference/security
 /tests/signin_page_driver.js  @dreamference/nodes @dreamference/security
 /tests/test_hooks_rehearsal_helpers.py       @dreamference/quality
@@ -1075,6 +1088,10 @@
 /tests/fixtures/first_run/                       @dreamference/quality
 /tests/test_component_coverage.py           @dreamference/quality
 /tests/coverage/python_branch.json          @dreamference/quality
+/tests/test_accounts_page_phone_and_must_change_browser.py  @dreamference/nodes @dreamference/security
+/tests/accounts_page_flows_driver.js  @dreamference/nodes @dreamference/security
+/tests/test_accounts_page_phone_and_must_change_browser.py  @dreamference/web
+/tests/accounts_page_flows_driver.js  @dreamference/web
 /tests/coverage/typescript_electron.json    @dreamference/quality
 /tests/coverage/typescript_ui.json          @dreamference/quality
 /.github/workflows/google-service-container.yml @dreamference/web
@@ -1099,6 +1116,8 @@
 /tests/test_codex_daemon_lifecycle.py        @dreamference/quality
 /tests/test_ragon_removed_commands.py             @dreamference/quality
 /tests/test_install_ps1_binary_checksum.py        @dreamference/quality
+/tests/test_accounts_page_phone_and_must_change_browser.py  @dreamference/web
+/tests/accounts_page_flows_driver.js  @dreamference/web
 /tests/coverage/mutation_sample.json        @dreamference/quality
 /desktop/electron/e2e/real-gate-approval.e2e.ts @dreamference/desktop
 /desktop/electron/src/real-stub.test.ts         @dreamference/desktop
