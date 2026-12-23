@@ -5,6 +5,8 @@ pub mod alert;
 #[cfg(target_os = "linux")]
 mod child;
 pub mod console;
+#[cfg(target_os = "linux")]
+mod install;
 mod ledger;
 #[cfg(target_os = "linux")]
 mod linux;
