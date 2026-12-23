@@ -9,9 +9,5 @@
 .section-head .icon { width: 24px; height: 24px; justify-content: center; margin-right: 4px; color: var(--muted); opacity: 0; }
 .section-head:is(:hover, :focus-within) .icon, .section-head .icon[aria-pressed="true"] { opacity: 1; }
 @media (hover: none) { .section-head .icon { opacity: 1; } }
-.section-head > .icon { width: 24px; height: 24px; margin-top: 12px; padding: 0; justify-content: center; border-radius: 50%; color: var(--muted); }
-.section-head > .icon:last-child { margin-right: 4px; }
 .activity-heading { justify-content: space-between; }
-.activity-heading .menu-anchor > .icon:not([aria-expanded="true"]) { opacity: 0; }
-.activity-heading:is(:hover, :focus-within) .menu-anchor > .icon { opacity: 1; }
 .activity-side .attention-row { gap: 6px; font-weight: 400; }
