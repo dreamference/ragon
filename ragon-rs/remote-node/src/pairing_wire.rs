@@ -510,3 +510,72 @@ mod tests {
         assert_eq!(read("SSH-2.0-OpenSSH\r\n\r\n"), Err(Fault::Invalid("invalid pairing response".into())));
     }
 }
+
+#[cfg(test)]
+mod known_bug_1324 {
+    use super::*;
+    use std::net::{SocketAddr, TcpListener};
+
+    /// Fills the accept queue of a listener that is never accepted from, so that a further connect
+    /// to it gets no answer (Linux drops its SYN). Returns the streams that hold the queue.
+    fn fill_queue(target: SocketAddr) -> Vec<TcpStream> {
+        let mut held = Vec::new();
+        for _ in 0..200 {
+            if let Ok(stream) = TcpStream::connect_timeout(&target, Duration::from_millis(20)) {
+                held.push(stream);
+            }
+        }
+        assert!(TcpStream::connect_timeout(&target, Duration::from_millis(300)).is_err(), "the fixture must not answer");
+        held
+    }
+
+    /// Box 1: the first address of a name never answers; the second answers and closes at once. The
+    /// call must reach the second address and must not report that the primary never answered, since
+    /// it did. Under the bug the 10 s deadline (set before the addresses) has passed when the first
+    /// address gives up, so the second fails at once with "the primary did not answer in time".
+    #[test]
+    #[ignore = "bug #1324"]
+    fn a_first_address_that_never_answers_leaves_the_second_its_turn() {
+        let answer = TcpListener::bind("127.0.0.1:0").expect("bind the answering listener");
+        let port = answer.local_addr().expect("address").port();
+        let Ok(hole) = TcpListener::bind(("::1", port)) else {
+            eprintln!("skipped: no IPv6 loopback to hold the first address");
+            return;
+        };
+        let order: Vec<SocketAddr> = ("localhost", port).to_socket_addrs().expect("resolve").collect();
+        assert!(order.first().is_some_and(SocketAddr::is_ipv6), "localhost must resolve to ::1 first: {order:?}");
+        let held = fill_queue(SocketAddr::from(([0, 0, 0, 0, 0, 0, 0, 1], port)));
+        let server = std::thread::spawn(move || drop(answer.accept().expect("accept")));
+        let stop = AtomicBool::new(false);
+        let outcome = send("localhost", port, tls_config(None).expect("tls"), ("GET", CA_PATH), None, &stop);
+        server.join().expect("server thread");
+        drop((held, hole));
+        match outcome {
+            Err(Fault::Network(text)) => assert!(!text.contains("did not answer in time"), "the second address was not tried in time: {text}"),
+            other => panic!("expected the connection to be cut by the answering listener, got {other:?}"),
+        }
+    }
+
+    /// Box 2: Ctrl-C is looked at only between addresses, so a call that waits on a connect keeps the
+    /// person waiting up to the whole connect time (10 s) after Ctrl-C.
+    #[test]
+    #[ignore = "bug #1324"]
+    fn ctrl_c_stops_a_call_that_waits_on_a_connect_at_once() {
+        let hole = TcpListener::bind("127.0.0.1:0").expect("bind the black hole");
+        let target = hole.local_addr().expect("address");
+        let held = fill_queue(target);
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(200));
+                stop.store(true, Ordering::SeqCst);
+            });
+            let started = Instant::now();
+            let outcome = send("127.0.0.1", target.port(), tls_config(None).expect("tls"), ("GET", CA_PATH), None, &stop);
+            let took = started.elapsed();
+            assert!(took < Duration::from_secs(2), "Ctrl-C was looked at only after {took:?}");
+            assert!(matches!(outcome, Err(Fault::Stopped)), "{outcome:?}");
+        });
+        drop((held, hole));
+    }
+}
