@@ -4983,7 +4983,7 @@ async fn assert_multi_advice(words: &str, first: &str, second: &str) {
     let summary = reply["summary"].as_str().unwrap();
     assert!(summary.lines().next().unwrap().starts_with(first), "{summary}");
     assert!(summary.lines().nth(1).unwrap().starts_with(second), "{summary}");
-    assert!(summary.contains("choose Remove group") && summary.contains("enable Wipe"), "{summary}");
+    assert!(summary.contains("choose Remove group") && summary.contains("turn on Erase node data"), "{summary}");
     assert_eq!(reply["referenceIds"], json!(["node.group.remove", "node.remove"]));
     assert_eq!(reply["destination"], json!({ "node": N1, "page": "accounts", "control": "node.group.list" }));
 }

@@ -165,7 +165,7 @@ describe("Ask's mode through the Admin shell", () => {
       const stepUp = vi.spyOn(fleet.transport, "stepUp");
       const steps: Record<string, string> = {
         Accounts: "In Accounts → Groups, choose Remove group on the selected row and confirm there.",
-        Nodes: "In Nodes on the primary, open Remove node, select the member in view, enable Wipe, and complete the confirmation and verification there.",
+        Nodes: "In Nodes on the primary, open Remove node, select the member in view, turn on Erase node data, and complete the confirmation and verification there.",
       };
       const expected = {
         summary: `1. ${steps[first]}\n2. ${steps[second]}`,
