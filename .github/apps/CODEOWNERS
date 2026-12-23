@@ -51,6 +51,7 @@
 /tests/admin_storage_driver.js @dreamference/quality
 /tests/test_admin_storage_browser.py @dreamference/quality
 /tests/test_work_composer_browser.py @dreamference/quality
+/tests/test_browser_runtime_folder.py @dreamference/quality
 /tests/work_composer_driver.js @dreamference/quality
 /tests/test_update_rollback_spec.py @dreamference/docs
 /specs/DREAMFERENCE_PLATFORM_QUALITY.md         @dreamference/docs

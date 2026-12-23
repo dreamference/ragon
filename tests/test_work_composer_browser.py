@@ -11,7 +11,6 @@ import json
 import os
 import re
 import subprocess
-import tempfile
 from pathlib import Path
 
 import pytest
@@ -73,10 +72,7 @@ def model(monkeypatch):
 
     server = models.ModelServer(MODEL, reply=reply)
     monkeypatch.setenv("DREAMFERENCE_VLLM_HOST", server.url)
-    # The app-server's socket is in the runtime folder: this user's own would answer for the test.
-    with tempfile.TemporaryDirectory(prefix="rg-") as runtime:
-        monkeypatch.setenv("XDG_RUNTIME_DIR", runtime)
-        yield {"url": server.url, "turns": turns}
+    yield {"url": server.url, "turns": turns}
     server.close()
 
 
