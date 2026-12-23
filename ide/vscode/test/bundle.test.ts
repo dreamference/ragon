@@ -18,6 +18,7 @@ import { expect, test } from "vitest";
 import { checkCompat, PROTOCOL } from "../src/compat";
 import { extensionReleaseVersion } from "../src/session";
 import { contentSecurityPolicy, webviewHtml } from "../src/webview";
+import { panelNetworkCode } from "./panel-network";
 
 const ROOT = join(__dirname, "..");
 
@@ -33,6 +34,16 @@ const URL_ALLOWLIST: ReadonlySet<string> = new Set([
   "http://schemas.openxmlformats.org/package/2006/content-types",
   "http://schemas.microsoft.com/developer/vsx-schema/2011",
   "http://schemas.microsoft.com/developer/vsx-schema-design/2011",
+]);
+
+/** The minified desktop/ui panel, in the tree or in the archive, built from desktop/ui. */
+const PANEL = /^(?:extension\/)?media\/main\.js$/;
+
+/** XML namespace names React compares elements against, allowed in the panel alone. They are names, never addresses it opens. */
+const PANEL_NAMESPACES: ReadonlySet<string> = new Set([
+  "http://www.w3.org/1998/Math/MathML",
+  "http://www.w3.org/1999/xlink",
+  "http://www.w3.org/XML/1998/namespace",
 ]);
 
 /** Runtime dependencies allowed in the manifest: none. The extension bundles only its own code. */
@@ -678,7 +689,7 @@ export function foreignUrls(entries: Entry[]): string[] {
     for (const source of decodedCandidates(name, text)) {
       for (const match of source.matchAll(URL_PATTERN)) {
         const url = match[0].replace(/[.:]+$/, "");
-        if (!URL_ALLOWLIST.has(url) && !seen.has(url)) {
+        if (!URL_ALLOWLIST.has(url) && !(PANEL.test(name) && PANEL_NAMESPACES.has(url)) && !seen.has(url)) {
           seen.add(url);
           found.push(`${name}: ${url}`);
         }
@@ -705,6 +716,7 @@ function isAllowedSpecifier(name: string, specifier: string): boolean {
 
 /** Every import outside the allowlist and every network API in a file, over its lexical tokens. */
 export function networkCode(name: string, text: string): string[] {
+  if (PANEL.test(name)) return panelNetworkCode(name, text);
   // The guess between a regex and a division after `)` or `}` cannot be settled lexically, so the
   // code is read both ways and every finding of either reading counts.
   return [...new Set([false, true].flatMap((regexAfterClose) => networkCodeOf(name, text, regexAfterClose)))];
@@ -1147,6 +1159,70 @@ test("the network code check catches what it is for, including comment-separated
   expect(networkCode("src/ipc.ts", 'import * as net from "node:net";')).toEqual([]);
   expect(networkCode("src/ok.ts", 'const m = await import("vscode"); const n = require("node:path");')).toEqual([]);
   expect(networkCode("src/ok.ts", 'import * as vscode from "vscode"; import { a } from "./a";')).toEqual([]);
+});
+
+test("the panel's reader catches every way to the network, by name, through an alias and by a computed name", () => {
+  const cases = [
+    'fetch("https://x.invalid")',
+    'window["fetch"]("https://x.invalid")',
+    'const g = globalThis; g.fetch("https://x.invalid")',
+    "const g = globalThis; const f = g.fetch; f(u)",
+    "const { fetch: f } = window; f(u)",
+    "const { fetch } = window; fetch(u)",
+    'const { ["fe" + "tch"]: f } = window; f(u)',
+    "new XMLHttpRequest()",
+    'new WebSocket("wss://x.invalid")',
+    'new EventSource("https://x.invalid")',
+    'navigator.sendBeacon("https://x.invalid", d)',
+    'const n = navigator; n["sendBeacon"](u, d)',
+    'import("https://x.invalid/a.js")',
+    'import x from "https://x.invalid/a.js"; x()',
+    'new Worker("https://x.invalid/w.js")',
+    "new window.SharedWorker(u)",
+    "navigator.serviceWorker.register(u)",
+    "importScripts(u)",
+    'require("node:https")',
+    'eval("1")',
+    'new Function("return 1")()',
+    'fe\\u0074ch("https://x.invalid")',
+    // What the tree cannot tell fails too.
+    "window[name](u)",
+    'window["fe" + "tch"](u)',
+    "const g = document.defaultView || window; g[name](u)",
+    "let k = `fe`; k += `tch`; self[k](u)",
+    "const where = () => window; where()[name](u)",
+    "((w, n) => w[n](u))(window, name)",
+    "function go(w, n) { return w[n](u); } go(globalThis, name)",
+    "Reflect.get(window, name)(u)",
+    "this[name](u)",
+    "let k = name; const g = window; for (k = 0; k < 2; k++) {} g[k](u)",
+    "let k = 0; const g = window; for (k = 0; k < 2; k++) { k = name; g[k](u); }",
+    "const u = `",
+  ];
+  for (const text of cases) {
+    expect(networkCode("media/main.js", text), text).not.toEqual([]);
+    expect(networkCode("extension/media/main.js", text), text).not.toEqual([]);
+  }
+  // What React and the panel do write.
+  for (const text of [
+    "for (let i = 0; i < window.frames.length; i++) { const f = [window][i]; f.focus(); }",
+    'const key = "__reactFiber$" + Math.random(); const at = document.defaultView || window; at[key] = 1;',
+    "let k = name; let g = window; g = list; for (k = 0; k < g.length; k++) use(g[k]);",
+    'const words = { fetch: "Fetch a page", from: "?" }; show(words.from);',
+    'if ("TextEvent" in window) window.addEventListener("focus", f);',
+    "const r = (a + b) / 2; const s = /[\"'`]/.test(q) ? `from` : 'import';",
+  ]) expect(networkCode("media/main.js", text), text).toEqual([]);
+  // The reader is the panel's alone, and so are React's namespace names, each as a whole.
+  expect(networkCode("media/other.js", "const m = require;")).not.toEqual([]);
+  const xlink = 'const n = "http://www.w3.org/1999/xlink";';
+  expect(foreignUrls([{ name: "media/main.js", text: xlink }])).toEqual([]);
+  for (const [name, text] of [
+    ["media/preload.js", xlink],
+    ["dist/extension.js", xlink],
+    ["media/main.js", 'const n = "http://www.w3.org/1999/xlink/x";'],
+    ["media/main.js", 'const n = "https://react.dev/errors/";'],
+    ["media/main.js", 'const n = "http://" + host;'],
+  ]) expect(foreignUrls([{ name, text }]), `${name}: ${text}`).not.toEqual([]);
 });
 
 test("the webview's policy has no connect-src and loads only from the extension", () => {
