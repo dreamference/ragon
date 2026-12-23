@@ -1,6 +1,7 @@
 """Matrix through the release bridge, web relay and app-server to a mock model.
 
-Run with RAGON_MESSENGER_BIN pointing to a built release executable.
+Run with RAGON_MESSENGER_BIN pointing to a built release executable. The release build does so with
+`RAGON_RELEASE_GATE=1`, which turns a missing executable into a failure instead of a skip.
 """
 
 import json
@@ -247,6 +248,8 @@ def model_saw_phone(request, text):
 def test_phone_message_round_trip(tmp_path, slow):
     binary_name = os.environ.get("RAGON_MESSENGER_BIN")
     if not binary_name:
+        if os.environ.get("RAGON_RELEASE_GATE") == "1":
+            pytest.fail("RAGON_RELEASE_GATE=1 but RAGON_MESSENGER_BIN names no built ragon")
         pytest.skip("set RAGON_MESSENGER_BIN to the release executable")
     binary = tmp_path / "ragon"
     shutil.copy2(Path(binary_name).resolve(strict=True), binary)

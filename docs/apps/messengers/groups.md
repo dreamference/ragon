@@ -8,7 +8,7 @@ answers. Add members by their messenger user ID so a display-name change cannot 
 | [Signal](signal.md#signal-groups) | Someone mentions your linked account. Read what linking lets the bridge see before allowing a group. |
 | [Telegram](telegram.md) | Someone sends `/ask@your_bot` with a question, or replies to one of the bot's messages. Turn it on [in the configuration](telegram.md#telegram-groups) first. Keep the bot's privacy mode on. |
 | [Discord](discord.md) | Someone mentions the bot in a server channel you allow. |
-| [Matrix](matrix.md) | Use rooms on the node's homeserver. |
+| [Matrix](matrix.md#matrix-groups) | Someone mentions the bot in a room on the node's homeserver. Turn it on in the configuration first. |
 | WeCom | A named member starts a text message with the bot's exact configured @mention. Tencent can read the messages. |
 | [WeChat](wechat.md) and [KakaoTalk](kakaotalk.md) | Direct messages only. The bridge drops group messages. |
 
@@ -60,6 +60,9 @@ and Ragon sends no code there. Use the app for repository work.
   runs on your node, so name only people you trust with that. Only the owner can approve network
   access or more permissions. Anyone else gets one line saying who can approve.
 - A request about anything outside the folder is declined without asking.
+- `/night add <task>` queues a task for Night Shift in the group's folder, once `night_repos` under
+  `[chat]` names that folder. `/auto pause|resume|run <id>` works for an automation that uses only this
+  folder. The owner or a named member confirms each one in the group.
 - Changing or clearing the folder starts a new conversation and closes open requests. The checkout and
   its files stay on the node.
 
