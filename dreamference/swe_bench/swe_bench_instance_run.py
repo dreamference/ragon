@@ -22,7 +22,13 @@ from typing import Any, Final
 from dreamference.config.container_log_options import ContainerLogOptions
 from dreamference.config.proxy_bypass import ProxyBypass
 from dreamference.night_shift.night_shift_host import NIGHT_RUN_ENV
-from dreamference.night_shift.night_shift_task_run import ANNOUNCES_WORK, NUDGE, NightShiftTaskRun
+from dreamference.night_shift.night_shift_task_run import (
+    ANNOUNCES_WORK,
+    NETWORK_WAIT_ENV,
+    NO_LIMIT,
+    NUDGE,
+    NightShiftTaskRun,
+)
 from dreamference.night_shift.refine_prompt import (
     FIX_RULES,
     FIX_RULES_V2,
@@ -1393,6 +1399,8 @@ class SweBenchInstanceRun:
             # The base unless the arm names an adapter in `extra_env`: never the user's default.
             ADAPTER_ENV: "",
             NIGHT_RUN_ENV: "1",
+            # The task's time limit ends a turn whose node is gone, not the turn itself.
+            NETWORK_WAIT_ENV: NO_LIMIT,
             "GIT_TERMINAL_PROMPT": "0",
             # /testbed belongs to root in the image and the agent runs as the host's user.
             "GIT_CONFIG_COUNT": "1",
