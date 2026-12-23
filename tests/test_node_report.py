@@ -32,6 +32,7 @@ from dreamference.node.group_endpoint.report_reader import ReportReader
 from dreamference.node.node_certificate import NodeCertificate
 from dreamference.node.node_pairing import KEY_COMMENT, NodePairing
 from dreamference.node.node_remove import NodeRemove
+from dreamference.node.removed_nodes import RemovedNodes
 from dreamference.vllm_server import model_gate
 from dreamference.vllm_server.model_gate import ModelGate
 from dreamference.vllm_server.model_gate_report import FOLLOW_S
@@ -426,11 +427,12 @@ def test_a_node_that_leaves_its_primary_itself_closes_the_port(rig):
     rig.until(lambda: not rig.is_open(rig.link))
 
 
-def test_a_node_that_is_off_when_it_is_detached_stays_paired(rig, nodes, tmp_path):  # noqa: F811
+def test_a_node_that_is_off_when_it_is_detached_is_out_and_asked_later(rig, nodes, tmp_path):  # noqa: F811
     nodes["offline"].add(NODE)
     detached = _detach(rig.node, tmp_path)
-    assert not detached["removed"] and "did not confirm" in detached["message"]
-    assert NodePairing.record_path(NODE).exists(), "a later try closes its port and drops its key"
+    assert detached["removed"] and detached["unconfirmed"] == ["cluster-secrets"]
+    assert not NodePairing.record_path(NODE).exists()
+    assert RemovedNodes.find(rig.node.record["name"]), "a later try closes its port"
 
 
 @pytest.mark.parametrize("metrics", ["late", "refused", "empty"])

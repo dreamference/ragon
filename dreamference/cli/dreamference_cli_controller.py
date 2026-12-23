@@ -2758,7 +2758,8 @@ class DreamferenceCLIController:
             "--ssh-port", type=int, default=22, help="That node's SSH port (default 22)"
         )
         node_remove_parser = node_subparsers.add_parser(
-            "remove", help="Unpair a node: remove the key on both sides"
+            "remove",
+            help="Remove a node: revoke its certificate and delete the cluster's secrets on it",
         )
         node_remove_parser.add_argument("name", help="The paired node")
         node_remove_mode = node_remove_parser.add_mutually_exclusive_group()
@@ -2769,6 +2770,9 @@ class DreamferenceCLIController:
             "--local-only",
             action="store_true",
             help="Finish cleanup on this primary after verifying the secondary's pairing key is gone",
+        )
+        node_remove_parser.add_argument(
+            "--yes", action="store_true", help="Do not ask; needed without a terminal"
         )
         node_set_parser = node_subparsers.add_parser(
             "set", help="Assign a model to a paired node and start it there"
@@ -3758,6 +3762,46 @@ class DreamferenceCLIController:
         if argv[at : at + 2] == ["night", "every"] and flag and flag[0].split("=")[0] in cadences:
             return [*argv[: at + 2], "add", *argv[at + 2 :]]
         return argv
+
+    @classmethod
+    def _node_remove(cls, args: argparse.Namespace) -> int:
+        """Carries out `node remove`; returns its exit code."""
+        from dreamference.accounts.accounts_store import AccountsStore
+        from dreamference.node.node_remove import NodeRemove
+
+        if not (args.yes or args.local_only) and (
+            question := NodeRemove.question(args.name, wipe=args.wipe)
+        ):
+            cls._confirm_node_remove(question, args.name)
+        outcome = NodeRemove.remove(
+            args.name, AccountsStore(), wipe=args.wipe, local_only=args.local_only
+        )
+        print(outcome["message"])
+        unconfirmed = outcome.get("unconfirmed")
+        # A node that is off is removed all the same; the message says what is still on it.
+        complete = (
+            not unconfirmed
+            or unconfirmed == ["cluster-secrets"]
+            or (args.local_only and unconfirmed == ["node-key"])
+        )
+        return 0 if outcome["removed"] and complete else 1
+
+    @staticmethod
+    def _confirm_node_remove(question: str, name: str) -> None:
+        """Asks before a node is removed; anything but a yes ends the command with nothing changed."""
+        from dreamference.node.node_remove import MESSAGES
+
+        if not sys.stdin.isatty():
+            print(f"{question}\n{MESSAGES['node.remove.not_asked'].format(name=name)}")
+            sys.exit(1)
+        print(question)
+        try:
+            answer = input("Remove it? [y/N] ")
+        except (EOFError, KeyboardInterrupt):
+            answer = ""
+        if answer.strip().lower() not in ("y", "yes"):
+            print(MESSAGES["node.remove.declined"])
+            sys.exit(1)
 
     @classmethod
     def _legacy_pairing_notice(cls, command: str) -> None:
@@ -5767,7 +5811,9 @@ class DreamferenceCLIController:
             if args.node_command == _ARG_STATUS:
                 sys.exit(NodeRemote.status(args.name))
             if args.node_command == _ARG_LIST:
-                print("\n".join(NodeRemote.list_lines()))
+                from dreamference.node.removed_nodes import RemovedNodes
+
+                print("\n".join([*NodeRemote.list_lines(), *RemovedNodes.lines()]))
                 sys.exit(0)
             if args.node_command == _ARG_ADD:
                 cls._legacy_pairing_notice("node add")
@@ -5775,16 +5821,7 @@ class DreamferenceCLIController:
                     0 if NodePairing.add(args.name, user=args.user, ssh_port=args.ssh_port) else 1
                 )
             if args.node_command == _ARG_REMOVE:
-                from dreamference.accounts.accounts_store import AccountsStore
-                from dreamference.node.node_remove import NodeRemove
-
-                outcome = NodeRemove.remove(
-                    args.name, AccountsStore(), wipe=args.wipe, local_only=args.local_only
-                )
-                print(outcome["message"])
-                unconfirmed = outcome.get("unconfirmed")
-                complete = not unconfirmed or (args.local_only and unconfirmed == ["node-key"])
-                sys.exit(0 if outcome["removed"] and complete else 1)
+                sys.exit(cls._node_remove(args))
             if args.node_command == _ARG_SET:
                 sys.exit(NodeRemote.set_model(args.name, args.model))
             if args.node_command == _ARG_START:

@@ -159,9 +159,37 @@ class NodeCertificate:
         try:
             cls._send(record, "", "")
         except FAILURES:
-            noted = cls._noted(str(record["node"]))
-            return noted["not_after"] is None and noted["problem"] != PENDING
+            return not cls.may_hold(str(record["node"]))
         return True
+
+    @classmethod
+    def may_hold(cls, node_id: str) -> bool:
+        """Tells whether a node was given a certificate, as far as this machine knows."""
+        noted = cls._noted(node_id)
+        return noted["not_after"] is not None or noted["problem"] == PENDING
+
+    @classmethod
+    def revoke(cls, node_id: str) -> bool:
+        """Revokes every certificate of a node that is being removed.
+
+        Returns:
+            bool: False when there was none to revoke and no authority that could.
+
+        Raises:
+            ClusterAuthorityError: It may hold one, and it was not revoked.
+        """
+        try:
+            ClusterAuthority.revoke_node(node_id)
+        except ClusterAuthorityError:
+            if cls.may_hold(node_id):
+                raise
+            return False
+        return True
+
+    @classmethod
+    def forget(cls, node_id: str) -> None:
+        """Forgets what was known of a removed node's certificate."""
+        (ClusterTls.directory() / NODES_DIR / f"{node_id}.json").unlink(missing_ok=True)
 
     @staticmethod
     def _read(record: dict[str, Any]) -> dict[str, str]:
@@ -194,20 +222,26 @@ class NodeCertificate:
         return leaf.not_valid_after_utc.timestamp() - time.time() > RENEW_DAYS * DAY_S
 
     @classmethod
-    def _send(cls, record: dict[str, Any], certificate: str, trust: str) -> None:
+    def signed(cls, record: dict[str, Any], purpose: str, digest: str) -> str:
+        """Signs a request to a node, which `NodeCertificateReceiver.check_signed` checks there."""
         from dreamference.node.node_admin_runtime import NodeAdminRuntime
 
         signer = NodeAdminRuntime.signer()
-        token = signer.sign(
+        token: str = signer.sign(
             {
                 "iss": signer.issuer,
-                "purpose": PURPOSE,
+                "purpose": purpose,
                 "primary": NodeIdentity.read(),
                 "node": record["node"],
-                "digest": NodeCertificateReceiver.digest(certificate, trust),
+                "digest": digest,
                 "exp": int(time.time()) + TOKEN_S,
             }
         )
+        return token
+
+    @classmethod
+    def _send(cls, record: dict[str, Any], certificate: str, trust: str) -> None:
+        token = cls.signed(record, PURPOSE, NodeCertificateReceiver.digest(certificate, trust))
         body = json.dumps({"token": token, "certificate": certificate, "trust": trust})
         answer = NodePairing.run(
             record, INSTALL_OPERATION, input_text=body + "\n", timeout=NODE_TIMEOUT_S
@@ -289,6 +323,8 @@ class NodeCertificate:
             return [f"primary: {error}"]
         alerts = []
         for record in NodePairing.paired():
+            if not NodePairing.record_path(str(record["node"])).is_file():
+                continue  # removed since this run began
             before = cls._noted(str(record["node"]))
             problem = cls.ensure(record)
             end, number = before["not_after"], before["list_number"]

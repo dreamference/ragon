@@ -1046,13 +1046,14 @@ Pair with another node over SSH, once, so it can be managed from here.
 
 #### `ragon-admin node remove`
 
-Unpair a node: remove the key on both sides.
+Remove a node: revoke its certificate and delete the cluster's secrets on it.
 
 | Option | Description |
 |---|---|
 | `name` | The paired node. |
 | `--wipe` | Also delete the node's Ragon data. |
 | `--local-only` | Finish cleanup on this primary after verifying the secondary's pairing key is gone. |
+| `--yes` | Do not ask; needed without a terminal. |
 
 #### `ragon-admin node set`
 
