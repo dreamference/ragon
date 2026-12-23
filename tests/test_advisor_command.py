@@ -2528,6 +2528,34 @@ def test_a_pairing_that_the_node_does_not_confirm_ends_the_stage_of_the_earlier_
     assert windows_scm.image is None and not NodePairing.record_path(windows_pair["node"]).exists()
 
 
+@pytest.mark.parametrize("meanwhile", ["paired again", "removal open"])
+def test_a_failed_confirmation_leaves_what_is_not_its_own(
+    env, windows_scm, windows_pair, meanwhile, monkeypatch, capsys
+):
+    """#1450: the rollback took the record and the stage of whichever pairing was there by then."""
+    attempt = {**windows_pair, "pairing": "the attempt", "wipe_token": "first"}
+    kept = {**windows_pair, "pairing": "another", "wipe_token": "second"}
+    if meanwhile == "removal open":  # so the attempt is not saved, and the older record stays
+        NodePairing._save(kept)
+        NodePairing.removal_path(windows_pair["node"]).parent.mkdir(parents=True, exist_ok=True)
+        NodePairing.removal_path(windows_pair["node"]).write_text("{}")
+
+    def no_answer(*_, **__):
+        if meanwhile == "paired again":
+            NodePairing.publish(kept)
+        return subprocess.CompletedProcess([], 255, "", "")
+
+    monkeypatch.setattr(NodePairing, "_prepare_certificate", lambda *_: None)
+    monkeypatch.setattr(NodePairing, "run", no_answer)
+    before = _contents(env.root)
+    assert not NodePairing._confirm_pairing(attempt, "host")
+    stored = NodePairing.stored(windows_pair)
+    assert (stored["pairing"], stored["wipe_token"]) == ("another", "second")
+    assert windows_scm.running and _contents(env.root) == before
+    said = capsys.readouterr()
+    assert "stage-peer" in said.out + said.err
+
+
 def test_an_end_that_does_not_say_whose_it_was_is_finished_by_no_pairing(
     env, windows_scm, windows_pair, monkeypatch
 ):
