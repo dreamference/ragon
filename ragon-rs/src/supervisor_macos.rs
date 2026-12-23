@@ -120,6 +120,8 @@ mod mac {
     /// The Mac node's hooks for `server run`.
     pub struct MacNode {
         home: PathBuf,
+        /// Where the pin of the node's primary is kept.
+        kept: PathBuf,
         port: u16,
         web: bool,
         advertised: Option<Advertisement>,
@@ -129,11 +131,31 @@ mod mac {
 
     impl MacNode {
         pub fn new(opts: &ragon_supervisor::cli::Options) -> Self {
-            let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+            MacNode::at(std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default(), opts)
+        }
+
+        /// The node of the account whose home is `home`.
+        fn at(home: PathBuf, opts: &ragon_supervisor::cli::Options) -> Self {
             let web = ragon_web_server::cli::advertised_web(&home);
             crate::node_link::keep_for_paired_account(&home, opts);
             let doors = crate::node_link::doors(&home, opts);
-            MacNode { home, port: opts.port, web, advertised: None, registration: None, doors }
+            let kept = crate::node_link::kept_in(&home, opts).to_path_buf();
+            MacNode { home, kept, port: opts.port, web, advertised: None, registration: None, doors }
+        }
+
+        /// What the node advertises in this state ([`super::advertisement`]), with its cluster.
+        fn announced(&self, state: &str, admitting: bool) -> Option<Advertisement> {
+            let node_id = std::fs::read_to_string(self.home.join(".config/dreamference/node-id")).ok();
+            super::advertisement(
+                node_id.as_deref(),
+                crate::update::RAGON_VERSION.unwrap_or(""),
+                self.port,
+                self.web,
+                ragon_web_server::cli::overlay_name(&self.home),
+                state,
+                admitting,
+            )
+            .map(|ad| ad.in_cluster(&self.kept))
         }
     }
 
@@ -167,17 +189,7 @@ mod mac {
 
         fn on_state(&mut self, state: &str, admitting: bool) {
             self.doors.admit(admitting);
-            let node_id = std::fs::read_to_string(self.home.join(".config/dreamference/node-id")).ok();
-            let ad = super::advertisement(
-                node_id.as_deref(),
-                crate::update::RAGON_VERSION.unwrap_or(""),
-                self.port,
-                self.web,
-                ragon_web_server::cli::overlay_name(&self.home),
-                state,
-                admitting,
-            )
-            .map(|ad| ad.in_cluster(&self.home));
+            let ad = self.announced(state, admitting);
             if ad == self.advertised {
                 return;
             }
@@ -193,6 +205,29 @@ mod mac {
                 None => None,
             };
             self.advertised = ad;
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        /// The pin is where the installed service keeps it, not in its account's home.
+        #[test]
+        fn an_installed_node_announces_the_primary_it_follows() {
+            let root = std::path::Path::new("/tmp").join(format!("ragon-announce-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            let (home, state) = (root.join("home"), root.join("state"));
+            for folder in [&home, &state] {
+                std::fs::create_dir_all(folder.join(".config/dreamference")).unwrap();
+            }
+            std::fs::write(home.join(".config/dreamference/node-id"), "node-m\n").unwrap();
+            let words = ["run", "--service", "--state-dir", state.to_str().unwrap(), "--", "/x/ragon-serve"];
+            let opts = ragon_supervisor::cli::parse(&words.map(String::from)).unwrap();
+            let node = super::MacNode::at(home, &opts);
+            let follows = || node.announced("healthy", true).expect("a node with an id").follows;
+            assert_eq!(follows(), None);
+            std::fs::write(ragon_remote_node::primary_pin::path(&state), "Primary-Node: primary-p\nkey").unwrap();
+            assert_eq!(follows().as_deref(), Some("primary-p"));
+            std::fs::remove_dir_all(&root).unwrap();
         }
     }
 }

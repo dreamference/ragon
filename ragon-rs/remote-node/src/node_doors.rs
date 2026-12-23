@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+pub use ragon_supervisor::firewall::{LINK_PORT_OFFSET, port_beside};
 use ragon_supervisor::json::Value;
 use rustls::{ServerConnection, Stream};
 use socket2::{Domain, Protocol, Socket, Type};
@@ -24,13 +25,12 @@ use crate::cluster_certificate::directory;
 use crate::cluster_port::NodePort;
 use crate::link_report::{Identity, REPORT_PATH, Report, SEEN_HEADER};
 use crate::node_http::{Request, Until, answer, copy, finish};
-use crate::primary_only::{certified, object, own_machine, paired, refusal};
+use crate::primary_only::{object, own_machine, paired, primary, refusal};
 use crate::served_model::renamed;
 
-/// As dreamference/config/ports.py: the engine's port on loopback, and the link port, are the model
-/// port plus these.
+/// As dreamference/config/ports.py: the engine's port on loopback is the model port plus this, the
+/// link port the model port plus [`LINK_PORT_OFFSET`].
 pub const ENGINE_PORT_OFFSET: u16 = 10_000;
-pub const LINK_PORT_OFFSET: u16 = 10_200;
 pub const MODEL_PATHS: [&str; 3] = ["/v1/responses", "/v1/chat/completions", "/v1/completions"];
 const REQUEST: Duration = Duration::from_secs(10);
 /// Not the time of a whole request: a long prompt with images over a slow network takes what it takes.
@@ -41,11 +41,6 @@ const RETRY: &str = "Retry-After: 5\r\n";
 const UNKNOWN_CALLERS: usize = 128;
 /// After a refused `accept` (no more files): a moment, not a busy loop.
 const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
-
-/// The port `offset` above the model port, or below it where there is none above.
-pub fn port_beside(model: u16, offset: u16) -> u16 {
-    model.checked_add(offset).unwrap_or_else(|| model - offset)
-}
 
 /// Where the node listens and where its engine does.
 #[derive(Clone, Copy, Debug)]
@@ -82,6 +77,9 @@ const CLOSED: &str = "cluster: this machine is a node of the cluster of {primary
     this machine and the primary; other machines use {primary}.";
 const OPEN_AGAIN: &str = "cluster: this machine follows no primary now. Its model port {port} serves the network again.";
 
+const UNREADABLE: &str = "cluster: this machine is a node of a cluster, but {reason}. It stays closed to other machines; \
+    to pair it again, delete that file first.";
+
 type Say = Box<dyn Fn(&str) + Send>;
 
 /// The node's two ports.
@@ -93,6 +91,8 @@ pub struct NodeDoors {
     model_port: Vec<Listening>,
     /// What was said last about each port, so that a fault that stays is said once.
     said: [String; 2],
+    /// Why the pin could not be read, when that was said last.
+    unread: String,
     say: Say,
 }
 
@@ -106,7 +106,7 @@ impl NodeDoors {
             admitting: AtomicBool::new(true),
             silence: ports.silence,
         };
-        NodeDoors { home: home.into(), ports, link: Arc::new(link), link_port: Vec::new(), model_port: Vec::new(), said: Default::default(), say }
+        NodeDoors { home: home.into(), ports, link: Arc::new(link), link_port: Vec::new(), model_port: Vec::new(), said: Default::default(), unread: String::new(), say }
     }
 
     /// Where the engine is to listen, on loopback; None while it serves the network itself.
@@ -119,11 +119,20 @@ impl NodeDoors {
         self.link.admitting.store(admitting, Ordering::SeqCst);
     }
 
-    /// Opens the link port while the node has a certificate, and the public model port while the
+    /// Opens the link port while the node is paired, and the public model port while the
     /// engine is `moved` off it; closes them otherwise.
     pub fn follow(&mut self, moved: bool) {
         self.link.engine.store(if moved { self.ports.engine } else { self.ports.model }, Ordering::SeqCst);
-        if !certified(&self.home) {
+        let primary = primary(&self.home);
+        let unread = primary.as_ref().and_then(|id| id.as_ref().err()).cloned().unwrap_or_default();
+        if unread != self.unread {
+            if !unread.is_empty() {
+                (self.say)(&UNREADABLE.replace("{reason}", &unread));
+            }
+            self.unread = unread;
+        }
+        // Not by the certificate alone: the one of a primary whose pin is gone lets nobody in.
+        if primary.is_none() {
             self.link_port.clear();
         } else if self.link_port.is_empty() {
             let link = self.link.clone();

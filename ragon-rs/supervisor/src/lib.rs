@@ -23,11 +23,13 @@ pub mod job_runner;
 pub mod job_socket;
 pub mod jobs;
 pub mod json;
+pub mod line_word;
 #[cfg(target_os = "macos")]
 pub mod macos_guard;
 pub mod macos_launchd;
 pub mod macos_power;
 pub mod model_inbox;
+pub mod named_pipe;
 pub mod private_file;
 pub mod probe;
 pub mod process;
