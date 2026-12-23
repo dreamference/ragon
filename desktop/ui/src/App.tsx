@@ -383,7 +383,12 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const [skills, setSkills] = useState<Record<string, SkillMetadata[]>>({});
   const [info, setInfo] = useState<Info | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsPage, setSettingsPage] = useState<SettingsPage>("general");
+  const [settingsPage, changeSettingsPage] = useState<SettingsPage>("general");
+  const [connection, setConnection] = useState<bridge.LinkTarget["connection"]>();
+  const setSettingsPage = useCallback((page: SettingsPage) => {
+    setConnection(undefined);
+    changeSettingsPage(page);
+  }, []);
   const [menuOpen, setMenuOpen] = useState<false | "all" | "projects">(false);
   const [rowMenu, setRowMenu] = useState<string | null>(null);
   // Projects (projects.ts): the server's, the dialog that makes or edits one, the project a new thread
@@ -719,6 +724,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       client.request("model/list", {}).then((answer) => setModels((answer as { data?: Model[] }).data ?? [])).catch(() => setModels([]));
       // A browser has no launch target: `ragon web` answers null.
       if (target?.cwd) setNewCwd(target.cwd);
+      if (target?.page === "settings") linkRef.current(target);
       // Several windows (§13): who holds which composer, and every terminal tab of the app.
       if (bridge.windows.available()) {
         bridge.windows.state().then(setWindowsState).catch(() => {});
@@ -2277,7 +2283,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     }
     if (target.page === "settings") {
       const page = settingsPageOf(target.settingsPage, reviewSettings) ?? "general";
-      setSettingsPage(page);
+      changeSettingsPage(page);
+      setConnection(target.connection);
       return setSettingsOpen(true);
     }
     if (target.page === "skills") return setExtensions("skills");
@@ -4066,7 +4073,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             bridge.openWebLink(url, thread).catch((error: unknown) => notice(`The link was not opened: ${error instanceof Error ? error.message : String(error)}`));
           }} />
       ) : null}
-      {settingsOpen ? <SettingsDialog reviewSettings={reviewSettings} language={language.locale ? language : undefined} customize={{ client, listen, cwd: composeRoot, airgapped: airgap?.level === "on" }} page={settingsPage} setPage={setSettingsPage} prefs={prefs} onChange={updatePrefs} onClose={() => setSettingsOpen(false)} worktrees={wtSettings} onWorktree={(key, value) => void writeWorktreeSetting(key, value)}
+      {settingsOpen ? <SettingsDialog reviewSettings={reviewSettings} language={language.locale ? language : undefined} customize={{ client, listen, cwd: composeRoot, airgapped: airgap?.level === "on" }} page={settingsPage} setPage={setSettingsPage} connection={connection} setConnection={setConnection} prefs={prefs} onChange={updatePrefs} onClose={() => { setConnection(undefined); setSettingsOpen(false); }} worktrees={wtSettings} onWorktree={(key, value) => void writeWorktreeSetting(key, value)}
         listArchived={listArchived} unarchive={unarchiveThread} notice={notice}
         removedProjects={serverProjects.filter(isRemoved)} restoreProject={(project) => void setProjectMetadata(project, { [REMOVED_KEY]: null }, `Restore ${project.name}`)}
         readConfig={readConfig} writeConfig={async (keyPath, value) => {

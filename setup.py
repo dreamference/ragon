@@ -79,8 +79,9 @@ setup(
             "pexpect>=4.9; sys_platform != 'win32'",
             "pyte>=0.8.2; sys_platform != 'win32'",
         ],
-        # The vendor's Python SDK, unmodified: tests/test_gate_sdk_compat.py (AUTH §18). Never in the node venv.
-        "sdk": ["openai>=2.0"],
+        # The vendors' Python SDKs, unmodified: tests/test_gate_sdk_compat.py (AUTH §18) and
+        # tests/test_gate_vendor_sdks.py (CLAUDE_API CA1). Never in the node venv.
+        "sdk": ["openai>=2.0", "anthropic>=2.0"],
     },
     entry_points={
         "console_scripts": [

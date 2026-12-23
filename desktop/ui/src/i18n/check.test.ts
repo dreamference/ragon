@@ -68,14 +68,18 @@ describe("Admin translation rows (T18)", () => {
     }
   });
 
-  // The window has no Node types: the child process module is taken at run time, by name.
+  // The window has no Node types: these Node modules are taken at run time, by name.
   it("keeps en.json in step with the text modules (extract.mjs --check)", async () => {
     const childName = "node:child_process";
     const child = (await import(/* @vite-ignore */ childName)) as {
       spawnSync(command: string, args: string[], options: { encoding: "utf8" }): { status: number | null; stderr: string };
     };
+    const urlName = "node:url";
+    const { fileURLToPath } = (await import(/* @vite-ignore */ urlName)) as {
+      fileURLToPath(url: URL): string;
+    };
     const node = (globalThis as unknown as { process: { execPath: string } }).process.execPath;
-    const script = decodeURIComponent(new URL("../../i18n/extract.mjs", import.meta.url).pathname);
+    const script = fileURLToPath(new URL("../../i18n/extract.mjs", import.meta.url));
     const run = child.spawnSync(node, [script, "--check"], { encoding: "utf8" });
     expect(run.stderr).toBe("");
     expect(run.status).toBe(0);

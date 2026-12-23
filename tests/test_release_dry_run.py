@@ -26,6 +26,7 @@ WORKFLOWS: Final = ROOT / ".github" / "workflows"
 BUILD_JOBS: Final = {
     "test",
     "release-note-row",
+    "messengers-e2e",
     "python-dist",
     "desktop",
     "desk-bundles",

@@ -188,7 +188,13 @@ def run_smoke(home: Path) -> None:
             verify_mailbox(url, GMAIL_SCOPE)
         except Exception:
             for name in (service, imap):
-                print(docker("logs", "--tail", "20", name, check=False), file=sys.stderr)
+                # `docker logs` keeps the streams apart, and a Python traceback is on stderr.
+                subprocess.run(
+                    ["docker", "logs", "--tail", "20", name],
+                    stdout=sys.stderr,
+                    timeout=120,
+                    check=False,
+                )
             raise
         assert google_service.GoogleService.stop(), "GoogleService.stop() failed"
         assert not docker("inspect", service, check=False).strip("[]"), "Container was left behind"
