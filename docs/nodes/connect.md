@@ -31,10 +31,11 @@ announced.
 | `ragon node forget` | Forget the node; the next start looks again |
 | `RAGON_NODE=<name> ragon …` | Another node, for one command |
 
-If there are several nodes and none is remembered, each `ragon` session uses the least loaded one
-(the quickest to answer) and keeps it until the session ends; `ragon node use <name>` makes one
-node the one every session uses. If the node's model server is stopped or still loading, it says so
-instead of waiting.
+Of a cluster, `ragon` uses only the primary, and the primary shares the work among the nodes; see
+[One address for all your machines](one-address.md). If the network has several primaries and none is
+remembered, each `ragon` session uses the one that answers first and keeps it until the session ends;
+`ragon node use <name>` makes one of them the one every session uses. If its model server is stopped or
+still loading, `ragon` says so instead of waiting.
 
 When the node you use joins a cluster, `ragon` moves to that cluster's primary by itself. The same
 goes for `ragon` started on a node of a cluster. If the primary is stopped, `ragon` says so and does
@@ -50,8 +51,9 @@ Gmail in `ragon`, Night Shift (tasks run on the node, so `/night add` is refused
 
 ## A second DGX Spark
 
-Every DGX Spark is installed the same way and announces itself the same way; none is "primary". The one
-you are sitting at manages the others, with `ragon-admin`:
+Every DGX Spark is installed the same way, and works by itself until you pair it. In a cluster one of
+them is the **primary**: it keeps the accounts, all clients connect to it, and it gives the other nodes
+their work. It also manages them, with these commands on the primary:
 
 | Command | What it does |
 |---|---|
@@ -65,8 +67,8 @@ you are sitting at manages the others, with `ragon-admin`:
 | `ragon-admin node remove <node>` | Remove the node: its certificate stops working at once, its running answers move to other nodes, and the cluster's keys and certificates on it are deleted. Its projects, sessions and models stay. It asks first; `--yes` skips the question. A node that is off is removed too, and deletes them when it is back |
 | `ragon-admin node remove <node> --local-only` | Undo the pairing with a node that is gone or was reinstalled, on this primary only |
 
-Using a node (asking its model, searching) needs no pairing. Changing one, or running something
-on it, always does. A job runs with a memory cap and a time limit (8 GB and 90 minutes unless you
+A computer that only uses the cluster needs no pairing: it connects to the primary. Every node of the
+cluster does. A job runs with a memory cap and a time limit (8 GB and 90 minutes unless you
 say otherwise), cannot use the GPU, and sees nothing of the other node's home folder. Uncommitted
 changes are not sent.
 

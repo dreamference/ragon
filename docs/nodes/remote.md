@@ -26,6 +26,9 @@ end to end.
 
 ## How do I set it up?
 
+If you have a [cluster](one-address.md), do this on its primary only. Away from home you use the primary as
+you do at home, and the primary reaches the other nodes itself.
+
 On the DGX Spark, once:
 
 ```bash
@@ -185,8 +188,8 @@ points at `ragon-admin remote status`. A node that never ran `ragon-admin remote
 
 ## Running sessions from another computer
 
-Running and steering sessions on your nodes from another computer is coming; see
-[Sessions on other nodes](remote-sessions.md).
+Running and steering sessions on your primary from another computer is coming; see
+[Sessions on the primary](remote-sessions.md).
 
 **Voice in shared remote sessions** is off until you name a realtime provider that runs on the
 primary itself. Set both values in your own configuration file on the primary,
