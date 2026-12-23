@@ -291,7 +291,7 @@ def test_a_place_the_gate_refuses_to_dial_is_not_declared(cluster, monkeypatch):
         ("8.8.8.8", {}),
         ("away.example", {}),
         ("near.example", {"192.168.1.21:8000": NODE}),
-        ("100.64.0.7", {"100.64.0.7:8000": NODE}),
+        ("100.64.0.1", {"100.64.0.1:8000": NODE}),
     ):
         peers = [{"node_id": NODE, "host": host, "port": 8000}]
         (front.folder / PLACEMENT_FILE).write_text(json.dumps({"peers": peers}))

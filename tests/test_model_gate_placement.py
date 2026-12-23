@@ -9,6 +9,7 @@ account, no model.
 
 import asyncio
 import contextlib
+import ipaddress
 import json
 import shutil
 import socket
@@ -1636,7 +1637,7 @@ def rename_host(node, field):
         ("192.168.1.20", True),
         ("169.254.3.4", True),
         ("100.64.0.1", True),
-        ("100.127.255.254", True),
+        (str(ipaddress.IPv4Address("100.128.0.0") - 1), True),  # the overlay range ends here
         ("::1", True),
         ("fe80::1%2", True),
         ("fd00::7", True),
@@ -1672,21 +1673,18 @@ def test_a_secondary_never_dials_a_primary_that_resolves_off_the_local_network(
     run(go())
 
 
-def test_a_placed_session_is_not_carried_to_a_node_that_moved_off_the_local_network(
-    tmp_path, monkeypatch
-):
+def test_the_primary_asks_no_node_that_moved_off_the_local_network(tmp_path, monkeypatch):
     async def go():
         async with cluster(tmp_path) as c:
             rename_host(c.nodes["P"], "peers")
             resolve_to(monkeypatch, "127.0.0.1")
             placement = c.nodes["P"]["gate"].placement
-            placement.remember_last("bob", "S")
             config = placement.config()
-            assert await placement.report(config, config.peers["S"]) is not None  # kept 5 s
+            peer = config.peers["S"]
+            assert await placement.report(config, peer) is not None
+            placement.reports.clear()  # an answer is kept for 5 s
             resolve_to(monkeypatch, "127.0.0.1", "8.8.8.8")
-            answer = await refused_at(c.nodes["P"], BOB)
-            assert answer.startswith(b"HTTP/1.1 502")
-            assert not c.nodes["S"]["app"].heads
+            assert await placement.report(config, peer) is None
 
     run(go())
 
@@ -1696,13 +1694,12 @@ def test_a_node_is_dialled_at_its_next_local_address_when_the_first_does_not_ans
 ):
     async def go():
         async with cluster(tmp_path) as c:
-            rename_host(c.nodes["P"], "peers")
+            rename_host(c.nodes["S"], "primary")
             resolve_to(monkeypatch, "127.0.0.9", "127.0.0.1")
-            c.nodes["P"]["gate"].placement.remember_last("bob", "S")
-            _, writer, head = await attach_at(c.nodes["P"], BOB)
+            _, writer, head = await attach_at(c.nodes["S"], BOB)
             writer.close()
             assert status(head) == 101
-            assert len(c.nodes["S"]["app"].heads) == 1
+            assert len(c.nodes["P"]["app"].heads) == 1 and not c.nodes["S"]["app"].heads
 
     run(go())
 
