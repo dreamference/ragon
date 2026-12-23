@@ -133,6 +133,8 @@ describe("a page's sidebar", () => {
     expect(host.querySelector('.rail-button[aria-current="page"]')!.getAttribute("aria-label")).toBe("Scheduled");
     expect(host.querySelector(".scheduled-page > .page-close")).not.toBeNull();
     expect(host.querySelector(".page-hero-icon .clock-face")).not.toBeNull();
+    expect([...side.querySelectorAll(".nav-row:not(.page-side-entry)")].map((row) => row.textContent)).toEqual(["New task", "Run now"]);
+    expect(side.querySelector<HTMLElement>('.nav-row[title^="Starts the queue at once"]')!.textContent).toBe("Run now");
     await click(".page-side .nav-row", "New task");
     expect(host.querySelector('[role="dialog"][aria-label="Schedule a task"]')).not.toBeNull();
   });

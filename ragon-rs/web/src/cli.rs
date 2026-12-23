@@ -1193,6 +1193,15 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
     if tls.is_some() {
         server.set_node_ca_dir(tls_dir.clone());
     }
+    // The door is the primary's; its socket is made on a machine without one too, where nothing opens it.
+    #[cfg(target_os = "linux")]
+    if secondary.is_none() {
+        let names: Vec<String> = lan_names().into_iter().chain(lan_ipv6_names()).collect();
+        match crate::door::listen(&crate::door::socket_path(&environment.home)) {
+            Ok(listener) => server.open_door(listener, &environment.home, &names),
+            Err(why) => eprintln!("The cluster's door does not reach this page: {why}"),
+        }
+    }
     let https_urls = if tls.is_some() { https_urls(port, lan) } else { Vec::new() };
     let (tls, desktop_certificate) = match crate::tls::with_desktop_identity(tls.clone()) {
         Ok((config, certificate)) => (Some(config), Some(certificate)),

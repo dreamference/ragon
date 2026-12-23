@@ -446,13 +446,10 @@ export function ModelPicker(props: Pick<ComposerProps, "models" | "model" | "eff
           {hasEffortLevels(current) ? (
             <>
               <h3>Reasoning effort</h3>
-              <div className="efforts">
-                {efforts.map((effort) => (
-                  <button key={effort} role="menuitemradio" aria-checked={(props.effort ?? preferred) === effort}
-                    className={(props.effort ?? preferred) === effort ? "selected" : ""}
-                    onClick={() => current && props.onPick(current.id, effort)}>{effortWord(effort)}{effort === preferred ? " (default)" : ""}</button>
-                ))}
-              </div>
+              {efforts.map((effort) => (
+                <button key={effort} role="menuitemradio" aria-checked={(props.effort ?? preferred) === effort}
+                  onClick={() => current && props.onPick(current.id, effort)}>{effortWord(effort)}{effort === preferred ? " (default)" : ""}<PickerCheck on={(props.effort ?? preferred) === effort} /></button>
+              ))}
             </>
           ) : null}
         </div>
@@ -497,18 +494,21 @@ export function PickerCheck({ on }: { on: boolean }) {
 /** One icon per permission row, by the profile it runs under (store.ts permissionChoices). */
 const PERMISSION_ICONS: Record<string, IconName> = { ":workspace": "hand", ":approve-for-me": "shield", ":danger-full-access": "alert", ":read-only": "eye" };
 
-/** The permission picker (APP_UI_MATCH R5): a heading, Codex's three names each with a line, Learn more. */
+/** The permission picker (APP_UI_MATCH R5): a heading, Learn more at its right end, Codex's three names each with a line. */
 export function PermissionPicker(props: { choices: { id: string; label: string; detail: string; disabled: boolean; reason: string | null; warning?: boolean }[]; value: string; onChange: (id: string) => void; onLearn: () => void }) {
   const [open, setOpen] = useState(false);
   const current = props.choices.find((choice) => choice.id === props.value) ?? props.choices[0];
   return (
     <span className="picker-anchor permission-anchor">
       <button className={`chip permission-chip${current?.warning ? " warning" : ""}`} aria-label={`Change permissions: ${current?.label ?? ""}`} title="Change permissions" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
-        <span className="chip-label">{current?.label}</span><Icon name="chevronDown" size={12} />
+        <Icon name={PERMISSION_ICONS[current?.id ?? ""] ?? "shield"} size={16} /><span className="chip-label">{current?.label}</span><Icon name="chevronDown" size={12} />
       </button>
       {open ? (
         <div className="picker permission-menu" role="menu" aria-label="Change permissions" onKeyDown={(event) => event.key === "Escape" && setOpen(false)}>
-          <h3>What may the agent do?</h3>
+          <div className="permission-head" role="presentation">
+            <h3>What may the agent do?</h3>
+            <button className="link-button" role="menuitem" onClick={() => { setOpen(false); props.onLearn(); }}>Learn more</button>
+          </div>
           {props.choices.map((choice) => (
             <button key={choice.id} role="menuitemradio" aria-checked={choice.id === props.value} disabled={choice.disabled} title={choice.reason ?? undefined}
               className={choice.warning ? "warning" : undefined} onClick={() => { setOpen(false); props.onChange(choice.id); }}>
@@ -520,7 +520,6 @@ export function PermissionPicker(props: { choices: { id: string; label: string; 
               <PickerCheck on={choice.id === props.value} />
             </button>
           ))}
-          <button className="link-button" role="menuitem" onClick={() => { setOpen(false); props.onLearn(); }}>Learn more</button>
         </div>
       ) : null}
     </span>

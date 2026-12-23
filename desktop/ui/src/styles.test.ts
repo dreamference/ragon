@@ -72,9 +72,27 @@ describe("the look", () => {
     expect(root.get("--radius-sm")).toBe("8px");
     expect(root.get("--radius-md")).toBe("12px");
     expect(root.get("--radius-lg")).toBe("16px");
-    expect(root.get("--motion-fast")).toBe("180ms");
-    expect(root.get("--motion-slow")).toBe("320ms");
+    expect(root.get("--motion-fast")).toBe("150ms");
+    expect(root.get("--motion-slow")).toBe("300ms");
     expect(root.get("--accent")).toBe("#0abab5");
+  });
+
+  it("draws a closed list, a field's focus, the settings cards and links the quiet way (tracker #964)", () => {
+    const light = block(":root");
+    const dark = block(':root[data-theme="dark"]');
+    expect([light.get("--scrim"), dark.get("--scrim")]).toEqual(["rgba(0, 0, 0, 0.14)", "rgba(0, 0, 0, 0.25)"]);
+    expect(rules).toMatch(/\ninput:focus-visible, textarea:focus-visible, select:focus-visible \{(?![^}]*box-shadow)[^}]*border-color: var\(--muted\); \}/);
+    expect(rules).toMatch(/\nselect:where\(:not\(\[multiple\]\)\) \{ appearance: none;[^}]*min-height: 28px;[^}]*border-radius: 12\.5px;[^}]*background-image: linear-gradient\(/);
+    // A shorthand background on one list would take its chevron away, a shorthand padding would run the text under it.
+    for (const [rule] of rules.matchAll(/[^{}]*\bselect\b[^{}]*\{[^}]*\}/g)) {
+      if (/^\s*input, textarea, select/.test(rule) || /user-select/.test(rule.split("{")[1]) || !/\bselect\b/.test(rule.split("{")[0])) continue;
+      expect(rule).not.toMatch(/[ {]background:|[ {]padding:/);
+    }
+    expect(rules).toMatch(/\.setting-rows \{ border-color: color-mix\(in srgb, var\(--text\) 8%, transparent\); border-radius: 20px; background: var\(--raised\); \}/);
+    expect(rules).toMatch(/\.setting-title \{ font-size: 13px; font-weight: 500;/);
+    expect(rules).toMatch(/\.setting-control input\[type="number"\] \{ width: 96px; height: 28px; \}/);
+    expect(rules).toMatch(/\.switch \{[^}]*padding: 0; border: none;/);
+    expect(rules).toMatch(/\.markdown a, \.setting-note a \{ color: var\(--link\);/);
   });
 
   it("names the bundled faces in the font stacks", () => {
@@ -118,6 +136,34 @@ describe("the look", () => {
     expect(rules).toMatch(/button\.icon\.bar-action \{[^}]*min-width: 28px; height: 28px; border-radius: 12px;/);
   });
 
+  it("shares one set of type sizes, a pressed state, quiet scroll bars and the system's own face (tracker #961)", () => {
+    const sizes = new Set([...rules.matchAll(/font-size: ([\d.]+)px/g)].map((match) => Number(match[1])));
+    expect([...sizes].sort((a, b) => a - b).filter((size) => size !== 44)).toEqual([10, 12, 13, 14, 16, 18, 24, 28]);
+    expect(rules).toMatch(/button:active:not\(:disabled\), summary:active \{ box-shadow: inset 0 0 0 100vmax var\(--hover\); \}/);
+    expect(rules).toMatch(/\* \{[^}]*scrollbar-color: transparent transparent; \}/);
+    expect(rules).toMatch(/:is\(:hover, :focus-within\) \{ scrollbar-color: var\(--scrollbar\) transparent; \}/);
+    expect(rules).toMatch(/@media \(hover: none\), \(prefers-contrast: more\) \{ \* \{ scrollbar-color: var\(--scrollbar\) transparent; \} \}/);
+    expect(rules).toMatch(/--font-ui: [^;]*"Segoe UI", system-ui, Inter,/);
+    expect(rules).toMatch(/button\.icon \{[^}]*border-radius: 9\.375px;/);
+  });
+
+  it("stands the chats and the pane as two cards on the light frame, and lifts the box by its shadow alone (tracker #961)", () => {
+    expect(rules).toMatch(/--chrome: #f6f6f6;/);
+    expect(rules).toMatch(/--text: #1a1c1f;/);
+    expect(rules).toMatch(/\.sidebar-body \{[^}]*background: light-dark\(#fcfcfc, var\(--panel\)\);/);
+    expect(rules).toMatch(/\.title-row \+ \.work \.sidebar-body \{ margin-right: 4px; border: 1px solid var\(--line\); border-radius: 10px; \}/);
+    expect(rules).toMatch(/\.composer-card \{[^}]*box-shadow: 0 0 0 1px [^;]*, 0 4px 80px 8px rgb\(0 0 0 \/ 2\.4%\); \}/);
+    expect(rules).not.toMatch(/\.efforts/);
+    expect(rules).toMatch(/\.permission-menu \{ width: 390px; \}/);
+    expect(rules).toMatch(/\.menu-search input\[type="search"\]:focus-visible \{[^}]*border: none;[^}]*box-shadow: none;/);
+    expect(rules).toMatch(/\.avatar-button \.avatar \{[^}]*width: 26px; height: 26px;/);
+    // The hero's own New task and Run now are for a window whose sidebar is away.
+    expect(rules).toMatch(/\n\.page-hero-actions \{ display: none; gap: 8px; justify-content: center; \}/);
+    expect(rules).toMatch(/\.work\.sidebar-hidden \.page-hero-actions \{ display: flex; \}/);
+    expect(rules.match(/\.page-hero-actions \{/g)).toHaveLength(3);
+    expect(rules).toMatch(/@media \(max-width: 760px\) \{ \.page-hero-actions \{ display: flex; \} \}/);
+  });
+
   it("fuses the start row to the box as one tray, and draws the home titles large and regular (tracker #972)", () => {
     expect(rules).toMatch(/\.start-row \{[^}]*min-height: 38px; max-width: calc\(var\(--column\) - 28px\); width: calc\(100% - 60px\);[^}]*border-radius: var\(--radius-lg\) var\(--radius-lg\) 0 0;/);
     expect(rules).toMatch(/\.start-row:has\(\+ \.composer\) \{ padding-bottom: 21px; margin-bottom: -16px; \}/);
@@ -154,7 +200,7 @@ describe("the look", () => {
     expect(rules).not.toMatch(/\.palette-field \{[^}]*border-bottom/);
     expect(rules).toMatch(/\.project-instructions \{[^}]*border-radius: var\(--radius-sm\); background: none;[^}]*resize: none;/);
     expect(rules).toMatch(/\.dialog > header \{[^}]*margin-bottom: 16px;/);
-    expect(rules).toMatch(/\.setting-rows \{ border-radius: 20px; \}/);
+    expect(rules).toMatch(/\.setting-rows \{[^}]*border-radius: 20px;/);
     expect(rules).toMatch(/\.link-button \{ border: none; background: none; color: var\(--muted\);/);
     expect(rules).toMatch(/\.subagents \.link-button\.danger \{ color: var\(--muted\); \}/);
     expect(rules).toMatch(/\.page-tools input\[type="search"\] \{ width: 240px; height: 32px;/);
@@ -285,7 +331,7 @@ describe("the look", () => {
     const dark = block(':root[data-theme="dark"]');
     expect([dark.get("--canvas"), dark.get("--panel"), dark.get("--chrome")]).toEqual(["#181818", "#171717", "#141414"]);
     expect(rules).toMatch(/\nbutton \{ font: inherit; font-weight: 400;/);
-    expect(rules).toMatch(/\.composer-card \{(?![^}]*(border:|transition))[^}]*border-radius: 22px;[^}]*box-shadow: var\(--shadow-card\); \}/);
+    expect(rules).toMatch(/\.composer-card \{(?![^}]*(border:|transition))[^}]*border-radius: 22px;/);
     expect(rules).not.toMatch(/\.composer-card:focus-within/);
     for (const surface of ["picker", "menu"]) expect(rules).toMatch(new RegExp(`\\n\\.${surface} \\{(?![^}]*border:)[^}]*background: var\\(--menu\\);[^}]*box-shadow: var\\(--shadow-menu\\);`));
     for (const row of ["picker", "menu"]) expect(rules).toMatch(new RegExp(`\\n\\.${row} > button \\{[^}]*border-radius: 15px;[^}]*font-weight: 400;[^}]*transition: none;`));

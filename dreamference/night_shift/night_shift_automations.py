@@ -12,13 +12,13 @@ import os
 import re
 import secrets
 import time
-import tomllib
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Final
 
+from dreamference import toml_reader
 from dreamference.config.file_lock import FileLock
 from dreamference.night_shift.night_shift_recurring import (
     CADENCES,
@@ -247,8 +247,8 @@ class NightShiftAutomations:
             return None
         candidate = "".join(out)
         try:
-            tomllib.loads(candidate)
-        except tomllib.TOMLDecodeError:
+            toml_reader.loads(candidate)
+        except toml_reader.TOMLDecodeError:
             return None
         return candidate
 
@@ -295,15 +295,15 @@ class NightShiftAutomations:
         if not toml_path.is_file():
             return None
         try:
-            file_doc = tomllib.loads(toml_path.read_text(encoding="utf-8"))
-        except (OSError, tomllib.TOMLDecodeError):
+            file_doc = toml_reader.loads(toml_path.read_text(encoding="utf-8"))
+        except (OSError, toml_reader.TOMLDecodeError):
             return None
         sc_path = codex_home / "ragon-automations" / automation_id / "ragon.toml"
         if not sc_path.is_file():
             return file_doc, {}
         try:
-            sc_doc = tomllib.loads(sc_path.read_text(encoding="utf-8"))
-        except (OSError, tomllib.TOMLDecodeError):
+            sc_doc = toml_reader.loads(sc_path.read_text(encoding="utf-8"))
+        except (OSError, toml_reader.TOMLDecodeError):
             return None
         return file_doc, sc_doc
 
@@ -346,8 +346,8 @@ class NightShiftAutomations:
         if not sc_path.is_file():
             return {}
         try:
-            return tomllib.loads(sc_path.read_text(encoding="utf-8"))
-        except (OSError, tomllib.TOMLDecodeError):
+            return toml_reader.loads(sc_path.read_text(encoding="utf-8"))
+        except (OSError, toml_reader.TOMLDecodeError):
             return {}
 
     @classmethod
@@ -356,7 +356,7 @@ class NightShiftAutomations:
         if toml_path.is_file():
             try:
                 raw = toml_path.read_text(encoding="utf-8")
-                parsed = tomllib.loads(raw)
+                parsed = toml_reader.loads(raw)
                 created_at = int(parsed.get("created_at", stamp))
                 patched = cls._patch_scalar_lines(
                     raw,
@@ -368,7 +368,7 @@ class NightShiftAutomations:
                 )
                 if patched is not None:
                     return patched
-            except (OSError, ValueError, tomllib.TOMLDecodeError):
+            except (OSError, ValueError, toml_reader.TOMLDecodeError):
                 pass
         return cls.render_automation_toml(
             {
@@ -446,7 +446,7 @@ class NightShiftAutomations:
             if not toml_path.is_file():
                 return False
             raw = toml_path.read_text(encoding="utf-8")
-            parsed = tomllib.loads(raw)
+            parsed = toml_reader.loads(raw)
             patched = cls._patch_scalar_lines(
                 raw,
                 {
