@@ -99,6 +99,7 @@ def test_the_release_keeps_only_its_own_jobs_and_calls_the_shared_build() -> Non
         "draft",
         "generated_notes",
         "allow_fewer_assets",
+        "suites_hand_run",
         "mac_clients",
     }:
         assert passed[name] == f"${{{{ inputs.{name} }}}}", name

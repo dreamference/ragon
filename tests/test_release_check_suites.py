@@ -1,9 +1,11 @@
 """The release check's env-gated suites fail when unarmed or skipped (fake-tests audit rows 48-49)."""
 
+import os
 import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -100,10 +102,87 @@ def test_the_release_and_the_dry_run_call_the_suites_and_need_them_to_pass() -> 
     assert "needs.suites.result == 'success'" in release["release"]["if"]
     # build_ragon=false uploads no ragon-binaries artifact: the suites are skipped, not failed,
     # and a skipped result must not block the release.
-    assert release["suites"]["if"] == "${{ inputs.build_ragon }}"
+    # A draft may name a run by hand instead (the next tests).
+    assert release["suites"]["if"] == "${{ inputs.build_ragon && inputs.suites_hand_run == '' }}"
     assert "needs.suites.result == 'skipped'" in release["release"]["if"]
     assert "suites" in dry["report"]["needs"]
     assert "needs.suites.result == 'success'" in dry["report"]["env"]["PASSED"]
+
+
+def _hand_run_step() -> dict:
+    release = yaml.safe_load((ROOT / ".github" / "workflows" / "release.yml").read_text())
+    return next(
+        s
+        for s in release["jobs"]["validate"]["steps"]
+        if s.get("name") == "Check the hand run of the release check suites"
+    )
+
+
+def _git(repo: Path, *args: str) -> str:
+    identity = ("-c", "user.name=t", "-c", "user.email=t@example.invalid")
+    done = subprocess.run(
+        ["git", *identity, *args], cwd=repo, check=True, capture_output=True, text=True
+    )
+    return done.stdout.strip()
+
+
+def _commit(repo: Path, name: str, text: str) -> str:
+    path = repo / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", name)
+    return _git(repo, "rev-parse", "HEAD")
+
+
+def _hand_run(repo: Path, tested: str, head: str, draft: str = "true") -> tuple[int, str]:
+    env = {**os.environ, "TESTED": tested, "GITHUB_SHA": head, "DRAFT": draft}
+    done = subprocess.run(
+        ["bash", "-e", "-c", _hand_run_step()["run"]],
+        cwd=repo,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return done.returncode, done.stdout
+
+
+def test_the_hand_run_input_is_off_by_default_and_only_validate_lets_it_through() -> None:
+    release = yaml.safe_load((ROOT / ".github" / "workflows" / "release.yml").read_text())
+    assert release[True]["workflow_dispatch"]["inputs"]["suites_hand_run"]["default"] == ""
+    assert _hand_run_step()["if"] == "${{ inputs.suites_hand_run != '' }}"
+    for job in ("suites", "release"):
+        assert "validate" in release["jobs"][job]["needs"]
+    assert "!failure()" in release["jobs"]["release"]["if"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the step runs in bash on ubuntu")
+def test_a_hand_run_counts_only_for_a_draft_of_the_tested_product(tmp_path: Path) -> None:
+    _git(tmp_path, "init", "-q")
+    tested = _commit(tmp_path, "product.py", "1")
+    _commit(tmp_path, ".github/workflows/release.yml", "2")
+    _commit(tmp_path, "tests/test_release_dry_run.py", "2")
+    head = _commit(tmp_path, "tests/test_release_check_suites.py", "3")
+
+    code, out = _hand_run(tmp_path, tested, head)
+    assert code == 0 and "::warning::" in out
+    code, out = _hand_run(tmp_path, tested, head, draft="false")
+    assert code == 1 and "for a draft" in out
+    for bad in (tested[:12], "HEAD", "yes"):
+        code, out = _hand_run(tmp_path, bad, head)
+        assert code == 1 and "not a full commit id" in out
+
+    for name in ("product.py", ".github/workflows/release-build.yml", "tests/test_other.py"):
+        changed = _commit(tmp_path, name, "4")
+        code, out = _hand_run(tmp_path, tested, changed)
+        assert code == 1 and name in out
+        _git(tmp_path, "reset", "-q", "--hard", head)
+
+    _git(tmp_path, "checkout", "-q", "--orphan", "other")
+    stranger = _commit(tmp_path, "product.py", "1")
+    code, out = _hand_run(tmp_path, stranger, head)
+    assert code == 1 and "is not part of" in out
 
 
 def test_live_image_refusals_are_by_design_but_any_other_skip_fails(tmp_path: Path) -> None:
