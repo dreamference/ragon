@@ -109,6 +109,8 @@ class Engine:
         if path == "/metrics" and self.metrics == "refused":
             return None
         if path == "/metrics":
+            if self.metrics == "empty":
+                return ""
             if self.metrics == "late":
                 time.sleep(3)
             gauges = {"sglang:num_running_reqs": 1, "sglang:num_queue_reqs": 3}
@@ -245,7 +247,7 @@ def test_a_node_reports_itself_and_the_history_it_dropped(rig):
     assert report.dropped is None  # the first report the primary reads says nothing of before
 
     assert rig.turn(KEYS[3]) == LEAST_LOADED
-    assert rig.read().dropped == {KEYS[0], KEYS[1]}  # after "all", the latest drops by name too
+    assert rig.read().dropped == {KEYS[1]}  # after "all", only what was dropped since
     assert rig.turn(KEYS[3]) == HOME
     assert rig.turn(KEYS[1]) == LEAST_LOADED
 
@@ -289,7 +291,7 @@ def test_a_restarted_engine_has_dropped_everything_and_a_restarted_gate_nothing(
         rig.engine.use(key)
     assert rig.read().dropped is None
     assert rig.turn(KEYS[2]) == LEAST_LOADED
-    assert rig.read().dropped == {KEYS[3], KEYS[4]}
+    assert rig.read().dropped == {KEYS[4]}
     assert rig.read().dropped == frozenset()
 
 
@@ -299,21 +301,16 @@ def test_drops_that_are_not_listed_any_more_count_as_all(rig):
         rig.turn(key)
     rig.engine.first, rig.engine.dropped = 3, rig.engine.dropped[2:]
     assert rig.read().dropped is None
-    assert rig.read().dropped == {KEYS[2]}
     assert rig.read().dropped == frozenset()
 
 
-@pytest.mark.parametrize("first_question", [True, False])
 @pytest.mark.parametrize("comes_back", [True, False])
-def test_a_history_that_came_and_went_during_the_question_is_not_lost(
-    rig, first_question, comes_back
-):
-    if not first_question:
-        rig.read()
-        rig.read()
+def test_a_history_that_came_and_went_during_the_question_is_not_lost(rig, comes_back):
+    rig.read()
+    rig.read()
     # All three are sent after the primary asked, and the first is evicted before the node answers.
     rig.engine.meanwhile = lambda: [rig.turn(key) for key in KEYS[:3]]
-    assert rig.read().dropped == (None if first_question else {KEYS[0]})
+    assert rig.read().dropped == {KEYS[0]}
     if comes_back:
         assert rig.turn(KEYS[0]) == HOME  # the engine holds it again, and drops the second
         assert rig.read().dropped == {KEYS[1]}
@@ -324,6 +321,22 @@ def test_a_history_that_came_and_went_during_the_question_is_not_lost(
         assert rig.read().dropped == frozenset()
         assert rig.turn(KEYS[2]) == HOME
         assert rig.turn(KEYS[0]) == LEAST_LOADED
+
+
+@pytest.mark.parametrize("later", [0, 300])
+def test_all_dropped_is_applied_to_a_crossing_session_too(rig, later):
+    """The answer says "all", so no home may stay that a later report would not name again."""
+
+    def meanwhile():
+        rig.turn(KEYS[0])  # sent after the question
+        for number in range(later + SLOTS):  # evicts it, and many more after it
+            rig.engine.use(f"{number + 100:064x}")
+
+    rig.engine.meanwhile = meanwhile
+    assert rig.read().dropped is None
+    assert rig.turn(KEYS[0]) == LEAST_LOADED
+    rig.read()
+    assert rig.turn(KEYS[0]) == HOME  # the homes are not wiped again at each question
 
 
 def test_an_engine_without_a_journal_names_nothing_but_its_restart_is_seen(rig):
@@ -419,7 +432,7 @@ def test_a_node_that_is_off_when_it_is_detached_is_named(rig, nodes, tmp_path): 
     assert detached["removed"] and "report port" in detached["message"]
 
 
-@pytest.mark.parametrize("metrics", ["late", "refused"])
+@pytest.mark.parametrize("metrics", ["late", "refused", "empty"])
 def test_a_load_that_is_not_told_is_unknown_and_never_zero(rig, metrics):
     rig.read()
     rig.read()
@@ -474,8 +487,19 @@ def _next(policy, session):
     return policy.arrive("u", session, 1)[1].sent[0].reason
 
 
-@pytest.mark.parametrize("dropped", [{"s"}, None])
-def test_a_request_that_crosses_the_report_keeps_its_home(dropped):
+def test_all_dropped_leaves_no_home_not_even_of_a_running_request():
+    policy = _policy("s")
+    asked_at = policy.sent
+    policy.node_out("b")
+    assert _next(policy, "running") == LEAST_LOADED  # it runs on "a" until the end
+    policy.node_ready("b", seats=9, max_length=99)
+    _, kept = policy.histories_dropped("a", None, asked_at)
+    assert not kept
+    assert [_next(policy, s) for s in ("s", "running")] == [LEAST_LOADED, LEAST_LOADED]
+
+
+def test_a_request_that_crosses_the_report_keeps_its_home():
+    dropped = {"s"}
     policy = _policy("s", "other")
     asked_at = policy.sent
     policy.end(policy.arrive("u", "s", 1)[0])  # sent after the question: its history is new
@@ -483,7 +507,7 @@ def test_a_request_that_crosses_the_report_keeps_its_home(dropped):
     assert _next(policy, "s") == HOME
     policy.histories_dropped("a", dropped, policy.sent)  # it runs there now
     assert _next(policy, "s") == HOME
-    assert _next(policy, "other") == (HOME if dropped else LEAST_LOADED)
+    assert _next(policy, "other") == HOME
 
 
 def test_a_session_that_moved_away_keeps_its_new_home():
