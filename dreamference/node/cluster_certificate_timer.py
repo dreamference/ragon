@@ -67,6 +67,26 @@ class ClusterCertificateTimer:
             return False
         return cls._start()
 
+    @classmethod
+    def remove(cls) -> bool:
+        """Stops the renewal on a machine that is no longer a primary and removes its units.
+
+        Returns:
+            bool: Whether there was one and it is gone.
+        """
+        folder = NodeMonitorService.unit_dir()
+        if not (folder / TIMER_UNIT).is_file():
+            return False
+        if NodeMonitorService.systemctl("disable", "--now", TIMER_UNIT).returncode != 0:
+            return False
+        try:
+            for name in cls.units():
+                (folder / name).unlink(missing_ok=True)
+        except OSError:
+            return False
+        NodeMonitorService.systemctl("daemon-reload")
+        return True
+
     @staticmethod
     def _start() -> bool:
         return (

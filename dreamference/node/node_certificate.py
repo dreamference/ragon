@@ -310,12 +310,16 @@ class NodeCertificate:
         Returns:
             int: 0, or 1 when something needs a person (the timer's alert unit then says so).
         """
+        from dreamference.node.cluster_certificate_timer import ClusterCertificateTimer
+
         problems: list[str] = []
         if (renew or replace_primary) and not cls.is_primary():
-            problems = ["only a primary issues certificates"]
+            # The daily run of a primary that became a node: nothing is left to renew here.
+            if renew and ClusterCertificateTimer.remove():
+                sys.stdout.write("This machine is no longer a primary: the renewal is stopped.\n")
+            else:
+                problems = ["only a primary issues certificates"]
         elif renew or replace_primary:
-            from dreamference.node.cluster_certificate_timer import ClusterCertificateTimer
-
             try:
                 problems = cls.replace_primary() if replace_primary else cls.renew_all()
             except FAILURES as error:
