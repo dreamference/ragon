@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Final
 
@@ -14,6 +15,8 @@ PAGES: Final[tuple[str, ...]] = (
     "apps/desktop/desk.md",
     "apps/desktop/review.md",
     "compare/overview.md",
+    "ide-jetbrains.md",
+    "ide.md",
     "models/changing-models.md",
     "terminal/troubleshooting.md",
 )
@@ -41,3 +44,27 @@ def test_page_about_a_switched_feature_says_so(page: str, switch: str, source: s
     assert "switched off by default" in text
     assert f"[features]\n{switch} = true\n" in text.replace("    ", "")
     assert f"{switch} === true" in (REPO / source).read_text(encoding="utf-8")
+
+
+def test_jetbrains_page_names_what_the_plugin_reads_and_shows() -> None:
+    """The page gives the switch the bridge reads, and only names of buttons the plugin has."""
+    text = (REPO / "docs" / "ide-jetbrains.md").read_text(encoding="utf-8")
+    bridge = (REPO / "ragon-rs" / "web" / "src" / "ide_bridge.rs").read_text(encoding="utf-8")
+    core = REPO / "ide/jetbrains/core/src/main/resources/ai/dreamference/ragon/ide/i18n/en.json"
+    labels = json.loads(core.read_text(encoding="utf-8"))
+
+    assert "switched off by default" in text
+    assert "[features]\njetbrains_plugin = true\n" in text
+    assert 'get("features")?.get("jetbrains_plugin")?.as_bool()' in bridge
+    for key in (
+        "accept",
+        "decline",
+        "editorContext",
+        "notInstalled",
+        "openDiff",
+        "restart",
+        "reviewChanges",
+        "send",
+        "undoTurn",
+    ):
+        assert f"**{labels[key]}" in text, key
