@@ -50,8 +50,9 @@ echo "$*" >> $here/said
 case $1 in
 image) [ ! -e $here/no-image ]; exit;;
 ps) case "$*" in *label=*) want=${{*##*label=}}; grep -lx -- "$want" $here/containers/* 2>/dev/null \
-| xargs -r -n 1 basename;; esac; exit 0;;
-rm) for last; do :; done; rm -f "$here/containers/$last"; exit 0;;
+| xargs -r -n 1 basename;; *name=*) want=${{*##*name=^}}; ls $here/containers | grep -x -- "${{want%?}}";;
+esac; exit 0;;
+rm) [ -e $here/no-rm ] && exit 1; for last; do :; done; rm -f "$here/containers/$last"; exit 0;;
 run) ;;
 *) exit 0;;
 esac
@@ -67,7 +68,7 @@ case "$all" in
 *" diff "*) cat $here/diff;;
 *) cat > /dev/null;;
 esac
-rm -f "$here/containers/$name"
+[ -e $here/stays ] || rm -f "$here/containers/$name"
 """
 
 
@@ -194,6 +195,51 @@ def test_a_container_that_cannot_be_ended_yet_keeps_the_claim_and_the_folders(pr
     assert TaskClaims(primary.state).all() == []
 
 
+def test_a_container_that_could_not_be_removed_keeps_the_claim_past_the_next_pass(primary):
+    """The worker itself finished: its report is out, and its container may still write."""
+    task_id = primary.send()
+    assert primary.consumer.tick()["started"] == 1
+    for mark in ("stays", "no-rm"):
+        (primary.folder / mark).touch()
+    assert AdminRunner.execute_job(primary.units.pop()) == 0
+    for _ in range(2):  # right after the worker, and after the next pass
+        assert primary.containers() == [f"ragon-task-{task_id}"]
+        assert (primary.spaces / task_id / "work").is_dir()
+        assert [claim.task_id for claim in TaskClaims(primary.state).all()] == [task_id]
+        ended = primary.record(task_id)
+        assert (ended["status"], ended["diff"]) == ("completed", DIFF)
+        primary.consumer.tick()
+    (primary.folder / "no-rm").unlink()
+    primary.consumer.tick()
+    assert primary.containers() == [] and not (primary.spaces / task_id).exists()
+    assert TaskClaims(primary.state).all() == []
+    assert primary.record(task_id)["diff"] == DIFF
+
+
+def test_a_runtime_that_is_missing_confirms_nothing(primary, monkeypatch):
+    task_id = primary.send()
+    assert primary.consumer.tick()["started"] == 1
+    monkeypatch.setattr(cjc.AdminJobs, "status", classmethod(lambda _cls, _job: None))
+    assert Isolation(str(primary.spaces), lambda _n: True, lambda _n: None).create(task_id)
+    (primary.folder / "containers" / f"ragon-task-{task_id}").write_text(f"ragon.task={task_id}\n")
+    with monkeypatch.context() as patch:
+        patch.setenv("PATH", str(primary.folder / "nothing"))
+        for _ in range(2):
+            primary.consumer.tick()
+            assert (primary.spaces / task_id / "work").is_dir()
+            assert len(TaskClaims(primary.state).all()) == 1
+    primary.consumer.tick()
+    assert primary.containers() == [] and not (primary.spaces / task_id).exists()
+    assert TaskClaims(primary.state).all() == []
+
+
+def test_a_task_runs_only_in_the_runtime_it_was_claimed_with(tools, tmp_path):
+    program(tools, "podman", "exit 1")
+    program(tools, "docker", "exit 0")
+    assert worker.TaskWorker(("127.0.0.1", 1), tmp_path).start()
+    assert not worker.TaskWorker(("127.0.0.1", 1), tmp_path, "podman").start()
+
+
 def test_a_dead_workers_finished_report_is_not_replaced(primary, monkeypatch):
     task_id = primary.send()
     assert primary.consumer.tick()["started"] == 1
@@ -216,7 +262,7 @@ def test_a_claim_is_private_without_the_token_and_a_broken_one_is_dropped(tmp_pa
     for name, text in (("task_b", "{"), ("task_c", path.read_text()), ("task_d", '{"a": 1}')):
         (path.parent / f"{name}.json").write_text(text)
     assert [claim.task_id for claim in claims.all()] == ["task_a"]
-    assert [p.name for p in path.parent.iterdir()] == ["task_a.json"]
+    assert {p.name for p in path.parent.iterdir()} == {"task_a.json", ".task_a.reserve"}
     claims.drop("task_a")
     assert not [p for p in tmp_path.rglob("*") if p.is_file()]
 
@@ -321,16 +367,108 @@ def test_a_result_that_waits_for_room_is_taken_after_the_tasks_time(primary):
     assert state["tasks"][task_id]["status"] == "failed"
 
 
-def test_a_result_nobody_could_store_ends_the_unit_as_failed_and_keeps_the_checkout(
-    primary, monkeypatch
-):
+def test_a_result_nobody_could_store_is_kept_and_stored_by_a_later_pass(primary, monkeypatch):
     task_id = primary.send()
     assert primary.consumer.tick()["started"] == 1
-    monkeypatch.setattr(cjc, "HANDOVER_LIMIT_S", 0.0)
-    monkeypatch.setattr(cjc, "persist_report", lambda *_a, **_k: False)
+    with monkeypatch.context() as patch:
+        patch.setattr(cjc, "HANDOVER_LIMIT_S", 0.0)
+        patch.setattr(cjc, "persist_report", lambda *_a, **_k: False)
+        assert AdminRunner.execute_job(primary.units.pop()) == 1
+        for _ in range(3):  # right after the worker, and after passes that cannot store it either
+            assert (primary.spaces / task_id / "work").is_dir() and primary.containers() == []
+            assert len(TaskClaims(primary.state).all()) == 1
+            assert primary.record(task_id)["status"] == "in_progress"
+            primary.consumer.tick()
+        # The gate does not end it for its time either: the result is there.
+        state = primary.tasks.load()
+        with monkeypatch.context() as later:
+            later.setattr(primary.tasks, "clock", lambda: time.time() + 2 * mgc.JOB_LIMIT_S)
+            primary.tasks.expire(state)
+        assert state["tasks"][task_id]["status"] == "in_progress"
+    primary.consumer.tick()
+    ended = primary.record(task_id)
+    assert (ended["status"], ended["diff"], ended["error"]) == ("completed", DIFF, None)
+    assert not (primary.spaces / task_id).exists() and TaskClaims(primary.state).all() == []
+
+
+def test_a_worker_killed_while_it_waits_for_room_loses_no_result(primary, monkeypatch):
+    task_id = primary.send()
+    assert primary.consumer.tick()["started"] == 1
+
+    class Killed(BaseException):
+        pass
+
+    real, wait = time.sleep, 7.25
+
+    def kill(seconds):  # `subprocess` sleeps too, before there is a result
+        if seconds == wait:
+            raise Killed
+        real(seconds)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(cjc, "persist_report", lambda *_a, **_k: False)
+        patch.setattr(cjc, "HANDOVER_RETRY_S", wait)
+        patch.setattr(cjc.time, "sleep", kill)
+        with pytest.raises(Killed):
+            AdminRunner.execute_job(primary.units.pop())
+    monkeypatch.setattr(cjc.AdminJobs, "status", classmethod(lambda _cls, _job: None))
+    primary.consumer.tick()
+    ended = primary.record(task_id)
+    assert (ended["status"], ended["diff"]) == ("completed", DIFF)
+
+
+def test_a_result_that_could_not_even_be_written_keeps_its_checkout(primary, monkeypatch):
+    task_id = primary.send()
+    assert primary.consumer.tick()["started"] == 1
+    with monkeypatch.context() as patch:
+        patch.setattr(cjc, "HANDOVER_LIMIT_S", 0.0)
+        patch.setattr(cjc, "persist_report", lambda *_a, **_k: False)
+        patch.setattr(TaskClaims, "hold", lambda *_a: False)
+        assert AdminRunner.execute_job(primary.units.pop()) == 1
+        primary.consumer.tick()
+        assert primary.record(task_id)["status"] == "in_progress"  # nothing could be reported
+    for _ in range(2):
+        primary.consumer.tick()
+        ended = primary.record(task_id)
+        assert ended["status"] == "failed" and f"spaces/{task_id}." in ended["error"]
+        assert (primary.spaces / task_id / "work").is_dir()
+    primary.consumer.clock = lambda: time.time() + cjc.REPORT_KEEP_S + 60
+    primary.consumer.tick()
+    assert not (primary.spaces / task_id).exists() and TaskClaims(primary.state).all() == []
+
+
+# Within the limit for a diff, and six times as long in the report's JSON.
+LONG_DIFF = "\x01" * (3 * MIB)
+
+
+def test_a_diff_too_large_for_its_report_is_kept_as_a_file_and_the_unit_says_failed(primary):
+    task_id = primary.send()
+    (primary.folder / "diff").write_text(LONG_DIFF)
+    assert primary.consumer.tick()["started"] == 1
     assert AdminRunner.execute_job(primary.units.pop()) == 1
-    assert (primary.spaces / task_id / "work").is_dir() and primary.containers() == []
-    assert len(TaskClaims(primary.state).all()) == 1  # a later pass clears it
+    kept = primary.state / "cloud-diffs" / f"{task_id}.diff"
+    for _ in range(2):  # right after the worker, and after the next pass
+        ended = primary.record(task_id)
+        assert ended["status"] == "failed" and f"cloud-diffs/{task_id}.diff" in ended["error"]
+        assert kept.read_text() == LONG_DIFF and kept.stat().st_mode & 0o777 == 0o600
+        primary.consumer.tick()
+    assert not (primary.spaces / task_id).exists() and TaskClaims(primary.state).all() == []
+    primary.consumer.clock = lambda: time.time() + cjc.REPORT_KEEP_S + 60
+    primary.consumer.tick()
+    assert not kept.exists()
+
+
+def test_a_large_diff_that_cannot_be_kept_as_a_file_keeps_its_checkout(primary, monkeypatch):
+    task_id = primary.send()
+    (primary.folder / "diff").write_text(LONG_DIFF)
+    assert primary.consumer.tick()["started"] == 1
+    monkeypatch.setattr(cjc, "HANDOVER_LIMIT_S", 0.0)
+    (primary.state / "cloud-diffs").write_text("no folder")
+    assert AdminRunner.execute_job(primary.units.pop()) == 1
+    for _ in range(2):
+        primary.consumer.tick()
+        assert (primary.spaces / task_id / "work").is_dir()
+        assert f"spaces/{task_id}." in primary.record(task_id)["error"]
 
 
 def test_a_task_is_refused_in_plain_words_when_there_is_no_room_to_claim_it(primary, monkeypatch):
