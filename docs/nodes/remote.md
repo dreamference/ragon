@@ -5,7 +5,7 @@ Use your node from anywhere: laptop, phone or another site, without opening a po
 ```bash
 ragon-admin remote setup <the relay box's DNS name>     # on the DGX Spark, once
 ragon-admin remote code                                 # on the DGX Spark: prints a code
-ragon node remote join --code <the eight digits>        # on the laptop, same network
+ragon node remote join --code <the full code>           # on the laptop, same network
 ```
 
 By default your DGX Spark is reachable only on your own network. Remote access lets your laptop, your
@@ -110,16 +110,19 @@ silently.
 Join is for computers that run `ragon`. On the DGX Spark, on your home network:
 
 ```bash
-ragon-admin remote code          # prints an eight-digit code and waits for one computer
+ragon-admin remote code          # prints a pairing code and waits for one computer
 ```
 
 On the computer, on the same network:
 
 ```bash
-ragon node remote join --code <the eight digits>
+ragon node remote join --code <the full code>
 ```
 
-It finds the DGX Spark, proves the code both ways without sending it, installs NetBird and the
+Copy the whole code, with the part after the dot. Both computers need the same Ragon version or a newer
+one; if one is older, the join stops and says which to update.
+
+It finds the DGX Spark, checks that it is the one that made the code, installs NetBird and the
 certificate it needs, and joins. The code works for ten minutes and for one computer. From then
 on `ragon` reaches the DGX Spark by its overlay name from anywhere. If several nodes answer, add
 `--node <name>`.

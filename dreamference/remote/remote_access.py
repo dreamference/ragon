@@ -30,7 +30,7 @@ from dreamference.remote.remote_box import VERIFIED, RemoteBox
 from dreamference.remote.remote_bundle_options import BundleOptions
 from dreamference.remote.remote_certificate_authority import RemoteCertificateAuthority
 from dreamference.remote.remote_control_plane import RemoteControlPlane
-from dreamference.remote.remote_enrolment import RemoteEnrolment
+from dreamference.remote.remote_enrolment import OLDER_CLIENT, RemoteEnrolment
 from dreamference.remote.remote_hooks import RemoteHooks
 from dreamference.remote.remote_join_script import RemoteJoinScript
 from dreamference.remote.remote_node_peer import RemoteNodePeer
@@ -1486,6 +1486,7 @@ class RemoteAccess:
                 f"🔢 Code: {code}.{pin}   (valid {CODE_MINUTES} minutes, for one client, on this LAN)"
             )
             print(f"   On the client, on this LAN:  ragon node remote join --code {code}.{pin}")
+            print("   If the client answers with its usage text, update Ragon there first.")
             print(f"   Waiting on port {ENROL_PORT}… (Ctrl-C withdraws it)", flush=True)
             outcome = RemoteEnrolment.serve(
                 code, lambda client: cls.bundle(record, token, node_id, client), tls=tls
@@ -1501,6 +1502,12 @@ class RemoteAccess:
                 f"✅ {outcome.split(':', 1)[1]} has its bundle and is joining the overlay (ragon-admin remote peers)."
             )
             return 0
+        if outcome == OLDER_CLIENT:
+            print(
+                "A client with an older Ragon used this code, so the code is withdrawn and nothing was"
+            )
+            print("enrolled. Update Ragon on the client, then make a new code.")
+            return 1
         print(
             "Code withdrawn after ten wrong attempts."
             if outcome == WITHDRAWN
