@@ -86,6 +86,9 @@ httparse = "1"
 # Code Mode's `exec` as a function on a server that drops custom tools: the launcher sets the
 # choice, Codex's core translates (patch 0020; src/exec_tool.rs).
 ragon-tools = { path = "tools" }
+# The place in the primary's queue while a request waits: the launcher names the primary, Codex's
+# core shows it (patch 0059).
+ragon-queue = { path = "queue" }
 # Skills from other agents: the on-disk half, testable without the Codex workspace (src/skills.rs).
 ragon-skills = { path = "skills" }
 # `ragon monitor`: the session monitor, plain code over the agents' transcripts (src/monitor.rs).

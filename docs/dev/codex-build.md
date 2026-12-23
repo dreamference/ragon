@@ -159,6 +159,8 @@ step larger than the patch that asks for it (owner ruling of 2026-12-01).
 
 One patch is counted outside the cap: `0055-ragon-shared-realtime` (5,699 bytes; owner ruling of 2026-12-22, for tracker issue #891 only). The test holds that file to 5,699 bytes and the rest of the series to the cap, so no other patch can use the allowance. It lets the shared remote session run a realtime conversation against a local provider on the primary: the node's user config opts in with `[features] remote_sessions = true` and `[remote_sessions] realtime_port`; otherwise the shared server refuses `thread/realtime/*`.
 
+`0059-queue-place` (1,129 bytes, tracker issue #1112) has an allowance of its own too, asked of the coordinator on 2026-12-23 and to be confirmed before it lands: one dependency line, and two lines in core's `client.rs` that hand the wait for a model request to `ragon-rs/queue`, which shows the place in the primary's queue. The rest of the series keeps its cap.
+
 ### V8 is not denoland's
 
 Codex needs V8 built with pointer compression and the sandbox on, which denoland does not publish for aarch64 Linux, so the `v8` crate's own download 404s. `fetch_rusty_v8()` does what the submodule's `.github/actions/setup-rusty-v8` does: it fetches the upstream vendor's `rusty-v8-v<version>` release assets, checks them against `third_party/v8/rusty_v8_*_release_manifests.sha256` from the submodule, and passes them to Cargo as `RUSTY_V8_ARCHIVE` / `RUSTY_V8_SRC_BINDING_PATH`.
