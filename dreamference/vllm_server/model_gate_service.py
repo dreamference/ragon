@@ -1532,7 +1532,7 @@ class ModelGateService:
 
         None without nodes, as maintenance then stops no model request, and for a run's own.
         """
-        if method != POST or self.nodes is None or not self.nodes.active():
+        if method != POST or self.nodes is None or not self.nodes.has_nodes():
             return None
         if self.from_networks(peer, state.get("networks") or []):
             return None

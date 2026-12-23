@@ -28,7 +28,7 @@ from dreamference.vllm_server.model_gate import ModelGate
 from dreamference.vllm_server.model_gate_nodes import ModelGateNodes
 from dreamference.vllm_server.model_gate_placement import SETTINGS_FILE
 from dreamference.vllm_server.model_gate_service import ModelGateService
-from dreamference.vllm_server.model_gate_settings import GATE_DIR_REL
+from dreamference.vllm_server.model_gate_settings import GATE_DIR_REL, GateSettings
 from tests.fixtures.recorded_engine import with_accounts
 from tests.test_cluster_certificates import (  # noqa: F401 - fixtures
     NODE,
@@ -659,6 +659,42 @@ def test_a_machine_without_nodes_answers_as_before(tmp_path, primary):  # noqa: 
     assert [answer.split(b" ")[1] for answer in answers] == EXPECTED
     assert "thread-id: s1" in heads[0], "today's way changes nothing in a request"
     assert sse("m")[1] in answers[0]
+
+
+def test_the_caps_that_admin_saves_count_on_a_primary_without_nodes(tmp_path, primary):  # noqa: F811
+    machine = Machine(tmp_path / "p", PRIMARY, Engine("m"), tmp_path / "no-certificates")
+    settings = GateSettings(machine.folder)
+    engine = machine.engine
+    body = {"model": "m", "input": "hi", "stream": True}
+
+    def second_waits():
+        """Whether the second of two sessions of a user waits for the end of the first."""
+        engine.free.clear()
+        with machine.send(body, "session-id: g1") as one:
+            machine.until(lambda: engine.running == 1)
+            with machine.send(body, "session-id: g2") as two:
+                time.sleep(0.5)
+                together = engine.running
+                engine.free.set()
+                for link in (one, two):
+                    assert b"Hello" in b"".join(iter(lambda each=link: each.recv(65536), b""))
+        machine.until(lambda: engine.running == 0)
+        return together == 1
+
+    assert not second_waits()
+    settings.set_user_cap(1)
+    assert second_waits()
+    settings.set_user_cap(None)
+    assert not second_waits()
+    settings.set_node_cap(PRIMARY, 1)
+    assert second_waits()
+
+    maintain(machine)
+    assert machine.turn("s1") == "m", "without nodes maintenance stops no model request"
+    hold(machine)
+    answer = machine.post(body)
+    assert answer.startswith(b"HTTP/1.1 503 ") and b"benchmark_running" in answer
+    machine.close()
 
 
 def test_nothing_of_the_front_door_is_loaded_without_nodes(tmp_path):

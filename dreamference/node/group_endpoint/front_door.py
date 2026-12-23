@@ -2,7 +2,7 @@
 
 `FrontDoor` puts the parts together: the placement policy, the session table in it, the checks of
 the nodes, the primary's own model, and the forwarding. The gate gives it each model request while
-the cluster has nodes (`active`); without nodes the gate works as on a single box.
+the cluster has nodes or Admin lowered a cap (`active`); else the gate works as on a single box.
 
 The policy must be called by one at a time. Everything here runs in the gate's one event loop, and
 no call into the policy waits for anything between its start and the end of `_act`, so the loop is
@@ -92,6 +92,8 @@ class FrontDoor:
         # Set once each node and the own model were asked, so that "no node" can be told.
         self._known = asyncio.Event()
         self._listed: dict[str, DoorNode] = {}
+        # Whether Admin saved a cap that counts without nodes too.
+        self._capped = False
         self._readable = True
         # The requests that are not over, each with the time since which it waits, what was asked,
         # and whether a node has failed it already.
@@ -106,12 +108,18 @@ class FrontDoor:
 
     @property
     def active(self) -> bool:
+        """Whether requests are placed here: there are nodes, or a cap on the primary itself."""
+        return self.has_nodes or self._capped
+
+    @property
+    def has_nodes(self) -> bool:
         """Whether the cluster has nodes."""
         return bool(self._listed)
 
     def follow(self) -> None:
-        """Read the list of the nodes now and, once there is one, every few seconds."""
+        """Read the list of the nodes and Admin's caps now and, once active, every few seconds."""
         self._read()
+        self._states.follow_settings()
         if self.active and not self._tasks:
             self._tasks = [
                 asyncio.create_task(self._reading()),
@@ -236,7 +244,9 @@ class FrontDoor:
             most = found.get("user_cap") or DEFAULT_USER_SESSIONS
             if most != self._placement.user_sessions:
                 self._act(self._placement.set_user_sessions(most))
-            self._own.lower(found["nodes"].get(self._primary, {}).get("cap"))
+            cap = found["nodes"].get(self._primary, {}).get("cap")
+            self._own.lower(cap)
+            self._capped = bool(found.get("user_cap") or cap)
         return found
 
     def _expect(
@@ -370,6 +380,7 @@ class FrontDoor:
         while True:
             await asyncio.sleep(EVERY_S)
             self._read()
+            self._states.follow_settings()  # without nodes no check of a node does it
 
     async def _telling(self) -> None:
         """Write the states for Admin; a slow or full disk delays this and nothing else."""
