@@ -414,10 +414,9 @@ export function ModelPicker(props: Pick<ComposerProps, "models" | "model" | "eff
     .filter((entry): entry is ModelEntry => Boolean(entry));
   const row = (entry: ModelEntry) => (
     <button key={entry.model.id} role="menuitemradio" aria-checked={entry.model.id === current?.id} autoFocus={props.picker === "open" && entry.model.id === current?.id}
-      title={entry.thirdParty ? THIRD_PARTY_ADAPTER_WARNING : undefined} onClick={() => props.onPick(entry.model.id, props.effort)}>
+      title={[entry.thirdParty ? THIRD_PARTY_ADAPTER_WARNING : "", entry.model.description].filter(Boolean).join("\n") || undefined} onClick={() => props.onPick(entry.model.id, props.effort)}>
       <span className="picker-text">
         <span className="picker-name">{entry.label}{entry.thirdParty ? <span className="picker-badge">third-party</span> : null}</span>
-        {entry.model.description ? <span className="picker-detail">{entry.model.description}</span> : null}
       </span>
       <PickerCheck on={entry.model.id === current?.id} />
     </button>
@@ -439,7 +438,7 @@ export function ModelPicker(props: Pick<ComposerProps, "models" | "model" | "eff
               ))}
             </>
           ) : null}
-          <h3>{adapters.length > 0 ? "Base" : "Model"}</h3>
+          <h3>{adapters.length > 0 ? "Base" : "Select model"}</h3>
           {props.models.length === 0 ? <p className="empty small">The model server lists no models.</p> : null}
           {entries.filter((entry) => !entry.adapter).map(row)}
           {adapters.length > 0 ? <h3>Adapters</h3> : null}

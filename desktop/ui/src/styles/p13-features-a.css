@@ -92,7 +92,10 @@ html.pet-page body { margin: 0; }
 .import-panel .buttons { display: flex; gap: 8px; margin-bottom: 8px; }
 .plugin-market-add { display: flex; gap: 8px; margin-bottom: 8px; }
 .plugin-market-add input { flex: 1; min-width: 0; }
-.plugin-search { width: 100%; margin-bottom: 8px; }
+.table-card { margin-bottom: 12px; overflow: hidden; }
+.table-card td { padding: 10px 16px; }
+.table-card tr:last-child > td { border-bottom: none; }
+.table-card > .empty { margin: 0; padding: 14px 16px; }
 .plugin-market-header { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
 .plugin-detail-card { border: 1px solid var(--line); border-radius: var(--radius-md); padding: 12px 14px; margin: 10px 0; background: var(--panel); }
 .plugin-detail-section { margin: 4px 0; font-size: 13px; }

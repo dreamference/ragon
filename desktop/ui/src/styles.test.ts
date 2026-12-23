@@ -121,16 +121,33 @@ describe("the look", () => {
   it("fuses the start row to the box as one tray, and draws the home titles large and regular (tracker #972)", () => {
     expect(rules).toMatch(/\.start-row \{[^}]*min-height: 38px; max-width: calc\(var\(--column\) - 28px\); width: calc\(100% - 60px\);[^}]*border-radius: var\(--radius-lg\) var\(--radius-lg\) 0 0;/);
     expect(rules).toMatch(/\.start-row:has\(\+ \.composer\) \{ padding-bottom: 21px; margin-bottom: -16px; \}/);
-    expect(rules).toMatch(/\.start-row \.chip \{[^}]*height: 28px; padding: 0 8px; background: none; font-size: 13px;/);
+    expect(rules).toMatch(/\.start-row \.chip \{[^}]*height: 28px; padding: 0 8px; background: none; color: var\(--faint\); font-size: 13px;/);
     expect(rules).toMatch(/\.permission-chip \{[^}]*background: none; font-size: 14px;/);
     expect(rules).toMatch(/\.ask-empty h1 \{[^}]*font-size: 28px; font-weight: 400; line-height: 33\.6px; letter-spacing: normal;/);
-    expect(rules).toMatch(/\.mode-button \{[^}]*font-weight: 400;/);
     expect(rules).not.toMatch(/\.bar \.title \{[^}]*max-width: 40%/);
   });
 
   it("gives everything under the desktop app's title row the height that is left (tracker #972)", () => {
     expect(rules).toMatch(/html\[data-host="electron"\]:has\(\.title-row\) \{ --title-row: 36px; \}/);
     for (const part of [/\.work \{[^}]*/, /\.work > \.page \{[^}]*/, /\.thread-pane \{ height[^}]*/]) expect(rules.match(part)?.[0], String(part)).toContain("calc(100dvh - var(--title-row, 0px))");
+  });
+
+  it("draws the rail, the menus, the palette and the dialogs by the second list of measures (tracker #960)", () => {
+    expect(rules).toMatch(/\.rail \{[^}]*gap: 8px; width: 52px;[^}]*background: var\(--chrome\); \}/);
+    expect(rules).not.toMatch(/\.rail \{[^}]*border-right/);
+    expect(rules).toMatch(/\.rail-button \{[^}]*width: 36px; height: 36px;[^}]*color: var\(--faint\);/);
+    expect(rules).toMatch(/\.mode-button \{[^}]*min-width: 84px; height: 32px; padding: 0 6px;[^}]*font-weight: 600; font-size: 18px;/);
+    expect(rules).toMatch(/\.menu \.menu-anchor > button \{ border: none; background: none;[^}]*padding: 5px 8px;/);
+    expect(rules).toMatch(/\.model-menu \{ width: 255px; \}/);
+    expect(rules).toMatch(/\.palette-backdrop \{[^}]*background: none;/);
+    expect(rules).toMatch(/\.palette-group \{[^}]*font-size: 13px; font-weight: 400; color: var\(--faint\);/);
+    expect(rules).not.toMatch(/\.palette-field \{[^}]*border-bottom/);
+    expect(rules).toMatch(/\.project-instructions \{[^}]*border-radius: var\(--radius-sm\); background: none;[^}]*resize: none;/);
+    expect(rules).toMatch(/\.dialog > header \{[^}]*margin-bottom: 16px;/);
+    expect(rules).toMatch(/\.setting-rows \{ border-radius: 20px; \}/);
+    expect(rules).toMatch(/\.link-button \{ border: none; background: none; color: var\(--muted\);/);
+    expect(rules).toMatch(/\.subagents \.link-button\.danger \{ color: var\(--muted\); \}/);
+    expect(rules).toMatch(/\.page-tools input\[type="search"\] \{ width: 240px; height: 32px;/);
   });
 
   it("keeps the model chip within 152px and cuts the model's name, never its effort (tracker #976)", () => {
