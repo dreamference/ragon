@@ -2,6 +2,7 @@
 // Every control the Ask reference emits resolves on a mounted page (spec §18.3, §18.5: "Resolve every emitted
 // target in a mounted page"): each page of the preview fleet is mounted with its data loaded, and "take me
 // there" is followed to exactly one labelled control for every registration, rows and per-node rows included.
+import traceVector from "../../../../../ragon-rs/vectors/logging/trace-view.json";
 import { act, createElement as h } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterAll, describe, expect, it } from "vitest";
@@ -68,6 +69,9 @@ function loadedFleet(): AdminTransport {
       const own = developer.catalogue(node);
       return [...own, ...[...presentedActions(), ...previewActions()].filter(action => !own.some(entry => entry.id === action.id))];
     },
+    telemetry: () => true,
+    traces: async () => ({ ...traceVector.overview, nodeCharts: null }),
+    trace: async () => traceVector.trace,
     moveJob: async () => { throw new Error("no move job in this test"); },
     picks: (node, list) => list === "backup.list" ? [BACKUP] : developer.picks(node, list),
     read: (node, action, args) => action === "night.status" ? Promise.resolve({

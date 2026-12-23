@@ -1960,5 +1960,8 @@
   "admin.nodes.pairingText.approved": "నోడ్ ఆమోదించబడింది. ఆడిట్ రసీదు {receipt}.",
   "admin.nodes.pairingText.stale": "ఈ అభ్యర్థన గడువు ముగిసింది లేదా ఇప్పటికే ఆమోదించబడింది.",
   "admin.nodes.pairingText.denied": "మీ అధికారి సెషన్ ఈ అభ్యర్థనను ఆమోదించలేకపోయింది.",
-  "admin.nodes.pairingText.failed": "జత చేసే అభ్యర్థనను నవీకరించలేకపోయాం. స్థితిని చూడటానికి అభ్యర్థనలను రిఫ్రెష్ చేయండి."
+  "admin.nodes.pairingText.failed": "జత చేసే అభ్యర్థనను నవీకరించలేకపోయాం. స్థితిని చూడటానికి అభ్యర్థనలను రిఫ్రెష్ చేయండి.",
+  "admin.shell.areas.traces": "ట్రేస్‌లు",
+  "admin.shell.unavailableArea.traces.0": "ప్రైమరీలో టెలిమెట్రీ ఆఫ్‌లో ఉంది, అందువల్ల ట్రేస్‌లు చూపబడవు.",
+  "admin.shell.unavailableArea.traces.1": "ప్రైమరీ కాన్ఫిగరేషన్‌లో టెలిమెట్రీని ఆన్ చేసి, అడ్మిన్‌ను మళ్లీ తెరవండి."
 }

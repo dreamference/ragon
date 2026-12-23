@@ -1960,5 +1960,8 @@
   "admin.nodes.pairingText.approved": "节点已批准。审计凭证 {receipt}。",
   "admin.nodes.pairingText.stale": "此请求已过期或已获批准。",
   "admin.nodes.pairingText.denied": "您的管理员会话无法批准此请求。",
-  "admin.nodes.pairingText.failed": "无法更新配对请求。请刷新请求以查看其状态。"
+  "admin.nodes.pairingText.failed": "无法更新配对请求。请刷新请求以查看其状态。",
+  "admin.shell.areas.traces": "追踪",
+  "admin.shell.unavailableArea.traces.0": "主节点的遥测已关闭，因此不显示追踪。",
+  "admin.shell.unavailableArea.traces.1": "请在主节点的配置中打开遥测，然后重新打开管理页面。"
 }
