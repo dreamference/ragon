@@ -8,6 +8,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+# The checkout beside this fixture, wherever the test binary was built.
+sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
+
 from dreamference.cli.emergency_cmds import EmergencyCommand
 from dreamference.node import emergency
 from dreamference.vllm_server.host_root_helper import HostRootHelper

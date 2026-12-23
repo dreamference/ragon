@@ -407,22 +407,12 @@ async fn without_the_nodes_runtime_the_status_does_not_exist() {
     );
 }
 
-/// The release browser gate supplies Chromium, Playwright and the installed Python CLI.
+/// The checkout, the Playwright project and the Python interpreter the release browser gate supplies.
 #[cfg(target_os = "linux")]
-#[tokio::test]
-#[ignore = "needs Chromium, Playwright and ragon-admin; run with --ignored"]
-async fn the_secondary_page_restarts_and_promotes_through_ragon_admin() {
-    use std::path::Path;
-    use std::process::Stdio;
-    use std::time::Duration;
-
-    use ragon_web_server::admin::emergency::AdminCommand;
-    use tokio::io::AsyncWriteExt;
-    use tokio::process::Command;
-
+fn browser_inputs() -> (PathBuf, String, PathBuf) {
     let root = std::env::var_os("RAGON_BROWSER_E2E_ROOT")
         .map(PathBuf::from)
-        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."));
+        .unwrap_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."));
     let root = root.canonicalize().unwrap();
     let modules = std::env::var("RAGON_BROWSER_E2E_MODULES")
         .expect("RAGON_BROWSER_E2E_MODULES names a directory with node_modules/playwright");
@@ -432,6 +422,22 @@ async fn the_secondary_page_restarts_and_promotes_through_ragon_admin() {
         .map(|dir| dir.join(&python_name))
         .find(|path| path.is_file())
         .expect("find the Python interpreter with ragon-admin installed");
+    (root, modules, python)
+}
+
+/// The release browser gate supplies Chromium, Playwright and the installed Python CLI.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "needs Chromium, Playwright and ragon-admin; run with --ignored"]
+async fn the_secondary_page_restarts_and_promotes_through_ragon_admin() {
+    use std::process::Stdio;
+    use std::time::Duration;
+
+    use ragon_web_server::admin::emergency::AdminCommand;
+    use tokio::io::AsyncWriteExt;
+    use tokio::process::Command;
+
+    let (root, modules, python) = browser_inputs();
     let fixture = root.join("scripts/qa/emergency_browser_fixture.py");
     let scratch = tempfile::tempdir().unwrap();
     let home = scratch.path();
@@ -522,9 +528,8 @@ async fn the_secondary_page_restarts_and_promotes_through_ragon_admin() {
     );
 }
 
-/// Linux browser proof. Set RAGON_BROWSER_E2E_MODULES to the Playwright project and
-/// RAGON_EMERGENCY_TEST_PYTHON to the checkout's Python interpreter with its dependencies.
-/// Run with `cargo test --test admin_emergency browser_restart_replaces_the_model -- --ignored`.
+/// Restart replaces a real process: the test above records the request only. Same inputs as that
+/// test; run with `cargo test --test admin_emergency browser_restart_replaces_the_model -- --ignored`.
 #[cfg(target_os = "linux")]
 #[tokio::test]
 #[ignore = "needs Chromium, Playwright and the checkout's Python dependencies"]
@@ -536,8 +541,12 @@ async fn browser_restart_replaces_the_model() {
     std::fs::create_dir(&home).unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let server = Server::new(Config::for_test(dir.path(), home.join(".ragon"), addr.port()))
-        .unwrap();
+    let server = Server::new(Config::for_test(
+        dir.path(),
+        home.join(".ragon"),
+        addr.port(),
+    ))
+    .unwrap();
     let command = AdminCommand {
         executable: home.join(".local/bin/ragon-admin"),
         home: home.clone(),
@@ -545,7 +554,10 @@ async fn browser_restart_replaces_the_model() {
     server.admin.set_parts(move |parts| {
         parts.emergency = Arc::new(command);
         parts.fleet = Arc::new(Fleetish {
-            nodes: vec![NodeInfo { id: MEMBER.into(), name: "secondary".into() }],
+            nodes: vec![NodeInfo {
+                id: MEMBER.into(),
+                name: "secondary".into(),
+            }],
             primary: Some(PRIMARY.into()),
         });
     });
@@ -556,19 +568,20 @@ async fn browser_restart_replaces_the_model() {
         )
         .await
     });
-    let python = std::env::var_os("RAGON_EMERGENCY_TEST_PYTHON")
-        .expect("RAGON_EMERGENCY_TEST_PYTHON must name the checkout's Python interpreter");
-    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/emergency_browser.mjs");
+    let (root, modules, python) = browser_inputs();
+    let script = root.join("ragon-rs/web/tests/fixtures/emergency_browser.mjs");
     let result = tokio::time::timeout(
-        std::time::Duration::from_secs(45),
-        tokio::process::Command::new("node")
-            .arg(script)
-            .arg(format!("http://{addr}"))
-            .arg(&home)
-            .arg(python)
-            .kill_on_drop(true)
-            .output(),
+        std::time::Duration::from_secs(120),
+        tokio::process::Command::new(
+            std::env::var("RAGON_BROWSER_E2E_NODE").unwrap_or_else(|_| "node".into()),
+        )
+        .env("RAGON_BROWSER_E2E_MODULES", modules)
+        .arg(script)
+        .arg(format!("http://{addr}"))
+        .arg(&home)
+        .arg(python)
+        .kill_on_drop(true)
+        .output(),
     )
     .await;
     web.abort();
@@ -578,7 +591,8 @@ async fn browser_restart_replaces_the_model() {
         "browser proof failed:\n{}\n{}\nrestart log: {}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr),
-        std::fs::read_to_string(home.join(".local/share/dreamference/logs/emergency-restart.log")).unwrap_or_default(),
+        std::fs::read_to_string(home.join(".local/share/dreamference/logs/emergency-restart.log"))
+            .unwrap_or_default(),
     );
     print!("{}", String::from_utf8_lossy(&output.stdout));
 }
