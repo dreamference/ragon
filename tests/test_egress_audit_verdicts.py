@@ -49,6 +49,8 @@ FIXTURES = Path(__file__).parent / "fixtures" / "egress"
     reason="Linux strace syscall egress audit is Linux-only",
 )
 def test_the_app_may_reach_the_audits_own_preview_page(tmp_path, monkeypatch, capsys):
+    from dreamference.audit.preview_page import FRAMES
+
     # A stand-in for strace: plays back a passing trace plus a connect to the preview page's port,
     # and loads the page as the app's preview tab does.
     strace = tmp_path / "bin" / "strace"
@@ -64,7 +66,8 @@ port = urllib.parse.urlparse(preview).port
 with open(output, "a") as handle:
     handle.write(f'4242 connect(30<TCP:[9000]>, {{{{sa_family=AF_INET, sin_port=htons({{port}}), '
                  f'sin_addr=inet_addr("127.0.0.1")}}}}, 16) = 0\\n')
-urllib.request.urlopen(preview + "seen", timeout=5).read()
+for path in {("seen", *(f"seen-{name}" for name in FRAMES))!r}:
+    urllib.request.urlopen(preview + path, timeout=5).read()
 """,
         encoding="utf-8",
     )

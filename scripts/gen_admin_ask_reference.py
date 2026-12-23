@@ -253,6 +253,7 @@ def _undo(
 # These actions run on the primary whichever node the page has selected.
 ADMIN_KEY_MINT = "admin.key.mint"
 PRIMARY_ACTIONS: Final[frozenset[str]] = frozenset({ADMIN_KEY_MINT, "node.remove"})
+MODEL_PICKER_ACTION: Final = "main-model.set"
 
 
 def _scope(action: str) -> str:
@@ -275,7 +276,9 @@ def _field_help(field: str, helps: dict[str, str]) -> str:
     return helps.get(field) or helps.get(snake) or helps.get(field.replace("-", "_")) or ""
 
 
-def _not_proposable(entry: dict[str, Any], controls: list[str]) -> str | None:
+def _not_proposable(action: str, entry: dict[str, Any], controls: list[str]) -> str | None:
+    if action == MODEL_PICKER_ACTION and controls:
+        return "Ask can link to the picker; administrators change the model on the Models page"
     if entry["risk"] == READ and not entry.get("when"):
         return "read-only: the box explains or links, there is nothing to confirm"
     if entry.get("planned"):
@@ -320,7 +323,7 @@ def generate() -> str:
         reason = (
             "create Admin API keys directly on the Keys page"
             if action == ADMIN_KEY_MINT
-            else _not_proposable(entry, controls)
+            else _not_proposable(action, entry, controls)
         )
         if operation is None and reason is None:
             reason = "no named operation in the Admin REST API"

@@ -95,10 +95,10 @@ it("mounts the storage, night and power pages only for the offered node actions"
   const { connectAdmin } = await import("../../production");
   const transport = await connectAdmin(async msg => msg.type === "admin/nodes" ?
     { status: 200, body: { primary: "n", nodes: [{ id: "n", name: "Primary" }] } } :
-    { status: 200, body: { actions: { "night.status": {risk: "read"}, "storage.usage": {risk: "read"}, "node.reboot": {risk: "danger"} } } }, true);
+    { status: 200, body: { actions: { "night.status": {risk: "read"}, "storage.usage": {risk: "read"}, "services.restart": {risk: "risky"}, "node.reboot": {risk: "danger"} } } }, true);
   const props = { session: { signedIn: true, role: "admin", accounts: true, local: false, reachable: true, user: "sample", apiKey: false },
     node: transport.nodes[0], transport, openJob() {} };
-  for (const [area, label] of [["storage", "Reading disk use"], ["night", "Reading the Night Shift schedule"], ["services", "Force while a job runs"]] as const) {
+  for (const [area, label] of [["storage", "Reading disk use"], ["night", "Reading the Night Shift schedule"], ["services", "sudo shutdown -r now"]] as const) {
     expect(render(h(AdminPage, { area, ...props }))).toContain(label);
     expect(render(h(AdminPage, { area, ...props, transport: { ...transport, catalogue: () => [] } }))).toContain(unavailableArea[area][0]);
   }

@@ -952,7 +952,7 @@ Each answer of the owner is one or more requirements, numbered RQ-<answer>.<n>. 
 | RQ-22.1 | "Check this node" runs every health check, explains each failure in plain words, with a fix button. | A44 |
 | RQ-22.2 | "Make a support bundle" packs logs and versions into one file with secrets removed, saved on the admin's machine only. | A44 |
 | RQ-30.1 | Restart the model server and the Ragon services from the page. | A45 |
-| RQ-30.2 | Reboot or shut down the machine only through the root helper, with the confirm and the password, never while a job runs unless forced. | A45, A22 |
+| RQ-30.2 | Reboot or shut down the machine only through the root helper, with the confirm and the password, never while a job runs unless forced; a forced one still waits for a job that holds the node's change lock (§5.2). While the web server refuses root-ticket actions, the page shows the command to type on the node instead of the two buttons. | A45, A22 |
 | RQ-34.1 | Storage per node: what uses the disk (models, caches, logs, indexes, sessions). | A46 |
 | RQ-34.2 | Safe clean-up buttons, the confirm for the rest, and a warning before the disk fills. | A46, A36 |
 | RQ-48.1 | Indexes per node: what is indexed, its size, the memory budget, pause, re-index now as a job; which folders are indexed stays each user's choice. | A50 |

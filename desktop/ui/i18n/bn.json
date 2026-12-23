@@ -1946,5 +1946,6 @@
   "app.projectText.tooMany": "একবারে সর্বোচ্চ {max}টি ফাইল যোগ করা যায়।",
   "app.projectText.notAdded": "প্রজেক্ট তৈরি হয়েছে, কিন্তু {count, plural, one {# টি ফাইল} other {# টি ফাইল}} যোগ করা যায়নি।",
   "admin.shell.en.serverResidentSessions": "মেমরিতে থাকা সেশন",
-  "admin.shell.en.serverActiveRequests": "সক্রিয় অনুরোধ"
+  "admin.shell.en.serverActiveRequests": "সক্রিয় অনুরোধ",
+  "admin.power.powerText.onTheNode": "ওয়েব সার্ভার কোনো মেশিন রিস্টার্ট বা বন্ধ করতে পারে না। {node}-এর টার্মিনালে কমান্ডটি লিখুন; আগে চলমান কাজগুলো শেষ হতে দিন।"
 }

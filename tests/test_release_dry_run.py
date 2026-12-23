@@ -31,6 +31,7 @@ BUILD_JOBS: Final = {
     "desktop",
     "desk-bundles",
     "ragon",
+    "web-account-e2e",
     "windows",
     "ragon-clients",
     "mac-engine",
@@ -264,6 +265,43 @@ def test_the_shared_build_holds_every_build_and_publishes_nothing() -> None:
         if name in release_inputs:
             assert spec.get("default") == release_inputs[name].get("default"), name
     assert build_inputs["sign"]["default"] is False
+
+
+def test_account_browser_check_uses_only_the_current_release_build_artifact() -> None:
+    jobs = workflow("release-build.yml")["jobs"]
+    producer = jobs["ragon"]
+    caller = jobs["web-account-e2e"]
+    assert caller["needs"] == ["ragon"]
+    assert caller["uses"] == "./.github/workflows/web-account-e2e.yml"
+    assert caller["with"] == {
+        "runner": producer["runs-on"],
+        "artifact_id": "${{ needs.ragon.outputs.artifact_id }}",
+    }
+    upload = next(step for step in producer["steps"] if step.get("id") == "binaries")
+    assert upload["uses"].startswith("actions/upload-artifact@")
+    assert upload["with"]["name"] == "ragon-binaries"
+    assert producer["outputs"]["artifact_id"] == "${{ steps.binaries.outputs.artifact-id }}"
+
+    browser = workflow("web-account-e2e.yml")
+    assert set(trigger(browser)) == {"workflow_call"}
+    assert set(trigger(browser)["workflow_call"]["inputs"]) == {"runner", "artifact_id"}
+    assert browser["permissions"] == {"contents": "read"}
+    job = browser["jobs"]["account-page"]
+    assert job["runs-on"] == "${{ inputs.runner }}"
+    checkout, require_id, download, *_ = job["steps"]
+    assert checkout["uses"].startswith("actions/checkout@")
+    assert checkout["with"]["persist-credentials"] is False
+    assert require_id["env"] == {"ARTIFACT_ID": "${{ inputs.artifact_id }}"}
+    assert "^[1-9][0-9]*$" in require_id["run"]
+    assert download["uses"].startswith("actions/download-artifact@")
+    assert download["with"] == {
+        "artifact-ids": "${{ inputs.artifact_id }}",
+        "merge-multiple": True,
+        "path": "${{ runner.temp }}/release-binaries",
+    }
+    test = job["steps"][-1]
+    assert test["env"]["RAGON_E2E_REQUIRE"] == "1"
+    assert "tests/test_accounts_page_browser.py" in test["run"]
 
 
 def test_the_dry_run_runs_by_hand_and_the_timer_and_calls_the_same_build_and_calls_the_same_build() -> (
@@ -501,10 +539,10 @@ def test_the_e2e_step_leaves_no_spec_a_reason_to_skip_but_the_gate_fixtures() ->
     assert 'export RAGON_LOOK_DIR="$RUNNER_TEMP/look"' in run
     assert run.index("RAGON_LOOK_DIR") < run.index("npm run e2e")
     assert run.index("RAGON_E2E_CHROME") < run.index("npm run e2e")
+    assert r"--grep-invert 'gate-signin\.e2e\.ts'" in run
     exempt = re.search(r"grep -vE '([^']+)'", run)
     assert exempt is not None
     fixture_specs = {
-        "gate-signin",
         "node-pieces",
         "node-chat",
         "admin-entry",
@@ -517,7 +555,7 @@ def test_the_e2e_step_leaves_no_spec_a_reason_to_skip_but_the_gate_fixtures() ->
     admin = (e2e / "admin-entry.e2e.ts").read_text(encoding="utf-8")
     fixture = re.search(r"const (\w+) = process\.env\.RAGON_GATE_ADMIN_CASE;", admin)
     assert fixture and f"test.skip(!{fixture[1]}," in admin
-    # Every spec that skips on an env var is either fed here or exempt above.
+    # Every spec that skips on an env var is fed here, required in its own step, or exempt above.
     skipping = {
         path.stem.removesuffix(".e2e")
         for path in e2e.glob("*.e2e.ts")
@@ -526,7 +564,7 @@ def test_the_e2e_step_leaves_no_spec_a_reason_to_skip_but_the_gate_fixtures() ->
             path.read_text(encoding="utf-8"),
         )
     }
-    assert skipping - (fixture_specs | {"look", "theme"}) == set()
+    assert skipping - (fixture_specs | {"gate-signin", "look", "theme"}) == set()
 
 
 def test_desktop_release_runs_electron_tests_with_the_staged_launcher() -> None:
@@ -580,7 +618,7 @@ def test_every_e2e_suite_runs_in_ci_and_a_skip_fails_the_run() -> None:
     desktop = workflow("release-build.yml")["jobs"]["desktop"]
     # A disabled step or job runs nothing and reports green: none of the e2e steps may carry an `if`.
     assert "if" not in desktop or "false" not in str(desktop["if"]).lower()
-    for name in ("Electron e2e specs", "Admin and Ask browser suites"):
+    for name in ("Electron e2e specs", "Packaged desktop sign-in", "Admin and Ask browser suites"):
         assert "if" not in steps[name], name
         assert steps[name].get("continue-on-error") in (None, False), name
     electron = steps["Electron e2e specs"]["run"]
@@ -588,6 +626,18 @@ def test_every_e2e_suite_runs_in_ci_and_a_skip_fails_the_run() -> None:
     assert "|| true" not in electron
     guard = next(line for line in electron.splitlines() if "grep -E '^ +- +[0-9]+ '" in line)
     assert guard.rstrip().endswith("exit 1; fi")
+    assert (
+        'python scripts/desktop_signin_release_check.py --app "$app" --version "$RAGON_VERSION"'
+        in steps["Packaged desktop sign-in"]["run"].splitlines()
+    )
+    artifact = next(
+        step
+        for step in desktop["steps"]
+        if step.get("with", {}).get("name", "").startswith("desktop-bundles-")
+    )
+    assert desktop["steps"].index(steps["Packaged desktop sign-in"]) < desktop["steps"].index(
+        artifact
+    )
     admin = steps["Admin and Ask browser suites"]["run"]
     on_disk = {
         p.relative_to(ROOT / "desktop" / "ui").as_posix()

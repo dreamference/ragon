@@ -1,5 +1,5 @@
 /* The sidebar. */
-.work { display: grid; grid-template-columns: var(--sidebar) 1fr; height: 100%; height: 100dvh; }
+.work { display: grid; grid-template-columns: var(--sidebar) 1fr; height: 100%; height: calc(100dvh - var(--title-row, 0px)); }
 /* The window's height, never more: opening the terminal's bottom panel made the page 924 px tall in an
    860 px window and pushed the sidebar's Settings out of sight. The row is the window's; what is
    inside scrolls. */
@@ -43,5 +43,6 @@ html[data-host="electron"] .sidebar-body { padding-top: 8px; }
 .running { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); flex: none; margin: 0 6px; animation: pulse 1.6s var(--ease) infinite; }
 @keyframes pulse { 50% { opacity: 0.35; } }
 .empty.small { font-size: 12px; margin: 6px 10px; }
+.sidebar .no-projects { margin: 6px 10px; color: var(--faint); font-size: 14px; }
 .backdrop { display: none; }
 

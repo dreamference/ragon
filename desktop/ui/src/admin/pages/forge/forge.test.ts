@@ -1,8 +1,8 @@
 import { createElement as h } from "react";
 import { renderToStaticMarkup as render } from "react-dom/server";
-import { describe, expect, it } from "vitest";
-import { connectAdmin } from "../../production";
-import { mockPrimary, type AdminTransport } from "../../transport";
+import { describe, expect, it, vi } from "vitest";
+import { connectAdmin, webAdminMessage } from "../../production";
+import { mockPrimary } from "../../transport";
 import contract from "../contract.fixture.json";
 import { ForgeAddress, ForgeCardView } from "./ForgePage";
 import {
@@ -11,6 +11,41 @@ import {
   parseForgeStorage,
   trustedForgeAdminUrl,
 } from "./forge";
+
+function stubContractWebFetch(overrides?: { statusFields?: unknown; storageFields?: unknown }) {
+  const web = contract.web;
+  const nodeId = contract.node.id;
+  const reply = (status: number, body: unknown) =>
+    new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+  const fetchSpy = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.pathname + input.search : input.url;
+    if (url === "/api/admin/nodes") return reply(200, web["admin/nodes"]);
+    if (url === "/api/admin/catalogue") return reply(200, web["admin/catalogue"]);
+    if (url.startsWith(`/api/admin/v1/nodes/${nodeId}/operations`)) return reply(200, web["admin/v1/operations"]);
+    if (url === "/api/admin/run") {
+      const req = JSON.parse(String(init?.body ?? "{}")) as { node?: string; action?: string };
+      expect(req.node).toBe(nodeId);
+      if (req.action === "forge.status") {
+        const base = web["run/forge.status"];
+        const body = overrides && "statusFields" in overrides
+          ? { ...base, result: { ...base.result, fields: overrides.statusFields } }
+          : base;
+        return reply(200, body);
+      }
+      if (req.action === "forge.storage") {
+        const base = web["run/forge.storage"];
+        const body = overrides && "storageFields" in overrides
+          ? { ...base, result: { ...base.result, fields: overrides.storageFields } }
+          : base;
+        return reply(200, body);
+      }
+    }
+    return reply(404, { error: "not_found" });
+  });
+  vi.stubGlobal("localStorage", { getItem: (key: string) => (key === "ragon.account.token" ? "contract-bearer" : null) });
+  vi.stubGlobal("fetch", fetchSpy);
+  return fetchSpy;
+}
 
 describe("A52 Forge link and structured result validation", () => {
   it("accepts only clean loopback or LAN /forge/ URLs without credentials, query or hash", () => {
@@ -224,22 +259,155 @@ describe("F21 Forge hand-off", () => {
   });
 });
 
-describe("the real AdminRunner forge answers (shared contract fixture)", () => {
-  it("loadForge turns forge.status and forge.storage from the runner into the page snapshot", async () => {
-    const answers: Record<string, unknown> = contract;
-    const transport = {
-      catalogue: () => [{ id: "forge.status" }, { id: "forge.storage" }],
-      run: async (request: { action: string }) => ({ ok: true, fields: answers[request.action] }),
-    } as unknown as AdminTransport;
-    const snap = await loadForge(transport, "primary");
-    expect(snap.status?.role).toBe("record");
-    expect(snap.status?.running).toBe(true);
-    expect(snap.status?.repositories).toEqual([{ name: "owner/alpha", private: false, archived: false, mirror: false }]);
-    expect(snap.status?.backup.set).toBe("forge-20261205-063000");
-    expect(snap.status?.githubMirror?.enabled).toBe(true);
-    expect(snap.storage?.usage.repositories).toBe(2048);
-    expect(snap.storage?.usage.logs_artefacts).toBe(512);
-    expect(snap.storage?.freeGb).toBe(215.4);
-    expect(snap.storage?.backup.set).toBe("forge-20261205-063000");
+describe("the real AdminRunner forge answers through ragon web (shared contract fixture)", () => {
+  it("loadForge reads forge.status and forge.storage over connectAdmin(webAdminMessage) and renders ForgeCardView", async () => {
+    const fetchSpy = stubContractWebFetch();
+    try {
+      const transport = await connectAdmin(webAdminMessage, true);
+      expect(transport.primary).toBe(contract.node.id);
+      expect(transport.catalogue(contract.node.id).map(item => item.id)).toEqual(
+        expect.arrayContaining(["forge.status", "forge.storage", "forge.on", "forge.off"]),
+      );
+
+      const snap = await loadForge(transport, contract.node.id);
+      expect(snap.greyedReason).toBeNull();
+      expect(snap.status?.enabled).toBe(true);
+      expect(snap.status?.role).toBe("record");
+      expect(snap.status?.running).toBe(true);
+      expect(snap.status?.repositoriesReadable).toBe(true);
+      expect(snap.status?.repositories).toEqual([
+        { name: "owner/alpha", private: false, archived: false, mirror: false },
+        { name: "owner/old", private: true, archived: true, mirror: false },
+      ]);
+      expect(snap.status?.link).toEqual({
+        url: "http://127.0.0.1:3100/forge/",
+        refusal: null,
+      });
+      expect(snap.status?.backup).toEqual({
+        recorded: true,
+        ok: true,
+        at: 1_764_890_000,
+        set: "forge-20261205-063000",
+        sentTo: ["node-b"],
+        errorCode: null,
+        latestHeld: null,
+      });
+      expect(snap.status?.githubMirror).toEqual({
+        enabled: true,
+        at: 1_764_900_000,
+        ok: true,
+        stopped: false,
+        failedCount: 0,
+        heldCount: 1,
+      });
+
+      expect(snap.storage?.usage).toEqual({
+        repositories: 2048,
+        logs_artefacts: 512,
+        dumps: 256,
+        other: 128,
+        total: 2944,
+      });
+      expect(snap.storage?.freeGb).toBe(215.4);
+      expect(snap.storage?.budgetGb).toBe(10);
+      expect(snap.storage?.backup.set).toBe("forge-20261205-063000");
+
+      const html = render(
+        h(ForgeCardView, {
+          node: contract.node.name,
+          status: snap.status,
+          storage: snap.storage,
+        }),
+      );
+      expect(html).toContain("On · Running");
+      expect(html).toContain("Forge of record");
+      expect(html).toContain("owner/alpha (shared); owner/old (private, archived)");
+      expect(html).toContain("Enabled · up to date");
+      expect(html).toContain("1 branch(es) held for review");
+      expect(html).toContain(`Open forge administration on ${contract.node.name}`);
+      expect(html).toContain("<code>http://127.0.0.1:3100/forge/</code>");
+      expect(html).toContain("2.9 KB (10 GB budget)");
+      expect(html).toContain("215.4 GB free");
+      expect(html).toContain("Succeeded · forge-20261205-063000");
+      expect(html).toContain("Sent to node-b");
+      expect(fetchSpy.mock.calls.filter(call => call[0] === "/api/admin/run")).toHaveLength(2);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("detects when forge.status or forge.storage fields are renamed on the Python side", async () => {
+    const baseStatus = contract.web["run/forge.status"].result.fields;
+    const baseStorage = contract.web["run/forge.storage"].result.fields;
+
+    // 1. Renaming `enabled` -> `isEnabled` causes parseForgeStatus to fail closed (`null`).
+    stubContractWebFetch({
+      statusFields: { ...baseStatus, isEnabled: baseStatus.enabled, enabled: undefined },
+    });
+    try {
+      const transport = await connectAdmin(webAdminMessage, true);
+      expect((await loadForge(transport, contract.node.id)).status).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    // 2. Renaming `repositories` item `name` -> `full_name` drops all repositories;
+    //    renaming `repositoriesReadable` -> `repos_readable` marks list unreadable;
+    //    renaming `githubMirror` -> `mirror` drops GitHub mirror state;
+    //    renaming `adminUrl` -> `url` drops the projected Forge admin hand-off link;
+    //    renaming `backup.sentTo` -> `backup.sent_to` drops backup destinations.
+    stubContractWebFetch({
+      statusFields: {
+        ...baseStatus,
+        repos_readable: baseStatus.repositoriesReadable,
+        repositoriesReadable: undefined,
+        repositories: baseStatus.repositories.map(({ name, ...rest }) => ({ ...rest, full_name: name })),
+        mirror: baseStatus.githubMirror,
+        githubMirror: undefined,
+        url: baseStatus.adminUrl,
+        adminUrl: undefined,
+        backup: { ...baseStatus.backup, sent_to: baseStatus.backup.sentTo, sentTo: undefined },
+      },
+    });
+    try {
+      const transport = await connectAdmin(webAdminMessage, true);
+      const snap = await loadForge(transport, contract.node.id);
+      expect(snap.status?.repositoriesReadable).toBe(false);
+      expect(snap.status?.repositories).toEqual([]);
+      expect(snap.status?.githubMirror).toBeNull();
+      expect(snap.status?.link).toEqual({ url: null, refusal: "unavailable" });
+      expect(snap.status?.backup.sentTo).toEqual([]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    // 3. Renaming `usage.logs_artefacts` -> `usage.logsArtefacts` causes parseForgeStorage to fail closed (`null`).
+    stubContractWebFetch({
+      storageFields: {
+        ...baseStorage,
+        usage: {
+          ...baseStorage.usage,
+          logsArtefacts: baseStorage.usage.logs_artefacts,
+          logs_artefacts: undefined,
+        },
+      },
+    });
+    try {
+      const transport = await connectAdmin(webAdminMessage, true);
+      expect((await loadForge(transport, contract.node.id)).storage).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    // 4. Renaming `freeGb` -> `free_gb` drops the free-space reading.
+    stubContractWebFetch({
+      storageFields: { ...baseStorage, free_gb: baseStorage.freeGb, freeGb: undefined },
+    });
+    try {
+      const transport = await connectAdmin(webAdminMessage, true);
+      expect((await loadForge(transport, contract.node.id)).storage?.freeGb).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

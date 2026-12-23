@@ -19,6 +19,9 @@
   "app/home": {
    "ide": "none"
   },
+  "app/menu": {
+   "ide": "none"
+  },
   "app/quit": {
    "ide": "none"
   },
@@ -38,6 +41,15 @@
    "ide": "none"
   },
   "board/read": {
+   "ide": "none"
+  },
+  "cloud/create": {
+   "ide": "none"
+  },
+  "cloud/environments": {
+   "ide": "none"
+  },
+  "cloud/task": {
    "ide": "none"
   },
   "config/open": {

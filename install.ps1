@@ -380,7 +380,7 @@ function Get-WslState($Hooks) {
 function Get-WslReleaseEnabled([string]$Tag) {
     if ($env:RAGON_ENABLE_WSL -ne "1") { return $false }
     if (-not $Tag) { return $true } # Preview without a pinned release.
-    if ($Tag -notmatch '^v?(\d+\.\d+\.\d+)(?:[-+].+)?$') { throw "unrecognized release version" }
+    if ($Tag -notmatch '^v?(\d+\.\d+\.\d+(?:\.\d+)?)(?:[-+].+)?$') { throw "unrecognized release version" }
     return ([version]$Matches[1] -ge [version]"0.9.11")
 }
 

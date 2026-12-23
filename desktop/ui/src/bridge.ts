@@ -5,7 +5,24 @@
 
 import type { SshConnection } from "../../shared/ssh-connection";
 import type { AccountState, CompanyStartAnswer, FormMode, SignInAnswer } from "./account";
+import type {
+  CloudCreateInput,
+  CloudEnvironment,
+  CloudEnvironmentsAnswer,
+  CloudTaskRef,
+  CloudTaskSnapshot,
+  CloudTaskStatus,
+} from "../../shared/cloud-tasks";
 import { chatRepos, checkoutThreadForCwd, getActiveChatRepoCwd, isChatRepoCwd } from "./repos";
+
+export type {
+  CloudCreateInput,
+  CloudEnvironment,
+  CloudEnvironmentsAnswer,
+  CloudTaskRef,
+  CloudTaskSnapshot,
+  CloudTaskStatus,
+};
 import type { Transport } from "./rpc";
 import type { TerminalSession } from "./terminal";
 import type { WindowsState } from "./windows";
@@ -228,8 +245,8 @@ export const sshProject = {
 export const startServer = () => send<Started>({ type: "work/start" });
 export const stopServer = () => send<void>({ type: "work/stop" });
 export const workTarget = () => send<LinkTarget | null>({ type: "work/target" });
-export const advisorStatus = () => send<AdvisorStatus>({ type: "work/advisor-status" });
-export const advise = (question: string, cwd: string | null) => send<AdvisorAnswer>({ type: "work/advise", question, cwd });
+export const advisorStatus = (cwd: string | null, thread: string | null) => send<AdvisorStatus>({ type: "work/advisor-status", cwd, thread });
+export const advise = (question: string, cwd: string | null, thread: string | null) => send<AdvisorAnswer>({ type: "work/advise", question, cwd, thread });
 export const airgapped = (thread: string | null) => send<Airgapped>({ type: "work/airgapped", thread });
 /** `ragon airgapped default <level>`: the level new threads start at; resolves with what it printed. */
 /** The node monitor's chip: its state and the items that are not ok (MONITORING §5.1). */
@@ -239,6 +256,9 @@ export const monitorStatus = () => send<MonitorChip>({ type: "monitor/status" })
 export const airgappedDefault = (level: "off" | "on") => send<string>({ type: "work/airgapped-default", level });
 export const contextMenu = (x: number, y: number, editable: boolean, selection: string) =>
   send<void>({ type: "context-menu", x, y, editable, selection });
+/** The application menu's names in the title row (TitleRow.tsx); the main process opens that menu there. */
+export type AppMenuName = "File" | "Edit" | "View" | "Help";
+export const appMenu = (name: AppMenuName, x: number, y: number) => send<void>({ type: "app/menu", name, x, y });
 /** One file in `git status`: index and work-tree letters ("." none, "?" untracked). */
 export interface GitFile {
   path: string;
@@ -596,6 +616,13 @@ export type { SshConnection };
 export const sshConnections = {
   list: () => send<SshConnection[] | null>({ type: "ssh/list" }),
   update: (alias: string, choice: "enabled" | "removed") => send<void>({ type: "ssh/update", alias, choice }),
+};
+
+/** Node-backed cloud execution environments and tasks (desktop/electron/src/cloud-tasks.ts). */
+export const cloud = {
+  environments: () => send<CloudEnvironmentsAnswer>({ type: "cloud/environments" }),
+  create: (input: CloudCreateInput) => send<CloudTaskSnapshot>({ type: "cloud/create", ...input }),
+  task: (task: CloudTaskRef) => send<CloudTaskSnapshot>({ type: "cloud/task", ...task }),
 };
 
 /** Settings › Notifications and Connections: the messenger bridges' or the paired devices' own status lines. */
@@ -1057,8 +1084,8 @@ export const preview = {
   /** The recent console of a thread's previews (or of every preview), for the agent's console tool. */
   console: (thread: string | null) => send<{ url: string; lines: string[] }[]>({ type: "preview/console", thread }),
   available: () => host() === "electron",
-  open: (id: string, url: string, thread: string | null) => send<null>({ type: "preview/open", id, url, thread }),
-  navigate: (id: string, url: string, thread: string | null) => send<null>({ type: "preview/navigate", id, url, thread }),
+  open: (id: string, url: string, thread: string | null, cwd: string | null) => send<null>({ type: "preview/open", id, url, thread, cwd }),
+  navigate: (id: string, url: string, thread: string | null, cwd: string | null) => send<null>({ type: "preview/navigate", id, url, thread, cwd }),
   go: (id: string, step: "back" | "forward") => send<null>({ type: "preview/go", id, step }),
   reload: (id: string, fresh = false) => send<null>({ type: "preview/reload", id, fresh }),
   place: (id: string, bounds: { x: number; y: number; width: number; height: number }, visible: boolean) => send<null>({ type: "preview/place", id, bounds, visible }),

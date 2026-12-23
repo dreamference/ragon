@@ -146,15 +146,14 @@ def live_root(args):
         systemctl(args[1], args[3])
 
 
-def live_bridge(args):
+def live_bridge(args, given):
     state = rooted(args[args.index("--state") + 1])
-    if args[0] == "pair":  # its other end is a real `ragon web`
-        (state / "device-cookie").write_text("test-cookie")
-        return
     words = [str(rooted(word)) if word.startswith("/var/lib/") else word for word in args]
     if args[0] == "init":
         words[words.index("--signal-cli") + 1] = str(HOME / "bin/signal-cli")
-    done = subprocess.run([LIVE, *words], stdout=subprocess.PIPE, text=True, check=False)
+    done = subprocess.run(
+        [LIVE, *words], input=given, stdout=subprocess.PIPE, text=True, check=False
+    )
     if args[0] == "bind":
         (HOME / f"{state.name}.code").write_text(done.stdout.strip())
     print(done.stdout, end="")
@@ -180,10 +179,10 @@ def sudo(args):
         kept.parent.mkdir(parents=True, exist_ok=True)
         kept.write_text(sys.stdin.read())
     else:
-        given = sys.stdin.read().strip() if command[1] == "pair" else ""
+        given = sys.stdin.read().strip() if command[1] == "account-bind" else ""
         note("bridge", *command[1:], *([given] if given else []))
         if LIVE:
-            live_bridge(command[1:])
+            live_bridge(command[1:], given)
         elif command[1] == "bind":
             status = HOME / "root/run/ragon-signal/status.json"
             status.parent.mkdir(parents=True, exist_ok=True)
@@ -199,10 +198,11 @@ elif NAME == "ragon":
     note("ragon", *ARGS)
     if ARGS == ["web", "status"]:
         print(f"ragon web is running on port {os.environ.get('REGISTER_WEB_PORT', '3177')}")
-    elif ARGS == ["web", "pair"]:
-        print("Pairing code: 1234 5678")
-    elif ARGS[:2] == ["pair", "signal"]:
-        sys.exit(3)  # a node without accounts
+    elif ARGS == ["login", "status", "--json"]:
+        print(json.dumps({"reachable": True, "accounts": True, "setup": False, "signedIn": True}))
+    elif ARGS[:3] == ["pair", "signal", "--identity"] and ARGS[4] == "--out":
+        binding = {"username": "fixture", "key": "sk-ragon-fixture", "identity": ARGS[3]}
+        Path(ARGS[5]).write_text(json.dumps(binding))
     else:
         sys.exit(f"unexpected: ragon {ARGS}")
 elif NAME == "hostname":

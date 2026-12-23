@@ -61,7 +61,7 @@ test("B33: Continue in a project forks an Ask question into the project's folder
     await expect.poll(() => sent(home, "thread/fork").length).toBe(2);
     expect(sent(home, "thread/fork")[1]).toEqual({ threadId: "q1", cwd: launched, sandbox: "workspace-write" });
     await expect.poll(() => sent(home, "thread/metadata/update")).toEqual([{ threadId: "q1-fork", projectId: "proj-1" }]);
-    await expect(page.locator("header .cwd")).toHaveText(launched);
+    await expect(page.locator("header .title-icon")).toHaveAttribute("title", launched);
     await expect(page.locator(".server-project", { hasText: "Launch" }).locator('.thread-row[data-thread-id="q1-fork"]')).toBeVisible();
 
     // The question itself stays in Ask.

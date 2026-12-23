@@ -78,7 +78,19 @@ export function shellCallItem(request: Record<string, unknown>, option: ShellCal
 
 const sse = (events: { type: string }[]): string => events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join("");
 
-export async function startStub(answer: string | StubResponder): Promise<Stub> {
+/** The last output a tool call of this turn gave back, as text ("" before one did). */
+export function lastCallOutput(request: Record<string, unknown>): string {
+  if (!hasCallOutput(request)) return "";
+  const { output } = (request.input as { type?: string; output?: unknown }[]).filter((item) => item.type?.endsWith("call_output")).at(-1)!;
+  return typeof output === "string" ? output : ((output as { text?: string }[] | null) ?? []).map((part) => part.text ?? "").join("");
+}
+
+/** An `apply_patch` call; `ragon` offers the tool to a server that says `owned_by: "ragon-engine"` (`startStub`). */
+export function patchItem(callId: string, body: string[]): Record<string, unknown> {
+  return { type: "custom_tool_call", call_id: callId, name: "apply_patch", input: ["*** Begin Patch", ...body, "*** End Patch", ""].join("\n") };
+}
+
+export async function startStub(answer: string | StubResponder, ownedBy = "ci"): Promise<Stub> {
   const requests: Record<string, unknown>[] = [];
   const responder: StubResponder = typeof answer === "function" ? answer : () => answer;
   let callCount = 0;
@@ -89,7 +101,7 @@ export async function startStub(answer: string | StubResponder): Promise<Stub> {
       const path = (req.url ?? "").split("?")[0].replace(/\/$/, "");
       if (req.method === "GET" && path === "/v1/models") {
         res.writeHead(200, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ object: "list", data: [{ id: "stub-model", object: "model", owned_by: "ci", max_model_len: 32768 }] }));
+        res.end(JSON.stringify({ object: "list", data: [{ id: "stub-model", object: "model", owned_by: ownedBy, max_model_len: 32768 }] }));
       } else if (req.method === "POST" && path === "/v1/responses") {
         let request: Record<string, unknown> = {};
         try {
