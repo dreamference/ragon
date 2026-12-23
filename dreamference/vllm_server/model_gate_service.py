@@ -1382,13 +1382,16 @@ class ModelGateService:
     ) -> bool:
         """Lets the cluster's nodes answer a request; False without nodes, and nothing was done.
 
+        False too for old-style `functions`: only the way without nodes translates the answer back.
+
         Args:
             reader: The client's stream.
             writer: The client's writer.
             request: Method, path and headers.
             context: The client's address and `admit`'s answer.
         """
-        if self.nodes is None:
+        plan = OPENAI_PLAN.get()
+        if self.nodes is None or (plan is not None and plan.functions):
             return False
         peer_address, (user, subject, forward) = context
         caller = (user, subject, peer_address)

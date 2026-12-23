@@ -4,10 +4,11 @@ The work is done by `FrontDoor` in `dreamference/node/group_endpoint/front_door.
 decides whether a request goes there and says it in the gate's terms: who sent it, which headers
 the answer gets, which line of used tokens is logged.
 
-A machine without nodes has no list of them (`frontdoor-nodes.json`). There nothing of the FrontDoor
-is loaded and each request goes the way it always went. That way also stays for what a node cannot
-answer or the forwarder cannot carry: a request for an adapter, old-style `functions` whose answer
-the gate translates, a body above the gate's limit, and a body that is not a JSON object.
+A machine without nodes has no list of them (`frontdoor-nodes.json`), or one with no node in it.
+There nothing of the FrontDoor is loaded and each request goes the way it always went. That way also
+stays for what a node cannot answer or the forwarder cannot carry: a request for an adapter,
+old-style `functions` whose answer the gate translates (`ModelGateService.answered_by_node`), a body
+above the gate's limit, and a body that is not a JSON object.
 
 Runs inside the gate's container beside `model_gate_service.py`, with a copy of the few modules of
 `dreamference.node` that it needs in the folder `frontdoor` (`ModelGate.copy_front_door`).
@@ -74,7 +75,8 @@ class ModelGateNodes:
     def active(self) -> bool:
         """Whether the cluster has nodes; the first time it has, the FrontDoor starts."""
         if self.front is None:
-            if not (self.state_dir / NODES_FILE).exists():
+            listed = self.gate.read_json(self.state_dir / NODES_FILE)
+            if listed is None or not listed.get("nodes"):
                 return False
             try:
                 self.front = self.load()

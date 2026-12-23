@@ -11,6 +11,7 @@ future or its own connections: it holds nothing that another request needs.
 """
 
 import asyncio
+import dataclasses
 import functools
 import logging
 import sys
@@ -46,8 +47,9 @@ LOG: Final[logging.Logger] = logging.getLogger(__name__)
 NO_CAP: Final[int] = sys.maxsize
 FIRST_ERROR: Final[int] = 400
 LOOK_S: Final[float] = 0.05
-# Where a request goes, or the error its client gets.
-Turn = asyncio.Future[ForwardNode | GroupEndpointError]
+# Where a request goes, the error its client gets, or None: no node is left for its retry.
+Found = ForwardNode | GroupEndpointError | None
+Turn = asyncio.Future[Found]
 
 
 class FrontDoor:
@@ -78,17 +80,18 @@ class FrontDoor:
             self._placement,
             ReportReader(self._placement, certificates),
             settings,
-            self._act,
+            self._pool_step,
             certificates=functools.partial(ClusterTls.status, certificates),
         )
-        self._own = OwnModel(self._placement, self._primary, ask, self._act)
+        self._own = OwnModel(self._placement, self._primary, ask, self._pool_step)
         self._forwarder = Forwarder(certificates)
-        # Set once each node and the own model were asked, so that "no other node" can be told.
+        # Set once each node and the own model were asked, so that "no node" can be told.
         self._known = asyncio.Event()
         self._listed: dict[str, DoorNode] = {}
         self._readable = True
-        # The requests that are not over, each with the time since which it waits.
-        self._turns: dict[int, tuple[Turn, float]] = {}
+        # The requests that are not over, each with the time since which it waits, and what was
+        # asked; None for a retry.
+        self._turns: dict[int, tuple[Turn, float, DoorRequest | None]] = {}
         self._timer: asyncio.TimerHandle | None = None
         self._tasks: list[asyncio.Task[None]] = []
 
@@ -129,28 +132,20 @@ class FrontDoor:
         """
         self._states.follow_settings()
         largest = self._placement.largest()
-        if largest is not None and asked.shortest > largest:
+        if self._known.is_set() and largest is not None and asked.shortest > largest:
             return await self._refuse(client, GroupEndpointError.context_length_exceeded(largest))
-        # One that is perhaps too long goes to the node with the most room, whose engine counts.
-        length = asked.shortest if largest is None else min(asked.length, largest)
         request_id, step = self._placement.arrive(
-            asked.user, asked.session, length, group=asked.group
+            asked.user, asked.session, self._length(asked, largest), group=asked.group
         )
-        turn = self._expect(request_id)
+        turn = self._expect(request_id, asked)
         told = 0
 
-        async def another(node: ForwardNode, kind: str) -> ForwardNode | GroupEndpointError | None:
+        async def another(node: ForwardNode, kind: str) -> Found:
             nonlocal told
             told += 1
             self._failed(node.node_id, kind)
-            again = self._expect(request_id)
-            self._act(self._placement.retry(request_id))
-            asked = asyncio.ensure_future(self._known.wait())
-            first: set[asyncio.Future[Any]] = {again, asked}
-            await asyncio.wait(first, return_when=asyncio.FIRST_COMPLETED)
-            asked.cancel()
-            if not again.done() and not self._placement.has_node(request_id):
-                return None  # nobody else can run it: its client need not wait to hear that
+            again = self._expect(request_id, None)
+            self._pool_step(self._placement.retry(request_id))
             return await again
 
         try:
@@ -160,8 +155,8 @@ class FrontDoor:
             if not turn.done():
                 return ForwardResult("", CLIENT_GONE)
             found = turn.result()
-            if isinstance(found, GroupEndpointError):
-                return await self._refuse(client, found)
+            if not isinstance(found, ForwardNode):  # None is for a retry only
+                return await self._refuse(client, found or GroupEndpointError.unreachable())
             result = await self._forwarder.run(asked.forward, found, client, gone, another)
             for node_id, kind in result.failures[told:]:
                 self._failed(node_id, kind)
@@ -181,10 +176,51 @@ class FrontDoor:
             return ForwardResult("", CLIENT_GONE, client.status)
         return ForwardResult("", REFUSED, client.status)
 
-    def _expect(self, request_id: int) -> Turn:
+    def _expect(self, request_id: int, asked: DoorRequest | None) -> Turn:
         turn: Turn = asyncio.get_running_loop().create_future()
-        self._turns[request_id] = (turn, time.monotonic())
+        self._turns[request_id] = (turn, time.monotonic(), asked)
         return turn
+
+    @staticmethod
+    def _length(asked: DoorRequest, largest: int | None) -> int:
+        """The length to place a request by.
+
+        One that is perhaps too long goes to the node with the most room, whose engine counts.
+        """
+        if largest is None:
+            return asked.shortest
+        return max(asked.shortest, min(asked.length, largest))
+
+    def _pool_step(self, step: PlacementStep) -> None:
+        """Do a step after which the pool may be another one, and look at who still waits."""
+        self._act(step)
+        self._look_again()
+
+    def _look_again(self) -> None:
+        """Answer the waiting requests that no node of the pool can run, and measure the others.
+
+        Only once every node was asked: before that a node that could run them may be missing.
+        """
+        if not self._known.is_set():
+            return
+        for request_id in self._placement.waiting():
+            turn, _, asked = self._turns[request_id]
+            if turn.done():  # sent by a step of this loop
+                continue
+            largest = self._placement.largest()
+            if asked is None:
+                if not self._placement.has_node(request_id):
+                    self._leave(request_id, None)
+            elif largest is not None and asked.shortest > largest:
+                self._leave(request_id, GroupEndpointError.context_length_exceeded(largest))
+            elif largest is not None:
+                length = self._length(asked, largest)
+                self._act(self._placement.measured(request_id, length))
+
+    def _leave(self, request_id: int, found: GroupEndpointError | None) -> None:
+        """Take a waiting request out of the queue and tell it why."""
+        self._turns[request_id][0].set_result(found)
+        self._act(self._placement.end(request_id))
 
     def _act(self, step: PlacementStep) -> None:
         """Do all that a step of the policy asks for: it may be about any waiting request."""
@@ -204,7 +240,7 @@ class FrontDoor:
         self._act(self._placement.tick())
 
     def _turn(self, request_id: int, node: ForwardNode | None) -> None:
-        turn, since = self._turns[request_id]
+        turn, since, _ = self._turns[request_id]
         if not turn.done():
             waited = time.monotonic() - since
             turn.set_result(GroupEndpointError.overloaded(waited) if node is None else node)
@@ -212,7 +248,7 @@ class FrontDoor:
     def _node(self, node_id: str) -> ForwardNode | None:
         """Where a node is now, at the moment a request is sent to it."""
         if node_id == self._primary:
-            return self._own_engine()
+            return dataclasses.replace(self._own_engine(), lost=self._own.lost, hung=self._own.hung)
         node = self._states.node(node_id)
         if node is None or node.report is None:
             return None
@@ -259,4 +295,5 @@ class FrontDoor:
             await asyncio.sleep(LOOK_S)
         await self._own.check()
         self._known.set()
+        self._look_again()
         await self._own.watch()
