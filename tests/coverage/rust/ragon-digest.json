@@ -1,0 +1,8 @@
+{"type": "llvm.coverage.json.export", "version": "3.1.0", "data": [{"files": [
+    {"filename": "ragon-rs/digest/src/command.rs", "summary": {"lines": {"count": 135, "covered": 125}, "regions": {"count": 278, "covered": 260}}},
+    {"filename": "ragon-rs/digest/src/good.rs", "summary": {"lines": {"count": 116, "covered": 116}, "regions": {"count": 259, "covered": 254}}},
+    {"filename": "ragon-rs/digest/src/lib.rs", "summary": {"lines": {"count": 271, "covered": 256}, "regions": {"count": 614, "covered": 569}}},
+    {"filename": "ragon-rs/digest/src/model.rs", "summary": {"lines": {"count": 406, "covered": 380}, "regions": {"count": 830, "covered": 782}}},
+    {"filename": "ragon-rs/digest/src/select.rs", "summary": {"lines": {"count": 479, "covered": 445}, "regions": {"count": 1087, "covered": 988}}},
+    {"filename": "ragon-rs/digest/src/text.rs", "summary": {"lines": {"count": 76, "covered": 68}, "regions": {"count": 164, "covered": 155}}}
+]}]}

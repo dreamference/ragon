@@ -1,0 +1,5 @@
+{"type": "llvm.coverage.json.export", "version": "3.1.0", "data": [{"files": [
+    {"filename": "ragon-rs/apps/src/http.rs", "summary": {"lines": {"count": 328, "covered": 322}, "regions": {"count": 747, "covered": 726}}},
+    {"filename": "ragon-rs/apps/src/lib.rs", "summary": {"lines": {"count": 219, "covered": 189}, "regions": {"count": 421, "covered": 368}}},
+    {"filename": "ragon-rs/apps/src/mcp.rs", "summary": {"lines": {"count": 733, "covered": 643}, "regions": {"count": 1792, "covered": 1606}}}
+]}]}

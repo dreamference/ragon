@@ -1,0 +1,13 @@
+{"type": "llvm.coverage.json.export", "version": "3.1.0", "data": [{"files": [
+    {"filename": "ragon-rs/advise/src/bin/probe.rs", "summary": {"lines": {"count": 23, "covered": 0}, "regions": {"count": 46, "covered": 0}}},
+    {"filename": "ragon-rs/advise/src/bin/stub.rs", "summary": {"lines": {"count": 15, "covered": 0}, "regions": {"count": 36, "covered": 0}}},
+    {"filename": "ragon-rs/advise/src/client.rs", "summary": {"lines": {"count": 223, "covered": 218}, "regions": {"count": 624, "covered": 602}}},
+    {"filename": "ragon-rs/advise/src/gate.rs", "summary": {"lines": {"count": 55, "covered": 53}, "regions": {"count": 102, "covered": 99}}},
+    {"filename": "ragon-rs/advise/src/hook.rs", "summary": {"lines": {"count": 431, "covered": 422}, "regions": {"count": 963, "covered": 941}}},
+    {"filename": "ragon-rs/advise/src/packet.rs", "summary": {"lines": {"count": 79, "covered": 77}, "regions": {"count": 202, "covered": 198}}},
+    {"filename": "ragon-rs/advise/src/resolve.rs", "summary": {"lines": {"count": 101, "covered": 100}, "regions": {"count": 195, "covered": 190}}},
+    {"filename": "ragon-rs/advise/src/rollout.rs", "summary": {"lines": {"count": 97, "covered": 93}, "regions": {"count": 200, "covered": 194}}},
+    {"filename": "ragon-rs/advise/src/schema.rs", "summary": {"lines": {"count": 50, "covered": 50}, "regions": {"count": 112, "covered": 112}}},
+    {"filename": "ragon-rs/advise/src/store.rs", "summary": {"lines": {"count": 187, "covered": 186}, "regions": {"count": 429, "covered": 428}}},
+    {"filename": "ragon-rs/advise/src/stub.rs", "summary": {"lines": {"count": 93, "covered": 90}, "regions": {"count": 214, "covered": 205}}}
+]}]}

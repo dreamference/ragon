@@ -1,0 +1,10 @@
+{"type": "llvm.coverage.json.export", "version": "3.1.0", "data": [{"files": [
+    {"filename": "ragon-rs/node-package/src/archive.rs", "summary": {"lines": {"count": 450, "covered": 437}, "regions": {"count": 1169, "covered": 1132}}},
+    {"filename": "ragon-rs/node-package/src/cli.rs", "summary": {"lines": {"count": 193, "covered": 181}, "regions": {"count": 585, "covered": 527}}},
+    {"filename": "ragon-rs/node-package/src/health.rs", "summary": {"lines": {"count": 265, "covered": 263}, "regions": {"count": 653, "covered": 645}}},
+    {"filename": "ragon-rs/node-package/src/lib.rs", "summary": {"lines": {"count": 47, "covered": 47}, "regions": {"count": 97, "covered": 95}}},
+    {"filename": "ragon-rs/node-package/src/main.rs", "summary": {"lines": {"count": 6, "covered": 0}, "regions": {"count": 11, "covered": 0}}},
+    {"filename": "ragon-rs/node-package/src/manifest.rs", "summary": {"lines": {"count": 319, "covered": 318}, "regions": {"count": 689, "covered": 688}}},
+    {"filename": "ragon-rs/node-package/src/models.rs", "summary": {"lines": {"count": 351, "covered": 341}, "regions": {"count": 904, "covered": 870}}},
+    {"filename": "ragon-rs/node-package/src/pack.rs", "summary": {"lines": {"count": 202, "covered": 188}, "regions": {"count": 536, "covered": 494}}}
+]}]}
