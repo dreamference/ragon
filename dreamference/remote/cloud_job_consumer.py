@@ -7,7 +7,8 @@ consumer runs on the host outside the gate container:
 * it picks up each spooled job and starts it as an existing Admin mode job unit (`AdminJobs.start`,
   `ragon-admin-job@<id>.service` on Linux and `NativeJobUnits` on macOS and Windows), with
   `report_secret` stored only in the unit's private secrets file. A job over the cap on agent runs
-  waits in the spool for its place in the one queue of this machine (`node/agent_runs/`);
+  waits in the spool for its place in the one queue of this machine (`node/agent_runs/`). The gate
+  that keeps the task decides whether it still starts: on a node that is the primary's;
 * inside the unit, `run_unit_job` runs `NodeJob` in its isolated task space and persists the signed
   report envelope to `<state_dir>/cloud-reports/<task_id>.json` (mode 0600) before attempting
   delivery to the primary; on the primary itself, delivery leaves the envelope in the gate's store
@@ -52,6 +53,7 @@ from dreamference.vllm_server.model_gate_cloud import (
     REPORT_PATH,
     RUNNING,
     SPOOL_DIR,
+    STARTING,
     STARTING_DIFF,
     WAIT_LIMIT_S,
     CloudTasks,
@@ -65,6 +67,8 @@ CONSUMER_LOCK: Final[str] = "lock"
 JSON_SUFFIX: Final[str] = ".json"
 POST_METHOD: Final[str] = "POST"
 HTTP_OK: Final[int] = 200
+# The primary keeps no such task, or it has ended there.
+TASK_GONE: Final[frozenset[int]] = frozenset({404, 409})
 REPORTS_MAX: Final[int] = 64
 REPORT_KEEP_S: Final[float] = 7 * 86400.0
 JOB_DOC_LIMIT: Final[int] = 256 * 1024
@@ -485,6 +489,7 @@ class CloudJobConsumer:
         self.sender = sender or default_report_sender
         self.clock = clock
         self.gate = CloudTasks(str(state_dir), clock=clock)
+        self.primary_silent = False
 
     @contextlib.contextmanager
     def _locked(self) -> Any:  # noqa: ANN401
@@ -558,26 +563,64 @@ class CloudJobConsumer:
         return [(task_id, came / NANOSECONDS) for came, task_id in sorted(found)]
 
     def _given_up(self, task_id: str, came: float) -> bool:
-        """Whether nobody waits for this job any more; a store that cannot be read keeps it."""
+        """Whether nobody waits for this job any more; a store that cannot be read keeps it.
+
+        On a node the primary decides at the start (`_primary_lets_start`): it may have stopped the
+        task's clock. What the primary never answers for goes when its report would.
+        """
         try:
             task = self.gate.job_task(task_id)
         except (OSError, ValueError):
             return False
         if task is None:
-            return self.clock() - came >= WAIT_LIMIT_S
+            limit = REPORT_KEEP_S if self._is_node() else WAIT_LIMIT_S
+            return self.clock() - came >= limit
         return task.get("status") not in (PENDING, RUNNING)
 
-    def _may_start(self, dfd: int, task_id: str) -> bool:
-        """Ask the gate's store right before the launch: the task may have ended while it waited.
+    def _is_node(self) -> bool:
+        return _placement(self.state_dir)[0] == SECONDARY
+
+    def _may_start(self, dfd: int, job: dict[str, Any]) -> bool:
+        """Ask the gate that keeps the task right before the launch, and claim the start there.
 
         Raises:
             OSError: The store cannot be read or used; the job waits for the next tick.
         """
+        task_id = job["task_id"]
         came = os.stat(task_id + JSON_SUFFIX, dir_fd=dfd, follow_symlinks=False).st_mtime
         try:
-            return self.gate.may_start(self.gate.job_task(task_id), came)
+            if self._is_node() and self.gate.job_task(task_id) is None:
+                return self._primary_lets_start(dfd, job)
+            return self.gate.claim_start(dfd, task_id, came)
         except ValueError as error:
             raise OSError(str(error)) from error
+
+    def _primary_lets_start(self, dfd: int, job: dict[str, Any]) -> bool:
+        """Claim the start at the primary; without its yes the job stays and is asked for again."""
+        if self.primary_silent:
+            return False
+        envelope = {
+            "task_id": job["task_id"],
+            "secret": job["report_secret"],
+            "report": {"status": STARTING},
+            "created_at": self.clock(),
+        }
+        status = self.sender(self.state_dir, envelope)
+        if status in TASK_GONE:
+            _unlink_at(dfd, job["task_id"] + JSON_SUFFIX)
+        # One call per pass waits for a primary that is away: the queue's lock is held meanwhile.
+        self.primary_silent = status == 0
+        return status == HTTP_OK
+
+    def _take_back_claims(self, dfd: int, waiting: list[tuple[str, float]], live: LiveRuns) -> None:
+        """A job whose start was claimed but did not happen waits again, with its whole hour."""
+        for task_id, came in waiting:
+            if (
+                self.gate.start_noted(task_id)
+                and live.used(AgentRun(task_id, CLOUD, RUN_MEMORY, came)) is None
+                and self._ended_as(task_id) is None
+            ):
+                self.gate.forget_start(dfd, task_id)
 
     @staticmethod
     def _job(dfd: int, task_id: str) -> dict[str, Any] | None:
@@ -603,7 +646,7 @@ class CloudJobConsumer:
             return False
         ended = self._ended_as(task_id)
         if ended is None:
-            if not self._may_start(dfd, task_id):
+            if not self._may_start(dfd, job):
                 return False
             record = self._start_unit(job, node_id)
             if record.get("state") != STATE_FAILED:
@@ -683,6 +726,8 @@ class CloudJobConsumer:
         if not waiting:
             return 0
         live = LiveRuns()
+        self.primary_silent = False
+        self._take_back_claims(dfd, waiting, live)
         queue = PrimaryRuns.queue(live)
         for task_id, came in waiting:
             queue.add(AgentRun(task_id, CLOUD, RUN_MEMORY, came))
@@ -699,10 +744,7 @@ class CloudJobConsumer:
         held = [run.run_id for run in queue.running() if run.run_id in spooled]
         running = [task_id for task_id in held if live.begun(task_id)]
         for task_id in running:
-            task = None
-            with contextlib.suppress(OSError, ValueError):
-                task = self.gate.job_task(task_id)
-            CloudTasks.note_start(dfd, task_id, self.clock(), task)
+            self.gate.note_start(dfd, task_id)
             _unlink_at(dfd, task_id + JSON_SUFFIX)
         return len(running)
 

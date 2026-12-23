@@ -16,7 +16,7 @@ from dreamference.node.agent_runs.agent_run import AgentRun
 from dreamference.node.agent_runs.live_runs import AUTOMATION, LiveRuns
 from dreamference.node.agent_runs.primary_runs import RUN_MEMORY, PrimaryRuns
 from dreamference.node.agent_runs.run_queue import STARTER_GONE_S
-from dreamference.remote.cloud_job_consumer import CloudJobConsumer
+from dreamference.remote.cloud_job_consumer import CloudJobConsumer, persist_report
 from dreamference.vllm_server import model_gate_cloud as mgc
 from dreamference.vllm_server.model_gate_cloud import CloudTasks
 
@@ -290,8 +290,8 @@ def test_a_task_that_never_finds_room_ends_after_a_day(primary: Primary):
 @pytest.mark.parametrize(
     ("waited", "status", "starts"),
     [
-        (mgc.WAIT_LIMIT_S - 2 * mgc.LAST_START_S, mgc.RUNNING, True),
-        (mgc.WAIT_LIMIT_S - 1, mgc.RUNNING, False),
+        (mgc.WAIT_LIMIT_S - 50, mgc.RUNNING, True),
+        (mgc.WAIT_LIMIT_S, mgc.RUNNING, False),
         (mgc.WAIT_LIMIT_S + 1800, mgc.FAILED, False),
         (5.0, mgc.FAILED, False),
     ],
@@ -338,6 +338,199 @@ def test_the_note_of_a_start_outlives_the_hour_of_a_task_whose_clock_stood(prima
     os.utime(note, (now - 2 * mgc.JOB_LIMIT_S, now - 2 * mgc.JOB_LIMIT_S))
     primary.ask("b")
     assert note.exists()
+
+
+SECRET = "s" * 40
+DONE = {"status": mgc.COMPLETED, "turns": [], "diff": "", "error": None}
+
+
+def placed(tasks: CloudTasks, name: str, node: str, created: float) -> None:
+    """Keep a running task in the gate's store, as a dispatch leaves it."""
+    state = tasks.load()
+    state["tasks"][name] = {
+        "id": name,
+        "user": "u",
+        "status": mgc.RUNNING,
+        "node_id": node,
+        "report_digest": mgc.digest(SECRET),
+        "created_at": created,
+        "updated_at": created,
+        "last_up_at": created,
+        "paused_at": None,
+        "paused_s": 0.0,
+    }
+    tasks.save(state)
+
+
+def shown(tasks: CloudTasks, name: str) -> str:
+    """The status a user reads."""
+    state = tasks.load()
+    tasks.expire(state)
+    return state["tasks"][name]["status"]
+
+
+class Pair:
+    """A connected secondary with an old job in its spool, and the primary that owns the task."""
+
+    def __init__(self, box: Primary, folder: Path) -> None:
+        self.box, self.now = box, mgc.time.time()
+        folder.mkdir()
+        self.up = True
+        self.owner = CloudTasks(str(folder), clock=lambda: self.now)
+        placed(self.owner, "a", "sec-1", self.now)
+        box.ask("a")
+        os.utime(box.file("a"), (self.now, self.now))
+        (box.state / "placement.json").write_text(
+            """{"node_id": "sec-1", "role": "secondary", "capacity": 4, "key": "%s", "primary":
+            {"node_id": "pri-1", "host": "127.0.0.1", "port": 1, "server_name": "pri-1",
+            "ca_file": "ca.pem"}}"""
+            % ("ab" * 32)
+        )
+
+    def send(self, _state: Path, envelope: dict) -> int:
+        """What the signed call to the primary answers; 0 when it is away."""
+        if not self.up:
+            return 0
+        name, secret = envelope["task_id"], envelope["secret"]
+        return self.owner.report("sec-1", name, secret, envelope["report"])[0]
+
+    def tick(self) -> list[str]:
+        consumer = CloudJobConsumer(
+            self.box.state, admin_bin="/bin/true", sender=self.send, clock=lambda: self.now
+        )
+        consumer.tick()
+        return self.box.running()
+
+    def result(self) -> int:
+        envelope = {"task_id": "a", "secret": SECRET, "report": DONE}
+        return self.send(self.box.state, envelope)
+
+
+def test_a_node_starts_no_job_that_its_primary_has_shown_as_failed(
+    primary: Primary, tmp_path: Path
+):
+    pair = Pair(primary, tmp_path / "owner")
+    pair.now += 65 * 60
+    assert shown(pair.owner, "a") == mgc.FAILED
+    assert pair.tick() == []
+    assert not primary.file("a").exists(), "nobody waits for it"
+
+
+def test_a_job_that_starts_late_on_a_node_has_its_whole_hour(primary: Primary, tmp_path: Path):
+    pair = Pair(primary, tmp_path / "owner")
+    pair.now += mgc.JOB_LIMIT_S - 60
+    assert pair.tick() == ["a"]
+    pair.now += mgc.JOB_LIMIT_S - 1
+    assert shown(pair.owner, "a") == mgc.RUNNING
+    assert pair.result() == mgc.HTTP_OK
+    assert shown(pair.owner, "a") == mgc.COMPLETED
+
+
+def test_a_node_waits_for_the_word_of_its_primary(primary: Primary, tmp_path: Path):
+    pair = Pair(primary, tmp_path / "owner")
+    pair.up = False
+    pair.now += 60
+    assert pair.tick() == [] and primary.file("a").exists()
+    # The primary stops the task's clock while the node is away, so the node's own count says nothing.
+    state = pair.owner.load()
+    state["tasks"]["a"]["paused_at"] = pair.now
+    pair.owner.save(state)
+    pair.now += mgc.WAIT_LIMIT_S
+    assert pair.tick() == [] and primary.file("a").exists()
+    pair.up = True
+    assert pair.tick() == ["a"]
+    assert pair.result() == mgc.HTTP_OK
+
+
+class Day:
+    """A task of this primary that has waited until shortly before its day ends."""
+
+    def __init__(self, box: Primary) -> None:
+        self.box, self.now = box, mgc.time.time()
+        self.gate = CloudTasks(str(box.state), clock=lambda: self.now)
+        placed(self.gate, "a", mgc.LOCAL_NODE, self.now - mgc.WAIT_LIMIT_S + 50)
+        box.ask("a")
+
+    def tick(self) -> int:
+        return CloudJobConsumer(
+            self.box.state, admin_bin="/bin/true", clock=lambda: self.now
+        ).tick()["started"]
+
+
+def test_a_task_whose_start_was_claimed_is_not_ended_by_the_day(primary: Primary):
+    """The consumer dies between the claim and the unit, and the day ends before it is back."""
+    day = Day(primary)
+    primary.dies_before = True
+    with pytest.raises(KeyboardInterrupt):
+        day.tick()
+    primary.dies_before = False
+    day.now += 60
+    assert primary.file("a").exists()
+    assert shown(day.gate, "a") == mgc.RUNNING
+
+
+def test_the_day_does_not_end_a_task_while_its_start_is_decided(primary: Primary):
+    fcntl = pytest.importorskip("fcntl")
+    day = Day(primary)
+    day.now += 60
+    descriptor = os.open(day.gate.store_dir(), os.O_RDONLY)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        assert shown(day.gate, "a") == mgc.RUNNING, "the next look decides"
+    finally:
+        os.close(descriptor)
+    assert shown(day.gate, "a") == mgc.FAILED
+    assert day.tick() == 0 and not primary.file("a").exists()
+
+
+def test_a_start_that_did_not_happen_takes_nothing_from_the_wait(primary: Primary, monkeypatch):
+    now = [mgc.time.time()]
+    gate = CloudTasks(str(primary.state), clock=lambda: now[0])
+    placed(gate, "a", mgc.LOCAL_NODE, now[0])
+    primary.ask("a")
+    consumer = CloudJobConsumer(primary.state, admin_bin="/bin/true", clock=lambda: now[0])
+
+    def full(*_args: object, **_kwargs: object) -> None:
+        raise OSError("disk full")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(AdminJobs, "start", full)
+        assert consumer.tick()["started"] == 0
+    primary.free = 0
+    for _ in range(3):
+        now[0] += mgc.JOB_LIMIT_S - 60
+        assert consumer.tick()["started"] == 0
+        assert shown(gate, "a") == mgc.RUNNING, "it waits again"
+    primary.free = 1000 * GIB
+    assert consumer.tick()["started"] == 1
+
+
+def test_a_long_outage_after_a_long_wait_loses_no_result(primary: Primary):
+    now = [mgc.time.time()]
+    gate = CloudTasks(str(primary.state), clock=lambda: now[0])
+    placed(gate, "a", mgc.LOCAL_NODE, now[0])
+    primary.ask("a")
+    now[0] += 2 * mgc.JOB_LIMIT_S
+    consumer = CloudJobConsumer(primary.state, admin_bin="/bin/true", clock=lambda: now[0])
+    assert consumer.tick()["started"] == 1
+    note = primary.state / mgc.SPOOL_DIR / ("a" + mgc.SEEN)
+    os.utime(note, (now[0], now[0]))
+    now[0] += 600
+    gate.sync_away(set())
+    now[0] += mgc.WAIT_LIMIT_S + mgc.JOB_LIMIT_S  # the primary is down
+    gate.note_restart()
+    gate.sync_away(set())
+    job = {"task_id": "b", "repo_url": "https://example.com/repo.git", "branch": "main"}
+    assert gate.spool({**job, "setup_script": "", "prompt": "Fix it", "report_secret": SECRET})
+    assert shown(gate, "a") == mgc.RUNNING, "it has run for ten minutes"
+    assert persist_report(gate.store_dir(), "a", SECRET, DONE, now[0])
+    assert gate.take_local_reports({mgc.LOCAL_NODE}) == 1
+    assert shown(gate, "a") == mgc.COMPLETED
+    now[0] += mgc.WAIT_LIMIT_S + 1
+    assert gate.spool(
+        {**job, "task_id": "c", "setup_script": "", "prompt": "x", "report_secret": SECRET}
+    )
+    assert not note.exists(), "an ended task keeps no note"
 
 
 def test_a_waiting_run_is_not_its_own_reason_to_wait_where_processes_cannot_be_listed(

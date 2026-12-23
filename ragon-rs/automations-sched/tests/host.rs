@@ -937,6 +937,24 @@ fn a_ragon_admin_that_is_only_on_the_path_keeps_the_queue() {
     assert_eq!(machine.place("run-1"), Place::Wait);
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_file_on_the_path_that_cannot_run_does_not_hide_the_ragon_admin_behind_it() {
+    use ragon_automations_sched::{engine::Machine, place::Place};
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::TempDir::new().unwrap();
+    let folders = ["first", "second"].map(|name| dir.path().join(name));
+    for (folder, mode) in folders.iter().zip([0o644, 0o755]) {
+        std::fs::create_dir_all(folder).unwrap();
+        let admin = folder.join("ragon-admin");
+        std::fs::write(&admin, "#!/bin/sh\necho wait\n").unwrap();
+        std::fs::set_permissions(&admin, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+    let path = std::env::join_paths(&folders).unwrap();
+    let mut machine = host::HostMachine::new(dir.path(), &dir.path().join("ragon-home")).with_search_path(path);
+    assert_eq!(machine.place("run-1"), Place::Wait);
+}
+
 #[cfg(not(target_os = "linux"))]
 #[test]
 fn a_machine_that_is_no_primary_starts_its_automations_as_before() {

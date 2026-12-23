@@ -415,7 +415,7 @@ impl HostMachine {
             self.home.join(".local/share/dreamference/venv/bin").join(ADMIN_NAME),
         ];
         let sibling = self.run_one.first().map(|first| Path::new(first).with_file_name(ADMIN_NAME)).filter(|path| path.is_file());
-        let on_path = || std::env::split_paths(&self.search_path).filter(|folder| folder.is_absolute()).map(|folder| folder.join(ADMIN_NAME)).find(|path| path.is_file());
+        let on_path = || std::env::split_paths(&self.search_path).filter(|folder| folder.is_absolute()).map(|folder| folder.join(ADMIN_NAME)).find(|path| runner_is_executable(path));
         own.into_iter().find(|path| path.exists()).or(sibling).or_else(on_path).map(|path| vec![path.into_os_string()])
     }
 
