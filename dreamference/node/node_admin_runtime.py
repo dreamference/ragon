@@ -132,6 +132,21 @@ class NodeAdminRuntime:
             primary: The primary's id.
             pairing: The approved request's id, which the primary has in its record too.
         """
+    def end_waiting(cls) -> None:
+        """An unpaired node follows its pinned primary, called once that primary's key has worked."""
+        if not NodeSettings.unpaired():
+            return
+        with cls.pin_lock() as path:
+            try:
+                primary = cls.read_pin(path)[0] if path.is_file() else ""
+            except ValueError:
+                return
+        if primary:
+            cls.follow_authorized_primary(primary)
+
+    @classmethod
+    def follow_authorized_primary(cls, primary: str) -> bool:
+        """Follows the approved, locally pinned primary without replacing another role."""
         with cls.pin_lock() as path:
             if not (NodeSettings.primary_unchosen() or NodeSettings.pinned_primary() == primary):
                 return False
@@ -277,7 +292,7 @@ class NodeAdminRuntime:
                     path.unlink(missing_ok=True)
                 else:
                     ModelGateTls.write_private(path, contents)
-            NodeSettings.advertise()
+            NodeSettings.put_back()
             raise
         return True
 

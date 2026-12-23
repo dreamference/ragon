@@ -17,12 +17,14 @@ from contextlib import closing
 import pytest
 
 from dreamference.accounts.accounts_store import AccountsStore
+from dreamference.chat.searxng_sidecar import SearxngSidecar
 from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
 from dreamference.config.config_path_resolver import ConfigPathResolver
 from dreamference.node import node_advertiser, unpaired_node
-from dreamference.node.node_admin_runtime import NodeAdminRuntime
+from dreamference.node.node_admin_runtime import PIN_COMMENT, NodeAdminRuntime
 from dreamference.node.node_advertiser import NodeAdvertiser
 from dreamference.node.node_identity import NodeIdentity
+from dreamference.node.node_serve import NodeServe
 from dreamference.node.node_service_file import NodeServiceFile
 from dreamference.node.node_settings import EVERY_INTERFACE, LOOPBACK, NodeSettings
 from dreamference.node.unpaired_node import UnpairedNode
@@ -58,7 +60,7 @@ def advert(tmp_path, monkeypatch):
     NodeIdentity.ensure()
     text = NodeServiceFile.render(8000, NodeIdentity.read(), "0.9.12", "ready", main=True)
     path.write_text(text, encoding="utf-8")
-    monkeypatch.setattr(NodeAdvertiser, "apply_binds", classmethod(lambda cls: False))
+    monkeypatch.setattr(node_advertiser.shutil, "which", lambda name: None)  # no Docker here
     return path
 
 
@@ -199,14 +201,54 @@ def test_it_is_advertised_as_unpaired_and_shares_no_search(monkeypatch):
     assert place() == "unpaired" and "not paired" in NodeAdvertiser.status()
 
 
-def test_a_shared_web_page_is_started_again_only_on_a_machine_in_the_network(monkeypatch):
-    seen = []
-    monkeypatch.setattr(
-        NodeAdvertiser, "apply_binds", classmethod(lambda cls: seen.append(NodeSettings.unpaired()))
-    )
-    assert admin("node", "wait") == 0 and seen == []
+@pytest.fixture
+def services(monkeypatch):
+    """This machine's web page unit and its search container, as systemd and Docker see them."""
+    unit = pathlib.Path.home() / ".config/systemd/user/ragon-web.service"
+    unit.parent.mkdir(parents=True, exist_ok=True)
+    unit.write_text("[Service]\n", encoding="utf-8")
+    seen = {"address": EVERY_INTERFACE, "running": "true", "web": 0, "started": 0, "code": 0}
+
+    def run(command, **_options):
+        if command[0] == "systemctl":
+            assert command[1:] == ["--user", "--no-block", "try-restart", "ragon-web.service"]
+            seen["web"] += 1
+            return subprocess.CompletedProcess(command, seen["code"], "", "no bus")
+        assert command[:2] == ["docker", "inspect"], command
+        answer = seen["running"] if "State.Running" in command[-1] else seen["address"]
+        return subprocess.CompletedProcess(command, 0, answer, "")
+
+    def start(cls, say=None):
+        seen["started"] += 1
+        seen["address"] = NodeSettings.search_bind_address()
+        return True
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(SearxngSidecar, "start", classmethod(start))
+    monkeypatch.setattr(node_advertiser.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(NodeAdvertiser, "_user_bus_environment", classmethod(lambda cls: {}))
+    return seen
+
+
+def test_the_page_and_the_search_that_run_follow_the_waiting_both_ways(services, capsys):
+    assert admin("node", "wait") == 0
+    assert services["web"] == 1 and services["started"] == 0  # not advertised: loopback already
     NodeSettings.save(advertise=True)
-    assert admin("node", "wait") == 0 and seen == [True]
+    NodeSettings.set_self_primary()
+    assert services["web"] == 2
+    NodeSettings.write_value("auth", None)  # it waits again
+    assert services["address"] == LOOPBACK and services["web"] == 3
+    NodeSettings.set_pinned_primary(PRIMARY)
+    assert services["address"] == EVERY_INTERFACE and services["web"] == 4
+    NodeSettings.set_self_primary()  # no waiting before or after: nothing is touched
+    assert services["web"] == 4 and services["started"] == 2
+
+    services.update(running="false", code=1)
+    capsys.readouterr()
+    NodeSettings.write_value("auth", None)
+    assert services["started"] == 2 and NodeSettings.unpaired()  # a stopped one stays stopped
+    out, err = capsys.readouterr()
+    assert out == "" and "web page that runs here did not follow: no bus" in err
 
 
 def test_the_web_page_of_an_unpaired_node_says_the_same_words():
@@ -256,21 +298,30 @@ def test_damaged_settings_never_make_a_box_an_unpaired_node(capsys):
     assert path.read_text() == "{broken"
 
 
-def test_the_key_of_the_primary_it_waited_for_pairs_it(monkeypatch):
+def test_only_the_primary_that_came_with_its_key_ends_the_waiting(monkeypatch, capsys):
     pin = (PRIMARY, b"key")
     monkeypatch.setattr(
         NodeAdminRuntime, "decode_pairing_pin", staticmethod(lambda comment, member: pin)
     )
-    key = "ssh-ed25519 AAAA ragon-admin-v1:x"
-    comment = key.split()[-1]
-    from dreamference.node.node_admin_runtime import PIN_COMMENT
-
-    key = key.replace(comment, f"{PIN_COMMENT}:{comment}")
+    key = f"ssh-ed25519 AAAA {PIN_COMMENT}:x"
+    tag = NodeServe.key_tag(key)
     # A box that waits for nobody keeps its role, as before.
-    assert NodeAdminRuntime.pairing_refusal(key, NodeIdentity.read()) is None
+    assert NodeServe.authorize(key) and NodeServe.serve("info", key_tag=tag) == 0
     assert NodeSettings.pinned_primary() is None
+    NodeServe.unauthorize(tag)
     NodeSettings.set_unpaired()
-    assert NodeAdminRuntime.pairing_refusal(key, NodeIdentity.read(), persist_pin=False) is None
-    assert NodeSettings.unpaired()  # only a probe so far
-    assert NodeAdminRuntime.pairing_refusal(key, NodeIdentity.read()) is None
+
+    def full_disk(*_arguments, **_options):
+        raise OSError("No space left on device")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(NodeServe, "authorized_keys", full_disk)
+        with pytest.raises(OSError, match="No space"):
+            NodeServe.authorize(key)
+    assert NodeSettings.unpaired()  # the key is not in place: it still says how to pair
+    assert NodeServe.authorize(key) and NodeSettings.unpaired()  # nobody has used it yet
+    assert NodeServe.serve("info", key_tag=None) == 0 and NodeSettings.unpaired()
+    capsys.readouterr()
+    assert NodeServe.serve("info", key_tag=tag) == 0
     assert NodeSettings.pinned_primary() == PRIMARY and not NodeSettings.unpaired()
+    assert json.loads(capsys.readouterr().out)["node"] == NodeIdentity.read()

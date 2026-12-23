@@ -67,11 +67,6 @@ class UnpairedNode:
             sys.stdout.write(f"❌ {reason} Nothing was changed.\n")
             return 1
         NodeSettings.set_unpaired()
-        if NodeSettings.advertised():
-            # A page or a search service that is already shared stops being served now.
-            from dreamference.node.node_advertiser import NodeAdvertiser
-
-            NodeAdvertiser.apply_binds()
         sys.stdout.write(f"{cls.line()}\n")
         return 0
 
