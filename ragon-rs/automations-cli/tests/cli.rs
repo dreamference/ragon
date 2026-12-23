@@ -732,11 +732,9 @@ fn manual_run_requires_a_single_scheduler_admission() {
     );
 
     h.env.runner_argv = Some(vec![runner_script.to_string_lossy().into_owned()]);
-    // A listener which has never been started cannot have admitted this request.
+    // Nothing listens on port 1 and no test beside this one can be given it, so nobody admitted this request.
     let loopback = std::net::Ipv4Addr::LOCALHOST;
-    let closed = TcpListener::bind((loopback, 0)).unwrap();
-    h.env.local_web_port = closed.local_addr().unwrap().port();
-    drop(closed);
+    h.env.local_web_port = 1;
     assert_eq!(h.run(&["run", "local-job"]).exit_code, 1);
 
     // Every fixture consumes the submitted POST, then refuses, disconnects, or

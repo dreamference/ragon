@@ -355,9 +355,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_hub_that_is_away_is_named_in_the_error() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
-        drop(listener);
+        // Bound but never listening: connections are refused, and no test that runs beside this one can get the port.
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let base = format!("http://{}", socket.local_addr().unwrap());
 
         let err = HubClient::new(&base, SECRET).unwrap().status().await.unwrap_err();
         assert!(err.starts_with(&format!("could not reach the hub at {base}")), "{err}");

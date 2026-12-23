@@ -617,9 +617,8 @@ fn status_and_the_session_agree_on_a_snap_browser() {
     assert_eq!(report.selection.browser.as_deref(), Some("Chromium (snap)"));
 
     // Nothing answers at the endpoint: the session falls back, and `--test-attach` says the same.
-    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    let endpoint = format!("{closed}\n/devtools/browser/gone\n");
-    std::fs::write(root.join("DevToolsActivePort"), endpoint).unwrap();
+    // Port 1: no test beside this one can be given it, so the connection is refused.
+    std::fs::write(root.join("DevToolsActivePort"), "1\n/devtools/browser/gone\n").unwrap();
     let (chosen, attached) = session();
     assert_eq!(chosen.unwrap_err().to_string(), "clean");
     assert_eq!(attached, Err("confined browser".to_owned()));
