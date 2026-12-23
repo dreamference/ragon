@@ -4,7 +4,7 @@ The release workflow (``.github/workflows/release.yml``) runs this before it pub
 of the files about to be uploaded are compared with the names of the previous release's assets,
 the previous version replaced by the new one in each name. A name that is missing stops the run,
 unless ``--allow-fewer`` is given (the workflow's ``allow_fewer_assets`` input), in which case the
-missing names are printed as a warning and the run goes on. WSL distributions are optional.
+missing names are printed as a warning and the run goes on.
 
 Usage: release_asset_check.py --version 0.9.3 --previous-version 0.9.2 \\
            --previous-assets previous.txt --files artifacts [--allow-fewer] [--without-windows]
@@ -30,10 +30,8 @@ _PRE_RELEASE = re.compile(r"-(rc|beta)\.(\d+)$")
 _PEP440_LABEL = {"rc": "rc", "beta": "b"}
 
 # Windows files: the pc-windows-msvc binaries, the installers, the Windows node engine and the
-# PowerShell scripts (install.ps1, fit.ps1) and the WSL2 distribution tarballs (ragon-wsl-<arch>.tar.gz).
-_WINDOWS_ASSET = re.compile(r"pc-windows-msvc|-windows-|^ragon-wsl-|\.exe$|\.msi$|\.ps1$")
-
-_OPTIONAL_WSL_ASSET = re.compile(r"ragon-wsl-(?:amd64|arm64)\.(?:tar\.gz|manifest\.json)")
+# PowerShell scripts (install.ps1, fit.ps1).
+_WINDOWS_ASSET = re.compile(r"pc-windows-msvc|-windows-|\.exe$|\.msi$|\.ps1$")
 
 
 def _pep440(version: str) -> str:
@@ -157,7 +155,6 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.write(
             f"Without Windows: {len(skipped)} Windows assets of the previous release not expected.\n"
         )
-    previous = [n for n in previous if not _OPTIONAL_WSL_ASSET.fullmatch(n.strip())]
     for arch in args.without_deb:
         skipped = [n for n in previous if _is_deb(n.strip(), arch)]
         previous = [n for n in previous if not _is_deb(n.strip(), arch)]

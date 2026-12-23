@@ -367,7 +367,7 @@ Not part of the claim:
 | | DGX Spark | Linux AMD | Windows AMD | Windows RTX | Linux RTX | macOS |
 |---|---|---|---|---|---|---|
 | Messages, streaming, tools, count_tokens, models | yes | yes | yes | yes | yes | yes |
-| OpenAI routes, embeddings, audio (§10.5) | yes | yes | yes (sidecars in the WSL2 distribution, NODE_SIDECARS) | yes | yes | yes (NODE_SIDECARS) |
+| OpenAI routes, embeddings, audio (§10.5) | yes | yes | yes (native sidecars, NODE_SIDECARS) | yes | yes | yes (NODE_SIDECARS) |
 | Where the adapter runs | the gate container | the gate container | the gate as CA0 records **[?]** | the same as Windows AMD | the gate container | the gate as CA0 records **[?]** |
 | Images | yes (ragon-serve `vision`) | yes, with 0.9.11's AMD image input (C0.16) | yes, the same | where its engine serves images (RTX_NODES) **[?]**, else the refusal of CL-20 | the same as Windows RTX | yes, with 0.9.11's Mac image input (C0.16) |
 | Thinking and effort | yes | yes | yes | yes | yes | yes |

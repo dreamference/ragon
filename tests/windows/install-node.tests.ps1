@@ -825,7 +825,7 @@ try {
     Check "and leaves nothing behind either" (Test-Path $P5.Root) $false
     Remove-Item Env:\FAKE_ICACLS_EXIT
 
-    # --- TG99-1 release-artifact proof harness checks (real HTTP health, WSL2 import, induced-failure inventory) ---
+    # --- TG99-1 release-artifact proof harness checks (real HTTP health, induced-failure inventory) ---
     . (Join-Path $PSScriptRoot "node-proof.ps1")
     $ProofFailures = Invoke-NodeProofChecks (Resolve-Path $Script).Path (Join-Path $PSScriptRoot "..\fixtures\fit-win\amd395-64") "0.9.12"
     Check "release-artifact proof harness fixture and negative-record checks pass" $ProofFailures 0
