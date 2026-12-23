@@ -46,6 +46,8 @@ owner answer Q61 of 2026-12-07: all four on Windows and Mac nodes in 0.9.11.
 
 ## 2. Windows: the Ragon WSL2 distribution
 
+**Not offered yet.** No release carries the distribution, so `install.ps1 -Role node` with `RAGON_ENABLE_WSL=1` refuses before it changes anything, and names the way that works: the same command without the variable. W1 to W8 describe the design for when a release ships it.
+
 ### 2.1 Design
 
 - **W1.** One WSL2 distribution named `Ragon`, imported by `install.ps1 -Role node` from a tarball the release ships (Ubuntu 24.04 base; x64 for x64 nodes, arm64 for the Arm laptop). Docker Engine inside, the same container images as Linux nodes, and `ragon-admin images`, `voice` and `forge` with their timers running unchanged inside.

@@ -38,11 +38,12 @@ def test_sidecar_table_matches_the_spec_ports() -> None:
         assert f"| {name} |" in text
 
 
-def test_one_reboot_and_no_docker_desktop_requirement() -> None:
-    assert "one reboot" in _text("sidecars")
+def test_no_reboot_no_wsl_and_no_docker_desktop_requirement() -> None:
+    assert "no reboot on either platform" in _text("sidecars")
     win = _text("windows-sidecars")
-    assert "never reboot" in _text("sidecars") or "does not reboot" in win
-    assert "-WhatIf" in win and "Docker Desktop is never required" in win
+    assert "Docker Desktop is never required" in win
+    for name in ("sidecars", "windows-sidecars"):
+        assert "WSL" not in _text(name)
     assert "no reboot" in _text("mac-sidecars")
 
 
