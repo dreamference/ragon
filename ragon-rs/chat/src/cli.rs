@@ -850,6 +850,7 @@ pub async fn serve_with_dirs(
             rich: chat_flag(&text, "telegram_rich").unwrap_or(defaults.rich),
             mini_app_url: ragon_web_server::telegram_app::mini_app_url(&text),
             accounts,
+            groups: groups_on(&text, "telegram_groups"),
         };
         if options.mini_app_url.is_none() && text.contains("telegram_mini_app_url") {
             eprintln!("ragon chat: Telegram: `telegram_mini_app_url` is not a plain https:// address; no app is offered.");
@@ -1343,16 +1344,17 @@ pub fn discord_options(text: &str) -> discord::Options {
         home_server: chat_text(text, "discord_home_server").filter(|id| discord::is_snowflake(id)),
         accounts: defaults.accounts,
         test_peer: discord_test_peer(text),
-        groups: discord_groups(text),
+        groups: groups_on(text, "discord_groups"),
     }
 }
 
-/// Whether the bot serves server channels: `[chat] discord_groups = true`, and only while
-/// `[features] messenger_groups` is on. Groups on another messenger never keep it in a server.
-fn discord_groups(text: &str) -> bool {
+/// Whether a messenger's bot serves groups: its own `[chat]` switch (`discord_groups`,
+/// `telegram_groups`), and only while `[features] messenger_groups` is on. Groups on another
+/// messenger never keep a bot in a server or a group.
+pub fn groups_on(text: &str, switch: &str) -> bool {
     let Ok(table) = text.parse::<toml::Table>() else { return false };
     let on = |section: &str, key: &str| table.get(section).and_then(|part| part.get(key)).and_then(toml::Value::as_bool) == Some(true);
-    on("features", "messenger_groups") && on("chat", "discord_groups")
+    on("features", "messenger_groups") && on("chat", switch)
 }
 
 /// `[chat] discord_test_peer` (the test bot's id) and `discord_test_channel`: both, or no test peer.

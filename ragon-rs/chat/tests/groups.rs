@@ -167,7 +167,7 @@ async fn an_unknown_group_gets_one_line_and_then_silence() {
     rig.say("7", false, "chatter").await;
     let shown = rig.shown();
     assert_eq!(shown.len(), 1, "{shown:?}");
-    assert!(matches!(&shown[0], Outbound::Notice { chat, text } if chat == GROUP && text.contains("group allow")));
+    assert!(matches!(&shown[0], Outbound::Notice { chat, text } if chat == GROUP && text.contains("`ragon chat telegram group allow -100`")));
     assert!(rig.requests.lock().unwrap().is_empty(), "nothing reaches the agent");
     assert!(!rig.dir.join("threads.json").exists(), "nothing is stored");
     // Once the owner allows it the bot answers, without being added again.
