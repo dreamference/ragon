@@ -1577,7 +1577,8 @@ class ModelGateService:
         allowed = frozenset(
             node
             for node in (config.node_id, *config.peers)
-            if node == home or self.placement.node_allows_user(config, node, user, [])
+            if node == home
+            or self.placement.node_allows_user(config, node, user, self.placement.groups_of(user))
         )
         tickets = self.routed_tickets(config, user, (first, allowed))
         dialer = module.Dialer(config.node_id, self.app_server_socket, targets, tickets)
@@ -1635,7 +1636,7 @@ class ModelGateService:
         allowed = frozenset(
             node
             for node in (config.node_id, *config.peers)
-            if self.placement.node_allows_user(config, node, user, [])
+            if self.placement.node_allows_user(config, node, user, self.placement.groups_of(user))
         )
         for pair in self.pause_registry.orphans(user):
             conn, node_id = pair
@@ -1966,7 +1967,7 @@ class ModelGateService:
         outcome = (
             self.auth.refusal(UNAUTHORIZED, gate_auth.SIGN_IN_BODY)
             if bearer is None
-            else await self.auth.check_credential(bearer, headers)
+            else await self.placed_credential(bearer, headers)
         )
         if outcome["verdict"] != gate_auth.SERVE:
             await self.respond(
@@ -1992,7 +1993,7 @@ class ModelGateService:
         outcome = (
             self.auth.refusal(UNAUTHORIZED, gate_auth.SIGN_IN_BODY)
             if bearer is None
-            else await self.auth.check_credential(bearer, headers)
+            else await self.placed_credential(bearer, headers)
         )
         if outcome["verdict"] != gate_auth.SERVE:
             await self.respond(writer, int(outcome["status"]), "Unauthorized", outcome["body"])
@@ -2068,6 +2069,19 @@ class ModelGateService:
             return False
         return True
 
+    async def placed_credential(
+        self, bearer: str, headers: list[tuple[bytes, bytes]]
+    ) -> dict[str, Any]:
+        """The credential check for placement: a group reservation also needs the caller's group."""
+        config = self.placement.config()
+        rules = config.rules.values() if config is not None else ()
+        if not any(rule.get("reservedGroup") for rule in rules):
+            return await self.auth.check_credential(bearer, headers)
+        outcome = await self.auth.check_credential(bearer, headers, placement_group=True)
+        if outcome["verdict"] == gate_auth.SERVE:
+            self.placement.note_group(str(outcome["user"]), outcome.get("placement_group"))
+        return outcome
+
     async def admit_session(
         self,
         writer: asyncio.StreamWriter,
@@ -2093,7 +2107,7 @@ class ModelGateService:
         elif bearer is None:
             outcome = self.auth.refusal(UNAUTHORIZED, gate_auth.SIGN_IN_BODY)
         else:
-            outcome = await self.auth.check_credential(bearer, headers)
+            outcome = await self.placed_credential(bearer, headers)
         if outcome["verdict"] != gate_auth.SERVE:
             kind = self.auth.client_kind(headers)
             self.log(f"session refused (credential) kind={kind} from {peer_address}")

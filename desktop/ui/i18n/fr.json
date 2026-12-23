@@ -1947,5 +1947,6 @@
   "app.projectText.notAdded": "Le projet a été créé, mais {count, plural, one {# fichier n’a pas été ajouté} other {# fichiers n’ont pas été ajoutés}}.",
   "admin.shell.en.serverResidentSessions": "Sessions en mémoire",
   "admin.shell.en.serverActiveRequests": "Requêtes actives",
-  "admin.power.powerText.onTheNode": "Le serveur web ne peut ni redémarrer ni éteindre une machine. Saisissez la commande dans un terminal sur {node} ; attendez d’abord la fin des tâches en cours."
+  "admin.power.powerText.onTheNode": "Le serveur web ne peut ni redémarrer ni éteindre une machine. Saisissez la commande dans un terminal sur {node} ; attendez d’abord la fin des tâches en cours.",
+  "admin.placement.placementText.admin.placement.setAside": "Les règles de nœuds enregistrées par une version antérieure ont été mises de côté et ne sont pas appliquées."
 }

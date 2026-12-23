@@ -95,6 +95,7 @@
 /tests/desk/                                    @dreamference/quality
 /tests/node_provision_ssh/                      @dreamference/nodes
 /tests/test_node_provision_ssh.py               @dreamference/nodes
+/tests/test_gate_settings.py                     @dreamference/nodes
 /tests/fixtures/fit/amd-gfx1151-linux-64/       @dreamference/quality
 /tests/fixtures/fit/amd-gfx1151-linux-auto2/    @dreamference/quality
 /release/fit-measurements/2026-12-04-amd-ryzen-ai-max-395-linux.md @dreamference/release
@@ -270,6 +271,8 @@
 /ragon-rs/src/update.rs                          @dreamference/release
 /ragon-rs/src/update_e2e.rs                      @dreamference/release
 /tests/test_install_node_upgrade_e2e.py          @dreamference/release
+/ragon-rs/src/update_rollback.rs                 @dreamference/release
+/ragon-rs/update-rollback/                       @dreamference/release
 /ragon-rs/src/desk_release.rs                     @dreamference/release
 /ragon-rs/src/node_update.rs                      @dreamference/release
 /ragon-rs/src/mac_node_update.rs                  @dreamference/release
@@ -465,6 +468,12 @@
 /desktop/electron/src/ssh-project.real.test.ts  @dreamference/desktop
 /scripts/ci/ssh_project_proof.sh                @dreamference/desktop
 /desktop/ui/src/SshProjectDialog.tsx              @dreamference/desktop
+/desktop/electron/src/remote-sessions.ts        @dreamference/desktop
+/desktop/electron/src/remote-sessions.test.ts   @dreamference/desktop
+/desktop/shared/remote-sessions.ts              @dreamference/desktop
+/desktop/ui/src/RemoteSessions.tsx              @dreamference/desktop
+/desktop/ui/src/RemoteSessions.test.tsx         @dreamference/desktop
+/desktop/electron/e2e/remote-control-pair.e2e.ts @dreamference/desktop
 /ragon-rs/vectors/desktop/                       @dreamference/desktop
 /desktop/electron/src/main-router.test.ts       @dreamference/desktop
 /desktop/ui/src/admin/CheckStatus.test.ts        @dreamference/desktop
@@ -582,6 +591,15 @@
 /tests/test_pairing_requests.py                 @dreamference/nodes
 /dreamference/node/secondary_pairing.py          @dreamference/nodes
 /tests/test_secondary_pairing.py                @dreamference/nodes
+/dreamference/node/cluster_authority_error.py    @dreamference/nodes
+/dreamference/node/node_certificate_record.py    @dreamference/nodes
+/dreamference/node/cluster_tls.py                @dreamference/nodes
+/dreamference/node/cluster_authority.py          @dreamference/nodes
+/dreamference/node/cluster_certificate_timer.py  @dreamference/nodes
+/dreamference/node/node_certificate.py           @dreamference/nodes
+/dreamference/node/node_certificate_receiver.py  @dreamference/nodes
+/tests/test_cluster_certificates.py              @dreamference/nodes
+/tests/test_group_endpoint_forward.py            @dreamference/nodes
 /dreamference/accounts/                          @dreamference/nodes @dreamference/security
 /dreamference/accounts/accounts_parallel_server.py        @dreamference/nodes @dreamference/security
 /dreamference/accounts/accounts_enterprise_enforcement.py  @dreamference/nodes @dreamference/security
@@ -773,6 +791,7 @@
 /scripts/router_proof/                          @dreamference/nodes
 /scripts/remote_conformance.py                   @dreamference/nodes @dreamference/security
 /tests/test_remote_conformance.py               @dreamference/nodes @dreamference/security
+/scripts/remote_acceptance/public-certificate-pebble.sh @dreamference/nodes @dreamference/security @dreamference/quality
 
 # Security & Egress: last, so its paths are never shadowed by the area that holds them.
 /SECURITY.md                                    @dreamference/security
@@ -1061,6 +1080,9 @@
 /tests/test_accounts_bindings_lockout.py         @dreamference/quality
 /tests/test_accounts_device_wrong_attempts_on_settled_rows.py  @dreamference/nodes @dreamference/security
 /tests/test_move_primary_helpers.py            @dreamference/quality
+/.github/workflows/landing-required-ci.yml  @dreamference/release
+/scripts/required_ci_jobs.py                 @dreamference/release
+/tests/test_required_ci_jobs.py              @dreamference/release
 /scripts/release_check_suites.py              @dreamference/release
 /.github/workflows/release-check-suites.yml   @dreamference/release
 /.github/workflows/managed-browser.yml        @dreamference/quality @dreamference/release
@@ -1193,3 +1215,5 @@
 /tests/test_gate_client_smokes.py                @dreamference/nodes @dreamference/models
 /tests/client_smokes/                            @dreamference/nodes @dreamference/models
 /ragon-rs/signal/tests/migrate_command.rs         @dreamference/messengers
+/desktop/electron/src/remote-sessions.ts          @dreamference/desktop
+/desktop/ui/src/RemoteSessions.tsx                @dreamference/desktop

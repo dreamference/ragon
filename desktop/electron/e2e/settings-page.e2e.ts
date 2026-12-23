@@ -2,6 +2,9 @@
 // Needs a display and the Vite build (`npm run package` first); on a box with none, run it under xvfb-run elsewhere.
 //   npm run e2e -- settings-page
 import fs from "node:fs";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
 import { expect, test } from "@playwright/test";
 
 import { closeLeftovers } from "./apps";
@@ -149,5 +152,158 @@ test("R35: Git and Worktrees use Codex's labels in Codex's order", async () => {
     expect(worktrees.indexOf("Automatically delete")).toBeLessThan(worktrees.indexOf("Auto-delete limit"));
   } finally {
     await close();
+  }
+});
+
+
+test("desktop control is hidden and refused with remote sessions off", async () => {
+  const { page, close } = await open();
+  try {
+    await page.keyboard.press("ControlOrMeta+,");
+    await page.getByRole("navigation", { name: "Settings pages" }).getByRole("button", { name: "Connections" }).click();
+    await expect(page.getByRole("group", { name: "Pairing and remote access" })).toBeVisible();
+    await expect(page.getByRole("group", { name: "Control this computer" })).toHaveCount(0);
+    const refusal = await page.evaluate(async () => {
+      try {
+        const bridge = (window as Window & { electronBridge: { sendMessageFromView(message: object): Promise<unknown> } }).electronBridge;
+        await bridge.sendMessageFromView({ type: "remote-sessions", action: "enable" });
+        return "";
+      } catch (error) {
+        return String(error);
+      }
+    });
+    expect(refusal).toContain("switched off");
+  } finally {
+    await close();
+  }
+});
+
+/** A relay on loopback: a computer's app-server links to it, and a second device is let in only while one is. */
+async function relay(): Promise<{ port: number; device: () => Promise<string>; close: () => void }> {
+  const hosts = new Set<net.Socket>();
+  const sockets = new Set<net.Socket>();
+  const server = net.createServer((socket) => {
+    sockets.add(socket);
+    socket.on("error", () => {}).on("close", () => { hosts.delete(socket); sockets.delete(socket); });
+    socket.on("data", (data) => {
+      if (String(data) === "host\n") hosts.add(socket);
+      else socket.end(hosts.size ? "attached" : "refused");
+    });
+  });
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  const { port } = server.address() as net.AddressInfo;
+  return {
+    port,
+    device: () => new Promise((answer, fail) => {
+      let said = "";
+      net.connect(port, "127.0.0.1", function (this: net.Socket) { this.write("device\n"); })
+        .on("data", (data) => { said += String(data); }).on("end", () => answer(said)).on("error", fail);
+    }),
+    close: () => { server.close(); for (const socket of sockets) socket.destroy(); },
+  };
+}
+
+/** One computer with remote sessions: `start` opens the app on the same HOME, with the release switch as given. */
+async function computer() {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-remote-session-"));
+  const home = path.join(folder, "home");
+  const state = path.join(folder, "relay");
+  const link = await relay();
+  return {
+    state,
+    device: link.device,
+    remove: () => {
+      link.close();
+      fs.rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+    },
+    start: async (released: boolean) => {
+      const started = await open({
+        home,
+        env: { RAGON_STAND_IN_REMOTE_SESSIONS: state, RAGON_STAND_IN_RELAY: String(link.port) },
+        prepare: () => {
+          const config = path.join(home, ".ragon", "config.toml");
+          fs.mkdirSync(path.dirname(config), { recursive: true });
+          fs.writeFileSync(config, `[features]\nremote_sessions = ${released}\n`);
+        },
+      });
+      const { page } = started;
+      await page.keyboard.press("ControlOrMeta+,");
+      await page.getByRole("navigation", { name: "Settings pages" }).getByRole("button", { name: "Connections" }).click();
+      await expect(page.getByRole("group", { name: "Pairing and remote access" })).toBeVisible();
+      const controls = page.getByRole("group", { name: "Control this computer" });
+      return { close: started.close, controls, access: controls.getByRole("checkbox", { name: "Allow remote control" }) };
+    },
+  };
+}
+
+test("desktop control shows pairing, lists and revokes devices, and stays disabled after restart", async () => {
+  const { state, device, start, remove } = await computer();
+  try {
+    const { close, controls, access } = await start(true);
+    try {
+      await expect(access).not.toBeChecked();
+      expect(await device()).toBe("refused");
+      // The switch shows what the app-server says, so the box flips after the click, not during it.
+      await access.click();
+      await expect(access).toBeChecked();
+      await expect(controls.getByRole("status")).toHaveText("Connected");
+      await expect.poll(device).toBe("attached");
+      await controls.getByRole("button", { name: "Get pairing code" }).click();
+      await expect(controls.getByText("ABCD-EFGH")).toBeVisible();
+      fs.writeFileSync(state + ".paired", "");
+      await expect(controls.getByText("Second device")).toBeVisible();
+      await controls.getByRole("button", { name: "Revoke Second device" }).click();
+      await expect(controls.getByText("No paired devices.")).toBeVisible();
+      await access.click();
+      await expect(access).not.toBeChecked();
+      await expect(controls.getByRole("status")).toHaveText("Disabled");
+      await expect.poll(device).toBe("refused");
+    } finally {
+      await close();
+    }
+
+    const restarted = await start(true);
+    try {
+      await expect(restarted.controls.getByRole("status")).toHaveText("Disabled");
+      await expect(restarted.access).not.toBeChecked();
+      expect(await device()).toBe("refused");
+    } finally {
+      await restarted.close();
+    }
+  } finally {
+    remove();
+  }
+});
+
+test("a computer that was controllable stops being so when remote sessions are switched off", async () => {
+  const { device, start, remove } = await computer();
+  try {
+    const enabled = await start(true);
+    try {
+      await enabled.access.click();
+      await expect(enabled.access).toBeChecked();
+      await expect.poll(device).toBe("attached");
+    } finally {
+      await enabled.close();
+    }
+
+    const off = await start(false);
+    try {
+      await expect(off.controls).toHaveCount(0);
+      expect(await device()).toBe("refused");
+    } finally {
+      await off.close();
+    }
+
+    // Its own setting was kept, so only the release switch refused the device.
+    const on = await start(true);
+    try {
+      await expect(on.access).toBeChecked();
+      await expect.poll(device).toBe("attached");
+    } finally {
+      await on.close();
+    }
+  } finally {
+    remove();
   }
 });

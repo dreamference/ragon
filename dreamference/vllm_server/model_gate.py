@@ -36,6 +36,7 @@ from dreamference.vllm_server.model_gate_service import (
     STATE_CLOSED,
     ModelGateService,
 )
+from dreamference.vllm_server.model_gate_settings import GateSettings
 from dreamference.vllm_server.model_gate_tls import STAGED_DIR as TLS_STAGED_DIR
 from dreamference.vllm_server.model_gate_tls import ModelGateTls
 
@@ -125,7 +126,7 @@ WEB_SERVER_FILE: Final[tuple[str, str]] = ("web", "server.json")
 APP_SERVER_UNIT: Final[str] = "ragon-app-server.service"
 APP_SERVER_SOCKET: Final[tuple[str, str]] = ("ragon", "app-server.sock")
 # The settings the shared server runs with: the same list as `SHARED_SETTINGS` in app_server.rs
-# (a test compares them). Feedback and realtime conversation are closed on a shared server.
+# (a test compares them). The shared realtime RPCs have a separate, node-owned setting below.
 APP_SERVER_SETTINGS: Final[tuple[str, ...]] = (
     "features.code_mode_host=true",
     "feedback.enabled=false",
@@ -287,6 +288,7 @@ class ModelGate:
             bool: Whether the container started.
         """
         GATE_DIR.mkdir(parents=True, exist_ok=True)
+        GateSettings(GATE_DIR).set_aside_legacy()
         shutil.copyfile(SERVICE_SOURCE, GATE_DIR / SERVICE_COPY)
         for source in (
             ADAPTERS_SOURCE,
@@ -448,6 +450,28 @@ class ModelGate:
             f"unix://{cls.app_server_socket()}",
         ]
 
+    @staticmethod
+    def shared_realtime_port() -> int:
+        """Return the primary's loopback realtime provider port, or zero when disabled.
+
+        Only the primary's user config can opt in. A project's configuration never
+        participates in choosing the destination for a shared app-server.
+        """
+        from dreamference.config import ConfigFileStorageManager, ConfigPathResolver
+        from dreamference.node.node_settings import ROLE_PRIMARY, NodeSettings
+
+        if NodeSettings.role() != ROLE_PRIMARY:
+            return 0
+        config = ConfigFileStorageManager.load_config_dict(ConfigPathResolver.user_path())
+        features = config.get("features")
+        if not isinstance(features, dict) or features.get("remote_sessions") is not True:
+            return 0
+        realtime = config.get("remote_sessions")
+        port = realtime.get("realtime_port") if isinstance(realtime, dict) else None
+        if isinstance(port, int) and not isinstance(port, bool) and 0 < port <= MAX_PORT:
+            return port
+        return 0
+
     @classmethod
     def unit_word(cls, word: str) -> str:
         """One word of an `ExecStart=` line, its specifiers and variables escaped.
@@ -487,6 +511,7 @@ class ModelGate:
             "StartLimitIntervalSec=0\n\n"
             "[Service]\n" + UnitLogDirectives.block("app-server") + "Environment="
             f"DREAMFERENCE_VLLM_HOST=http://localhost:{port}\n"
+            f"Environment=RAGON_SHARED_REALTIME_PORT={cls.shared_realtime_port()}\n"
             f"ExecStart={command}\n"
             "Restart=on-failure\n"
             "RestartSec=30\n\n"

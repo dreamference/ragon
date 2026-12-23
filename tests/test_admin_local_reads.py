@@ -272,12 +272,13 @@ def test_alerts_placement_nodes_and_choices(monkeypatch, tmp_path: Path) -> None
         platform="linux",
     )
     assert set_place["ok"] is True
-    assert (state / "placement.json").is_file()
+    gate = state / "model-gate"
+    assert (gate / "node-settings.json").is_file()
 
     peer_id = "22222222-2222-4222-8222-222222222222"
-    stored_place = json.loads((state / "placement.json").read_text(encoding="utf-8"))
+    stored_place = {"node_id": node_id, "role": "primary", "capacity": 12}
     stored_place["peers"] = [{"node_id": peer_id, "capacity": 8}]
-    (state / "placement.json").write_text(json.dumps(stored_place), encoding="utf-8")
+    (gate / "placement.json").write_text(json.dumps(stored_place), encoding="utf-8")
     shown_place = AdminRunner.run({"action": "placement.show", "inputs": {}})
     assert shown_place["ok"] is True
     by_id = {row["id"]: row for row in shown_place["fields"]["nodes"]}

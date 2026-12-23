@@ -1947,5 +1947,6 @@
   "app.projectText.notAdded": "প্রজেক্ট তৈরি হয়েছে, কিন্তু {count, plural, one {# টি ফাইল} other {# টি ফাইল}} যোগ করা যায়নি।",
   "admin.shell.en.serverResidentSessions": "মেমরিতে থাকা সেশন",
   "admin.shell.en.serverActiveRequests": "সক্রিয় অনুরোধ",
-  "admin.power.powerText.onTheNode": "ওয়েব সার্ভার কোনো মেশিন রিস্টার্ট বা বন্ধ করতে পারে না। {node}-এর টার্মিনালে কমান্ডটি লিখুন; আগে চলমান কাজগুলো শেষ হতে দিন।"
+  "admin.power.powerText.onTheNode": "ওয়েব সার্ভার কোনো মেশিন রিস্টার্ট বা বন্ধ করতে পারে না। {node}-এর টার্মিনালে কমান্ডটি লিখুন; আগে চলমান কাজগুলো শেষ হতে দিন।",
+  "admin.placement.placementText.admin.placement.setAside": "পুরোনো সংস্করণে সংরক্ষিত নোডের নিয়মগুলি সরিয়ে রাখা হয়েছে এবং প্রয়োগ করা হচ্ছে না।"
 }

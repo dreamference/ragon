@@ -323,6 +323,12 @@ teams = ["agent"]
 package = "ragon-tools"
 paths = ["ragon-rs/tools/src/"]
 
+[rust."rust:ragon-update-rollback"]
+class = "S"
+teams = ["release"]
+package = "ragon-update-rollback"
+paths = ["ragon-rs/update-rollback/src/"]
+
 [rust."rust:ragon-web-server"]
 class = "S"
 teams = ["web"]

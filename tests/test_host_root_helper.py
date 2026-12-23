@@ -98,6 +98,7 @@ def test_the_helper_refuses_what_it_does_not_know_before_it_asks_for_root(helper
 def test_every_verb_it_knows_needs_root(helper, verb):
     sample = {
         "sysctl": ["vm.min_free_kbytes"],
+        "cluster-ca": ["init"],
         "mdns-service": ["on"],
         "bridge-unit": ["install", "work"],
         "desktop-profile": ["load"],

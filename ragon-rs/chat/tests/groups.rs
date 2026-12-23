@@ -167,7 +167,7 @@ async fn an_unknown_group_gets_one_line_and_then_silence() {
     rig.say("7", false, "chatter").await;
     let shown = rig.shown();
     assert_eq!(shown.len(), 1, "{shown:?}");
-    assert!(matches!(&shown[0], Outbound::Notice { chat, text } if chat == GROUP && text.contains("group allow")));
+    assert!(matches!(&shown[0], Outbound::Notice { chat, text } if chat == GROUP && text.contains("`ragon chat telegram group allow -100`")));
     assert!(rig.requests.lock().unwrap().is_empty(), "nothing reaches the agent");
     assert!(!rig.dir.join("threads.json").exists(), "nothing is stored");
     // Once the owner allows it the bot answers, without being added again.
@@ -366,6 +366,21 @@ async fn only_a_member_can_stop_a_groups_turn() {
     rig.hub.on_inbound(Inbound::GroupStop { chat: GROUP.into(), sender: "42".into() }).await;
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     assert!(!rig.params("turn/interrupt").is_empty());
+}
+
+/// A group turn cannot start with the switch off, so the turn here is one the chat ran before the
+/// owner allowed it as a group.
+#[tokio::test]
+async fn a_group_stop_does_nothing_with_the_messenger_groups_switch_off() {
+    for on in [false, true] {
+        let mut rig = rig_tweaked(&format!("stop-switch-{on}"), false, false, |config| config.messenger_groups = on);
+        rig.hub.on_inbound(Inbound::Text { chat: GROUP.into(), text: "long job".into() }).await;
+        assert_eq!(rig.texts("turn/start"), vec!["long job"], "switch {on}");
+        rig.allow(&["42"]);
+        rig.hub.on_inbound(Inbound::GroupStop { chat: GROUP.into(), sender: "42".into() }).await;
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert_eq!(!rig.params("turn/interrupt").is_empty(), on, "switch {on}");
+    }
 }
 
 #[tokio::test]

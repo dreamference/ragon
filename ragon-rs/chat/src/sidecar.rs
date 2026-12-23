@@ -718,6 +718,7 @@ async fn start_session(
         rich: chat_flag(&text, "telegram_rich").unwrap_or(defaults.rich),
         mini_app_url: ragon_web_server::telegram_app::mini_app_url(&text),
         accounts,
+        groups: crate::cli::groups_on(&text, "telegram_groups"),
     };
     let node_roots: Vec<PathBuf> = node_dir.into_iter().map(Path::to_path_buf).collect();
     let supervised_tg = telegram::start_supervised(

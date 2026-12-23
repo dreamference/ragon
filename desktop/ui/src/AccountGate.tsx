@@ -7,13 +7,14 @@
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 
 import {
-  checkForm, chipText, dismissible, nodeName, refusalText, say,
+  checkForm, chipText, dismissible, nodeName, PASSWORD_CHANGE_REQUIRED, refusalText, say, WRONG_CREDENTIALS,
   type AccountState, type AccountView, type CompanyStartAnswer, type FieldName, type FormFields, type FormMode, type SignInAnswer,
 } from "./account";
 
 import { RagonMark } from "./icons";
 
 export type Submit = (mode: FormMode, username: string, password: string) => Promise<SignInAnswer>;
+type ReplacePassword = (username: string, password: string, newPassword: string) => Promise<SignInAnswer>;
 
 /** The company-account choice: the main process starts the server's device-code login and opens the page. */
 export interface Company {
@@ -59,6 +60,7 @@ export async function pressCompany(text: Record<string, string>, company: Compan
 /** What the dialog shows besides its fields: an error at a field, or the empty-password question. */
 export interface FormStatus {
   mode: FormMode;
+  changePassword?: true;
   error: string | null;
   field: FieldName | null;
   askEmpty: boolean;
@@ -71,19 +73,30 @@ export interface FormStatus {
  */
 export async function pressSend(
   text: Record<string, string>, status: FormStatus, fields: FormFields, emptyConfirmed: boolean, submit: Submit,
+  replacePassword?: ReplacePassword, currentPassword?: string,
 ): Promise<{ status: FormStatus; clear: boolean; done: boolean }> {
-  const check = checkForm(status.mode, fields);
+  const check = checkForm(status.changePassword ? "create" : status.mode, fields);
   if (check.kind === "error") return { status: { ...status, error: say(text, check.key), field: check.field, askEmpty: false, busy: false }, clear: false, done: false };
   if (check.kind === "askEmpty" && !emptyConfirmed) return { status: { ...status, error: null, field: null, askEmpty: true, busy: false }, clear: false, done: false };
   let answer: SignInAnswer;
   try {
-    answer = await submit(status.mode, check.username, fields.password);
+    if (status.changePassword) {
+      if (!replacePassword || currentPassword === undefined) throw new Error(say(text, "SignInHint"));
+      answer = await replacePassword(check.username, currentPassword, fields.password);
+    } else {
+      answer = await submit(status.mode, check.username, fields.password);
+    }
   } catch (error) {
     answer = { ok: false, code: null, message: error instanceof Error ? error.message : String(error) };
   }
-  if (answer.ok) return { status: { ...status, error: null, field: null, askEmpty: false, busy: false }, clear: true, done: true };
+  const reset: FormStatus = { mode: status.mode, error: null, field: null, askEmpty: false, busy: false };
+  if (answer.ok) return { status: reset, clear: true, done: true };
+  if (replacePassword && status.mode === "signIn" && !status.changePassword && answer.code === PASSWORD_CHANGE_REQUIRED) {
+    return { status: { ...reset, changePassword: true, field: "password" }, clear: true, done: false };
+  }
   const field: FieldName = status.mode === "create" && answer.code === -32002 ? "username" : "password";
-  return { status: { ...status, error: refusalText(text, answer), field, askEmpty: false, busy: false }, clear: true, done: false };
+  if (status.changePassword && answer.code !== WRONG_CREDENTIALS) reset.changePassword = true;
+  return { status: { ...reset, error: refusalText(text, answer), field }, clear: true, done: false };
 }
 
 /**
@@ -105,6 +118,7 @@ export function AccountGate(props: {
   state: AccountState;
   view: AccountView;
   submit: Submit;
+  replacePassword?: ReplacePassword;
   onSignedIn: () => void;
   onRetry: () => void;
   onDismiss: () => void;
@@ -125,6 +139,7 @@ export function AccountGate(props: {
   const [companyStatus, setCompanyStatus] = useState<CompanyStatus>({ ...COMPANY_IDLE, ...props.initialCompany });
   const companyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const companyButton = useRef<HTMLButtonElement>(null);
+  const currentPassword = useRef<string | undefined>(undefined);
   const askButton = useRef<HTMLButtonElement>(null);
   const note = useRef<HTMLButtonElement>(null);
   // The focus follows the dialog: to the field an error names, to the question, else the first field.
@@ -177,22 +192,27 @@ export function AccountGate(props: {
       }
       return;
     }
-    if (event.key !== "Escape") return;
+    if (event.key !== "Escape" || status.busy) return;
     event.preventDefault();
     if (companyStatus.code) cancelCompany();
     else if (status.askEmpty) setStatus({ ...status, askEmpty: false, field: "password" });
-    else if (view.kind === "signIn" && status.mode === "create") switchMode("signIn");
+    else if (view.kind === "signIn" && (status.mode === "create" || status.changePassword)) switchMode("signIn");
     else close?.();
   };
   const switchMode = (mode: FormMode) => {
+    currentPassword.current = undefined;
     setFields({ username: fields.username, password: "", confirm: "" });
     setStatus({ mode, error: null, field: null, askEmpty: false, busy: false });
   };
   const send = async (emptyConfirmed: boolean) => {
     if (status.busy) return;
     setStatus({ ...status, busy: true, error: null });
-    const next = await pressSend(text, status, fields, emptyConfirmed, props.submit);
-    if (next.clear) setFields((current) => ({ ...current, password: "", confirm: "" }));
+    const next = await pressSend(text, status, fields, emptyConfirmed, props.submit, props.replacePassword, currentPassword.current);
+    if (next.clear) {
+      if (!next.status.changePassword) currentPassword.current = undefined;
+      else if (!status.changePassword) currentPassword.current = fields.password;
+      setFields((current) => ({ ...current, password: "", confirm: "" }));
+    }
     setStatus(next.status);
     if (next.done) props.onSignedIn();
   };
@@ -218,6 +238,7 @@ export function AccountGate(props: {
   }
 
   const create = status.mode === "create";
+  const change = status.changePassword === true;
   const first = view.kind === "createFirst";
   const companyOffered = Boolean(props.company) && state.company === true && view.kind === "signIn" && !create;
   const title = first ? say(text, "CreateFirstTitle", node) : create ? say(text, "CreateTitle", node) : say(text, "SignInTitle", node);
@@ -228,16 +249,16 @@ export function AccountGate(props: {
     <label className="field" htmlFor={`account-${name}`}>
       <span>{say(text, label)}</span>
       <input ref={inputs[name]} id={`account-${name}`} name={name} type={type} autoComplete={autoComplete} spellCheck={false} autoCapitalize="off"
-        required={name === "username"} maxLength={name === "username" ? 32 : 1024} value={fields[name]} disabled={status.busy}
+        required={name === "username"} maxLength={name === "username" ? 32 : change ? 256 : 1024} value={fields[name]} disabled={status.busy}
         aria-invalid={invalid(name)} aria-describedby={describedBy(name)}
         onChange={(event) => setFields({ ...fields, [name]: event.target.value })} />
     </label>
   );
   return (
     <div className="dialog-backdrop" onKeyDown={keys}>
-      <section className="dialog account-gate" role="dialog" aria-modal="true" aria-labelledby="account-title" aria-describedby="account-hint" aria-busy={status.busy || undefined}>
+      <section className="dialog account-gate" role="dialog" aria-modal="true" aria-labelledby="account-title" aria-describedby={change ? undefined : "account-hint"} aria-busy={status.busy || undefined}>
         <header><RagonMark size={24} /><h2 id="account-title">{title}</h2></header>
-        <p id="account-hint" className="dialog-note">{hint}</p>
+        {change ? null : <p id="account-hint" className="dialog-note">{hint}</p>}
         {status.askEmpty ? (
           <div className="account-ask" role="alertdialog" aria-labelledby="account-ask">
             <p id="account-ask">{say(text, "EmptyPasswordAsk")}</p>
@@ -248,16 +269,16 @@ export function AccountGate(props: {
           </div>
         ) : (
           <form onSubmit={onSubmit} noValidate>
-            {field("username", "FieldUsername", "text", "username")}
-            {field("password", "FieldPassword", "password", create ? "new-password" : "current-password")}
-            {create ? field("confirm", "FieldConfirmPassword", "password", "new-password") : null}
+            {change ? null : field("username", "FieldUsername", "text", "username")}
+            {field("password", change ? "FieldNewPassword" : "FieldPassword", "password", create || change ? "new-password" : "current-password")}
+            {create || change ? field("confirm", "FieldConfirmPassword", "password", "new-password") : null}
             {status.error ? <p id="account-error" className="account-error" role="alert">{status.error}</p> : null}
             {status.busy ? <p className="dialog-note" aria-live="polite">{say(text, "SigningIn")}</p> : null}
             <div className="buttons dialog-buttons">
               <button type="submit" className="primary" disabled={status.busy}>{say(text, create ? "CreateAction" : "SignInAction")}</button>
               {view.kind === "signIn" ? (
-                <button type="button" className="link-button" disabled={status.busy} onClick={() => switchMode(create ? "signIn" : "create")}>
-                  {say(text, create ? "SignInInstead" : "CreateInstead")}
+                <button type="button" className="link-button" disabled={status.busy} onClick={() => switchMode(create || change ? "signIn" : "create")}>
+                  {say(text, change ? "BackAction" : create ? "SignInInstead" : "CreateInstead")}
                 </button>
               ) : null}
             </div>

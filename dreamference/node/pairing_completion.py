@@ -1,6 +1,7 @@
 """Secondary installer adapter for completing an approved pairing request."""
 
 import json
+import logging
 import os
 import tempfile
 from collections.abc import Callable, Mapping
@@ -9,18 +10,23 @@ from pathlib import Path
 from typing import Final
 
 from dreamference.config.file_lock import FileLock
+from dreamference.node.cluster_tls import ClusterTlsError
 from dreamference.node.join_transport import (
+    CERTIFICATE_REQUEST,
     PAIRING_APPROVED,
     PAIRING_COMPLETE_PATH,
     PAIRING_COMPLETED,
     PAIRING_PREPARE_PATH,
 )
 from dreamference.node.node_admin_runtime import PIN_COMMENT, NodeAdminRuntime
+from dreamference.node.node_certificate_receiver import NodeCertificateReceiver
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_pairing import MIN_KEY_FIELDS, NODE_ID, PAIRING_PROBE_PREFIX
 from dreamference.node.node_serve import NodeServe
 from dreamference.node.node_settings import NODE_PAIRING_V2, NodeSettings
 from dreamference.node.pairing_proof import PairingProof
+
+LOG: Final[logging.Logger] = logging.getLogger(__name__)
 
 # Bound to the same authenticated primary HTTPS connection used for submission and status.
 Post = Callable[[str, Mapping[str, str]], tuple[int, Mapping[str, object]]]
@@ -173,13 +179,41 @@ class PairingCompletion:
             self._save_attempt(path, {**attempt, PROBE_TAG: probe_tag})
             if not NodeServe.authorize(key, issue_wipe=False, probe_only=True):
                 return False
-            status, answer = self.post(PAIRING_COMPLETE_PATH, {**attempt, "proof": proof})
+            status, answer = self.post(
+                PAIRING_COMPLETE_PATH, {**attempt, "proof": proof, **self._certificate_request()}
+            )
             if status in TERMINAL_REFUSALS:
                 self._clear_attempt(path, attempt, revoke_probe=True)
-        return (
+        paired = (
             status == HTTPStatus.OK
             and answer.get("status") == PAIRING_COMPLETED
             and answer.get("id") == request_id
             and NodeServe.finish_pairing(key)
             and NodeAdminRuntime.follow_authorized_primary(self.primary_id)
         )
+        if paired:
+            self._install_certificate(answer)
+        return paired
+
+    @staticmethod
+    def _certificate_request() -> dict[str, str]:
+        """Returns the request to send along; the pairing goes on when none can be made."""
+        try:
+            return {CERTIFICATE_REQUEST: NodeCertificateReceiver.request()}
+        except (ClusterTlsError, OSError, ValueError) as error:
+            LOG.warning(f"No cluster certificate could be asked for: {error}")
+            return {}
+
+    @staticmethod
+    def _install_certificate(answer: Mapping[str, object]) -> None:
+        """Installs the certificate of this authenticated answer; the pairing stands without one."""
+        if answer.get("warning"):
+            LOG.warning(f"Paired, but on the primary: {answer['warning']}")
+        certificate, trust = answer.get("certificate"), answer.get("trust")
+        if not isinstance(certificate, str) or not isinstance(trust, str) or not certificate:
+            LOG.warning("Paired without a cluster certificate; the primary tries again every day.")
+            return
+        try:
+            NodeCertificateReceiver.install(certificate, trust)
+        except (ClusterTlsError, OSError, ValueError) as error:
+            LOG.warning(f"The cluster certificate was not installed: {error}")
