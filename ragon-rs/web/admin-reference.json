@@ -2032,20 +2032,23 @@
   {
    "page": "nodes",
    "id": "fleet.cap.set",
-   "kind": "control",
+   "kind": "action",
+   "action": "fleet.cap.set",
    "perNode": false,
    "perRow": true
   },
   {
    "page": "nodes",
    "id": "fleet.nodes",
-   "kind": "control",
+   "kind": "action",
+   "action": "fleet.nodes",
    "perNode": false
   },
   {
    "page": "nodes",
    "id": "fleet.user-cap.set",
-   "kind": "control",
+   "kind": "action",
+   "action": "fleet.user-cap.set",
    "perNode": false
   },
   {
@@ -13412,8 +13415,12 @@
     "network": false,
     "root": "none"
    },
-   "pages": [],
-   "controls": [],
+   "pages": [
+    "nodes"
+   ],
+   "controls": [
+    "nodes/fleet.nodes"
+   ],
    "confirm": {
     "kind": "none"
    },
@@ -13458,8 +13465,12 @@
     "network": false,
     "root": "none"
    },
-   "pages": [],
-   "controls": [],
+   "pages": [
+    "nodes"
+   ],
+   "controls": [
+    "nodes/fleet.cap.set"
+   ],
    "confirm": {
     "kind": "click",
     "effect": "page",
@@ -13467,9 +13478,8 @@
     "destructive": false
    },
    "undo": null,
-   "proposable": false,
-   "helpKey": "fleet.cap.set",
-   "notProposable": "no mounted page presents this action: explain the command, no link and no proposal"
+   "proposable": true,
+   "helpKey": "fleet.cap.set"
   },
   {
    "id": "fleet.user-cap.set",
@@ -13500,8 +13510,12 @@
     "network": false,
     "root": "none"
    },
-   "pages": [],
-   "controls": [],
+   "pages": [
+    "nodes"
+   ],
+   "controls": [
+    "nodes/fleet.user-cap.set"
+   ],
    "confirm": {
     "kind": "click",
     "effect": "page",
@@ -13509,9 +13523,8 @@
     "destructive": false
    },
    "undo": null,
-   "proposable": false,
-   "helpKey": "fleet.user-cap.set",
-   "notProposable": "no mounted page presents this action: explain the command, no link and no proposal"
+   "proposable": true,
+   "helpKey": "fleet.user-cap.set"
   },
   {
    "id": "placement.show",
