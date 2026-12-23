@@ -83,7 +83,7 @@ on:
       build_clients:
         description: "Build the Intel/AMD Linux and macOS clients (build-clients.yml)"
         type: boolean
-        default: false
+        default: true
       macos_runner:
         description: "Runner for the Apple silicon client build: mac (the MACOS_RUNNER variable's self-hosted runner, if set) or github"
         type: string
@@ -1242,3 +1242,22 @@ jobs:
       arches: ${{ inputs.dmg_arches }}
       sign: ${{ inputs.sign }}
 
+
+  # A reusable workflow may succeed with skipped children. Check the planned jobs, including
+  # every matrix leg, against this attempt before either caller can accept the build.
+  required-jobs:
+    needs: [test, release-note-row, python-dist, desktop, messengers-e2e, ragon, web-account-e2e, ide-extension, windows, ragon-clients, mac-engine, desk-bundles, desktop-mac]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Require every planned build job to pass
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_INPUTS: ${{ toJSON(inputs) }}
+          MAC_ENGINE_STAGED: ${{ needs.mac-engine.outputs.staged }}
+          WINDOWS_RUNNER_CONFIGURED: ${{ vars.WINDOWS_X64_RUNNER != '' }}
+        run: python3 scripts/required_ci_jobs.py release-build

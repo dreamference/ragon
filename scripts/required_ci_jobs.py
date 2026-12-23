@@ -1,0 +1,297 @@
+#!/usr/bin/env python3
+"""Refuse incomplete required GitHub Actions jobs for an exact commit."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from typing import Any, Final
+from urllib.parse import urlencode
+
+CLIENT_TARGETS: Final = ("x86_64-unknown-linux-gnu", "aarch64-apple-darwin", "x86_64-apple-darwin")
+WINDOWS_TARGETS: Final = ("aarch64-pc-windows-msvc", "x86_64-pc-windows-msvc")
+DESK_TARGETS: Final = (*CLIENT_TARGETS, "aarch64-unknown-linux-gnu", "x86_64-pc-windows-msvc")
+RELEASE_LOCALES: Final = (
+    "en",
+    "zh",
+    "hi",
+    "es",
+    "ar",
+    "fr",
+    "bn",
+    "pt",
+    "id",
+    "ur",
+    "ru",
+    "de",
+    "ja",
+    "pcm",
+    "mr",
+    "vi",
+    "te",
+    "sw",
+    "ha",
+    "tr",
+)
+COMPLETED: Final = "completed"
+SUCCESS: Final = "success"
+LANDING: Final = "landing"
+MERGE_GROUP: Final = "merge_group"
+PULL_REQUEST: Final = "pull_request"
+LANDING_JOBS: Final = {
+    "rust-lint.yml": (
+        "lint (ragon-web-rs)",
+        "lint (ragon-code-rs)",
+        "lint (ragon-docs-rs)",
+        "lint (ragon-docs-rs/eval/rustpdf)",
+    ),
+    "search-service-conformance.yml": ("conformance",),
+}
+ENABLED: Final = "true"
+HOSTED_WINDOWS: Final = "github"
+
+
+def release_build_jobs(
+    inputs: dict[str, bool | str], *, mac_engine_staged: str, windows_runner_configured: bool
+) -> list[str]:
+    """Use the declared release plan, independently of the jobs GitHub returned."""
+    if inputs["run_tests"] is not True:
+        raise ValueError("release builds require run_tests=true")
+    jobs = ["test", "python-dist", "messengers-e2e / messengers-e2e"]
+    if not inputs["skip_release_notes"]:
+        jobs.extend(f"release-note-row ({locale})" for locale in RELEASE_LOCALES)
+    if inputs["build_ragon"]:
+        jobs.extend(("ragon", "web-account-e2e / account-page"))
+        jobs.extend(linux_desktop_jobs(inputs))
+    jobs.extend(windows_jobs(inputs, windows_runner_configured))
+    if inputs["build_desk"]:
+        jobs.extend(f"desk-bundles / {target}" for target in DESK_TARGETS)
+    if inputs["build_ide_extension"]:
+        jobs.append("ide-extension / vsix")
+    if inputs["build_mac_engine"]:
+        jobs.append("mac-engine / Mac engine (staged or built)")
+        if mac_engine_staged != ENABLED:
+            jobs.append("mac-engine / Mac engine (Apple silicon)")
+    jobs.extend(client_jobs(inputs))
+    return [f"build / {name}" for name in jobs]
+
+
+def linux_desktop_jobs(inputs: dict[str, bool | str]) -> list[str]:
+    """List each desktop package that the Linux matrix was asked to build."""
+    if not inputs["build_desktop"]:
+        return []
+    if not str(inputs["desktop_runner"]).endswith("-arm"):
+        return ["desktop (amd64)"]
+    if inputs["build_clients"]:
+        return ["desktop (arm64)", "desktop (amd64)"]
+    return ["desktop (arm64)"]
+
+
+def client_jobs(inputs: dict[str, bool | str]) -> list[str]:
+    """List hosted client and DMG jobs from the matrices after staging exclusions."""
+    if not inputs["build_clients"]:
+        return []
+    targets = (
+        json.loads(str(inputs["client_targets"])) if inputs["client_targets"] else CLIENT_TARGETS
+    )
+    jobs = [f"ragon-clients / {target}" for target in targets]
+    if inputs["build_mac_preview"]:
+        arches = json.loads(str(inputs["dmg_arches"])) if inputs["dmg_arches"] else ("arm64", "x64")
+        jobs.extend(f"desktop-mac / Mac preview - {arch}" for arch in arches)
+    return jobs
+
+
+def windows_jobs(inputs: dict[str, bool | str], runner_configured: bool) -> list[str]:
+    """List each Windows matrix leg and the engine job when armed."""
+    if not inputs["build_windows"]:
+        return []
+    jobs = ["windows / Fit check (fit.ps1, PowerShell 5.1)"]
+    jobs.extend(
+        f"windows / {name} - {target}"
+        for target in WINDOWS_TARGETS
+        for name in ("Tools", "ragon", "Install and air gap", "Desktop app")
+    )
+    if inputs["windows_engine_runner"] or (
+        inputs["windows_x64_runner"] != HOSTED_WINDOWS and runner_configured
+    ):
+        jobs.append("windows / Node engine - windows-gfx1151")
+    return jobs
+
+
+def api_json(endpoint: str, *, paginate: bool = False) -> dict[str, Any] | list[dict[str, Any]]:
+    """Read GitHub REST data without sending any writes."""
+    command = ["gh", "api"]
+    if paginate:
+        command.extend(("--paginate", "--slurp"))
+    result = subprocess.run(
+        [*command, endpoint], check=True, capture_output=True, text=True, timeout=60
+    )
+    return json.loads(result.stdout)
+
+
+def check_required_jobs(
+    jobs: list[dict[str, Any]],
+    required: list[str] | tuple[str, ...],
+    *,
+    head: str,
+    run_id: int,
+    attempt: int,
+) -> list[str]:
+    """Return one refusal reason per required job lacking unambiguous success."""
+    failures: list[str] = []
+    for name in required:
+        matches = [job for job in jobs if job["name"] == name]
+        if len(matches) != 1:
+            failures.append(f"{name}: {'missing' if not matches else 'ambiguous job name'}")
+            continue
+        job = matches[0]
+        if (
+            job.get("head_sha") != head
+            or job.get("run_id") != run_id
+            or job.get("run_attempt") != attempt
+        ):
+            failures.append(f"{name}: job belongs to a different commit, run or attempt")
+        elif job.get("status") != COMPLETED or job.get("conclusion") != SUCCESS:
+            failures.append(
+                f"{name}: {job.get('status') or 'no status'} / {job.get('conclusion') or 'no conclusion'}"
+            )
+        elif type(job.get("runner_id")) is not int or job["runner_id"] <= 0:
+            failures.append(f"{name}: no runner was assigned")
+    return failures
+
+
+def paginated_records(endpoint: str, key: str) -> list[dict[str, Any]]:
+    """Read every record, refusing inconsistent pagination."""
+    pages = api_json(endpoint, paginate=True)
+    if not isinstance(pages, list) or not pages:
+        raise ValueError(f"{key} response was not a nonempty paginated JSON array")
+    records = [record for page in pages for record in page[key]]
+    if any(page["total_count"] != len(records) for page in pages):
+        raise ValueError(f"{key} response was incomplete or changed during pagination")
+    return records
+
+
+def latest_landing_runs(repo: str, head: str, event: str) -> dict[str, dict[str, Any]]:
+    """Find the newest run of each required workflow on the requested head and event."""
+    runs = {}
+    query = urlencode({"head_sha": head, "event": event, "per_page": 100})
+    for workflow in LANDING_JOBS:
+        endpoint = f"repos/{repo}/actions/workflows/{workflow}/runs?{query}"
+        matches = paginated_records(endpoint, "workflow_runs")
+        if any(
+            run["head_sha"] != head
+            or run["path"] != f".github/workflows/{workflow}"
+            or run["event"] != event
+            for run in matches
+        ):
+            raise ValueError(
+                f"{workflow}: workflow runs did not match the requested head and event"
+            )
+        if matches:
+            runs[workflow] = max(matches, key=lambda run: run["id"])
+    return runs
+
+
+def landing_runs_ready(
+    repo: str, head: str, event: str, wait_seconds: int
+) -> dict[str, dict[str, Any]]:
+    """Allow concurrent workflows to finish, with a deadline for missing runs."""
+    deadline = time.monotonic() + wait_seconds
+    while True:
+        runs = latest_landing_runs(repo, head, event)
+        pending = [
+            workflow
+            for workflow in LANDING_JOBS
+            if workflow not in runs or runs[workflow]["status"] != COMPLETED
+        ]
+        if not pending:
+            return runs
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise ValueError(f"required workflows missing or incomplete: {', '.join(pending)}")
+        time.sleep(min(20, remaining))
+
+
+def landing_failures(repo: str, head: str, event: str, wait_seconds: int) -> list[str]:
+    """Verify every checked-in landing requirement against this PR or merge-group head."""
+    if not re.fullmatch(r"[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+", repo):
+        raise ValueError("landing requires an owner/repository name")
+    if not re.fullmatch(r"[0-9a-f]{40}", head):
+        raise ValueError("landing requires a full commit SHA")
+    runs = landing_runs_ready(repo, head, event, wait_seconds)
+    failures = []
+    for workflow, required in LANDING_JOBS.items():
+        run = runs[workflow]
+        if run["conclusion"] != SUCCESS:
+            failures.append(f"{workflow}: workflow concluded {run['conclusion']}")
+            continue
+        endpoint = f"repos/{repo}/actions/runs/{run['id']}"
+        jobs = paginated_records(
+            f"{endpoint}/attempts/{run['run_attempt']}/jobs?per_page=100", "jobs"
+        )
+        failures.extend(
+            f"{workflow}: {failure}"
+            for failure in check_required_jobs(
+                jobs, required, head=head, run_id=run["id"], attempt=run["run_attempt"]
+            )
+        )
+    if not failures and runs != latest_landing_runs(repo, head, event):
+        raise ValueError("landing workflow runs changed during verification")
+    return failures
+
+
+def release_failures() -> tuple[list[str], str, int]:
+    """Verify the current build attempt using the declared release plan."""
+    head = os.environ["GITHUB_SHA"]
+    run_id = int(os.environ["GITHUB_RUN_ID"])
+    attempt = int(os.environ["GITHUB_RUN_ATTEMPT"])
+    endpoint = f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{run_id}"
+    required = release_build_jobs(
+        json.loads(os.environ["BUILD_INPUTS"]),
+        mac_engine_staged=os.environ["MAC_ENGINE_STAGED"],
+        windows_runner_configured=os.environ["WINDOWS_RUNNER_CONFIGURED"] == ENABLED,
+    )
+    jobs = paginated_records(f"{endpoint}/attempts/{attempt}/jobs?per_page=100", "jobs")
+    return (
+        check_required_jobs(jobs, required, head=head, run_id=run_id, attempt=attempt),
+        head,
+        len(required),
+    )
+
+
+def main() -> int:
+    """Check a landing head or the current release build attempt."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    modes = parser.add_subparsers(dest="mode", required=True)
+    landing = modes.add_parser(LANDING)
+    landing.add_argument("--repo", required=True)
+    landing.add_argument("--head", required=True)
+    landing.add_argument("--event", choices=(PULL_REQUEST, MERGE_GROUP), default=MERGE_GROUP)
+    landing.add_argument("--wait-seconds", type=int, default=0)
+    modes.add_parser("release-build")
+    args = parser.parse_args()
+    try:
+        if args.mode == LANDING:
+            head = args.head
+            failures = landing_failures(args.repo, head, args.event, args.wait_seconds)
+            count = sum(map(len, LANDING_JOBS.values()))
+        else:
+            failures, head, count = release_failures()
+    except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError) as error:
+        sys.stderr.write(f"Required CI jobs could not be verified: {error}\n")
+        return 1
+    if failures:
+        for failure in failures:
+            sys.stderr.write(f"Required CI job failed: {failure}\n")
+        return 1
+    sys.stdout.write(f"All {count} required CI jobs passed on {head}.\n")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
