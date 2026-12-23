@@ -117,6 +117,11 @@ fn escape(text: &str) -> String {
     out
 }
 
+fn unescape(text: &str) -> String {
+    let text = text.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'");
+    text.replace("&amp;", "&")
+}
+
 fn key_string(out: &mut String, key: &str, value: &str) {
     out.push_str(&format!("\t<key>{key}</key>\n\t<string>{}</string>\n", escape(value)));
 }
@@ -330,6 +335,36 @@ pub fn bootstrap_failure(kind: Kind, service: &str, state: ServiceState, failed:
     )
 }
 
+/// The state folder of the node that is installed as a daemon, whatever its `--name` and
+/// `--state-dir`: the one plist in `daemons` ([`DAEMONS_DIR`]) that runs `server run`. None when
+/// there is none; a reason when a plist cannot be read or two of them run a node.
+pub fn daemon_state_dir(daemons: &Path) -> Result<Option<PathBuf>, String> {
+    let Ok(entries) = std::fs::read_dir(daemons) else { return Ok(None) };
+    let mut found: Option<(PathBuf, PathBuf)> = None;
+    for path in entries.flatten().map(|entry| entry.path()) {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        if !(name.starts_with(&label_for("")) && name.ends_with(".plist")) {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).map_err(|error| format!("{} cannot be read: {error}", path.display()))?;
+        let arguments = program_arguments(&text).ok_or_else(|| format!("{} does not say what it runs", path.display()))?;
+        let Some(at) = arguments.windows(2).position(|two| two == ["server", "run"]) else { continue };
+        let state = crate::cli::parse(&arguments[at + 1..]).map_err(|error| format!("{}: {error}", path.display()))?.state_dir;
+        if let Some((other, _)) = &found {
+            return Err(format!("two nodes are installed on this Mac: {} and {}; keep one", other.display(), path.display()));
+        }
+        found = Some((path, state));
+    }
+    Ok(found.map(|(_, state)| state))
+}
+
+/// The command line in a plist as [`plist`] writes it.
+fn program_arguments(plist: &str) -> Option<Vec<String>> {
+    let (_, rest) = plist.split_once("<key>ProgramArguments</key>")?;
+    let (list, _) = rest.split_once("<array>")?.1.split_once("</array>")?;
+    Some(list.split("<string>").skip(1).filter_map(|word| word.split_once("</string>")).map(|(word, _)| unescape(word)).collect())
+}
+
 /// The installed kind from which plist exists (the daemon's first) and the console user's uid.
 pub fn installed_kind(service: &str, exists: impl Fn(&Path) -> bool, console_uid: Option<u32>) -> Option<Kind> {
     if exists(&plist_path(Kind::Daemon, service)) {
@@ -378,6 +413,31 @@ pub fn parse_print_state(output: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_installed_daemon_is_found_by_what_it_runs() {
+        let dir = std::env::temp_dir().join(format!("ragon-daemons-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(daemon_state_dir(&dir), Ok(None), "no folder");
+        std::fs::create_dir_all(&dir).unwrap();
+        let put = |service: &str, words: &[&str]| {
+            let words = words.iter().map(|word| word.to_string()).collect();
+            std::fs::write(dir.join(format!("{}.plist", label_for(service))), plist(&Daemon::new(service, words, "/x"))).unwrap();
+        };
+        put("ragon-voice", &["/x/ragon", "server", "sidecar", "run", "--state-dir", "/voice"]);
+        std::fs::write(dir.join("org.example.plist"), "bplist00").unwrap();
+        assert_eq!(daemon_state_dir(&dir), Ok(None), "no node among them");
+        // Another name, another folder, and the engine's own argument of the same name.
+        put("my-node", &["/x/ragon", "server", "run", "--service", "--name", "my-node", "--state-dir", "/a & b's <c>", "--", "/x/e", "--state-dir", "/no"]);
+        assert_eq!(daemon_state_dir(&dir), Ok(Some(PathBuf::from("/a & b's <c>"))));
+        put("ragon-node", &["/x/ragon", "server", "run", "--state-dir", STATE_DIR, "--", "/x/e"]);
+        let two = daemon_state_dir(&dir).unwrap_err();
+        assert!(two.contains("ai.dreamference.my-node.plist") && two.contains("ai.dreamference.ragon-node.plist"), "{two}");
+        std::fs::write(dir.join("ai.dreamference.my-node.plist"), "bplist00").unwrap();
+        let unknown = daemon_state_dir(&dir).unwrap_err();
+        assert!(unknown.contains("ai.dreamference.my-node.plist does not say what it runs"), "{unknown}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     fn daemon() -> Daemon {
         Daemon::new(

@@ -389,6 +389,7 @@ def test_detach_closes_the_report_port_before_the_key_goes(
     said = capsys.readouterr()
     assert said.out == "", "the answer is data for the web layer"
     assert ("may still keep its report port open" in said.err) is removed
+    assert ("in /Library/Application Support/Ragon/node/.local" in said.err) is removed
 
 
 def test_retry_after_confirmed_unpair_finishes_local_cleanup_without_ssh(
