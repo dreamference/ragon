@@ -72,6 +72,8 @@ A watch is read-only: the administrator sees the account's threads and progress 
 - on the primary: the registry of computers that run commands for a session, the settings an operator gives an account for its remote sessions, uncommitted changes in a cloud task, and [voice in shared remote sessions](remote.md#running-sessions-from-another-computer);
 - on a computer that runs such commands: `ragon exec-server` with `--remote-transport direct`, which refuses to start while the switch is off.
 
+The switch is `remote_sessions = true` under `[features]` in the agent configuration, `~/.ragon/config.toml`, of the computer it is for. The primary reads that file when its server starts, so after a change there run `ragon server stop` and then `ragon server start`. No other file on the primary turns the switch on or off.
+
 An open desktop app follows a change of the switch within a few seconds. When you turn it off, other computers lose their access to this one, connections from this app to other computers and over SSH end, and **Keep computer awake** stops. A turn that is already running goes on where it runs. When you turn it on again, access you had allowed comes back, unless the app was started with the switch off: then restart it.
 
 Attaching to a session on a node is **not** part of it: `ragon --remote`, `--watch` and the web UI work the same with the switch off.
