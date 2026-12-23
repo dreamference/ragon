@@ -413,6 +413,7 @@ export function AdminLayout({ session, transport, modes, phone, initialArea = "d
     restoreJobsDrawerFocus(pending.opener, pending.jobId);
   }, [jobId]);
   const openArea = (next: Area, nodeId = node.id) => {
+    if (next === "traces" && !tracesVisible) return;
     if (next === "developer" && !developerVisible && nodeId === node.id) return;
     const nextTarget = transport.nodes.some(item => item.id === nodeId) ? nodeId : node.id;
     navigateAdmin({ area: next, target: nextTarget });
