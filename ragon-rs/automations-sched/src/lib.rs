@@ -3,11 +3,13 @@
 //! - [`engine`]: the pure scheduler (`Scheduler::tick`), driven by a clock and a [`engine::Machine`].
 //! - [`api`]: the `/api/automations/*` handlers, independent of the web framework.
 //! - [`host`]: the real machine (benchmark and GPU locks, the model's health check, child runs).
+//! - [`place`]: a run's place among the machine's agent runs, asked of `ragon-admin`.
 //! - [`serve`]: the loop that `ragon web` and `ragon automations serve` run.
 
 pub mod api;
 pub mod engine;
 pub mod host;
+pub mod place;
 pub mod serve;
 pub mod service;
 

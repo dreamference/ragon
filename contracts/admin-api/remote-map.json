@@ -126,6 +126,7 @@
     "info"
    ],
    "node.admin-hop": "local",
+   "node.agent-run": "local",
    "node.archive.export": "local",
    "node.archive.list": "local",
    "node.askpass": "bootstrap",
