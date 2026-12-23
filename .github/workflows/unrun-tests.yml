@@ -162,7 +162,7 @@ jobs:
         continue-on-error: true
         run: npm test
 
-  # b-ide-03 (no issue yet): the JetBrains plugin core.
+  # b-ide-03 (tracker 153): the JetBrains plugin core. jetbrains-core.yml runs it on the pull requests that touch it.
   ide-jetbrains:
     name: JetBrains plugin core tests (non-blocking)
     runs-on: ubuntu-latest
