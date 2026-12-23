@@ -11,6 +11,7 @@ import contextlib
 import importlib.util
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -295,7 +296,50 @@ def test_the_mac_script_fails_unless_the_host_readings_ran_and_passed(
     assert not (tmp_path / "home").exists()
 
 
-def test_the_nightly_mac_run_is_red_when_the_box_proofs_are():
-    text = (ROOT / "scripts" / "qa" / "mac_nightly_launcher.sh").read_text(encoding="utf-8")
-    assert 'macos_qa.sh" --box-proofs "$RAGON_EXPORT" || return 1' in text
-    assert "local tests=$?" in text and 'return "$tests"' in text
+NIGHTLY_CARGO = """#!/bin/sh
+case "$*" in
+  *--exact*) [ "$PROOF" = ok ] && echo "test host_safety_macos::tests::real_host_readings ... ok" && n=1 ;;
+  *) n=5 ;;
+esac
+echo "test result: ok. ${n:-0} passed; 0 failed; 0 ignored; 0 measured; 9 filtered out"
+"""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a bash script for a Mac")
+@pytest.mark.parametrize(
+    "proof, old_script, status",
+    [("ok", False, "pass"), ("missing", False, "fail"), ("ok", True, "fail")],
+    ids=["ran", "missing", "a macos_qa.sh without the mode"],
+)
+def test_the_nightly_mac_run_passes_only_when_the_box_proofs_ran(
+    tmp_path, proof, old_script, status
+):
+    """The whole nightly script, with stand-ins for git, the builder's Python and cargo."""
+    state, tree, bin_dir = tmp_path / "state", tmp_path / "tree", tmp_path / "bin"
+    qa = state / "clone" / "scripts" / "qa"
+    for folder in (state / "clone" / ".git", qa, state / "venv" / "bin", tree, bin_dir):
+        folder.mkdir(parents=True)
+    for name in ("macos_qa.sh", "box_proofs.py"):
+        shutil.copy(ROOT / "scripts" / "qa" / name, qa / name)
+    if old_script:
+        (qa / "macos_qa.sh").write_text("echo 'QA-RESULT {}'\n")
+    for path, text in (
+        (bin_dir / "git", "#!/bin/sh\necho 12345678\n"),
+        (bin_dir / "cargo", NIGHTLY_CARGO),
+        (
+            state / "venv" / "bin" / "python",
+            f"#!/bin/sh\ncat > /dev/null\necho 'export RAGON_EXPORT={tree}' > \"$2\"\n",
+        ),
+    ):
+        path.write_text(text)
+        path.chmod(0o755)
+    env = {"PATH": f"{bin_dir}:{os.environ['PATH']}", "HOME": str(tmp_path / "home")}
+    env |= {"MAC_NIGHTLY_DIR": str(state), "MAC_HOLD_BIN": str(tmp_path / "none"), "PROOF": proof}
+    script = ROOT / "scripts" / "qa" / "mac_nightly_launcher.sh"
+    done = subprocess.run(
+        ["bash", str(script)], env=env, capture_output=True, text=True, timeout=60
+    )
+    assert f"MAC-NIGHTLY-RESULT status={status} " in done.stdout, done.stdout + done.stderr
+    assert done.returncode == (0 if status == "pass" else 1)
+    if status == "fail":
+        assert "box proof" in done.stdout
