@@ -1,0 +1,447 @@
+"""A paired node's model port and search service accept only the primary (FRONTDOOR R35, R36, R58, R59).
+
+A third machine is a client that reaches the gate through its socket for connections of other
+machines: the gate reads the client's address there as from its own port.
+"""
+
+import asyncio
+import io
+import json
+import socket
+import threading
+import urllib.error
+from types import SimpleNamespace
+
+import pytest
+from test_model_gate import live, write  # noqa: F401 - fixture
+
+from dreamference.accounts.accounts_migrate import AccountsMigrate
+from dreamference.accounts.accounts_service import AccountsService
+from dreamference.chat.searxng_sidecar import SearxngSidecar
+from dreamference.node import node_provisioner
+from dreamference.node.cluster_tls import NODE_FILE, TRUST_FILE, ClusterTls
+from dreamference.node.node_advertiser import NodeAdvertiser
+from dreamference.node.node_certificate_receiver import NodeCertificateReceiver
+from dreamference.node.node_primary_only import NodePrimaryOnly
+from dreamference.node.node_provisioner import NodeProvisioner
+from dreamference.node.node_settings import EVERY_INTERFACE, LOOPBACK, NodeSettings
+from dreamference.vllm_server import model_gate
+from dreamference.vllm_server.model_gate_door import ModelGateDoor
+from dreamference.vllm_server.model_gate_service import ModelGateService
+
+PRIMARY = "11111111-2222-4333-8444-555555555555"
+THIRD = "10.0.0.9"
+OWN = "10.0.0.2"
+SEEN: list = []
+
+
+def certificate(folder):
+    folder.mkdir(parents=True, exist_ok=True)
+    for name in (NODE_FILE, TRUST_FILE):
+        (folder / name).write_text("pem")
+
+
+@pytest.fixture
+def gate(tmp_path):
+    """A gate over an engine that notes what reaches it, and a way to call it from anywhere."""
+    SEEN.clear()
+    state, folder = tmp_path / "state", tmp_path / "cluster-tls"
+    (state / "runtime").mkdir(parents=True)
+    loop = asyncio.new_event_loop()
+
+    async def engine(reader, writer):
+        SEEN.append(await reader.readuntil(b"\r\n\r\n"))
+        writer.write(b'HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\n{"data":[]}')
+        await writer.drain()
+        writer.close()
+
+    async def start():
+        server = await asyncio.start_server(engine, "127.0.0.1", 0)
+        made = ModelGateService(("127.0.0.1", 0), server.sockets[0].getsockname()[:2], str(state))
+        made.cluster_dir = folder
+        return made, await made.start(), server
+
+    service, port, server = loop.run_until_complete(start())
+    thread = threading.Thread(target=loop.run_forever, daemon=True)
+    thread.start()
+
+    def call(request, peer=None):
+        if peer is None:
+            client = socket.create_connection(("127.0.0.1", port), timeout=10)
+        else:
+            client = socket.socket(socket.AF_UNIX)
+            client.settimeout(10)
+            client.connect(str(ModelGateDoor.socket_path(state, port)))
+            client.sendall(ModelGateDoor.greeting((peer, 5), (OWN, port), "ab" * 32))
+        with client:
+            client.sendall(request)
+            answer = b""
+            while chunk := client.recv(65536):
+                answer += chunk
+        head, _, body = answer.partition(b"\r\n\r\n")
+        return int(head.split(b" ")[1]), body
+
+    yield SimpleNamespace(call=call, state=state, folder=folder, service=service)
+
+    async def stop():
+        server.close()
+        service.server.close()
+        service.door.close()
+
+    asyncio.run_coroutine_threadsafe(stop(), loop).result(10)
+    loop.call_soon_threadsafe(loop.stop)
+    thread.join(10)
+    loop.close()
+
+
+def ask(path, method="GET", *headers):
+    lines = [f"{method} {path} HTTP/1.1", "host: node", "connection: close", *headers]
+    return "\r\n".join([*lines, "", ""]).encode()
+
+
+def follows(state, **more):
+    record = {"node_id": "n", "name": "beta", "secondary": True, "follows_name": "alpha", **more}
+    write(state, "node.json", record)
+
+
+EVERY_ROUTE = [
+    ("GET", "/v1/models"),
+    ("POST", "/v1/responses"),
+    ("POST", "/v1/chat/completions"),
+    ("POST", "/v1/messages"),
+    ("GET", "/metrics"),
+    ("GET", "/ragon-gate"),
+    ("GET", "/healthz"),
+    ("GET", "/ragon/v1/version"),
+    ("GET", "/ragon/v1/users/me"),
+    ("GET", "/ragon/v1/install.sh"),
+    ("POST", "/ragon/v1/place"),
+    ("GET", "/ragon/v1/control/hosts"),
+    ("GET", "/cloud/exec-rendezvous"),
+    ("GET", "/"),
+    ("DELETE", "/anything"),
+]
+
+
+@pytest.mark.parametrize("signed", [(), ("authorization: Bearer rk-key",)])
+@pytest.mark.parametrize(("method", "path"), EVERY_ROUTE)
+def test_a_third_machine_is_refused_everywhere_and_told_who_the_primary_is(
+    gate, method, path, signed
+):
+    follows(gate.state)
+    certificate(gate.folder)
+    status, body = gate.call(ask(path, method, *signed), THIRD)
+    assert status == 403
+    error = json.loads(body)["error"]
+    assert error["code"] == "primary_only"
+    assert "alpha" in error["message"]
+    assert not SEEN
+
+
+def test_an_old_client_gets_the_message_also_when_it_sends_a_body(gate):
+    follows(gate.state)
+    certificate(gate.folder)
+    body = json.dumps({"model": "m", "input": "x" * 100_000}).encode()
+    request = ask("/v1/responses", "POST", f"content-length: {len(body)}") + body
+    status, answer = gate.call(request, THIRD)
+    assert status == 403 and "alpha" in json.loads(answer)["error"]["message"]
+
+
+def test_the_message_names_the_primary_by_its_id_when_no_name_is_known(gate):
+    follows(gate.state, follows_name=None, follows=PRIMARY)
+    certificate(gate.folder)
+    _, body = gate.call(ask("/v1/models"), THIRD)
+    assert PRIMARY in json.loads(body)["error"]["message"]
+
+
+def test_who_the_node_is_stays_readable_so_that_a_client_finds_the_primary(gate):
+    follows(gate.state)
+    certificate(gate.folder)
+    status, body = gate.call(ask("/ragon/v1/info"), THIRD)
+    assert status == 200 and json.loads(body)["node_id"] == "n"
+    assert gate.call(ask("/ragon/v1/info", "POST"), THIRD)[0] == 403
+
+
+def test_a_program_on_the_node_itself_is_served(gate):
+    follows(gate.state)
+    certificate(gate.folder)
+    assert gate.call(ask("/v1/models"))[0] == 200
+    assert gate.call(ask("/v1/models"), OWN)[0] == 200
+
+
+def test_a_browser_behind_a_relay_on_the_node_is_not_a_program_of_the_node(gate):
+    follows(gate.state)
+    certificate(gate.folder)
+    assert gate.call(ask("/v1/models", "GET", f"x-ragon-peer: {THIRD}"))[0] == 403
+    assert gate.call(ask("/v1/models", "GET", "x-ragon-peer: 127.0.0.1"))[0] == 200
+
+
+def test_a_container_on_the_node_is_served_and_no_other_private_address(gate, monkeypatch):
+    follows(gate.state)
+    certificate(gate.folder)
+    networks = {"172.17.0.1": "172.17.0.1/255.255.0.0"}
+    monkeypatch.setattr(ModelGateDoor, "docker_gateways", staticmethod(lambda: networks))
+    assert gate.call(ask("/v1/models"), "172.17.0.5")[0] == 200
+    assert gate.call(ask("/v1/models"), "172.18.0.5")[0] == 403
+
+
+@pytest.mark.parametrize(
+    ("record", "paired"),
+    [
+        ({"secondary": False}, False),  # a single box
+        ({"secondary": False, "primary_id": "n"}, True),  # a primary with a certificate left over
+        ({"secondary": True}, False),  # paired the old way and not yet again (R57)
+    ],
+)
+def test_other_machines_stay_as_they_are(gate, record, paired):
+    follows(gate.state, **record)
+    if paired:
+        certificate(gate.folder)
+    assert gate.call(ask("/v1/models"), THIRD)[0] == 200
+    assert len(SEEN) == 1
+
+
+def test_the_port_closes_at_the_next_request_once_the_node_is_paired(gate):
+    follows(gate.state)
+    assert gate.call(ask("/v1/models"), THIRD)[0] == 200
+    certificate(gate.folder)
+    assert gate.call(ask("/v1/models"), THIRD)[0] == 403
+
+
+def test_the_container_gets_the_folder_that_says_so(monkeypatch):
+    built = []
+
+    class Service:
+        def __init__(self, *args, **kwargs):
+            built.append(self)
+
+        async def serve(self):
+            raise KeyboardInterrupt
+
+    from dreamference.vllm_server import model_gate_service
+
+    monkeypatch.setattr(model_gate_service, "ModelGateService", Service)
+    command = model_gate.ModelGate.run_command(8000, "image")
+    arguments = command[command.index("--listen") :]
+    model_gate_service.main([*arguments, "--link", ""])
+    assert str(built[0].cluster_dir) == model_gate.CONTAINER_CLUSTER_DIR
+
+
+# -- the node's own settings, and what a pairing changes --------------------------------------------
+
+
+@pytest.fixture
+def paired():
+    """This machine is a node that is shared on the network and paired with a primary."""
+    NodeSettings._write({"advertise": True, "auth": None, "primary": PRIMARY})
+    certificate(ClusterTls.directory())
+
+
+def test_the_search_service_of_a_paired_node_is_for_the_node_only(paired):
+    assert NodePrimaryOnly.on()
+    assert NodeSettings.search_bind_address() == LOOPBACK
+    assert f"{LOOPBACK}:8888:8080" in SearxngSidecar.run_command()
+
+
+def test_an_old_way_member_a_single_box_and_a_primary_keep_their_search(paired):
+    (ClusterTls.directory() / NODE_FILE).unlink()
+    assert NodeSettings.search_bind_address() == EVERY_INTERFACE
+    certificate(ClusterTls.directory())
+    for role in ({"primary": None}, {"primary": None, "auth": "primary"}):
+        NodeSettings._write(role)
+        assert NodeSettings.search_bind_address() == EVERY_INTERFACE
+
+
+def test_a_paired_node_does_not_advertise_its_search(paired, monkeypatch):
+    from dreamference.chat.sidecar_network import SidecarNetwork
+
+    monkeypatch.setattr(SidecarNetwork, "network_mode", classmethod(lambda cls, name: "net"))
+    assert NodeAdvertiser.search_port() is None
+    (ClusterTls.directory() / NODE_FILE).unlink()
+    assert NodeAdvertiser.search_port() == 8888
+
+
+@pytest.fixture
+def machine(monkeypatch, tmp_path):
+    """The parts of the machine that a pairing changes: the gate's state, SearXNG, the advert."""
+    from dreamference.chat.sidecar_network import SidecarNetwork
+
+    state = tmp_path / "gate"
+    state.mkdir()
+    seen = SimpleNamespace(state=state, published=EVERY_INTERFACE, started=0, advert=[])
+    monkeypatch.setattr(model_gate, "GATE_DIR", state)
+    monkeypatch.setattr(SidecarNetwork, "network_mode", classmethod(lambda cls, name: "net"))
+    monkeypatch.setattr(
+        SearxngSidecar, "published_address", classmethod(lambda cls: seen.published)
+    )
+
+    def start(cls, say=None):
+        seen.started += 1
+        seen.published = NodeSettings.search_bind_address()
+        return True
+
+    monkeypatch.setattr(SearxngSidecar, "start", classmethod(start))
+    monkeypatch.setattr(
+        NodeAdvertiser, "on_searxng_started", classmethod(lambda cls: seen.advert.append(1))
+    )
+    monkeypatch.setattr(NodeSettings, "primary_name", classmethod(lambda cls, timeout=2: "alpha"))
+    return seen
+
+
+def test_a_pairing_closes_the_ports_and_says_so_once(paired, machine, capsys):
+    NodePrimaryOnly.apply()
+    record = json.loads((machine.state / "node.json").read_text())
+    assert record["secondary"] is True and record["follows_name"] == "alpha"
+    assert machine.published == LOOPBACK and machine.started == 1 and machine.advert == [1]
+    notice = capsys.readouterr().err
+    assert "alpha" in notice and "8888" in notice
+    NodePrimaryOnly.apply()  # a renewal of the certificate
+    assert machine.started == 1 and capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize("published", ["", LOOPBACK])
+def test_a_node_whose_search_nobody_reaches_is_told_of_its_model_port(
+    paired, machine, capsys, published
+):
+    machine.published = published
+    NodePrimaryOnly.apply()
+    notice = capsys.readouterr().err
+    assert "alpha" in notice and "model port" in notice and machine.started == 0
+    assert ("8888" in notice) is bool(published)
+    NodePrimaryOnly.apply()
+    assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize("way", ["the primary detaches it", "its role changes"])
+def test_a_node_that_leaves_its_cluster_opens_its_ports_again(
+    paired, machine, monkeypatch, capsys, way
+):
+    NodePrimaryOnly.apply()
+    capsys.readouterr()
+    if way == "the primary detaches it":
+        NodeCertificateReceiver.install("", "")
+    else:
+        monkeypatch.setattr(AccountsService, "follow_role", classmethod(lambda cls: False))
+        NodeSettings._write({"primary": None})
+        AccountsMigrate.follow_role()
+    assert machine.published == EVERY_INTERFACE and machine.started == 2
+    assert machine.advert == [1, 1]
+    assert "follows_name" not in json.loads((machine.state / "node.json").read_text())
+    said = capsys.readouterr().err
+    assert "not a node of a cluster any more" in said and "8888" in said
+    NodePrimaryOnly.apply()
+    assert machine.started == 2 and capsys.readouterr().err == ""
+
+
+def test_a_search_kept_on_the_machine_is_not_said_to_be_open_again(paired, machine, capsys):
+    """Its own settings keep the search on loopback, before the pairing and after it."""
+    NodeSettings._write({"advertise": False})
+    machine.published = LOOPBACK
+    NodePrimaryOnly.apply()
+    capsys.readouterr()
+    NodeCertificateReceiver.install("", "")
+    said = capsys.readouterr().err
+    assert "not a node of a cluster any more" in said and "8888" not in said
+    assert machine.published == LOOPBACK and machine.started == 0
+
+
+def test_a_search_that_did_not_open_again_is_named_and_tried_again(
+    paired, machine, monkeypatch, capsys
+):
+    NodePrimaryOnly.apply()
+    start = SearxngSidecar.start
+    monkeypatch.setattr(SearxngSidecar, "start", classmethod(lambda cls, say=None: False))
+    capsys.readouterr()
+    NodeCertificateReceiver.install("", "")
+    said = capsys.readouterr().err
+    assert "may still accept only this machine" in said and "ragon-admin searxng start" in said
+    monkeypatch.setattr(SearxngSidecar, "start", start)
+    NodePrimaryOnly.apply()
+    assert machine.published == EVERY_INTERFACE
+
+
+def test_a_node_with_a_certificate_closes_when_it_starts_to_follow_a_primary(
+    paired, machine, monkeypatch
+):
+    monkeypatch.setattr(AccountsService, "follow_role", classmethod(lambda cls: False))
+    AccountsMigrate.follow_role()
+    assert machine.published == LOOPBACK
+
+
+def test_a_machine_that_is_not_locked_is_not_touched(machine, capsys):
+    NodeSettings._write({"advertise": True, "auth": None, "primary": PRIMARY})
+    NodePrimaryOnly.apply()
+    assert machine.started == 0 and capsys.readouterr().err == ""
+    assert not (machine.state / "node.json").exists()
+
+
+def test_a_fault_while_the_ports_close_does_not_undo_the_pairing(
+    paired, machine, monkeypatch, capsys
+):
+    def broken(cls, say=None):
+        raise OSError("no docker")
+
+    start = SearxngSidecar.start
+    monkeypatch.setattr(SearxngSidecar, "start", classmethod(broken))
+    NodePrimaryOnly.apply()
+    said = capsys.readouterr().err
+    assert "no docker" in said and "ragon-admin searxng start" in said
+    assert (machine.state / "node.json").exists()  # the model port is closed all the same
+    assert "Its model port accepts only this machine" in said
+    monkeypatch.setattr(SearxngSidecar, "start", start)
+    NodePrimaryOnly.apply()  # the next renewal of the certificate
+    assert machine.published == LOOPBACK and "8888" in capsys.readouterr().err
+
+
+# -- the primary's own steps on such a node -----------------------------------------------------------
+
+
+@pytest.fixture
+def provisioner(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    made = NodeProvisioner(["node-b"], {"user": "owner", "model": "org/model"})
+    made.results["node-b"] = {"host": "node-b", "done": [], "paired_record": {"node": "n1"}}
+    return made
+
+
+@pytest.fixture
+def locked_node(monkeypatch):
+    """`node-b` refuses its public port as a paired node, and answers this primary on the link."""
+    asked = []
+
+    def urlopen(request, timeout=None):
+        url = getattr(request, "full_url", request)
+        asked.append(url)
+        body = json.dumps({"error": {"code": "primary_only", "message": "alpha"}}).encode()
+        raise urllib.error.HTTPError(url, 403, "Forbidden", {}, io.BytesIO(body))
+
+    class Test:
+        speed: object = 40.0
+
+        def report(self, node_id, host, port):
+            asked.append(("report", node_id, host, port))
+            return SimpleNamespace(state="ok", build="org/model@rev")
+
+        def generation(self, node, floor):
+            asked.append(("generation", node.node_id, node.host, node.port))
+            if isinstance(self.speed, Exception):
+                raise self.speed
+            return self.speed
+
+    monkeypatch.setattr(node_provisioner.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(node_provisioner, "NodeSelfTest", Test)
+    return SimpleNamespace(asked=asked, test=Test)
+
+
+def test_the_primary_checks_a_paired_node_over_the_link(provisioner, locked_node):
+    link = model_gate.ModelGate.link_port(8000)
+    assert provisioner._served_model("node-b", 8000) == "org/model"
+    assert provisioner._verify("node-b", 8000, "org/model") == "ok"
+    assert ("report", "n1", "node-b", link) in locked_node.asked
+    assert ("generation", "n1", "node-b", link) in locked_node.asked
+    assert not [url for url in locked_node.asked if "8888" in str(url)]
+
+
+def test_a_paired_node_that_gives_no_answer_on_the_link_is_not_verified(provisioner, locked_node):
+    locked_node.test.speed = ValueError("a short request got no whole answer")
+    assert provisioner._verify("node-b", 8000, "org/model").startswith("failed: ")
