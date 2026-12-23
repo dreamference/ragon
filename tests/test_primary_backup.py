@@ -140,6 +140,8 @@ def test_a_paired_node_accepts_the_primary_restored_on_another_machine(first, se
     assert port.call(ClusterTls.primary_client_context()) == (b"served", "accepted")
     pinned = nodes[NODE].pin.read_bytes()
     name, summary = back_up(first)
+    # The node was given a new certificate that the backup does not know.
+    assert NodeCertificate.ensure(nodes[NODE].record, replace=True) == ""
     assert "Not in this backup" not in summary
 
     # After the backup: several revocations, so the nodes hold a much newer list than the backup.
