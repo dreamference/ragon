@@ -698,6 +698,7 @@
 /dreamference/node/avahi_bus.py                  @dreamference/nodes
 /dreamference/node/cluster_door.py               @dreamference/nodes
 /dreamference/node/cluster_door_setup.py         @dreamference/nodes
+/dreamference/node/unpaired_node.py              @dreamference/nodes
 /dreamference/node/cluster_name.py               @dreamference/nodes
 /dreamference/node/cluster_name_publisher.py     @dreamference/nodes
 /dreamference/node/kept_model_gate.py            @dreamference/nodes
@@ -709,6 +710,7 @@
 /tests/test_group_endpoint_door_parts.py         @dreamference/nodes
 /tests/test_front_door.py                        @dreamference/nodes
 /tests/test_front_door_gate.py                   @dreamference/nodes
+/tests/test_unpaired_node.py                     @dreamference/nodes
 /tests/test_group_endpoint_routing_log.py        @dreamference/nodes
 /tests/test_cluster_export.py                    @dreamference/nodes
 /tests/test_cluster_role.py                      @dreamference/nodes

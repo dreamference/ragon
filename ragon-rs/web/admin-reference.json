@@ -18273,6 +18273,12 @@
    "action": null
   },
   {
+   "path": "node wait",
+   "help": "Make this machine a node that waits for a primary: it serves nothing until paired",
+   "options": [],
+   "action": null
+  },
+  {
    "path": "node check",
    "help": "(On the primary) find the paired nodes, test those that are due, and show their state",
    "options": [

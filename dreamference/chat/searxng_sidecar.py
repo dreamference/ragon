@@ -25,6 +25,7 @@ from dreamference.config.host_mount_sources import HostMountSources
 SEARXNG_CONTAINER_NAME: Final[str] = "dreamference-searxng"
 SEARXNG_IMAGE: Final[str] = "docker.io/searxng/searxng:latest"
 SEARXNG_HOST_PORT: Final[int] = 8888
+RUNNING: Final[str] = "true"  # `docker inspect` of `.State.Running`
 
 
 def _say(text: str) -> None:
@@ -196,6 +197,27 @@ class SearxngSidecar:
             return ""
         addresses = result.stdout.split()
         return addresses[0] if addresses else ""
+
+    @classmethod
+    def follow_bind_address(cls) -> bool:
+        """Publishes a running SearXNG where the node's settings say now; a stopped one stays so.
+
+        Returns:
+            bool: False when it runs and could not be moved.
+        """
+        from dreamference.node.node_settings import NodeSettings
+
+        published = cls.published_address()
+        if not published or published == NodeSettings.search_bind_address():
+            return True
+        state = subprocess.run(
+            ["docker", "inspect", SEARXNG_CONTAINER_NAME, "--format", "{{.State.Running}}"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        return state.stdout.strip() != RUNNING or cls.start()
 
     @classmethod
     def start(cls, say: Callable[[str], None] | None = None) -> bool:

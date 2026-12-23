@@ -835,18 +835,25 @@ class ModelGate:
             `follows` (the id of the primary a node of a cluster is paired with, else None), and
             `secondary` (a primary is pinned), which the gate's credential check reads, and
             `claude_api` and `openai_api_gaps` (two switches); `/ragon/v1/info` serves none of the last three.
+            On a node that is not paired `unpaired` is the text the gate refuses requests with.
         """
         from dreamference import __version__
         from dreamference.accounts.accounts_service import AccountsService
         from dreamference.accounts.accounts_store import AccountsStore
         from dreamference.node.cluster_name import ClusterName
         from dreamference.node.node_identity import NodeIdentity
-        from dreamference.node.node_settings import NodeSettings
+        from dreamference.node.node_settings import UNPAIRED, NodeSettings
+        from dreamference.node.unpaired_node import UnpairedNode
 
+        unpaired = UnpairedNode.line()
         node_id = NodeIdentity.read()
         name = socket.gethostname().split(".", 1)[0]
         # A pinned secondary is never its own primary, whatever store an earlier start left.
-        primary = NodeSettings.pinned_primary() is None and AccountsStore.default_path().exists()
+        primary = (
+            unpaired is None
+            and NodeSettings.pinned_primary() is None
+            and AccountsStore.default_path().exists()
+        )
         return {
             "node_id": node_id,
             "name": name,
@@ -858,6 +865,7 @@ class ModelGate:
             "accounts": NodeSettings.accounts_enabled(),
             "follows": NodeSettings.pinned_primary(),
             "secondary": NodeSettings.pinned_primary() is not None,
+            **({UNPAIRED: unpaired} if unpaired else {}),
             **({"claude_api": True} if NodeSettings.claude_api() else {}),
             **({"openai_api_gaps": True} if NodeSettings.openai_api_gaps() else {}),
         }

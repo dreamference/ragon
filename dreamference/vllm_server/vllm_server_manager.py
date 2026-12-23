@@ -2212,8 +2212,11 @@ class VLLMServerManager:
         Returns:
             Optional[subprocess.Popen]: Popen object if background=True, else None.
         """
+        from dreamference.node.unpaired_node import UnpairedNode
+
         self._tell_context(None)
         self.refuse_small_context(max_context)
+        UnpairedNode.refuse_start()
 
         if not self.is_docker_available():
             raise RuntimeError(

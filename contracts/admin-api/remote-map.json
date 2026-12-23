@@ -291,6 +291,7 @@
    "node.user.unbind": "local",
    "node.user.unlock": "no-cli",
    "node.user.usage": "local",
+   "node.wait": "local",
    "peer.info": "local",
    "peer.job-list": "local",
    "peer.night-status": "local",
