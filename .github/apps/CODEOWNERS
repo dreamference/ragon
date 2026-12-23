@@ -1241,12 +1241,15 @@
 /tests/test_gate_vendor_sdks.py                  @dreamference/nodes @dreamference/models
 /tests/vendor_sdks/                              @dreamference/nodes @dreamference/models
 /tests/fixtures/recorded_engine.py               @dreamference/nodes @dreamference/models
+/tests/fixtures/smoke_node.py                    @dreamference/nodes @dreamference/models
 /tests/test_model_gate_claude_stream.py          @dreamference/nodes @dreamference/models
 /tests/test_model_gate_claude_tools.py           @dreamference/nodes @dreamference/models
 /tests/test_model_gate_claude_images.py          @dreamference/nodes @dreamference/models
 /tests/test_model_gate_openai.py                 @dreamference/nodes @dreamference/models
 /tests/test_gate_client_smokes.py                @dreamference/nodes @dreamference/models
 /tests/client_smokes/                            @dreamference/nodes @dreamference/models
+/tests/claude_sessions/                          @dreamference/nodes @dreamference/models
+/tests/test_gate_claude_sessions.py              @dreamference/nodes @dreamference/models
 /ragon-rs/signal/tests/migrate_command.rs         @dreamference/messengers
 /scripts/qa/web_browser_e2e_panes_drive.mjs     @dreamference/quality
 /scripts/qa/web_browser_e2e_redeem.py           @dreamference/quality
