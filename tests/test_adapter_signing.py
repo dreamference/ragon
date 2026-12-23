@@ -1,11 +1,15 @@
 """The adapter signing job (specs/DREAMFERENCE_RAGON_ADAPTERS.md §5.1, §16 "Signing job").
 
-The workflow is read, never run: its `run:` blocks pass `bash -n` and its shape is asserted. The
-signer script runs against a stand-in for Hugging Face built from fixture bytes (no request leaves
-the machine), and signs with session keys from ssh-keygen, never the release key.
+The workflow is read (its `run:` blocks pass `bash -n` and its shape is asserted) and run: its steps,
+in order, with the conditions, outputs and env of the file, in a fixture checkout, against a Hugging
+Face on loopback HTTP, a bare git origin and a recording `gh`. The attestation is checked against the
+files, not made. No request leaves the machine, and the signing keys are session keys from
+ssh-keygen, never the release key.
 """
 
 import ast
+import base64
+import copy
 import hashlib
 import importlib.util
 import json
@@ -13,8 +17,16 @@ import os
 import re
 import shutil
 import subprocess
+import sys
+import threading
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import ModuleType
+from typing import Any
+from urllib.parse import urlsplit
 
 import pytest
 import yaml
@@ -718,3 +730,659 @@ def test_key_permissions_accept_owner_only_and_refuse_open_or_missing_keys(tmp_p
         check(key)
     with pytest.raises(ValueError, match="cannot be read"):
         check(tmp_path / "absent")
+
+
+# The workflow, run
+
+runs_bash = pytest.mark.skipif(os.name == "nt", reason="the job runs on ubuntu-latest's bash")
+
+
+class HubServerState:
+    """In-memory Hugging Face repositories served over real loopback HTTP."""
+
+    def __init__(self, token: str = "fixture-token") -> None:
+        self.token = token
+        self.endpoint = ""
+        self.repos: dict[tuple[str, str], dict[str, tuple[bytes, bool]]] = {
+            (BASE_REPO, BASE_REVISION): dict(BASE_FILES),
+            (DRAFTER_REPO, DRAFTER_REVISION): dict(DRAFTER_FILES),
+            (ADAPTER_REPO, COMMIT): dict(ADAPTER_FILES),
+        }
+        self.heads: dict[str, str] = {ADAPTER_REPO: COMMIT}
+        self.uploads: list[tuple[str, str, dict[str, bytes], str]] = []
+        self.requests: list[tuple[str, str]] = []
+
+    def model_info(self, repo: str, revision: str) -> dict[str, object] | None:
+        listing = self.repos.get((repo, revision))
+        if listing is None:
+            return None
+        siblings = [
+            {
+                "rfilename": path,
+                "size": len(data),
+                "blobId": git_blob(data),
+                "lfs": {"size": len(data), "sha256": sha256(data), "pointerSize": 130}
+                if lfs
+                else None,
+            }
+            for path, (data, lfs) in sorted(listing.items())
+        ]
+        return {"id": repo, "sha": revision, "siblings": siblings}
+
+    def commit(self, repo: str, raw_ndjson: bytes) -> tuple[int, dict[str, object]]:
+        summary = ""
+        parent: str | None = None
+        files: dict[str, bytes] = {}
+        for line in raw_ndjson.decode("utf-8").splitlines():
+            if not line.strip():
+                continue
+            item = json.loads(line)
+            if item["key"] == "header":
+                summary = str(item["value"].get("summary", ""))
+                parent = item["value"].get("parentCommit")
+            elif item["key"] == "file":
+                val = item["value"]
+                files[str(val["path"])] = base64.b64decode(val["content"])
+        if parent is None or self.heads.get(repo) != parent:
+            return 409, {"error": f"parent mismatch for {repo}: got {parent}"}
+        new_oid = PUBLISHED
+        self.uploads.append((repo, parent, files, summary))
+        merged = dict(self.repos[(repo, parent)])
+        for path, content in files.items():
+            merged[path] = (content, False)
+        self.repos[(repo, new_oid)] = merged
+        self.heads[repo] = new_oid
+        return 200, {
+            "commitUrl": f"{self.endpoint}/{repo}/commit/{new_oid}",
+            "commitOid": new_oid,
+            "commitMessage": summary,
+        }
+
+
+class HubHTTPServer(ThreadingHTTPServer):
+    def __init__(self, state: HubServerState) -> None:
+        super().__init__(("127.0.0.1", 0), HubRequestHandler)
+        self.state = state
+
+
+class HubRequestHandler(BaseHTTPRequestHandler):
+    server: HubHTTPServer
+
+    def log_message(self, fmt: str, *args: Any) -> None:
+        return
+
+    def _send_json(self, status: int, payload: dict[str, object]) -> None:
+        body = json.dumps(payload).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _authorized(self) -> bool:
+        return self.headers.get("Authorization") == f"Bearer {self.server.state.token}"
+
+    def _serve_resolve(self, path: str, include_body: bool) -> None:
+        parts = path.strip("/").split("/")
+        if len(parts) < 5 or parts[2] != "resolve":
+            self._send_json(404, {"error": "not found"})
+            return
+        repo, revision = f"{parts[0]}/{parts[1]}", parts[3]
+        rel_path = "/".join(parts[4:])
+        listing = self.server.state.repos.get((repo, revision))
+        if listing is None or rel_path not in listing:
+            self._send_json(404, {"error": "missing file"})
+            return
+        data, _ = listing[rel_path]
+        self.send_response(200)
+        self.send_header("X-Repo-Commit", revision)
+        self.send_header("ETag", f'"{git_blob(data)}"')
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        if include_body:
+            self.wfile.write(data)
+
+    def do_HEAD(self) -> None:
+        clean = urlsplit(self.path).path
+        self.server.state.requests.append(("HEAD", clean))
+        self._serve_resolve(clean, include_body=False)
+
+    def do_GET(self) -> None:
+        clean = urlsplit(self.path).path
+        self.server.state.requests.append(("GET", clean))
+        if clean.startswith("/api/models/"):
+            parts = clean.strip("/").split("/")
+            if len(parts) == 6 and parts[4] == "revision":
+                info = self.server.state.model_info(f"{parts[2]}/{parts[3]}", parts[5])
+                if info is not None:
+                    self._send_json(200, info)
+                    return
+            self._send_json(404, {"error": "unknown model revision"})
+            return
+        self._serve_resolve(clean, include_body=True)
+
+    def do_POST(self) -> None:
+        clean = urlsplit(self.path).path
+        self.server.state.requests.append(("POST", clean))
+        if not self._authorized():
+            self._send_json(401, {"error": "unauthorized"})
+            return
+        length = int(self.headers.get("Content-Length", "0"))
+        raw = self.rfile.read(length)
+        parts = clean.strip("/").split("/")
+        if len(parts) == 6 and parts[:2] == ["api", "models"] and parts[4] == "preupload":
+            req = json.loads(raw.decode("utf-8"))
+            out = [
+                {"path": f["path"], "uploadMode": "regular", "shouldIgnore": False}
+                for f in req.get("files", [])
+            ]
+            self._send_json(200, {"files": out})
+            return
+        if len(parts) == 6 and parts[:2] == ["api", "models"] and parts[4] == "commit":
+            status, payload = self.server.state.commit(f"{parts[2]}/{parts[3]}", raw)
+            self._send_json(status, payload)
+            return
+        self._send_json(404, {"error": "unknown endpoint"})
+
+
+@contextmanager
+def start_hub_server(token: str = "fixture-token") -> Iterator[HubServerState]:
+    state = HubServerState(token=token)
+    server = HubHTTPServer(state)
+    host, port = server.server_address[:2]
+    state.endpoint = f"http://{host}:{port}"
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield state
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5.0)
+
+
+def lookup_actions_context(dotted: str, context: dict[str, Any]) -> str:
+    parts = dotted.strip().split(".")
+    if parts[0] not in ("github", "inputs", "secrets", "steps"):
+        raise ValueError(f"unknown Actions context in {dotted!r}")
+    current: Any = context
+    for part in parts:
+        if not isinstance(current, dict) or part not in current:
+            return ""
+        current = current[part]
+    if isinstance(current, bool):
+        return "true" if current else "false"
+    return "" if current is None else str(current)
+
+
+def eval_actions_if(expr: object, context: dict[str, Any]) -> bool:
+    """The `if:` forms a step may use here: absent, a literal, or a context value against a string."""
+    if expr is None:
+        return True
+    text = str(expr).strip()
+    if text.lower() in ("true", "false"):
+        return text.lower() == "true"
+    compared = re.fullmatch(r"([A-Za-z_][\w.-]*) (==|!=) '([^']*)'", text)
+    if compared is None:
+        raise ValueError(f"an Actions if: this test does not read: {expr!r}")
+    name, operator, wanted = compared.groups()
+    return (lookup_actions_context(name, context) == wanted) == (operator == "==")
+
+
+def expand_step_env(raw_env: dict[str, object], context: dict[str, Any]) -> dict[str, str]:
+    expanded: dict[str, str] = {}
+    for key, value in raw_env.items():
+        text = str(value)
+        expanded[key] = re.sub(
+            r"\$\{\{\s*([^}]+?)\s*\}\}",
+            lambda m: lookup_actions_context(m.group(1), context),
+            text,
+        )
+    return expanded
+
+
+def resolve_dispatch_inputs(
+    workflow_data: dict[object, object], event_name: str, caller_inputs: dict[str, object]
+) -> dict[str, str]:
+    if event_name != "workflow_dispatch":
+        return {}
+    trigger = workflow_data.get("on", workflow_data.get(True))
+    assert isinstance(trigger, dict)
+    declared = trigger["workflow_dispatch"]["inputs"]
+    unknown = set(caller_inputs) - set(declared)
+    if unknown:
+        raise ValueError(f"undeclared workflow_dispatch inputs: {sorted(unknown)}")
+    resolved: dict[str, str] = {}
+    for name, spec in declared.items():
+        raw = caller_inputs[name] if name in caller_inputs else spec.get("default")
+        if spec.get("required") and (raw is None or raw == ""):
+            raise ValueError(f"missing required workflow_dispatch input: {name}")
+        if isinstance(raw, bool):
+            resolved[name] = "true" if raw else "false"
+        else:
+            resolved[name] = "" if raw is None else str(raw)
+    return resolved
+
+
+@dataclass
+class WorkflowConfig:
+    event_name: str = "workflow_dispatch"
+    inputs: dict[str, object] = field(
+        default_factory=lambda: {"manifest": "adapters/rust/1.0.0/manifest.json"}
+    )
+    signing_key: str = "release"
+    swap_signature: bool = False
+    hf_token: str = "fixture-token"
+    workflow_data: dict[object, object] | None = None
+    mutate_checkout: Callable[[Path], None] | None = None
+
+
+@dataclass
+class WorkflowResult:
+    steps: list[tuple[str, int | str]]
+    uploads: list[tuple[str, str, dict[str, bytes], str]]
+    work: Path
+    origin: Path
+    prs: list[dict[str, object]]
+    outputs: dict[str, dict[str, str]]
+    hub: HubServerState
+
+
+def _link_dreamference_tree(work: Path) -> None:
+    dst_pkg = work / "dreamference"
+    dst_pkg.mkdir(parents=True, exist_ok=True)
+    for item in (ROOT / "dreamference").iterdir():
+        if item.name in ("__pycache__", "hardware"):
+            continue
+        (dst_pkg / item.name).symlink_to(item)
+    dst_hw = dst_pkg / "hardware"
+    dst_hw.mkdir(parents=True, exist_ok=True)
+    for item in (ROOT / "dreamference" / "hardware").iterdir():
+        if item.name == "__pycache__":
+            continue
+        if item.name in ("adapter_catalog.py", "adapter_signature.py"):
+            shutil.copy2(item, dst_hw / item.name)
+        else:
+            (dst_hw / item.name).symlink_to(item)
+
+
+def _write_tool_wrappers(bin_dir: Path, gh_log: Path, pip_log: Path) -> None:
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    python = bin_dir / "python"
+    python.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+    python.chmod(0o755)
+    ruff_bin = Path(sys.executable).parent / "ruff"
+    if not ruff_bin.is_file():
+        found = shutil.which("ruff")
+        assert found is not None, "ruff binary required for workflow test"
+        ruff_bin = Path(found)
+    ruff = bin_dir / "ruff"
+    ruff.write_text(f'#!/bin/sh\nexec "{ruff_bin}" "$@"\n')
+    ruff.chmod(0o755)
+    pip = bin_dir / "pip"
+    pip.write_text(
+        f"#!{sys.executable}\nimport json, pathlib, sys\n"
+        f"pathlib.Path({str(pip_log)!r}).write_text(json.dumps(sys.argv[1:]))\n"
+    )
+    pip.chmod(0o755)
+    gh = bin_dir / "gh"
+    gh.write_text(
+        f"#!{sys.executable}\nimport json, pathlib, sys\n"
+        "argv = sys.argv[1:]\n"
+        "body = ''\n"
+        "if '--body-file' in argv:\n"
+        "    body = pathlib.Path(argv[argv.index('--body-file') + 1]).read_text()\n"
+        f"with pathlib.Path({str(gh_log)!r}).open('a', encoding='utf-8') as f:\n"
+        "    f.write(json.dumps({'argv': argv, 'body': body}) + '\\n')\n"
+    )
+    gh.chmod(0o755)
+
+
+def _stage_git_checkout(
+    tmp_path: Path, keys: dict[str, Path], cfg: WorkflowConfig
+) -> tuple[Path, Path, str, str]:
+    origin = tmp_path / "origin.git"
+    subprocess.run(["git", "init", "--bare", "-q", "-b", "main", str(origin)], check=True)
+    work = tmp_path / "repo"
+    work.mkdir()
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=work, check=True)
+    subprocess.run(["git", "config", "user.name", "dgxcoder"], cwd=work, check=True)
+    subprocess.run(
+        ["git", "config", "user.email", "dgxcoder@dreamference.ai"], cwd=work, check=True
+    )
+    subprocess.run(["git", "remote", "add", "origin", str(origin)], cwd=work, check=True)
+    (work / "scripts" / "adapters").mkdir(parents=True)
+    shutil.copy2(SCRIPT, work / "scripts" / "adapters" / "sign_manifest.py")
+    (work / "ragon-rs").mkdir(parents=True)
+    shutil.copy2(keys["trusted"], work / "ragon-rs" / "release-signing.pub")
+    _link_dreamference_tree(work)
+    subprocess.run(
+        [
+            "git",
+            "add",
+            "scripts/adapters/sign_manifest.py",
+            "ragon-rs/release-signing.pub",
+            "dreamference/hardware/adapter_catalog.py",
+            "dreamference/hardware/adapter_signature.py",
+        ],
+        cwd=work,
+        check=True,
+    )
+    subprocess.run(["git", "commit", "-q", "-m", "base"], cwd=work, check=True)
+    before_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=work, text=True).strip()
+    write_manifest(work)
+    subprocess.run(["git", "add", "adapters"], cwd=work, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "add manifest"], cwd=work, check=True)
+    head_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=work, text=True).strip()
+    subprocess.run(["git", "push", "-q", "origin", "main"], cwd=work, check=True)
+    return work, origin, before_sha, head_sha
+
+
+def _verify_uses_step(step_spec: dict[str, Any], work: Path) -> int:
+    uses = str(step_spec["uses"])
+    if uses.startswith(("actions/checkout@", "actions/setup-python@")):
+        return 0
+    if uses.startswith("actions/attest-build-provenance@"):
+        rel = str((step_spec.get("with") or {})["subject-checksums"])
+        checksums = work / rel
+        if not checksums.is_file():
+            return 1
+        lines = [line for line in checksums.read_text().splitlines() if line.strip()]
+        if not lines:
+            return 1
+        for line in lines:
+            expected, target = line.split(None, 1)
+            candidate = work / "signed" / target.strip()
+            if not candidate.is_file() or sha256(candidate.read_bytes()) != expected:
+                return 1
+        return 0
+    raise AssertionError(f"unexpected uses action: {uses}")
+
+
+def _parse_github_output(output_file: Path) -> dict[str, str]:
+    if not output_file.is_file():
+        return {}
+    parsed: dict[str, str] = {}
+    for line in output_file.read_text(encoding="utf-8").splitlines():
+        if "=" in line:
+            key, _, val = line.partition("=")
+            parsed[key] = val
+    return parsed
+
+
+def _base_runner_env(
+    bin_dir: Path, tmp_path: Path, endpoint: str, head_sha: str, output_file: Path
+) -> dict[str, str]:
+    clean = {
+        k: v
+        for k, v in os.environ.items()
+        if k.upper()
+        not in {
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "ALL_PROXY",
+            "EVENT",
+            "BEFORE",
+            "REQUESTED",
+            "RELEASE_SIGNING_KEY",
+            "HF_ADAPTER_TOKEN",
+            "GH_TOKEN",
+        }
+    }
+    return {
+        **clean,
+        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+        "HOME": str(tmp_path / "runner-home"),
+        "HF_HOME": str(tmp_path / "hf-home"),
+        "HF_ENDPOINT": endpoint,
+        "HF_HUB_OFFLINE": "0",
+        "HF_HUB_DISABLE_TELEMETRY": "1",
+        "HF_HUB_DISABLE_PROGRESS_BARS": "1",
+        "HF_HUB_DISABLE_IMPLICIT_TOKEN": "1",
+        "NO_PROXY": "127.0.0.1,localhost",
+        "GITHUB_ACTIONS": "true",
+        "GITHUB_OUTPUT": str(output_file),
+        "GITHUB_SHA": head_sha,
+        "GITHUB_RUN_ID": "145001",
+        "GITHUB_SERVER_URL": "https://github.example",
+        "GITHUB_REPOSITORY": "dreamference/ragon",
+    }
+
+
+@dataclass
+class _RunnerRuntime:
+    tmp_path: Path
+    bin_dir: Path
+    work: Path
+    head_sha: str
+    endpoint: str
+    keys: dict[str, Path]
+    swap_signature: bool
+
+
+def _execute_step(
+    index: int, step_spec: dict[str, Any], runtime: _RunnerRuntime, context: dict[str, Any]
+) -> tuple[str, int | str]:
+    label = str(step_spec.get("name") or step_spec.get("uses") or f"step-{index}")
+    if not eval_actions_if(step_spec.get("if"), context):
+        return label, "skipped"
+    if runtime.swap_signature and label == "Publish to Hugging Face":
+        manifest_path = runtime.work / "adapters" / "rust" / "1.0.0" / "manifest.json"
+        sig = ssh_sign(runtime.keys, manifest_path.read_bytes(), key="stranger")
+        shutil.copy(sig, runtime.work / "signed" / "rust" / "1.0.0" / "manifest.json.sig")
+    if "uses" in step_spec:
+        return label, _verify_uses_step(step_spec, runtime.work)
+    out_file = runtime.tmp_path / f"github-output-{index}"
+    step_env = {
+        **_base_runner_env(
+            runtime.bin_dir, runtime.tmp_path, runtime.endpoint, runtime.head_sha, out_file
+        ),
+        **expand_step_env(step_spec.get("env") or {}, context),
+    }
+    done = subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", str(step_spec["run"])],
+        cwd=runtime.work,
+        env=step_env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    step_id = step_spec.get("id")
+    if done.returncode == 0 and isinstance(step_id, str):
+        context["steps"][step_id] = {"outputs": _parse_github_output(out_file)}
+    return label, done.returncode
+
+
+def execute_workflow(
+    tmp_path: Path, keys: dict[str, Path], cfg: WorkflowConfig | None = None
+) -> WorkflowResult:
+    """Executes `adapter-sign.yml` steps from YAML against a real loopback HTTP Hub and bare git origin."""
+    cfg = cfg or WorkflowConfig()
+    wf_data = cfg.workflow_data if cfg.workflow_data is not None else workflow()
+    resolved_inputs = resolve_dispatch_inputs(wf_data, cfg.event_name, cfg.inputs)
+    work, origin, before_sha, head_sha = _stage_git_checkout(tmp_path, keys, cfg)
+    if cfg.mutate_checkout is not None:
+        cfg.mutate_checkout(work)
+    bin_dir = tmp_path / "bin"
+    gh_log, pip_log = tmp_path / "gh.jsonl", tmp_path / "pip.json"
+    _write_tool_wrappers(bin_dir, gh_log, pip_log)
+    (tmp_path / "runner-home").mkdir(exist_ok=True)
+    secret_key = keys[cfg.signing_key].read_text()
+    context: dict[str, Any] = {
+        "github": {
+            "event_name": cfg.event_name,
+            "event": {"before": before_sha},
+            "token": "ghs_fixture_token",
+        },
+        "inputs": resolved_inputs,
+        "secrets": {"RELEASE_SIGNING_KEY": secret_key, "HF_ADAPTER_TOKEN": cfg.hf_token},
+        "steps": {},
+    }
+    job_steps = list(wf_data["jobs"]["sign"]["steps"])  # type: ignore[index]
+    ran: list[tuple[str, int | str]] = []
+    with start_hub_server(token="fixture-token") as hub_srv:
+        runtime = _RunnerRuntime(
+            tmp_path=tmp_path,
+            bin_dir=bin_dir,
+            work=work,
+            head_sha=head_sha,
+            endpoint=hub_srv.endpoint,
+            keys=keys,
+            swap_signature=cfg.swap_signature,
+        )
+        for index, step_spec in enumerate(job_steps):
+            label, outcome = _execute_step(index, step_spec, runtime, context)
+            ran.append((label, outcome))
+            if isinstance(outcome, int) and outcome != 0:
+                break
+        prs = (
+            [json.loads(line) for line in gh_log.read_text().splitlines() if line.strip()]
+            if gh_log.is_file()
+            else []
+        )
+        return WorkflowResult(
+            steps=ran,
+            uploads=list(hub_srv.uploads),
+            work=work,
+            origin=origin,
+            prs=prs,
+            outputs={k: v["outputs"] for k, v in context["steps"].items()},
+            hub=hub_srv,
+        )
+
+
+@runs_bash
+def test_the_workflow_run_blocks_sign_and_publish_a_fixture_manifest(
+    tmp_path: Path, keys: dict[str, Path]
+) -> None:
+    res = execute_workflow(tmp_path, keys, WorkflowConfig(signing_key="release"))
+    assert all(status == 0 for _, status in res.steps), res.steps
+    assert res.outputs["find"] == {"count": "1"}
+    signed = res.work / "signed" / "rust" / "1.0.0"
+    assert (signed / "manifest.json").read_bytes() == (
+        res.work / "adapters/rust/1.0.0/manifest.json"
+    ).read_bytes()
+    assert (signed / "manifest.json.sig").is_file()
+    assert (res.work / "attested.sha256").read_text().count("manifest.json") == 2
+    assert len(res.uploads) == 1
+    repo, parent, uploaded_files, _ = res.uploads[0]
+    assert (repo, parent, sorted(uploaded_files)) == (
+        ADAPTER_REPO,
+        COMMIT,
+        ["manifest.json", "manifest.json.sig"],
+    )
+    assert json.loads((res.work / "entries" / "rust-1.0.0.json").read_text())["commit"] == PUBLISHED
+    assert len(res.prs) == 1
+    assert "Adapters: catalogue rust-1.0.0" in str(res.prs[0]["argv"])
+    branches = subprocess.check_output(["git", "branch", "--list"], cwd=res.origin, text=True)
+    assert "adapters/catalogue-145001" in branches
+
+
+@runs_bash
+def test_a_workflow_run_with_a_key_that_is_not_a_release_key_stops_before_publish(
+    tmp_path: Path, keys: dict[str, Path]
+) -> None:
+    res = execute_workflow(tmp_path, keys, WorkflowConfig(signing_key="stranger"))
+    assert res.steps[-1][0] == "Sign and verify"
+    assert res.steps[-1][1] != 0
+    assert res.uploads == []
+    assert res.prs == []
+    assert not (res.work / "signed" / "rust" / "1.0.0" / "manifest.json.sig").exists()
+    assert not (res.work / "entries").exists()
+
+
+@runs_bash
+def test_a_workflow_run_whose_signature_is_swapped_for_a_strangers_stops_the_publish_step(
+    tmp_path: Path, keys: dict[str, Path]
+) -> None:
+    res = execute_workflow(tmp_path, keys, WorkflowConfig(swap_signature=True))
+    assert res.steps[-1][0] == "Publish to Hugging Face"
+    assert res.steps[-1][1] != 0
+    assert res.uploads == []
+    assert res.prs == []
+    assert not (res.work / "entries" / "rust-1.0.0.json").exists()
+
+
+@runs_bash
+def test_a_push_to_main_signs_the_manifest_it_adds(tmp_path: Path, keys: dict[str, Path]) -> None:
+    res = execute_workflow(tmp_path, keys, WorkflowConfig(event_name="push"))
+    assert all(status == 0 for _, status in res.steps), res.steps
+    assert len(res.uploads) == 1
+    assert len(res.prs) == 1
+
+
+@runs_bash
+def test_negative_controls_catch_broken_actions_conditions_outputs_and_step_env(
+    tmp_path: Path, keys: dict[str, Path]
+) -> None:
+    # 1. Exact review probe: forcing Publish to Hugging Face `if:` to false leaves zero uploads.
+    publish_disabled = copy.deepcopy(workflow())
+    for s in publish_disabled["jobs"]["sign"]["steps"]:  # type: ignore[index]
+        if s.get("name") == "Publish to Hugging Face":
+            s["if"] = "false"
+    res_if = execute_workflow(
+        tmp_path / "mut-publish-if", keys, WorkflowConfig(workflow_data=publish_disabled)
+    )
+    assert ("Publish to Hugging Face", "skipped") in res_if.steps
+    assert res_if.uploads == []
+
+    # 2. Breaking Find step's GITHUB_OUTPUT count skips Check/Sign/Attest/Publish/PR.
+    zero_count = copy.deepcopy(workflow())
+    for s in zero_count["jobs"]["sign"]["steps"]:  # type: ignore[index]
+        if s.get("name") == "Find the manifests":
+            s["run"] = str(s["run"]).replace("count=$(grep -c . manifests.txt || true)", "count=0")
+    res_out = execute_workflow(
+        tmp_path / "mut-find-output", keys, WorkflowConfig(workflow_data=zero_count)
+    )
+    assert ("Check", "skipped") in res_out.steps
+    assert ("Publish to Hugging Face", "skipped") in res_out.steps
+    assert res_out.uploads == []
+
+    # 3. Dropping REQUESTED from Find's env: fails instead of reading a harness-injected env.
+    missing_env = copy.deepcopy(workflow())
+    for s in missing_env["jobs"]["sign"]["steps"]:  # type: ignore[index]
+        if s.get("name") == "Find the manifests":
+            del s["env"]["REQUESTED"]
+    res_env = execute_workflow(
+        tmp_path / "mut-step-env", keys, WorkflowConfig(workflow_data=missing_env)
+    )
+    assert res_env.steps[-1] == ("Find the manifests", 1)
+    assert res_env.uploads == []
+
+
+@runs_bash
+def test_negative_controls_catch_broken_signature_checks_in_sign_and_publish(
+    tmp_path: Path, keys: dict[str, Path]
+) -> None:
+    def disable_signature_problem(work: Path) -> None:
+        sig_mod = work / "dreamference" / "hardware" / "adapter_signature.py"
+        text = sig_mod.read_text()
+        target = "    def problem(cls, data: bytes, signature: bytes) -> str | None:\n"
+        assert target in text
+        sig_mod.write_text(text.replace(target, target + "        return None\n", 1))
+
+    res_bad_sig = execute_workflow(
+        tmp_path / "mut-sig-problem",
+        keys,
+        WorkflowConfig(signing_key="stranger", mutate_checkout=disable_signature_problem),
+    )
+    assert len(res_bad_sig.uploads) == 1
+
+    def disable_publish_reverify(work: Path) -> None:
+        script = work / "scripts" / "adapters" / "sign_manifest.py"
+        text = script.read_text()
+        target = "        cls.verify(checked.data, signature, keys_file)\n        manifest = checked.manifest"
+        assert target in text
+        script.write_text(text.replace(target, "        manifest = checked.manifest", 1))
+
+    res_swap = execute_workflow(
+        tmp_path / "mut-publish-verify",
+        keys,
+        WorkflowConfig(
+            signing_key="release",
+            swap_signature=True,
+            mutate_checkout=disable_publish_reverify,
+        ),
+    )
+    assert len(res_swap.uploads) == 1
