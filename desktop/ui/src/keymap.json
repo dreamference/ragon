@@ -15,7 +15,7 @@
   {
    "id": "newWindow",
    "group": "General",
-   "label": "New window",
+   "label": "Open a new window",
    "keys": [
     "Ctrl+Alt+Shift+N"
    ],
@@ -25,7 +25,7 @@
   {
    "id": "settings",
    "group": "General",
-   "label": "Settings",
+   "label": "Open settings",
    "keys": [
     "Ctrl+,"
    ],
@@ -55,7 +55,7 @@
   {
    "id": "back",
    "group": "General",
-   "label": "Back",
+   "label": "Go back",
    "keys": [
     "Ctrl+["
    ],
@@ -65,7 +65,7 @@
   {
    "id": "forward",
    "group": "General",
-   "label": "Forward",
+   "label": "Go forward",
    "keys": [
     "Ctrl+]"
    ],
@@ -75,7 +75,7 @@
   {
    "id": "fontBigger",
    "group": "General",
-   "label": "Font size bigger",
+   "label": "Make the font bigger",
    "keys": [
     "Ctrl+Shift+=",
     "Ctrl+=",
@@ -87,7 +87,7 @@
   {
    "id": "fontSmaller",
    "group": "General",
-   "label": "Font size smaller",
+   "label": "Make the font smaller",
    "keys": [
     "Ctrl+-"
    ],
@@ -97,7 +97,7 @@
   {
    "id": "fontReset",
    "group": "General",
-   "label": "Font size reset",
+   "label": "Reset the font size",
    "keys": [
     "Ctrl+0"
    ],
@@ -211,7 +211,7 @@
   {
    "id": "fullScreen",
    "group": "General",
-   "label": "Full screen",
+   "label": "Toggle full screen",
    "keys": [
     "F11"
    ],
@@ -221,7 +221,7 @@
   {
    "id": "quit",
    "group": "General",
-   "label": "Quit",
+   "label": "Quit Ragon",
    "keys": [
     "Ctrl+Q"
    ],
@@ -231,7 +231,7 @@
   {
    "id": "newChat",
    "group": "Chats",
-   "label": "New chat",
+   "label": "Start a new chat",
    "keys": [
     "Ctrl+N",
     "Ctrl+Shift+O"
@@ -242,7 +242,7 @@
   {
    "id": "temporaryChat",
    "group": "Chats",
-   "label": "New temporary chat",
+   "label": "Start a new temporary chat",
    "keys": [
     "Ctrl+Shift+N"
    ],
@@ -262,7 +262,7 @@
   {
    "id": "standaloneChat",
    "group": "Chats",
-   "label": "New standalone chat",
+   "label": "Start a new standalone chat",
    "keys": [
     "Ctrl+Alt+O"
    ],
@@ -272,7 +272,7 @@
   {
    "id": "quickChat",
    "group": "Chats",
-   "label": "Quick chat",
+   "label": "Open quick chat",
    "keys": [
     "Ctrl+Alt+N"
    ],
@@ -370,7 +370,7 @@
   {
    "id": "previousChat",
    "group": "Chats",
-   "label": "Previous chat",
+   "label": "Go to the previous chat",
    "keys": [
     "Ctrl+Shift+[",
     "Ctrl+Shift+Tab",
@@ -382,7 +382,7 @@
   {
    "id": "nextChat",
    "group": "Chats",
-   "label": "Next chat",
+   "label": "Go to the next chat",
    "keys": [
     "Ctrl+Shift+]",
     "Ctrl+Tab",
@@ -584,7 +584,7 @@
   {
    "id": "send",
    "group": "Input",
-   "label": "Send",
+   "label": "Send the message",
    "keys": [
     "Enter"
    ],
@@ -594,7 +594,7 @@
   {
    "id": "newLine",
    "group": "Input",
-   "label": "New line",
+   "label": "Start a new line",
    "keys": [
     "Shift+Enter"
    ],
@@ -614,7 +614,7 @@
   {
    "id": "nextPrompt",
    "group": "Input",
-   "label": "Back toward the newest prompt",
+   "label": "Go toward the newest prompt",
    "keys": [
     "ArrowDown"
    ],
@@ -714,7 +714,7 @@
   {
    "id": "environmentAction1",
    "group": "Workspace",
-   "label": "Environment action 1",
+   "label": "Run environment action 1",
    "keys": [
     "Super+Shift+D"
    ],
@@ -744,7 +744,7 @@
   {
    "id": "reviewTab",
    "group": "Workspace",
-   "label": "Review",
+   "label": "Open the review",
    "keys": [
     "Ctrl+Shift+G"
    ],
@@ -884,7 +884,7 @@
   {
    "id": "fullView",
    "group": "Workspace",
-   "label": "Full view",
+   "label": "Toggle full view",
    "keys": [
     "Ctrl+Shift+F"
    ],
@@ -924,7 +924,7 @@
   {
    "id": "previewBack",
    "group": "Workspace",
-   "label": "Browser back",
+   "label": "Go back in the browser",
    "keys": [
     "Alt+ArrowLeft"
    ],
@@ -934,7 +934,7 @@
   {
    "id": "previewForward",
    "group": "Workspace",
-   "label": "Browser forward",
+   "label": "Go forward in the browser",
    "keys": [
     "Alt+ArrowRight"
    ],
@@ -944,7 +944,7 @@
   {
    "id": "previewReload",
    "group": "Workspace",
-   "label": "Reload Browser Page",
+   "label": "Reload the browser page",
    "keys": [
     "Ctrl+R"
    ],
@@ -954,7 +954,7 @@
   {
    "id": "previewReloadHard",
    "group": "Workspace",
-   "label": "Force Reload Browser Page",
+   "label": "Reload the browser page without its cache",
    "keys": [
     "Ctrl+Shift+R"
    ],
@@ -974,7 +974,7 @@
   {
    "id": "commentMode",
    "group": "Workspace",
-   "label": "Comment mode",
+   "label": "Toggle comment mode",
    "keys": [
     "Ctrl+Shift+."
    ],

@@ -38,7 +38,11 @@ if ! command -v haproxy >/dev/null; then
         dnf install -y -q haproxy
     fi
 fi
-haproxy -c -q -f "$stage"/haproxy.cfg
+if ! haproxy -c -q -f "$stage"/haproxy.cfg; then
+    echo "The box's haproxy refuses the public route's configuration; the old one stays." >&2
+    echo "The route needs HAProxy 2.2 or newer; the box has: $(haproxy -v 2>&1 | head -n 1)" >&2
+    exit 1
+fi
 if [ ! -d "$state/original" ]; then
     if grep -Fq "ragon-public-route" "$cfg" 2>/dev/null; then exit 1; fi
     saved=$(mktemp -d "$state/snapshot.XXXXXXXX")
