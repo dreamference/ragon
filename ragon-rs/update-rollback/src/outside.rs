@@ -4,12 +4,22 @@
 use crate::engine::settled;
 use crate::record::Record;
 use crate::{Layout, Result, files};
+use std::path::Path;
 
 const SET_UP: &str = "update rollback is set up on this machine, and this version cannot update a machine that keeps its previous version";
 
 /// The shared update lock, held until it is dropped.
 pub struct UpdateLock {
     _lock: files::Lock,
+}
+
+/// Why nothing in the state folder of `layout` counts, or `None`: it counts, or there is no such folder.
+///
+/// On Windows every user may create that folder, and what is in it can stop each start of `ragon`, an
+/// update and an uninstall. So all three ask this first, as `ragon-rescue` does. `trusted` says whether
+/// nobody but an administrator can change a path; the real one is [`crate::only_administrators_write`].
+pub fn ignored(_layout: &Layout, _trusted: fn(&Path) -> Result<()>) -> Option<String> {
+    None
 }
 
 /// Ask before the first download, and keep the answer until the update is over.

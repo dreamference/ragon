@@ -10,12 +10,12 @@ pub(crate) use unix::*;
 pub(crate) use windows::*;
 
 /// Nobody but an administrator can change `path` or put another folder in its place.
-pub(crate) fn only_administrators_write(itself: &Path) -> crate::Result<()> {
+pub fn only_administrators_write(itself: &Path) -> crate::Result<()> {
     for path in itself.ancestors() {
         let data = fs::symlink_metadata(path).map_err(|error| crate::files::at(path, error))?;
         if data.is_symlink() || !administrators_own(path, &data, path != itself).unwrap_or(false) {
             return Err(format!(
-                "{} can be changed without administrator rights, so ragon-rescue does not use it",
+                "{} can be changed without administrator rights, so Ragon does not use it",
                 path.display()
             ));
         }

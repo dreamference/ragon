@@ -773,8 +773,11 @@ pub(crate) fn installed_app(install_dir: &Path) -> Option<(PathBuf, AppRecord)> 
     Some((file, record))
 }
 
+/// The Homebrew formula writes this file beside the programs (scripts/publish_homebrew.sh).
+pub(crate) const HOMEBREW_MARKER: &str = ".ragon-homebrew-managed";
+
 fn ensure_self_update_allowed(install_dir: &Path) -> anyhow::Result<()> {
-    if install_dir.join(".ragon-homebrew-managed").is_file() {
+    if install_dir.join(HOMEBREW_MARKER).is_file() {
         bail!("Update this installation with brew upgrade dreamference/tap/ragon.");
     }
     Ok(())
@@ -838,7 +841,7 @@ impl ReleaseSource {
             extra_keys: Vec::new(),
             offer_prerelease: false,
             running: RAGON_VERSION,
-            here: Some(crate::update_rollback::here()?),
+            here: crate::update_rollback::here_for_update()?,
         })
     }
 }
