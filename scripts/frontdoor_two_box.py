@@ -649,9 +649,7 @@ SCENARIOS: Final[dict[str, Callable[[Suite], None]]] = {
     "node-takes-the-primary-only": Suite.node_takes_the_primary_only,
 }
 # What a scenario waits for (dreamference/ragon-tracker). Only `MissingError` counts as expected.
-OPEN_ISSUES: Final[dict[str, int]] = {
-    "node-takes-the-primary-only": 1118,
-}
+OPEN_ISSUES: Final[dict[str, int]] = {}
 
 
 def run_scenario(suite: Suite, name: str) -> dict[str, Any]:
