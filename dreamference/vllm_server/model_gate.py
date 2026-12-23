@@ -107,6 +107,12 @@ FRONT_DOOR_SOURCES: Final[tuple[Path, ...]] = (
 # What this start serves, for the report (`model_gate_report.SERVED_FILE`).
 SERVED_FILE: Final[str] = "served.json"
 
+# The gate's spans and their way to the writer (`[features] telemetry`), copied too.
+TELEMETRY_SOURCES: Final[tuple[Path, ...]] = (
+    Path(__file__).with_name("model_gate_trace.py"),
+    Path(__file__).parents[1] / "config" / "telemetry_producer.py",
+)
+CONTAINER_TELEMETRY_DIR: Final[str] = "/ragon-telemetry"
 # Claude's Messages API (`[features] claude_api`), the PDF reader it starts and the OpenAI routes'
 # gaps (`[features] openai_api_gaps`), copied too.
 CLAUDE_SOURCES: Final[tuple[Path, ...]] = tuple(
@@ -269,6 +275,7 @@ class ModelGate:
             *cls.runtime_mounts(),
             *cls.cloud_mounts(),
             *cls.desktop_mounts(),
+            *cls.telemetry_mounts(),
             "--entrypoint",
             "python3",
             docker_image,
@@ -371,6 +378,35 @@ class ModelGate:
         ]
 
     @classmethod
+    def telemetry_mounts(cls) -> list[str]:
+        """The telemetry writer's directory, read-only, while `[features] telemetry` is on.
+
+        The gate needs the socket in it, which a restarted writer makes anew, so a mount of the
+        socket alone would go stale. An empty folder covers the stored traces.
+
+        Returns:
+            list[str]: Volume and environment flags, or empty while telemetry is off.
+        """
+        from dreamference.config.setup_logging import telemetry_dir, telemetry_enabled
+
+        if not telemetry_enabled():
+            return []
+        host_dir = telemetry_dir()
+        try:
+            for folder in (host_dir, host_dir / "traces"):
+                folder.mkdir(parents=True, mode=PRIVATE_DIR_MODE, exist_ok=True)
+                if folder.is_symlink() or not folder.is_dir():
+                    return []
+        except OSError:
+            return []
+        mounted = f"{CONTAINER_TELEMETRY_DIR}/traces"
+        return [
+            *("-v", f"{host_dir}:{CONTAINER_TELEMETRY_DIR}:ro"),
+            *("--tmpfs", f"{mounted}:ro,size=4k"),
+            *("-e", f"RAGON_TELEMETRY_DIR={CONTAINER_TELEMETRY_DIR}"),
+        ]
+
+    @classmethod
     def start(cls, port: int, docker_image: str) -> bool:
         """Replaces the gate's container.
 
@@ -403,6 +439,7 @@ class ModelGate:
             *EXEC_REGISTRY_SOURCES,
             *CLAUDE_SOURCES,
             *REPORT_SOURCES,
+            *TELEMETRY_SOURCES,
         ):
             shutil.copyfile(source, GATE_DIR / source.name)
         cls.copy_front_door()
