@@ -1,4 +1,6 @@
-"""An operation on a selected member, driven on the Admin pages in a real browser: run, log, cancel (#255).
+"""A selected member, worked on from the Admin pages in a real browser.
+
+Covered: an operation's run, log and cancel (#255), quiet hours, a backup and a tag, the audit, the settings.
 
 Two nodes on this machine, each with its own home and this checkout's real `ragon-admin`. The primary
 serves the candidate's own `ragon web serve`. The member holds the primary's real Admin pin, so it
@@ -19,6 +21,7 @@ import shlex
 import subprocess
 import sys
 import time
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -31,6 +34,7 @@ from tests.test_admin_support_bundle_browser import pytestmark as linux_browser_
 pytestmark = linux_browser_marks
 
 DRIVER = Path(__file__).with_name("admin_member_job_driver.js")
+PAGES = Path(__file__).with_name("admin_member_pages_driver.js")
 MEMBER = "22222222-3333-4444-8555-666666666666"
 MEMBER_NAME = "Attic"
 PAIRING = "0123456789abcdef0123456789abcdef"  # the request both sides know the pairing by
@@ -71,6 +75,13 @@ from dreamference.node.node_admin_runtime import NodeAdminRuntime
 refused = NodeAdminRuntime.pairing_refusal(sys.stdin.read(), {member!r})
 assert refused is None, refused
 assert NodeAdminRuntime.follow_authorized_primary({primary!r}, {pairing!r})
+"""
+
+# A backup that really fails (nobody chose a destination), then the destination that makes the next one work.
+FAILED_BACKUP = """
+from dreamference.admin.backups import AdminBackups
+assert AdminBackups().run()["ok"] is False
+AdminBackups().set_destination("this-node", "a passphrase for the sample node")
 """
 
 
@@ -142,25 +153,31 @@ def _running(group: str) -> bool:
     return bool(seen.stdout.split())
 
 
-def test_an_operation_on_the_selected_member_is_run_read_and_cancelled_from_the_page(nodes):
+def _drive(nodes, driver: Path, **given: str) -> dict:
+    """Run a browser driver signed in as the admin, with the member as its node; what the page showed."""
     done = subprocess.run(
-        [NODE, str(DRIVER)],
-        env=dict(
-            os.environ,
-            BASE=nodes["base"],
-            USER="alice",
-            PASSWORD=PASSWORD,
-            MEMBER=MEMBER,
-            LOG=LOG,
-            NODE_PATH=str(Path(PLAYWRIGHT_DIR) / "node_modules"),
-        ),
+        [NODE, str(driver)],
+        env={
+            **os.environ,
+            "BASE": nodes["base"],
+            "USER": "alice",
+            "PASSWORD": PASSWORD,
+            "PRIMARY": PRIMARY,
+            "MEMBER": MEMBER,
+            "NODE_PATH": str(Path(PLAYWRIGHT_DIR) / "node_modules"),
+            **given,
+        },
         capture_output=True,
         text=True,
         timeout=240,
         check=False,
     )
     assert done.returncode == 0, done.stderr[-6000:]
-    seen = json.loads(done.stdout.strip().splitlines()[-1])
+    return json.loads(done.stdout.strip().splitlines()[-1])
+
+
+def test_an_operation_on_the_selected_member_is_run_read_and_cancelled_from_the_page(nodes):
+    seen = _drive(nodes, DRIVER, LOG=LOG)
     job = seen["job"]
 
     # The page ran it on the member, and the primary kept no job of its own.
@@ -186,3 +203,72 @@ def test_an_operation_on_the_selected_member_is_run_read_and_cancelled_from_the_
     assert not _running(group), "the cancelled job is still working"
     asked = (nodes["state"] / "ssh.log").read_text()
     assert "admin-job start\n" in asked and f"admin-job cancel {job}\n" in asked
+
+
+def _settings(home: Path) -> bytes | None:
+    """The node's settings file as it is on disk; None before the first setting is written."""
+    path = home / ".config" / "dreamference" / "config.toml"
+    return path.read_bytes() if path.exists() else None
+
+
+def test_quiet_hours_are_saved_and_cleared_on_the_selected_member(nodes):
+    primary = _settings(nodes["home"])
+
+    saved = _drive(nodes, PAGES, FLOW="energy", STEP="save")
+    assert saved["reloaded"] == ["22:00", "06:00"]
+    held = tomllib.loads(_settings(nodes["member"]).decode())
+    assert "22:00-06:00" in held["background"].values(), held
+
+    cleared = _drive(nodes, PAGES, FLOW="energy", STEP="clear")
+    assert cleared["reloaded"] == ["", ""]
+    assert b"22:00" not in _settings(nodes["member"])
+
+    assert _settings(nodes["home"]) == primary
+
+
+def test_a_backup_and_a_tag_go_to_the_selected_member(nodes):
+    _python(nodes["member"], FAILED_BACKUP)
+    kept = Path(".local") / "share" / "dreamference" / "backups"
+
+    seen = _drive(nodes, PAGES, FLOW="dashboard")
+
+    # The page named the member's failed backup, and it was gone once the member had made one.
+    assert len(seen["problems"]) == 1 and MEMBER_NAME in seen["problems"][0], seen
+    assert seen["backup"].startswith("ok") and seen["problemsAfter"] == 0, seen
+    assert len(list((nodes["member"] / kept).glob("*.bak"))) == 1
+    assert not list((nodes["home"] / kept).glob("*"))
+
+    assert seen["tags"] == {PRIMARY: [], MEMBER: ["attic-tag"]}
+    tags = nodes["home"] / ".local" / "state" / "dreamference" / "admin-fleet-tags.json"
+    assert json.loads(tags.read_text()) == {MEMBER: ["attic-tag"]}
+
+
+def test_the_audit_is_filtered_by_node_and_exported(nodes):
+    seen = _drive(nodes, PAGES, FLOW="audit")
+
+    assert len(seen["rows"]) == 1 and "quiet-hours.set" in seen["rows"][0], seen
+    results, period = seen["results"], seen["period"]
+    assert results["name"].startswith("admin-audit-") and results["name"].endswith(".jsonl")
+    assert [(line["node"], line["what"]) for line in results["lines"]] == [
+        (MEMBER, "quiet-hours.set")
+    ], results
+    # The period export leaves the filter out: both nodes' lines are in it.
+    done = {line["node"] for line in period["lines"] if line["what"] == "quiet-hours.set"}
+    assert done == {PRIMARY, MEMBER}, period
+
+
+def test_a_setting_is_changed_on_the_selected_member_and_a_refused_one_changes_nothing(nodes):
+    primary = _settings(nodes["home"])
+
+    saved = _drive(nodes, PAGES, FLOW="settings", STEP="save")
+    assert saved["reloaded"] == "5"
+    held = _settings(nodes["member"])
+    assert tomllib.loads(held.decode())["night"]["best_of"] == 5
+
+    refused = _drive(nodes, PAGES, FLOW="settings", STEP="refuse")
+    assert refused["outOfRangeCanBeSaved"] is False
+    assert refused["sent"] == 1, "the value never reached the node"
+    assert "could not be loaded or saved" in refused["refused"], refused
+    assert _settings(nodes["member"]) == held
+
+    assert _settings(nodes["home"]) == primary

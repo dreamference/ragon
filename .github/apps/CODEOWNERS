@@ -1283,6 +1283,7 @@
 /tests/admin_bundle_driver.js  @dreamference/quality
 /tests/test_admin_member_job_browser.py  @dreamference/quality
 /tests/admin_member_job_driver.js  @dreamference/quality
+/tests/admin_member_pages_driver.js  @dreamference/quality
 /tests/test_admin_developer_browser.py  @dreamference/quality
 /tests/admin_developer_driver.js  @dreamference/quality
 /tests/test_forge_signin_browser.py  @dreamference/quality
