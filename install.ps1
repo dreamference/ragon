@@ -629,11 +629,27 @@ function Invoke-NodeJoin([string]$Record, [string]$Ragon, [string]$Secret, $Cont
     if (& $Control.Paired) {
         Remove-Item -Force -LiteralPath $Joining -ErrorAction SilentlyContinue
         & $Control.Tell "This PC was added to the cluster."
+        if ("$Code" -notin @("", "0")) {
+            & $Control.Tell "The pairing is not complete yet: the primary sends the certificate within a day, or at once with ``ragon-admin node certificates --renew`` there."
+        }
         return "join"
     }
     & $Control.Tell "Until a primary's admin has approved this PC, it is not paired. To ask again: runas /user:$NodeJobAccount `"$Line`""
     & $Control.Tell "The primary needs node_pairing_v2 = true under [features] in its config.toml."
     return "join"
+}
+
+# Whether this PC follows a primary: whether one of these homes holds the key of the primary it was
+# paired with (ragon-rs/remote-node/src/primary_pin.rs). A key that may not be looked at is there all
+# the same: Windows says of a missing file that it is missing, also in a closed folder.
+function Test-NodePaired([string[]]$Homes) {
+    foreach ($Folder in $Homes) {
+        if (-not $Folder) { continue }
+        try { [IO.File]::GetAttributes((Join-Path $Folder ".config\dreamference\primary-jwt.pub.pem")) | Out-Null; return $true }
+        catch [UnauthorizedAccessException] { return $true }
+        catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] { }
+    }
+    return $false
 }
 
 # The answer, where the desktop app looks before it asks the same question at its first start.
@@ -889,7 +905,8 @@ function Get-NodeId($Paths) {
 
 # The placed ragon's server usage: --advertise (the node that advertises on the LAN also gets its
 # firewall rules from `server install`: Ragon-Node-<service>-TCP for the engine's port and
-# Ragon-Node-<service>-Web for the web UI's port 3100, Ragon-Node-<service>-mDNS for UDP 5353,
+# Ragon-Node-<service>-Web for the web UI's port 3100, Ragon-Node-<service>-mDNS for UDP 5353, and
+# Ragon-Node-<service>-Front and -Link for the ports ragon.exe holds once the node is paired,
 # program-scoped, Private and Domain only) and --jobs-dir (the service runs node jobs from that
 # queue; `ragon update` lists it before it moves the node on) are passed only when it names them.
 function Get-NodeServerUsage($Tools) {
@@ -1222,10 +1239,12 @@ function Uninstall-RagonNode($Paths, $Tools, $Hooks, [string]$SshdConfig, [bool]
         Invoke-NodeNative $Tools.Sc @("stop", $NodeServiceName) | Out-Null
         Start-Sleep -Seconds 2
         Invoke-NodeNative $Tools.Sc @("delete", $NodeServiceName) | Out-Null
-        # The supervisor's firewall rules, by their names (never the client's Ragon-mDNS-* rules).
-        & $Hooks.RemoveFirewall @("Ragon-Node-$NodeServiceName-mDNS", "Ragon-Node-$NodeServiceName-Web", "Ragon-Node-$NodeServiceName-TCP")
         & $Hooks.RevokeCounters $NodeServiceName
     }
+    # The supervisor's firewall rules, by their names (never the client's Ragon-mDNS-* rules), also
+    # after its own uninstall: the ragon.exe of a rolled back node knows only the rules of its version.
+    & $Hooks.RemoveFirewall @("Ragon-Node-$NodeServiceName-mDNS", "Ragon-Node-$NodeServiceName-Web", "Ragon-Node-$NodeServiceName-TCP",
+        "Ragon-Node-$NodeServiceName-Front", "Ragon-Node-$NodeServiceName-Link")
     $Removed += "service"
     Remove-NodeChoice $Choice
     if (-not $UsedConsent -and $SshdConfig -and (Test-Path $SshdConfig) -and ([IO.File]::ReadAllText($SshdConfig).Contains($NodeSshdBegin))) {
@@ -1672,13 +1691,16 @@ try {
                     $Login = New-Object Management.Automation.PSCredential ".\$Name", (ConvertTo-SecureString $Password -AsPlainText -Force)
                     Invoke-NodeWindow $Program $Words $Login
                 }
-                # The job account keeps the key of the primary it follows (ragon-rs/remote-node/src/primary_pin.rs).
+                # The service keeps the key of the primary in its state folder (ragon-rs/remote-node/src/
+                # node_account.rs). A node paired before it did has the key with the job account.
                 Paired = {
+                    $Homes = @($NodePaths.NodeState)
                     $User = Get-LocalUser -Name $NodeJobAccount -ErrorAction SilentlyContinue
-                    if (-not $User) { return $false }
-                    $Key = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$($User.SID.Value)"
-                    $Folder = (Get-ItemProperty -LiteralPath $Key -ErrorAction SilentlyContinue).ProfileImagePath
-                    [bool]$Folder -and (Test-Path -LiteralPath (Join-Path $Folder ".config\dreamference\primary-jwt.pub.pem"))
+                    if ($User) {
+                        $Key = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$($User.SID.Value)"
+                        $Homes += (Get-ItemProperty -LiteralPath $Key -ErrorAction SilentlyContinue).ProfileImagePath
+                    }
+                    Test-NodePaired $Homes
                 }
                 Start = { Start-Service -Name sshd }
                 Stop = { Stop-Service -Name sshd }

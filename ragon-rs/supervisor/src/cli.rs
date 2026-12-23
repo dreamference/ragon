@@ -974,10 +974,22 @@ fn wait_for(secs: u64, mut done: impl FnMut() -> bool) -> bool {
     }
 }
 
+/// Starts the installed Windows service, after `doors` ([`crate::firewall::apply_doors`]) made the
+/// rules of the ports a paired node holds where they are missing or changed. Every version's `ragon update`
+/// starts the new tree with this command, elevated, and an older one runs no other command of a
+/// tree without sidecars. A rule that cannot be made is said and stops no start.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn start_service(name: &str, doors: impl FnOnce(&str) -> Result<(), String>, start: impl FnOnce(&str) -> Result<(), String>) -> Result<(), String> {
+    if let Err(e) = doors(name) {
+        eprintln!("server start: the paired node's {e} (run `ragon server start` once as an administrator)");
+    }
+    start(name)
+}
+
 fn start(opts: &Options) -> i32 {
     if service_installed(opts) {
         #[cfg(windows)]
-        if let Err(e) = crate::windows_service::start(&opts.name) {
+        if let Err(e) = start_service(&opts.name, crate::firewall::apply_doors, |n| crate::windows_service::start(n).map_err(|e| e.to_string())) {
             eprintln!("server start: {e}");
             return 1;
         }
@@ -1132,9 +1144,11 @@ fn install(opts: &Options) -> i32 {
                 let _ = crate::windows_service::uninstall(&opts.name);
                 return 1;
             }
-            println!("firewall: {} (UDP 5353, ragon), {} (TCP {}, ragon web) and {} (TCP {}, the engine), Private and Domain only",
+            println!("firewall: {} (UDP 5353, ragon), {} (TCP {}, ragon web), {} (TCP {}, the engine), {} and {} (TCP {} and {}, ragon once paired), Private and Domain only",
                 crate::firewall::mdns_rule_name(&opts.name), crate::firewall::web_rule_name(&opts.name), crate::firewall::WEB_PORT,
-                crate::firewall::tcp_rule_name(&opts.name), opts.port);
+                crate::firewall::tcp_rule_name(&opts.name), opts.port,
+                crate::firewall::front_rule_name(&opts.name), crate::firewall::link_rule_name(&opts.name), opts.port,
+                crate::firewall::port_beside(opts.port, crate::firewall::LINK_PORT_OFFSET));
         }
         // The sidecars' LAN ports (a descriptor's `bind: lan`), for their own programs, Private and
         // Domain only (Q16). The service account cannot make rules, so they are made here; after a
@@ -1610,6 +1624,26 @@ mod tests {
 
     fn args(words: &[&str]) -> Vec<String> {
         words.iter().map(|w| w.to_string()).collect()
+    }
+
+    /// #1432: what every updater runs from the new tree, whatever sidecars that tree describes.
+    #[test]
+    fn a_start_makes_the_paired_nodes_rules_first_and_a_refused_rule_stops_no_start() {
+        for refused in [false, true] {
+            let calls = std::cell::RefCell::new(Vec::new());
+            let step = |what: &str, name: &str| calls.borrow_mut().push(format!("{what} {name}"));
+            let doors = |n: &str| {
+                step("doors", n);
+                if refused { Err("firewall rules: Access is denied.".to_string()) } else { Ok(()) }
+            };
+            start_service("ragon-node", doors, |n| {
+                step("start", n);
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(*calls.borrow(), ["doors ragon-node", "start ragon-node"]);
+        }
+        assert_eq!(start_service("n", |_| Ok(()), |_| Err("no such service".into())), Err("no such service".into()));
     }
 
     #[test]

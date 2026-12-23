@@ -4,10 +4,11 @@
 //! program that runs the mDNS responder (`ragon.exe`, whose `server run` registers the node), TCP
 //! for the web UI's port for the same program (`ragon web --lan`: a phone on the LAN), and TCP for
 //! the model server's port for the engine program, on the Private and Domain profiles
-//! only, so a node on a network marked Public is not reachable and is not heard. They are the
-//! supervisor's own, named `Ragon-Node-<service>-mDNS`, `Ragon-Node-<service>-Web` and
-//! `Ragon-Node-<service>-TCP`, so they
-//! never touch the installer's per-user client rules (`Ragon-mDNS-*`, install.ps1). The scripts
+//! only, so a node on a network marked Public is not reachable and is not heard. Once the node
+//! follows a primary, `ragon.exe` itself holds the model server's port and the link port beside it
+//! ([`LINK_PORT_OFFSET`]): two more rules, made with the others, since pairing has no
+//! administrator. They are the supervisor's own, named `Ragon-Node-<service>-mDNS`, `-Web`, `-TCP`,
+//! `-Front` and `-Link`, so they never touch the installer's per-user client rules (`Ragon-mDNS-*`, install.ps1). The scripts
 //! are plain text, built and tested everywhere; only [`apply`] and [`remove`] run PowerShell, and
 //! only on Windows. The launcher's `node_advertise_windows::firewall_rules` is the same list.
 
@@ -16,8 +17,16 @@ pub const MDNS_PORT: u16 = 5353;
 /// The port `ragon web` serves on (`ragon_web_server::server::DEFAULT_PORT`; the launcher's tests
 /// hold the two together).
 pub const WEB_PORT: u16 = 3100;
+/// The port on which a node lets its primary in is the model server's plus this
+/// (dreamference/config/ports.py).
+pub const LINK_PORT_OFFSET: u16 = 10_200;
 /// The profiles the rules apply to: never Public.
 pub const PROFILES: &[&str] = &["Private", "Domain"];
+
+/// The port `offset` above the model port, or below it where there is none above.
+pub fn port_beside(model: u16, offset: u16) -> u16 {
+    model.checked_add(offset).unwrap_or_else(|| model - offset)
+}
 
 /// A single-quoted PowerShell string.
 fn ps(text: &str) -> String {
@@ -47,24 +56,68 @@ pub fn web_rule_name(service: &str) -> String {
     format!("Ragon-Node-{service}-Web")
 }
 
-/// The script that (re)creates the three rules.
-pub fn install_script(service: &str, supervisor: &str, engine: &str, port: u16) -> String {
-    let rule = |name: String, display: String, proto: &str, local_port: u16, program: &str| {
-        format!(
-            "Get-NetFirewallRule -Name {n} -ErrorAction SilentlyContinue | Remove-NetFirewallRule; \
-             New-NetFirewallRule -Name {n} -DisplayName {d} -Direction Inbound -Action Allow -Protocol {proto} \
-             -LocalPort {local_port} -Program {p} -Profile {profiles} -ErrorAction Stop | Out-Null",
-            n = ps(&name),
-            d = ps(&display),
-            p = ps(program),
-            profiles = PROFILES.join(","),
-        )
-    };
+/// The model server's port, held by `ragon.exe` while the node follows a primary.
+pub fn front_rule_name(service: &str) -> String {
+    format!("Ragon-Node-{service}-Front")
+}
+
+/// The port that lets only the node's primary in.
+pub fn link_rule_name(service: &str) -> String {
+    format!("Ragon-Node-{service}-Link")
+}
+
+/// The commands that make one rule afresh. `local_port` and `program` are PowerShell expressions.
+fn rule(name: &str, display: &str, proto: &str, local_port: &str, program: &str) -> String {
     format!(
-        "$ErrorActionPreference = 'Stop'; {}; {}; {}",
+        "Get-NetFirewallRule -Name {n} -ErrorAction SilentlyContinue | Remove-NetFirewallRule; \
+         New-NetFirewallRule -Name {n} -DisplayName {d} -Direction Inbound -Action Allow -Protocol {proto} \
+         -LocalPort {local_port} -Program {program} -Profile {profiles} -ErrorAction Stop | Out-Null",
+        n = ps(name),
+        d = ps(display),
+        profiles = PROFILES.join(","),
+    )
+}
+
+/// The rules of the two ports that `ragon.exe` holds once the node follows a primary: Front, Link.
+fn door_rules(service: &str, model: &str, link: &str, program: &str) -> [String; 2] {
+    [
+        rule(&front_rule_name(service), &format!("Ragon node model port (paired, {service})"), "TCP", model, program),
+        rule(&link_rule_name(service), &format!("Ragon node link port (its primary only, {service})"), "TCP", link, program),
+    ]
+}
+
+/// The script that makes the two rules of [`door_rules`] on a node that was installed before they
+/// existed, from the port and the program of the rules it has. A node without those (it does not
+/// advertise) gets none. A rule that is there as the install makes it stays, so a node that has
+/// both needs no administrator; one that differs (`$made`; 3 is Domain and Private) is made again.
+pub fn door_script(service: &str) -> String {
+    let [front, link] = door_rules(service, "$port", "$link", "$exe");
+    format!(
+        "$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'; \
+         $engine = Get-NetFirewallRule -Name {} -ErrorAction SilentlyContinue; $ragon = Get-NetFirewallRule -Name {} -ErrorAction SilentlyContinue; \
+         if ($engine -and $ragon) {{ $port = [int]($engine | Get-NetFirewallPortFilter).LocalPort; $exe = ($ragon | Get-NetFirewallApplicationFilter).Program; \
+         $link = $port + {LINK_PORT_OFFSET}; if ($link -gt 65535) {{ $link = $port - {LINK_PORT_OFFSET} }}; \
+         $made = {{ param($n, $p) $r = Get-NetFirewallRule -Name $n -ErrorAction SilentlyContinue; if (-not $r) {{ return $false }}; $f = $r | Get-NetFirewallPortFilter; \
+         [string]$r.Direction -eq 'Inbound' -and [string]$r.Action -eq 'Allow' -and [string]$r.Enabled -eq 'True' -and [int]$r.Profile -eq 3 -and \
+         [string]$f.Protocol -eq 'TCP' -and [string]$f.LocalPort -eq [string]$p -and ($r | Get-NetFirewallApplicationFilter).Program -eq $exe }}; \
+         if (-not (& $made {} $port)) {{ {front} }}; if (-not (& $made {} $link)) {{ {link} }} }}; exit 0",
+        ps(&tcp_rule_name(service)),
+        ps(&mdns_rule_name(service)),
+        ps(&front_rule_name(service)),
+        ps(&link_rule_name(service)),
+    )
+}
+
+/// The script that (re)creates the five rules.
+pub fn install_script(service: &str, supervisor: &str, engine: &str, port: u16) -> String {
+    let link = port_beside(port, LINK_PORT_OFFSET).to_string();
+    let rule = |name: String, display: String, proto: &str, local_port: u16, program: &str| rule(&name, &display, proto, &local_port.to_string(), &ps(program));
+    format!(
+        "$ErrorActionPreference = 'Stop'; {}; {}; {}; {}",
         rule(mdns_rule_name(service), format!("Ragon node discovery (mDNS, {service})"), "UDP", MDNS_PORT, supervisor),
         rule(web_rule_name(service), format!("Ragon node web UI (TCP {WEB_PORT}, {service})"), "TCP", WEB_PORT, supervisor),
         rule(tcp_rule_name(service), format!("Ragon node model server (TCP {port}, {service})"), "TCP", port, engine),
+        door_rules(service, &port.to_string(), &link, &ps(supervisor)).join("; "),
     )
 }
 
@@ -74,11 +127,13 @@ pub fn install_script(service: &str, supervisor: &str, engine: &str, port: u16) 
 pub fn remove_script(service: &str) -> String {
     format!(
         "$ErrorActionPreference = 'Stop'; \
-         $found = @(Get-NetFirewallRule -Name {},{},{} -ErrorAction SilentlyContinue); \
+         $found = @(Get-NetFirewallRule -Name {},{},{},{},{} -ErrorAction SilentlyContinue); \
          if ($found.Count -gt 0) {{ $found | Remove-NetFirewallRule }}; {}; exit 0",
         ps(&mdns_rule_name(service)),
         ps(&web_rule_name(service)),
         ps(&tcp_rule_name(service)),
+        ps(&front_rule_name(service)),
+        ps(&link_rule_name(service)),
         remove_sidecar_rules(service)
     )
 }
@@ -231,6 +286,13 @@ pub fn apply(service: &str, supervisor: &str, engine: &str, port: u16) -> Result
     powershell(&install_script(service, supervisor, engine, port))
 }
 
+/// Makes the two rules that a node lacks or that somebody changed (administrator; none needed when
+/// it has them).
+#[cfg(windows)]
+pub fn apply_doors(service: &str) -> Result<(), String> {
+    powershell(&door_script(service))
+}
+
 /// Removes the rules (administrator).
 #[cfg(windows)]
 pub fn remove(service: &str) -> Result<(), String> {
@@ -255,6 +317,36 @@ mod tests {
         }
         assert_eq!(ps(""), "''");
         assert_eq!(ps("plain"), "'plain'");
+    }
+
+    #[test]
+    fn ragon_itself_may_hold_the_model_port_and_the_link_port() {
+        let ragon = r"C:\Ragon\ragon.exe";
+        let s = install_script("ragon-node", ragon, r"C:\Ragon\ragon-serve.exe", 8000);
+        for (name, port) in [("Front", 8000), ("Link", 18200)] {
+            let made = s.split("; ").find(|part| part.starts_with(&format!("New-NetFirewallRule -Name 'Ragon-Node-ragon-node-{name}'"))).unwrap();
+            assert!(made.contains(&format!("-Direction Inbound -Action Allow -Protocol TCP -LocalPort {port} -Program '{ragon}' -Profile Private,Domain ")), "{made}");
+            assert!(remove_script("ragon-node").contains(&format!("'Ragon-Node-ragon-node-{name}'")));
+        }
+        assert!(install_script("n", ragon, ragon, 60_000).contains("-LocalPort 49800 "), "no port above 65535");
+    }
+
+    #[test]
+    fn a_node_from_before_the_link_port_gets_its_rules_from_those_it_has() {
+        let s = door_script("ragon-node");
+        assert!(s.contains("if ($engine -and $ragon) {"), "a node that does not advertise gets none");
+        // #1481: a rule that is there is kept only when it is the one the install makes.
+        for (kind, port) in [("Front", "$port"), ("Link", "$link")] {
+            assert!(s.contains(&format!("if (-not (& $made 'Ragon-Node-ragon-node-{kind}' {port})) {{ ")), "{kind}: {s}");
+        }
+        for part in ["Direction -eq 'Inbound'", "Action -eq 'Allow'", "Enabled -eq 'True'", "Profile -eq 3", "Protocol -eq 'TCP'", "LocalPort -eq [string]$p", "Program -eq $exe"] {
+            assert!(s.contains(part), "{part}: {s}");
+        }
+        assert!(s.contains("-Name 'Ragon-Node-ragon-node-Link'") && s.contains("-LocalPort $link -Program $exe -Profile Private,Domain "));
+        assert!(s.contains("-Name 'Ragon-Node-ragon-node-Front'") && s.contains("-LocalPort $port -Program $exe -Profile Private,Domain "));
+        for kept in ["mDNS", "TCP", "Web"] {
+            assert!(!s.contains(&format!("New-NetFirewallRule -Name 'Ragon-Node-ragon-node-{kept}'")));
+        }
     }
 
     #[test]
@@ -337,6 +429,53 @@ mod tests {
     #[test]
     fn removing_rules_that_are_not_there_succeeds() {
         assert_eq!(remove("ragon-test-no-such-service-7c1e"), Ok(()));
+    }
+
+    /// The script in the real PowerShell, with stand-ins for the firewall's own commands (they change
+    /// nothing on this machine): the rules it makes, by the rules a node has.
+    #[cfg(windows)]
+    #[test]
+    fn an_earlier_nodes_rules_bring_the_two_it_lacks() {
+        // `has`: the rules there are, as the install makes them; `change`: what somebody did to one.
+        let made = |has: &[&str], change: &str| -> String {
+            let has: Vec<String> = has.iter().map(|kind| ps(&format!("Ragon-Node-n-{kind}"))).collect();
+            let script = format!(
+                "$ports = @{{ TCP = '8000'; mDNS = '5353'; Web = '3100'; Front = '8000'; Link = '18200' }}; $rules = @{{}}; \
+                 foreach ($n in @({})) {{ $kind = $n -replace '^.*-'; $rules[$n] = [pscustomobject]@{{ Name = $n; Direction = 'Inbound'; Action = 'Allow'; \
+                 Enabled = 'True'; Profile = 3; Protocol = 'TCP'; Port = $ports[$kind]; Program = 'C:\\R\\ragon.exe' }} }}; \
+                 $front = $rules['Ragon-Node-n-Front']; $link = $rules['Ragon-Node-n-Link']; {change}; \
+                 function Get-NetFirewallRule {{ [CmdletBinding()] param([string[]]$Name) foreach ($n in $Name) {{ if ($rules[$n]) {{ $rules[$n] }} else {{ Write-Error 'no such rule' }} }} }}; \
+                 function Get-NetFirewallPortFilter {{ process {{ [pscustomobject]@{{ LocalPort = $_.Port; Protocol = $_.Protocol }} }} }}; \
+                 function Get-NetFirewallApplicationFilter {{ process {{ [pscustomobject]@{{ Program = $_.Program }} }} }}; \
+                 function Remove-NetFirewallRule {{ process {{ [Console]::Out.WriteLine('gone ' + $_.Name) }} }}; \
+                 function New-NetFirewallRule {{ [CmdletBinding()] param($Name, $DisplayName, $Direction, $Action, $Protocol, $LocalPort, $Program, $Profile) \
+                 [Console]::Out.WriteLine(($Name, $Direction, $Action, $Protocol, $LocalPort, $Program, ($Profile -join ',')) -join ' ') }}; {}",
+                has.join(","),
+                door_script("n")
+            );
+            let out = std::process::Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-Command", &script]).output().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8_lossy(&out.stdout).replace('\r', "")
+        };
+        let front = "Ragon-Node-n-Front Inbound Allow TCP 8000 C:\\R\\ragon.exe Private,Domain\n";
+        let link = "Ragon-Node-n-Link Inbound Allow TCP 18200 C:\\R\\ragon.exe Private,Domain\n";
+        assert_eq!(made(&["TCP", "mDNS", "Web"], ""), format!("{front}{link}"));
+        assert_eq!(made(&["TCP", "mDNS", "Front"], ""), link);
+        assert_eq!(made(&[], ""), "", "a node that does not advertise");
+        let all = ["TCP", "mDNS", "Web", "Front", "Link"];
+        assert_eq!(made(&all, ""), "", "nothing to do, so no administrator is needed");
+        for (what, value) in [
+            ("Port", "'18201'"),
+            ("Protocol", "'UDP'"),
+            ("Direction", "'Outbound'"),
+            ("Action", "'Block'"),
+            ("Enabled", "'False'"),
+            ("Profile", "4"),
+            ("Program", "'C:\\old\\ragon.exe'"),
+        ] {
+            assert_eq!(made(&all, &format!("$link.{what} = {value}")), format!("gone Ragon-Node-n-Link\n{link}"), "Link's {what} is {value}");
+            assert_eq!(made(&all, &format!("$front.{what} = {value}")), format!("gone Ragon-Node-n-Front\n{front}"), "Front's {what} is {value}");
+        }
     }
 
     /// Elevated (a box proof): a rule that cannot be made (here a second rule of the same name, which
