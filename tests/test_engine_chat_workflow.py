@@ -139,6 +139,7 @@ def engine_with(folder: Path, contract: str) -> str:
         (folder / f"tests/server/{name}.py").write_text(contract)
     # As in the engine: pytest then names a contract's file from this folder, not from the engine's root.
     (folder / "tests/server/pytest.ini").write_text("[pytest]\npython_files = test_*.py\n")
+    (folder / ".gitignore").write_text("__pycache__/\n")
     git(folder, "init", "-q")
     git(folder, "add", ".")
     git(folder, "commit", "-qm", "fixture")
@@ -379,7 +380,7 @@ UNTRUE: dict[str, tuple[bytes, str]] = {
         "not a CTest report: it starts with testsuites",
     ),
     "another root with the rows": (
-        report(PASSES).replace(b"testsuite>", b"results>"),
+        report(PASSES).replace(b"testsuite", b"results"),
         "not a CTest report: it starts with results",
     ),
     "two suites side by side": (report(PASSES) + FAILED_AGAIN, "results.xml cannot be read"),
