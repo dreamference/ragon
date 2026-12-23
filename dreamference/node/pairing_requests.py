@@ -374,7 +374,10 @@ class PairingRequests:
         # Signed only now that membership is confirmed. Without one the node is still paired, and
         # the primary's daily renewal gives it one.
         signed = NodeCertificate.answer_request(row["node_id"], fields.get(CERTIFICATE_REQUEST))
-        return status, {"status": PAIRING_COMPLETED, "id": row["id"], **signed}
+        # Asked again for its answer: the node shows the person who pairs that nothing renews.
+        warning = NodeCertificate.prepare()
+        answer = {"status": PAIRING_COMPLETED, "id": row["id"], **signed}
+        return status, {**answer, "warning": warning} if warning else answer
 
     def _complete_verified_request(
         self, fields: Mapping[str, object], row: sqlite3.Row, record: dict[str, Any], host_key: str

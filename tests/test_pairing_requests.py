@@ -773,7 +773,41 @@ def test_completion_brings_the_certificate_only_once_membership_is_confirmed(
         )
         assert sent == pending
     assert installed == [("a certificate", "a trust")]
-    assert renewals == [False]
+    # Before the membership, and again for what the answer has to say.
+    assert renewals == [False, True]
+
+
+@pytest.mark.parametrize("fault", ["renewal-not-started", "node-cannot-write"])
+def test_completion_stands_when_a_certificate_step_fails(
+    completion_pair, monkeypatch, caplog, fault
+):
+    pair = completion_pair
+    _approve(pair)
+    sent = []
+
+    def post(path, fields):
+        sent.append(dict(fields))
+        with _node_home(monkeypatch, pair.primary_home):
+            return _request(pair.service, path, dict(fields))
+
+    monkeypatch.setattr(NodePairing, "verify_approved_peer", lambda *_: True)
+    monkeypatch.setattr(NodeCertificate, "answer_request", lambda *_: {})
+    monkeypatch.setattr(NodeServe, "admin_executable", lambda: "/opt/ragon/bin/ragon-admin")
+    if fault == "renewal-not-started":
+        monkeypatch.setattr(ClusterCertificateTimer, "install", classmethod(lambda cls: False))
+    else:
+
+        def refused(cls):
+            raise PermissionError("cluster-tls is not writable")
+
+        monkeypatch.setattr(NodeCertificateReceiver, "request", classmethod(refused))
+    with _node_home(monkeypatch, pair.secondary_home):
+        assert _complete_fixture_pair(pair, PairingCompletion(pair.primary_id, post))
+    if fault == "renewal-not-started":
+        assert "daily renewal of the certificates is not running" in caplog.text
+    else:
+        assert "certificate_request" not in sent[-1]
+        assert "cluster-tls is not writable" in caplog.text
 
 
 @pytest.mark.parametrize("refusal", ["bad-request", "expired-during-probe", "expired-on-resume"])
