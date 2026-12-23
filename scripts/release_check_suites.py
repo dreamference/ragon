@@ -79,6 +79,12 @@ SUITES: tuple[Suite, ...] = (
         needs=("RAGON_E2E_RAGON", "RAGON_E2E_PLAYWRIGHT_DIR"),
         sets={"RAGON_KEYCLOAK_CONTAINER_TESTS": "1", "RAGON_E2E_REQUIRE": "1"},
     ),
+    Suite(
+        "admin-support-bundle",
+        ("tests/test_admin_support_bundle_browser.py",),
+        needs=("RAGON_E2E_RAGON", "RAGON_E2E_PLAYWRIGHT_DIR"),
+        sets={"RAGON_E2E_REQUIRE": "1"},
+    ),
     Suite("forge-private", ("tests/test_forge_private.py",), sets={"RAGON_FORGE_CONTAINER_TESTS": "1"}),
     Suite(
         "refine-exec",
@@ -109,6 +115,12 @@ SUITES: tuple[Suite, ...] = (
         "node-slash",
         ("tests/test_ragon_node_slash.py",),
         needs=("RAGON_E2E_RAGON",),
+        sets={"RAGON_E2E_REQUIRE": "1"},
+    ),
+    Suite(
+        "admin-pages",
+        ("tests/test_admin_pages_browser.py",),
+        needs=("RAGON_E2E_RAGON", "RAGON_E2E_PLAYWRIGHT_DIR"),
         sets={"RAGON_E2E_REQUIRE": "1"},
     ),
     Suite("windows-installer", ("tests/test_windows_installer.py",), needs=("RAGON_TEST_MAKENSIS",)),

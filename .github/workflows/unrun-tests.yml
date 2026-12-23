@@ -72,7 +72,7 @@ jobs:
       - name: b-file-05 docs commands run on the built ragon
         continue-on-error: true
         run: |
-          RAGON_LAUNCHER_UNDER_TEST="$RAGON_BIN" RAGON_DOCS_BIN="$RAGON_DIR/ragon-docs" python -m pytest tests/test_docs_commands_run.py -q -rs
+          RAGON_LAUNCHER_UNDER_TEST="$RAGON_BIN" RAGON_DOCS_BIN="$RAGON_DIR/ragon-docs" RAGON_RELEASE_GATE=1 python -m pytest tests/test_docs_commands_run.py -q -rs
       # b-auto-02, tracker #43: an automation run through the real app-server.
       - name: b-auto-02 automation run through the real app-server (tracker 43)
         continue-on-error: true
@@ -168,7 +168,7 @@ jobs:
         continue-on-error: true
         run: npm test
 
-  # b-ide-03 (no issue yet): the JetBrains plugin core.
+  # b-ide-03 (tracker 153): the JetBrains plugin core. jetbrains-core.yml runs it on the pull requests that touch it.
   ide-jetbrains:
     name: JetBrains plugin core tests (non-blocking)
     runs-on: ubuntu-latest

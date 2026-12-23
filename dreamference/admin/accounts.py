@@ -30,7 +30,7 @@ from dreamference.accounts.accounts_store import (
     AccountsStore,
 )
 from dreamference.accounts.accounts_unlocks import AccountsUnlocks
-from dreamference.accounts.groups import AccountsGroups
+from dreamference.accounts.groups import GROUPS_FILE, AccountsGroups
 from dreamference.accounts.invites import KIND_INVITE, AccountsInvites, Sender
 from dreamference.accounts.lifecycle import AccountLifecycle
 from dreamference.node.node_settings import NodeSettings
@@ -75,7 +75,6 @@ TOKENS_FIELD: Final[str] = "tokensPerDay"
 OWNER_ACTOR_ID: Final[str] = "owner"
 KEY_STATUS_ACTIVE: Final[str] = "active"
 KEY_STATUS_REVOKED: Final[str] = "revoked"
-GROUPS_FILE: Final[str] = "groups.json"
 _PICK_SAFE: Final[re.Pattern[str]] = re.compile(r"^[^\x00-\x1f\x7f-\x9f/\\]{1,256}$")
 _DURATION: Final[re.Pattern[str]] = re.compile(r"^([1-9][0-9]{0,5})([smhd])$")
 _KEY_SELECTOR: Final[re.Pattern[str]] = re.compile(r"^([0-9a-f]{32}):([0-9a-f]{32})$")

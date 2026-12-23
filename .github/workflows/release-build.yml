@@ -45,10 +45,18 @@ on:
         description: "After the Linux ragon build, run scripts/qa/post_build_no_codex_signin.sh on the built binary (tracker a-airgap-05); off by default, so the release pipeline is unchanged"
         type: boolean
         default: false
+      check_airgapped_sandbox_network:
+        description: "After the Linux ragon build, run scripts/qa/post_build_airgapped_sandbox_network.sh on the built binary (tracker #106, a-airgap-02); off by default, so the release pipeline is unchanged"
+        type: boolean
+        default: false
       build_ragon:
         description: "Build the ragon binaries that `ragon update` installs"
         type: boolean
         default: true
+      check_sandbox_host_sockets:
+        description: "After the Linux ragon build, run scripts/qa/post_build_sandbox_host_sockets.sh on the built binary (tracker #107, a-airgap-03); off by default, so the release pipeline is unchanged"
+        type: boolean
+        default: false
       ragon_runner:
         description: "Runner for the ragon build; its architecture names the assets"
         type: string
@@ -446,10 +454,11 @@ jobs:
           # night-shift-real.e2e.ts skips without both, and the guard below refuses that skip.
           export RAGON_E2E_NIGHT_LAUNCHER="$PWD/resources/ragon"
           export RAGON_E2E_NIGHT_ADMIN="$RUNNER_TEMP/night-admin/bin/ragon-admin"
-          xvfb-run -a npm run e2e 2>&1 | tee e2e.log
-          # A skipped spec guards nothing. Only the fixture-bound specs may skip here: they need
-          # the release gate's own inputs (RAGON_GATE_E7_DIR, RAGON_E2E_NODE), which this job lacks.
-          if grep -E '^ +- +[0-9]+ ' e2e.log | grep -vE 'gate-signin|node-pieces|node-chat|admin-entry|web-signin|gate-forge|admin-style-shots'; then echo "playwright skipped specs that must run"; exit 1; fi
+          # E7 runs separately below with its own packaged app and accounts fixture.
+          xvfb-run -a npm run e2e -- --grep-invert 'gate-signin\.e2e\.ts' 2>&1 | tee e2e.log
+          # A skipped spec guards nothing. The remaining fixture-bound specs need their own gate
+          # inputs (such as RAGON_E2E_NODE), which this run does not supply.
+          if grep -E '^ +- +[0-9]+ ' e2e.log | grep -vE 'node-pieces|node-chat|admin-entry|web-signin|gate-forge|admin-style-shots'; then echo "playwright skipped specs that must run"; exit 1; fi
       # Tracker #996: an SSH project on a host with an installed `ragon`, over a real sshd. The step above
       # installed bubblewrap and its AppArmor profile; a missing input or a skip fails.
       - name: SSH project against the bundled ragon
@@ -468,6 +477,8 @@ jobs:
           app_dir=$(ls -d out/Ragon-linux-* | head -1)
           test -x "$app_dir/Ragon" && test -x "$app_dir/resources/ragon" || { echo "no packaged app with a bundled ragon in out/"; exit 1; }
           "$app_dir/install-sandbox-profile.sh"
+          # real-app-desk opens a Word file: the app converts it with LibreOffice.
+          sudo apt-get install -y --no-install-recommends libreoffice-writer
           RAGON_REAL_E2E=1 xvfb-run -a npx playwright test -c e2e/playwright.config.ts 'real-(?!gate-approval\.).*\.e2e\.ts$' 2>&1 | tee e2e-real.log
           # The approval specs have their own step and count, below.
           # Every other spec of the real-*.e2e.ts files ran: a skip or a missing spec is a spec that guarded nothing.
@@ -507,12 +518,24 @@ jobs:
           RAGON_MCP_SIGNIN_E2E=1 RAGON_GATE_APP="$app" xvfb-run -a npx playwright test -c e2e/playwright.config.ts 2>&1 | tee e2e-real-mcp.log
           grep -Eq '^ +3 passed' e2e-real-mcp.log || { echo "the packaged MCP sign-in specs did not all pass"; exit 1; }
           if grep -Eq '^ +[0-9]+ (skipped|failed)' e2e-real-mcp.log; then echo "packaged MCP sign-in specs skipped or failed"; exit 1; fi
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - name: Packaged desktop sign-in
+        timeout-minutes: 10
+        run: |
+          python -m pip install --no-deps -e .
+          python -m pip install 'argon2-cffi>=23.1.0' 'cryptography>=42.0'
+          app="desktop/electron/out/Ragon-linux-$(node -p process.arch)/Ragon"
+          python scripts/desktop_signin_release_check.py --app "$app" --version "$RAGON_VERSION"
       - name: Admin and Ask browser suites
         working-directory: desktop/ui
         run: |
           (cd ../electron && npx playwright install --with-deps chromium)
           export CHROMIUM_EXECUTABLE="$(cd ../electron && node -e 'console.log(require("playwright").chromium.executablePath())')"
-          node --test src/admin/hosts.e2e.mjs src/admin/locale.e2e.mjs src/admin/ask/ask.e2e.mjs
+          # kvPool.e2e.mjs (tracker 706) runs each node's real admin runner, which needs the package.
+          python3 -m pip install -e "$GITHUB_WORKSPACE"
+          node --test src/admin/hosts.e2e.mjs src/admin/locale.e2e.mjs src/admin/ask/ask.e2e.mjs src/admin/kvPool.e2e.mjs
       # The fresh-machine check of the app install: install the .deb with apt so its Depends and
       # linux/postinst run (/usr/bin/ragon-app and /etc/apparmor.d/ragon), enforce AppArmor's
       # unprivileged-userns restriction when the runner kernel supports it, and verify both the
@@ -563,6 +586,39 @@ jobs:
       - name: Installed app renders its composer over CDP inside the sandbox
         run: |
           python3 scripts/ci/linux_deb_app_smoke.py --require-apparmor /usr/bin/ragon-app
+      # b-desktop-11: the packaged app, started the way a user starts it, never reaches off the
+      # machine (no crash reporting, update check or telemetry). `audit egress --app` traces it under
+      # strace on a virtual display against the stand-in model server and must find zero
+      # non-loopback connects; the second run configures the packaged app's preview tab to fetch an
+      # external URL and checks that the audit fails specifically on that app-originated destination.
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - name: The packaged app never calls the internet
+        env:
+          # The runner may restrict user namespaces, which Chromium's sandbox needs.
+          ELECTRON_DISABLE_SANDBOX: "1"
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap strace xvfb xauth
+          pip install -e .
+          deb=$(ls desktop/electron/out/make/deb/*/*.deb | head -1)
+          fresh=$(mktemp -d "${RUNNER_TEMP:?}/app-egress.XXXXXXXX")
+          trap 'rm -rf -- "$fresh"' EXIT
+          dpkg-deb -x "$deb" "$fresh"
+          app="$fresh/usr/lib/ragon/Ragon"
+          ragon="$fresh/usr/lib/ragon/resources/ragon"
+          # Keep the runner's LAN, display sockets and user services outside both traces.
+          # strace still records failed connection attempts inside the namespace.
+          bwrap --die-with-parent --unshare-net --unshare-ipc --bind / / --dev /dev \
+            --proc /proc --tmpfs /tmp --tmpfs /run --ro-bind "$fresh" "$fresh" \
+            --unsetenv DBUS_SESSION_BUS_ADDRESS --unsetenv XDG_RUNTIME_DIR \
+            -- bash -e -c '
+              app=$1
+              ragon=$2
+              xvfb-run -a python .github/scripts/app_egress_ci.py clean "$app" "$ragon"
+              xvfb-run -a python .github/scripts/app_egress_ci.py fetch "$app" "$ragon"
+            ' app-egress "$app" "$ragon"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: desktop-bundles-${{ matrix.arch }}
@@ -580,6 +636,8 @@ jobs:
     needs: [test, messengers-e2e]
     if: ${{ inputs.build_ragon && !failure() && !cancelled() }}
     runs-on: ${{ inputs.ragon_runner }}
+    outputs:
+      artifact_id: ${{ steps.binaries.outputs.artifact-id }}
     env:
       # Compiled into the launcher, so `ragon update` can tell whether a newer release exists.
       RAGON_VERSION: ${{ inputs.version }}
@@ -649,6 +707,13 @@ jobs:
           test -x "$RAGON_E2E_RAGON"
           python -m pytest -q tests/test_sync_cli_lifecycle.py
           ragon-admin audit egress --sync
+      - name: Test the Admin UI contract against the built ragon
+        env:
+          RAGON_RELEASE_GATE: "1"
+        run: |
+          export RAGON_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
+          test -x "$RAGON_BIN"
+          python -m pytest -q tests/test_admin_ui_contract.py
       # The compaction audit reads what the built `ragon ledger` hook writes. The `test` job has no
       # binary and skips this file, so it runs here, where the gate turns a skip into a failure.
       - name: Check the compaction audit reads the built ledger hook
@@ -755,12 +820,25 @@ jobs:
       # stand-ins for signal-cli, `ragon web`, the Bot API and the homeserver run on loopback.
       - name: Test every ragon-rs crate
         run: |
+          # The node reads the images people send a bridge with Tesseract (ragon-rs/web/src/ocr.rs).
+          sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng
           cd "$HOME/.cache/dreamference/ragon-codex/src/codex-rs"
           RAGON_TEST_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')" \
           CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target" \
           CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \
             ~/.cargo/bin/cargo test --release \
             -p ragon-launcher -p ragon-test-home-macros -p ragon-web-server -p ragon-advise -p ragon-apps -p ragon-browser -p ragon-chat -p ragon-delegate -p ragon-digest -p ragon-log -p ragon-loop-guard -p ragon-masking -p ragon-model-transfer -p ragon-monitor -p ragon-node-locator -p ragon-node-monitor -p ragon-node-package -p ragon-remote-node -p ragon-signal -p ragon-skills -p ragon-supervisor -p ragon-sync -p ragon-tools
+      # Tracker #992: without Tesseract this test returns ok having read nothing; the release gate turns
+      # that into a failure, and a filter that matches no test fails on the count.
+      - name: Messenger images are read with the real Tesseract
+        run: |
+          set -o pipefail
+          cd "$HOME/.cache/dreamference/ragon-codex/src/codex-rs"
+          RAGON_RELEASE_GATE=1 CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target" \
+          CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \
+            ~/.cargo/bin/cargo test --release -p ragon-chat --test link \
+            node_attachment_reads_an_uploaded_png_with_tesseract -- --exact --nocapture 2>&1 | tee "$RUNNER_TEMP/node-ocr.log"
+          grep -q '^test result: ok\. 1 passed;' "$RUNNER_TEMP/node-ocr.log" || { echo "::error::the OCR test did not run"; exit 1; }
       - name: Test the automations CLI against the real implementation
         run: AGREED_INTERFACE=ragon-rs-automations@1 AGREED_INTERFACE_IMPL=real sh ragon-rs/automations-cli/test.sh --release
       # Tracker #159: Telegram and Signal answer a real app-server's command approvals. Where no ragon was
@@ -826,6 +904,19 @@ jobs:
           pip install -e ".[dev]" pytest
           export RAGON_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
           python -m pytest tests/test_loop_guard_binary.py -q -rs
+      # Workspace-write sandbox enforcement on Linux (#288): writes outside the workspace and reads
+      # of protected paths are refused by the built ragon, and danger-full-access fails the check.
+      - name: Workspace-write sandbox against the built ragon
+        run: |
+          command -v bwrap >/dev/null || sudo apt-get install -y --no-install-recommends bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          export RAGON_SANDBOX_TEST="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
+          test -x "$RAGON_SANDBOX_TEST"
+          cd "$HOME/.cache/dreamference/ragon-codex/src/codex-rs"
+          RAGON_RELEASE_GATE=1 \
+          CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target" \
+          CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \
+            ~/.cargo/bin/cargo test --release -p ragon-launcher --test sandbox_workspace_write -- --nocapture
       # The four leaf crates no workspace member depends on: they inherit the Codex workspace's
       # package settings, so they build only as members of it. The build and the steps above are
       # done, so this step lists them as members of the export's workspace (the lockfile may gain
@@ -841,7 +932,7 @@ jobs:
         run: |
           launcher="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
           RAGON_LAUNCHER_UNDER_TEST="$launcher" RAGON_DOCS_BIN="$(dirname "$launcher")/ragon-docs" \
-            python -m pytest -q tests/test_docs_commands_run.py
+            RAGON_RELEASE_GATE=1 python -m pytest -q tests/test_docs_commands_run.py
       # The sign-in and Account pages in a real Chromium against a real `ragon web` and the real
       # accounts service (ragon-rs/web/tests/browser_e2e.rs, #[ignore]d in a plain cargo test, so
       # asked for here with --ignored; a missing browser or module fails it, never skips it), and the
@@ -860,7 +951,7 @@ jobs:
           RAGON_WEB_UI_DIST="$GITHUB_WORKSPACE/desktop/ui/dist" \
           CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target" \
           CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \
-            ~/.cargo/bin/cargo test --release -p ragon-web-server --test browser_e2e --test public_browser -- --ignored --nocapture
+            ~/.cargo/bin/cargo test --release -p ragon-web-server --test browser_e2e --test public_browser --test admin_emergency -- --ignored --nocapture
       # Use the same candidate and Chromium as the page tests, with a disposable identity provider.
       - name: Test company sign-in with Keycloak
         env:
@@ -903,6 +994,27 @@ jobs:
           export PATH="$HOME/.cargo/bin:$PATH"
           bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
           bash scripts/qa/post_build_no_codex_signin.sh "$bin/ragon"
+      # Off unless the caller sets check_airgapped_sandbox_network: a sandboxed command on the built
+      # ragon connects to a disposable loopback TCP listener at /airgapped off, is refused inside an
+      # unshared network namespace at /airgapped on, and fails when net unsharing is dropped.
+      - name: Check /airgapped on cuts network in the Linux sandbox
+        if: ${{ inputs.check_airgapped_sandbox_network }}
+        run: |
+          command -v bwrap >/dev/null || sudo apt-get install -y --no-install-recommends bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          export PATH="$HOME/.cargo/bin:$PATH"
+          bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
+          bash scripts/qa/post_build_airgapped_sandbox_network.sh "$bin/ragon"
+      # Off unless the caller sets check_sandbox_host_sockets: a sandboxed command on the built ragon
+      # connects to disposable host control sockets at /airgapped off and is refused at /airgapped on.
+      - name: Check /airgapped on masks host control sockets in the sandbox
+        if: ${{ inputs.check_sandbox_host_sockets }}
+        run: |
+          command -v bwrap >/dev/null || { sudo apt-get update -q && sudo apt-get install -y --no-install-recommends bubblewrap; }
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          python -m pip install pytest PyYAML
+          bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
+          PYTHON=python bash scripts/qa/post_build_sandbox_host_sockets.sh "$bin/ragon"
 
       # The shipped web pages in a real Chromium against the real router and accounts service
       # (ragon-rs/web/tests/browser_real.rs). Gated by RAGON_BROWSER_TESTS, which is set here and
@@ -984,10 +1096,18 @@ jobs:
           path: ${{ runner.temp }}/plugin-egress/plugins-mirror-egress.txt
           if-no-files-found: error
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        id: binaries
         with:
           name: ragon-binaries
           path: dist/*
           if-no-files-found: error
+
+  web-account-e2e:
+    needs: [ragon]
+    uses: ./.github/workflows/web-account-e2e.yml
+    with:
+      runner: ${{ inputs.ragon_runner }}
+      artifact_id: ${{ needs.ragon.outputs.artifact_id }}
 
   # The editor extension (specs/DREAMFERENCE_RAGON_IDE_EXTENSION.md, row I11): one platform-neutral
   # .vsix with this release's version, built and gated by the same workflow CI runs on the

@@ -64,6 +64,7 @@ import * as mcpb from "./mcpb";
 import { Nodes, statusText } from "./nodes";
 import { RemoteAwake, watchExternalPower } from "./remote-awake";
 import { SshConnections } from "./ssh-connections";
+import { createCloudTask, listCloudEnvironments, readCloudTask } from "./cloud-tasks";
 import { docsAdd, docsReindex, docsRemove, docsStatus, locate, syncKnowledge } from "./docs";
 import { Tasks } from "./tasks";
 import { WindowHub, type WindowKind } from "./windows";
@@ -623,9 +624,9 @@ export async function main(options: MainOptions): Promise<void> {
       const sites = (typeof stored.previewSites === "object" && stored.previewSites !== null && !Array.isArray(stored.previewSites) ? stored.previewSites : {}) as Record<string, SiteChoice>;
       return { sites, devTools: stored.previewDevTools === true };
     },
-    async (thread) => {
+    async (thread, cwd) => {
       const ragon = findRagon(resourcesPath());
-      return ragon ? countsAsOn(await airgapped(ragon, thread)) : false;
+      return ragon ? countsAsOn(await airgappedLevel(ragon, thread, cwd)) : false;
     },
   );
   let editors: Editor[] | null = null;
@@ -790,6 +791,23 @@ export async function main(options: MainOptions): Promise<void> {
       case "ssh/update":
         if (!remoteSessionsEnabled(codexHome())) throw new Error("Remote sessions are switched off.");
         return sshConnections.update(message.alias, message.choice);
+      case "cloud/environments":
+        return listCloudEnvironments(codexHome(), app.getPath("home"));
+      case "cloud/create":
+        return createCloudTask(codexHome(), app.getPath("home"), {
+          environmentId: message.environmentId,
+          environmentLabel: message.environmentLabel,
+          branch: message.branch,
+          prompt: message.prompt,
+        });
+      case "cloud/task":
+        return readCloudTask(codexHome(), app.getPath("home"), {
+          id: message.id,
+          environmentId: message.environmentId,
+          environmentLabel: message.environmentLabel,
+          branch: message.branch,
+          prompt: message.prompt,
+        });
       case "status/text": {
         const ragon = findRagon(resourcesPath());
         if (!ragon) throw new Error("ragon is not installed");
@@ -822,7 +840,7 @@ export async function main(options: MainOptions): Promise<void> {
         return addTask(ragon, message.repo, message.task, message.test, message.on ?? null, message.bestOf ?? null);
       }
       case "night/status":
-        return nightStatus(app.getPath("home"), process.platform, codexHome() ?? undefined);
+        return nightStatus(app.getPath("home"), process.platform, codexHome() ?? undefined, findAdmin());
       case "night/drop": {
         const ragon = findRagon(resourcesPath());
         if (!ragon) throw new Error("ragon is not installed");
@@ -934,12 +952,12 @@ export async function main(options: MainOptions): Promise<void> {
       }
       case "work/advisor-status": {
         const ragon = findRagon(resourcesPath());
-        return ragon ? advisorStatus(ragon) : { state: "unknown", node: null, level: null };
+        return ragon ? advisorStatus(ragon, { cwd: message.cwd, thread: message.thread }) : { state: "unknown", node: null, level: null };
       }
       case "work/advise": {
         const ragon = findRagon(resourcesPath());
         if (!ragon) return { ok: false, reason: "ragon is not installed" };
-        return advise(ragon, message.question, message.cwd);
+        return advise(ragon, message.question, { cwd: message.cwd, thread: message.thread });
       }
       case "work/airgapped-default": {
         const ragon = findRagon(resourcesPath());
@@ -1210,10 +1228,10 @@ export async function main(options: MainOptions): Promise<void> {
         return null;
       }
       case "preview/open":
-        await previews.open(own, String(message.id), String(message.url), message.thread ?? null);
+        await previews.open(own, String(message.id), String(message.url), message.thread ?? null, message.cwd ?? null);
         return null;
       case "preview/navigate":
-        await previews.navigate(String(message.id), String(message.url), message.thread ?? null);
+        await previews.navigate(String(message.id), String(message.url), message.thread ?? null, message.cwd ?? null);
         return null;
       case "preview/go":
         previews.go(String(message.id), message.step === "forward" ? "forward" : "back");

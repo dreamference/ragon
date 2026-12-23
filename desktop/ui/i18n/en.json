@@ -1951,5 +1951,6 @@
   "app.projectText.tooMany": "At most {max} files can be added at once.",
   "app.projectText.notAdded": "The project was made, but {count, plural, one {# file was} other {# files were}} not added.",
   "admin.shell.en.serverResidentSessions": "Resident sessions",
-  "admin.shell.en.serverActiveRequests": "Active requests"
+  "admin.shell.en.serverActiveRequests": "Active requests",
+  "admin.power.powerText.onTheNode": "The web server cannot restart or turn off a machine. Type the command in a terminal on {node}; wait for running jobs first."
 }

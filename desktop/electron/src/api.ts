@@ -50,8 +50,8 @@ export type FromView =
   | { type: "work/target" }
   | { type: "work/airgapped"; thread: string | null }
   /** The session's Advisor line (`ragon advise --status`) and `/advisor <question>` (`ragon advise "<question>"`), advisor.ts. */
-  | { type: "work/advisor-status" }
-  | { type: "work/advise"; question: string; cwd: string | null }
+  | { type: "work/advisor-status"; cwd: string | null; thread: string | null }
+  | { type: "work/advise"; question: string; cwd: string | null; thread: string | null }
   /** `/airgapped default <level>` from the composer: the level new threads start at. */
   | { type: "work/airgapped-default"; level: "off" | "on" }
   /** An attachment for an Ask thread, written into its folder (ask.ts); the bytes base64. */
@@ -239,8 +239,8 @@ export type FromView =
   /** The agent message board (board.ts): its SQLite file, read only; `sqliteHome` is config.toml's `sqlite_home`, if set. */
   | { type: "board/read"; sqliteHome: string | null }
   /** The preview tab (preview.ts): a page in a view laid over the tab's body, under the rules of preview-rules.ts. */
-  | { type: "preview/open"; id: string; url: string; thread: string | null }
-  | { type: "preview/navigate"; id: string; url: string; thread: string | null }
+  | { type: "preview/open"; id: string; url: string; thread: string | null; cwd: string | null }
+  | { type: "preview/navigate"; id: string; url: string; thread: string | null; cwd: string | null }
   | { type: "preview/go"; id: string; step: "back" | "forward" }
   /** The agent's console tool (windowtools.ts): the recent console of the thread's previews. */
   | { type: "preview/console"; thread: string | null }
@@ -250,7 +250,11 @@ export type FromView =
   | { type: "preview/allow-once"; id: string; site: string }
   | { type: "preview/devtools"; id: string }
   | { type: "preview/close"; id: string }
-  | { type: "preview/clear" };
+  | { type: "preview/clear" }
+  /** Node-backed cloud tasks (cloud-tasks.ts), gated behind `[features] remote_sessions`. */
+  | { type: "cloud/environments" }
+  | { type: "cloud/create"; environmentId: string; environmentLabel: string; branch: string; prompt: string }
+  | { type: "cloud/task"; id: string; environmentId: string; environmentLabel: string; branch: string; prompt: string };
 
 /** What the page hears, re-dispatched by the preload as `MessageEvent`s whose `data` is one of these. */
 export type ForView =

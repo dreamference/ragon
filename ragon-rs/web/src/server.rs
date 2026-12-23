@@ -62,6 +62,13 @@ struct BrowserDevice(String);
 #[derive(Clone, Copy)]
 struct AppSession;
 
+#[derive(PartialEq, Eq)]
+enum BrowserDeviceStatus {
+    Alive,
+    Refused,
+    Unavailable,
+}
+
 pub(crate) const DEVICE_COOKIE_MAX_AGE: u64 = 400 * 24 * 60 * 60;
 
 /// Sent with every response. The UI build carries its own copy as a `<meta>` tag, whose rules this
@@ -587,20 +594,28 @@ impl Server {
 
     /// Check the opaque cookie against the current account and its live device session.
     pub(crate) async fn browser_device_alive(&self, cookie: &str) -> bool {
-        let Some(account) = self.served_account() else { return false };
+        self.browser_device_status(cookie).await == BrowserDeviceStatus::Alive
+    }
+
+    async fn browser_device_status(&self, cookie: &str) -> BrowserDeviceStatus {
+        use BrowserDeviceStatus::{Alive, Refused, Unavailable};
+        let Some(account) = self.served_account() else { return Refused };
         if cookie.len() != 43 || !cookie.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_') {
-            return false;
+            return Refused;
         }
-        let alive = matches!(self.login.as_user("POST", "/oauth/browser/session", cookie, None).await,
-            Ok((200, body)) if body["user_id"].as_str() == Some(account.as_str()));
+        let status = match self.login.as_user("POST", "/oauth/browser/session", cookie, None).await {
+            Ok((200, body)) if body["user_id"].as_str() == Some(account.as_str()) => Alive,
+            Ok((200 | 401 | 403, _)) => Refused,
+            _ => Unavailable,
+        };
         let mut verified = self.verified_browsers.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         verified.retain(|_, at| at.elapsed() < Duration::from_secs(60));
-        if alive {
+        if status == Alive {
             verified.insert(auth::sha256_hex(cookie), std::time::Instant::now());
         } else {
             verified.remove(&auth::sha256_hex(cookie));
         }
-        alive
+        status
     }
 
     pub(crate) fn attach_login(&self, headers: &HeaderMap, token: &str, refresh: &str, identity: crate::web_login::Identity) -> usize {
@@ -798,9 +813,13 @@ async fn guard(State(server): State<Arc<Server>>, mut request: Request, next: Ne
     // An account sign-in cookie is checked with the accounts service first, on every request, so
     // a device removed under the account, a removed account or a session unused for 30 days opens
     // nothing from its next request on; `owner_session` below sees this answer.
-    let browser = match auth::cookie(header_str(headers, header::COOKIE), BROWSER_DEVICE_COOKIE) {
-        Some(cookie) => server.browser_device_alive(cookie).await.then(|| BrowserDevice(cookie.to_owned())),
-        None => None,
+    let (browser, browser_unavailable) = match auth::cookie(header_str(headers, header::COOKIE), BROWSER_DEVICE_COOKIE) {
+        Some(cookie) => match server.browser_device_status(cookie).await {
+            BrowserDeviceStatus::Alive => (Some(BrowserDevice(cookie.to_owned())), false),
+            BrowserDeviceStatus::Refused => (None, false),
+            BrowserDeviceStatus::Unavailable => (None, true),
+        },
+        None => (None, false),
     };
     let changes = !matches!(*request.method(), Method::GET | Method::HEAD);
     // A `watch` device changes nothing (SYNC §5.1, O4): every request but a read is refused here,
@@ -887,6 +906,9 @@ async fn guard(State(server): State<Arc<Server>>, mut request: Request, next: Ne
         let mut response = if path == "/" || path == "/index.html" {
             let offered = server.served_account().is_some() && !server.config.accounts_addr.is_empty();
             html_localized(StatusCode::UNAUTHORIZED, &assets::locked_page(server.front_host_ok(headers), offered, paired_before, headers))
+        } else if path == "/ragon/v1/users/me" && browser_unavailable {
+            // The profile request lost its browser authorization before the Bearer could be checked.
+            json_response(StatusCode::UNAUTHORIZED, json!({ "error": { "code": "accounts_unavailable" } }))
         } else {
             page_refusal(StatusCode::UNAUTHORIZED, headers, path, SIGN_IN_FIRST)
         };

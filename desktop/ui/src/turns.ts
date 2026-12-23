@@ -13,12 +13,11 @@ import type { UserInput } from "./protocol/v2/UserInput";
 import { lastUserTurn } from "./composer";
 import type { Action, ThreadView } from "./store";
 
-/** Stop the turn through the normal interrupt, discarding advisor previews already in transit. */
+/** Stop the turn and its commands through the normal interrupt, discarding advisor previews already in transit. */
 export function interruptTurn(client: RpcClient, dispatch: (action: Action) => void, threadId: string, turnId: string) {
   dispatch({ type: "advisorInterrupted", threadId, turnId, interrupted: true });
-  return client.request("turn/interrupt", { threadId, turnId }).catch((error: unknown) => {
+  return client.interruptTurn(threadId, turnId, () => {
     dispatch({ type: "advisorInterrupted", threadId, turnId, interrupted: false });
-    throw error;
   });
 }
 

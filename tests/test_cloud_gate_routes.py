@@ -12,13 +12,17 @@ import os
 import stat
 import sys
 import time
+from unittest.mock import AsyncMock
 
 import pytest
 from test_model_gate_placement import ALICE, BOB, KEY, OTHER_KEY, cluster, node_call, run
+from test_model_gate_router_wiring import set_rules
 from test_model_gate_session_ws import body, status
 
 from dreamference.vllm_server import model_gate_cloud as mgc
+from dreamference.vllm_server import model_gate_placement as mgp
 from dreamference.vllm_server.model_gate_cloud import CloudTasks
+from dreamference.vllm_server.model_gate_service import ModelGateService
 
 SPOOL_POSIX = (
     "a secondary keeps its spool with fcntl and directory descriptors, which Windows lacks"
@@ -78,6 +82,62 @@ def spooled(c):
 
 def report_doc(job, report=GOOD, **over):
     return {"task_id": job["task_id"], "secret": job["report_secret"], "report": report, **over}
+
+
+@pytest.mark.parametrize(
+    ("rule", "group", "expected"),
+    [
+        ({"reservedUser": "other"}, None, "free"),
+        ({"reservedUser": "member"}, None, "preferred"),
+        ({"reservedGroup": "render"}, None, "free"),
+        ({"reservedGroup": "render"}, "render", "preferred"),
+        ({"accepts": False, "reservedGroup": "render"}, "render", "free"),
+        ({"reservedUser": "other", "reservedGroup": "render"}, "render", "free"),
+    ],
+)
+def test_cloud_placement_ranks_only_eligible_secondaries(
+    tmp_path, monkeypatch, rule, group, expected
+):
+    (tmp_path / mgc.CLOUD_FILE).write_text('{"enabled": true}', encoding="utf-8")
+    gate = ModelGateService(("127.0.0.1", 0), ("127.0.0.1", 1), str(tmp_path))
+    config = mgp.Config("primary", mgp.PRIMARY, 12, rules={"preferred": rule})
+    views = [
+        mgp.View("primary", True, True, True, 0.0, None),
+        mgp.View("preferred", False, True, True, 0.1, None),
+        mgp.View("free", False, True, True, 0.5, None),
+    ]
+    monkeypatch.setattr(gate.placement, "config", lambda: config)
+    monkeypatch.setattr(gate.placement, "views", AsyncMock(return_value=views))
+    monkeypatch.setattr(gate.placement, "last_table", lambda: {"member": "preferred"})
+    requested = {"group": group} if group else {}
+    assert run(gate.cloud_place("member", **requested)) == expected
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason=SPOOL_POSIX)
+def test_cloud_submission_uses_the_authenticated_placement_group(tmp_path, monkeypatch):
+    async def go():
+        async with cluster(tmp_path) as c:
+            turn_on(c, "P", "S")
+            set_rules(c, {"S": {"reservedUser": "alice", "reservedGroup": "render"}})
+            gate = c.nodes["P"]["gate"]
+            original = gate.auth.fetch
+            group_lookups = []
+
+            async def fetch(path, bearer=None):
+                if path == "/oauth/userinfo?include=placement_group":
+                    group_lookups.append(path)
+                    status, info = await original("/oauth/userinfo", bearer)
+                    return status, {**info, "placement_group": "render"}
+                return await original(path, bearer)
+
+            monkeypatch.setattr(gate.auth, "fetch", fetch)
+            await gate.auth.lookup(ALICE)  # Normal authentication has no placement group.
+            made = await create_task(c)
+            assert len(group_lookups) == 1
+            return json.loads(body(made))["id"], spooled(c)
+
+    identifier, jobs = run(go())
+    assert [job["task_id"] for job in jobs] == [identifier]
 
 
 def test_cloud_routes_need_a_signed_in_user_and_stay_404_without_the_file(tmp_path):

@@ -1946,5 +1946,6 @@
   "app.projectText.tooMany": "Paling banyak {max} file dapat ditambahkan sekaligus.",
   "app.projectText.notAdded": "Proyek sudah dibuat, tetapi {count, plural, other {# file}} tidak ditambahkan.",
   "admin.shell.en.serverResidentSessions": "Sesi dalam memori",
-  "admin.shell.en.serverActiveRequests": "Permintaan aktif"
+  "admin.shell.en.serverActiveRequests": "Permintaan aktif",
+  "admin.power.powerText.onTheNode": "Server web tidak dapat memulai ulang atau mematikan mesin. Ketik perintah di terminal pada {node}; tunggu dulu pekerjaan yang sedang berjalan."
 }

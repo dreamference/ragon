@@ -1059,6 +1059,27 @@ def test_model_probe_uses_overlay_peer_map_and_advertised_numeric_lan(monkeypatc
     assert path.read_bytes() == before
 
 
+def test_monitor_ssh_routes_pin_the_node_and_browse_only_on_a_lookup(monkeypatch):
+    address = socket.inet_ntoa(bytes((192, 168, 50, 2)))
+    path = NodePairing.record_path(NODE)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"node": NODE, "name": "paired", "user": "peer"}), encoding="utf-8")
+    browses = []
+
+    def browse(*, merge, local_only):
+        browses.append(NODE)
+        return [{"node": NODE, "address": address, "port": "8000"}]
+
+    monkeypatch.setattr(NodeBrowser, "browse", browse)
+    known = NodePairing.monitor_ssh_routes([NODE, "missing"], lookup=False)
+    assert list(known) == [NODE] and known[NODE]["hosts"] == [] and browses == []
+    found = NodePairing.monitor_ssh_routes([NODE], lookup=True)[NODE]
+    assert found["hosts"] == [address] and found["user"] == "peer" and browses == [NODE]
+    assert f"HostKeyAlias={NodePairing.host_alias(NODE)}" in found["options"]
+    assert "StrictHostKeyChecking=yes" in found["options"]
+    assert "BatchMode=yes" in found["options"]
+
+
 def test_model_probe_refuses_public_overlay_results_and_fixed_dns(monkeypatch):
     external = socket.inet_ntoa(bytes((203, 0, 113, 12)))
     name = f"peer.{NodePairing.overlay_domain()}"

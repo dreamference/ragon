@@ -332,7 +332,15 @@ def test_all_launcher_test_binaries_use_the_private_home_harness():
     crate = Path(RAGON_CRATE_DIR)
     integration = crate / "tests"
     targets = [crate / "src/lib.rs", *integration.glob("*.rs"), *integration.glob("*/main.rs")]
+    # Proofs of a built ragon named by a variable. The macro would drop that variable and turn the proof into a
+    # skip (and the sign-in proof is compiled alone, without the macro crate). Each gives ragon its own home.
+    proofs = ("airgapped_sandbox_network.rs", "no_codex_signin.rs", "sandbox_workspace_write.rs")
+    for proof in proofs:
+        text = (integration / proof).read_text(encoding="utf-8")
+        assert '.env("HOME",' in text and "env::var" in text and "RAGON_" in text, proof
     for target in targets:
+        if target.name in proofs:
+            continue
         assert "extern crate ragon_test_home_macros;" in target.read_text(encoding="utf-8"), target
     for folder in (crate / "src", integration):
         for source in folder.rglob("*.rs"):
