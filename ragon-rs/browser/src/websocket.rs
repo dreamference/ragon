@@ -463,21 +463,14 @@ pub(crate) mod test_server {
         (listener, port)
     }
 
-    /// A loopback port that refuses connections for as long as the returned socket lives: bound but
-    /// never listening, so no test that runs beside this one can be given it.
-    #[cfg(unix)]
-    pub fn refusing() -> (std::os::fd::OwnedFd, u16) {
-        use rustix::net::{AddressFamily, SocketType, bind, getsockname, socket};
-        let held = socket(AddressFamily::INET, SocketType::STREAM, None).unwrap();
-        bind(&held, &std::net::SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let address = std::net::SocketAddr::try_from(getsockname(&held).unwrap()).unwrap();
-        (held, address.port())
-    }
-
-    /// Windows: a port that was free a moment ago; `rustix` is not built there to hold one.
-    #[cfg(windows)]
-    pub fn refusing() -> ((), u16) {
-        ((), listen().1)
+    /// A loopback port that refuses connections for as long as the returned sockets live: this end of
+    /// an open connection has it, so nobody listens there and no test that runs beside this one is
+    /// given it. (A port that is only bound refuses on Linux; a Mac leaves the caller waiting.)
+    pub fn refusing() -> (impl Sized, u16) {
+        let (listener, port) = listen();
+        let held = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let refusing = held.local_addr().unwrap().port();
+        ((listener, held), refusing)
     }
 
     /// Reads the upgrade request and returns it; the reply is [`accept`]'s job.
