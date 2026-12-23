@@ -27,6 +27,8 @@ mod record;
 pub mod rescue;
 #[cfg(any(windows, test))]
 mod sddl;
+#[cfg(target_os = "linux")]
+pub mod units;
 
 pub use adopt::{Adopt, set_up};
 pub use engine::{Engine, NOT_SET_UP, OFF, Outcome, Plan, Stage, Update, WATCHDOG_WINDOW_S};
