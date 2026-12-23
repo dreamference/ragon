@@ -124,8 +124,15 @@ fn ad1_f7_the_registered_binary_is_one_quoted_word() {
     let r = run(Some("adv"), None, &[peer("adv", true)], &[]).0;
     let hooks = hook_registration(r.as_ref(), Level::Auto, "/opt/my tools/ragon; touch /tmp/x", 210);
     let command = hooks[0]["command"].as_str().unwrap();
-    assert!(command.starts_with("'/opt/my tools/ragon; touch /tmp/x' advise --hook "), "{command}");
-    assert_eq!(shell_word("a'b"), "'a'\\''b'");
+    // Codex hands the line to `$SHELL -lc` on Unix and to `cmd.exe /C` on Windows, where only double
+    // quotes group a word and a single quote is an ordinary character.
+    let (word, apostrophe) = if cfg!(windows) {
+        (r#""/opt/my tools/ragon; touch /tmp/x""#, r#""a'b""#)
+    } else {
+        ("'/opt/my tools/ragon; touch /tmp/x'", r"'a'\''b'")
+    };
+    assert!(command.starts_with(&format!("{word} advise --hook ")), "{command}");
+    assert_eq!(shell_word("a'b"), apostrophe);
     assert_eq!(shell_word("/usr/bin/ragon"), "/usr/bin/ragon");
 }
 
