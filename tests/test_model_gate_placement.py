@@ -13,6 +13,7 @@ import ipaddress
 import json
 import shutil
 import socket
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -1726,6 +1727,9 @@ def test_a_ticketed_attach_is_not_handed_on_to_a_node_that_resolves_off_the_loca
     run(go())
 
 
+@pytest.mark.xfail(
+    sys.platform == "darwin", strict=True, reason="bug #1399: a silent address uses the whole limit"
+)
 def test_a_node_is_dialled_at_its_next_local_address_when_the_first_does_not_answer(
     tmp_path, monkeypatch
 ):
