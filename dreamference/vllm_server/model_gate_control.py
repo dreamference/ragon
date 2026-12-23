@@ -393,10 +393,10 @@ class ModelGateControl:
                     reader, writer, (headers, host, account), desktop_credential=paired_client
                 )
             return True
-        host = self.hosts.linked_host(account.sub) if account else None
-        if host is None or account is None:
+        linked = self.hosts.linked_host(account.sub) if account else None
+        if linked is None or account is None:
             return False
-        await self.drive(reader, writer, (headers, host, account))
+        await self.drive(reader, writer, (headers, linked, account))
         return True
 
     async def drive(
