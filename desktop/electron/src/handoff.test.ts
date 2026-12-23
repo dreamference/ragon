@@ -50,7 +50,7 @@ function appServer(root: string, name: string, cwd: string, active = false) {
   let id: string = randomUUID();
   let activeTurn = active;
   let archived = false;
-  let refuse: (() => void) | null = null;
+  let refuse: (() => { error: { message: string } }) | null = null;
   let history = path.join(sessions, "rollout-2026-01-01T00-00-00-" + id + ".jsonl");
   const append = (message: string) => fs.appendFileSync(history, JSON.stringify({ message }) + "\n");
   fs.writeFileSync(history, JSON.stringify({ type: "session_meta", payload: { id, cwd } }) + "\n");
@@ -80,10 +80,7 @@ function appServer(root: string, name: string, cwd: string, active = false) {
         archived = true;
         return { result: {} };
       case "thread/resume": {
-        if (refuse) {
-          refuse();
-          return { error: { message: "Synthetic resume failure" } };
-        }
+        if (refuse) return refuse();
         expect(params.cwd).toBe(cwd);
         id = params.threadId!;
         const found = fs.readdirSync(sessions, { recursive: true, encoding: "utf8" }).find((file) => file.endsWith("-" + id + ".jsonl"));
@@ -98,8 +95,14 @@ function appServer(root: string, name: string, cwd: string, active = false) {
   return {
     home, request, calls, id: () => id, archived: () => archived,
     history: () => fs.readFileSync(history, "utf8").trim().split("\n").slice(1).map((line) => JSON.parse(line).message),
-    /** Refuses the resume, after `meanwhile` did what a person does in the checkout while it is asked for. */
-    refuseResume: (meanwhile: () => void = () => undefined) => { refuse = meanwhile; },
+    /** Refuses the resume, or never answers in time, after `meanwhile` did what a person does in the checkout while it is asked for. */
+    refuseResume: (meanwhile: () => void = () => undefined, timeLimit = false) => {
+      refuse = () => {
+        meanwhile();
+        if (timeLimit) throw new Error("Synthetic time limit");
+        return { error: { message: "Synthetic resume failure" } };
+      };
+    },
   };
 }
 
@@ -179,89 +182,115 @@ describe("cross-computer chat handoff", () => {
     expect(saved.filter((entry) => entry.endsWith(".jsonl"))).toHaveLength(1);
   });
 
-  it("keeps an unrelated file saved in the destination while a refused resume is asked for", async () => {
-    const { root, a, b, subA, subB, file } = setup();
-    const source = appServer(root, "home-a", subA);
-    const destination = appServer(root, "home-b", subB);
-    run(a, "switch", "-qc", "incoming");
-    write(subA, "code.txt", "staged\n");
-    run(a, "add", ".");
-    write(subA, "code.txt", "pending\n");
-    write(subA, "new.txt", "untracked\n");
-    await send(source.home, source.request, source.id(), subA, file);
-    destination.refuseResume(() => {
-      write(b, "other/code.txt", "saved meanwhile\n");
-      write(b, "other/note.txt", "written meanwhile\n");
-    });
-    await expect(receive(destination.home, destination.request, subB, file)).rejects.toThrow("Synthetic resume failure");
-    expect(fs.readFileSync(path.join(b, "other/code.txt"), "utf8")).toBe("saved meanwhile\n");
-    expect(fs.readFileSync(path.join(b, "other/note.txt"), "utf8")).toBe("written meanwhile\n");
-    // Everything the handoff brought is gone again.
-    expect(run(b, "branch", "--show-current")).toBe("main");
-    expect(run(b, "status", "--porcelain")).toBe("M other/code.txt\n?? other/note.txt");
-    expect(fs.readFileSync(path.join(subB, "code.txt"), "utf8")).toBe("original\n");
-  });
+  describe.each([
+    { shape: "a new branch with pending changes", fresh: true },
+    { shape: "commits only, on the branch both have", fresh: false },
+  ])("when the resume fails after importing $shape", ({ fresh }) => {
+    /** A handoff received by a server that refuses the chat after `meanwhile`; the checkout, and how it ended. */
+    async function failed(meanwhile: (b: string) => void, timeLimit = false, start: (b: string) => void = () => undefined) {
+      const { root, a, b, subA, subB, file } = setup();
+      const source = appServer(root, "home-a", subA);
+      const destination = appServer(root, "home-b", subB);
+      if (fresh) run(a, "switch", "-qc", "incoming");
+      write(a, "app/gone.txt", "to be removed\n");
+      run(a, "add", ".");
+      run(a, "commit", "-qm", "Shared commit");
+      run(b, "pull", "-q", a, fresh ? "incoming" : "main");
+      run(a, "rm", "-q", "app/gone.txt");
+      write(subA, "code.txt", "committed on the source\n");
+      write(a, ".gitignore", "gone.txt\n");
+      run(a, "add", ".");
+      run(a, "commit", "-qm", "Source commit");
+      if (fresh) {
+        write(subA, "code.txt", "staged on the source\n");
+        run(a, "add", ".");
+        write(subA, "code.txt", "pending on the source\n");
+        write(subA, "new.txt", "untracked on the source\n");
+      }
+      await send(source.home, source.request, source.id(), subA, file);
+      start(b);
+      const before = run(b, "rev-parse", "HEAD");
+      destination.refuseResume(() => meanwhile(b), timeLimit);
+      const error = await receive(destination.home, destination.request, subB, file).then(() => "", (reason: Error) => reason.message);
+      return { b, before, error, sent: run(a, "rev-parse", "HEAD") };
+    }
+    const text = (b: string, name: string) => fs.readFileSync(path.join(b, name), "utf8");
 
-  it.each(["code.txt", "new.txt"])("restores nothing when the handed-off %s was edited again before the resume was refused", async (name) => {
-    const { root, a, b, subA, subB, file } = setup();
-    const source = appServer(root, "home-a", subA);
-    const destination = appServer(root, "home-b", subB);
-    run(a, "switch", "-qc", "incoming");
-    write(subA, "code.txt", "pending\n");
-    write(subA, "new.txt", "untracked\n");
-    await send(source.home, source.request, source.id(), subA, file);
-    destination.refuseResume(() => write(subB, name, "edited meanwhile\n"));
-    await expect(receive(destination.home, destination.request, subB, file)).rejects.toThrow("without losing work saved there meanwhile");
-    const contents = { "code.txt": "pending\n", "new.txt": "untracked\n", [name]: "edited meanwhile\n" };
-    for (const [each, text] of Object.entries(contents)) expect(fs.readFileSync(path.join(subB, each), "utf8")).toBe(text);
-    expect(run(b, "branch", "--show-current")).toBe("incoming");
-    expect(run(b, "rev-parse", "HEAD")).toBe(run(a, "rev-parse", "HEAD"));
-  });
+    it.each([
+      { work: "nothing", meanwhile: () => undefined, status: "", saved: {}, staged: {} },
+      { work: "a file saved", meanwhile: (b: string) => write(b, "other/code.txt", "B\n"),
+        status: "M other/code.txt", saved: { "other/code.txt": "B\n" }, staged: { "other/code.txt": "other folder" } },
+      { work: "a file staged", meanwhile: (b: string) => { write(b, "other/code.txt", "A\n"); run(b, "add", "other/code.txt"); },
+        status: "M  other/code.txt", saved: { "other/code.txt": "A\n" }, staged: { "other/code.txt": "A" } },
+      { work: "a file staged and then edited again",
+        meanwhile: (b: string) => { write(b, "other/code.txt", "A\n"); run(b, "add", "other/code.txt"); write(b, "other/code.txt", "B\n"); },
+        status: "MM other/code.txt", saved: { "other/code.txt": "B\n" }, staged: { "other/code.txt": "A" } },
+      { work: "a new file", meanwhile: (b: string) => write(b, "other/note.txt", "B\n"),
+        status: "?? other/note.txt", saved: { "other/note.txt": "B\n" }, staged: {} },
+      { work: "a new file staged and then edited again",
+        meanwhile: (b: string) => { write(b, "other/note.txt", "A\n"); run(b, "add", "other/note.txt"); write(b, "other/note.txt", "B\n"); },
+        status: "AM other/note.txt", saved: { "other/note.txt": "B\n" }, staged: { "other/note.txt": "A" } },
+      { work: "a file removed", meanwhile: (b: string) => { run(b, "rm", "-q", "other/code.txt"); },
+        status: "D  other/code.txt", saved: {}, staged: {} },
+    ])("keeps $work, and takes the import out", async ({ meanwhile, status, saved, staged }) => {
+      for (const timeLimit of [false, true]) {
+        const { b, before, error } = await failed(meanwhile, timeLimit);
+        expect(error).toBe(timeLimit ? "Synthetic time limit" : "Synthetic resume failure");
+        expect(run(b, "branch", "--show-current")).toBe("main");
+        expect(run(b, "rev-parse", "HEAD")).toBe(before);
+        expect(run(b, "branch", "--list", "incoming")).toBe("");
+        expect(run(b, "status", "--porcelain")).toBe(status.trim());
+        for (const [name, content] of Object.entries(saved)) expect(text(b, name)).toBe(content);
+        for (const [name, content] of Object.entries(staged)) expect(run(b, "show", ":" + name)).toBe(content);
+        expect([text(b, "app/code.txt"), text(b, "app/gone.txt"), fs.existsSync(path.join(b, "app/new.txt"))]).toEqual(["original\n", "to be removed\n", false]);
+      }
+    }, 30_000);
 
-  it("takes a fast-forwarded branch back around a saved file, but never over a staged change", async () => {
-    const { root, a, b, subA, subB, file } = setup();
-    const source = appServer(root, "home-a", subA);
-    write(subA, "code.txt", "committed on the source\n");
-    run(a, "commit", "-qam", "Source commit");
-    write(subA, "code.txt", "pending\n");
-    await send(source.home, source.request, source.id(), subA, file);
-    const before = run(b, "rev-parse", "HEAD");
-    const refused = (name: string, meanwhile: () => void) => {
-      const destination = appServer(root, name, subB);
-      destination.refuseResume(meanwhile);
-      return expect(receive(destination.home, destination.request, subB, file)).rejects;
-    };
+    it.each([
+      { work: "saved again", meanwhile: (b: string) => write(b, "app/code.txt", "B\n"), saved: { "app/code.txt": "B\n" }, staged: {} },
+      { work: "staged again",
+        meanwhile: (b: string) => { write(b, "app/code.txt", "A\n"); run(b, "add", "app/code.txt"); write(b, "app/code.txt", fresh ? "pending on the source\n" : "committed on the source\n"); },
+        saved: {}, staged: { "app/code.txt": "A" } },
+      { work: "removed by it and there again", meanwhile: (b: string) => write(b, "app/gone.txt", "B\n"), saved: { "app/gone.txt": "B\n" }, staged: {} },
+      ...(fresh ? [{ work: "staged with everything else", meanwhile: (b: string) => { run(b, "add", "."); }, saved: {}, staged: { "app/code.txt": "pending on the source" } }] : []),
+      ...(fresh ? [{ work: "new and saved again", meanwhile: (b: string) => write(b, "app/new.txt", "B\n"), saved: { "app/new.txt": "B\n" }, staged: {} }] : []),
+    ])("takes nothing out when a handed-off file was $work", async ({ meanwhile, saved, staged }) => {
+      const { b, sent, error } = await failed(meanwhile);
+      expect(error).toContain("without losing work saved there meanwhile");
+      const imported = fresh ? { "app/code.txt": "pending on the source\n", "app/new.txt": "untracked on the source\n" } : { "app/code.txt": "committed on the source\n" };
+      for (const [name, content] of Object.entries({ ...imported, ...saved })) expect(text(b, name)).toBe(content);
+      for (const [name, content] of Object.entries(staged)) expect(run(b, "show", ":" + name)).toBe(content);
+      expect(run(b, "rev-parse", "HEAD")).toBe(sent);
+      expect(run(b, "branch", "--show-current")).toBe(fresh ? "incoming" : "main");
+    }, 20_000);
 
-    await refused("home-b1", () => write(b, "other/code.txt", "saved meanwhile\n")).toThrow("Synthetic resume failure");
-    expect(run(b, "rev-parse", "HEAD")).toBe(before);
-    expect(run(b, "status", "--porcelain")).toBe("M other/code.txt");
-    expect(fs.readFileSync(path.join(b, "other/code.txt"), "utf8")).toBe("saved meanwhile\n");
-    run(b, "checkout", "-q", "--", ".");
+    it("takes nothing out when a commit was made", async () => {
+      const { b, sent, error } = await failed((checkout) => {
+        write(checkout, "other/code.txt", "B\n");
+        run(checkout, "commit", "-qm", "Destination commit", "--", "other/code.txt");
+      });
+      expect(error).toContain("without losing work saved there meanwhile");
+      expect(run(b, "log", "-1", "--format=%s %P")).toBe("Destination commit " + sent);
+    }, 20_000);
 
-    await refused("home-b2", () => {
-      write(b, "other/code.txt", "staged meanwhile\n");
-      run(b, "add", "other/code.txt");
-      write(b, "other/code.txt", "original again\n");
-    }).toThrow("without losing work");
-    expect(run(b, "show", ":other/code.txt")).toBe("staged meanwhile");
-    run(b, "reset", "-q", "--hard", before);
-  }, 20_000);
+    it("takes nothing out when the person switched to another branch", async () => {
+      const { b, sent, error } = await failed((checkout) => run(checkout, "switch", "-qc", "elsewhere"));
+      expect(error).toContain("without losing work saved there meanwhile");
+      expect([run(b, "branch", "--show-current"), run(b, "rev-parse", "HEAD")]).toEqual(["elsewhere", sent]);
+    }, 20_000);
 
-  it("keeps a commit made in the destination while a refused resume is asked for", async () => {
-    const { root, a, b, subA, subB, file } = setup();
-    const source = appServer(root, "home-a", subA);
-    const destination = appServer(root, "home-b", subB);
-    // Nothing pending: only the branch moves forward.
-    write(subA, "code.txt", "committed on the source\n");
-    run(a, "commit", "-qam", "Source commit");
-    await send(source.home, source.request, source.id(), subA, file);
-    destination.refuseResume(() => {
-      write(b, "other/code.txt", "committed meanwhile\n");
-      run(b, "commit", "-qam", "Destination commit");
-    });
-    await expect(receive(destination.home, destination.request, subB, file)).rejects.toThrow("without losing work");
-    expect(run(b, "log", "-2", "--format=%s", "main")).toBe("Destination commit\nSource commit");
-    expect(run(b, "status", "--porcelain")).toBe("");
+    it.runIf(fresh)("takes nothing out when the branch to go back to moved", async () => {
+      const { b, sent, error } = await failed((checkout) => run(checkout, "update-ref", "refs/heads/main", "HEAD"));
+      expect(error).toContain("without losing work saved there meanwhile");
+      expect([run(b, "branch", "--show-current"), run(b, "rev-parse", "main")]).toEqual(["incoming", sent]);
+    }, 20_000);
+
+    it("goes back to a checkout without a branch", async () => {
+      const { b, before, error } = await failed((checkout) => write(checkout, "other/code.txt", "B\n"), false, (checkout) => run(checkout, "switch", "-q", "--detach"));
+      expect(error).toBe("Synthetic resume failure");
+      expect([run(b, "branch", "--show-current"), run(b, "rev-parse", "HEAD"), run(b, "rev-parse", "main")]).toEqual(["", before, before]);
+      expect(run(b, "status", "--porcelain")).toBe("M other/code.txt");
+    }, 20_000);
   });
 
   it("refuses both operations by default and with an explicit false switch", async () => {
