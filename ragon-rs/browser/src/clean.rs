@@ -42,6 +42,8 @@ const BACKGROUND_OFF_SWITCHES: &[&str] = &[
     "--no-pings",
     "--disable-sync",
     "--disable-quic",
+    // Both spellings: the browser reads the first, content_shell and Electron the second.
+    "--webrtc-ip-handling-policy=disable_non_proxied_udp",
     "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
 ];
 
@@ -201,9 +203,10 @@ impl CleanBrowser {
         #[cfg(target_os = "linux")]
         command.arg("--disable-breakpad");
         if suppress_background {
+            // Not `--disable-crashpad-for-testing`: with it Chromium's page processes crash at their
+            // start ("FD ownership violation") and no page loads. Chromium's crash helper is given
+            // no upload address; Google Chrome's asks for consent, which `Profile::prepare` removes.
             command.args(BACKGROUND_OFF_SWITCHES);
-            #[cfg(target_os = "linux")]
-            command.arg("--disable-crashpad-for-testing");
         }
         if matches!(mode, Mode::Headless) {
             command.arg("--headless");
@@ -680,6 +683,7 @@ impl Profile {
                 (&["session", "restore_on_startup"][..], 5.into()),
                 (&["pinned_tabs"][..], json!([])),
                 (&["net", "network_prediction_options"][..], 2.into()),
+                (&["webrtc", "ip_handling_policy"][..], "disable_non_proxied_udp".into()),
             ]);
             match unlinkat(&profile, "Consent To Send Stats", AtFlags::empty()) {
                 Ok(()) | Err(Errno::NOENT) => (),
@@ -1058,8 +1062,8 @@ IFS= read -r -d '' request <&3
                 "--no-pings",
                 "--disable-sync",
                 "--disable-quic",
+                "--webrtc-ip-handling-policy=disable_non_proxied_udp",
                 "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
-                "--disable-crashpad-for-testing",
             ];
             if mode == Mode::Headless {
                 expected.push("--headless");
@@ -1081,6 +1085,7 @@ IFS= read -r -d '' request <&3
                 "session": {"restore_on_startup": 5},
                 "pinned_tabs": [],
                 "net": {"network_prediction_options": 2},
+                "webrtc": {"ip_handling_policy": "disable_non_proxied_udp"},
             });
             let mut local_state = json!({
                 "dns_over_https": {"mode": "off"},
@@ -1120,6 +1125,7 @@ IFS= read -r -d '' request <&3
                     },
                     "pinned_tabs": [{"url": "https://example.test/"}],
                     "net": {"network_prediction_options": 0},
+                    "webrtc": {"ip_handling_policy": "default"},
                 })
                 .to_string(),
             )
