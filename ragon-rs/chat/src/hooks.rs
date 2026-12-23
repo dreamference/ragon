@@ -571,7 +571,7 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn windows_listener_rejects_a_secret_other_accounts_can_read() {
+    fn windows_listener_rejects_a_secret_other_accounts_can_read_or_write() {
         let home = tempfile::tempdir().unwrap();
         let dir = folder(home.path());
         fs::create_dir_all(&dir).unwrap();
@@ -584,19 +584,24 @@ mod tests {
         set_test_secret_acl(&secret);
         assert!(HooksConfig::load(home.path()).is_some(), "private ACL permits startup");
 
-        let status = std::process::Command::new("icacls.exe")
-            .arg(&secret)
-            .args(["/grant:r", "*S-1-5-32-545:(R)", "/Q"])
-            .output()
-            .unwrap()
-            .status;
-        assert!(status.success(), "could not grant the local Users group read access");
-        assert!(
-            HooksConfig::load(home.path()).is_none(),
-            "a secret readable by the local Users group must prevent startup"
-        );
-        let err = read_regular(&secret, SECRET_LEN + 2, true).unwrap_err();
-        assert!(err.to_string().contains(SECRET_FILE), "{err}");
+        for (grant, right) in [("*S-1-5-32-545:(R)", "read"), ("*S-1-5-32-545:(W)", "write")] {
+            let status = std::process::Command::new("icacls.exe")
+                .arg(&secret)
+                .args(["/grant:r", grant, "/Q"])
+                .output()
+                .unwrap()
+                .status;
+            assert!(
+                status.success(),
+                "could not grant the local Users group {right} access"
+            );
+            assert!(
+                HooksConfig::load(home.path()).is_none(),
+                "a secret the local Users group can {right} must prevent startup"
+            );
+            let err = read_regular(&secret, SECRET_LEN + 2, true).unwrap_err();
+            assert!(err.to_string().contains(SECRET_FILE), "{err}");
+        }
     }
 
     #[test]
