@@ -10,6 +10,7 @@
 //! no error is ever shown with its URL (`without_url`).
 
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -23,9 +24,12 @@ use tokio::sync::watch;
 
 use crate::attachments::Media;
 use crate::blocks;
+use crate::hub::AIRGAP_LINE;
 use crate::hub::HELP;
 use crate::hub::Inbound;
 use crate::hub::Outbound;
+use crate::hub::airgap_pause;
+use crate::hub::airgap_withheld;
 use crate::render;
 use crate::repo_notice::AppThreadId;
 use crate::repo_notice::RepoName;
@@ -157,16 +161,26 @@ impl TelegramApi {
 
     /// Calls a method. A `retry_after` answer is waited out and retried, up to three times.
     pub async fn call(&self, method: &str, params: Value) -> Result<Value, ApiError> {
+        let withheld = || ApiError { description: "withheld".to_string(), retry_after: None, missing_method: false };
+        self.call_while(method, params, || true).await.unwrap_or_else(|| Err(withheld()))
+    }
+
+    /// [`TelegramApi::call`], asking `open` right before every attempt: `None` when it said no, and
+    /// nothing was sent since. The wait for a rate limit can be minutes long.
+    async fn call_while(&self, method: &str, params: Value, open: impl Fn() -> bool) -> Option<Result<Value, ApiError>> {
         let timeout = Duration::from_secs(params.get("timeout").and_then(Value::as_u64).unwrap_or(0) + 30);
-        for _ in 0..3 {
+        for attempt in 0.. {
+            if !open() {
+                return None;
+            }
             match self.once(method, &params, timeout).await {
-                Err(ApiError { retry_after: Some(seconds), .. }) if seconds <= 120 => {
+                Err(ApiError { retry_after: Some(seconds), .. }) if seconds <= 120 && attempt < 3 => {
                     tokio::time::sleep(Duration::from_secs(seconds)).await;
                 }
-                other => return other,
+                other => return Some(other),
             }
         }
-        self.once(method, &params, timeout).await
+        None
     }
 
     async fn once(&self, method: &str, params: &Value, timeout: Duration) -> Result<Value, ApiError> {
@@ -972,6 +986,8 @@ struct RenderState {
     approvals: HashMap<String, (i64, Option<i64>, i64, String)>,
     /// In-memory repository topics when `dir` is not set: `(chat_id, repo) -> topic_id`.
     repo_topics: HashMap<(i64, String), i64>,
+    /// The conversations told that the air gap holds something back, until it is seen off.
+    gap_told: HashSet<String>,
 }
 
 /// How the renderer draws (`[chat] telegram_rich`; MOONSHOT §3.2).
@@ -989,6 +1005,7 @@ pub struct Renderer {
     pub topics: bool,
     pub mini_app_url: Option<String>,
     group_topics: GroupTopics,
+    airgapped: Arc<dyn Fn() -> bool + Send + Sync>,
     state: Arc<Mutex<RenderState>>,
 }
 
@@ -1043,12 +1060,19 @@ impl Renderer {
             topics: false,
             mini_app_url: None,
             group_topics: GroupTopics::default(),
+            airgapped: Arc::new(|| false),
             state: Arc::default(),
         }
     }
 
     pub fn with_dir(mut self, dir: PathBuf) -> Renderer {
         self.dir = Some(dir);
+        self
+    }
+
+    /// Reads the user's air gap level: with it on, no part of a conversation is sent.
+    pub fn with_airgapped(mut self, airgapped: Arc<dyn Fn() -> bool + Send + Sync>) -> Renderer {
+        self.airgapped = airgapped;
         self
     }
 
@@ -1065,6 +1089,12 @@ impl Renderer {
     pub fn with_mini_app_url(mut self, mini_app_url: Option<String>) -> Renderer {
         self.mini_app_url = mini_app_url;
         self
+    }
+
+    /// Calls a method that carries a conversation: `None` when the air gap is on, read before every
+    /// attempt, so also after a rate limit was waited out.
+    async fn conversation(&self, method: &str, params: Value) -> Option<Result<Value, ApiError>> {
+        self.api.call_while(method, params, || !(self.airgapped)()).await
     }
 
     fn open_repo_keyboard(&self, repo: &RepoName, app_thread: Option<&AppThreadId>, approval: bool) -> Option<Value> {
@@ -1089,9 +1119,8 @@ impl Renderer {
 
     async fn create_repo_topic(&self, chat_id: i64, repo: &RepoName) -> Option<i64> {
         let topic = self
-            .api
-            .call("createForumTopic", json!({ "chat_id": chat_id, "name": repo.as_str() }))
-            .await
+            .conversation("createForumTopic", json!({ "chat_id": chat_id, "name": repo.as_str() }))
+            .await?
             .ok()?;
         let thread = topic.get("message_thread_id").and_then(Value::as_i64)?;
         if let Some(dir) = &self.dir {
@@ -1118,44 +1147,46 @@ impl Renderer {
     }
 
     /// Sends Markdown as HTML, or as plain text when Telegram cannot parse the HTML.
-    async fn send_markdown(&self, chat_id: i64, topic: Option<i64>, markdown: &str) -> Result<Value, ApiError> {
+    /// `None`: withheld by the air gap.
+    async fn send_markdown(&self, chat_id: i64, topic: Option<i64>, markdown: &str) -> Option<Result<Value, ApiError>> {
         let html = in_topic(json!({ "chat_id": chat_id, "text": render::to_html(markdown), "parse_mode": "HTML", "link_preview_options": { "is_disabled": true } }), topic);
-        match self.api.call("sendMessage", html).await {
-            Err(err) if err.description.contains("can't parse entities") => self.api.call("sendMessage", in_topic(json!({ "chat_id": chat_id, "text": markdown }), topic)).await,
-            other => other,
+        match self.conversation("sendMessage", html).await? {
+            Err(err) if err.description.contains("can't parse entities") => self.conversation("sendMessage", in_topic(json!({ "chat_id": chat_id, "text": markdown }), topic)).await,
+            other => Some(other),
         }
     }
 
     /// An answer as rich messages, split between blocks; false when Telegram refused the first, so
-    /// the HTML path sends it instead (a failed render never loses an answer).
-    async fn send_rich(&self, chat_id: i64, topic: Option<i64>, markdown: &str) -> bool {
+    /// the HTML path sends it instead (a failed render never loses an answer). `None`: withheld by
+    /// the air gap.
+    async fn send_rich(&self, chat_id: i64, topic: Option<i64>, markdown: &str) -> Option<bool> {
         if !self.style.rich || self.state.lock().await.rich_unsupported {
-            return false;
+            return Some(false);
         }
         let parts = blocks::split(blocks::to_blocks(markdown), blocks::MESSAGE_CHARS, blocks::MESSAGE_BLOCKS);
         for (n, part) in parts.into_iter().enumerate() {
             let params = in_topic(json!({ "chat_id": chat_id, "rich_message": { "blocks": part } }), topic);
-            match self.api.call("sendRichMessage", params).await {
+            match self.conversation("sendRichMessage", params).await? {
                 Ok(_) => {}
                 Err(err) if n == 0 => {
                     if err.missing_method {
                         self.state.lock().await.rich_unsupported = true;
                     }
                     eprintln!("ragon chat: Telegram refused a rich message ({err}); sending it as HTML");
-                    return false;
+                    return Some(false);
                 }
                 Err(err) => eprintln!("ragon chat: Telegram refused part of a rich answer: {err}"),
             }
         }
-        true
+        Some(true)
     }
 
-    async fn draft(&self, key: &str, chat_id: i64, topic: Option<i64>, text: &str) {
+    async fn draft(&self, key: &str, chat_id: i64, topic: Option<i64>, text: &str) -> Option<()> {
         let mut state = self.state.lock().await;
         // Two topics streaming share the chat's limit: a draft within a second of another topic's
         // waits for the next (the hub sends again on new text and every 20 s).
         if !text.is_empty() && state.last_draft.get(&chat_id).is_some_and(|(at, from)| from != key && at.elapsed() < Duration::from_millis(DRAFT_GAP_MS)) {
-            return;
+            return Some(());
         }
         // Telegram has live drafts in private chats only: a group sees that the bot is typing.
         if !state.drafts_unsupported && chat_id > 0 {
@@ -1173,23 +1204,24 @@ impl Renderer {
             if self.style.rich && !state.rich_unsupported {
                 let content = if text.is_empty() { vec![blocks::thinking()] } else { blocks::to_blocks(&tail(text, blocks::MESSAGE_CHARS)) };
                 let params = in_topic(json!({ "chat_id": chat_id, "draft_id": draft, "rich_message": { "blocks": content }, "can_stop": true, "keep_on_stop": true }), topic);
-                match self.api.call("sendRichMessageDraft", params).await {
-                    Ok(_) => return,
+                match self.conversation("sendRichMessageDraft", params).await? {
+                    Ok(_) => return Some(()),
                     Err(err) if err.missing_method => state.rich_unsupported = true,
                     Err(_) => {}
                 }
             }
             let params = in_topic(json!({ "chat_id": chat_id, "draft_id": draft, "text": tail(text, DRAFT_LIMIT), "can_stop": true, "keep_on_stop": true }), topic);
-            match self.api.call("sendMessageDraft", params).await {
+            match self.conversation("sendMessageDraft", params).await? {
                 Err(err) if err.missing_method => state.drafts_unsupported = true,
-                _ => return,
+                _ => return Some(()),
             }
         }
         let due = state.last_typing.get(key).is_none_or(|at| at.elapsed() >= Duration::from_secs(4));
         if due {
             state.last_typing.insert(key.to_string(), Instant::now());
-            let _ = self.api.call("sendChatAction", in_topic(json!({ "chat_id": chat_id, "action": "typing" }), topic)).await;
+            let _ = self.conversation("sendChatAction", in_topic(json!({ "chat_id": chat_id, "action": "typing" }), topic)).await?;
         }
+        Some(())
     }
 
     pub async fn render(&self, out: Outbound) {
@@ -1203,24 +1235,50 @@ impl Renderer {
         let Some((chat_id, topic)) = target(&key) else { return };
         // A group is one conversation and its key names no topic: the answer goes where it was last asked.
         let topic = topic.or_else(|| self.group_topics.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&chat_id).copied().flatten());
+        if !(self.airgapped)() {
+            self.state.lock().await.gap_told.clear();
+        }
+        let withheld = airgap_withheld("telegram");
+        // The hub says this line too when it stops the running answer: the chat gets it once.
+        if matches!(&out, Outbound::Notice { text, .. } if *text == withheld) && !self.state.lock().await.gap_told.insert(key.clone()) {
+            return;
+        }
+        let line = match &out {
+            Outbound::Message { .. } | Outbound::File { .. } | Outbound::Approval { .. } => Some(withheld),
+            Outbound::Notice { .. } | Outbound::RepoNotice { .. } | Outbound::RepoTypedRefusal { .. } => Some(airgap_pause("telegram")),
+            _ => None,
+        };
+        if self.deliver(out, &key, chat_id, topic).await.is_none()
+            && let Some(line) = line
+            && self.state.lock().await.gap_told.insert(key)
+        {
+            let _ = self.api.call("sendMessage", in_topic(json!({ "chat_id": chat_id, "text": line }), topic)).await;
+        }
+    }
+
+    /// Sends one output; `None` when the air gap is on and it, or the rest of it, was withheld.
+    async fn deliver(&self, out: Outbound, key: &str, chat_id: i64, topic: Option<i64>) -> Option<()> {
         match out {
-            Outbound::Draft { text, .. } => self.draft(&key, chat_id, topic, &text).await,
+            Outbound::Draft { text, .. } => self.draft(key, chat_id, topic, &text).await?,
             Outbound::Message { markdown, .. } => {
                 if let (Some(dir), Some(topic)) = (&self.dir, topic) {
                     store::set_last_topic(dir, chat_id, Some(topic));
                 }
-                if self.send_rich(chat_id, topic, &markdown).await {
-                    return;
+                if self.send_rich(chat_id, topic, &markdown).await? {
+                    return Some(());
                 }
                 for part in render::split(&markdown, MESSAGE_LIMIT) {
-                    if let Err(err) = self.send_markdown(chat_id, topic, &part).await {
+                    if let Err(err) = self.send_markdown(chat_id, topic, &part).await? {
                         eprintln!("ragon chat: Telegram refused an answer: {err}");
                     }
                 }
             }
             Outbound::Notice { text, .. } => {
+                // The bridge's lines about the air gap itself are what a paused chat gets.
+                let about_the_gap = text.starts_with(AIRGAP_LINE);
                 for part in render::split(&text, MESSAGE_LIMIT) {
-                    let _ = self.api.call("sendMessage", in_topic(json!({ "chat_id": chat_id, "text": part }), topic)).await;
+                    let params = in_topic(json!({ "chat_id": chat_id, "text": part }), topic);
+                    let _ = if about_the_gap { self.api.call("sendMessage", params).await } else { self.conversation("sendMessage", params).await? };
                 }
             }
             Outbound::RepoNotice { notice, .. } => {
@@ -1238,10 +1296,10 @@ impl Renderer {
                     }
                     params
                 };
-                match self.api.call("sendMessage", build_params(target_topic)).await {
+                match self.conversation("sendMessage", build_params(target_topic)).await? {
                     Err(err) if self.topics && target_topic.is_some() && err.is_topic_gone() => {
                         if let Some(new_topic) = self.create_repo_topic(chat_id, &notice.repo).await {
-                            let _ = self.api.call("sendMessage", build_params(Some(new_topic))).await;
+                            let _ = self.conversation("sendMessage", build_params(Some(new_topic))).await?;
                         }
                     }
                     _ => {}
@@ -1260,16 +1318,16 @@ impl Renderer {
                 if let Some(kb) = self.open_repo_keyboard(&repo, None, false) {
                     params["reply_markup"] = kb;
                 }
-                let _ = self.api.call("sendMessage", params).await;
+                let _ = self.conversation("sendMessage", params).await?;
             }
             Outbound::NodePairApproval { .. } => {}
             Outbound::Approval { id, text, options, .. } => {
                 let keyboard = approval_keyboard(&id, &options);
                 let params = in_topic(json!({ "chat_id": chat_id, "text": render::to_html(&text), "parse_mode": "HTML", "reply_markup": keyboard }), topic);
                 // A refused render must not hide the buttons: the request would be declined unseen.
-                let sent = match self.api.call("sendMessage", params).await {
+                let sent = match self.conversation("sendMessage", params).await? {
                     Err(err) if err.description.contains("can't parse entities") => {
-                        self.api.call("sendMessage", in_topic(json!({ "chat_id": chat_id, "text": text, "reply_markup": keyboard }), topic)).await
+                        self.conversation("sendMessage", in_topic(json!({ "chat_id": chat_id, "text": text, "reply_markup": keyboard }), topic)).await?
                     }
                     other => other,
                 };
@@ -1293,29 +1351,33 @@ impl Renderer {
                         }
                     }
                     None => {
-                        let _ = self.api.call("sendMessage", in_topic(json!({ "chat_id": chat_id, "text": outcome }), topic)).await;
+                        let _ = self.conversation("sendMessage", in_topic(json!({ "chat_id": chat_id, "text": outcome }), topic)).await?;
                     }
                 }
             }
             Outbound::File { name, bytes, .. } => {
+                if (self.airgapped)() {
+                    return None;
+                }
                 if let Err(err) = self.api.send_document(chat_id, topic, &name, &bytes).await {
                     let line = format!("Telegram refused {name}: {err}");
-                    let _ = self.api.call("sendMessage", in_topic(json!({ "chat_id": chat_id, "text": line }), topic)).await;
+                    let _ = self.conversation("sendMessage", in_topic(json!({ "chat_id": chat_id, "text": line }), topic)).await?;
                 }
             }
             Outbound::ThreadNamed { name, .. } => {
                 if let Some(topic) = topic {
                     let name: String = name.chars().take(128).collect();
-                    let _ = self.api.call("editForumTopic", json!({ "chat_id": chat_id, "message_thread_id": topic, "name": name })).await;
+                    let _ = self.conversation("editForumTopic", json!({ "chat_id": chat_id, "message_thread_id": topic, "name": name })).await?;
                 }
             }
             Outbound::WecomCallback { .. } => {},
             Outbound::TurnEnded { .. } => {
                 let mut state = self.state.lock().await;
-                state.drafts.remove(&key);
-                state.last_typing.remove(&key);
+                state.drafts.remove(key);
+                state.last_typing.remove(key);
             }
         }
+        Some(())
     }
 }
 
@@ -1328,6 +1390,7 @@ pub async fn start(
     hub: mpsc::UnboundedSender<Inbound>,
     outbound: mpsc::UnboundedReceiver<Outbound>,
     options: Options,
+    airgapped: Arc<dyn Fn() -> bool + Send + Sync>,
 ) -> Result<String, ApiError> {
     let me = api.call("getMe", json!({})).await;
     if me.is_ok() {
@@ -1347,6 +1410,7 @@ pub async fn start(
             .with_topics(use_topics)
             .with_group_topics(group_topics.clone())
             .with_mini_app_url(options.mini_app_url.clone())
+            .with_airgapped(airgapped)
             .run(outbound),
     );
     let mut poller = Poller::new(api, dir, hub).with_accounts(options.accounts).with_groups(options.groups).with_group_topics(group_topics);
@@ -1403,7 +1467,8 @@ pub async fn start_supervised(
         .with_group_topics(group_topics.clone())
         .with_dir(dir.clone())
         .with_topics(use_topics)
-        .with_mini_app_url(options.mini_app_url.clone());
+        .with_mini_app_url(options.mini_app_url.clone())
+        .with_airgapped(airgapped.clone());
     tokio::spawn(async move {
         tokio::select! {
             () = renderer.run(outbound) => {}
