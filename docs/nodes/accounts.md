@@ -170,7 +170,9 @@ the authority to your own trust store, so a browser shows no warning.
 ### Trusting it in other tools
 
 Admin mode's Nodes page offers the authority's certificate as a download (`ragon-ca.pem`), shows its
-SHA-256 fingerprint and gives these lines with your primary's address filled in. The same file is
+SHA-256 fingerprint and gives these lines with the primary's own network name filled in, whatever
+address you opened the page with; when the primary does not report a name, a line says `PRIMARY-NAME`.
+Through the cluster's name the download is the cluster's authority and the lines use that name. The same file is
 served without a sign-in at `https://<node>.local:8000/ragon/v1/ca.pem`. Compare the fingerprint
 with the `CA SHA-256` line that `ragon-admin node primary` prints on the primary before you trust the
 file. Run the line for your tool in the folder the file is in. After a Python line, that shell trusts

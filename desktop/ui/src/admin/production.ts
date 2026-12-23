@@ -1,7 +1,7 @@
 import policyFile from "../../../../ragon-rs/web/policy.json";
 import { POLICY, adminEffective, vetAdminInputs } from "../../../shared/policy";
 import { catalogueText, type Area } from "./english";
-import type { Authority } from "./pages/nodes/authority/authority";
+import { API_HEADER, reported, WEB_HEADER, type Authority } from "./pages/nodes/authority/authority";
 import { night as nightText } from "./pages/night/english";
 import { storageText } from "./pages/storage/english";
 import { POWER_ACTIONS, SERVER_RUNS_POWER } from "./pages/power/powerFlow";
@@ -355,12 +355,16 @@ function decodeBase64Bytes(encoded: string): Uint8Array {
   return bytes;
 }
 
-// The web page is the primary's own (a secondary's port redirects there), and so is this file.
+// The page's own server names the addresses its certificate covers; the address the page was opened
+// with (a relay's, a forward's) is never used for them.
 export async function webAuthority(): Promise<Authority> {
   const reply = await fetch("/ragon/v1/ca.pem", { cache: "no-store", redirect: "error" });
-  if (reply.status === 404) return { pem: null, origin: location.origin };
-  if (reply.status !== 200) throw new Error(en.failed);
-  return { pem: await reply.text(), origin: location.origin };
+  if (reply.status !== 200 && reply.status !== 404) throw new Error(en.failed);
+  return {
+    pem: reply.status === 200 ? await reply.text() : null,
+    api: reported(reply.headers.get(API_HEADER)),
+    web: reported(reply.headers.get(WEB_HEADER)),
+  };
 }
 
 async function webDownloadBundle(node: string, jobId: string): Promise<DownloadedBundle> {
@@ -1529,10 +1533,8 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
     async authority(): Promise<Authority> {
       if (sendRaw === webAdminMessage) return webAuthority();
       const body = successful(await send({ type: "admin/public/authority" }));
-      if (body.ok !== true || typeof body.origin !== "string" || (body.pem !== null && typeof body.pem !== "string")) {
-        throw new Error(en.failed);
-      }
-      return { pem: body.pem, origin: body.origin };
+      if (body.ok !== true || (body.pem !== null && typeof body.pem !== "string")) throw new Error(en.failed);
+      return { pem: body.pem, api: reported(body.api), web: reported(body.web) };
     },
     async downloadBundle(node: string, jobId: string): Promise<DownloadedBundle> {
       known(node);

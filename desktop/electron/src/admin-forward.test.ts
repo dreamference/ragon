@@ -702,7 +702,8 @@ describe("the transport (a loopback server with its own certificate)", () => {
 
   it("reads the primary's public certificate authority without a token, and says when there is none", async () => {
     const seen: AdminRequest[] = [];
-    const replies = [{ status: 200, body: "PEM" }, { status: 404, body: "no certificate" }, { status: 500, body: "x" }];
+    const headers = { "x-ragon-lan-api": "https://box.local:8000", "x-ragon-lan-web": "https://box.local:8443" };
+    const replies = [{ status: 200, body: "PEM", headers }, { status: 404, body: "no certificate" }, { status: 500, body: "x" }];
     const forwarder = new AdminForwarder(
       async () => ({ url: "https://primary.example:3100", nodeId: NODE, token: "jwt-admin" }),
       async (request) => { seen.push(request); return replies[seen.length - 1]!; },
@@ -710,8 +711,9 @@ describe("the transport (a loopback server with its own certificate)", () => {
     );
     const ask = () => forwarder.forward({ type: "admin/public/authority" });
     const origin = "https://primary.example:3100";
-    expect(await ask()).toEqual({ status: 200, body: { ok: true, pem: "PEM", origin } });
-    expect(await ask()).toEqual({ status: 200, body: { ok: true, pem: null, origin } });
+    const own = { api: headers["x-ragon-lan-api"], web: headers["x-ragon-lan-web"] };
+    expect(await ask()).toEqual({ status: 200, body: { ok: true, pem: "PEM", ...own } });
+    expect(await ask()).toEqual({ status: 200, body: { ok: true, pem: null, api: null, web: null } });
     expect(await ask()).toEqual({ status: 500, body: {} });
     expect(seen[0]).toEqual({ method: "GET", url: `${origin}/ragon/v1/ca.pem`, ca: CA, headers: {}, body: null });
     await expect(forwarder.forward({ type: "admin/public/authority", path: "/x" })).rejects.toBeInstanceOf(AdminRefusal);

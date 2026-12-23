@@ -1,11 +1,11 @@
 import { useEffect, useState } from "react";
 import { copyText } from "../../../../clipboard";
-import { apiOrigin, AUTHORITY_FILE, certificateOnly, fingerprint, trustLines, type Authority } from "./authority";
+import { AUTHORITY_FILE, certificateOnly, fingerprint, PLACEHOLDER, trustLines, type Authority } from "./authority";
 import { authorityText as text } from "./text";
 
 type State =
   | { phase: "loading" | "none" | "failed" }
-  | { phase: "ready"; pem: string; print: string; origin: string };
+  | { phase: "ready"; pem: string; print: string; api: string | null; web: string | null };
 
 /** The primary's certificate: download, fingerprint and one line per tool (FrontDoor OP21). */
 export function AuthorityCard({ load, save }: { load(): Promise<Authority>; save(name: string, text: string): void }) {
@@ -15,8 +15,8 @@ export function AuthorityCard({ load, save }: { load(): Promise<Authority>; save
   useEffect(() => {
     let live = true;
     setState({ phase: "loading" });
-    void load().then(async ({ pem, origin }): Promise<State> => pem === null ? { phase: "none" }
-      : { phase: "ready", pem: certificateOnly(pem), print: await fingerprint(pem), origin })
+    void load().then(async ({ pem, api, web }): Promise<State> => pem === null ? { phase: "none" }
+      : { phase: "ready", pem: certificateOnly(pem), print: await fingerprint(pem), api, web })
       .catch((): State => ({ phase: "failed" }))
       .then(next => { if (live) setState(next); });
     return () => { live = false; };
@@ -34,13 +34,14 @@ export function AuthorityCard({ load, save }: { load(): Promise<Authority>; save
     {state.phase === "ready" && <>
       <p>{text.intro}</p>
       <dl>
-        <dt>{text.address}</dt><dd><code>{apiOrigin(state.origin)}/v1</code></dd>
+        {state.api && <><dt>{text.address}</dt><dd><code>{state.api}/v1</code></dd></>}
         <dt>{text.fingerprint}</dt><dd><code className="admin-authority-print">{state.print}</code></dd>
       </dl>
       <button type="button" data-admin-control="nodes.authority-download"
         onClick={() => save(AUTHORITY_FILE, state.pem)}>{text.download}</button>
       <p>{text.run(AUTHORITY_FILE)}</p>
-      <dl>{trustLines(state.origin).map(({ id, tool, line }) => <div key={id}>
+      {(!state.api || !state.web) && <p>{text.replace(PLACEHOLDER)}</p>}
+      <dl>{trustLines(state).map(({ id, tool, line }) => <div key={id}>
         <dt>{tool}</dt>
         <dd><code className="admin-authority-line">{line}</code>{" "}
           <button type="button" aria-label={text.copyLine(tool)}

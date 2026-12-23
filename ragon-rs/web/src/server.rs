@@ -215,7 +215,7 @@ pub struct Server {
     pub automations: crate::automations::Routes,
     /// The folder of the node's CA, set by `serve` when it serves TLS: `/ragon/v1/ca.pem` answers
     /// from it (a Windows node has no gate on port 8000 that would, node_tls.rs).
-    node_ca_dir: std::sync::OnceLock<PathBuf>,
+    node_ca_dir: std::sync::OnceLock<(PathBuf, PathBuf)>,
     /// The primary's door (door.rs), taken by `serve_with`.
     #[cfg(unix)]
     door: std::sync::Mutex<Option<tokio::net::UnixListener>>,
@@ -344,8 +344,8 @@ impl Server {
     }
 
     /// Names the folder of the node's CA, whose certificate `/ragon/v1/ca.pem` then serves.
-    pub fn set_node_ca_dir(&self, dir: PathBuf) {
-        let _ = self.node_ca_dir.set(dir);
+    pub fn set_node_ca_dir(&self, dir: PathBuf, home: PathBuf) {
+        let _ = self.node_ca_dir.set((dir, home));
     }
 
     /// Names the primary gate's `cloud-notices.json` outbox read by `/api/sync/notices`.
@@ -1795,10 +1795,41 @@ async fn telegram_pairing_removed() -> Response {
 /// The node's CA certificate, which a client pins at its first contact (AUTH §6): public, like the
 /// gate's on port 8000; 404 while the server serves no TLS of the node's own.
 async fn node_ca(State(server): State<Arc<Server>>, headers: HeaderMap) -> Response {
-    match server.node_ca_dir.get().and_then(|dir| crate::node_tls::ca_pem(dir)) {
-        Some(pem) => ([(header::CONTENT_TYPE, "application/x-pem-file")], pem).into_response(),
+    let held = server.node_ca_dir.get();
+    match held.and_then(|(dir, home)| Some((crate::node_tls::ca_pem(dir)?, home))) {
+        Some((pem, home)) => {
+            let mut response = ([(header::CONTENT_TYPE, "application/x-pem-file")], pem).into_response();
+            let lan = !server.config.lan_names.is_empty();
+            for (name, origin) in lan_origins(&crate::cli::node_label(), lan, model_port_open(home), server.config.port) {
+                if let Ok(value) = origin.parse() {
+                    response.headers_mut().insert(name, value);
+                }
+            }
+            response
+        }
         None => page_refusal(StatusCode::NOT_FOUND, &headers, "/ragon/v1/ca.pem", "This server has no node certificate.\n"),
     }
+}
+
+/// The node's own LAN addresses, which the certificate `node_ca` serves covers, for the lines Admin
+/// shows (OP21): the page's address may be a relay's or a forward's. Nothing without `--lan` or a
+/// host name, and no model API once its port is closed to the network.
+fn lan_origins(label: &str, lan: bool, api_open: bool, port: u16) -> Vec<(&'static str, String)> {
+    if !lan || label == "ragon-node" {
+        return Vec::new();
+    }
+    let web = ("x-ragon-lan-web", format!("https://{label}.local:{port}"));
+    let api = ("x-ragon-lan-api", format!("https://{label}.local:8000"));
+    if api_open { vec![api, web] } else { vec![web] }
+}
+
+/// False once the node's settings close the model port to the network (`model_port_local`,
+/// dreamference/vllm_server/model_gate.py).
+fn model_port_open(home: &std::path::Path) -> bool {
+    std::fs::read(home.join(".config/dreamference/node-advertise.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .is_none_or(|settings| settings.get("model_port_local") != Some(&serde_json::Value::Bool(true)))
 }
 
 async fn healthz(State(server): State<Arc<Server>>) -> Response {
@@ -3303,5 +3334,20 @@ mod radix_plus_tests {
         assert_eq!(form_urlencoded_pairs("a=%2BF").get("a").map(String::as_str), Some("+F"));
         assert_eq!(form_urlencoded_pairs("a=%+F").get("a").map(String::as_str), Some("% F"));
         assert_eq!(form_urlencoded_pairs("a=%\u{661}1").get("a").map(String::as_str), Some("%\u{661}1"));
+    }
+
+    #[test]
+    fn the_certificate_names_the_nodes_own_addresses_or_none() {
+        let both = vec![("x-ragon-lan-api", "https://box.local:8000".to_string()), ("x-ragon-lan-web", "https://box.local:8443".to_string())];
+        assert_eq!(super::lan_origins("box", true, true, 8443), both);
+        assert_eq!(super::lan_origins("box", true, false, 8443), both[1..]);
+        assert!(super::lan_origins("box", false, true, 8443).is_empty());
+        assert!(super::lan_origins("ragon-node", true, true, 8443).is_empty());
+        let home = tempfile::tempdir().unwrap();
+        assert!(super::model_port_open(home.path()));
+        let folder = home.path().join(".config/dreamference");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("node-advertise.json"), r#"{"model_port_local": true}"#).unwrap();
+        assert!(!super::model_port_open(home.path()));
     }
 }
