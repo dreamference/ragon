@@ -20,6 +20,9 @@ from typing import Any, Final
 import pytest
 import yaml
 
+if sys.platform == "win32":
+    pytest.skip("the smoke run needs a Linux .deb, Xvfb and AppArmor", allow_module_level=True)
+
 ROOT: Final[Path] = Path(__file__).resolve().parent.parent
 SMOKE_SCRIPT: Final[Path] = ROOT / "scripts" / "ci" / "linux_deb_app_smoke.py"
 QA_SCRIPT: Final[Path] = ROOT / "scripts" / "qa" / "desktop_linux_qa.sh"
