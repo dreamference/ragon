@@ -2,3 +2,4 @@
 # One line per marked test:   <issue number> <repo path>::<test name>
 # Example:                    123 tests/test_example.py::test_the_reported_error
 # The fix removes its line together with the mark. tests/test_known_bugs.py checks both ways.
+53 tests/test_siglip_onnx_backend.py::test_text_embeddings_from_a_last_hidden_state_tower_are_one_768_vector_per_text
