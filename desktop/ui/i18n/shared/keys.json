@@ -4,13 +4,23 @@
     "admin.shell.areas.labs",
     "admin.shell.en.sampleAccount",
     "admin.shell.en.sampleChannel",
-    "admin.shell.en.sampleInvite"
+    "admin.shell.en.sampleInvite",
+    "admin.traces.text.ms",
+    "admin.traces.text.s",
+    "admin.traces.text.message",
+    "admin.traces.text.c",
+    "admin.traces.text.w"
   ],
   "hi": [
     "admin.shell.areas.labs",
     "admin.shell.en.sampleAccount",
     "admin.shell.en.sampleChannel",
-    "admin.shell.en.sampleInvite"
+    "admin.shell.en.sampleInvite",
+    "admin.traces.text.ms",
+    "admin.traces.text.s",
+    "admin.traces.text.message",
+    "admin.traces.text.c",
+    "admin.traces.text.w"
   ],
   "es": [
     "admin.dashboard.dashboardText.metrics.speed",
@@ -22,13 +32,23 @@
     "admin.shell.en.sampleChannel",
     "admin.shell.en.sampleInvite",
     "admin.sidecars.sidecarsText.settingsConfig",
-    "admin.usage.usageText.total"
+    "admin.usage.usageText.total",
+    "admin.traces.text.ms",
+    "admin.traces.text.s",
+    "admin.traces.text.message",
+    "admin.traces.text.c",
+    "admin.traces.text.w"
   ],
   "ar": [
     "admin.shell.areas.labs",
     "admin.shell.en.sampleAccount",
     "admin.shell.en.sampleChannel",
-    "admin.shell.en.sampleInvite"
+    "admin.shell.en.sampleInvite",
+    "admin.traces.text.ms",
+    "admin.traces.text.s",
+    "admin.traces.text.message",
+    "admin.traces.text.c",
+    "admin.traces.text.w"
   ],
   "fr": [
     "admin.accounts.accountsText.stopSession",
@@ -56,13 +76,23 @@
     "admin.shell.catalogueText.fields.service",
     "admin.shell.areaMenu.infrastructure",
     "admin.accounts.accountsText.colActions",
-    "admin.accounts.accountsText.openInvites"
+    "admin.accounts.accountsText.openInvites",
+    "admin.traces.text.ms",
+    "admin.traces.text.s",
+    "admin.traces.text.message",
+    "admin.traces.text.c",
+    "admin.traces.text.w"
   ],
   "bn": [
     "admin.shell.areas.labs",
     "admin.shell.en.sampleAccount",
     "admin.shell.en.sampleChannel",
-    "admin.shell.en.sampleInvite"
+    "admin.shell.en.sampleInvite",
+    "admin.traces.text.ms",
+    "admin.traces.text.s",
+    "admin.traces.text.message",
+    "admin.traces.text.c",
+    "admin.traces.text.w"
   ],
   "pt": [
     "admin.accounts.accountsText.feedback",
@@ -85,7 +115,12 @@
     "admin.storage.storageText.kinds.logs",
     "admin.usage.usageText.tokens",
     "admin.usage.usageText.total",
-    "admin.shell.catalogueText.fields.item"
+    "admin.shell.catalogueText.fields.item",
+    "admin.traces.text.ms",
+    "admin.traces.text.s",
+    "admin.traces.text.message",
+    "admin.traces.text.c",
+    "admin.traces.text.w"
   ],
   "id": [
     "admin.dashboard.dashboardText.metrics.disk",
@@ -107,19 +142,34 @@
     "admin.sidecars.sidecarsText.settingsVoice",
     "admin.usage.usageText.total",
     "admin.shell.catalogueText.fields.model",
-    "admin.signin.signinText.modeLabel"
+    "admin.signin.signinText.modeLabel",
+    "admin.traces.text.ms",
+    "admin.traces.text.s",
+    "admin.traces.text.message",
+    "admin.traces.text.c",
+    "admin.traces.text.w"
   ],
   "ur": [
     "admin.shell.en.sampleAccount",
     "admin.shell.en.sampleChannel",
     "admin.shell.en.sampleInvite",
-    "admin.sidecars.sidecarsText.settingsConfig"
+    "admin.sidecars.sidecarsText.settingsConfig",
+    "admin.traces.text.ms",
+    "admin.traces.text.s",
+    "admin.traces.text.message",
+    "admin.traces.text.c",
+    "admin.traces.text.w"
   ],
   "ru": [
     "admin.shell.areas.labs",
     "admin.shell.en.sampleAccount",
     "admin.shell.en.sampleChannel",
-    "admin.shell.en.sampleInvite"
+    "admin.shell.en.sampleInvite",
+    "admin.traces.text.ms",
+    "admin.traces.text.s",
+    "admin.traces.text.message",
+    "admin.traces.text.c",
+    "admin.traces.text.w"
   ],
   "de": [
     "admin.accounts.accountsText.feedback",
@@ -143,13 +193,23 @@
     "admin.usage.usageText.key",
     "admin.usage.usageText.tokens",
     "admin.shell.catalogueText.fields.generation",
-    "admin.shell.catalogueText.fields.repo"
+    "admin.shell.catalogueText.fields.repo",
+    "admin.traces.text.ms",
+    "admin.traces.text.s",
+    "admin.traces.text.message",
+    "admin.traces.text.c",
+    "admin.traces.text.w"
   ],
   "ja": [
     "admin.shell.areas.labs",
     "admin.shell.en.sampleAccount",
     "admin.shell.en.sampleChannel",
-    "admin.shell.en.sampleInvite"
+    "admin.shell.en.sampleInvite",
+    "admin.traces.text.ms",
+    "admin.traces.text.s",
+    "admin.traces.text.message",
+    "admin.traces.text.c",
+    "admin.traces.text.w"
   ],
   "pcm": [
     "admin.accounts.accountsText.accountGroup",
@@ -299,13 +359,29 @@
     "admin.usage.usageText.by_user",
     "admin.usage.usageText.key",
     "admin.usage.usageText.tokens",
-    "admin.usage.usageText.total"
+    "admin.usage.usageText.total",
+    "admin.traces.tracesText.firstWord",
+    "admin.traces.tracesText.traceTitle",
+    "admin.traces.tracesText.traceId",
+    "admin.traces.tracesText.charts.ragon.engine.output_speed",
+    "admin.traces.tracesText.charts.ragon.node.memory_free",
+    "admin.traces.tracesText.charts.ragon.node.memory_pressure",
+    "admin.traces.text.ms",
+    "admin.traces.text.s",
+    "admin.traces.text.message",
+    "admin.traces.text.c",
+    "admin.traces.text.w"
   ],
   "mr": [
     "admin.shell.areas.labs",
     "admin.shell.en.sampleAccount",
     "admin.shell.en.sampleChannel",
-    "admin.shell.en.sampleInvite"
+    "admin.shell.en.sampleInvite",
+    "admin.traces.text.ms",
+    "admin.traces.text.s",
+    "admin.traces.text.message",
+    "admin.traces.text.c",
+    "admin.traces.text.w"
   ],
   "vi": [
     "admin.developer.developerText.prompt",
@@ -313,13 +389,23 @@
     "admin.shell.areas.labs",
     "admin.shell.en.sampleAccount",
     "admin.shell.en.sampleChannel",
-    "admin.shell.en.sampleInvite"
+    "admin.shell.en.sampleInvite",
+    "admin.traces.text.ms",
+    "admin.traces.text.s",
+    "admin.traces.text.message",
+    "admin.traces.text.c",
+    "admin.traces.text.w"
   ],
   "te": [
     "admin.shell.areas.labs",
     "admin.shell.en.sampleAccount",
     "admin.shell.en.sampleChannel",
-    "admin.shell.en.sampleInvite"
+    "admin.shell.en.sampleInvite",
+    "admin.traces.text.ms",
+    "admin.traces.text.s",
+    "admin.traces.text.message",
+    "admin.traces.text.c",
+    "admin.traces.text.w"
   ],
   "sw": [
     "admin.dashboard.dashboardText.metrics.speed",
@@ -327,7 +413,12 @@
     "admin.shell.areas.sidecars",
     "admin.shell.en.sampleAccount",
     "admin.shell.en.sampleChannel",
-    "admin.shell.en.sampleInvite"
+    "admin.shell.en.sampleInvite",
+    "admin.traces.text.ms",
+    "admin.traces.text.s",
+    "admin.traces.text.message",
+    "admin.traces.text.c",
+    "admin.traces.text.w"
   ],
   "ha": [
     "admin.accounts.accountsText.stopSession",
@@ -357,7 +448,12 @@
     "admin.sidecars.sidecarsText.settingsPortLoopback",
     "admin.sidecars.sidecarsText.settingsVoice",
     "admin.storage.storageText.kinds.caches",
-    "admin.usage.usageText.tokens"
+    "admin.usage.usageText.tokens",
+    "admin.traces.text.ms",
+    "admin.traces.text.s",
+    "admin.traces.text.message",
+    "admin.traces.text.c",
+    "admin.traces.text.w"
   ],
   "tr": [
     "admin.dashboard.dashboardText.metrics.disk",
@@ -366,6 +462,11 @@
     "admin.sidecars.sidecarsText.settingsPortLan",
     "admin.sidecars.sidecarsText.settingsPortLoopback",
     "admin.sidecars.sidecarsText.settingsVoice",
-    "admin.shell.catalogueText.fields.model"
+    "admin.shell.catalogueText.fields.model",
+    "admin.traces.text.ms",
+    "admin.traces.text.s",
+    "admin.traces.text.message",
+    "admin.traces.text.c",
+    "admin.traces.text.w"
   ]
 }
