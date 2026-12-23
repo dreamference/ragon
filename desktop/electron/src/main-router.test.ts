@@ -594,6 +594,15 @@ const cases = {
     await nodes.list(executable);
     return [{ choice: "fixture-node" }, value("selected")];
   },
+  // This box has no Mac or Windows node installed under the fixture's paths, so nothing is asked.
+  "node/install-question": ({ home }) => {
+    fs.mkdirSync(path.join(home, ".config", "dreamference"), { recursive: true });
+    fs.writeFileSync(path.join(home, ".config", "dreamference", "install-kind"), "first\n");
+    return [{}, value({ ask: false, self: null, command: null })];
+  },
+  "node/install-kind": ({ home }) => [{ kind: "join" }, value(null, () => {
+    expect(fs.readFileSync(path.join(home, ".config", "dreamference", "install-kind"), "utf8")).toBe("join\n");
+  })],
   "ssh/list": (f) => {
     const { alias, endpoint } = sshHost(f);
     return [{}, value([{ alias, enabled: false, endpoint }])];

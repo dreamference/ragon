@@ -262,6 +262,12 @@
   "night/status": {
    "ide": "none"
   },
+  "node/install-kind": {
+   "ide": "none"
+  },
+  "node/install-question": {
+   "ide": "none"
+  },
   "node/list": {
    "ide": "none"
   },

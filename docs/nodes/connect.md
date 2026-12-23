@@ -205,7 +205,7 @@ expires. KakaoTalk and WeChat cannot approve requests.
 ### A Mac or Windows node {#pairing-request-mac-windows}
 
 The request works the same on these nodes, but the command is `ragon node request`. With the switch on,
-the node installer offers it at the end. To run it yourself:
+or after the answer **Add to my cluster**, the node installer offers it at the end. To run it yourself:
 
 - **Mac:** in Terminal, as the user who installed the node: `ragon node request`.
 - **Windows:** the primary logs in as the account `RagonJob`, so that account makes the request. The
