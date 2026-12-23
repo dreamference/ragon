@@ -46,7 +46,6 @@ export const ADMIN_ROUTES = {
   "peer.job-list": {"method": "GET", "path": "/nodes/{nodeId}/peer/job-list", "binding": "catalogue", "scope": "read"},
   "node.enable": {"method": "POST", "path": "/nodes/{nodeId}/membership:enable", "binding": "catalogue", "answers": "operation", "bools": ["noWeb", "noForge"]},
   "node.disable": {"method": "POST", "path": "/nodes/{nodeId}/membership:disable", "binding": "catalogue", "answers": "operation", "danger": true},
-  "node.join-code": {"method": "POST", "path": "/nodes/{nodeId}/membership:join-code", "binding": "catalogue", "answers": "outcome", "danger": true},
   "node.add": {"method": "POST", "path": "/nodes/{nodeId}/membership:add", "binding": "catalogue", "scope": "operate", "answers": "operation"},
   "node.remove": {"method": "POST", "path": "/nodes/{nodeId}/membership:remove", "binding": "catalogue", "scope": "admin", "targetField": "name", "answers": "operation", "bools": ["wipe"], "danger": true},
   "node.reboot": {"method": "POST", "path": "/nodes/{nodeId}/membership:reboot", "binding": "catalogue", "targetField": "name", "answers": "operation", "bools": ["force"], "danger": true},

@@ -58,7 +58,7 @@ def test_inventory_covers_every_catalogue_action_across_install_modes() -> None:
     assert source_inv["actions"]["node.provision"]["state"] == MANUAL
     assert source_inv["actions"]["node.balancer.status"]["state"] == STATE_PLANNED
     assert source_inv["actions"]["cert.renew"]["state"] == LIFECYCLE
-    assert source_inv["actions"]["node.join-code"]["state"] == STATE_SECRET_OUTPUT
+    assert source_inv["actions"]["remote.code"]["state"] == STATE_SECRET_OUTPUT
     assert source_inv["actions"]["server.start"]["state"] == TICKET
     assert source_inv["actions"]["status"]["state"] == READY
 

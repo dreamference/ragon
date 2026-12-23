@@ -272,7 +272,6 @@ PICK: Final[str] = "pick:"
 # the secret over through `emit_once` (a printed line would reach `log` and `summary`).
 SECRET_OUTPUT: Final[frozenset[str]] = frozenset(
     {
-        "node.join-code",
         "node.user.invite",
         "node.user.key",
         "node.user.reset",

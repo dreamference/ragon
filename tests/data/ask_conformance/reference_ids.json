@@ -363,7 +363,6 @@
   "peer.job-list",
   "node.enable",
   "node.disable",
-  "node.join-code",
   "node.add",
   "node.remove",
   "node.reboot",

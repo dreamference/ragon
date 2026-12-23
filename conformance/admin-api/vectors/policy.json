@@ -135,7 +135,6 @@
  {"action": "node.group.set", "cancellable": true, "confirm": false, "risk": "change", "scope": "operate"},
  {"action": "node.id", "cancellable": true, "confirm": false, "risk": "read", "scope": "read"},
  {"action": "node.jobs", "cancellable": true, "confirm": false, "risk": "read", "scope": "read"},
- {"action": "node.join-code", "cancellable": true, "confirm": true, "risk": "danger", "scope": null},
  {"action": "node.list", "cancellable": true, "confirm": false, "risk": "read", "scope": "read"},
  {"action": "node.logs", "cancellable": true, "confirm": false, "risk": "read", "scope": "read"},
  {"action": "node.migrate", "cancellable": false, "confirm": true, "risk": "danger", "scope": "admin"},

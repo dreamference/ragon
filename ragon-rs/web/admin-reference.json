@@ -3526,61 +3526,6 @@
    "notProposable": "no mounted page presents this action: explain the command, no link and no proposal"
   },
   {
-   "id": "node.join-code",
-   "cli": null,
-   "help": "",
-   "route": {
-    "operationId": "node.join-code",
-    "method": "POST",
-    "path": "/api/admin/v1/nodes/{nodeId}/membership:join-code",
-    "scope": null,
-    "authority": "Admin"
-   },
-   "risk": "danger",
-   "when": [],
-   "inputs": {
-    "ttl": {
-     "kind": "duration:1h",
-     "optional": false,
-     "pageOnly": false,
-     "help": "",
-     "helpKey": "node.join-code.ttl"
-    },
-    "model": {
-     "kind": "pick:model.list",
-     "optional": true,
-     "pageOnly": false,
-     "help": "",
-     "helpKey": "node.join-code.model"
-    }
-   },
-   "scope": "node",
-   "flags": {
-    "long": false,
-    "cuts": false,
-    "network": false,
-    "root": "none",
-    "noKey": true
-   },
-   "pages": [],
-   "controls": [],
-   "confirm": {
-    "kind": "typed",
-    "effect": "page",
-    "cancel": true,
-    "destructive": true,
-    "typed": {
-     "accountsOn": "stepUpPassword",
-     "accountsOff": "nodeName",
-     "object": "node"
-    }
-   },
-   "undo": null,
-   "proposable": false,
-   "helpKey": "node.join-code",
-   "notProposable": "no mounted page presents this action: explain the command, no link and no proposal"
-  },
-  {
    "id": "node.add",
    "cli": "ragon-admin node add",
    "help": "Pair with another node over SSH, once, so it can be managed from here",
