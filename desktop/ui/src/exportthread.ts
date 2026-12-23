@@ -4,6 +4,7 @@
 // with paths, e-mail addresses and tokens redacted; commands and their output only when asked. The
 // user sees the exact text before saving. Pure.
 
+import { changeDiff } from "./diff";
 import { renderMarkdown } from "./markdown";
 import { isContextText } from "./projects";
 import type { ThreadItem } from "./protocol/v2/ThreadItem";
@@ -66,7 +67,7 @@ function itemMarkdown(item: ThreadItem, options: ExportOptions): string | null {
       return options.includeReasoning && text ? `> **Thinking:** ${text.replace(/\n/g, "\n> ")}` : null;
     }
     case "fileChange": {
-      const parts = item.changes.map((change) => `**${change.kind.type === "add" ? "Added" : change.kind.type === "delete" ? "Deleted" : "Changed"} \`${change.path}\`**\n\n${fence(change.diff, "diff")}`);
+      const parts = item.changes.map((change) => `**${change.kind.type === "add" ? "Added" : change.kind.type === "delete" ? "Deleted" : "Changed"} \`${change.path}\`**\n\n${fence(changeDiff(change), "diff")}`);
       return parts.length ? parts.join("\n\n") : null;
     }
     case "commandExecution":
