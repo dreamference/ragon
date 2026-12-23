@@ -359,7 +359,7 @@ exit 1
 """,
     # `-m venv DIR` makes a virtualenv whose pip installs a ragon-admin that records its arguments
     # ($HOME/admin.log), fails the commands FAKE_ADMIN_FAIL names and hangs up the script (SIGHUP) on
-    # the one FAKE_ADMIN_HANGUP names; FAKE_NO_VENV is a python3
+    # the one FAKE_ADMIN_HANGUP names (FAKE_ADMIN_KILL: SIGKILL); FAKE_NO_VENV is a python3
     # without ensurepip until python3-venv is installed.
     "python3": r"""
 [ -n "$REAL_PYTHON3" ] && exec "$REAL_PYTHON3" "$@"
@@ -378,6 +378,7 @@ echo "\$*" >> "\$HOME/admin.log"
 [ -n "\${FAKE_NAME_TAKEN:-}" ] && case "\$*" in "node door --install --yes"|*"--name ragon") exit 3;; esac
 case ",\${FAKE_ADMIN_FAIL:-}," in *",\$1 \$2,"*) echo "ragon-admin \$1 \$2 failed"; exit 1;; esac
 [ "\$1 \$2" = "\${FAKE_ADMIN_HANGUP:-}" ] && kill -HUP \$PPID
+[ "\$1 \$2" = "\${FAKE_ADMIN_KILL:-}" ] && kill -KILL \$PPID
 [ "\$1 \$2" = "node id" ] && echo 0123456789abcdef
 if [ "\$1 \$2" = "node features" ]; then
     if grep -q '^node_pairing_v2 = true' "\$HOME/.config/dreamference/config.toml" 2>/dev/null; then
@@ -1363,6 +1364,26 @@ def test_an_update_settles_the_role_before_the_door_and_says_what_changed(tmp_pa
     (folder / "node-id").write_text("5f0c1f5e-3f2b-4c4d-9f43-0d4a8f1f7c11\n", encoding="utf-8")
     said, asked = update()
     assert asked == [] and "what the update changed" not in said
+
+
+def test_an_install_that_stopped_halfway_is_no_machine_that_was_set_up_before(
+    tmp_path, release_server
+):
+    """It leaves `ragon-admin`; the next run is still the first one and tells of no change."""
+    server, env = release_server(node_release()), {"FAKE_GROUPS": "tester docker"}
+
+    def install(code, **extra):
+        (tmp_path / "admin.log").unlink(missing_ok=True)
+        result = run_install(tmp_path, server, gpu="NVIDIA GB10", env_extra={**env, **extra})
+        assert (result.returncode != 0) == bool(code), result.stdout + result.stderr
+        return "what the update changed" in result.stdout, logged(tmp_path, "admin.log")
+
+    told, asked = install(1, FAKE_ADMIN_KILL="node id")
+    assert (tmp_path / ".local/share/dreamference/venv/bin/ragon-admin").exists() and not told
+    told, asked = install(0)
+    assert not told and "node upgrade" not in asked
+    told, asked = install(0)
+    assert told and "node upgrade" in asked, "the finished machine is updated as any other"
 
 
 @pytest.mark.parametrize("terminal", [None, "\n"])
