@@ -16,3 +16,4 @@
 487 ragon-rs/src/remote_join.rs::the_enrolment_request_keeps_the_pairing_code_private
 1416 desktop/ui/src/settingscards.test.tsx::Devices says that a phone signs in with a Ragon username and password
 1401 tests/test_admin_exec.py::test_the_log_of_a_host_setup_job_shows_what_was_done
+1353 desktop/ui/src/admin/refreshJobs.test.ts::stays cancelled when the older list arrives with it still running
