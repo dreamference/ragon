@@ -123,6 +123,7 @@ pub mod summary_cap;
 #[cfg(unix)]
 pub mod sync;
 
+pub mod turn_trace;
 pub mod uninstall;
 pub mod mac_node_update;
 pub mod node_update;
