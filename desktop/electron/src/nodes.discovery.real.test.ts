@@ -8,6 +8,7 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { createInterface } from "node:readline";
 import { promisify } from "node:util";
 
 import { Bonjour } from "bonjour-service";
@@ -188,7 +189,7 @@ describe.skipIf(!RAGON)("Settings › Node against the real ragon", () => {
   it.runIf(isolated)("sends every client's requests to the primary and none to a node", async () => {
     const [primaryId, nodeId] = [`primary-${randomUUID()}`, `node-${randomUUID()}`];
     const node = await countingModel(8000);
-    const primary = await countingModel(8100);
+    let primary = await countingModel(8100);
     // One responder for each machine: to stop one service of a responder takes its others off the network too.
     const publish = async (id: string, port: number, place: Record<string, string>) => {
       const machine = await announcer();
@@ -196,10 +197,10 @@ describe.skipIf(!RAGON)("Settings › Node against the real ragon", () => {
       await once(machine.publish({ name: id, host: `${id}.local`, type: "ragon-node", port, txt, probe: false }), "up");
       return () => new Promise<void>((done) => machine.unpublishAll(() => machine.destroy(done)));
     };
-    const primaryOff = await publish(primaryId, 8100, { cluster: "acceptance" });
+    let primaryOff = await publish(primaryId, 8100, { cluster: "acceptance" });
     const nodeOff = await publish(nodeId, 8000, { role: "node", primary: primaryId });
 
-    // Each client has a home of its own: the first four remember the node, the last two are the node.
+    // Each client has a home of its own: `onNode` is a ragon on the node, the others remember the node.
     const exec = ["exec", "--skip-git-repo-check", "say hello"];
     const clients = {
       terminal: { args: exec, onNode: false },
@@ -209,6 +210,8 @@ describe.skipIf(!RAGON)("Settings › Node against the real ragon", () => {
       node: { args: exec, onNode: true },
       // The node's own address, saved in the settings from before it joined.
       saved: { args: exec, onNode: true },
+      // The node now has the address where this client last saw the primary.
+      heir: { args: exec, onNode: false },
     };
     const homeOf = (client: string) => path.join(home, client);
     for (const [client, { onNode }] of Object.entries(clients)) {
@@ -228,52 +231,99 @@ describe.skipIf(!RAGON)("Settings › Node against the real ragon", () => {
       const own = homeOf(client);
       return { cwd: own, env: { ...process.env, HOME: own, USERPROFILE: own, CODEX_HOME: path.join(own, ".ragon"), DREAMFERENCE_CONFIG_PATH: path.join(own, "dreamference.toml") } };
     };
-    const start = async (client: keyof typeof clients, timeout = 60_000) => {
-      const started = run(RAGON as string, clients[client].args, { ...placeOf(client), timeout });
-      const hello = { id: 0, method: "initialize", params: { clientInfo: { name: "acceptance", title: null, version: "1" } } };
-      started.child.stdin?.end(clients[client].args[0] !== "app-server" && client !== "ide" ? "" : `${JSON.stringify(hello)}\n`);
-      return started.then(({ stdout, stderr }) => ({ code: 0 as unknown, text: stdout + stderr }),
-        (error) => ({ code: error.code ?? error.signal, text: `${error.stdout}${error.stderr}` }));
+    const hello = { id: 0, method: "initialize", params: { clientInfo: { name: "acceptance", title: null, version: "1" } } };
+    const started: ReturnType<typeof begin>[] = [];
+    /** Runs the client. An app-server is asked for one answer, and its client leaves when that is there. */
+    const begin = (client: string, args: string[]) => {
+      const child = spawn(RAGON as string, args, placeOf(client));
+      const server = args.includes("app-server");
+      const running = { client, child, text: "", code: undefined as unknown };
+      for (const stream of [child.stdout, child.stderr]) {
+        stream.setEncoding("utf8").on("data", (piece: string) => {
+          running.text += piece;
+          if (server && running.text.includes('"id":0')) child.stdin.end();
+        });
+      }
+      child.stdin.on("error", () => {});
+      if (server) child.stdin.write(`${JSON.stringify(hello)}\n`);
+      else child.stdin.end();
+      child.on("close", (code, signal) => { running.code = code ?? signal; });
+      return running;
     };
+    const start = (client: string, args: string[]) => {
+      const running = begin(client, args);
+      started.push(running);
+      return running;
+    };
+    const ended = (running: ReturnType<typeof begin>) =>
+      vi.waitFor(() => expect(running.code, `${running.client}: ${running.text}`).toBe(0), { timeout: 60_000, interval: 100 });
     const names = Object.keys(clients) as (keyof typeof clients)[];
     const remembered = (client: string) => JSON.parse(fs.readFileSync(path.join(homeOf(client), ".ragon", "node.json"), "utf8")).node;
     // The page's server; `ragon web ask` sends one question through it, as the page does.
+    let chat: ReturnType<typeof spawn> | undefined;
     const page = spawn(RAGON as string, ["web", "serve", "--port", "3190"], { ...placeOf("web"), stdio: "ignore" });
     try {
       await vi.waitFor(() => fetch("http://127.0.0.1:3190/"), { timeout: 30_000, interval: 200 });
       for (const client of names) {
         const before = { ...primary.seen };
-        const { code, text } = await start(client);
+        const running = start(client, clients[client].args);
+        await ended(running);
+        const { text } = running;
         expect(primary.seen.connections, `${client}: ${text}`).toBeGreaterThan(before.connections);
         if (clients[client].args === exec || client === "web") {
-          expect(code, text).toBe(0);
           expect(primary.seen.turns, text).toBeGreaterThan(before.turns);
         }
         expect(node.seen.connections, `${client}: ${text}`).toBe(0);
         expect(remembered(client), client).toBe(primaryId);
       }
-      // The primary's server is stopped, then the whole machine is off: every client says so.
-      await primary.close();
-      // The page's server keeps trying a silent primary for minutes; ten seconds show where it goes.
-      const failing = () => Promise.all(names.map((client) => start(client, client === "web" ? 10_000 : undefined)));
-      const down = await failing();
-      await primaryOff();
-      const off = await failing();
-      for (const [index, { code, text }] of [...down, ...off].entries()) {
-        const what = `${names[index % names.length]}, ${index < names.length ? "server stopped" : "machine off"}: ${text}`;
-        expect(code, what).not.toBe(0);
-        if (names[index % names.length] !== "web") expect(text, what).toMatch(/did not answer|does not answer|not answering|is not up|not running/);
-      }
-      expect(node.seen.connections).toBe(0);
-      // The node now has the address where a client last saw the primary.
-      fs.writeFileSync(path.join(homeOf("terminal"), ".ragon", "node.json"),
+      // Tracker #1113: the primary's server is stopped, then the whole machine is off. Every client
+      // says that it waits and asks no node, and goes on by itself when the primary is back.
+      fs.writeFileSync(path.join(homeOf("heir"), ".ragon", "node.json"),
         JSON.stringify({ node: primaryId, name: "primary", address: FIXTURE_ADDRESS, model_port: 8000 }));
-      const heir = await start("terminal");
-      expect(heir.code, heir.text).not.toBe(0);
-      expect(heir.text).toContain("is now that of");
-      expect(node.seen.connections, heir.text).toBe(0);
+      // A chat that was open before: its turn waits too.
+      const open = spawn(RAGON as string, ["app-server"], placeOf("desktop"));
+      chat = open;
+      const told: { id?: number; method?: string; result?: { thread: { id: string } }; params?: { error?: { message: string; codexErrorInfo: unknown }; willRetry?: boolean; turn?: { status: string } } }[] = [];
+      createInterface(open.stdout).on("line", (line) => { told.push(JSON.parse(line)); });
+      open.stderr.resume();
+      const send = (message: object) => open.stdin.write(`${JSON.stringify(message)}\n`);
+      const heard = (found: (message: (typeof told)[number]) => boolean) => vi.waitFor(() => {
+        const message = told.find(found);
+        expect(message, JSON.stringify(told.slice(-5))).toBeDefined();
+        return message!;
+      }, { timeout: 60_000, interval: 100 });
+      send(hello);
+      await heard((message) => message.id === 0);
+      send({ method: "initialized" });
+      send({ id: 1, method: "thread/start", params: {} });
+      const threadId = (await heard((message) => message.id === 1)).result!.thread.id;
+
+      await primary.close();
+      send({ id: 2, method: "turn/start", params: { threadId, input: [{ type: "text", text: "hi", text_elements: [] }] } });
+      const waiting = names.map((client) => start(client, clients[client].args));
+      const sentence = /Waiting for the primary \([^)]+\), [^;]+; Ragon goes on by itself when it is back\./g;
+      // The page's own answer comes from its server, which waits in the turn as the open chat does.
+      const speaking = waiting.filter(({ client }) => client !== "web");
+      await vi.waitFor(() => {
+        for (const { client, text } of speaking) expect(text, client).toMatch(sentence);
+      }, { timeout: 60_000, interval: 100 });
+      const line = await heard((message) => message.method === "error" && message.params?.error?.codexErrorInfo === "serverOverloaded");
+      expect(line.params).toMatchObject({ willRetry: true, error: { message: expect.stringMatching(sentence) } });
+      await primaryOff();
+      await new Promise((done) => setTimeout(done, 7_000)); // one more look of each, with the machine off
+      for (const { client, code, text } of waiting) expect(code, `${client} ended: ${text}`).toBeUndefined();
+      expect(node.seen.connections, waiting.map(({ text }) => text).join("\n")).toBe(0);
+
+      primary = await countingModel(8100);
+      primaryOff = await publish(primaryId, 8100, { cluster: "acceptance" });
+      await Promise.all(waiting.map(ended));
+      await heard((message) => message.method === "turn/completed" && message.params?.turn?.status === "completed");
+      for (const { client, text } of speaking) expect(new Set(text.match(sentence)).size, `${client}: ${text}`).toBeLessThanOrEqual(2);
+      expect(node.seen.connections).toBe(0);
     } finally {
       page.kill();
+      chat?.kill();
+      for (const { child } of started) child.kill();
       await Promise.all([node.close(), primary.close(), primaryOff(), nodeOff()]);
     }
   }, 240_000);
@@ -298,10 +348,11 @@ describe.skipIf(!RAGON)("Settings › Node against the real ragon", () => {
     const txt = { proto: "1", node: member, state: "ready", main: "1", role: "node", primary: office };
     await once(publisher!.publish({ name: member, host: `${member}.local`, type: "ragon-node", port: 9, txt, probe: false }), "up");
     try {
-      const failure = await run(RAGON as string, ["exec", "--skip-git-repo-check", "say hello"], { cwd: home, timeout: 30_000 }).then(
+      // It waits for the cluster's primary (tracker #1113), so its time runs out.
+      const { stderr } = await run(RAGON as string, ["exec", "--skip-git-repo-check", "say hello"], { cwd: home, timeout: 12_000 }).then(
         ({ stdout, stderr }) => { throw new Error(`answered: ${stdout}${stderr}`); }, (error) => error as { stderr: string });
-      expect(failure.stderr).toContain("through the primary only");
-      expect(own.seen.connections, failure.stderr).toBe(0);
+      expect(stderr).toContain("Waiting for the primary");
+      expect(own.seen.connections, stderr).toBe(0);
     } finally {
       await own.close();
     }

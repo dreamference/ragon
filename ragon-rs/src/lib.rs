@@ -1100,7 +1100,8 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         .context("could not resolve CODEX_HOME")?
         .as_path()
         .to_path_buf();
-    let host = match reach_primary(interactive, &codex_home).await {
+    let on_stdin = subcommand.is_some_and(|index| user_args[index] == "app-server") && listens_on_stdin(&user_args);
+    let host = match reach_primary(interactive, on_stdin, &codex_home).await {
         Ok(host) => host,
         // A certificate that changed is one question, only at a terminal: an app-server's stdin is
         // its protocol, and the desktop app and the editor extension ask in their own window.
@@ -1112,11 +1113,12 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
             {
                 return Err(error);
             }
-            reach_primary(interactive, &codex_home).await?
+            reach_primary(interactive, on_stdin, &codex_home).await?
         }
     };
+    let limit = session_wait_limit(&host, bare_remote.is_some());
     let (model, adapters) =
-        wait_for_model_within(&host, model_wait_limit(bare_remote.is_some()), Duration::from_secs(1)).await?;
+        wait_for_model_within(&host, limit, Duration::from_secs(1), &|| on_stdin && node::client_left()).await?;
     // The session's adapter (adapter.rs; specs/DREAMFERENCE_RAGON_ADAPTERS.md §10.3): one the
     // server does not list falls back to the base with a notice, never an error.
     let resumed = adapter::resumed_thread(command, &user_args, subcommand);
@@ -1418,7 +1420,12 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
 /// The shared socket app-server serves callers such as the web egress audit.
 fn browser_session(tui: bool, app_server: bool, automation: bool, user_args: &[String]) -> bool {
     !automation
-        && (tui || (app_server && option_values(user_args, &["--listen"]).last().is_none_or(|url| url == "stdio://")))
+        && (tui || (app_server && listens_on_stdin(user_args)))
+}
+
+/// Whether an app-server with these arguments speaks over standard input: by default, or by name.
+fn listens_on_stdin(user_args: &[String]) -> bool {
+    option_values(user_args, &["--listen"]).last().is_none_or(|url| url == "stdio://")
 }
 
 const BROWSER_MCP_SERVER: &str = "ragon_browser";
@@ -1985,6 +1992,23 @@ pub async fn served_model(client: &reqwest::Client, host: &str) -> Option<Served
     served_listing(client, host, configured_context_window()).await.ok().map(|(model, _)| model)
 }
 
+/// A server's answer to the model listing that waiting does not change, in its own words.
+#[derive(Debug)]
+pub(crate) struct ListingRefused(String);
+
+impl std::fmt::Display for ListingRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ListingRefused {}
+
+/// Whether a server that answers with `status` may still be starting, or only asks for patience.
+fn may_be_starting(status: reqwest::StatusCode) -> bool {
+    matches!(status.as_u16(), 408 | 425 | 429 | 502 | 503 | 504)
+}
+
 /// [`served_model`], given the user's context-window setting, with the adapters listed on it.
 async fn served_listing(
     client: &reqwest::Client,
@@ -1995,12 +2019,16 @@ async fn served_listing(
     let response = client.get(format!("{base}/v1/models")).send().await?;
     if !response.status().is_success() {
         let status = response.status();
+        let mut text = format!("model listing returned HTTP {status}");
         if let Ok(body) = response.json::<serde_json::Value>().await
             && let Some(message) = body.pointer("/error/message").and_then(|value| value.as_str())
         {
-            bail!("model listing returned HTTP {status}: {message}");
+            text = format!("{text}: {message}");
         }
-        bail!("model listing returned HTTP {status}");
+        if may_be_starting(status) {
+            bail!(text);
+        }
+        return Err(ListingRefused(text).into());
     }
     let body: serde_json::Value = response.json().await?;
     let card = served_card(&body).context("model listing contains no models")?;
@@ -2105,6 +2133,12 @@ fn model_wait_limit(bare_remote: bool) -> Duration {
     if bare_remote { REMOTE_WAIT } else { MAX_WAIT }
 }
 
+/// [`model_wait_limit`] for a session at `host`: another machine is the primary, which is waited for
+/// until the user or an unattended run's own time limit ends it (FRONTDOOR OP30).
+fn session_wait_limit(host: &str, bare_remote: bool) -> Duration {
+    if bare_remote || host_is_local(host) { model_wait_limit(bare_remote) } else { Duration::MAX }
+}
+
 /// How often the wait prints its progress line.
 const PROGRESS_EVERY: Duration = Duration::from_secs(10);
 
@@ -2129,11 +2163,8 @@ fn remote_down_advice(host: &str, waited: Duration) -> String {
 
 /// The progress line of a wait: elapsed time against the known load time.
 fn progress_line(host: &str, elapsed: Duration, limit: Duration, reason: &anyhow::Error) -> String {
-    format!(
-        "⏳ Waiting for the model server at {host}: {}s of up to {}s ({reason:#})",
-        elapsed.as_secs(),
-        limit.as_secs()
-    )
+    let limit = if limit == Duration::MAX { String::new() } else { format!(" of up to {}s", limit.as_secs()) };
+    format!("⏳ Waiting for the model server at {host}: {}s{limit} ({reason:#})", elapsed.as_secs())
 }
 
 /// Give DNS its own deadline before the short HTTP probes begin.
@@ -2157,8 +2188,9 @@ async fn resolved_probe_client<I: Iterator<Item = std::net::SocketAddr>>(
 }
 
 /// Where the primary is, with its certificate remembered or refused before anything waits for it.
-async fn reach_primary(interactive: bool, codex_home: &std::path::Path) -> anyhow::Result<String> {
-    let host = node::resolve_host(interactive).await?;
+/// A primary that is away is waited for ([`node::session_host`]); `on_stdin` as there.
+async fn reach_primary(interactive: bool, on_stdin: bool, codex_home: &std::path::Path) -> anyhow::Result<String> {
+    let host = node::session_host(interactive, on_stdin).await?;
     auth::trust_pinned_ca(&host, codex_home).await?;
     Ok(host)
 }
@@ -2172,11 +2204,13 @@ async fn login_command(which: &str, args: &[String], codex_home: &std::path::Pat
 }
 
 /// Waits up to `limit` for the server, one progress line every ten seconds, then names the
-/// commands that start it and gives up.
+/// commands that start it and gives up. It waits for a connection and for a server that starts: a
+/// refusal ends it at once, and so does `over`, which says that nobody waits any more.
 async fn wait_for_model_within(
     host: &str,
     limit: Duration,
     poll: Duration,
+    over: &(dyn Fn() -> bool + Sync),
 ) -> anyhow::Result<(ServedModel, Vec<adapter::Adapter>)> {
     let url = reqwest::Url::parse(host)?;
     let bound = proxy::overlay_binding().is_some_and(|bound| bound.covers(host));
@@ -2197,6 +2231,7 @@ async fn wait_for_model_within(
                 }
                 return Ok(listing);
             }
+            Err(error) if error.is::<ListingRefused>() => bail!("model server at {host}: {error}"),
             Err(error) => error,
         };
         let elapsed = started.elapsed();
@@ -2214,6 +2249,9 @@ async fn wait_for_model_within(
             next_report += PROGRESS_EVERY;
         }
         tokio::time::sleep(poll).await;
+        if over() {
+            bail!(node::CLIENT_LEFT);
+        }
     }
 }
 
@@ -2697,6 +2735,7 @@ pub fn with_endpoint_args(args: Vec<OsString>, host: &str) -> Vec<OsString> {
     };
     let gate = reachable_gate(host.trim_end_matches('/'));
     ragon_queue::set_gate(&gate);
+    ragon_queue::set_elsewhere(node::elsewhere(&gate));
     let quoted = |text: String| serde_json::Value::String(text).to_string();
     let mut injected: Vec<OsString> = Vec::new();
     let base_key = format!("model_providers.{PROVIDER}.base_url");
@@ -3503,7 +3542,7 @@ mod tests {
 
     /// A stand-in model server on a free port, answering each path from `routes` (path, status,
     /// body) and anything else with a 404. Returns its base URL.
-    fn stand_in(routes: &[(&str, &str, &str)]) -> String {
+    pub(crate) fn stand_in(routes: &[(&str, &str, &str)]) -> String {
         use std::io::{BufRead, BufReader, Write};
         let routes: Vec<(String, String, String)> =
             routes.iter().map(|(path, status, body)| (path.to_string(), status.to_string(), body.to_string())).collect();
@@ -4257,6 +4296,17 @@ args = ["apps", "serve", "gmail"]
     }
 
     #[test]
+    fn a_session_waits_for_another_machine_without_a_limit_and_for_its_own_as_before() {
+        for local in ["http://localhost:8000", "http://127.0.0.1:8000"] {
+            assert_eq!(session_wait_limit(local, false), MAX_WAIT);
+        }
+        assert_eq!(session_wait_limit("http://192.168.50.1:8000", false), Duration::MAX);
+        assert_eq!(session_wait_limit("https://primary.local:8000", true), REMOTE_WAIT);
+        let line = progress_line("h", Duration::from_secs(20), Duration::MAX, &anyhow::anyhow!("offline"));
+        assert_eq!(line, "⏳ Waiting for the model server at h: 20s (offline)");
+    }
+
+    #[test]
     async fn slow_resolution_precedes_the_short_probe_and_is_reused() {
         let base = stand_in(&[("/v1/models", "200 OK", r#"{"data":[{"id":"stub"}]}"#)]);
         let address: std::net::SocketAddr = base.strip_prefix("http://").unwrap().parse().unwrap();
@@ -4283,7 +4333,7 @@ args = ["apps", "serve", "gmail"]
     #[test]
     async fn a_probe_reports_the_http_status() {
         let base = stand_in(&[("/v1/models", "503 Service Unavailable", "{}")]);
-        let error = wait_for_model_within(&base, Duration::ZERO, Duration::ZERO).await.unwrap_err();
+        let error = wait_for_model_within(&base, Duration::ZERO, Duration::ZERO, &|| false).await.unwrap_err();
         assert!(error.to_string().contains("HTTP 503 Service Unavailable"));
     }
 
@@ -4328,7 +4378,7 @@ args = ["apps", "serve", "gmail"]
         // SAFETY: as above.
         unsafe { std::env::set_var("RAGON_SESSION_NODE", node) };
         assert_eq!(node::resolve_host(false).await.unwrap(), gate);
-        let (model, _) = wait_for_model_within(&gate, MAX_WAIT, Duration::from_secs(1)).await.unwrap();
+        let (model, _) = wait_for_model_within(&gate, MAX_WAIT, Duration::from_secs(1), &|| false).await.unwrap();
         assert_eq!(model.id, "stub");
         assert!(auth::start(&gate, &home, true).await.unwrap());
         assert_eq!(std::env::var_os(auth::CA_ENV).unwrap(), pin.into_os_string());
@@ -4350,7 +4400,7 @@ args = ["apps", "serve", "gmail"]
     async fn a_probe_reports_the_loading_message_from_the_gate() {
         let base = stand_in(&[("/v1/models", "502 Bad Gateway",
             r#"{"error":{"code":"engine_unavailable","message":"The model server may still be loading."}}"#)]);
-        let error = wait_for_model_within(&base, Duration::ZERO, Duration::ZERO).await.unwrap_err();
+        let error = wait_for_model_within(&base, Duration::ZERO, Duration::ZERO, &|| false).await.unwrap_err();
         assert!(error.to_string().contains("HTTP 502 Bad Gateway: The model server may still be loading."));
     }
 
@@ -4362,10 +4412,60 @@ args = ["apps", "serve", "gmail"]
             &base,
             Duration::from_millis(300),
             Duration::from_millis(50),
+            &|| false,
         )
         .await;
         assert!(result.unwrap_err().to_string().contains("HTTP 503 Service Unavailable"));
         assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    async fn a_refusal_ends_the_wait_without_a_limit_in_the_servers_own_words() {
+        for status in ["401 Unauthorized", "403 Forbidden", "404 Not Found", "500 Internal Server Error"] {
+            let base = stand_in(&[("/v1/models", status, r#"{"error":{"message":"This machine is not paired yet."}}"#)]);
+            let wait = wait_for_model_within(&base, Duration::MAX, Duration::from_millis(10), &|| false);
+            let ended = tokio::time::timeout(Duration::from_secs(20), wait).await.expect(status);
+            let error = ended.unwrap_err().to_string();
+            assert_eq!(error, format!("model server at {base}: model listing returned HTTP {status}: This machine is not paired yet."));
+        }
+    }
+
+    #[test]
+    async fn the_wait_for_a_server_that_starts_ends_when_its_client_left() {
+        let base = stand_in(&[("/v1/models", "503 Service Unavailable", "{}")]);
+        let left = std::sync::atomic::AtomicUsize::new(0);
+        let over = || left.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 2;
+        let wait = wait_for_model_within(&base, Duration::MAX, Duration::from_millis(10), &over);
+        let ended = tokio::time::timeout(Duration::from_secs(20), wait).await.expect("the wait ends");
+        assert_eq!(ended.unwrap_err().to_string(), node::CLIENT_LEFT);
+        assert_eq!(left.into_inner(), 3, "it waited while the client was there");
+    }
+
+    /// The whole start of an app-server whose client closed the pipe, in a process of its own.
+    #[cfg(unix)]
+    #[test]
+    async fn an_app_server_told_to_use_stdio_ends_when_its_client_left() {
+        const CHILD: &str = "RAGON_TEST_CLIENT_LEFT";
+        if std::env::var_os(CHILD).is_none() {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "tests::an_app_server_told_to_use_stdio_ends_when_its_client_left", "--nocapture"])
+                .env(CHILD, "1")
+                .stdin(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            drop(child.stdin.take());
+            assert!(child.wait().unwrap().success());
+            return;
+        }
+        // An address for documentation: nobody is there.
+        unsafe { std::env::set_var("DREAMFERENCE_VLLM_HOST", "http://192.0.2.1:9") };
+        for listen in [&["--listen", "stdio://"][..], &["--listen=stdio://"], &[]] {
+            let command = codex_like();
+            let args = ["ragon", "app-server"].iter().chain(listen).map(OsString::from).collect();
+            let start = tokio::time::timeout(Duration::from_secs(40), prepare_args(&command, args));
+            let error = start.await.expect("the wait ends").unwrap_err();
+            assert_eq!(error.to_string(), node::CLIENT_LEFT, "{listen:?}");
+        }
     }
 
     #[test]
@@ -4387,7 +4487,7 @@ args = ["apps", "serve", "gmail"]
                 );
             }
         });
-        let (model, _) = wait_for_model_within(&host, Duration::from_secs(20), Duration::from_millis(50))
+        let (model, _) = wait_for_model_within(&host, Duration::from_secs(20), Duration::from_millis(50), &|| false)
             .await
             .unwrap();
         assert_eq!(model.id, "m");

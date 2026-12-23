@@ -10,6 +10,15 @@ export function needsNodeChoice(lines: string[]): boolean {
   return lines.some((line) => line.includes("Several Ragon nodes are on this network") || /The remembered node, .*, is not on this network/.test(line));
 }
 
+/**
+ * What `ragon app-server` says while the primary is away (ragon-rs/src/node.rs `Down::waiting`), or
+ * null when it does not wait for that, or no longer: its next progress line replaces it.
+ */
+export function primaryWait(lines: string[]): string | null {
+  const last = lines.filter((line) => line.startsWith("⏳ ")).at(-1);
+  return last?.startsWith("⏳ Waiting for the primary (") ? last.slice(2) : null;
+}
+
 /** The nodes the user can pick from: those the list offers a choice for. */
 export function pickable(nodes: NodeEntry[]): NodeEntry[] {
   return nodes.filter((node) => node.choice);

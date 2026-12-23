@@ -48,8 +48,10 @@ If the model server of the one you use is stopped or still loading, `ragon`
 says so instead of waiting.
 
 When the node you use joins a cluster, `ragon` moves to that cluster's primary by itself. The same
-goes for `ragon` started on a node of a cluster. If the primary is stopped, `ragon` says so and does
-not use another node. An address saved as `vllm_host` that is a node's leads to the primary too; one
+goes for `ragon` started on a node of a cluster. If the primary is stopped, `ragon`, the desktop
+app and the IDE extension say that they wait for it and why, use no other node, and go on by
+themselves when it is back, also in the middle of an answer; stop them if you do not want to wait.
+An address saved as `vllm_host` that is a node's leads to the primary too; one
 given in `DREAMFERENCE_VLLM_HOST` is used as it is.
 
 Over remote access the same holds: if the machine you joined is now a node of a cluster, `ragon`
