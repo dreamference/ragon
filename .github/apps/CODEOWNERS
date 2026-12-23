@@ -26,6 +26,7 @@
 /docs/night-shift/scheduled-tasks.md              @dreamference/docs
 /docs/extend/mcp-and-plugins.md                    @dreamference/docs
 /docs/nodes/amd-linux.md                       @dreamference/docs
+/docs/nodes/clusters.md                        @dreamference/docs
 /docs/nodes/remote-sessions.md                  @dreamference/docs
 /docs/apps/messengers/groups.md                 @dreamference/docs
 /docs/dev/desk-view-upstream.md                  @dreamference/docs
@@ -675,6 +676,12 @@
 /dreamference/node/node_verdict.py               @dreamference/nodes
 /dreamference/node/node_self_test.py             @dreamference/nodes
 /dreamference/node/node_pool_timer.py            @dreamference/nodes
+/dreamference/node/cluster_archive.py                  @dreamference/nodes
+/dreamference/node/cluster_archive_error.py            @dreamference/nodes
+/dreamference/node/cluster_export.py                   @dreamference/nodes
+/dreamference/node/cluster_join.py                     @dreamference/nodes
+/dreamference/node/cluster_role.py                     @dreamference/nodes
+/dreamference/node/cluster_role_before.py              @dreamference/nodes
 /dreamference/node/node_pool_check.py            @dreamference/nodes
 /dreamference/node/node_first_model.py           @dreamference/nodes
 /dreamference/node/door_node_list.py             @dreamference/nodes
@@ -699,6 +706,10 @@
 /tests/test_front_door.py                        @dreamference/nodes
 /tests/test_front_door_gate.py                   @dreamference/nodes
 /tests/test_group_endpoint_routing_log.py        @dreamference/nodes
+/tests/test_cluster_export.py                    @dreamference/nodes
+/tests/test_cluster_role.py                      @dreamference/nodes
+/tests/test_cluster_role_kills.py                @dreamference/nodes
+/tests/test_e2e_node_join.py                     @dreamference/nodes
 /tests/test_node_pool_check.py                   @dreamference/nodes
 /tests/test_node_first_model.py                  @dreamference/nodes
 /tests/test_group_endpoint_forward.py            @dreamference/nodes

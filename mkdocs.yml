@@ -151,6 +151,7 @@ nav:
   - Nodes:
       - Overview: nodes/overview.md
       - Connect from another computer: nodes/connect.md
+      - Join or start a cluster: nodes/clusters.md
       - Accounts: nodes/accounts.md
       - Air gap: nodes/air-gap.md
       - Enterprise sign-in: nodes/enterprise-sign-in.md

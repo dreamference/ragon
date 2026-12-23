@@ -14,8 +14,9 @@ from typing import Final
 
 from dreamference.accounts.accounts_error import AccountsError
 from dreamference.accounts.accounts_store import AccountsStore
+from dreamference.node.cluster_name import ClusterName
 from dreamference.node.node_identity import NodeIdentity
-from dreamference.node.node_service_file import NodeServiceFile
+from dreamference.node.node_service_file import CLUSTER_RECORD, NodeServiceFile
 from dreamference.node.node_settings import NodeSettings
 
 CHOICE_PRIMARY: Final[str] = "primary"
@@ -239,6 +240,7 @@ class AccountsMigrate:
         path.write_bytes(pem)
         cls.register_node_key(entry, node_id)
         cls.choose_primary(node_id)
+        ClusterName.remember(entry.get(CLUSTER_RECORD))
         cls.advertise()
         cls.follow_role()
         return fingerprint

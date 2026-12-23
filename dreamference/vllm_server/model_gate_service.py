@@ -1214,7 +1214,7 @@ class ModelGateService:
         node = self.read_json(Path(self.state_dir) / NODE_FILE) or {}
         info: dict[str, Any] = {
             key: node.get(key)
-            for key in ("node_id", "name", "primary_id", "primary_name", "issuer")
+            for key in ("node_id", "name", "primary_id", "primary_name", "issuer", "cluster")
         }
         # The launcher asks for a sign-in only when this is true; the node opts in with
         # `[accounts] enabled` (off in 0.9.8, on by default from 0.9.9).
