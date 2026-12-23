@@ -11,6 +11,8 @@ The advisor is a second, larger model that you can ask for advice when a task is
 - About 204 GB of free disk space on each node. Each node keeps all of the model's files, because every file holds parts of both halves.
 - A fast network link between the two nodes.
 
+A native Windows node cannot be one of the two yet. Its node program does not answer the requests that the halves send each other, so setup refuses on either node and changes nothing.
+
 While an advisor is set up, it may use nearly all of each node's memory, and those two nodes serve the advisor only.
 
 ## Ask for advice
