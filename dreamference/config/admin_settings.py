@@ -56,6 +56,15 @@ SECTIONS: Final[dict[str, tuple[Field, ...]]] = {
             "Split long prompts so decoding is not stalled.",
             True,
         ),
+        Field(
+            "maxAgentRuns",
+            "max_running",
+            "int:0..64",
+            0,
+            "Agent runs at once on this machine; the rest wait. 0 lets the free memory decide.",
+            False,
+            "agent_runs",
+        ),
     ),
     "web": (),
     "nightShift": (
@@ -183,6 +192,24 @@ class AdminSettings:
             "raw": "\n".join(lines),
             "note": "" if fields else ENGLISH["noSection"],
         }
+
+    @classmethod
+    def value(cls, section: str, name: str, path: Path) -> int | bool | None:
+        """One setting as it holds now, for the code that obeys it.
+
+        Returns:
+            Optional[Union[int, bool]]: The value, the default when it is not set, None when the
+            file cannot be read or holds a value outside the range.
+        """
+        field = next(f for f in SECTIONS[section] if f.name == name)
+        try:
+            data = ConfigFileStorageManager.parse_config_file(path) if path.exists() else {}
+        except Exception:  # noqa: BLE001 - every parser raises its own errors
+            return None
+        value = cls._stored(field, data)
+        if cls.why_not(field, value) is None and isinstance(value, int):
+            return value
+        return None
 
     @classmethod
     def set(cls, section: str, values: dict[str, Any], path: Path) -> dict[str, Any]:

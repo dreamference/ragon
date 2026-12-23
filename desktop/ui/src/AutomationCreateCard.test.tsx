@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AutomationCreateCard, type AutomationCreateCardProps } from "./AutomationCreateCard";
 import * as bridge from "./bridge";
 
-vi.mock("./bridge", () => ({ automations: { request: vi.fn() } }));
+vi.mock("./bridge", () => ({ automations: { request: vi.fn(), notRunHere: vi.fn() } }));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -22,6 +22,7 @@ beforeEach(() => {
   document.body.appendChild(host);
   root = createRoot(host);
   request.mockReset();
+  vi.mocked(bridge.automations.notRunHere).mockReset().mockResolvedValue(null);
 });
 
 afterEach(() => {
@@ -77,6 +78,19 @@ describe("AutomationCreateCard", () => {
     const onAnswer = vi.fn();
     renderCard(validArgs, onAnswer);
     act(() => button("Decline").click());
+    expect(onAnswer).toHaveBeenCalledWith(expect.objectContaining({ success: false }));
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("offers no save where nothing would run it, and tells the agent why (#1296)", async () => {
+    vi.mocked(bridge.automations.notRunHere).mockResolvedValue("Scheduled automations run on Linux only.");
+    const onAnswer = vi.fn();
+    renderCard(validArgs, onAnswer);
+    await act(async () => {});
+    expect(host.querySelector("[role=alert]")?.textContent).toContain("run on Linux only");
+    expect([...host.querySelectorAll("button")].map((entry) => entry.textContent)).toEqual(["Dismiss"]);
+    act(() => button("Dismiss").click());
+    expect(JSON.stringify(onAnswer.mock.calls)).toContain("not saved. Scheduled automations run on Linux only.");
     expect(onAnswer).toHaveBeenCalledWith(expect.objectContaining({ success: false }));
     expect(request).not.toHaveBeenCalled();
   });

@@ -67,7 +67,7 @@ import { continueInProject, continueTargets, type ContinueTarget } from "./conti
 import { artifactKind, createdArtifacts } from "./artifacts";
 import { keptQuestions, transcript } from "./recall";
 import { FileSearch } from "./FileSearch";
-import { TabArea } from "./TabArea";
+import { NewTabMenu, TabArea, type NewTabChoices } from "./TabArea";
 import { PR_TAB, REVIEW_TAB, fileTab, previewTab, surfaceOf, tabbedTerminals, terminalTab, withTab, withoutTab, type WorkspaceTab } from "./tabs";
 import { TerminalView } from "./TerminalView";
 import { PreviewTab } from "./PreviewTab";
@@ -76,7 +76,7 @@ import { pullRequestDescription } from "./prtext";
 import { SubagentsPanel } from "./SubagentsPanel";
 import { AutomationRunBanner } from "./AutomationRunBanner";
 import { badgeRuns, resolveAutomationPermissions, scheduledViewOn, type AutomationRun, type AutomationView } from "./automations";
-import { AutomationsPanel } from "./AutomationsPanel";
+import { AutomationsPanel, SavedAutomationsNote } from "./AutomationsPanel";
 import { ScheduledView } from "./ScheduledView";
 import { markRead, prunedNight, unreadRuns } from "./nightinbox";
 import { SyncedView, useSynced } from "./SyncedView";
@@ -3337,6 +3337,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       event.preventDefault();
       setSettingsPage("general");
       setSettingsOpen((open) => !open);
+    } else if (event.key === "Escape" && event.defaultPrevented) {
+      // A menu over the page took it: the page stays.
     } else if (event.key === "Escape" && escapeLayerOpen) {
       closeEscapeLayers();
     } else if (event.key === "Escape" && choice.ids.length) {
@@ -3646,13 +3648,14 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     ...(!POPOUT && synced.status ? [{ id: "synced", label: "Other devices", icon: "monitor" as const, open: () => setSyncedOpen(true), badge: synced.count }] : []),
     ...(HOST === "web" ? [{ id: "repos", label: "Repositories", icon: "gitFork" as const, open: () => openRepos(selectedRepo) }] : []),
     ...(forge ? [{ id: "forge", label: "Code", icon: "code" as const, open: () => { window.location.href = "/forge/"; } }] : []),
-  ];
+  ].map((space) => ({ ...space, open: () => { setSettingsOpen(false); space.open(); } }));
+  const newTab: NewTabChoices = { terminal: view === "work" ? () => openTerminal("Terminal", null, "tabs") : null, preview: bridge.preview.available() ? () => openPreview("") : null };
   const nodeLine = (() => {
     const load = workingCount(state);
     const slower = slowerModeLabel(slowerMode);
-    const parts = [monitor && monitor.state !== "unknown" && monitor.state !== "off" ? `Node ${monitor.state}` : null, servedModel, slower?.text ?? null, load ? `${load} working` : monitor || servedModel ? "idle" : null].filter((part): part is string => Boolean(part));
+    const parts = [monitor && monitor.state !== "unknown" && monitor.state !== "off" ? `Node ${monitor.state}` : null, servedModel, slower?.text ?? null, load ? desktopText("workingCount").replace("{count}", String(load)) : monitor || servedModel ? desktopText("idle") : null].filter((part): part is string => Boolean(part));
     if (!parts.length) return null;
-    return { text: parts.join(" · "), tone: (!monitor || monitor.state === "ok" || monitor.state === "unknown" || monitor.state === "off" ? "ok" : "warn") as "ok" | "warn", detail: [monitor?.lines.join("\n") || "The node this window works with", slower?.detail].filter(Boolean).join("\n") };
+    return { text: parts.join(" · "), tone: (!monitor || monitor.state === "ok" || monitor.state === "unknown" || monitor.state === "off" ? "ok" : "warn") as "ok" | "warn", detail: [monitor?.lines.join("\n") || desktopText("nodeOfWindow"), slower?.detail].filter(Boolean).join("\n") };
   })();
 
   /** A dialog over the whole window: a preview's view (drawn above the page) hides under it. */
@@ -3669,9 +3672,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const titleRow = HOST === "electron" && !POPOUT;
   const navButtons = (
     <>
-      {settingsOpen ? null : <button className="icon sidebar-toggle" aria-label={prefs.sidebarHidden ? "Show sidebar" : "Hide sidebar"} title={`${prefs.sidebarHidden ? "Show" : "Hide"} sidebar (${shortcutLabel("toggleSidebar")})`} onClick={commands.toggleSidebar}><Icon name="panelLeft" size={18} /></button>}
-      <button className="icon nav-button" aria-label="Back" title={`Back (${shortcutLabel("back")})`} disabled={!places.canGoBack} onClick={commands.back}><Icon name="chevronLeft" size={16} /></button>
-      <button className="icon nav-button" aria-label="Forward" title={`Forward (${shortcutLabel("forward")})`} disabled={!places.canGoForward} onClick={commands.forward}><Icon name="chevronRight" size={16} /></button>
+      {settingsOpen ? null : <button className="icon sidebar-toggle" aria-label={desktopText(prefs.sidebarHidden ? "showSidebar" : "hideSidebar")} title={`${desktopText(prefs.sidebarHidden ? "showSidebar" : "hideSidebar")} (${shortcutLabel("toggleSidebar")})`} onClick={commands.toggleSidebar}><Icon name="panelLeft" size={18} /></button>}
+      <button className="icon nav-button" aria-label={desktopText("back")} title={`${desktopText("back")} (${shortcutLabel("back")})`} disabled={!places.canGoBack} onClick={commands.back}><Icon name="chevronLeft" size={16} /></button>
+      <button className="icon nav-button" aria-label={desktopText("forward")} title={`${desktopText("forward")} (${shortcutLabel("forward")})`} disabled={!places.canGoForward} onClick={commands.forward}><Icon name="chevronRight" size={16} /></button>
     </>
   );
 
@@ -3699,7 +3702,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       bridge.contextMenu(event.clientX, event.clientY, editable, window.getSelection()?.toString() ?? "").catch(() => {});
     }}>
       <aside className="sidebar" aria-label={desktopText("chats")}>
-        {IN_EDITOR ? null : <SpaceRail spaces={spaces} pinned={prefs.pinnedSpaces} homeActive={!scheduledOpen && extensions === null && !activityOpen} scheduledActive={scheduledOpen} customizeActive={!scheduledOpen && extensions !== null}
+        {IN_EDITOR ? null : <SpaceRail spaces={spaces} pinned={prefs.pinnedSpaces} homeActive={!settingsOpen && !scheduledOpen && extensions === null && !activityOpen} scheduledActive={!settingsOpen && scheduledOpen} customizeActive={!settingsOpen && !scheduledOpen && extensions !== null}
           onPin={(id) => updatePrefs({ pinnedSpaces: prefs.pinnedSpaces.includes(id) ? prefs.pinnedSpaces.filter((entry) => entry !== id) : [...prefs.pinnedSpaces, id] })}
           onHome={goHome} onScheduled={() => openSpace("scheduled")} onCustomize={() => openSpace("customize")} scheduledBadge={scheduledUnread}
           avatar={POPOUT ? null : (
@@ -3746,7 +3749,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           <>
             <div className="nav-line">
               <button className="nav-row new-question" onClick={newQuestion}><Icon name="squarePen" />{desktopText("newQuestion")}</button>
-              {bridge.incognito.available() ? <button className="icon quick-ask" aria-label="Ask without keeping the chat" title={`Ask without keeping the chat (${shortcutLabel("temporaryChat")})`} onClick={commands.temporaryChat}><Icon name="eyeOff" size={16} /></button> : null}
+              {bridge.incognito.available() ? <button className="icon quick-ask" aria-label={desktopText("askNotKept")} title={`${desktopText("askNotKept")} (${shortcutLabel("temporaryChat")})`} onClick={commands.temporaryChat}><Icon name="eyeOff" size={16} /></button> : null}
             </div>
             {!found && pinnedHere.length ? (
               <>
@@ -3771,7 +3774,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           <>
             <div className="nav-line">
               <button className="nav-row new-thread-button" onClick={newThread}><Icon name="squarePen" />{desktopText("newChat")}</button>
-              <button className="icon quick-ask" aria-label="Quick question" title={`Quick question (${shortcutLabel("quickChat")})`} onClick={commands.quickChat}><Icon name="messageSquare" size={16} /></button>
+              <button className="icon quick-ask" aria-label={desktopText("quickQuestion")} title={`${desktopText("quickQuestion")} (${shortcutLabel("quickChat")})`} onClick={commands.quickChat}><Icon name="messageSquare" size={16} /></button>
             </div>
             <DrawerFiles
               host={HOST}
@@ -3819,17 +3822,17 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             )}
             {!found && prefs.threadOrder === "chronological" ? (
               <section className="project chronological">
-                <h2>By date</h2>
+                <h2>{desktopText("byDate")}</h2>
                 {chronological(workThreads.filter((thread) => !prefs.pinnedThreads.includes(thread.id) && !sectioned.has(thread.id))).map((thread) => threadRow(thread, `${workLabel(thread)} · ${folderName(projectFolder(thread, links))}`))}
               </section>
             ) : null}
             {found ? null : (
               <div className="section-head">
                 {projectsHead}
-                <button className={`icon order-toggle${prefs.threadOrder === "chronological" ? " on" : ""}`} aria-pressed={prefs.threadOrder === "chronological"} aria-label="Chronological"
-                  title={prefs.threadOrder === "chronological" ? "List chats by project" : "List every chat by date, across projects"}
+                <button className={`icon order-toggle${prefs.threadOrder === "chronological" ? " on" : ""}`} aria-pressed={prefs.threadOrder === "chronological"} aria-label={desktopText("chronological")}
+                  title={desktopText(prefs.threadOrder === "chronological" ? "listByProject" : "listByDate")}
                   onClick={() => updatePrefs({ threadOrder: prefs.threadOrder === "chronological" ? "projects" : "chronological" })}><Icon name="clock" size={14} /></button>
-                <button className="icon" aria-label="Add new project" title="Add new project" onClick={() => setProjectDialog({ project: null })}><Icon name="plus" size={14} /></button>
+                <button className="icon" aria-label={desktopText("addProject")} title={desktopText("addProject")} onClick={() => setProjectDialog({ project: null })}><Icon name="plus" size={14} /></button>
               </div>
             )}
             {readingRows}
@@ -3853,12 +3856,12 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             {found ? null : (
             <section className="project recents">
               <div className="section-head">
-                <h2 title="The most recent chats of every project">
+                <h2 title={desktopText("recentsHint")}>
                   <button className="section-toggle" aria-expanded={prefs.recentsOpen} onClick={() => updatePrefs({ recentsOpen: !prefs.recentsOpen })}>
                     {desktopText("recents")}<Icon name={prefs.recentsOpen ? "chevronDown" : "chevronRight"} size={14} />
                   </button>
                 </h2>
-                <button className="icon" aria-label="Add a chat" title="Add a chat" onClick={newThread}><Icon name="plus" size={14} /></button>
+                <button className="icon" aria-label={desktopText("addChat")} title={desktopText("addChat")} onClick={newThread}><Icon name="plus" size={14} /></button>
               </div>
               {prefs.recentsOpen ? recentThreads(workThreads, 5).map((thread) => threadRow(thread, workLabel(thread))) : null}
             </section>
@@ -3878,9 +3881,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         <span className="sidebar-spacer" />
         {chatsRead && !POPOUT && !prefs.firstStepsHidden && allThreads.length < 5 ? (
           <FirstSteps onClose={() => updatePrefs({ firstStepsHidden: true })} steps={[
-            { id: "ask", label: "Ask something", done: allThreads.some((thread) => isAskThread(thread, askRoot)), run: () => { showView("ask"); newQuestion(); } },
-            { id: "work", label: "Let Ragon work in a folder", done: workThreads.length > 0, run: () => { showView("work"); newThread(); } },
-            { id: "project", label: "Group chats in a project", done: serverProjects.length > 0, run: () => setProjectDialog({ project: null }) },
+            { id: "ask", label: desktopText("stepAsk"), done: allThreads.some((thread) => isAskThread(thread, askRoot)), run: () => { showView("ask"); newQuestion(); } },
+            { id: "work", label: desktopText("stepWork"), done: workThreads.length > 0, run: () => { showView("work"); newThread(); } },
+            { id: "project", label: desktopText("stepProject"), done: serverProjects.length > 0, run: () => setProjectDialog({ project: null }) },
           ]} />
         ) : null}
         {HOST === "web" ? <a className="devices-link" href="/devices">Pair a phone or another device</a> : null}
@@ -3950,7 +3953,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
               },
             })} />
           ) : null}
-          {view === "work" && !plainWork ? <button className={`icon bar-action${reviewOpen ? " active" : ""}`} title={`Review: the repository's changes (${shortcutLabel("reviewTab")})`} aria-label="Review" aria-pressed={reviewOpen} onClick={() => { if (reviewOpen && prefs.layout === "chat") updatePrefs({ layout: "split" }); else setReviewOpen(!reviewOpen); }}><Icon name="fileDiff" size={16} /></button> : null}
+          {view === "work" && !plainWork ? <button className={`icon bar-action${reviewOpen ? " active" : ""}`} title={`${desktopText("reviewHint")} (${shortcutLabel("reviewTab")})`} aria-label={desktopText("review")} aria-pressed={reviewOpen} onClick={() => { if (reviewOpen && prefs.layout === "chat") updatePrefs({ layout: "split" }); else setReviewOpen(!reviewOpen); }}><Icon name="fileDiff" size={16} /></button> : null}
+          {!selected && canCompose && !incognitoShown && !showWorkspaceTabs && !POPOUT && !IN_EDITOR ? <NewTabMenu {...newTab} iconSize={16} /> : null}
         </header>
         {HOST === "web" && view === "work" && selectedChatRepoThread && chatRepoState ? (
           <GitBar key={selectedChatRepoThread} thread={selectedChatRepoThread} cwd={workFolder} state={chatRepoState}
@@ -4284,8 +4288,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             {canDictate ? (
               <button className={`icon mic${dictation === "recording" ? " recording" : ""}`} onClick={() => void toggleDictation()}
                 disabled={dictation === "transcribing"} aria-pressed={dictation === "recording"}
-                title={dictation === "recording" ? "Stop and write down what you said" : dictation === "transcribing" ? "Writing it down…" : "Dictate (speech-to-text on this machine)"}
-                aria-label={dictation === "recording" ? "Stop dictation" : "Dictate"}>{dictation === "transcribing" ? "…" : <Icon name="mic" size={18} strokeWidth={2.25} />}</button>
+                title={dictation === "recording" ? "Stop and write down what you said" : dictation === "transcribing" ? "Writing it down…" : desktopText("dictateHint")}
+                aria-label={dictation === "recording" ? "Stop dictation" : desktopText("dictate")}>{dictation === "transcribing" ? "…" : <Icon name="mic" size={18} strokeWidth={2.25} />}</button>
             ) : null}
             </>}
             onVoice={canDictate && dictation === "idle" ? () => void toggleDictation() : null}
@@ -4341,7 +4345,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           if (tab?.kind === "terminal") closeTerminal(tab.processId);
           closeTabKey(key);
         }}
-          onNewTab={{ terminal: view === "work" ? () => openTerminal("Terminal", null, "tabs") : null, preview: bridge.preview.available() ? () => openPreview("") : null }}
+          onNewTab={newTab}
           workspaceLayout={prefs.layout} setWorkspaceLayout={(layout) => updatePrefs({ layout })}
           treeShown={paneTree} onToggleTree={composeRoot ? () => (view === "ask" ? setAskTree : setTreeShown)((shown) => !shown) : null}
           tree={paneTree && composeRoot ? (
@@ -4422,7 +4426,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             <AutomationsPanel key={automationAsked ? `asked-${automationAsked.run ?? ""}` : "panel"} projects={projects(state, askRoot, (thread) => projectFolder(thread, links)).map((project) => project.cwd)}
               defaultProject={workFolder ?? null} openCreate={automationAsked?.run === null} openRun={automationAsked?.run}
               permissions={automationPermissions} onOpenRun={openAutomationRun} onRuns={automationRunsChanged} notice={notice} />
-          ) : null}
+          ) : /Linux/.test(navigator.userAgent) ? null : <SavedAutomationsNote />}
           openRun={scheduledRun} onQueued={(said) => { if (selected && view === "work") updatePrefs({ nightThreads: tieTask(prefsRef.current.nightThreads, said, selected.thread.id) }); }} />
       ) : null}
       {syncedOpen && synced.status ? <SyncedView status={synced.status} onClose={() => setSyncedOpen(false)} onChanged={synced.refresh} notice={notice} /> : null}

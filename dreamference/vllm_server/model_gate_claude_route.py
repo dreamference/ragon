@@ -28,6 +28,7 @@ try:
     claude_keys = importlib.import_module("dreamference.vllm_server.model_gate_claude_keys")
     claude_thinking = importlib.import_module("dreamference.vllm_server.model_gate_claude_thinking")
     claude_betas = importlib.import_module("dreamference.vllm_server.model_gate_claude_betas")
+    claude_images = importlib.import_module("dreamference.vllm_server.model_gate_claude_images")
     gate_pdf = importlib.import_module("dreamference.vllm_server.model_gate_pdf")
     gate_compat = importlib.import_module("dreamference.vllm_server.model_gate_compat")
     gate_adapters = importlib.import_module("dreamference.vllm_server.model_gate_adapters")
@@ -39,6 +40,7 @@ except ImportError:
     claude_keys = importlib.import_module("model_gate_claude_keys")
     claude_thinking = importlib.import_module("model_gate_claude_thinking")
     claude_betas = importlib.import_module("model_gate_claude_betas")
+    claude_images = importlib.import_module("model_gate_claude_images")
     gate_pdf = importlib.import_module("model_gate_pdf")
     gate_compat = importlib.import_module("model_gate_compat")
     gate_adapters = importlib.import_module("model_gate_adapters")
@@ -148,6 +150,7 @@ class ModelGateClaudeRoute:
         """
         self.gate = gate
         self.pdf_turn = asyncio.Semaphore(1)
+        self.images = claude_images.ModelGateClaudeImages(gate.auth)
         self.keys = claude_keys.ThinkingKeys(gate.state_dir)
         self.unknown_betas: set[str] = set()
         self.found: tuple[float, bool] | None = None  # when the engine was last looked at, and how
@@ -402,6 +405,7 @@ class ModelGateClaudeRoute:
             raise ClaudeError(
                 claude.INVALID, f"The model this node serves on {system} does not take images."
             )
+        await self.images.fill(chat)  # Last: a request that is refused fetches nothing.
         return chat
 
     async def message(

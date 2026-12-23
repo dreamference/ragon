@@ -130,6 +130,8 @@ def stack(tmp_path):
     node.pass_test()
     env = {name: value for name, value in os.environ.items() if not name.startswith("XDG_")}
     env.update(HOME=str(home), RAGON_ADMIN_BIN=str(admin), RAGON_ACCOUNTS_URL=accounts_url)
+    # A driver clicks faster than a person: on a fast machine it met the limit of five writes in a row.
+    env.update(RAGON_ADMIN_RATE_WRITE_BURST="100")
     log = (tmp_path / "web.log").open("w")
     accounts_port = str(service.server_address[1])
     web = subprocess.Popen(

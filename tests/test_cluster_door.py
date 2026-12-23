@@ -27,6 +27,7 @@ from typing import ClassVar
 import pytest
 from conftest import REAL_GATE_PROBE
 
+from dreamference.accounts import accounts_store
 from dreamference.node import node_prepare
 from dreamference.node.avahi_bus import COLLISION, ESTABLISHED, AvahiBus
 from dreamference.node.cluster_door import LINGER_S, WEB_SOCKET, ClusterDoor
@@ -1032,7 +1033,11 @@ def test_install_and_the_closing_step_need_the_name_on_the_network(network, monk
     assert ClusterDoorSetup.install(yes=True, name="not a name") == 3
     ClusterName.set("office")
     publisher.step()
+    model_gate.GATE_DIR.mkdir(parents=True, exist_ok=True)
+    accounts_store.AccountsStore().db.close()
     assert ClusterDoorSetup.install(yes=True, name="office") == 0
+    # A node that joins from now on keeps the new name.
+    assert json.loads((model_gate.GATE_DIR / "node.json").read_text())["cluster"] == "office"
     assert "https://office.local" in capsys.readouterr().out
     assert ClusterDoorSetup.name_problem() is None
 

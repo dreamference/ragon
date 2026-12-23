@@ -49,7 +49,8 @@ describe("firstRunText", () => {
   it("offers the choices and summary labels", () => {
     expect(firstRunText.primaryChoice).toMatch(/primary/);
     expect(firstRunText.secondaryChoice).toMatch(/joins/);
-    expect(firstRunText.secondaryHow).toContain("Add node");
+    expect(firstRunText.secondaryHow).toContain("ragon-admin node add <name>");
+    expect(firstRunText.secondaryHow).not.toMatch(/code|scan/i);
     expect(firstRunText.summaryTitle).toBe("Steps");
     expect(firstRunText.laterTitle).toBe("Left for later");
     expect(firstRunText.allDone).toBe("Every step is done.");

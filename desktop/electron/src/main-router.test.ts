@@ -904,8 +904,9 @@ const cases = {
     return [{ doc }, value(null, () => expect(desktop.openPath).toHaveBeenCalledWith(file))];
   },
   "docs/status": ({ home }) => {
-    stubRagon(home, [["docs", "status", "--json"], '{"collections":[]}']);
-    return [{}, value({ collections: [] })];
+    const answer = { collections: [], runtime_missing: null };
+    stubRagon(home, [["docs", "status", "--json"], JSON.stringify(answer)]);
+    return [{}, value(answer)];
   },
   "docs/add": ({ home }) => {
     stubRagon(home, [["docs", "add", home], "added"]);

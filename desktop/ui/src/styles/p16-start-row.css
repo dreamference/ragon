@@ -21,6 +21,7 @@
   .start-row + .composer { background: none; }
 }
 .start-row .chip { cursor: pointer; border: none; gap: 6px; height: 28px; padding: 0 8px; background: none; color: var(--faint); font-size: 13px; }
+.start-row .chip .icon-chevronDown { display: none; }
 .start-row .chip:hover, .start-row .chip[aria-expanded="true"] { background: var(--hover); color: var(--text); }
 .start-row .project-menu { width: 260px; }
 .menu-search { display: flex; align-items: center; gap: 8px; min-height: 29px; margin: 0 -4px 4px; padding: 0 12px 4px; border-bottom: 1px solid var(--line); color: var(--faint); }
@@ -39,6 +40,6 @@
 .permission-menu .permission-head .link-button { min-height: 0; padding: 4px 8px; font-size: 13px; line-height: 18px; text-decoration: underline; }
 .permission-menu > button[role="menuitemradio"] { min-height: 43px; }
 @container thread (max-width: 640px) { .permission-menu { width: 300px; } }
-.permission-chip { cursor: pointer; border: none; gap: 6px; background: none; font-size: 14px; }
+.permission-chip { cursor: pointer; border: none; gap: 6px; background: none; font-size: 13px; }
 .permission-chip:hover, .permission-chip[aria-expanded="true"] { background: var(--hover); }
 .permission-chip.warning, .permission-menu .warning:is(button) :is(.picker-name, .picker-detail, .icon-svg) { color: var(--caution); }

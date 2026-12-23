@@ -4914,6 +4914,25 @@ async fn only_an_admin_receives_the_expired_public_certificate_warning() {
     assert!(!send(&env, &Spec::get("nodes")).await.1.contains("publicCertificateWarning"));
 }
 
+#[tokio::test]
+async fn an_admin_is_told_of_the_internet_page_only_while_it_is_on() {
+    let env = env("public-page-notice", true, &[]).await;
+    let nodes = || async {
+        let (status, body) = send(&env, &Spec::get("nodes")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        serde_json::from_str::<Value>(&body).unwrap()
+    };
+    assert_eq!(nodes().await.get("publicPage"), None, "off: the page was never started");
+    let (closed, flag) = tokio::sync::watch::channel(false);
+    env.server.public_page.set(("page.example".to_string(), flag)).unwrap();
+    assert_eq!(nodes().await["publicPage"], "page.example");
+    let (status, body) = send(&env, &Spec::get("nodes").as_token(CY)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "a user who is no admin");
+    assert!(!body.contains("page.example"), "{body}");
+    closed.send(true).unwrap();
+    assert_eq!(nodes().await.get("publicPage"), None, "closed without a restart");
+}
+
 /// `OneRunning`, except that stopping a job never answers: the caller gives up first.
 struct HangingCancel(OneRunning);
 
@@ -5326,6 +5345,75 @@ async fn assert_typed_citation_refusal(tag: &str, first: &'static str, reason: &
     let sent = chats(&seen);
     assert_eq!(sent.len(), 2, "{tag}");
     assert!(sent[1].contains(reason), "{tag}");
+}
+
+#[tokio::test]
+async fn citation_policy_shows_an_answer_from_the_reference_with_the_entry_it_explains() {
+    for (i, (question, answer, cite)) in [
+        ("What is a group?", "A group is a set of people who share the same limits.", "node.group.set"),
+        ("What is a group?", "A group is a set of people who share the same limits.", "accounts"),
+        ("What's a group for?", "It gives its members the same limits.", "node.group.list"),
+        ("Tell me what a group is.", "A set of people who share the same limits.", "node.group.set"),
+        ("What does Invite a person do?", "It makes a link with which one person signs up.", "node.user.invite"),
+        ("What happens when I invite a person?", "They get a link with which they sign up.", "node.user.invite"),
+    ].into_iter().enumerate() {
+        let said = json!({ "kind": "answer", "answer": answer, "cite": [cite] }).to_string();
+        let (model, seen) = model_script(vec![("200 OK", said)], None).await;
+        let env = env_with_config(&format!("citation-reference-{i}"), true, &[], Some(model), TYPED_ON).await;
+        env.server.admin.set_parts(|parts| parts.ask_acting = false);
+        let (status, body) = send(&env, &ask(ask_body(question))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let reply = json_of(&body);
+        assert_eq!(reply["summary"], answer, "{question}");
+        assert_eq!(reply["citations"], json!([{ "id": cite, "value": "", "source": "Accounts", "observedAt": "" }]), "{question}");
+        let sent = chats(&seen);
+        assert_eq!(sent.len(), 1, "{question}");
+        let allowed = json_of(&sent[0]).pointer("/response_format/json_schema/schema/properties/cite/items/enum").cloned().unwrap();
+        assert!(allowed.as_array().unwrap().contains(&json!(cite)), "{question}: {allowed}");
+    }
+}
+
+#[tokio::test]
+async fn citation_policy_never_shows_an_unrelated_fact_as_the_source_of_a_reference_answer() {
+    let answer = "A group is a set of people who share the same limits.";
+    let unrelated = json!({ "kind": "answer", "answer": answer, "cite": ["fact.audit.retention"] }).to_string();
+    let named = json!({ "kind": "answer", "answer": answer, "cite": ["node.group.set"] }).to_string();
+    for (tag, second, shown) in [("repaired", named, true), ("repeated", unrelated.clone(), false)] {
+        let (model, seen) = model_script(vec![("200 OK", unrelated.clone()), ("200 OK", second)], None).await;
+        let env = env_with_config(&format!("citation-unrelated-{tag}"), true, &[], Some(model), TYPED_ON).await;
+        env.server.admin.set_parts(|parts| parts.ask_acting = false);
+        let (status, body) = send(&env, &ask(ask_body("What is a group?"))).await;
+        let sent = chats(&seen);
+        assert_eq!(sent.len(), 2, "{tag}: {body}");
+        assert!(sent[1].contains("cite the id of the control or action in the REFERENCE"), "{tag}");
+        if shown {
+            assert_eq!(json_of(&body)["summary"], answer);
+            assert_eq!(json_of(&body)["citations"][0]["id"], "node.group.set");
+        } else {
+            assert_typed_failure(&env, status, &body, "accounts", "Accounts");
+        }
+    }
+}
+
+#[tokio::test]
+async fn citation_policy_needs_a_fact_for_what_the_node_has_even_with_a_reference_entry() {
+    for (i, (question, answer, cite)) in [
+        ("Is the audit log trimmed?", "The audit log is kept for seven days.", json!(["audit"])),
+        ("Is the forge running?", "The forge is running.", json!(["forge"])),
+        ("What is a group?", "A group is a set of people. There are 3 groups.", json!(["node.group.set"])),
+        ("What is a group, and how many are there?", "A set of people; you have a couple.", json!(["node.group.set"])),
+        ("What is a group?", "A group is a set of people who share the same limits.", json!([])),
+    ].into_iter().enumerate() {
+        let said = json!({ "kind": "answer", "answer": answer, "cite": cite }).to_string();
+        let (model, seen) = model_script(vec![("200 OK", said.clone()), ("200 OK", said)], None).await;
+        let env = env_with_config(&format!("citation-node-{i}"), true, &[], Some(model), TYPED_ON).await;
+        env.server.admin.set_parts(|parts| parts.ask_acting = false);
+        let (status, body) = send(&env, &ask(ask_body(question))).await;
+        assert_typed_failure(&env, status, &body, "accounts", "Accounts");
+        let sent = chats(&seen);
+        assert_eq!(sent.len(), 2, "{question}");
+        assert!(sent[1].contains("Your answer cites no fact"), "{question}: {answer}");
+    }
 }
 
 #[tokio::test]

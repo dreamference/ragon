@@ -847,19 +847,6 @@
         "cuts": true,
         "wave": 1
       },
-      "node.join-code": {
-        "inputs": {
-          "ttl": "duration:1h",
-          "model": "pick:model.list?"
-        },
-        "risk": "danger",
-        "long": false,
-        "root": "none",
-        "network": false,
-        "cuts": false,
-        "wave": 1,
-        "noKey": true
-      },
       "node.add": {
         "inputs": {},
         "risk": "change",
@@ -3840,7 +3827,8 @@
         "numSpeculativeTokens": "int:0..16",
         "numSchedulerSteps": "int:1..64",
         "enablePrefixCaching": "bool",
-        "enableChunkedPrefill": "bool"
+        "enableChunkedPrefill": "bool",
+        "maxAgentRuns": "int:0..64"
       },
       "web": {},
       "nightShift": {

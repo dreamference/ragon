@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 sys.path[:0] = [str(Path(__file__).parent / name) for name in ("fixtures", "claude_api")]
+from picture_web import PictureWeb, level_off  # noqa: E402
 from test_model_gate_claude import Gate  # noqa: E402
 
 import conformance  # noqa: E402
@@ -56,7 +57,10 @@ def suite(tmp_path, monkeypatch):
     gate = Gate(tmp_path / "gate")
     wrong = hashlib.sha256(conformance.WRONG_KEY.encode()).hexdigest()
     gate.service.auth.cache[wrong] = (math.inf, None)  # the accounts service refused it
+    gate.service.auth.fetch = level_off
+    web = PictureWeb().start(monkeypatch)  # the images given by URL; nothing leaves this machine
     yield conformance.Conformance(gate)
+    web.stop()
     gate.stop()
 
 

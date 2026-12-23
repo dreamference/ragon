@@ -67,11 +67,11 @@ wait after the single guarded model-start attempt.
 
 W-B1 is the crate's `service` module: the systemd, launchd and Windows service definitions with
 their install and removal steps. With the switch off, or away from the confirmed primary, the
-install does nothing. No release ships the watchdog program yet, so no installer calls it.
+install does nothing. The program exists (W-D), but no release ships it yet, so no installer calls it.
 
 W-C1 is the crate's `manifest`, `repair`, `reclaim` and `shared` modules, behind the same switch.
 `Repairs` decides what may be done, for the sample and once more right before the action. A
-`Machine` reads and acts. No release implements it yet; the tests use a stand-in on every platform.
+`Machine` reads and acts. Nothing implements it yet; the tests use a stand-in on every platform.
 
 - **Services.** The names of W10 and no others. A service that is off is left off. A name that is
   taken by something Ragon did not install in this form is reported and never touched.
@@ -98,6 +98,19 @@ loop calls `Console::step` in place of `tick`: one evaluation, at most one alert
 status page. The page shows the last outcome, the last probe, the ledger's action reservations for
 the current incident and the alerts, without an account name.
 
+- **Program.** `ragon-primary-watchdog` (the crate's `program` module). `run` is what the service
+  starts: every 5 seconds it reads the switch and the role again and calls `Console::step`. It alerts
+  only. Every reading is `Unknown`, so the page says "waiting", never "healthy", and every repair is
+  refused until W-C's `Machine` exists. A role file that cannot be read is an unknown role: no page and
+  no alert. `test-alert` leaves a request in the watchdog's folder, and the running program sends it.
+- **Setup.** `ragon-primary-watchdog setup --home DIR` takes `{"sender": …, "recipients": …}` on
+  standard input, each part in the form of its file below. It refuses what the sender would refuse,
+  never repeats its input, and creates the folder (0700), both files (0600) and the ledger. Later,
+  `setup` with either part replaces that part alone and never makes a new ledger. The folder is
+  systemd's `StateDirectory`, or `/var/lib/ragon-primary-watchdog`; on a Mac
+  `/Library/Application Support/ragon-primary-watchdog`. On Windows the setup refuses: a new folder
+  there is readable by every user until the installer protects it.
+
 - **Key.** `sender.json` in the watchdog's protected folder, mode 0600: `id`, `homeserver`,
   `access_token`, `expires_at` (Unix seconds). It is a login of its own Matrix account, never a
   bridge's. The homeserver is `http://` and a literal loopback address with a port, so the sender
@@ -120,5 +133,5 @@ the current incident and the alerts, without an account name.
 
 - W-B2 is unblocked for design and qualification. Freeze the finite hardware streak and timer windows after validating the native driver and early-boot cutoff on Spark, Mac and Windows. Record unsupported controls and bring any platform that cannot meet universal hardware coverage back for an owner decision. The action log and alert path must survive repeated resets in the platform proof.
 - W-A will size and reserve the action log. The 4 MiB action log is a proposal. The 16 MB memory ceiling is fixed at 16,777,216 bytes. The ledger is fixed at 2,048 bytes: two records of 1,024.
-- W-D's key and recipient files have a format and no writer: the installer that ships the watchdog program sets up the key, and the accounts service refreshes the recipient snapshot.
+- W-D's program and its setup exist, and nothing calls them. Open: the release that ships the program, the installer that starts its service, and the accounts side, which logs the sender in, opens each administrator's direct room and gives `setup` a new recipient list at least daily.
 - W-C depends on #59 for the protected update generation, activation timestamp, atomic offline rollback interface and preservation of the watchdog's reserved state. Missing contract means no autonomous rollback. The contract is three calls of `ragon-rescue`: `--status`, `--rollback --check --json` and `--rollback --watchdog=<update>`. The watchdog links none of its code and reads none of its files. It reports a fault as a failed update only if the service has not been ready once since the activation. A machine with neither the program nor an update record has no previous version, and its other repairs are unchanged. If the program is there and gives no usable answer, W2 applies: the update state is ambiguous and repair waits.

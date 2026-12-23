@@ -170,7 +170,7 @@ class FrontDoor:
         before = self._waited_out.waited(asked)
         request_id, step = self._placement.arrive(
             asked.user,
-            asked.session,
+            asked.history,
             self._length(asked, largest),
             asked.klass,
             asked.group,

@@ -218,7 +218,9 @@ async fn turning_the_air_gap_on_closes_the_page_at_once() {
     let level = Arc::new(AtomicBool::new(false));
     let running = start(&home, level.clone()).await.unwrap().expect("started");
     let (tls, http) = (running.tls_addr().unwrap(), running.http_addr);
+    let closed = running.closed_flag();
     assert!(plain_get(http, "/").await.starts_with("HTTP/1.1 301"));
+    assert!(!*closed.borrow(), "the Admin notice stands while the page is on");
     level.store(true, Ordering::SeqCst);
     tokio::time::timeout(Duration::from_secs(10), running.closed()).await.expect("closed within the check interval");
     let gone = async {
@@ -231,6 +233,7 @@ async fn turning_the_air_gap_on_closes_the_page_at_once() {
         false
     };
     assert!(gone.await, "both listeners stopped accepting");
+    assert!(*closed.borrow(), "and is gone with it");
     running.stop().await.unwrap();
 }
 

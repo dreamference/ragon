@@ -20,6 +20,7 @@ from test_model_gate_claude import KEY, Gate  # noqa: E402
 
 import conformance  # noqa: E402
 from dreamference.vllm_server import model_gate_claude  # noqa: E402
+from dreamference.vllm_server.model_gate_claude_images import ModelGateClaudeImages  # noqa: E402
 from dreamference.vllm_server.model_gate_service import ModelGateService  # noqa: E402
 from dreamference.vllm_server.model_gate_tls import CA_CERT, STAGED_DIR, ModelGateTls  # noqa: E402
 
@@ -82,7 +83,14 @@ def command(port, *args, key=KEY, scheme="http"):
     return done.returncode, done.stdout + done.stderr
 
 
-def test_a_node_that_does_what_the_table_says_passes(gate, tmp_path):
+def test_a_node_that_does_what_the_table_says_passes(gate, tmp_path, monkeypatch):
+    looked_up = []
+
+    async def resolve(cls, host, port):
+        looked_up.append(host)
+        raise OSError("no name server in a test")
+
+    monkeypatch.setattr(ModelGateClaudeImages, "resolve", classmethod(resolve))
     before = sorted(path.name for path in gate.state.rglob("*"))
     code, said = command(gate.port, "--out", str(tmp_path / "report.json"))
     assert code == 0, said
@@ -93,6 +101,8 @@ def test_a_node_that_does_what_the_table_says_passes(gate, tmp_path):
     assert rows["agree"] > 20 * rows["not seen here"] > 0, "most rows are seen from outside"
     assert len(report["checks"]) == 6 and not any(report["checks"].values())
     assert "not seen here" in said, "what was not seen is said"
+    assert looked_up == [], "no image is fetched from the web"
+    assert "the node would fetch an image from the web" in said
     after = {path.name for path in gate.state.rglob("*")} - set(before)
     assert after <= {"claude-thinking-keys.json"}, "the command writes nothing on the node"
 

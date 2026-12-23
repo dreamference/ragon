@@ -12,10 +12,12 @@ import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
 from dreamference.accounts import AccountsService, AccountsStore
+from dreamference.admin.runner import AdminRunner
 from dreamference.node.cluster_tls import ClusterTls
 from dreamference.node.group_endpoint.door_nodes import NODES_FILE, SERVED_FILE
 from dreamference.node.group_endpoint.session_key import session_key
@@ -25,6 +27,7 @@ from dreamference.vllm_server.model_gate import ModelGate
 from dreamference.vllm_server.model_gate_nodes import ModelGateNodes
 from dreamference.vllm_server.model_gate_placement import SETTINGS_FILE
 from dreamference.vllm_server.model_gate_service import ModelGateService
+from dreamference.vllm_server.model_gate_settings import GATE_DIR_REL
 from tests.fixtures.recorded_engine import with_accounts
 from tests.test_cluster_certificates import (  # noqa: F401 - fixtures
     NODE,
@@ -279,6 +282,38 @@ def test_the_gate_of_a_primary_uses_its_nodes(machines):
     assert front.turn("s1") in "ab"
 
 
+@pytest.mark.parametrize("place", ["header", "body"])
+def test_a_fork_goes_to_its_parents_node(machines, place):
+    """As the real client sends it: its own thread id, and its parent's in the turn metadata."""
+    front, a, b = machines
+    home = front.turn("s1")
+    first, second = (a, b) if home == "a" else (b, a)
+
+    def fork(name, parent="s1"):
+        text = json.dumps({"thread_id": name, "forked_from_thread_id": parent})
+        body, headers = {"model": "m", "input": "hi"}, [f"thread-id: {name}"]
+        if place == "body":
+            body["client_metadata"] = {"x-codex-turn-metadata": text}
+        else:
+            headers.append(f"x-codex-turn-metadata: {text}")
+        # Not streamed, so the stand-in engine answers it also while it holds its streams.
+        return re.search(rb'"model": "([^"]+)"', front.post(body, *headers))[1].decode()
+
+    body = {"model": "m", "input": "hi", "stream": True}
+    first.engine.free.clear()
+    with front.send(body, "thread-id: s1"):
+        front.until(lambda: first.engine.running == 1)
+        assert front.turn("new") == second.engine.model, "the other node is the less loaded one"
+        assert fork("f1") == home
+        assert fork("f2", parent="nobody") == second.engine.model
+        with front.send(body, "thread-id: s1"):
+            front.until(lambda: first.engine.running == 2)
+            assert fork("f3") == second.engine.model, "its parent's node is full"
+    first.engine.free.set()
+    sent = "".join(first.engine.heads) + b"".join(first.engine.bodies).decode()
+    assert "forked_from" not in sent
+
+
 def test_the_gate_counts_the_sessions_of_a_user(machines):
     front, a, b = machines
     (front.folder / SETTINGS_FILE).write_text('{"version": 1, "user_cap": 1, "nodes": {}}')
@@ -300,6 +335,25 @@ def test_the_gate_counts_the_sessions_of_a_user(machines):
             b.engine.free.set()
             answer = b"".join(iter(lambda: waits.recv(65536), b""))
             assert answer.startswith(b"HTTP/1.1 200 ") and b"Hello" in answer
+
+
+def test_a_conversation_without_a_session_id_stays_on_its_node(machines):
+    """A plain client repeats the talk in each turn; its start says where the history is (A34)."""
+    front, *_ = machines
+
+    def turn(first, turns):
+        asks = [{"role": "user", "content": f"{first} {number}"} for number in range(turns)]
+        said = {"role": "assistant", "content": "I am here"}
+        talk = [item for ask in asks for item in (ask, said)][:-1]
+        return front.turn(instructions="S" * 1000, input=talk)
+
+    homes = {first: turn(first, 1) for first in ("one", "two")}
+    assert sorted(homes.values()) == ["a", "b"], "two conversations are no one session"
+    for turns in (2, 3, 4):  # one node only, or the least loaded one, would change with each turn
+        assert turn("one", turns) == turn("one", turns + 1) == homes["one"]
+    assert turn("two", 2) == homes["two"]
+    bodies = b"".join(body for machine in machines for body in machine.engine.bodies)
+    assert b"prompt_cache_key" not in bodies, "a start must not bind a session of the engine"
 
 
 def test_a_node_that_is_held_or_gone_costs_no_request(machines):
@@ -846,3 +900,46 @@ def test_maintenance_of_a_primary_with_nodes_refuses_a_claude_client(messages):
         error = json.loads(answer.partition(b"\r\n\r\n")[2])["error"]
         assert (error["type"], error["message"]) == ("overloaded_error", "New disk.")
     assert front.engine.bodies == []
+
+
+def test_admin_shows_what_each_user_used_through_the_front_door(messages, tmp_path, monkeypatch):
+    """R53: one row a user, with the tokens of the requests that nodes answered, for admins only."""
+    front, *_ = messages
+    store = AccountsStore(tmp_path / "accounts.db", primary_name="box", audit_sink=id)
+    store.create_user("t-bob", "correct horse battery")
+    keys = {"t-alice": front.key, "t-bob": store.mint_key("t-bob", "work")}
+    ids = {name: store.user_by_name(name)["user_id"] for name in keys}
+    store.db.close()
+    mark = "MARKER7f3c"
+    body = {"model": "m", "messages": [{"role": "user", "content": mark}]}
+    for name, times in (("t-alice", 1), ("t-bob", 2)):
+        for _ in range(times):
+            sent = front.post(body, f"Authorization: Bearer {keys[name]}", path=CHAT)
+            assert sent.startswith(b"HTTP/1.1 200 "), sent
+    front.until(lambda: len(routed(front)) == 3)
+    assert {row["user"] for row in routed(front)} == set(ids.values())
+    assert front.engine.bodies == [], "the nodes answered"
+
+    # Admin reads the folders of the one who runs it.
+    monkeypatch.setenv("HOME", str(tmp_path / "admin"))
+    folders = {".local/share/dreamference/accounts": tmp_path, GATE_DIR_REL: front.folder}
+    for name, folder in folders.items():
+        place = Path.home() / name
+        place.parent.mkdir(parents=True, exist_ok=True)
+        place.symlink_to(folder)
+    days = sorted(row["time"][:10] for row in routed(front))
+
+    def shown(name, by):
+        inputs = {"from": days[0], "to": days[-1], "by": by}
+        admin = {"id": ids[name], "username": name}
+        return AdminRunner.run({"action": "node.user.usage", "inputs": inputs, "admin": admin})
+
+    answer = shown("t-alice", "user")
+    assert [(row["key"], row["tokens"]) for row in answer["fields"]["rows"]] == [
+        ("t-alice", 13),
+        ("t-bob", 26),
+    ]
+    assert mark not in json.dumps(answer)
+    assert sum(row["tokens"] for row in shown("t-alice", "day")["fields"]["rows"]) == 39
+    refused = shown("t-bob", "user")
+    assert refused["refused"] == "ownership" and "t-alice" not in json.dumps(refused)

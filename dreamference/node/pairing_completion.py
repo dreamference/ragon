@@ -23,8 +23,9 @@ from dreamference.node.node_certificate_receiver import NodeCertificateReceiver
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_pairing import MIN_KEY_FIELDS, NODE_ID, PAIRING_PROBE_PREFIX
 from dreamference.node.node_serve import NodeServe
-from dreamference.node.node_settings import NODE_PAIRING_V2, NodeSettings
+from dreamference.node.node_settings import NodeSettings
 from dreamference.node.pairing_proof import PairingProof
+from dreamference.node.secondary_pairing_record import SecondaryPairingRecord
 
 LOG: Final[logging.Logger] = logging.getLogger(__name__)
 
@@ -86,8 +87,8 @@ class PairingCompletion:
     def _run_attempt(self, attempt: dict[str, str] | None) -> bool:
         node_id = NodeIdentity.read()
         if (
-            not NodeSettings.features()[NODE_PAIRING_V2]
-            or node_id is None
+            node_id is None
+            or not SecondaryPairingRecord.wanted(node_id)
             or node_id == self.primary_id
             or not NODE_ID.fullmatch(self.primary_id)
         ):

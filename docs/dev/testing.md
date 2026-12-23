@@ -119,6 +119,17 @@ Three machines run a QA pass every morning (owner's decision): the two idle ones
 - **Fresh-machine check (planned; not a release gate yet)**: `scripts/fresh_machine_check.py --host <worker ssh alias> --candidate X --previous Y [--evidence DIR]` is a plan whose step commands F2-F8 are not verified against the CLI (`--password-env`, `server start --stand-in` and `exec --address` do not exist yet), so no release may cite it until each step has passed once on a worker box. Its intent: one command in a throwaway container, never on the primary: install the candidate as a node, start it with a stand-in model, make the first account through the first-run form path, start the agent by the local address and by the node's secure name, one-shot question, sign out and in, then install the previous release, break it as 0.9.9 was broken and upgrade. Exit 0 only when every step passes; `--dry-run` lists the steps and is never a pass. `tests/test_fresh_machine_check.py` covers its plan and exit codes; `tests/test_signin_area_addresses.py` and `ragon-rs/src/signin_area_tests.rs` cover the address and trust rows below it.
 - **Release dry run (02:07 UTC)**: `.github/workflows/release-dry-run.yml`, dispatched by a node's `ragon-release-dry-run.timer` (`workflow_dispatch`). The workflow has no `schedule:` trigger of its own (removed: with both it ran twice a day); the timer is the only scheduler. Pushes to `release-dry-run/**` and hand dispatches still run it.
 - **Unrun tests (by hand)**: `.github/workflows/unrun-tests.yml` runs real tests no release workflow ran (tracker issue 90) as non-blocking checks: every job and step has `continue-on-error`, nothing is required. A red step is a finding for the tracker issue named in the step; move a test into `release-build.yml` once it has been green for a while. The two Windows rows are the `sidecars-unrun` job of `rel11-windows-sidecars.yml`.
+- **Engine contracts (by hand, once per engine pin)**: the pinned engine's `tiny_*` server tests run on a GB10, and `.github/workflows/engine-chat.yml` checks the committed record on GitHub's runners: [engine-hand-run.md](engine-hand-run.md).
+
+## A failing test for an open bug
+
+A failing test for a bug is written first, by a different job than the fix, and lands on the release line at once, marked expected-to-fail with the bug number. It fails for the reported reason, not any error. Add one line `<issue number> <repo path>::<test name>` to `tests/known_bugs.txt` (the name is the function, `Class::function` in a Python class, or the TypeScript title); the fix removes the mark and the line together. The mark forms:
+
+- Python: `@pytest.mark.xfail(strict=True, reason="bug #N: <reported error>")` on the test function or in its `parametrize`.
+- Rust: `#[ignore = "bug #N"]`. `scripts/known_bugs_rust.py` runs these in the release build and expects each to fail. Do not put one in a test file that a CI step runs with `--ignored`.
+- TypeScript: `test.fails(...)` (vitest) or `it.failing(...)` (jest), with `bug #N` in the title or in a comment on the line above.
+
+`tests/test_known_bugs.py` checks marks and list against each other. Where a failing test is hard to produce, the issue gets the label `no-failing-test` and a one-line reason.
 
 ## The `Ragon-Tokens` and `Made-with: ragon` trailers
 

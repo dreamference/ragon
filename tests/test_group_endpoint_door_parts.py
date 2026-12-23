@@ -47,6 +47,17 @@ def test_a_request_knows_its_session_and_a_node_does_not_learn_the_user():
     assert (unnamed.session, unnamed.group) == (None, None)
 
 
+def test_the_start_of_a_conversation_stays_on_the_primary():
+    """The engine binds one session to a key: two conversations that begin alike share a start."""
+    body = json.dumps({"input": "hi"}).encode()
+    unnamed = DoorRequest.build("/v1/responses", [], body, "user-7", None)
+    assert unnamed.start and not unnamed.start.later
+    sent = repr(unnamed.forward)
+    assert unnamed.start.key not in sent and "prompt_cache_key" not in sent
+    named = DoorRequest.build("/v1/responses", [(b"thread-id", b"t")], body, "user-7", None)
+    assert named.session and named.start is None
+
+
 @pytest.mark.parametrize("body", [b"", b"[]", b"{", b'"text"', b"\xff"])
 def test_a_body_that_no_node_could_answer_is_left_to_the_gate(body):
     with pytest.raises(ValueError):

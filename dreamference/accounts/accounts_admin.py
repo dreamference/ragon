@@ -3,12 +3,12 @@
 import argparse
 import contextlib
 import getpass
+import hashlib
 import json
 import os
 import secrets
 import shlex
 import shutil
-import socket
 import subprocess
 import sys
 import time
@@ -31,7 +31,6 @@ from dreamference.accounts.accounts_thread_move import AccountsThreadMove
 from dreamference.accounts.accounts_unlocks import AccountsUnlocks
 from dreamference.accounts.accounts_usage import AccountsUsage
 from dreamference.accounts.refresh_rotation import RefreshRotation
-from dreamference.config.ports import DEFAULT_MODEL_PORT
 
 CMD_LOG: Final[str] = "log"
 CREATION_REFUSED_CLI: Final[str] = (
@@ -256,12 +255,11 @@ class AccountsAdmin:
             return 1
         # Opening the store creates it, and a node with an accounts file calls itself a primary:
         # re-keying bridges on a node that has none opens nothing.
-        if store is None and not (
-            command == CMD_REKEY and not AccountsStore.default_path().exists()
-        ):
-            store = AccountsStore()
+        opens = command != CMD_REKEY or AccountsStore.default_path().exists()
         handler = getattr(cls, f"_do_{command.replace('-', '_')}")
         try:
+            if store is None and opens:
+                store = AccountsStore()
             if store is None:
                 cls._say("No accounts on this node: no bridge binding to re-issue.")
             else:
@@ -572,12 +570,41 @@ class AccountsAdmin:
 
     @classmethod
     def _snippets(cls, key: str) -> str:
-        node = f"https://{socket.gethostname()}.local:{DEFAULT_MODEL_PORT}"
+        from dreamference.node.cluster_door_setup import ClusterDoorSetup
+        from dreamference.vllm_server.model_gate_service import CA_PATH
+
+        node, problem = ClusterDoorSetup.client_address()
+        if node is None:
+            return (
+                f"✅ Key (shown once): {key}\n\n⚠️  {problem}\n"
+                "   Do not use the key at that name yet. When `ragon-admin node door` shows the name "
+                "as published, make a new key to get the set-up lines."
+            )
         return (
             f"✅ Key (shown once): {key}\n\n"
             f'model_provider = "ragon"\n[model_providers.ragon]\nname = "Ragon"\n'
             f'base_url = "{node}/v1"\nwire_api = "responses"\nenv_key = "OPENAI_API_KEY"\n\n'
-            f"export OPENAI_BASE_URL={node}/v1\nexport OPENAI_API_KEY={key}"
+            f"export OPENAI_BASE_URL={node}/v1\nexport OPENAI_API_KEY={key}\n\n"
+            + cls._trust_lines(node + CA_PATH, ClusterDoorSetup.client_authority(node))
+        )
+
+    @classmethod
+    def _trust_lines(cls, url: str, authority: bytes | None) -> str:
+        """Returns the lines that make another computer trust this machine's authority, no other's.
+
+        `curl -k` takes whatever answers at the name, so the file's SHA-256 is checked before any
+        tool is told to trust it, and before it takes the place of one that is trusted already.
+        """
+        if authority is None:
+            return "⚠️  This machine has no certificate authority yet, so other computers cannot trust it."
+        return (
+            "# On the computer that uses the key, so that it trusts this primary and no other:\n"
+            f"curl -fsSk {url} -o ragon-ca.pem.new &&\n"
+            f"  echo '{hashlib.sha256(authority).hexdigest()}  ragon-ca.pem.new' |\n"
+            "  $(command -v sha256sum || echo shasum) -c - &&\n"
+            "  mv ragon-ca.pem.new ragon-ca.pem &&\n"
+            '  export SSL_CERT_FILE="$PWD/ragon-ca.pem" REQUESTS_CA_BUNDLE="$PWD/ragon-ca.pem" \\\n'
+            '    NODE_EXTRA_CA_CERTS="$PWD/ragon-ca.pem"'
         )
 
     @classmethod

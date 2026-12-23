@@ -1217,17 +1217,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn updates_drop_group_messages_before_building_direct_routes() {
-        let direct = json!({
-            "message_id": 1, "message_type": 1, "from_user_id": "member",
-            "item_list": [{"type": 1, "text_item": {"text": "hello"}}]
-        });
-        let mut group = direct.clone();
-        group["message_id"] = json!(2);
-        group["chatroom_id"] = json!("team");
-        let updates = parse_updates(&json!({"msgs": [group, direct]}), "bot");
-        assert_eq!(updates.len(), 1);
-        assert_eq!(updates[0].id, "1");
+    fn a_message_that_names_a_group_is_never_taken_for_a_private_one() {
+        let message = |id: i64, field: &str, value: Value| {
+            let mut message = json!({
+                "message_id": id, "message_type": 1, "from_user_id": "member",
+                "item_list": [{"type": 1, "text_item": {"text": "hello"}}]
+            });
+            message[field] = value;
+            message
+        };
+        let msgs = [
+            message(1, "group_id", json!("g1")), message(2, "chat_room_id", json!("r1")), message(3, "chatroom_id", json!(5)),
+            message(4, "room_id", json!("r")), message(5, "group_name", json!("Team")), message(6, "chatroom", json!({"id": 1})), message(7, "group_id", json!(true)),
+            // Empty, null, zero and false mean "no group": those stay one-to-one messages.
+            message(100, "group_id", json!("")), message(101, "group_id", json!(null)), message(102, "room_id", json!(0)), message(103, "chatroom_id", json!(false)),
+        ];
+        let ids: Vec<String> = parse_updates(&json!({ "msgs": msgs }), "bot").into_iter().map(|m| m.id).collect();
+        assert_eq!(ids, ["100", "101", "102", "103"]);
     }
 
     #[test]
