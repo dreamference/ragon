@@ -141,6 +141,7 @@ Every command the agent runs goes through Codex's sandbox. Under `workspace-writ
 - **A command the user approves to run outside the sandbox** has the network. The `on` fragment tells the model not to ask (§3), and the approval prompt is the user's own decision, but nothing stops it.
 - **MCP servers** the user configured run outside the command sandbox, with the network.
 - **Plugins** (allowed at `off`): `git` fetches a marketplace or a plugin in `ragon`'s own process, and a plugin's MCP servers and hooks run outside the sandbox. A session that starts at `on` loads none and refuses installs (§14.12); a session switched to `on` later keeps those it loaded until restarted, and `/airgapped` says so.
+- **`ragon exec-server --remote`** lets the clients of a registry run commands on this machine, outside the sandbox. At a configured `on` the launcher starts it only for a registry on the own network or overlay, with either transport (the attach rule, REMOTE_SESSIONS §1 row 10). Where such a registry sends the executor next is not checked.
 - **`ragon` itself.** Its known channels to the upstream vendor and GitHub are closed at their call sites (patches `0013`, `0015`, `0016`), and a traced session reaches only the model server and the Gmail service. A channel a future Codex release adds would not be stopped by the command sandbox.
 
 ### 5.4 The airlock closes those
@@ -363,6 +364,7 @@ Stated in the command's own output (§2), so nobody takes `on` for more than it 
 | Slash command, section registration, helper hook, host socket mask | `codex-patches/0019-airgapped.patch` |
 | App-server Full Access refusal at `on`, Windows elevated sandbox network clear, read-only sandbox network below `on` | `codex-patches/0023-airgapped-app-server.patch`, `0024-airgapped-windows.patch`, `0031-read-only-network.patch` |
 | Plugin refusal at `on` | `ragon-rs/src/plugins.rs`, `ragon-rs/web/policy.json` |
+| `exec-server --remote` at `on`: a registry on the own network only | `ragon-rs/src/exec_server.rs` |
 | `ragon-search` and `ragon-fetch` following the level; `--json` gains `airgapped` and `engines` | `ragon-web-rs/src/{airgapped,lib,search}.rs`, `src/bin/` |
 | `DreamferenceConfig.ragon_airgapped`, `resolve_airgapped_level()` | `dreamference/config/dreamference_config.py` |
 | `web_search` and `web_fetch` over MCP following the level | `dreamference/mcp_server/web_tools.py` |
