@@ -52,6 +52,7 @@ pub mod audit;
 pub mod auth;
 pub mod automations;
 pub mod chat;
+pub mod claude;
 pub mod code_index;
 pub mod compat;
 pub mod compat_agents;
@@ -193,7 +194,14 @@ pub const LAUNCHER_SUBCOMMANDS: &[&str] = &[
     "app", "night", "airgapped", "node", "apps", "browser", "ledger", "notice", "skill", "audit", "docs", "prompt", "web", "chat", "threads",
     "content-debug", "ide-bridge", "signal", "refine", "compat", "loop-guard", "guard", "worktree", "sync", "desk", "automations", "monitor", "delegate",
     "uninstall", "update", "doctor", "login", "logout", "sessions", "pair", "server", "sidecars", "relay", "relay-forward", "advise", "admin-exec", "ide",
+    "claude",
 ];
+
+/// Whether WORD is a subcommand of the launcher's for this user: `claude` only once it is switched
+/// on (claude.rs), and a prompt until then.
+pub fn is_launcher_subcommand(word: &str) -> bool {
+    LAUNCHER_SUBCOMMANDS.contains(&word) && (word != "claude" || claude::on())
+}
 
 /// Codex subcommands Ragon does not offer, each with the reason it gives. They are refused here,
 /// before Codex parses argv, so the code behind them stays compiled and untouched in the fork.
@@ -420,7 +428,7 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     // as a child `ragon exec --json` and its events are written in the format asked for.
     if compat::mode_now() == compat::Mode::Claude
         && compat_print::is_print(&user_args, |word| {
-            command.find_subcommand(word).is_some() || LAUNCHER_SUBCOMMANDS.contains(&word)
+            command.find_subcommand(word).is_some() || is_launcher_subcommand(word)
         })
     {
         // Refused before any child or model server where the mode's rules cannot be enforced.
@@ -738,6 +746,14 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         && user_args[index] == "ide"
     {
         std::process::exit(ide_install::run_cli(&user_args[index + 1..]).await);
+    }
+    // `claude` starts the user's own Claude Code against the node (claude.rs), once switched on;
+    // until then the word is a prompt.
+    if let Some(index) = subcommand
+        && user_args[index] == "claude"
+        && claude::on()
+    {
+        std::process::exit(claude::run_cli(&user_args[index + 1..]).await);
     }
     // `sync` is one set of threads on every device, through the node's `ragon web` (sync.rs;
     // specs/DREAMFERENCE_RAGON_SYNC.md).
