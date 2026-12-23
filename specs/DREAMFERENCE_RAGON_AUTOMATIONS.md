@@ -322,7 +322,7 @@ A copied upstream folder without a sidecar runs with the defaults on the machine
    - No writable root is added, not even for `memory.md` (Q14).
    - Rules (the `rules/` allow-list) apply as upstream says: they are the way to let a named command out.
    - The run record stores the resolved sandbox and approval policy, so the inbox shows what the run had.
-6. **Environment.** `CODEX_HOME` is exported (row 43), as are `DREAMFERENCE_VLLM_HOST` (AGENTS.md: unattended callers set it) and `RAGON_AUTOMATION_ID`.
+6. **Environment.** `CODEX_HOME` is exported (row 43), as are `DREAMFERENCE_VLLM_HOST` (AGENTS.md: unattended callers set it; on a client with nothing configured, the address of the primary it remembers), `RAGON_AUTOMATION_ID` and `DREAMFERENCE_RAGON_CLASS=background` (at a primary with nodes people's requests go first).
 7. **The record.** The run record gets the final message, the thread id, the diff stat of the worktree, the state (`done`, `failed`, `timed_out`, `skipped`) and `findings`. Nothing is committed, pushed or merged (Night Shift's rule, NIGHT_SHIFT:229). Changes stay in the worktree until the user applies them.
 8. **Findings.** A run has findings if its worktree or project has changes, or if its final message is not empty after trimming and does not end with the line `NO_FINDINGS`. `automation_info` tells the model this convention ("if there is nothing to report, end with NO_FINDINGS"). Upstream's rule is unverified (row 11); this one is stated and tested.
 

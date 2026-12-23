@@ -69,6 +69,19 @@ fn the_model_probe_uses_the_port_in_the_configured_url() {
 #[cfg(target_os = "linux")]
 #[test]
 fn the_launched_scheduler_retains_a_due_occurrence_until_the_sibling_is_executable() {
+    the_launched_scheduler_runs_a_due_occurrence(false);
+}
+
+/// A client with nothing configured: its automations call the primary it remembers, by address
+/// (ragon-tracker #1111). Before, they called this computer's own port 8000, where nothing listens.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_clients_automations_call_the_primary_it_remembers() {
+    the_launched_scheduler_runs_a_due_occurrence(true);
+}
+
+#[cfg(target_os = "linux")]
+fn the_launched_scheduler_runs_a_due_occurrence(remembered: bool) {
     use std::io::{BufRead, BufReader, Write};
     use std::net::{Ipv4Addr, TcpListener};
     use std::os::unix::fs::PermissionsExt;
@@ -122,6 +135,7 @@ updated_at = {created}
         &runner,
         r#"#!/bin/sh
 set -eu
+printf '%s' "$DREAMFERENCE_VLLM_HOST" > "$CODEX_HOME/called"
 run_file="$CODEX_HOME/ragon-automations/$RAGON_AUTOMATION_ID/runs/$1.json"
 sed 's/"state"[[:space:]]*:[[:space:]]*"starting"/"state": "done"/' "$run_file" > "$run_file.tmp"
 mv "$run_file.tmp" "$run_file"
@@ -133,6 +147,9 @@ mv "$run_file.tmp" "$run_file"
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     listener.set_nonblocking(true).unwrap();
     let address = listener.local_addr().unwrap();
+    let node = format!(r#"{{"node": "n", "address": "{}", "model_port": {}}}"#, address.ip(), address.port());
+    std::fs::write(codex_home.join("node.json"), node).unwrap();
+    let configured = (!remembered).then(|| ("DREAMFERENCE_VLLM_HOST", format!("http://{address}/")));
     // The copy above leaves a write descriptor open for a moment; a fork in a sibling test thread
     // can carry it across exec, so a spawn of the fresh binary may see ETXTBSY. Retry briefly.
     let launch = || {
@@ -142,7 +159,7 @@ mv "$run_file.tmp" "$run_file"
                 .env_clear()
                 .env("HOME", dir.path())
                 .env("CODEX_HOME", &codex_home)
-                .env("DREAMFERENCE_VLLM_HOST", format!("http://{address}"))
+                .envs(configured.clone())
                 .env("PATH", "/usr/bin:/bin")
                 .spawn()
             {
@@ -211,6 +228,8 @@ mv "$run_file.tmp" "$run_file"
     assert_eq!(runs.len(), 1, "{runs:?}");
     assert_eq!(runs[0].state, RunState::Done);
     assert_eq!(runs[0].scheduled_at_ms, due);
+    let expected = configured.map_or_else(|| format!("http://{address}"), |(_, host)| host);
+    assert_eq!(std::fs::read_to_string(codex_home.join("called")).unwrap(), expected);
 }
 
 #[test]
