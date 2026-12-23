@@ -352,21 +352,33 @@ impl Login {
     /// Who the Bearer JWT is, asked of the service (so revoked sessions stop at once, after at most
     /// the short cache). None when the service refuses it or cannot be reached: it opens nothing.
     pub async fn verify(&self, token: &str) -> Option<Identity> {
+        self.check(token).await.ok().flatten()
+    }
+
+    /// `verify` that tells a refusal (`Ok(None)`) from a check that could not be made now (`Err`): that
+    /// one opens nothing either, and says nothing about the token.
+    pub async fn check(&self, token: &str) -> Result<Option<Identity>, String> {
         let key = crate::auth::sha256_hex(token);
         {
             let mut verified = self.verified.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             verified.retain(|_, (when, _)| when.elapsed() < VERIFIED_FOR);
             if let Some((_, identity)) = verified.get(&key) {
-                return Some(identity.clone());
+                return Ok(Some(identity.clone()));
             }
         }
-        let (status, profile) = self.as_user("GET", "/ragon/v1/users/me", token, None).await.ok()?;
-        if status != 200 {
-            return None;
-        }
-        let identity = Identity::from_profile(&profile)?;
+        let (status, profile) = self.as_user("GET", "/ragon/v1/users/me", token, None).await?;
+        let identity = match status {
+            200 => match Identity::from_profile(&profile) {
+                Some(identity) => identity,
+                // An answer about a credential that opens no session, such as a key without its binding.
+                None if profile["username"].is_string() => return Ok(None),
+                None => return Err(UNCHECKED.to_string()),
+            },
+            401 | 403 => return Ok(None),
+            _ => return Err(UNCHECKED.to_string()),
+        };
         self.verified.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(key, (Instant::now(), identity.clone()));
-        Some(identity)
+        Ok(Some(identity))
     }
 
     /// Ask Accounts on every poll so an unbound or revoked credential cannot use cached identity.
@@ -637,6 +649,9 @@ fn settle(slot: &mut Option<Handoff>, renewal: &Renewal, access: &str, successor
     }
     Renewed::Token(now.access_token.clone())
 }
+
+/// Said when the accounts service answered neither yes nor no about a token.
+const UNCHECKED: &str = "The session could not be checked: try again.";
 
 /// The relay's refusal shape (account.rs), so the page says it in the reader's language.
 pub fn unavailable(reason: &str) -> Value {

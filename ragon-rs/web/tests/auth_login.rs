@@ -1211,6 +1211,34 @@ async fn an_outage_of_the_account_check_withholds_the_token_from_the_browser() {
     }
 }
 
+/// A hand-over whose token could not be checked now is no refusal of it: nothing opens, the page is told the
+/// service is unavailable (it drops its session on 401 and 403 only), and the same hand-over passes later.
+#[tokio::test]
+async fn a_hand_over_during_an_outage_of_the_account_check_is_refused_as_unavailable() {
+    for (n, uri) in ["/api/auth/session", "/api/admin/v1/access/session"].into_iter().enumerate() {
+        let hand_over = || post_json(uri, Some("at1"), json!({ "refresh_token": "rt1" }));
+        for down in [429, 500, 503] {
+            let rotation = Rotation::new();
+            let (server, _dir) = server_for_at(&format!("hand-outage-{n}-{down}"), accounts_with(Some(rotation.clone())).await).await;
+            *rotation.profile.lock().unwrap() = (down, 7);
+            let (status, body) = call(&server, hand_over()).await;
+            assert_eq!(status, StatusCode::BAD_GATEWAY, "{uri}, {down}: {body}");
+            assert!(body.contains("accounts_unavailable"), "{uri}, {down}: {body}");
+            assert!(!server.login.has_session(), "{uri}, {down}: an unchecked token opened the session");
+            *rotation.profile.lock().unwrap() = (200, 7);
+            assert_eq!(call(&server, hand_over()).await.0, StatusCode::OK, "{uri}, {down}: after the outage");
+            assert!(server.login.has_session(), "{uri}, {down}");
+        }
+        // Nobody answers at all; and a refusal by the service stays one.
+        let (server, _dir) = server_for_at(&format!("hand-gone-{n}"), "127.0.0.1:1".to_string()).await;
+        assert_eq!(call(&server, hand_over()).await.0, StatusCode::BAD_GATEWAY, "{uri}");
+        let rotation = Rotation::new();
+        *rotation.profile.lock().unwrap() = (401, 7);
+        let (server, _dir) = server_for_at(&format!("hand-refused-{n}"), accounts_with(Some(rotation)).await).await;
+        assert_eq!(call(&server, hand_over()).await.0, StatusCode::UNAUTHORIZED, "{uri}");
+    }
+}
+
 /// A new token of another account reaches no browser, and the session ends.
 #[tokio::test]
 async fn a_token_of_another_account_is_not_told_to_the_browser() {
