@@ -8703,7 +8703,7 @@ mod tests {
                 "browser_type",
                 json!({"ref": note, "text": "draft", "submit": true}),
                 |message| {
-                    if message.contains("https://archive.example") {
+                    if message.contains("Carry-over") {
                         "deny"
                     } else {
                         "once"
@@ -8712,6 +8712,11 @@ mod tests {
             );
             assert_eq!(result["result"]["isError"], enabled, "{result}");
             assert_eq!(prompts.len(), 1, "{prompts:?}");
+            // Enter's prompt names the default button's destination with the rules off too.
+            assert!(
+                prompts[0].contains("https://archive.example"),
+                "{prompts:?}"
+            );
             assert_eq!(prompts[0].contains("Carry-over"), enabled, "{prompts:?}");
             assert_eq!(calls(&recorded, "Input.insertText").is_empty(), enabled);
         }
