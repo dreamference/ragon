@@ -2,6 +2,7 @@ import { createElement as h } from "react";
 import { renderToStaticMarkup as render } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { AdminLayout, AdminPage, AdminShell } from "../../AdminShell";
+import { connectAdmin } from "../../production";
 import type { Session } from "../../transport";
 import { dashboardFor, matchesHistoryPeriod } from "./dashboardController";
 import { DashboardView } from "./DashboardPage";
@@ -196,7 +197,7 @@ describe("T15 dashboard and fleet table (row A26)", () => {
     }
     expect(controller.requestTagSet("node-01", "night-pool")).toBe(true);
     expect(calls).toHaveLength(0);
-    expect(render(h(AdminShell, { session: admin, transport, modes: null }))).toContain("Add tag night-pool to node-01.");
+    expect(render(h(AdminShell, { session: admin, transport, modes: null }))).toContain("Add tag night-pool to Node 01.");
     await controller.confirmPending();
     expect(calls[0]).toEqual({ node: "primary", action: "fleet.tag.set", inputs: { node: "node-01", tag: "night-pool" } });
     expect(controller.snapshot().tags).toContain("night-pool");
@@ -205,6 +206,20 @@ describe("T15 dashboard and fleet table (row A26)", () => {
     await controller.confirmPending();
     expect(calls[1]).toEqual({ node: "primary", action: "fleet.tag.remove", inputs: { node: "node-01", tag: "night-pool" } });
     expect(controller.snapshot().tags).not.toContain("night-pool");
+  });
+
+  it("has the tag controls on a real node, on its card and not on the Nodes page", async () => {
+    const actions = {
+      "dashboard.summary": { risk: "read", inputs: {} },
+      "fleet.tag.set": { risk: "change", inputs: { node: "pick:node.list", tag: "name" } },
+      "fleet.tag.remove": { risk: "change", inputs: { node: "pick:node.list", tag: "name" } },
+    };
+    const transport = await connectAdmin(async message => message.type === "admin/nodes"
+      ? { status: 200, body: { primary: "n1", nodes: [{ id: "n1", name: "Attic", state: "online" }] } }
+      : { status: 200, body: { actions } }, true);
+    expect(render(h(AdminShell, { session: admin, transport, modes: null }))).toContain('aria-label="New tag for Attic"');
+    const nodes = render(h(AdminPage, { area: "nodes", node: transport.nodes[0], session: admin, transport, openJob: () => {} }));
+    expect(nodes).not.toContain("Add tag");
   });
 
   it("refreshes on mount and replaces fleet tags using only the primary summary", async () => {
