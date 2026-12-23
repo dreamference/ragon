@@ -45,6 +45,7 @@ pub mod night_phone;
 pub mod node_sidecars;
 pub mod node_tls;
 pub mod phone;
+pub mod phone_browser;
 pub mod limits;
 pub mod ocr;
 pub mod policy;
