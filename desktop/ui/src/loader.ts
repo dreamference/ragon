@@ -4,6 +4,9 @@
 // that `thread/list` reports (codex's thread_summary.rs), so merely opening a thread made the sidebar
 // say it was active "now", and after a restart the time stayed wrong.
 
+import type { RpcClient } from "./rpc";
+import type { Action } from "./store";
+
 /** The requests that need their thread loaded in the server (resumed) before they are sent. */
 export const NEEDS_LOADED: ReadonlySet<string> = new Set([
   "turn/start", "turn/steer", "turn/interrupt", "thread/compact/start", "review/start",
@@ -65,4 +68,16 @@ export class ThreadLoader {
     this.loaded.clear();
     this.loading.clear();
   }
+}
+
+/**
+ * The content of a thread the window has just selected. Read, not resumed (above); one that is `live`
+ * (loaded already, or running, from another client too) is resumed, so its events stream here.
+ */
+export async function readThread(client: Pick<RpcClient, "request">, loader: ThreadLoader, dispatch: (action: Action) => void, threadId: string, live: boolean, model: string | null): Promise<void> {
+  const answer = live
+    ? await client.request("thread/resume", { threadId, model })
+    : await client.request("thread/read", { threadId, includeTurns: true });
+  if (live) loader.markLoaded(threadId);
+  dispatch({ type: "opened", thread: answer.thread });
 }
