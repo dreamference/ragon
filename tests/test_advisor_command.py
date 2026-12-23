@@ -2375,11 +2375,12 @@ def test_a_removal_that_another_pairing_overtook_says_so(watch, monkeypatch):
 
 @pytest.mark.parametrize("path", [*ENDS, *COMMANDS])
 def test_every_path_takes_its_locks_in_the_same_order(env, watch, windows_setup, path, monkeypatch):
-    """The pin, the member, the box, the profile, the pairing: two paths never wait for each other."""
+    """From the lock of the pin to that of the pairing: two paths never wait for each other."""
     if path == "set up":
         assert run(env, "remove") == 0
     with NodeAdminRuntime.pin_lock() as pin:
         order = [pin.with_suffix(".lock"), NodePairing.nodes_dir() / f".{'a' * 32}.member.lock"]
+    order += [NodePairing.known_hosts().with_suffix(".lock")]
     order += [WindowsServiceManager.machine_folder() / "stage.lock"]
     order += [env.root / "link.lock", *(NodePairing.nodes_dir() / f".{n * 32}.lock" for n in "ab")]
     lock, unlock, held = FileLock.lock, FileLock.unlock, threading.local()

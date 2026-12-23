@@ -1877,21 +1877,18 @@ class NodePairing:
     def _drop_pairing(cls, record: dict[str, Any]) -> None:
         """Ends the advisor stage set up with the node, then deletes the record and the host pin.
 
-        All that only while the record is of this pairing. The known-hosts lock comes last here. A
-        push takes it before `node_lock`, but it has the node's `member_lock`, as a removal has.
+        All that only while the record is of this pairing.
         """
         from dreamference.config.file_lock import FileLock
 
         node_id, known_hosts = record["node"], cls.known_hosts()
         known_hosts.parent.mkdir(parents=True, exist_ok=True)
-        with (
-            cls.stage_ended(record, lambda: cls._check_same(record)),
-            known_hosts.with_suffix(".lock").open("a+b") as lock,
-        ):
+        with known_hosts.with_suffix(".lock").open("a+b") as lock:
             FileLock.lock(lock)
-            (cls.nodes_dir() / "model-probe" / f"{node_id}.json").unlink(missing_ok=True)
-            cls._drop_host_pin(known_hosts, node_id)
-            cls.record_path(node_id).unlink(missing_ok=True)
+            with cls.stage_ended(record, lambda: cls._check_same(record)):
+                (cls.nodes_dir() / "model-probe" / f"{node_id}.json").unlink(missing_ok=True)
+                cls._drop_host_pin(known_hosts, node_id)
+                cls.record_path(node_id).unlink(missing_ok=True)
 
     @classmethod
     def _drop_host_pin(cls, known_hosts: Path, node_id: str) -> None:
