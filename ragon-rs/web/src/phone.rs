@@ -5,7 +5,7 @@
 //! the page, its route check and the one call `/ws` cannot make, the cloud-task create.
 //!
 //! The `phone-page` file in the web state directory enables all four phone endpoints. It is
-//! absent by default. `phone-internet` is a separate opt-in for public access.
+//! absent by default; `ragon web phone on` writes it, and `--primary` writes `phone-primary`. `phone-internet` is a separate opt-in for public access.
 //!
 //! Three ways reach the page, and every one needs a signed-in credential: the LAN (and this
 //! machine), the user's overlay, and the internet through the user's relay box. A request that
@@ -188,8 +188,29 @@ pub fn primary_address(state: &Path) -> Option<String> {
     is_loopback(text).then(|| text.to_string())
 }
 
+/// Switches the page on or off (`ragon web phone on|off`); the internet route keeps its own switch.
+pub fn set_page(state: &Path, on: bool) -> std::io::Result<()> {
+    if on { crate::auth::write_private(&state.join(PAGE_MARKER), "") } else { remove(&state.join(PAGE_MARKER)) }
+}
+
+/// Names the gate cloud tasks go to, `HOST:PORT` on this machine; None goes back to the default.
+pub fn set_primary(state: &Path, address: Option<&str>) -> std::io::Result<()> {
+    match address {
+        None => remove(&state.join(PRIMARY_MARKER)),
+        Some(address) if is_loopback(address) => crate::auth::write_private(&state.join(PRIMARY_MARKER), &format!("{address}\n")),
+        Some(_) => Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "not an address on this machine")),
+    }
+}
+
+fn remove(file: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(file) {
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err),
+        _ => Ok(()),
+    }
+}
+
 /// Whether an authority is `HOST:PORT` on this machine.
-fn is_loopback(authority: &str) -> bool {
+pub(crate) fn is_loopback(authority: &str) -> bool {
     authority
         .rsplit_once(':')
         .is_some_and(|(host, port)| matches!(host, "127.0.0.1" | "localhost" | "[::1]") && port.parse::<u16>().is_ok_and(|p| p != 0))

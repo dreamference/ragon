@@ -180,6 +180,8 @@ pub struct Server {
     pub app_server: AppServer,
     pub chat_repos: crate::chat_repos::ChatRepos,
     owner_token: String,
+    /// Held while [`Server::primary_credential`] checks and renews this node's sign-in.
+    credential_lock: tokio::sync::Mutex<()>,
     sessions: Mutex<HashSet<String>>,
     pub(crate) public_requests: crate::public::ForwardedSessions,
     bridge_sessions: Mutex<HashSet<String>>,
@@ -224,6 +226,23 @@ pub struct Server {
     node_dir: std::sync::OnceLock<PathBuf>,
     /// Optional override for the primary gate's `cloud-notices.json` outbox.
     cloud_notices_file: std::sync::OnceLock<PathBuf>,
+}
+
+/// Why this node has nothing to sign a call to its own primary with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NoCredential {
+    /// No sign-in of the served account, or one that is over.
+    SignedOut,
+    /// The accounts service could not be asked now: it says nothing about the sign-in.
+    Unchecked,
+}
+
+/// One token this node holds, as the accounts service sees it.
+enum Credential {
+    Good(HeaderValue),
+    Refused,
+    /// Absent, a key, or another account's: nothing to renew.
+    NotOurs,
 }
 
 impl Config {
@@ -282,6 +301,7 @@ impl Server {
             app_server,
             chat_repos: crate::chat_repos::ChatRepos::new(),
             owner_token,
+            credential_lock: tokio::sync::Mutex::new(()),
             sessions: Mutex::new(HashSet::new()),
             public_requests: Default::default(),
             bridge_sessions: Mutex::new(HashSet::new()),
@@ -459,18 +479,49 @@ impl Server {
     /// The `Authorization` value this node sends to its own primary for the account it serves
     /// (the gate refuses a cloud create with none): the sign-in handed to the app-server, else the
     /// home's recorded one, each only while the accounts service confirms it as a person's session
-    /// of that account. Never anything a request carries. None when the node holds no such token.
-    pub(crate) async fn primary_credential(&self) -> Option<HeaderValue> {
-        let held = [self.login.access_token(), crate::app_session::recorded_sign_in(&self.config.codex_home).map(|(_, token)| token)];
-        for token in held.into_iter().flatten() {
-            if self.verify_served(&token).await.is_some_and(|identity| identity.key_name.is_none())
-                && let Ok(mut value) = HeaderValue::from_str(&format!("Bearer {token}"))
-            {
-                value.set_sensitive(true);
-                return Some(value);
+    /// of that account. Never anything a request carries. When the service refuses what is held (an
+    /// access token lives one hour), the sign-in is renewed first, by whoever holds its refresh token:
+    /// a spent one presented again ends the whole session. One caller at a time, so a second one
+    /// finds the renewed sign-in instead of renewing it again.
+    pub(crate) async fn primary_credential(&self) -> Result<HeaderValue, NoCredential> {
+        let _one = self.credential_lock.lock().await;
+        let recorded = || crate::app_session::recorded_sign_in(&self.config.codex_home).map(|(_, token)| token);
+        let (handed, home) = (self.login.access_token(), recorded());
+        let handed_refused = match self.credential_of(handed.as_deref()).await? {
+            Credential::Good(value) => return Ok(value),
+            other => matches!(other, Credential::Refused),
+        };
+        let home_refused = match self.credential_of(home.as_deref()).await? {
+            Credential::Good(value) => return Ok(value),
+            other => matches!(other, Credential::Refused),
+        };
+        if handed_refused {
+            self.login.refresh_answer(serde_json::Value::Null).await;
+            if let Credential::Good(value) = self.credential_of(self.login.access_token().as_deref()).await? {
+                return Ok(value);
             }
         }
-        None
+        if home_refused && crate::app_session::renew_recorded(self).await
+            && let Credential::Good(value) = self.credential_of(recorded().as_deref()).await?
+        {
+            return Ok(value);
+        }
+        Err(NoCredential::SignedOut)
+    }
+
+    /// What the accounts service says now of a token this node holds; `Err` when it cannot be asked.
+    async fn credential_of(&self, token: Option<&str>) -> Result<Credential, NoCredential> {
+        let Some(token) = token else { return Ok(Credential::NotOurs) };
+        let Some(identity) = self.login.check(token).await.map_err(|_| NoCredential::Unchecked)? else {
+            return Ok(Credential::Refused);
+        };
+        if identity.key_name.is_some() || self.served_account().as_ref() != Some(&identity.user_id) {
+            return Ok(Credential::NotOurs);
+        }
+        Ok(HeaderValue::from_str(&format!("Bearer {token}")).map_or(Credential::NotOurs, |mut value| {
+            value.set_sensitive(true);
+            Credential::Good(value)
+        }))
     }
 
     /// A home with no account takes the first sign-in handed over from a caller this machine
@@ -1422,7 +1473,7 @@ async fn phone_cloud_task(State(server): State<Arc<Server>>, headers: HeaderMap,
     }
     let fail = |status: StatusCode, why: &str| json_response(status, json!({ "error": why }));
     let Some(authority) = crate::phone::cloud_primary(&server.config.state_dir, server.config.accounts_url.as_deref()) else {
-        return fail(StatusCode::SERVICE_UNAVAILABLE, "The gate for cloud tasks is not on this machine. Check the phone-primary file and RAGON_ACCOUNTS_URL.");
+        return fail(StatusCode::SERVICE_UNAVAILABLE, "The gate for cloud tasks is not on this machine. Set its address on this machine with `ragon web phone on --primary 127.0.0.1:PORT`.");
     };
     let Ok(body) = axum::body::to_bytes(body, crate::phone::PROMPT_MAX + 1024).await else {
         return fail(StatusCode::PAYLOAD_TOO_LARGE, "Too large.");
@@ -1434,8 +1485,10 @@ async fn phone_cloud_task(State(server): State<Arc<Server>>, headers: HeaderMap,
         Ok(payload) => payload,
         Err(why) => return fail(StatusCode::BAD_REQUEST, why),
     };
-    let Some(credential) = server.primary_credential().await else {
-        return fail(StatusCode::SERVICE_UNAVAILABLE, "This node is not signed in for cloud tasks. Run `ragon login` on it.");
+    let credential = match server.primary_credential().await {
+        Ok(credential) => credential,
+        Err(NoCredential::SignedOut) => return fail(StatusCode::SERVICE_UNAVAILABLE, "This node is not signed in for cloud tasks. Run `ragon login` on it."),
+        Err(NoCredential::Unchecked) => return fail(StatusCode::SERVICE_UNAVAILABLE, "The node's sign-in could not be checked now. Try again in a moment."),
     };
     match crate::phone::post_to_primary(&authority, credential, &payload).await {
         Ok((status, answer)) => json_response(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY), answer),
