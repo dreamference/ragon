@@ -26,7 +26,7 @@ from dreamference.accounts.accounts_oauth import AccountsOauth
 from dreamference.accounts.accounts_parallel_server import AccountsParallelServer
 from dreamference.accounts.accounts_service import AccountsService
 from dreamference.accounts.accounts_store import AccountsStore
-from dreamference.forge import ForgeAccounts, ForgeAppIni, ForgeContainer
+from dreamference.forge import ForgeAccounts, ForgeAppIni, ForgeContainer, ForgeSettings
 from dreamference.forge.forge_oauth_client import ForgeOauthClient
 from tests.test_accounts_page_browser import GATE, NODE, PASSWORD, PLAYWRIGHT_DIR, RAGON
 from tests.test_forge_private import free_port, throwaway_forge  # noqa: F401 - the real Forgejo
@@ -108,6 +108,10 @@ def forge_node(request, tmp_path, monkeypatch):
     state.write_text(
         json.dumps([{"id": "forge", "port": ForgeContainer.http_port, "state": "running"}])
     )
+    # The owner's password is there too: a member must get their own account, never the owner's.
+    secrets = tmp_path / "node-dir" / "forge" / "secrets"
+    secrets.mkdir(parents=True)
+    (secrets / "owner-password").write_text(ForgeSettings.read_secret("owner-password"))
     with tempfile.TemporaryDirectory(prefix="rg-") as runtime:
         env = dict(
             os.environ,
