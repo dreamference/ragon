@@ -726,6 +726,7 @@ class LivePlatform:
         self.token = os.environ.get("RAGON_IMAGE_SECRET") if image_token is None else image_token
         self.pids = pids
         self.data = load()
+        self.seen = None  # what the scan's one look at the machine found (`_look`)
 
     def base(self, sidecar: str) -> str:
         """The sidecar's base URL on its recorded port."""
@@ -754,7 +755,8 @@ class LivePlatform:
         """Inspect the configured listener process for each role, including unexpected ports.
 
         A Docker port proxy holds one of its container's sockets, and another user's is closed to
-        the node's user: `_published` reads them all from what every user may see.
+        the node's user: `_look` reads them all from what every user may see. It looks once, so
+        every sidecar of this adapter is judged on the same listing.
         """
         import psutil
 
@@ -781,10 +783,17 @@ class LivePlatform:
             ]
         except psutil.AccessDenied:
             sockets = None
-        proxies, unread = self._port_proxies(system)
-        if sockets is None or pid in proxies or pid in unread:
-            published = self._published(pid, system, proxies, unread)
-            sockets = list(dict.fromkeys([*(sockets or []), *published]))
+        if self.seen is None:
+            self.seen = self._look(system, set(pids.values()))
+        proxies, unread, published, named = self.seen
+        if pid in proxies:
+            of_container = [at for at, container in published if container == proxies[pid][0]]
+            sockets = list(dict.fromkeys([*(sockets or []), *of_container]))
+        elif sockets is None or pid in unread:
+            raise ValueError(
+                f"process {pid} is another user's and no Docker port proxy, so its sockets cannot "
+                f"be read; listening sockets whose owner cannot be told: {named}"
+            )
         if self.data["sidecars"][sidecar]["port"] not in {port for _, port in sockets}:
             raise ValueError("configured process does not own the sidecar listener")
         return sockets
@@ -809,45 +818,42 @@ class LivePlatform:
                 unread.add(found.pid)
         return proxies, unread
 
-    def _published(self, pid: int, system, proxies, unread) -> list[tuple[str, int]]:
-        """The listening sockets of the container whose port proxy is `pid`, as any user sees them.
+    def _look(self, system, pids: set[int]):
+        """One look at every listening socket of the machine, whatever kind of process `pids` are.
 
-        A socket belongs to the container of its owner, or of the proxy that names its address and
-        port. One that nothing claims counts as this container's on a port the container publishes.
-        Elsewhere it fails the scan when it is open beyond loopback and may be a sidecar's: on a
-        recorded sidecar port, or on any port while a port proxy cannot be read. Any other is named
-        in a warning; when `pid` is no readable port proxy, the scan fails and names them all.
+        A socket belongs to its owner, or to the container of the proxy that names its address and
+        port. One that nothing owns fails the scan when it is open beyond loopback and may be a
+        sidecar's: on a recorded sidecar port, on a port that a container of `pids` publishes, or
+        on any port while a port proxy cannot be read. Any other is named in a warning.
+
+        Returns:
+            The port proxies and the unread ones (`_port_proxies`), the containers' sockets as
+            (address and port, container), and the names of the sockets nothing owns.
         """
+        proxies, unread = self._port_proxies(system)
         claimed = {at: container for container, at in proxies.values()}
-        container = proxies[pid][0] if pid in proxies else None
-        ports = {at[1] for address, at in proxies.values() if address == container}
-        sockets, unowned = [], set()
+        published, unowned = [], set()
         for c in system.net_connections(kind="tcp"):
             if c.status != "LISTEN":
                 continue
             at = (c.laddr.ip, c.laddr.port)
-            owner = proxies[c.pid][0] if c.pid in proxies else claimed.get(at)
-            if owner is None and c.pid is not None and c.pid not in unread:
-                continue  # another program's
-            if owner is None and at[1] not in ports:
+            container = proxies[c.pid][0] if c.pid in proxies else claimed.get(at)
+            if container is not None:
+                published.append((at, container))
+            elif c.pid is None or c.pid in unread:
                 unowned.add(at)
-            elif owner in (None, container):
-                sockets.append(at)
         named = ", ".join(f"{address} port {port}" for address, port in sorted(unowned)) or "none"
-        if container is None:
-            raise ValueError(
-                f"process {pid} is another user's and no Docker port proxy, so its sockets cannot "
-                f"be read; listening sockets whose owner cannot be told: {named}"
-            )
-        recorded = {sidecar["port"] for sidecar in self.data["sidecars"].values()}
-        if any(unread or at[1] in recorded for at in non_loopback(sorted(unowned))):
+        scanned = {proxies[pid][0] for pid in pids if pid in proxies}
+        ports = {at[1] for container, at in proxies.values() if container in scanned}
+        ports |= {sidecar["port"] for sidecar in self.data["sidecars"].values()}
+        if any(unread or at[1] in ports for at in non_loopback(sorted(unowned))):
             raise ValueError(
                 "a socket open beyond loopback may be a sidecar's; "
                 f"listening sockets whose owner cannot be told: {named}"
             )
         if unowned:
-            warnings.warn(f"listening sockets whose owner cannot be told: {named}", stacklevel=2)
-        return sockets
+            warnings.warn(f"listening sockets whose owner cannot be told: {named}", stacklevel=3)
+        return proxies, unread, published, named
 
 
 # Live searches reach public engines (rule I4 PACING): at most one request per engine every 10 s,
