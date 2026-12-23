@@ -475,7 +475,20 @@ pub fn run(host: &RealHost) -> io::Result<()> {
                 node: node.trim(),
                 quiet: quiet_at(host, clock()),
             });
-            made.and_then(|()| tick(&primary, &clock, &manager, &ledger, told))
+            let result = made.and_then(|()| tick(&primary, &clock, &manager, &ledger, told));
+            // This node's record being unreadable does not silence the other nodes' health.
+            if result.is_err()
+                && primary()
+                && let Some(store) = &mut store
+            {
+                let _ = store.tell_repairs(
+                    clock(),
+                    node.trim(),
+                    quiet_at(host, clock()),
+                    std::iter::empty(),
+                );
+            }
+            result
         } else {
             store = None;
             Ok(())
