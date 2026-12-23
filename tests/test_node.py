@@ -515,14 +515,14 @@ def test_enable_installs_through_sudo_once_and_rewrites_without_it_afterwards(
     monkeypatch.setattr(NodeAdvertiser, "run_privileged", classmethod(privileged))
     assert NodeAdvertiser.enable() is True
     out = capsys.readouterr().out
-    assert "paired" in out  # what sharing the web UI means, said at enable
+    assert "is on the local network" in out  # what sharing the web UI means, said at enable
     assert "searxng" in machine
     assert asked[0][:3] == ["install", "-m", "644"] and asked[0][-1] == str(
         NodeServiceFile.service_path
     )
     records = NodeServiceFile.read()
     assert records["node"] == NodeIdentity.read()
-    # The advert names `ragon web`, which enable put on the network (pairing still guards it).
+    # The advert names `ragon web`, which enable put on the network (signing in guards it).
     assert (records["web"], records["search"], records["state"], records["main"]) == (
         "3100",
         "8888",
@@ -530,7 +530,7 @@ def test_enable_installs_through_sudo_once_and_rewrites_without_it_afterwards(
         "1",
     )
     assert ragon_web() == ["web start --lan"]
-    assert "ragon web pair" in out
+    assert "The Ragon web UI" in out
 
     # `ragon web start` wrote its unit with --lan; a stand-in for it, since the fake ragon writes none.
     unit = tmp_path / "ragon-web.service"
@@ -540,12 +540,21 @@ def test_enable_installs_through_sudo_once_and_rewrites_without_it_afterwards(
     assert len(asked) == 1
     assert ragon_web()[-1] == "web start"  # back on loopback
     assert "web" not in NodeServiceFile.read() and NodeServiceFile.read()["search"] == "8888"
-    assert "ragon web pair" not in capsys.readouterr().out.split("advertised as")[-1]
+    assert "The Ragon web UI" not in capsys.readouterr().out.split("advertised as")[-1]
 
     assert NodeAdvertiser.disable() is True
     assert asked[-1] == ["rm", "-f", str(NodeServiceFile.service_path)]
     assert not NodeServiceFile.service_path.exists()
     assert NodeSettings.load() == {"advertise": False, "web": False}
+
+
+def test_enable_says_that_a_browser_signs_in_to_the_web_page(machine, monkeypatch, capsys):
+    monkeypatch.setattr(NodeAdvertiser, "run_privileged", classmethod(lambda cls, *a, **k: True))
+    assert NodeAdvertiser.enable() is True
+    _, notice = capsys.readouterr().out.split("🌐")
+    assert "signs in with a Ragon username and password" in notice
+    assert "`ragon login`" in notice
+    assert "pair" not in notice  # `ragon web pair` gives a browser no code any more
 
 
 def test_disable_without_root_still_stops_the_advertisement(machine, monkeypatch, capsys):
@@ -849,7 +858,7 @@ def test_enable_warns_off_a_gb10_and_says_nothing_of_a_web_ui_it_does_not_share(
     NodeServiceFile.service_path.write_text("", encoding="utf-8")
     assert NodeAdvertiser.enable(no_web=True) is True
     out = capsys.readouterr().out
-    assert "does not look like a GB10" in out and "ragon web pair" not in out
+    assert "does not look like a GB10" in out and "The Ragon web UI" not in out
 
 
 def test_strix_halo_node_advertises_platform_without_untested_warning(machine, monkeypatch, capsys):
