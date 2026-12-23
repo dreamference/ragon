@@ -840,6 +840,23 @@ main > section {
   align-items: start;
 }
 
+.hero-label {
+  margin: 28px 0 0;
+  font-size: 18px;
+  line-height: 28px;
+  font-weight: 600;
+}
+
+.hero-label + h1 { margin-top: 12px; }
+
+.hero-platforms {
+  max-width: 32rem;
+  margin: 24px 0 0;
+  font-size: 18px;
+  line-height: 28px;
+  text-wrap: pretty;
+}
+
 .lede {
   max-width: 32rem;
   margin: 0;
