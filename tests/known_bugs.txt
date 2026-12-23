@@ -17,3 +17,4 @@
 1347 tests/test_engine_chat_workflow.py::test_listing_the_engines_cases_stops_at_the_checkout
 487 ragon-rs/src/remote_join.rs::the_enrolment_request_keeps_the_pairing_code_private
 1401 tests/test_admin_exec.py::test_the_log_of_a_host_setup_job_shows_what_was_done
+1353 desktop/ui/src/admin/refreshJobs.test.ts::stays cancelled when the older list arrives with it still running
