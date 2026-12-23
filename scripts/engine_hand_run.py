@@ -96,7 +96,7 @@ def source_cases(engine: Path, commit: str) -> dict[str, list[str]]:
         sys.exit(f"::error::engine {commit} has no tests/server file for: {', '.join(missing)}")
     command = [
         sys.executable, "-B", "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider",
-        "-c", os.devnull, "--rootdir", str(engine), *map(str, files),
+        "-c", os.devnull, "--rootdir", str(engine), "--confcutdir", str(engine), *map(str, files),
     ]  # fmt: skip
     listed = subprocess.run(
         command, env=plain_environment(), capture_output=True, text=True, check=False
