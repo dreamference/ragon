@@ -364,29 +364,30 @@ pub fn restrict_to_current_user(file: &Path) {
     let _ = file;
 }
 
-/// The commands that add a CA file to the user's own trust store on `os` (`linux`, `macos`), each
-/// as a program and arguments. Nothing is system-wide. Paths stay as the system gives them: one
-/// that is not Unicode still names its file. Windows needs no command ([`root_store`]).
-pub fn trust_commands(os: &str, home: &Path, pem: &Path, name: &str) -> Vec<Vec<OsString>> {
+/// The commands that add the CA they read as their standard input to the user's own trust store on
+/// `os` (`linux`, `macos`), each as a program and arguments. Nothing is system-wide. Paths stay as
+/// the system gives them: one that is not Unicode still names its file. Windows needs no command
+/// ([`root_store`]).
+pub fn trust_commands(os: &str, home: &Path, name: &str) -> Vec<Vec<OsString>> {
     let words = |words: &[&str]| words.iter().map(OsString::from).collect::<Vec<_>>();
-    let mut command = match os {
+    match os {
         "linux" => {
             let mut store = OsString::from("sql:");
             store.push(home.join(".pki").join("nssdb"));
             let mut command = words(&["certutil", "-d"]);
             command.push(store);
-            command.extend(words(&["-A", "-t", "C,,", "-n", &format!("ragon-{name}"), "-i"]));
-            command
+            // Without `-i` it reads its input to the end; by a name it asks for a size, and a pipe has none.
+            command.extend(words(&["-A", "-t", "C,,", "-n", &format!("ragon-{name}")]));
+            vec![command]
         }
         "macos" => {
             let mut command = words(&["security", "add-trusted-cert", "-r", "trustRoot", "-k"]);
             command.push(home.join("Library").join("Keychains").join("login.keychain-db").into());
-            command
+            command.push("/dev/stdin".into());
+            vec![command]
         }
-        _ => return Vec::new(),
-    };
-    command.push(pem.into());
-    vec![command]
+        _ => Vec::new(),
+    }
 }
 
 /// Where the user's certificate directory keeps the copy the desktop app reads (Linux).
@@ -467,30 +468,36 @@ fn import_certificate(pem: &str, node_id: &str) -> anyhow::Result<()> {
     })
 }
 
+/// The largest certificate a command is given: less than a pipe holds on Linux and macOS (64 KiB),
+/// so that it can be written whole before anyone reads. A CA is under 4 KiB.
+#[cfg(not(windows))]
+const MAX_COMMAND_INPUT: usize = 16 << 10;
+
 /// [`import_certificate`] by the commands of `os`, each given to `run`, which returns when it has
-/// ended. Each reads `pem` as its standard input, from a file without a name: there is no path that
-/// another account, a changed pin or a changed temporary folder could lead elsewhere.
+/// ended. Each reads `pem` as its standard input, from a pipe: no file and no name that another
+/// account, a changed pin or a changed temporary folder could lead elsewhere.
 #[cfg(not(windows))]
 fn import_by_command(
     os: &str,
     home: &Path,
     pem: &str,
     node_id: &str,
-    run: &mut dyn FnMut(&std::ffi::OsStr, &[OsString], std::fs::File) -> anyhow::Result<()>,
+    run: &mut dyn FnMut(&std::ffi::OsStr, &[OsString], std::io::PipeReader) -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
-    use std::io::{Seek, Write};
-    use std::os::unix::fs::PermissionsExt;
+    use std::io::Write;
     anyhow::ensure!(is_certificate(pem), NOT_A_CERTIFICATE);
+    anyhow::ensure!(pem.len() <= MAX_COMMAND_INPUT, "it is larger than {} KiB", MAX_COMMAND_INPUT >> 10);
     let name: String = node_id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
     let copied = if os == "linux" { write_private(&user_certificate_copy(home, &name), pem.as_bytes()) } else { Ok(()) };
-    let mut file = tempfile::tempfile().context("no temporary file for it")?;
-    file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-    file.write_all(pem.as_bytes())?;
-    for command in trust_commands(os, home, Path::new("/dev/stdin"), &name) {
+    for command in trust_commands(os, home, &name) {
         if let Some((program, args)) = command.split_first() {
-            // The copy shares its position with the file: the command before left it at the end.
-            file.rewind()?;
-            run(program, args, file.try_clone()?)?;
+            // All of it is in the pipe, and the pipe is closed, before the command starts: macOS's
+            // asks once, when it opens its input, how much there is. The write does not wait for a
+            // reader ([`MAX_COMMAND_INPUT`]).
+            let (certificate, mut all) = std::io::pipe()?;
+            all.write_all(pem.as_bytes())?;
+            drop(all);
+            run(program, args, certificate)?;
         }
     }
     copied
@@ -682,41 +689,39 @@ mod bundle_tests {
 
     const CHECKED: &str = "-----BEGIN CERTIFICATE-----\nQ0hFQ0tFRA==\n-----END CERTIFICATE-----\n";
 
-    /// Every command reads the certificate it was given, whole, from a file that has no name.
+    /// Every command finds the certificate it was given, whole, when it starts: also the largest.
     #[cfg(not(windows))]
     #[test]
     fn an_import_reads_the_checked_certificate_on_every_system() {
-        use std::io::Read;
-        use std::os::unix::fs::MetadataExt;
-        for os in ["linux", "macos"] {
+        let largest = format!("{CHECKED}{}", "\n".repeat(MAX_COMMAND_INPUT - CHECKED.len()));
+        for (os, pem) in [("linux", CHECKED), ("macos", CHECKED), ("linux", &largest), ("macos", &largest)] {
             let home = tempfile::tempdir().unwrap();
             let mut read = Vec::new();
-            import_by_command(os, home.path(), CHECKED, "id", &mut |_, args, mut file| {
-                assert_eq!(args.last().unwrap(), "/dev/stdin");
-                let about = file.metadata().unwrap();
-                assert_eq!((about.nlink(), about.mode() & 0o777), (0, 0o600));
-                let mut given = String::new();
-                file.read_to_string(&mut given)?;
-                read.push(given);
+            import_by_command(os, home.path(), pem, "id", &mut |_, args, certificate| {
+                assert_eq!(args.last().unwrap(), if os == "macos" { "/dev/stdin" } else { "ragon-id" });
+                read.push(std::io::read_to_string(certificate)?);
                 Ok(())
             })
             .unwrap();
-            assert_eq!(read, [CHECKED], "{os}");
+            assert_eq!(read, [pem], "{os}");
             let copy = std::fs::read_to_string(user_certificate_copy(home.path(), "id")).ok();
-            assert_eq!(copy.as_deref(), (os == "linux").then_some(CHECKED), "{os}");
-            let error = import_by_command(os, home.path(), CHECKED, "id", &mut |_, _, _| anyhow::bail!("refused")).unwrap_err();
+            assert_eq!(copy.as_deref(), (os == "linux").then_some(pem), "{os}");
+            let error = import_by_command(os, home.path(), pem, "id", &mut |_, _, _| anyhow::bail!("refused")).unwrap_err();
             assert_eq!(error.to_string(), "refused", "{os}");
         }
     }
 
-    /// What is not one whole certificate reaches no store, no command and no file.
+    /// What is not one whole certificate, or more than a pipe holds, reaches no command and no file.
     #[cfg(not(windows))]
     #[test]
     fn only_a_whole_certificate_is_imported() {
         let home = tempfile::tempdir().unwrap();
         let cut = CHECKED.replace("-----END CERTIFICATE-----\n", "");
-        let error = import_by_command("linux", home.path(), &cut, "id", &mut |_, _, _| panic!("a command ran")).unwrap_err();
-        assert_eq!(error.to_string(), NOT_A_CERTIFICATE);
+        let large = format!("{CHECKED}{}", "\n".repeat(MAX_COMMAND_INPUT + 1 - CHECKED.len()));
+        for (pem, why) in [(cut, NOT_A_CERTIFICATE), (large, "it is larger than 16 KiB")] {
+            let error = import_by_command("linux", home.path(), &pem, "id", &mut |_, _, _| panic!("a command ran")).unwrap_err();
+            assert_eq!(error.to_string(), why);
+        }
         assert_eq!(std::fs::read_dir(home.path()).unwrap().count(), 0);
     }
 
@@ -732,9 +737,9 @@ mod bundle_tests {
         let (say, said) = std::sync::mpsc::channel();
         let started = std::time::Instant::now();
         let work = move || {
-            import_by_command("macos", &root, CHECKED, "id", &mut |_, _, file| {
+            import_by_command("macos", &root, CHECKED, "id", &mut |_, _, certificate| {
                 answered.recv().unwrap();
-                tell.send(std::io::read_to_string(file).unwrap()).unwrap();
+                tell.send(std::io::read_to_string(certificate).unwrap()).unwrap();
                 anyhow::bail!("the user said no")
             })
         };
