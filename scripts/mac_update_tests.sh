@@ -2,8 +2,9 @@
 # The Mac update tests that need root, run in a true administrator session (gate row G18).
 #
 # `ragon-rs/src/mac_node_update.rs` has two tests that run the whole update and its rollback in
-# temporary folders. They make the engine files root-owned, so they need root. A run counts only
-# when an administrator of this Mac gives the rights during the run:
+# temporary folders. Only as root do they make the engine files root-owned, as an update does; run by
+# anyone else (CI) they give them to that user. A run counts only when an administrator of this Mac
+# gives the rights during the run:
 #   1. a terminal is attached and the account is in the `admin` group;
 #   2. no saved permission grants the rights: the same command, asked without a prompt and without
 #      the cached sudo credentials, must be refused (a NOPASSWD rule fails here);
