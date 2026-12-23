@@ -130,6 +130,61 @@ class ClusterTls:
         return cls._context(False, home / PRIMARY_FILE, home / TRUST_FILE)
 
     @classmethod
+    def door_server_context(cls, folder: Path | None = None) -> ssl.SSLContext:
+        """Makes the context of the primary's door: HTTPS for every client, asking for no certificate.
+
+        It is live like the node port's: a certificate issued or renewed later is used from the
+        next handshake on. Until there is one every handshake ends with an alert.
+
+        Args:
+            folder: The certificates' folder; `directory()` unless named.
+        """
+        path = (folder or cls.directory()) / PRIMARY_FILE
+        generation: Generation | None = None
+
+        def fresh() -> ssl.SSLContext:
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            # Other tools connect here too, and not all of them know TLS 1.3.
+            context.minimum_version = ssl.TLSVersion.TLSv1_2
+            context.set_alpn_protocols(["http/1.1"])
+            return context
+
+        first = fresh()
+        current = first
+
+        def select(
+            connection: ssl.SSLObject | ssl.SSLSocket, _name: str | None, _context: ssl.SSLContext
+        ) -> int | None:
+            nonlocal current, generation
+            try:
+                found = cls._generation((path,))
+                if found != generation:
+                    loaded = fresh()
+                    loaded.load_cert_chain(path)
+                    current, generation = loaded, found
+            except (ClusterTlsError, OSError):
+                return ssl.ALERT_DESCRIPTION_INTERNAL_ERROR
+            connection.context = current
+            return None
+
+        first.sni_callback = select
+        return first
+
+    @classmethod
+    def authority_pem(cls, folder: Path | None = None) -> str:
+        """Returns the authority's certificate alone (PEM), which a client trusts at its first contact.
+
+        Raises:
+            ClusterTlsError: When this machine has none.
+        """
+        try:
+            text = ((folder or cls.directory()) / TRUST_FILE).read_text("ascii")
+            start = text.index(ssl.PEM_HEADER)
+            return text[start : text.index(ssl.PEM_FOOTER, start) + len(ssl.PEM_FOOTER)] + "\n"
+        except (OSError, ValueError) as error:
+            raise ClusterTlsError(f"the cluster has no authority here: {error}") from error
+
+    @classmethod
     def generation(cls, folder: Path | None = None) -> Generation:
         """Returns a value that changes when the primary's certificate or the trust changes.
 

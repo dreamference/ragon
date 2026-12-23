@@ -16,6 +16,7 @@ import time
 import pytest
 
 from dreamference.node.cluster_tls import ClusterTls, ClusterTlsError
+from dreamference.node.group_endpoint import forward
 from dreamference.node.group_endpoint.errors import GroupEndpointError
 from dreamference.node.group_endpoint.forward import Forwarder
 from dreamference.node.group_endpoint.forward_client import ForwardClient
@@ -70,6 +71,7 @@ class StandIn:
         self.closed = asyncio.Event()
         self.connected = asyncio.Event()
         self.lost = asyncio.Event()
+        self.hung = asyncio.Event()
 
     async def __aenter__(self):
         context = ClusterTls.node_server_context(self.folder)
@@ -81,7 +83,9 @@ class StandIn:
         self.server.close()
 
     def node(self, marks=None):
-        return ForwardNode(self.node_id, "127.0.0.1", self.port, marks, lost=self.lost)
+        return ForwardNode(
+            self.node_id, "127.0.0.1", self.port, marks, lost=self.lost, hung=self.hung
+        )
 
     async def _serve(self, reader, writer):
         self.connected.set()
@@ -164,12 +168,15 @@ def request(path=RESPONSES, stream=True, **fields):
     return ForwardRequest.build(path, [], body, KEY, SCOPE)
 
 
-async def no_other(_failed):
+EXPECTED_ONCE = object()
+
+
+async def no_other(*_):
     raise AssertionError("no retry was expected")
 
 
 def to(node):
-    async def another(_failed):
+    async def another(*_):
         return node
 
     return another
@@ -210,8 +217,11 @@ def forwarder(links, **limits):
     return Forwarder(links / "primary", **limits)
 
 
-async def forwarded(links, first, second=None, asked=None, **limits):
-    """Forwards a request to the first node, with the second for the retry; what the client saw."""
+async def forwarded(links, first, second=EXPECTED_ONCE, asked=None, **limits):
+    """Forwards a request to the first node, with the second for the retry; what the client saw.
+
+    A second of None says that no other node is left. Without a second, a retry is an error.
+    """
     async with Browser() as browser:
         work = asyncio.ensure_future(
             forwarder(links, **limits).run(
@@ -219,7 +229,7 @@ async def forwarded(links, first, second=None, asked=None, **limits):
                 first,
                 ForwardClient(browser.gate_writer),
                 browser.gone(),
-                to(second) if second else no_other,
+                no_other if second is EXPECTED_ONCE else to(second),
             )
         )
         status, _ = await browser.head()
@@ -407,7 +417,7 @@ def test_a_client_that_leaves_while_the_retry_waits_for_a_seat(links):
     async def scenario():
         waiting = asyncio.Event()
 
-        async def another(_failed):
+        async def another(*_):
             waiting.set()
             await asyncio.Event().wait()
 
@@ -463,6 +473,12 @@ def unavailable(status):
     return answers(head=f"HTTP/1.1 {status} No\r\nTransfer-Encoding: chunked\r\n\r\n".encode())
 
 
+def sized(length):
+    """A node that names a length for its answer that is not plain digits."""
+    head = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %b\r\n\r\n"
+    return answers(end=b"hello", head=head % length)
+
+
 @pytest.mark.parametrize(
     ("script", "marks", "kind"),
     [
@@ -473,8 +489,34 @@ def unavailable(status):
         (unavailable(502), None, "node-error"),
         (unavailable(401), None, "refused"),
         (answers(head=b"nonsense\r\n\r\n"), None, "node-error"),
+        (answers(head=SSE.replace(b" 200 ", b" 2\xb20 ")), None, "node-error"),
+        (answers(head=SSE.replace(b" 200 ", b" 099 ")), None, "node-error"),
+        (sized(b"-5"), None, "node-error"),
+        (sized(b"+5"), None, "node-error"),
+        (sized(b"1_0"), None, "node-error"),
+        (sized(b"5\xb2"), None, "node-error"),
+        (sized(b"9" * 5000), None, "node-error"),
+        (answers(head=SSE, end=b"-1\r\n"), None, "node-error"),
+        (answers(head=SSE, end=b"0x5\r\nhello\r\n0\r\n\r\n"), None, "node-error"),
     ],
-    ids=["no-head", "after-marks", "stalled", "stalled-silent", "502", "401", "not-http"],
+    ids=[
+        "no-head",
+        "after-marks",
+        "stalled",
+        "stalled-silent",
+        "502",
+        "401",
+        "not-http",
+        "status-not-digits",
+        "status-too-low",
+        "length-negative",
+        "length-signed",
+        "length-underscore",
+        "length-superscript",
+        "length-endless",
+        "chunk-negative",
+        "chunk-prefixed",
+    ],
 )
 def test_a_failure_before_the_first_token_is_retried_unnoticed(links, script, marks, kind):
     async def scenario():
@@ -600,6 +642,66 @@ def test_a_request_is_retried_once_and_then_ends_with_a_clear_error(links):
             status, body, result = await forwarded(links, first.node(), full)
             assert (status, json.loads(body)) == (503, full.body)
             assert (result.outcome, result.failures) == ("failed", [(NODE, "lost")])
+
+    run(scenario())
+
+
+def busy(status, body, **headers):
+    """A node that answers with an error of its own."""
+    lines = [f"HTTP/1.1 {status} No", *(f"{k.replace('_', '-')}: {v}" for k, v in headers.items())]
+    head = "\r\n".join([*lines, f"Content-Length: {len(body)}", "", ""]).encode()
+    return answers(end=body, head=head)
+
+
+def test_the_only_node_gives_its_own_error_to_the_client(links):
+    """A node that is full says when to come back; a 502 of the primary would hide that."""
+    said = b'{"error":{"code":"server_overloaded"}}'
+    script = busy(503, said, Retry_After="7", Content_Type="application/json", X_Host="node-name")
+
+    async def scenario():
+        async with StandIn(links / NODE, NODE, script) as node, Browser() as browser:
+            kinds = []
+
+            async def another(failed, kind):
+                kinds.append((failed.node_id, kind))
+
+            work = asyncio.ensure_future(
+                forwarder(links).run(
+                    request(),
+                    node.node(),
+                    ForwardClient(browser.gate_writer),
+                    browser.gone(),
+                    another,
+                )
+            )
+            status, head = await browser.head()
+            assert (status, await browser.body()) == (503, said)
+            assert "retry-after: 7" in head and "node-name" not in head
+            result = await work
+            assert (result.outcome, result.failures) == ("failed", [(NODE, "node-error")])
+            assert kinds == [(NODE, "node-error")]
+
+        async with (
+            StandIn(links / NODE, NODE, script) as first,
+            StandIn(links / OTHER, OTHER, answers(end=b"", head=b"")) as second,
+        ):
+            assert (await forwarded(links, first.node(), second.node()))[:2] == (503, said)
+        async with StandIn(links / NODE, NODE, answers(end=b"", head=b"")) as node:
+            assert (await forwarded(links, node.node(), None))[0] == 502
+
+    run(scenario())
+
+
+def test_an_error_answer_that_is_cut_or_endless_is_not_passed_on(links, monkeypatch):
+    monkeypatch.setattr(forward, "ERROR_S", 0.3)
+    head = b"HTTP/1.1 500 No\r\nContent-Length: 99\r\n\r\n"
+    long = busy(500, b"x" * (forward.ERROR_LIMIT + 1))
+
+    async def scenario():
+        for script in (answers(end=b"half", head=head), then_waits(head=head), long):
+            async with StandIn(links / NODE, NODE, script) as node:
+                status, body, _ = await forwarded(links, node.node(), None)
+                assert (status, json.loads(body)["error"]["code"]) == (502, "node_unreachable")
 
     run(scenario())
 
@@ -742,6 +844,75 @@ def test_a_node_declared_dead_fails_its_requests_at_once(links, begun):
             assert result.outcome == ("cut" if begun else "finished")
             assert result.failures == [(NODE, "lost")]
             assert len(other.requests) == (0 if begun else 1)
+
+    run(scenario())
+
+
+@pytest.mark.parametrize("piece", [FIRST, MARK])
+def test_a_hung_node_ends_only_the_requests_that_bring_nothing(links, piece):
+    async def moves(node, reader, writer):
+        await node.read(reader)
+        writer.write(SSE + chunk(CREATED))
+        for _ in range(12):
+            await asyncio.sleep(0.1)
+            writer.write(chunk(piece))
+            await writer.drain()
+        writer.write(chunk(LAST) + b"0\r\n\r\n")
+        await writer.drain()
+
+    async def scenario():
+        async with StandIn(links / NODE, NODE, moves) as node:
+            node.hung.set()
+            _, body, result = await forwarded(links, node.node(), stall_s=0.6)
+            assert (body, result.outcome) == (CREATED + piece * 12 + LAST, "finished")
+        async with StandIn(links / NODE, NODE, then_waits(CREATED, FIRST)) as node:
+            started = time.monotonic()
+            node.hung.set()
+            _, _, result = await asyncio.wait_for(forwarded(links, node.node(), stall_s=0.6), 5)
+            assert time.monotonic() - started > 0.6
+            assert (result.outcome, result.failures) == ("cut", [(NODE, "lost")])
+
+    run(scenario())
+
+
+def test_a_client_that_reads_slowly_is_not_a_hung_node(links):
+    """While the client takes its piece, the node owes nothing."""
+
+    async def scenario():
+        async with StandIn(links / NODE, NODE, answers(CREATED, FIRST, LAST)) as node:
+            now = [0.0]
+            context = ClusterTls.primary_client_context(links / "primary")
+            link = NodeLink(node.node(), context, 0.6, lambda: now[0])
+            await link.open(5)
+            await link.send(request())
+            now[0] = 40.0
+            assert link.quiet_s == 40.0
+            await link.head()
+            pieces = link.body()
+            await anext(pieces)
+            now[0] = 90.0
+            assert link.quiet_s == 0.0
+            await anext(pieces)
+            link.drop()
+
+    run(scenario())
+
+
+def test_a_node_that_is_back_from_a_hang_ends_no_request(links):
+    async def script(node, reader, writer):
+        await node.read(reader)
+        writer.write(SSE + chunk(CREATED) + chunk(FIRST))
+        await asyncio.sleep(0.2)
+        node.hung.clear()
+        await asyncio.sleep(1.0)
+        writer.write(chunk(LAST) + b"0\r\n\r\n")
+        await writer.drain()
+
+    async def scenario():
+        async with StandIn(links / NODE, NODE, script) as node:
+            node.hung.set()
+            _, body, result = await forwarded(links, node.node(), stall_s=0.6)
+            assert (body, result.outcome) == (CREATED + FIRST + LAST, "finished")
 
     run(scenario())
 

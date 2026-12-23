@@ -71,6 +71,9 @@ pub trait PromptSource: Send + Sync {
     fn repo_thread_cwd(&self, _thread_id: &str) -> Option<String> {
         None
     }
+    fn checked_thread_cwd(&self, thread: &str) -> Result<Option<String>, String> {
+        Ok(self.repo_thread_cwd(thread))
+    }
     /// Whether `thread_id` is a repository thread whose checkout is currently granted Full Access.
     fn repo_thread_full_access(&self, _thread_id: &str) -> bool {
         false
@@ -89,7 +92,12 @@ pub trait PromptSource: Send + Sync {
     fn owns_answers_thread(&self, _thread_id: &str) -> bool {
         false
     }
-
+    /// Whether the desktop app may switch browser use on for one thread: the user's own settings
+    /// have it off, the launcher declared its server switched off (so no managed requirement
+    /// forbids it), and the host says so. `ragon web` and the phone bridges never do.
+    fn browser_switchable(&self) -> bool {
+        false
+    }
     /// Whether `cwd` is a folder a Work thread may work in: an existing directory, named by an
     /// absolute path, outside the Ask folders' root. A fork of an Ask thread may move there (a
     /// project's primary folder, DESKTOP §16 B33). An implementation that cannot tell answers false.
@@ -101,6 +109,12 @@ pub trait PromptSource: Send + Sync {
     /// None: no rule here (the app's own main process, an editor's panel).
     fn project_root(&self, _path: &str) -> Option<bool> {
         None
+    }
+    /// The folder a desk task from a phone works in (desk_phone.rs): the one the user chose on this
+    /// machine, checked now, or the sentence that says why there is none. Never a folder the
+    /// message named. A source that does not know desk work refuses.
+    fn desk_folder(&self) -> Result<String, String> {
+        Err(crate::desk_phone::NO_FOLDER.to_string())
     }
     /// The workspace sandbox the policy writes on a repository thread's `turn/start` without Full
     /// Access, as the thread `thread_id` would get it from `sandbox: "workspace-write"`: the user's
@@ -162,6 +176,10 @@ pub struct Policy {
     pub named_prompts: BTreeSet<String>,
     pub scratch_prompts: BTreeSet<String>,
     pub repo_prompts: BTreeSet<String>,
+    /// The prompts of a desk task started from a phone (desk_phone.rs): the thread works in the
+    /// folder the user chose on this machine, which the phone cannot name, with a repository
+    /// thread's pinned sandbox and approvals.
+    pub desk_prompts: BTreeSet<String>,
     pub repo_thread_params: Map<String, Value>,
     pub repo_read_only_thread_params: Map<String, Value>,
     pub pinned_turn_fields: Vec<String>,
@@ -191,6 +209,10 @@ pub struct Policy {
     /// policy, not the UI, writes their definitions as `dynamicTools`.
     pub window_tools_field: String,
     pub bridge_window_tools: BTreeSet<String>,
+    /// The thread-opening field with which the desktop app asks for browser use for the thread.
+    pub browser_field: String,
+    /// The `config` a thread gets when the host allows the switch and the field is `true`.
+    pub browser_thread_config: Map<String, Value>,
     pub window_tools: BTreeMap<String, Value>,
     /// The desktop window's account messages to its main process (`desktopAccount`), each with
     /// the fields it carries; `ragon web` has none, the desktop app vets them with the same cases.
@@ -400,6 +422,9 @@ impl Policy {
             named_prompts: strings(&value, "namedPrompts")?.into_iter().collect(),
             scratch_prompts: strings(&value, "scratchPrompts")?.into_iter().collect(),
             repo_prompts: strings(&value, "repoPrompts")?.into_iter().collect(),
+            // Not in policy.json: the owner's own windows' copies of that file (desktop, the IDE
+            // extension) carry its prompt names, and only a phone bridge may start a desk thread.
+            desk_prompts: BTreeSet::from([crate::desk_phone::PROMPT.to_string()]),
             repo_thread_params: value
                 .get("repoThreadParams")
                 .and_then(Value::as_object)
@@ -450,6 +475,12 @@ impl Policy {
             },
             window_tools_field: string(&value, "windowToolsField")?,
             bridge_window_tools: strings(&value, "bridgeWindowTools")?.into_iter().collect(),
+            browser_field: string(&value, "browserField")?,
+            browser_thread_config: value
+                .get("browserThreadConfig")
+                .and_then(Value::as_object)
+                .cloned()
+                .ok_or_else(|| "policy.json: `browserThreadConfig` must be an object".to_string())?,
             window_tools: value
                 .get("windowTools")
                 .and_then(Value::as_object)
@@ -505,6 +536,9 @@ impl Policy {
         }
         if !policy.repo_prompts.is_subset(&policy.named_prompts) {
             return Err("policy.json: every repo prompt must also be a named prompt".to_string());
+        }
+        if !policy.desk_prompts.is_disjoint(&policy.named_prompts) {
+            return Err("policy.json: a desk prompt is not a named prompt".to_string());
         }
         if !policy.repo_prompts.is_disjoint(&policy.scratch_prompts) {
             return Err("policy.json: a repo prompt cannot also be a scratch prompt".to_string());
@@ -586,6 +620,9 @@ impl Policy {
         }
         let mut object = object.clone();
         object.remove("jsonrpc");
+        // A trace is made on this side of the policy (relay.rs), never taken from the caller, who may
+        // name one of another account.
+        object.remove("trace");
         // The app-server also reads a list of params, field by field in declaration order, so a
         // list would carry `sandbox` or `baseInstructions` past every rule below, which read only an
         // object's fields. Absent or null is left to the app-server, which refuses what needs params.
@@ -633,6 +670,13 @@ impl Policy {
                 if names_tools && !self.prompt_openers.contains(&method) {
                     return Err(format!("window tools can only be named when a thread is started, not by {method}"));
                 }
+                let names_browser = object
+                    .get("params")
+                    .and_then(Value::as_object)
+                    .is_some_and(|params| params.contains_key(&self.browser_field));
+                if names_browser && method != "thread/start" {
+                    return Err(format!("browser use can only be asked for when a thread is started, not by {method}"));
+                }
                 if opener {
                     if let Some(Value::Object(params)) = object.get("params") {
                         let params = self.vet_thread_params(&method, params, prompts)?;
@@ -645,7 +689,8 @@ impl Policy {
                     let repo_thread = params
                         .get("threadId")
                         .and_then(Value::as_str)
-                        .and_then(|id| prompts.repo_thread_cwd(id).map(|cwd| (id.to_string(), cwd)));
+                        .map(|id| prompts.checked_thread_cwd(id).map(|place| place.map(|cwd| (id.to_string(), cwd))))
+                        .transpose()?.flatten();
                     let is_repo = repo_thread.is_some();
                     // An Ask thread keeps the folder and sandbox it was started with: a turn's
                     // `sandboxPolicy` would hold for the turns after it.
@@ -847,7 +892,7 @@ impl Policy {
             self.confine(&mut params, folder);
         }
         // A resumed or forked chat-work thread stays in its recorded checkout with its sandbox and on-request approvals.
-        let existing_repo_cwd = params.get("threadId").and_then(Value::as_str).and_then(|id| prompts.repo_thread_cwd(id));
+        let existing_repo_cwd = params.get("threadId").and_then(Value::as_str).map(|id| prompts.checked_thread_cwd(id)).transpose()?.flatten();
         if let Some(ref repo_cwd) = existing_repo_cwd {
             for field in &self.scratch_fields {
                 params.remove(field);
@@ -887,10 +932,19 @@ impl Policy {
                 params.insert("dynamicTools".to_string(), Value::Array(tools));
             }
         }
+        // `@Browser` in Work's composer (BROWSER_USE §10.3): the host's own word, not the page's,
+        // decides whether the switch exists; at `on` and for managed requirements it never does.
+        let browser = match params.remove(&self.browser_field) {
+            None => false,
+            Some(Value::Bool(asked)) => asked,
+            Some(_) => return Err(format!("`{}` must be true or false", self.browser_field)),
+        };
         // At `on` the thread starts without plugins, whatever the UI asked (`config` is dropped).
         let mut config = Map::new();
         if prompts.airgapped_on(None) {
             config.extend(self.airgapped_thread_config.clone());
+        } else if browser && !prompts.is_bridge() && !params.contains_key(&self.prompt_field) && prompts.browser_switchable() {
+            config.extend(self.browser_thread_config.clone());
         }
         // A resumed thread of a prompt with a config of its own is known by its folder's name.
         if let Some(prompt) = existing.as_deref().and_then(|folder| self.prompt_of_folder(folder)) {
@@ -910,6 +964,7 @@ impl Policy {
         };
         if let Some(ref name) = name
             && !self.named_prompts.contains(name)
+            && !self.desk_prompts.contains(name)
         {
             return Err(format!(
                 "no prompt named \"{name}\" may be chosen here; named prompts: {}",
@@ -920,9 +975,9 @@ impl Policy {
             && prompts.is_bridge()
             && !name
                 .as_deref()
-                .is_some_and(|n| self.scratch_prompts.contains(n) || self.repo_prompts.contains(n))
+                .is_some_and(|n| self.scratch_prompts.contains(n) || self.repo_prompts.contains(n) || self.desk_prompts.contains(n))
         {
-            return Err("a phone bridge starts only Ask threads or chat-work threads in a forge checkout".to_string());
+            return Err("a phone bridge starts only Ask threads, chat-work threads in a forge checkout, or desk threads".to_string());
         }
         if !self.prompt_openers.contains(method)
             && prompts.is_bridge()
@@ -931,13 +986,31 @@ impl Policy {
         {
             return Err("a phone bridge resumes only Ask threads or chat-work threads".to_string());
         }
-        if let Some(prompt_config) = name.as_ref().and_then(|name| self.prompt_thread_config.get(name)) {
+        // A desk thread has the config of the prompt whose text it uses.
+        let config_prompt = name.as_deref().map(|name| if self.desk_prompts.contains(name) { crate::desk_phone::PROMPT_TEXT } else { name });
+        if let Some(prompt_config) = config_prompt.and_then(|name| self.prompt_thread_config.get(name)) {
             config.extend(prompt_config.clone());
         }
         if !config.is_empty() {
             params.insert("config".to_string(), Value::Object(config));
         }
         let Some(name) = name else { return Ok(params) };
+        if self.desk_prompts.contains(&name) {
+            // Only a phone bridge asks for one, and where it works is never what the message says:
+            // the chosen folder replaces any `cwd`, and the pinned sandbox and approvals every
+            // permission field, as for a repository thread.
+            if !prompts.is_bridge() {
+                return Err("desk work from a phone starts from a phone bridge".to_string());
+            }
+            let folder = prompts.desk_folder()?;
+            for field in self.scratch_fields.iter() {
+                params.remove(field);
+            }
+            params.insert("cwd".to_string(), Value::String(folder));
+            for (k, v) in &self.repo_thread_params {
+                params.insert(k.clone(), v.clone());
+            }
+        }
         if self.repo_prompts.contains(&name) {
             let Some(read_only) = params.get("cwd").and_then(Value::as_str).and_then(|cwd| prompts.repo_checkout(cwd)) else {
                 return Err("a chat-work thread starts only in a checkout ragon web made for it".to_string());
@@ -1678,6 +1751,7 @@ mod tests {
         repo_full_access: Mutex<BTreeSet<String>>,
         bridge: std::sync::atomic::AtomicBool,
         answers: std::sync::atomic::AtomicBool,
+        browser: std::sync::atomic::AtomicBool,
         workspace: Mutex<WorkspaceSandbox>,
         automations: std::sync::atomic::AtomicBool,
     }
@@ -1714,6 +1788,9 @@ mod tests {
         }
         fn is_answers_only(&self) -> bool {
             self.answers.load(std::sync::atomic::Ordering::Relaxed)
+        }
+        fn browser_switchable(&self) -> bool {
+            self.browser.load(std::sync::atomic::Ordering::Relaxed)
         }
         fn work_folder(&self, cwd: &str) -> bool {
             cwd.starts_with("WORK/")
@@ -1786,7 +1863,7 @@ mod tests {
             }
         }
         let names: Vec<&str> = policy.desktop_account.keys().map(String::as_str).collect();
-        assert_eq!(names, ["account/companyCancel", "account/companyStart", "account/replacePassword", "account/signIn", "account/signOut", "account/state"]);
+        assert_eq!(names, ["account/companyCancel", "account/companyStart", "account/replacePassword", "account/signIn", "account/signOut", "account/state", "account/trustPrimary"]);
     }
 
     #[test]
@@ -1864,6 +1941,7 @@ mod tests {
             repo_full_access: Mutex::new(BTreeSet::new()),
             bridge: Default::default(),
             answers: Default::default(),
+            browser: Default::default(),
             workspace: Mutex::new(WorkspaceSandbox::default()),
             automations: std::sync::atomic::AtomicBool::new(true),
         };
@@ -1901,6 +1979,7 @@ mod tests {
             let automations = case.get("automations").and_then(Value::as_str).unwrap_or("on");
             assert!(matches!(automations, "on" | "off"), "{name}: automations is on or off");
             stub.automations.store(automations == "on", std::sync::atomic::Ordering::Relaxed);
+            stub.browser.store(case.get("browserSwitchable").and_then(Value::as_bool).unwrap_or(false), std::sync::atomic::Ordering::Relaxed);
             // The user's workspace sandbox (`workspaceSandbox`), no network and no extra roots when absent.
             let workspace = case.get("workspaceSandbox");
             let flag = |key: &str| workspace.and_then(|w| w.get(key)).and_then(Value::as_bool).unwrap_or(false);
@@ -2029,6 +2108,7 @@ mod tests {
             repo_full_access: Mutex::new(BTreeSet::new()),
             bridge: Default::default(),
             answers: Default::default(),
+            browser: Default::default(),
             workspace: Mutex::new(WorkspaceSandbox::default()),
             automations: std::sync::atomic::AtomicBool::new(true),
         };
@@ -2408,5 +2488,96 @@ mod tests {
         let mut file: Value = serde_json::from_str(POLICY_JSON).unwrap();
         file.as_object_mut().unwrap().remove("adminActions");
         assert!(Policy::parse(&file.to_string()).is_err());
+    }
+
+    /// A desk source: one chosen folder (None: nothing chosen), the desk threads recorded under it.
+    struct PhoneDesk {
+        folder: Option<String>,
+        bridge: bool,
+        threads: Vec<String>,
+    }
+
+    impl PromptSource for PhoneDesk {
+        fn composed(&self, name: &str) -> Result<String, String> {
+            Ok(format!("PROMPT:{name}"))
+        }
+        fn new_scratch_folder(&self, _prompt: &str) -> Result<String, String> {
+            Ok("SCRATCH/1".to_string())
+        }
+        fn scratch_folder_of(&self, _thread_id: &str) -> Option<String> {
+            None
+        }
+        fn airgapped_on(&self, _thread_id: Option<&str>) -> bool {
+            false
+        }
+        fn is_bridge(&self) -> bool {
+            self.bridge
+        }
+        fn repo_thread_cwd(&self, thread_id: &str) -> Option<String> {
+            self.threads.iter().any(|t| t == thread_id).then(|| self.folder.clone()).flatten()
+        }
+        fn desk_folder(&self) -> Result<String, String> {
+            self.folder.clone().ok_or_else(|| crate::desk_phone::NO_FOLDER.to_string())
+        }
+    }
+
+    fn desk(folder: Option<&str>, bridge: bool) -> PhoneDesk {
+        PhoneDesk { folder: folder.map(str::to_string), bridge, threads: vec!["d1".to_string()] }
+    }
+
+    /// DW6: a phone's desk thread works in the folder the primary chose and nowhere else, whatever
+    /// the phone sent; the sandbox and approvals are the pinned ones; the text is the Work prompt's.
+    #[test]
+    fn a_desk_thread_starts_in_the_chosen_folder_whatever_the_phone_sent() {
+        let policy = Policy::embedded();
+        let start = serde_json::json!({"id": 1, "method": "thread/start", "params": {
+            "prompt": "desk-work", "cwd": "/etc", "sandbox": "danger-full-access", "permissions": ":danger-full-access",
+            "approvalPolicy": "never", "runtimeWorkspaceRoots": ["/"], "config": {"x": 1}}});
+        let params = policy.vet_outgoing(&start, &mut HashSet::new(), &desk(Some("/desk"), true)).unwrap()["params"].clone();
+        assert_eq!(params["cwd"], "/desk");
+        assert_eq!(params["sandbox"], "workspace-write");
+        assert_eq!(params["approvalPolicy"], "on-request");
+        assert_eq!(params["approvalsReviewer"], "user");
+        assert_eq!(params["baseInstructions"], "PROMPT:desk-work");
+        assert_eq!(params["config"]["approval_policy"], "on-request", "the Work-from-a-phone config, never the scratch `never`");
+        for field in ["permissions", "runtimeWorkspaceRoots"] {
+            assert!(params.get(field).is_none(), "{field}");
+        }
+    }
+
+    #[test]
+    fn a_desk_thread_is_refused_with_nothing_chosen_and_to_anyone_but_a_bridge() {
+        let policy = Policy::embedded();
+        let start = serde_json::json!({"id": 1, "method": "thread/start", "params": {"prompt": "desk-work"}});
+        let none = policy.vet_outgoing(&start, &mut HashSet::new(), &desk(None, true)).unwrap_err();
+        assert_eq!(none, crate::desk_phone::NO_FOLDER);
+        let window = policy.vet_outgoing(&start, &mut HashSet::new(), &desk(Some("/desk"), false)).unwrap_err();
+        assert!(window.contains("phone bridge"), "{window}");
+        // The owner's windows' prompt list does not carry it: it is not a named prompt.
+        assert!(!policy.named_prompts.contains("desk-work"));
+    }
+
+    /// A resume or fork of a recorded desk thread is pinned to its folder; a thread nobody recorded
+    /// is not resumed by a bridge, and a turn on a desk thread carries the pinned sandbox.
+    #[test]
+    fn a_desk_thread_resumes_and_takes_turns_pinned_to_its_folder() {
+        let policy = Policy::embedded();
+        let source = desk(Some("/desk"), true);
+        let resume = |id: &str, method: &str| {
+            let message = serde_json::json!({"id": 2, "method": method, "params": {"threadId": id, "cwd": "/home/user", "sandbox": "danger-full-access"}});
+            policy.vet_outgoing(&message, &mut HashSet::new(), &source)
+        };
+        let params = resume("d1", "thread/resume").unwrap()["params"].clone();
+        assert_eq!((params["cwd"].as_str(), params["sandbox"].as_str()), (Some("/desk"), Some("workspace-write")));
+        // A bridge does not fork at all; the owner's window forking a desk thread stays in its folder too.
+        assert!(resume("d1", "thread/fork").is_err());
+        let window = desk(Some("/desk"), false);
+        let fork = serde_json::json!({"id": 2, "method": "thread/fork", "params": {"threadId": "d1", "cwd": "/home/user"}});
+        assert_eq!(policy.vet_outgoing(&fork, &mut HashSet::new(), &window).unwrap()["params"]["cwd"], "/desk");
+        assert!(resume("other", "thread/resume").is_err(), "an unrecorded thread is not a bridge's to resume");
+        let turn = serde_json::json!({"id": 3, "method": "turn/start", "params": {"threadId": "d1", "input": [], "cwd": "/etc", "sandboxPolicy": {"type": "dangerFullAccess"}, "approvalPolicy": "never"}});
+        let params = policy.vet_outgoing(&turn, &mut HashSet::new(), &source).unwrap()["params"].clone();
+        assert_eq!(params["sandboxPolicy"]["type"], "workspaceWrite");
+        assert!(params.get("cwd").is_none() && params.get("approvalPolicy").is_none(), "{params}");
     }
 }

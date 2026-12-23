@@ -984,8 +984,8 @@
   "admin.storage.storageText.kinds.logs": "Logs",
   "admin.storage.storageText.kinds.indexes": "Indexes",
   "admin.storage.storageText.cleanLabels.caches": "Clear caches",
-  "admin.storage.storageText.cleanLabels.rotated logs": "Clear rotated logs",
-  "admin.storage.storageText.cleanLabels.unused images": "Remove unused images",
+  "admin.storage.storageText.cleanLabels.rotatedLogs": "Clear rotated logs",
+  "admin.storage.storageText.cleanLabels.unusedImages": "Remove unused images",
   "admin.storage.storageText.usageTitle": "Disk use by kind",
   "admin.storage.storageText.total": "In use",
   "admin.storage.storageText.free": "Free",
@@ -1965,5 +1965,6 @@
   "admin.nodes.pairingText.approved": "Node approved. Audit receipt {receipt}.",
   "admin.nodes.pairingText.stale": "This request expired or was already approved.",
   "admin.nodes.pairingText.denied": "Your admin session could not approve this request.",
-  "admin.nodes.pairingText.failed": "The pairing request could not be updated. Refresh requests to check its status."
+  "admin.nodes.pairingText.failed": "The pairing request could not be updated. Refresh requests to check its status.",
+  "admin.nodes.pairingText.unread": "The pairing requests could not be read. Refresh requests to try again."
 }

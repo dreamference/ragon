@@ -1,0 +1,10 @@
+{"type": "llvm.coverage.json.export", "version": "3.1.0", "data": [{"files": [
+    {"filename": "ragon-rs/log/src/format.rs", "summary": {"lines": {"count": 273, "covered": 248}, "regions": {"count": 633, "covered": 575}}},
+    {"filename": "ragon-rs/log/src/level.rs", "summary": {"lines": {"count": 55, "covered": 33}, "regions": {"count": 92, "covered": 59}}},
+    {"filename": "ragon-rs/log/src/lib.rs", "summary": {"lines": {"count": 65, "covered": 65}, "regions": {"count": 112, "covered": 112}}},
+    {"filename": "ragon-rs/log/src/redact.rs", "summary": {"lines": {"count": 361, "covered": 344}, "regions": {"count": 815, "covered": 749}}},
+    {"filename": "ragon-rs/log/src/sampler.rs", "summary": {"lines": {"count": 70, "covered": 65}, "regions": {"count": 115, "covered": 107}}},
+    {"filename": "ragon-rs/log/src/sink.rs", "summary": {"lines": {"count": 153, "covered": 130}, "regions": {"count": 287, "covered": 235}}},
+    {"filename": "ragon-rs/log/src/time.rs", "summary": {"lines": {"count": 24, "covered": 24}, "regions": {"count": 55, "covered": 54}}},
+    {"filename": "ragon-rs/log/src/writer.rs", "summary": {"lines": {"count": 201, "covered": 128}, "regions": {"count": 403, "covered": 246}}}
+]}]}

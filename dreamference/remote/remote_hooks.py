@@ -46,9 +46,12 @@ from dreamference.remote.remote_box import (
     RemoteBox,
 )
 from dreamference.remote.remote_public_certificate import RemotePublicCertificate
+from dreamference.remote.remote_public_record import RemotePublicRecord
+from dreamference.remote.remote_public_route_error import PublicRouteError
 from dreamference.remote.remote_relay_certificate import RemoteRelayCertificate
 from dreamference.remote.remote_settings import (
     BOX_HOOKS_TUNNEL_PORT,
+    BOX_PUBLIC_KEYS,
     BOX_PUBLIC_PORT,
     BOX_TUNNEL_USER,
     HOOKS_ACCOUNT_ID,
@@ -335,30 +338,35 @@ class RemoteHooks:
     # -- the box and the tunnel --------------------------------------------------------------------
 
     @classmethod
-    def box_script(cls, folder: str) -> str:
+    def box_script(cls, folder: str, public: bool = False) -> str:
         """The root script that swaps haproxy's configuration and the tunnel account's key line.
 
         Args:
             folder: Where the archive was staged.
+            public: The box has the public page's route: its configuration holds a secret, and sshd
+                reads the tunnel account's line from the route's own file.
 
         Returns:
             str: Installs the staged `haproxy.cfg`, checks it with `haproxy -c` (the old one comes
             back when the check fails), installs `authorized_keys` and reloads haproxy. Nothing else
             on the box is touched.
         """
+        mode = "0600" if public else "0644"
+        keys = f'install -m 0644 "$stage"/authorized_keys {BOX_PUBLIC_KEYS}'
         return "\n".join(
             [
                 "set -eu",
                 "stage=$(mktemp -d)",
                 f'tar -xzf {shlex.quote(folder)}/stage.tgz -C "$stage" && rm -rf {shlex.quote(folder)}',
                 f'cp -p {HAPROXY_CONFIG} "$stage"/haproxy.prev',
-                f'install -m 0644 "$stage"/haproxy.cfg {HAPROXY_CONFIG}',
+                f'install -m {mode} "$stage"/haproxy.cfg {HAPROXY_CONFIG}',
                 f"if ! haproxy -c -q -f {HAPROXY_CONFIG}; then",
-                f'  install -m 0644 "$stage"/haproxy.prev {HAPROXY_CONFIG}',
+                f'  install -m {mode} "$stage"/haproxy.prev {HAPROXY_CONFIG}',
                 "  echo 'haproxy refused the new configuration; the old one is back' >&2; exit 1",
                 "fi",
                 f'install -m 0600 -o {BOX_TUNNEL_USER} "$stage"/authorized_keys '
                 f"/var/lib/{BOX_TUNNEL_USER}/.ssh/authorized_keys",
+                *([keys] if public else []),
                 "systemctl reload haproxy || systemctl restart haproxy",
                 "sleep 1",
                 "systemctl is-active --quiet haproxy",
@@ -387,13 +395,17 @@ class RemoteHooks:
         if public_key is None:
             LOG.error("❌ The tunnel's key could not be read.")
             return False
+        try:
+            public = RemotePublicRecord.box_files(dns_name, public_key, hooks_name)
+        except PublicRouteError as error:
+            LOG.error(f"❌ Nothing was sent to {dns_name}: {error}.")
+            return False
+        config, line = public or (
+            RemoteBox.haproxy_config(dns_name, hooks_name),
+            RemoteTunnel.authorized_line(public_key, hooks=hooks_name is not None),
+        )
         archive = RemoteBox.stage(
-            {
-                "haproxy.cfg": RemoteBox.haproxy_config(dns_name, hooks_name).encode(),
-                "authorized_keys": (
-                    RemoteTunnel.authorized_line(public_key, hooks=hooks_name is not None) + "\n"
-                ).encode(),
-            }
+            {"haproxy.cfg": config.encode(), "authorized_keys": (line + "\n").encode()}
         )
         destination = record.get("ssh") or dns_name
         folder = RemoteBox.stage_folder()
@@ -404,7 +416,8 @@ class RemoteHooks:
             LOG.error(f"❌ Could not copy the files to {dns_name}: {copied.stderr.strip()[:300]}")
             return False
         done = RemoteBox._run(
-            RemoteBox.ssh(destination, AS_ROOT), input_bytes=cls.box_script(folder).encode()
+            RemoteBox.ssh(destination, AS_ROOT),
+            input_bytes=cls.box_script(folder, public=public is not None).encode(),
         )
         if done.returncode != 0 or READY_MARK not in done.stdout:
             LOG.error(

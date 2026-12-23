@@ -28,6 +28,9 @@ from dreamference.node.node_model_sync import DISK_MARGIN, GIB, NodeModelSync
 from dreamference.node.node_serve import COUNT, RECEIVE_OPERATION
 
 RECEIVE_ARGUMENTS: Final[int] = 4
+# The fifth argument of an automatic copy: an adapter of that name on the node stays as it is.
+KEEP: Final[str] = "keep"
+PIECE: Final[int] = 1 << 20
 
 
 class NodeAdapterSync:
@@ -54,7 +57,13 @@ class NodeAdapterSync:
 
     @classmethod
     def after(
-        cls, model_code: int, name: str, model_key: str, address: str | None
+        cls,
+        model_code: int,
+        name: str,
+        model_key: str,
+        address: str | None,
+        *,
+        keep: bool = False,
     ) -> tuple[int, list[str]]:
         """Follows a model's copy with its adapters', when the model's copy succeeded.
 
@@ -63,17 +72,18 @@ class NodeAdapterSync:
             name: The paired node.
             model_key: The model synced.
             address: The address `sync` was given, if any.
+            keep: Leave an adapter of the same name on the node as it is.
 
         Returns:
             tuple[int, list[str]]: The exit code of the whole sync and the lines to print.
         """
         if model_code != 0:
             return model_code, []
-        return cls.send_to(name, model_key, address)
+        return cls.send_to(name, model_key, address, keep=keep)
 
     @classmethod
     def send_to(
-        cls, name: str, model_key: str, address: str | None = None
+        cls, name: str, model_key: str, address: str | None = None, *, keep: bool = False
     ) -> tuple[int, list[str]]:
         """Sends a model's signed adapters to a paired node, after `NodeModelSync.sync` sent the model.
 
@@ -81,6 +91,7 @@ class NodeAdapterSync:
             name: The paired node.
             model_key: The model just synced.
             address: The address `sync` was given, if any (the node's QSFP link's).
+            keep: As `after`.
 
         Returns:
             tuple[int, list[str]]: As `send`.
@@ -94,15 +105,18 @@ class NodeAdapterSync:
             return 1, [f"❌ {name} is not a paired node."]
         if address:
             record = dict(record, address=address, address_fixed=True)
-        return cls.send(record, model_key)
+        return cls.send(record, model_key, keep=keep)
 
     @classmethod
-    def send(cls, record: dict[str, Any], model_key: str) -> tuple[int, list[str]]:
+    def send(
+        cls, record: dict[str, Any], model_key: str, *, keep: bool = False
+    ) -> tuple[int, list[str]]:
         """Sends the signed adapters of a model to a paired node, one after the other.
 
         Args:
             record: The paired node's record (`NodePairing.find`).
             model_key: The model just synced.
+            keep: As `after`.
 
         Returns:
             tuple[int, list[str]]: 0 when every adapter arrived (or there was none), 1 otherwise;
@@ -119,7 +133,7 @@ class NodeAdapterSync:
             size = NodeModelSync.size([folder])
             try:
                 command = NodePairing.ssh_command(
-                    record, f"{RECEIVE_OPERATION} {name} {repo} {commit} {size}"
+                    record, f"{RECEIVE_OPERATION} {name} {repo} {commit} {size}" + f" {KEEP}" * keep
                 )
             except LookupError as error:
                 return 1, [*lines, f"❌ {error}"]
@@ -148,11 +162,13 @@ class NodeAdapterSync:
         """Receives one adapter's cache folder on standard input and installs it if it checks out.
 
         Args:
-            arguments: `<name> <repo> <commit> <size>`, as the sender's request named them.
+            arguments: `<name> <repo> <commit> <size> [keep]`, as the sender's request named them.
 
         Returns:
             int: 0 when it is installed; 1 when the copy or a check failed; 2 when refused.
         """
+        keep = arguments[RECEIVE_ARGUMENTS:] == [KEEP]
+        arguments = arguments[:RECEIVE_ARGUMENTS] if keep else arguments
         if len(arguments) != RECEIVE_ARGUMENTS or not COUNT.fullmatch(arguments[3]):
             cls._say(f"❌ {RECEIVE_OPERATION} takes <name> <repo> <commit> <size>.")
             return 2
@@ -160,6 +176,11 @@ class NodeAdapterSync:
         if not (NAME.fullmatch(name) and REPO.fullmatch(repo) and COMMIT.fullmatch(commit)):
             cls._say("❌ That is not an adapter name, a repository and a commit.")
             return 2
+        if keep and AdapterStore.get(name) is not None:
+            # Read to its end, or the sender's tar would fail.
+            while sys.stdin.buffer.read(PIECE):
+                pass
+            return cls._kept(name)
         hub = NodeModelSync.hub()
         hub.mkdir(parents=True, exist_ok=True)
         if shutil.disk_usage(hub).free < size + DISK_MARGIN:
@@ -179,7 +200,13 @@ class NodeAdapterSync:
             NodeModelSync._merge(staging, hub)
         finally:
             shutil.rmtree(staging, ignore_errors=True)
-        return cls._record(name, repo, commit, hub / folder_name / "snapshots" / commit)
+        return cls._record(name, repo, commit, hub / folder_name / "snapshots" / commit, keep=keep)
+
+    @classmethod
+    def _kept(cls, name: str) -> int:
+        """Says that the adapter of this name that the node has was left as it is."""
+        sys.stdout.write(json.dumps({"adapter": name, "installed": False, "kept": True}) + "\n")
+        return 0
 
     @classmethod
     def _check(cls, snapshot: Path, name: str) -> str | None:
@@ -201,7 +228,9 @@ class NodeAdapterSync:
         return None
 
     @classmethod
-    def _record(cls, name: str, repo: str, commit: str, snapshot: Path) -> int:
+    def _record(
+        cls, name: str, repo: str, commit: str, snapshot: Path, *, keep: bool = False
+    ) -> int:
         """Records a received adapter and says whether it fits the base this node serves.
 
         Args:
@@ -209,6 +238,7 @@ class NodeAdapterSync:
             repo: Its repository.
             commit: Its commit.
             snapshot: Its snapshot folder in this node's cache.
+            keep: Leave an adapter of this name that was installed meanwhile.
 
         Returns:
             int: 0, or 1 when the merged copy no longer verifies.
@@ -220,9 +250,9 @@ class NodeAdapterSync:
         except ValueError as error:
             cls._say(f"❌ {error}")
             return 1
-        AdapterStore.put(
-            AdapterInstaller.entry(manifest, repo, commit, snapshot, TRUST_DREAMFERENCE)
-        )
+        entry = AdapterInstaller.entry(manifest, repo, commit, snapshot, TRUST_DREAMFERENCE)
+        if not AdapterStore.put(entry, replace=not keep):
+            return cls._kept(name)
         config = DreamferenceConfig()
         problem = AdapterVerifier.base_problem(
             manifest, AdapterVerifier.served_base(config.vllm_host, config.model)

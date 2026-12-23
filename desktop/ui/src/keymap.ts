@@ -10,6 +10,8 @@ export interface KeyAction {
   id: string;
   group: string;
   label: string;
+  /** One short sentence under the label in Settings › Keyboard shortcuts. */
+  note: string;
   keys: string[];
   context: KeyContext;
   status: "built" | "planned";

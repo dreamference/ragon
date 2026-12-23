@@ -13,13 +13,13 @@ import json
 import shutil
 import subprocess
 import sys
-import tomllib
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from threading import Event, Thread
 from typing import Any, Final
 
+from dreamference import toml_reader
 from dreamference.accounts.accounts_enterprise_flow import CALLBACK_PATH
 from dreamference.accounts.accounts_enterprise_recheck_runner import AccountsEnterpriseRecheckRunner
 from dreamference.accounts.accounts_error import AccountsError
@@ -57,10 +57,10 @@ class AccountsService:
     def shared_throttle_enabled(cls, path: Path | None = None) -> bool:
         """Reads the default-off password throttle switch from the primary operator's config."""
         try:
-            settings = tomllib.loads(
+            settings = toml_reader.loads(
                 (path or ConfigPathResolver.user_path()).read_text(encoding="utf-8-sig")
             )
-        except (OSError, UnicodeError, tomllib.TOMLDecodeError):
+        except (OSError, UnicodeError, toml_reader.TOMLDecodeError):
             return False
         accounts = settings.get("accounts")
         return isinstance(accounts, dict) and accounts.get("shared_throttle") is True
@@ -117,6 +117,18 @@ class AccountsService:
                 cls.log(f"service key written to {ServiceKey.path()}")
         except (AccountsError, OSError) as error:
             cls.log(f"no service key: {error}")
+
+    @classmethod
+    def undo_cut_off_update(cls) -> None:
+        """At start on any node: an Admin update a restart cut off is undone (ADMIN_UI RQ-30.2)."""
+        from dreamference.admin.update_power_actions import AdminUpdatePowerActions
+
+        try:
+            done = AdminUpdatePowerActions.undo_cut_off_update()
+        except Exception as error:  # noqa: BLE001 - sign-in starts whatever an update left
+            done = f"a cut-off update could not be undone: {error}"
+        if done:
+            cls.log(done)
 
     # ----- the user unit -----------------------------------------------------------------
 
@@ -380,6 +392,8 @@ class AccountsService:
         args = parser.parse_args(argv)
         from dreamference.node.node_settings import NodeSettings
 
+        if args.store is None:
+            cls.undo_cut_off_update()
         # The pin decides, not only the flag: a unit written before `node primary` must not
         # answer sign-ins from a local store a secondary never keeps (§7).
         if args.secondary or (args.store is None and NodeSettings.pinned_primary()):

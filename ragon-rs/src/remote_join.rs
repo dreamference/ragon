@@ -1764,18 +1764,23 @@ pub fn choose(adverts: &[Advert], named: Option<&str>, remembered: Option<&Node>
             .to_string());
     }
     if let Some(name) = named {
-        return adverts
-            .iter()
-            .find(|advert| crate::node::matches(advert, name))
+        return crate::node::the_one(adverts, name)?
             .cloned()
             .ok_or_else(|| format!("No node named {name} answered on this network."));
     }
     if let Some(remembered) = remembered.filter(|node| !node.node.is_empty())
-        && let Some(advert) = adverts.iter().find(|advert| advert.node.node == remembered.node)
+        && let Some(advert) = adverts.iter().find(|advert| advert.node.node == remembered.node && !advert.behind)
     {
         return Ok(advert.clone());
     }
-    if let [only] = adverts {
+    // Remote access enters at the primary (FRONTDOOR R16): a node is taken only when named.
+    let adverts = crate::node::primaries(adverts);
+    if adverts.is_empty() {
+        return Err("Only nodes of a cluster answered, not their primary. Start the primary and run this again, \
+                    or name a node: ragon node remote join --code <digits> --node <name>"
+            .to_string());
+    }
+    if let [only] = adverts.as_slice() {
         return Ok(only.clone());
     }
     let main: Vec<&Advert> = adverts.iter().filter(|advert| advert.main).collect();
@@ -3352,7 +3357,7 @@ mod tests {
             proto: 1,
             state: "ready".into(),
             main,
-            advisor: false,
+            ..Advert::default()
         }
     }
 
@@ -3368,6 +3373,17 @@ mod tests {
         assert_eq!(choose(&two, None, Some(&remembered)).unwrap().node.name, "gx10");
         let speech = [one.clone(), advert("bbbb2222", "speech", false)];
         assert_eq!(choose(&speech, None, None).unwrap().node.name, "gx10", "one coding node among several");
+        // A node of the primary's cluster is taken only when it is named.
+        let cluster = [
+            Advert { cluster: "office".into(), ..one.clone() },
+            Advert { behind: true, ..advert("cccc3333", "spark", true) },
+        ];
+        assert_eq!(choose(&cluster, None, None).unwrap().node.name, "gx10");
+        let joined = Node { node: "cccc3333".into(), ..Node::default() };
+        assert_eq!(choose(&cluster, None, Some(&joined)).unwrap().node.name, "gx10");
+        assert!(choose(&cluster[1..], None, None).unwrap_err().contains("not their primary"));
+        assert_eq!(choose(&cluster, Some("office"), None).unwrap().node.name, "gx10");
+        assert_eq!(choose(&cluster, Some("spark"), None).unwrap().node.name, "spark");
     }
 
     #[test]

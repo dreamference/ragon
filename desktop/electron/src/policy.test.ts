@@ -25,6 +25,7 @@ interface Case {
   bridge?: boolean;
   profile?: "answers";
   automations?: "on" | "off";
+  browserSwitchable?: boolean;
   workspaceSandbox?: Partial<WorkspaceSandbox>;
 }
 
@@ -71,6 +72,7 @@ describe("the policy", () => {
     let bridge = false;
     let answersOnly = false;
     let automationsOn = true;
+    let browserSwitchable = false;
     let workspace: WorkspaceSandbox = { networkAccess: false, writableRoots: [], excludeTmpdirEnvVar: false, excludeSlashTmp: false };
     const stub: PromptSource = {
       composed: (name) => `PROMPT:${name}`,
@@ -86,6 +88,7 @@ describe("the policy", () => {
       isBridge: () => bridge,
       isAnswersOnly: () => answersOnly,
       ownsAnswersThread: thread => thread === "answers-1",
+      browserSwitchable: () => browserSwitchable,
       workspaceSandbox: () => workspace,
       workFolder: (cwd) => cwd.startsWith("WORK/"),
       automationsEnabled: () => automationsOn,
@@ -100,6 +103,7 @@ describe("the policy", () => {
       repoFullAccess = new Set(testCase.repoFullAccess ?? []);
       bridge = Boolean(testCase.bridge);
       answersOnly = testCase.profile === "answers";
+      browserSwitchable = Boolean(testCase.browserSwitchable);
       // The user's workspace sandbox (`workspaceSandbox`), no network and no extra roots when absent.
       workspace = { networkAccess: false, writableRoots: [], excludeTmpdirEnvVar: false, excludeSlashTmp: false, ...testCase.workspaceSandbox };
       const pending = new Set(testCase.pending ?? []);
@@ -290,7 +294,7 @@ describe("the desktop window's account messages (desktopAccount)", () => {
   });
 
   it("names the account messages and loads no field kind it does not know", () => {
-    expect([...POLICY.desktopAccount.keys()].sort()).toEqual(["account/companyCancel", "account/companyStart", "account/replacePassword", "account/signIn", "account/signOut", "account/state"]);
+    expect([...POLICY.desktopAccount.keys()].sort()).toEqual(["account/companyCancel", "account/companyStart", "account/replacePassword", "account/signIn", "account/signOut", "account/state", "account/trustPrimary"]);
     expect([...(POLICY.desktopAccount.get("account/signIn")?.keys() ?? [])].sort()).toEqual(["mode", "password", "username"]);
     const file = JSON.parse(fs.readFileSync(path.join(WEB, "policy.json"), "utf8"));
     const withFields = (fields: unknown) => ({ ...file, desktopAccount: { messages: { "account/x": fields } } });

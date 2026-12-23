@@ -984,8 +984,8 @@
   "admin.storage.storageText.kinds.logs": "Registros",
   "admin.storage.storageText.kinds.indexes": "Índices",
   "admin.storage.storageText.cleanLabels.caches": "Vaciar cachés",
-  "admin.storage.storageText.cleanLabels.rotated logs": "Vaciar registros rotados",
-  "admin.storage.storageText.cleanLabels.unused images": "Eliminar imágenes sin usar",
+  "admin.storage.storageText.cleanLabels.rotatedLogs": "Vaciar registros rotados",
+  "admin.storage.storageText.cleanLabels.unusedImages": "Eliminar imágenes sin usar",
   "admin.storage.storageText.usageTitle": "Uso del disco por tipo",
   "admin.storage.storageText.total": "En uso",
   "admin.storage.storageText.free": "Libre",
@@ -1960,5 +1960,6 @@
   "admin.nodes.pairingText.approved": "Nodo aprobado. Recibo de auditoría {receipt}.",
   "admin.nodes.pairingText.stale": "Esta solicitud ha caducado o ya se aprobó.",
   "admin.nodes.pairingText.denied": "Su sesión de administrador no pudo aprobar esta solicitud.",
+  "admin.nodes.pairingText.unread": "No se pudieron leer las solicitudes de emparejamiento. Actualice las solicitudes para volver a intentarlo.",
   "admin.nodes.pairingText.failed": "No se pudo actualizar la solicitud de emparejamiento. Actualice las solicitudes para ver su estado."
 }

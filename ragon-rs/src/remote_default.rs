@@ -30,7 +30,7 @@
 //! with a subcommand's field by field, so a bare `--remote` beside one with an address is refused:
 //! the account's token would go to that address.
 //!
-//! Behind [`SWITCH`] (off by default), two more:
+//! Behind [`SWITCH`] (on by default), two more:
 //!
 //! * `--remote` is bare only where Codex reads it as its own ([`scan`]), so the arguments of a
 //!   command that `ragon mcp add` or `ragon sandbox` runs, and those of Ragon's own commands, are
@@ -45,7 +45,7 @@ use std::time::Duration;
 use clap::Command;
 
 /// The `[features]` key of the user's `config.toml` behind which the scoped reading of `--remote`
-/// and the filled reconnect line sit. Off unless it is exactly `true`.
+/// and the filled reconnect line sit. On unless it is set to anything but `true`.
 pub const SWITCH: &str = "remote_default";
 
 /// The address a bare `--remote` holds between [`mark`] and [`fill`]. Never resolvable (RFC 6761).
@@ -80,20 +80,19 @@ pub struct Bare {
     pub node: Option<String>,
 }
 
-/// Whether `config.toml`'s text switches [`SWITCH`] on.
+/// Whether `config.toml`'s text leaves [`SWITCH`] on; a text that does not parse does not.
 pub fn switched_on(config: &str) -> bool {
     toml::from_str::<toml::Table>(config.trim_start_matches('\u{feff}'))
-        .ok()
-        .and_then(|table| table.get("features")?.get(SWITCH)?.as_bool())
-        == Some(true)
+        .is_ok_and(|table| table.get("features").and_then(|features| features.get(SWITCH)).is_none_or(|value| value.as_bool() == Some(true)))
 }
 
 /// [`switched_on`] for the user's own `config.toml`; off when it cannot be read.
 pub fn switch() -> bool {
     codex_utils_home_dir::find_codex_home()
-        .ok()
-        .and_then(|home| std::fs::read_to_string(home.as_path().join("config.toml")).ok())
-        .is_some_and(|text| switched_on(&text))
+        .is_ok_and(|home| match std::fs::read_to_string(home.as_path().join("config.toml")) {
+            Ok(text) => switched_on(&text),
+            Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+        })
 }
 
 /// The remote options among the words Codex reads as its own.
@@ -879,10 +878,13 @@ mod tests {
     }
 
     #[test]
-    fn the_switch_is_off_unless_it_is_exactly_true() {
+    fn the_switch_is_on_unless_the_config_turns_it_off() {
+        for on in ["", "[features]\n", "[features]\nother = false\n", "remote_default = false\n"] {
+            assert!(switched_on(on), "{on:?}");
+        }
         assert!(switched_on("[features]\nremote_default = true\n"));
         assert!(switched_on("\u{feff}model = \"m\"\nfeatures.remote_default = true\n"));
-        for off in ["", "[features]\n", "[features]\nremote_default = false\n", "[features]\nremote_default = \"true\"\n", "remote_default = true\n", "[features\nremote_default = true"] {
+        for off in ["[features]\nremote_default = false\n", "[features]\nremote_default = \"true\"\n", "[features\nremote_default = true"] {
             assert!(!switched_on(off), "{off:?}");
         }
     }

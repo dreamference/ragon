@@ -574,3 +574,14 @@ def test_a_planted_fault_in_english_fails(notes, tmp_path, extra, expected):
     source.write_text(body.replace("### Fix", f"### Fix {extra}"), encoding="utf-8")
     problems = notes.check_bundle(folder)
     assert any("en.md line 2" in problem and expected in problem for problem in problems)
+
+
+def test_the_0910_notes_say_beside_the_claim_that_desk_undo_does_not_work_on_windows(notes):
+    """The published notes promised snapshot undo without the Windows exception (#1085)."""
+    folder = notes.bundle_dir("0.9.10")
+    files = [notes.spec_path("0.9.10"), *(folder / f"{code}.md" for code in notes.LANGUAGES[1:])]
+    for path in files:
+        lines = path.read_text(encoding="utf-8").splitlines()
+        claim = next(i for i, line in enumerate(lines) if "`ragon desk undo`" in line)
+        erratum = lines[claim + 1]
+        assert erratum.startswith("- **`ragon desk undo` ") and "Windows" in erratum, path.name

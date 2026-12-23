@@ -1216,6 +1216,26 @@ Show the cluster's certificates and how long they last.
 | `--renew` | (On the primary) issue or renew what is due. |
 | `--replace-primary` | (On the primary) revoke its certificate and make a new one, for a copied key. |
 
+#### `ragon-admin node door`
+
+Show the cluster's door: its name, port 443 and the old model port.
+
+| Option | Description |
+|---|---|
+| `--install` | (On the primary) open the door; asks for sudo once, and restarts one it finds. |
+| `--remove` | Close the door and free port 443; asks for sudo. |
+| `--close-model-port` | (On the primary) answer other machines at the door only, once every client uses it. |
+| `--name` | (On the primary) give the cluster this name, for example office, and open the door. |
+| `--yes` | Never wait for a password. |
+
+#### `ragon-admin node check`
+
+(On the primary) find the paired nodes, test those that are due, and show their state.
+
+| Option | Description |
+|---|---|
+| `--send-model` | Copy this primary's model to one node and start it there instead. |
+
 #### `ragon-admin node job-exec`
 
 (Run inside a job's systemd unit) carry out one job.
@@ -1804,6 +1824,44 @@ Launch Web Canvas UI interactive pair-programming pane.
 #### `ragon-admin web public`
 
 The page on the internet (specs/DREAMFERENCE_RAGON_PUBLIC_WEB.md §10).
+
+#### `ragon-admin web public setup`
+
+Set up the relay box's half of the page over your own SSH.
+
+| Option | Description |
+|---|---|
+| `--name` | The page's public name. |
+| `--box` | The box's DNS name (the one of `remote setup` by default) |
+| `--ssh` | The SSH destination that logs in on the box. |
+| `--no-box-log` | Keep no connection log on the box. |
+| `--yes` | Do not ask before starting. |
+
+#### `ragon-admin web public remove`
+
+Take the page's route off the relay box.
+
+| Option | Description |
+|---|---|
+| `--yes` | Do not ask before starting. |
+| `--box-gone` | The box no longer exists: forget its route here. |
+
+#### `ragon-admin web public enable`
+
+Put the page on the internet (asks for a typed confirmation first).
+
+| Option | Description |
+|---|---|
+| `--name` | The page's public name (the one of the route by default) |
+| `--staging` | Try it with the authority's staging service, whose certificates browsers refuse. |
+
+#### `ragon-admin web public disable`
+
+Turn the page off: stop its route and end every internet session.
+
+| Option | Description |
+|---|---|
+| `--forget` | Delete the page's certificate and key too. |
 
 #### `ragon-admin web public schedule-renewal`
 

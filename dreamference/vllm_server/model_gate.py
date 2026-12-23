@@ -15,18 +15,19 @@ import shutil
 import socket
 import subprocess
 import time
-import tomllib
 import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any, Final
 
+from dreamference import toml_reader
 from dreamference.config.container_log_options import ContainerLogOptions
 from dreamference.config.host_mount_sources import HostMountSources
-from dreamference.config.ports import ENGINE_PORT_OFFSET
+from dreamference.config.ports import ENGINE_PORT_OFFSET, NODE_LINK_PORT_OFFSET
 from dreamference.vllm_server.adapter_serving import AdapterServing
 from dreamference.vllm_server.model_gate_exec_registry import FEATURE_FILE
+from dreamference.vllm_server.model_gate_nodes import PACKAGE_DIR
 from dreamference.vllm_server.model_gate_pdf import LIBRARY_NAME
 from dreamference.vllm_server.model_gate_service import (
     NODE_FILE,
@@ -43,6 +44,7 @@ from dreamference.vllm_server.model_gate_tls import ModelGateTls
 # Where the gate's state lives on the host; mounted read-only into its container.
 GATE_DIR: Final[Path] = Path("~/.local/state/dreamference/model-gate").expanduser()
 CONTAINER_STATE_DIR: Final[str] = "/ragon-gate"
+CONTAINER_CLUSTER_DIR: Final[str] = "/ragon-cluster-tls"
 # The desktop installers the primary's operator staged: named by this variable for `server start`,
 # and read by the service from its own copy of it, which names the mount.
 DESKTOP_DISTRIBUTION_ENV: Final[str] = "RAGON_DESKTOP_DISTRIBUTION"
@@ -57,6 +59,8 @@ GUARD_SOURCE: Final[Path] = Path(__file__).with_name("model_gate_guard.py")
 # The node's certificate and the port that serves TLS beside plain HTTP (AUTH §6), copied too.
 TLS_SOURCE: Final[Path] = Path(__file__).with_name("model_gate_tls.py")
 LISTENER_SOURCE: Final[Path] = Path(__file__).with_name("model_gate_listener.py")
+# The primary's door in front of the gate (FRONTDOOR R9), copied beside it too.
+DOOR_SOURCE: Final[Path] = Path(__file__).with_name("model_gate_door.py")
 # The credential check (§10 of the auth spec), copied beside it too.
 AUTH_SOURCE: Final[Path] = Path(__file__).with_name("model_gate_auth.py")
 AUTH_FILE: Final[str] = "auth.json"
@@ -86,7 +90,29 @@ EXEC_REGISTRY_SOURCES: Final[tuple[Path, ...]] = tuple(
 )
 # Cloud tasks as node jobs (§7.5 of the remote-sessions spec), copied too.
 CLOUD_SOURCE: Final[Path] = Path(__file__).with_name("model_gate_cloud.py")
+# The node's report to its primary (FRONTDOOR R66), with the link's TLS and the load it reports.
+REPORT_SOURCES: Final[tuple[Path, ...]] = (
+    Path(__file__).with_name("model_gate_report.py"),
+    Path(__file__).with_name("model_gate_nodes.py"),
+    Path(__file__).parents[1] / "node" / "cluster_tls.py",
+    Path(__file__).parents[1] / "node" / "group_endpoint" / "load.py",
+)
+# The FrontDoor (`model_gate_nodes.py`). It keeps its package names in the container, below a folder
+# that is no import path until there are nodes. The packages' own `__init__.py` need the whole of
+# Ragon, so empty ones take their place.
+FRONT_DOOR_SOURCES: Final[tuple[Path, ...]] = (
+    Path(__file__).parents[1] / "node" / "cluster_tls.py",
+    *sorted((Path(__file__).parents[1] / "node" / "group_endpoint").glob("*.py")),
+)
+# What this start serves, for the report (`model_gate_report.SERVED_FILE`).
+SERVED_FILE: Final[str] = "served.json"
 
+# The gate's spans and their way to the writer (`[features] telemetry`), copied too.
+TELEMETRY_SOURCES: Final[tuple[Path, ...]] = (
+    Path(__file__).with_name("model_gate_trace.py"),
+    Path(__file__).parents[1] / "config" / "telemetry_producer.py",
+)
+CONTAINER_TELEMETRY_DIR: Final[str] = "/ragon-telemetry"
 # Claude's Messages API (`[features] claude_api`), the PDF reader it starts and the OpenAI routes'
 # gaps (`[features] openai_api_gaps`), copied too.
 CLAUDE_SOURCES: Final[tuple[Path, ...]] = tuple(
@@ -105,6 +131,10 @@ PDFIUM_NAMES: Final[tuple[str, ...]] = ("libpdfium.so", "libpdfium.dylib", "pdfi
 
 ENGINE_BIND_ADDRESS: Final[str] = "127.0.0.1"
 PUBLIC_BIND_ADDRESS: Final[str] = "0.0.0.0"
+
+# The setting (`node-advertise.json`) that closes the model port to the network. Only
+# `ClusterDoorSetup.close_model_port` writes it.
+LOCAL_ONLY_SETTING: Final[str] = "model_port_local"
 
 GATE_MEMORY: Final[str] = "256m"
 GATE_CPUS: Final[str] = "2"
@@ -170,6 +200,22 @@ class ModelGate:
         )
 
     @classmethod
+    def link_port(cls, port: int) -> int:
+        """The port on which a paired node answers its primary, over mutual TLS only.
+
+        Args:
+            port: The model server's public port on that node.
+
+        Returns:
+            int: The link's port.
+        """
+        return (
+            port + NODE_LINK_PORT_OFFSET
+            if port + NODE_LINK_PORT_OFFSET <= MAX_PORT
+            else port - NODE_LINK_PORT_OFFSET
+        )
+
+    @classmethod
     def container_name(cls, port: int) -> str:
         """The name of the gate's container.
 
@@ -195,6 +241,8 @@ class ModelGate:
         Returns:
             List[str]: The command.
         """
+        from dreamference.node.cluster_tls import ClusterTls
+
         return [
             "docker",
             "run",
@@ -220,21 +268,42 @@ class ModelGate:
             "PYTHONDONTWRITEBYTECODE=1",
             "-v",
             f"{GATE_DIR}:{CONTAINER_STATE_DIR}:ro",
+            # The folder, not its files: a pairing and a renewal replace them while the gate runs.
+            "-v",
+            f"{ClusterTls.directory()}:{CONTAINER_CLUSTER_DIR}:ro",
             *AdapterServing.gate_mounts(),
             *cls.runtime_mounts(),
             *cls.cloud_mounts(),
             *cls.desktop_mounts(),
+            *cls.telemetry_mounts(),
             "--entrypoint",
             "python3",
             docker_image,
             f"{CONTAINER_STATE_DIR}/{SERVICE_COPY}",
             "--listen",
-            f"{PUBLIC_BIND_ADDRESS}:{port}",
+            f"{cls.public_address()}:{port}",
             "--upstream",
             f"{ENGINE_BIND_ADDRESS}:{cls.engine_port(port)}",
             "--state",
             CONTAINER_STATE_DIR,
+            *(["--local-only"] if cls.local_only() else []),
+            "--link",
+            f"{PUBLIC_BIND_ADDRESS}:{cls.link_port(port)}",
+            "--cluster-tls",
+            CONTAINER_CLUSTER_DIR,
         ]
+
+    @classmethod
+    def local_only(cls) -> bool:
+        """Whether the model port is closed to the network, because clients use the door (R14)."""
+        from dreamference.node.node_settings import NodeSettings
+
+        return NodeSettings.read_value(LOCAL_ONLY_SETTING) is True
+
+    @classmethod
+    def public_address(cls) -> str:
+        """The address the model port listens on: every interface, or loopback once it is closed."""
+        return ENGINE_BIND_ADDRESS if cls.local_only() else PUBLIC_BIND_ADDRESS
 
     @classmethod
     def runtime_mounts(cls) -> list[str]:
@@ -309,6 +378,35 @@ class ModelGate:
         ]
 
     @classmethod
+    def telemetry_mounts(cls) -> list[str]:
+        """The telemetry writer's directory, read-only, while `[features] telemetry` is on.
+
+        The gate needs the socket in it, which a restarted writer makes anew, so a mount of the
+        socket alone would go stale. An empty folder covers the stored traces.
+
+        Returns:
+            list[str]: Volume and environment flags, or empty while telemetry is off.
+        """
+        from dreamference.config.setup_logging import telemetry_dir, telemetry_enabled
+
+        if not telemetry_enabled():
+            return []
+        host_dir = telemetry_dir()
+        try:
+            for folder in (host_dir, host_dir / "traces"):
+                folder.mkdir(parents=True, mode=PRIVATE_DIR_MODE, exist_ok=True)
+                if folder.is_symlink() or not folder.is_dir():
+                    return []
+        except OSError:
+            return []
+        mounted = f"{CONTAINER_TELEMETRY_DIR}/traces"
+        return [
+            *("-v", f"{host_dir}:{CONTAINER_TELEMETRY_DIR}:ro"),
+            *("--tmpfs", f"{mounted}:ro,size=4k"),
+            *("-e", f"RAGON_TELEMETRY_DIR={CONTAINER_TELEMETRY_DIR}"),
+        ]
+
+    @classmethod
     def start(cls, port: int, docker_image: str) -> bool:
         """Replaces the gate's container.
 
@@ -330,6 +428,7 @@ class ModelGate:
             GUARD_SOURCE,
             TLS_SOURCE,
             LISTENER_SOURCE,
+            DOOR_SOURCE,
             AUTH_SOURCE,
             COMPAT_SOURCE,
             PLACEMENT_SOURCE,
@@ -339,8 +438,11 @@ class ModelGate:
             CLOUD_SOURCE,
             *EXEC_REGISTRY_SOURCES,
             *CLAUDE_SOURCES,
+            *REPORT_SOURCES,
+            *TELEMETRY_SOURCES,
         ):
             shutil.copyfile(source, GATE_DIR / source.name)
+        cls.copy_front_door()
         cls.copy_pdf_library()
         cls.stage_tls()
         cls.write_node_info()
@@ -366,6 +468,7 @@ class ModelGate:
             if cls.probe(f"http://127.0.0.1:{port}", timeout=1.0) is not None:
                 cls.start_accounts()
                 cls.start_app_server(port)
+                cls.follow_nodes()
                 return True
             cls.sleep(0.25)
         logs = subprocess.run(
@@ -744,6 +847,13 @@ class ModelGate:
             **({"openai_api_gaps": True} if NodeSettings.openai_api_gaps() else {}),
         }
 
+    @staticmethod
+    def follow_nodes() -> None:
+        """Has the nodes of a primary looked at, also when they were paired before this release."""
+        from dreamference.node.node_pool_check import NodePoolCheck
+
+        NodePoolCheck.follow_nodes()
+
     @classmethod
     def write_node_info(cls) -> None:
         """Writes `node_info()` beside the gate's state, where the gate reads it per request."""
@@ -753,15 +863,41 @@ class ModelGate:
         staging.replace(target)
 
     @classmethod
+    def write_served(cls, model: str, revision: str | None) -> None:
+        """Writes what this start serves, which the node reports to its primary.
+
+        Args:
+            model: The model's repository, or its folder.
+            revision: The pinned revision; None when the recipe pins none.
+        """
+        from dreamference import __version__
+
+        GATE_DIR.mkdir(parents=True, exist_ok=True)
+        build = f"{model}@{revision}" if revision else model
+        cls._write(GATE_DIR / SERVED_FILE, {"version": __version__, "build": build})
+
+    @classmethod
     def write_remote_session_features(cls) -> None:
         """Stage only the primary's switch, without exposing its launcher config to the gate."""
         home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".ragon")
         enabled = False
         with contextlib.suppress(OSError, ValueError):
-            data = tomllib.loads((home / "config.toml").read_text(encoding="utf-8"))
+            data = toml_reader.loads((home / "config.toml").read_text(encoding="utf-8"))
             features = data.get("features")
             enabled = isinstance(features, dict) and features.get("remote_sessions") is True
         cls._write(GATE_DIR / FEATURE_FILE, {"remote_sessions": enabled})
+
+    @staticmethod
+    def copy_front_door() -> None:
+        """Copies the modules that forward requests to nodes, each at its place in its package."""
+        package = Path(__file__).parents[1]
+        target = GATE_DIR / PACKAGE_DIR / package.name
+        for source in FRONT_DOOR_SOURCES:
+            copy = target / source.relative_to(package)
+            copy.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, copy)
+        for folder in (target, target / "node"):
+            (folder / "__init__.py").write_text("", encoding="utf-8")
 
     @classmethod
     def copy_pdf_library(cls) -> None:

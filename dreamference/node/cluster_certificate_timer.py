@@ -5,7 +5,7 @@ before its end, and a run that leaves one within 30 days of its end fails, which
 unit.
 """
 
-from typing import Final
+from typing import ClassVar, Final
 
 from dreamference.config.unit_log_directives import UnitLogDirectives
 from dreamference.node.node_monitor_service import NodeMonitorService
@@ -19,6 +19,8 @@ HEADER: Final[str] = "# Written by `ragon-admin node certificates` (FRONTDOOR R3
 
 class ClusterCertificateTimer:
     """Writes and starts the three user units."""
+
+    timer: ClassVar[str] = TIMER_UNIT
 
     @classmethod
     def units(cls) -> dict[str, str]:
@@ -56,7 +58,7 @@ class ClusterCertificateTimer:
         try:
             if all(path.is_file() and path.read_bytes() == text for path, text in texts.items()):
                 return all(
-                    NodeMonitorService.systemctl(state, TIMER_UNIT).returncode == 0
+                    NodeMonitorService.systemctl(state, cls.timer).returncode == 0
                     for state in ("is-enabled", "is-active")
                 ) or (cls._start())
             folder.mkdir(parents=True, exist_ok=True)
@@ -76,9 +78,9 @@ class ClusterCertificateTimer:
             bool: Whether there was one and it is gone.
         """
         folder = NodeMonitorService.unit_dir()
-        if not (folder / TIMER_UNIT).is_file():
+        if not (folder / cls.timer).is_file():
             return False
-        if NodeMonitorService.systemctl("disable", "--now", TIMER_UNIT).returncode != 0:
+        if NodeMonitorService.systemctl("disable", "--now", cls.timer).returncode != 0:
             return False
         try:
             for name in cls.units():
@@ -88,9 +90,9 @@ class ClusterCertificateTimer:
         NodeMonitorService.systemctl("daemon-reload")
         return True
 
-    @staticmethod
-    def _start() -> bool:
+    @classmethod
+    def _start(cls) -> bool:
         return (
             NodeMonitorService.systemctl("daemon-reload").returncode == 0
-            and NodeMonitorService.systemctl("enable", "--now", TIMER_UNIT).returncode == 0
+            and NodeMonitorService.systemctl("enable", "--now", cls.timer).returncode == 0
         )

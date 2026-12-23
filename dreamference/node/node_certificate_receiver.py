@@ -3,7 +3,9 @@
 The key never leaves the node. Its primary reads a certificate request over the pairing's SSH key
 (`certificate-read`) and sends back the certificate and the trust (`certificate-install`). More
 than one machine may hold a pairing key of this node, so the installing request must be signed
-with the Admin key of the one primary this node follows, pinned when they were paired.
+with the Admin key of the one primary this node follows, pinned when they were paired. The same
+request with nothing in it lets the node go: the certificate is deleted, and the node's port for
+its primary (model_gate_report.py) closes.
 """
 
 import hashlib
@@ -141,12 +143,16 @@ class NodeCertificateReceiver:
 
         Args:
             certificate: The signed certificate (PEM), or empty to keep the one in use.
-            trust: The authority's certificate and its revocation list (PEM).
+            trust: The authority's certificate and its revocation list (PEM). Empty, without a
+                certificate, when the primary detaches this node.
 
         Raises:
             ClusterTlsError: When they do not belong together or to this node.
             OSError: When a file cannot be written.
         """
+        if not certificate and not trust:
+            cls.remove()
+            return
         folder = ClusterTls.directory()
         node_id = NodeIdentity.read()
         if not node_id:
@@ -163,6 +169,16 @@ class NodeCertificateReceiver:
         ClusterTls.write(folder / TRUST_FILE, trust.encode("ascii"))
         if certificate:
             (folder / PENDING_KEY).unlink(missing_ok=True)
+
+    @staticmethod
+    def remove() -> None:
+        """Deletes this node's certificate and keys.
+
+        The folder stays, because the gate's container has it mounted. The trust stays too: it is
+        no secret, and its revocation list may not be replaced by an older one at the next pairing.
+        """
+        for name in (NODE_FILE, PENDING_KEY):
+            (ClusterTls.directory() / name).unlink(missing_ok=True)
 
     @classmethod
     def _refuse_older(cls, trust: str) -> None:
@@ -210,7 +226,10 @@ class NodeCertificateReceiver:
         try:
             primary, pem = NodeAdminRuntime.read_pin(NodeAdminHop.primary_key_path())
         except (OSError, ValueError) as error:
-            raise ClusterTlsError("this node follows no primary") from error
+            raise ClusterTlsError(
+                "this node follows no primary: add the node again on the primary "
+                "with `ragon-admin node add`"
+            ) from error
         claims = NodeAdminHop.hop_claims(token, pem) or {}
         expires = claims.get("exp")
         if (

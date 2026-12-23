@@ -170,6 +170,24 @@ fn linux_restarts_always_and_keeps_its_memory() {
 }
 
 #[test]
+fn linux_service_logs_follow_the_system_unit_policy() {
+    let machine = installed(Platform::Linux);
+    let unit = machine.text(SYSTEMD_UNIT);
+    let (_, service) = unit.split_once("[Service]\n").unwrap();
+    let (service, _) = service.split_once("\n[Install]").unwrap();
+    for line in [
+        "SyslogIdentifier=ragon-primary-watchdog",
+        "EnvironmentFile=-/etc/dreamference/log.env",
+        "LogExtraFields=RAGON_COMPONENT=primary-watchdog",
+        "LogRateLimitIntervalSec=30s",
+        "LogRateLimitBurst=20000",
+        "LimitCORE=0",
+    ] {
+        has_line(service, line);
+    }
+}
+
+#[test]
 fn macos_keeps_the_daemon_alive_and_keeps_its_memory() {
     let machine = installed(Platform::MacOs);
     let plist = machine.text("ai.dreamference.ragon-primary-watchdog.plist");

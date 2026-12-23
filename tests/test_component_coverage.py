@@ -2,6 +2,7 @@
 
 import json
 import runpy
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -368,6 +369,34 @@ def test_rust_cli_rejects_bad_reports_without_partial_output(tmp_path, replaceme
     assert message in result.stderr
 
 
+def test_rust_shared_test_code_outside_src_is_not_counted(tmp_path):
+    """`#[path = "../test_home.rs"]` is recorded as `src/../test_home.rs`, outside `src/`."""
+    write_rust_reports(tmp_path, "ragon-rs")
+    (tmp_path / "ragon-airgapped.json").write_text(
+        llvm_report("ragon-rs/airgapped/src/lib.rs", "ragon-rs/airgapped/src/../test_home.rs")
+    )
+    output = subprocess.check_output([*TABLE, "--rust-json", tmp_path], text=True).splitlines()
+    assert "rust:ragon-airgapped\t1\t6/10 (60.0%)\t5/8 (62.5%)\tunknown" in output
+
+
+def test_the_recorded_rust_run_shows_every_recorded_crate(tmp_path):
+    """`tests/coverage/rust/`: a `cargo llvm-cov` run of every crate's own tests.
+
+    A crate added after the recording gets a stand-in here, so adding one needs no new recording.
+    """
+    recorded = ROOT / "tests/coverage/rust"
+    write_rust_reports(tmp_path, "ragon-rs")
+    shutil.copytree(recorded, tmp_path, dirs_exist_ok=True)
+    output = subprocess.check_output([*TABLE, "--rust-json", tmp_path], text=True).splitlines()
+    rows = {line.split("\t")[0]: line.split("\t")[1:4] for line in output}
+    names = [report.stem for report in recorded.glob("*.json")]
+    assert len(names) >= 33
+    for name in names:
+        files, lines, regions = rows[f"rust:{name}"]
+        assert int(files) > 0
+        assert "%" in lines and "%" in regions, name
+
+
 def test_rust_only_table_and_json_with_windows_source_root(tmp_path):
     source_root = r"C:\work\ragon-rs"
     measured = write_rust_reports(tmp_path, source_root)
@@ -437,6 +466,22 @@ def test_recorded_mutation_scores_are_per_component():
         "sample": 4,
         "score": 0.75,
     }
+
+
+def test_the_recorded_mutation_runs_score_each_security_component():
+    """`tests/coverage/mutation_security.json`: real runs, unlike the synthetic sample."""
+    recorded = ROOT / "tests/coverage/mutation_security.json"
+    output = subprocess.check_output([*TABLE, "--mutation-json", recorded, "--json"], text=True)
+    rows = {row["id"]: row["mutation"] for row in json.loads(output)["components"]}
+    for name, scope in (
+        ("py:sandbox", "full"),
+        ("rust:ragon-airgapped", "full"),
+        ("rust:ragon-launcher:update", "sample"),
+        ("ts:desktop-ui:signin", "full"),
+    ):
+        assert rows[name]["scope"] == scope
+        assert rows[name]["killed"] > 0
+        assert 0 < rows[name]["score"] < 1, name
 
 
 def test_mutation_only_distinguishes_empty_from_missing(tmp_path):

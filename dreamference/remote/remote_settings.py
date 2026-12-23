@@ -104,6 +104,8 @@ RELAY_PORT: Final[int] = 33080
 STUN_PORT: Final[int] = 3478
 # The unprivileged account on the box that may do nothing but hold the tunnel's listener.
 BOX_TUNNEL_USER: Final[str] = "ragon-tunnel"
+# The key line sshd reads while the box has the public page's route.
+BOX_PUBLIC_KEYS: Final[str] = "/etc/ssh/ragon-public-authorized_keys"
 BOX_RELAY_DIR: Final[str] = "/opt/ragon-relay"
 
 # On the node's LAN, while `ragon-admin remote code` waits for one client.

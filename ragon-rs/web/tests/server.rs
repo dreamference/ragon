@@ -594,10 +594,15 @@ async fn the_automations_routes_answer_503_then_reach_the_installed_handler() {
     assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["after"], "12+3", "{body}");
 }
 
+/// Tests that set the air-gap level in the environment take this first: the level is the process's,
+/// and two of them setting it at once would read each other's.
+static AIRGAP_ENV: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// Files back to a phone: the thread's changed files are listed and one is given, only from its
 /// folder, and never at a user-level `/airgapped on`.
 #[tokio::test]
 async fn a_threads_files_are_listed_and_given_and_never_at_air_gap_on() {
+    let _env = AIRGAP_ENV.lock().await;
     let scratch = scratch("files");
     let server = Server::new(config(&scratch.dir, 3100, Vec::new())).unwrap();
     let cookie = sign_in(&server).await;
@@ -620,6 +625,188 @@ async fn a_threads_files_are_listed_and_given_and_never_at_air_gap_on() {
     let (status, _, body) = call(&server, get("/api/ask/file?thread=thr-1&name=report.md")).await;
     unsafe { std::env::remove_var(ragon_airgapped::ENV_VAR) };
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+}
+
+/// Desk work from a phone (DW6): a recorded desk thread's folder is the chosen one and its files go
+/// back through DW2's check only; the thread stops being served when the choice changes or goes, and
+/// at an air gap. A phone's upload never lands in it.
+#[tokio::test]
+#[cfg_attr(not(unix), ignore = "its link is a Unix symbolic link")]
+async fn a_desk_threads_files_come_only_from_the_chosen_folder_by_the_send_check() {
+    let _env = AIRGAP_ENV.lock().await;
+    let scratch = scratch("desk");
+    let server = Server::new(config(&scratch.dir, 3100, Vec::new())).unwrap();
+    let cookie = sign_in(&server).await;
+    let desk = scratch.dir.join("desk");
+    let other = scratch.dir.join("other");
+    let outside = scratch.dir.join("outside.txt");
+    for folder in [&desk, &other] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    let (desk, other) = (desk.canonicalize().unwrap(), other.canonicalize().unwrap());
+    std::fs::write(desk.join("report.docx"), "DOCX").unwrap();
+    std::fs::write(desk.join(".hidden"), "h").unwrap();
+    std::fs::write(&outside, "secret").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&outside, desk.join("link.txt")).unwrap();
+    let config_file = server.config.user_config.clone().unwrap();
+    std::fs::create_dir_all(config_file.parent().unwrap()).unwrap();
+    let choose = |folder: Option<&Path>| {
+        // A TOML literal string: no escapes to get wrong in a path.
+        let text = folder.map(|f| format!("[features]\ndesk_work = true\n[chat]\ndesk_folder = '{}'\n", f.display())).unwrap_or_default();
+        std::fs::write(&config_file, text).unwrap();
+    };
+    choose(Some(&desk));
+    ragon_web_server::desk_phone::record_thread(&server.config.codex_home, "dsk-1", &desk).unwrap();
+    let get = |uri: &str| request("GET", uri).header(header::COOKIE, &cookie).body(Body::empty()).unwrap();
+    let (status, _, body) = call(&server, get("/api/ask/files?thread=dsk-1&since=0")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let names: Vec<String> = serde_json::from_str::<Value>(&body).unwrap()["files"].as_array().unwrap().iter().map(|f| f["name"].as_str().unwrap().to_string()).collect();
+    assert_eq!(names, ["report.docx"], "no hidden file, no link");
+    let (status, _, body) = call(&server, get("/api/ask/file?thread=dsk-1&name=report.docx")).await;
+    assert_eq!((status, body.as_str()), (StatusCode::OK, "DOCX"));
+    for name in [".hidden", "link.txt", "../outside.txt", "sub%2Fx", "%2Fetc%2Fpasswd", "missing.docx"] {
+        assert_eq!(call(&server, get(&format!("/api/ask/file?thread=dsk-1&name={name}"))).await.0, StatusCode::NOT_FOUND, "{name}");
+    }
+    assert_eq!(call(&server, get("/api/ask/file?thread=dsk-2&name=report.docx")).await.0, StatusCode::NOT_FOUND, "another thread");
+    // A phone's attachment is never written into the user's folder.
+    let upload = request("POST", "/api/upload?thread=dsk-1&name=a.txt&kind=file").header(header::ORIGIN, ORIGIN).header(header::COOKIE, &cookie).body(Body::from("x")).unwrap();
+    assert_eq!(call(&server, upload).await.0, StatusCode::NOT_FOUND);
+    assert!(!desk.join("a.txt").exists());
+    assert_eq!(call(&server, get("/api/ask/files?thread=dsk-2&since=0")).await.0, StatusCode::NOT_FOUND);
+    // Another folder chosen since, or none: the thread is served no more.
+    choose(Some(&other));
+    assert_eq!(call(&server, get("/api/ask/file?thread=dsk-1&name=report.docx")).await.0, StatusCode::NOT_FOUND);
+    choose(None);
+    assert_eq!(call(&server, get("/api/ask/files?thread=dsk-1&since=0")).await.0, StatusCode::NOT_FOUND);
+    choose(Some(&desk));
+    assert_eq!(call(&server, get("/api/ask/file?thread=dsk-1&name=report.docx")).await.0, StatusCode::OK);
+    std::fs::write(desk.join("dreamference.toml"), "ragon_airgapped = \"on\"").unwrap();
+    let listed = call(&server, get("/api/ask/files?thread=dsk-1&since=0")).await.0;
+    let given = call(&server, get("/api/ask/file?thread=dsk-1&name=report.docx")).await.0;
+    assert_eq!((listed, given), (StatusCode::FORBIDDEN, StatusCode::FORBIDDEN));
+}
+
+/// Desk work from a phone, across the relay (DW6): a paired bridge's `thread/start` with the desk
+/// prompt reaches the app-server in the folder the user chose and nowhere else, whatever it sent;
+/// the thread's files are served only once the server has named the thread; a resume stays in the
+/// folder; with nothing chosen, or from the owner's own page, the start never leaves.
+#[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(not(unix), ignore = "its stand-in programs are /bin/sh scripts")]
+async fn a_bridges_desk_thread_starts_in_the_chosen_folder_and_is_served_once_named() {
+    let _env = AIRGAP_ENV.lock().await;
+    let scratch = scratch("desk-relay");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let config = config(&scratch.dir, port, Vec::new());
+    let mut app_server = fake_app_server(&config.socket).await;
+    let server = Server::new(config).unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let serving = tokio::spawn(server::serve(server.clone(), vec![listener], async move {
+        let _ = stopped.await;
+    }));
+    let desk = scratch.dir.join("desk");
+    std::fs::create_dir_all(&desk).unwrap();
+    let desk = desk.canonicalize().unwrap();
+    std::fs::write(desk.join("report.docx"), "DOCX").unwrap();
+    let config_file = server.config.user_config.clone().unwrap();
+    std::fs::create_dir_all(config_file.parent().unwrap()).unwrap();
+
+    let connect = |cookie: String| async move {
+        let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let mut upgrade = format!("ws://127.0.0.1:{port}/ws").into_client_request_with_origin(port);
+        upgrade.headers_mut().insert(header::COOKIE, cookie.parse().unwrap());
+        let (websocket, _) = tokio_tungstenite::client_async(upgrade, tcp).await.unwrap();
+        let (sink, stream) = websocket.split();
+        let mut browser = Browser { sink, stream, next: 0 };
+        let started = browser.call(json!({ "type": "work/start" })).await;
+        assert!(started.get("error").is_none(), "{started}");
+        browser
+    };
+    let (_, token) = auth::add_device(&server.config.state_dir, "signal-bridge").unwrap();
+    let mut bridge = connect(format!("{}={token}", auth::DEVICE_COOKIE)).await;
+    let owner_cookie = sign_in(&server).await;
+    let mut page = connect(owner_cookie.clone()).await;
+    let start = |id: u64| {
+        json!({ "type": "work/send", "message": { "id": id, "method": "thread/start", "params": {
+            "prompt": "desk-work", "cwd": "/etc", "sandbox": "danger-full-access", "approvalPolicy": "never", "baseInstructions": "its own" } } })
+    };
+
+    // Disabled by default, even with a folder configured.
+    std::fs::write(&config_file, format!("[chat]\ndesk_folder = '{}'\n", desk.display())).unwrap();
+    let none = bridge.call(start(1)).await;
+    assert!(none["error"].as_str().is_some_and(|e| e.contains("Desk work from the phone is off")), "{none}");
+    // Chosen, but asked by the owner's own page: refused too.
+    std::fs::write(&config_file, format!("[features]\ndesk_work = true\n[chat]\ndesk_folder = '{}'\n", desk.display())).unwrap();
+    let from_page = page.call(start(2)).await;
+    assert!(from_page["error"].as_str().is_some_and(|e| e.contains("phone bridge")), "{from_page}");
+    assert!(tokio::time::timeout(Duration::from_millis(300), app_server.recv()).await.is_err(), "neither start reached the app-server");
+
+    // From the bridge: the chosen folder, the pinned sandbox and approvals, the Work prompt's text.
+    let seal = desk.join("dreamference.toml");
+    std::fs::write(&seal, "ragon_airgapped = \"on\"").unwrap();
+    assert!(bridge.call(start(20)).await["error"].as_str().unwrap().contains("airgapped"));
+    assert!(tokio::time::timeout(Duration::from_millis(100), app_server.recv()).await.is_err());
+    std::fs::remove_file(&seal).unwrap();
+    let sent = bridge.call(start(3)).await;
+    assert_eq!(sent["result"], Value::Null, "{sent}");
+    let (frame, reply) = next_frame(&mut app_server).await;
+    let params = &frame["params"];
+    assert_eq!(params["cwd"], json!(desk.to_string_lossy()));
+    assert_eq!((params["sandbox"].as_str(), params["approvalPolicy"].as_str()), (Some("workspace-write"), Some("on-request")));
+    assert!(params["baseInstructions"].as_str().unwrap().starts_with("COMPOSED:chat-work:"), "{params}");
+    assert!(params.get("prompt").is_none());
+    // Not served before the server names the thread; served after.
+    let get = |uri: &str| Request::builder().uri(uri).header(header::HOST, format!("127.0.0.1:{port}")).header(header::COOKIE, &owner_cookie).body(Body::empty()).unwrap();
+    assert_eq!(call(&server, get("/api/ask/file?thread=dsk-live&name=report.docx")).await.0, StatusCode::NOT_FOUND);
+    reply.send(json!({ "id": 3, "result": { "thread": { "id": "dsk-live" } } })).unwrap();
+    assert_eq!(bridge.message().await["result"]["thread"]["id"], "dsk-live");
+    let (status, _, body) = call(&server, get("/api/ask/file?thread=dsk-live&name=report.docx")).await;
+    assert_eq!((status, body.as_str()), (StatusCode::OK, "DOCX"));
+    // A resume stays in the folder, whatever the bridge asks.
+    bridge.call(json!({ "type": "work/send", "message": { "id": 4, "method": "thread/resume", "params": { "threadId": "dsk-live", "cwd": "/etc" } } })).await;
+    let (frame, _) = next_frame(&mut app_server).await;
+    assert_eq!(frame["params"]["cwd"], json!(desk.to_string_lossy()));
+    // A thread nobody recorded is not a bridge's to resume.
+    let other = bridge.call(json!({ "type": "work/send", "message": { "id": 5, "method": "thread/resume", "params": { "threadId": "dsk-other", "cwd": "/etc" } } })).await;
+    assert!(other.get("error").is_some(), "{other}");
+    let fork = json!({"type":"work/send","message":{"id":6,"method":"thread/fork","params":{"threadId":"dsk-live"}}});
+    let answer = page.call(fork).await;
+    assert!(answer.get("error").is_none(), "{answer}");
+    let (frame, reply) = next_frame(&mut app_server).await;
+    assert_eq!(frame["params"]["cwd"], json!(desk.to_string_lossy()));
+    reply.send(json!({"id":6,"result":{"thread":{"id":"dsk-child"}}})).unwrap();
+    assert_eq!(page.message().await["result"]["thread"]["id"], "dsk-child");
+    let resume = json!({"type":"work/send","message":{"id":7,"method":"thread/resume","params":{"threadId":"dsk-child"}}});
+    assert!(bridge.call(resume).await.get("error").is_none());
+    let (frame, _) = next_frame(&mut app_server).await;
+    assert_eq!(frame["params"]["cwd"], json!(desk.to_string_lossy()));
+
+    std::fs::write(&seal, "ragon_airgapped = \"on\"").unwrap();
+    let (_, _, status) = call(&server, get("/api/airgapped?thread=dsk-live")).await;
+    assert_eq!(serde_json::from_str::<Value>(&status).unwrap()["level"], "on");
+    std::fs::remove_file(&seal).unwrap();
+    let other_folder = scratch.dir.join("replacement");
+    std::fs::create_dir(&other_folder).unwrap();
+    for config in [String::new(), format!("[features]\ndesk_work = true\n[chat]\ndesk_folder = '{}'\n", other_folder.display())] {
+        std::fs::write(&config_file, config).unwrap();
+        for method in ["turn/start","thread/resume","thread/fork"] {
+            let client = if method == "thread/fork" { &mut page } else { &mut bridge };
+            let refused = client.call(json!({"type":"work/send","message":{"id":8,"method":method,"params":{"threadId":"dsk-child"}}})).await;
+            assert!(refused.get("error").is_some(), "{method} {refused}");
+        }
+        assert!(tokio::time::timeout(Duration::from_millis(100), app_server.recv()).await.is_err());
+    }
+    std::fs::write(&config_file, format!("[features]\ndesk_work = true\n[chat]\ndesk_folder = '{}'\n", desk.display())).unwrap();
+    bridge.call(start(9)).await;
+    let (_, reply) = next_frame(&mut app_server).await;
+    let reg = server.config.codex_home.join("desk-phone/threads.json");
+    std::fs::write(reg, b"invalid").unwrap();
+    reply.send(json!({"id":9,"result":{"thread":{"id":"unrecorded"}}})).unwrap();
+    let denied = bridge.message().await;
+    assert!(denied.get("error").is_some() && denied.get("result").is_none(), "{denied}");
+    let _ = stop.send(());
+    serving.await.unwrap().unwrap();
 }
 
 /// Night Shift from a phone: the repositories a task may go to (a checkout already queued in),
@@ -683,6 +870,11 @@ async fn fake_app_server(socket: &Path) -> tokio::sync::mpsc::UnboundedReceiver<
                 let (reply, mut replies) = tokio::sync::mpsc::unbounded_channel::<Value>();
                 tokio::spawn(async move {
                     while let Some(value) = replies.recv().await {
+                        // Null: the app-server goes away.
+                        if value.is_null() {
+                            let _ = sink.close().await;
+                            break;
+                        }
                         if sink.send(Message::Text(value.to_string().into())).await.is_err() {
                             break;
                         }
@@ -1351,7 +1543,13 @@ async fn a_device_narrowed_or_revoked_with_its_tab_open_is_held_to_it_on_the_nex
     let revoked = browser.call(turn(3)).await;
     assert!(revoked["error"].as_str().is_some_and(|e| e.contains("revoked")), "{revoked}");
     assert!(tokio::time::timeout(Duration::from_millis(500), app_server.recv()).await.is_err());
-    let closed = tokio::time::timeout(Duration::from_secs(10), browser.stream.next()).await.unwrap();
+    let mut closed = tokio::time::timeout(Duration::from_secs(10), browser.stream.next()).await.unwrap();
+    // The end of the tab's link to the app-server may be told before the close, and nothing else.
+    if let Some(Ok(Message::Text(text))) = &closed
+        && serde_json::from_str::<Value>(text.as_str()).unwrap() == json!({ "event": { "channel": "work://exit", "payload": null } })
+    {
+        closed = tokio::time::timeout(Duration::from_secs(10), browser.stream.next()).await.unwrap();
+    }
     assert!(!matches!(closed, Some(Ok(Message::Text(_)))), "{closed:?}");
 
     let _ = stop.send(());
@@ -2139,6 +2337,75 @@ async fn the_node_certificate_serves_https_beside_plain_http_on_one_port() {
     serving.await.unwrap().unwrap();
 }
 
+/// What the door's client `client` is answered for `request`, sent behind the door's first line.
+#[cfg(unix)]
+async fn through_the_door(socket: &Path, client: &str, request: &str) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut stream = tokio::net::UnixStream::connect(socket).await.unwrap();
+    let line = format!("RAGON-DOOR/1 {client} 51000 192.168.1.2 443 {}\r\n", "ab".repeat(32));
+    stream.write_all(format!("{line}{request}").as_bytes()).await.unwrap();
+    let mut answer = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(10), stream.read_to_end(&mut answer)).await.expect("the answer ends");
+    String::from_utf8_lossy(&answer).to_string()
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn the_doors_clients_get_the_page_as_the_machine_they_are() {
+    use ragon_web_server::door;
+    let scratch = scratch("door");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let server = Server::new(config(&scratch.dir, listener.local_addr().unwrap().port(), Vec::new())).unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let socket = folder.path().join("web.sock");
+    server.open_door(door::listen(&socket).unwrap(), folder.path(), &[]);
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let serving = tokio::spawn(server::serve(server.clone(), vec![listener], async move {
+        let _ = stopped.await;
+    }));
+
+    let get = |path: &str, host: &str, more: &str| format!("GET {path} HTTP/1.1\r\nHost: {host}\r\n{more}Connection: close\r\n\r\n");
+    let page = through_the_door(&socket, "192.168.1.9", &get("/signin", "ragon.local", "")).await;
+    assert!(page.starts_with("HTTP/1.1 200") && page.contains(">Sign in</h1>"), "{page}");
+    let other = through_the_door(&socket, "192.168.1.9", &get("/signin", "evil.example", "")).await;
+    assert!(other.starts_with("HTTP/1.1 421"), "{other}");
+
+    // The cluster gets another name while the page runs: a sign-in post, with its Origin, follows it.
+    let post = |host: &str| format!("POST /api/auth/login HTTP/1.1\r\nHost: {host}\r\nOrigin: https://{host}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    let settings = folder.path().join(".config/dreamference/node-advertise.json");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    for (name, now, before) in [("office", "office.local", "ragon.local"), ("ragon", "ragon.local", "office.local")] {
+        std::fs::write(&settings, json!({ "cluster_name": name }).to_string()).unwrap();
+        let page = through_the_door(&socket, "192.168.1.9", &get("/signin", now, "")).await;
+        assert!(page.starts_with("HTTP/1.1 200"), "{now}: {page}");
+        let sign_in = through_the_door(&socket, "192.168.1.9", &post(now)).await;
+        assert!(!sign_in.starts_with("HTTP/1.1 421") && !sign_in.starts_with("HTTP/1.1 403"), "{now}: {sign_in}");
+        let old = through_the_door(&socket, "192.168.1.9", &get("/signin", before, "")).await;
+        assert!(old.starts_with("HTTP/1.1 421"), "{before}: {old}");
+    }
+
+    // The desktop app's code works on this machine only: a client elsewhere is not taken for it.
+    for (client, status) in [("127.0.0.1", "HTTP/1.1 503"), ("192.168.1.9", "HTTP/1.1 401")] {
+        let code = auth::random_hex(16);
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        let expires = json!({ "expires": now + 60 }).to_string();
+        auth::write_private(&server.config.state_dir.join("app-logins").join(auth::sha256_hex(&code)), &expires).unwrap();
+        let answer = through_the_door(&socket, client, &get(&format!("/login?code={code}"), "ragon.local", &format!("{}: 1\r\n", auth::APP_HEADER))).await;
+        assert!(answer.starts_with(status), "{client}: {answer}");
+    }
+
+    // Without the door's line nothing is served.
+    let mut stream = tokio::net::UnixStream::connect(&socket).await.unwrap();
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    stream.write_all(get("/signin", "localhost", "").as_bytes()).await.unwrap();
+    let mut answer = Vec::new();
+    let _ = stream.read_to_end(&mut answer).await;
+    assert!(answer.is_empty());
+
+    let _ = stop.send(());
+    serving.await.unwrap().unwrap();
+}
+
 /// Whether a client that trusts only `root` completes a request to `name` on `port`.
 async fn answers_as(port: u16, name: &str, root: rustls::pki_types::CertificateDer<'static>) -> bool {
     let mut roots = rustls::RootCertStore::empty();
@@ -2543,4 +2810,160 @@ async fn a_signed_out_browser_gets_the_locked_page_and_each_sidecar_route_refuse
 
     let _ = stop.send(());
     let _ = serving.await;
+}
+
+const FOREIGN: &str = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01";
+
+/// A signed-in page on a server whose configuration has `[features] telemetry` as given, the
+/// stand-in app-server, and the folder of the telemetry writer.
+async fn traced_page(
+    scratch: &Scratch,
+    on: bool,
+) -> (Browser, tokio::sync::mpsc::UnboundedReceiver<(Value, tokio::sync::mpsc::UnboundedSender<Value>)>, PathBuf, Arc<Server>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let config = config(&scratch.dir, port, Vec::new());
+    std::fs::create_dir_all(&config.codex_home).unwrap();
+    std::fs::write(config.codex_home.join("config.toml"), format!("[features]\ntelemetry = {on}\n")).unwrap();
+    let app_server = fake_app_server(&config.socket).await;
+    let server = Server::new(config).unwrap();
+    let dir = scratch.dir.join("t");
+    server.telemetry.set_dir(dir.clone());
+    tokio::spawn(server::serve(server.clone(), vec![listener], std::future::pending()));
+    let page = traced_tab(&server).await;
+    (page, app_server, dir, server)
+}
+
+async fn traced_tab(server: &Arc<Server>) -> Browser {
+    let port = server.config.port;
+    let cookie = sign_in(server).await;
+    let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let mut upgrade = format!("ws://127.0.0.1:{port}/ws").into_client_request_with_origin(port);
+    upgrade.headers_mut().insert(header::COOKIE, cookie.parse().unwrap());
+    let (sink, stream) = tokio_tungstenite::client_async(upgrade, tcp).await.unwrap().0.split();
+    Browser { sink, stream, next: 0 }
+}
+
+/// The spans the real writer stored, once there are `n`.
+async fn stored_spans(dir: &Path, n: usize) -> Vec<Value> {
+    let mut found = Vec::new();
+    for _ in 0..250 {
+        found.clear();
+        for entry in std::fs::read_dir(dir.join("traces")).into_iter().flatten().flatten() {
+            if entry.path().extension().is_some_and(|e| e == "jsonl") {
+                let text = std::fs::read_to_string(entry.path()).unwrap();
+                found.extend(text.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()));
+            }
+        }
+        if found.len() >= n {
+            return found;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("the writer stored {found:?}, not {n} spans");
+}
+
+fn turn_request(id: u64, trace: Value) -> Value {
+    json!({ "id": id, "method": "turn/start", "trace": trace,
+        "params": { "threadId": "thr-1", "input": [{ "type": "text", "text": "grüß private-words" }] } })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(not(unix), ignore = "its stand-in programs are /bin/sh scripts")]
+async fn a_pages_turn_is_one_trace_of_the_web_service_whatever_trace_the_page_names() {
+    let scratch = scratch("trace-on");
+    let _writer = ragon_log::telemetry::Writer::start(true, &scratch.dir.join("t")).unwrap();
+    let (mut page, mut app_server, dir, server) = traced_page(&scratch, true).await;
+    let started = page.call(json!({ "type": "work/start" })).await;
+    assert_eq!(started["result"]["telemetry"], true, "{started}");
+
+    // Another account's trace, one that is none, and none at all: each turn gets a new one, and
+    // nothing else of the request changes.
+    let mut parents = Vec::new();
+    for (id, trace) in [(5, json!({ "traceparent": FOREIGN, "tracestate": "a=b" })), (6, json!({ "traceparent": "00-0-0-01" })), (7, json!("x")), (8, Value::Null)] {
+        page.call(json!({ "type": "work/send", "waited_ms": 1500, "message": turn_request(id, trace) })).await;
+        let (mut frame, reply) = next_frame(&mut app_server).await;
+        let trace = frame.as_object_mut().unwrap().remove("trace").unwrap();
+        let mut sent = turn_request(id, Value::Null);
+        sent.as_object_mut().unwrap().remove("trace");
+        assert_eq!(frame, sent);
+        assert_eq!(trace.as_object().unwrap().len(), 1, "{trace}");
+        let parent = ragon_log::telemetry::TraceContext::parse(trace["traceparent"].as_str().unwrap()).unwrap();
+        assert!(!FOREIGN.contains(&parent.trace_id()) && !FOREIGN.contains(&parent.span_id()));
+        parents.push(parent);
+        let answer = json!({ "id": id, "result": { "turn": { "id": format!("turn-{id}") } } });
+        let end = |status: &str| json!({ "method": "turn/completed", "params": { "threadId": "thr-1", "turn": { "id": format!("turn-{id}"), "status": status } } });
+        match id {
+            5 => { reply.send(answer).unwrap(); reply.send(end("completed")).unwrap(); }
+            // The end may overtake the answer.
+            6 => { reply.send(end("interrupted")).unwrap(); reply.send(answer).unwrap(); }
+            7 => reply.send(json!({ "id": id, "error": { "code": -32600, "message": "private-words" } })).unwrap(),
+            _ => reply.send(answer).unwrap(),
+        }
+        while page.message().await["id"] != id {}
+    }
+    // Any other request carries nothing.
+    page.call(json!({ "type": "work/send", "waited_ms": 3, "message": { "id": 9, "method": "thread/list", "params": {}, "trace": { "traceparent": FOREIGN } } })).await;
+    assert_eq!(next_frame(&mut app_server).await.0, json!({ "id": 9, "method": "thread/list", "params": {} }));
+    // The page leaves while turn 8 runs.
+    page.call(json!({ "type": "work/stop" })).await;
+
+    let spans = stored_spans(&dir, 8).await;
+    assert_eq!(spans.len(), 8, "{spans:?}");
+    let ends = [("ok", "ok", None), ("ok", "cancelled", None), ("error", "error", Some("invalid_request")), ("ok", "disconnected", None)];
+    for (parent, (turn_end, submit_end, kind)) in parents.iter().zip(ends) {
+        let of = |operation: &str| {
+            let found: Vec<&Value> = spans.iter().filter(|s| s["trace_id"] == parent.trace_id() && s["operation"] == operation).collect();
+            assert_eq!(found.len(), 1, "{operation} of {spans:?}");
+            found[0]
+        };
+        let (submit, turn) = (of("web.submit"), of("web.turn"));
+        assert_eq!(turn["span_id"], parent.span_id());
+        assert_eq!(turn["parent_span_id"], submit["span_id"]);
+        assert_eq!(submit.get("parent_span_id"), None);
+        assert_eq!((submit["component"].as_str(), turn["component"].as_str()), (Some("web"), Some("web")));
+        assert_eq!((turn["outcome"].as_str(), submit["outcome"].as_str()), (Some(turn_end), Some(submit_end)));
+        assert_eq!(submit.get("error_kind").and_then(Value::as_str), kind);
+        // From the page's send: what it waited is in the submit alone.
+        assert!(submit["duration_ns"].as_u64().unwrap() >= 1_500_000_000 && turn["duration_ns"].as_u64().unwrap() < 1_500_000_000, "{spans:?}");
+        assert_eq!(turn["ts"].as_u64().unwrap() - submit["ts"].as_u64().unwrap(), 1_500_000_000);
+        assert_eq!((submit["bytes"].as_u64(), submit["count"].as_u64()), (Some(20), Some(1)));
+    }
+    let ids: std::collections::HashSet<String> = parents.iter().map(|p| p.trace_id()).collect();
+    assert_eq!(ids.len(), 4);
+    assert!(!format!("{spans:?}").contains("private-words"));
+
+    // Another signed-in page has traces of its own, and a wait nobody can have had is not believed.
+    let mut other = traced_tab(&server).await;
+    other.call(json!({ "type": "work/start" })).await;
+    other.call(json!({ "type": "work/send", "waited_ms": 1e300, "traceparent": parents[0].header(), "message": turn_request(5, json!({ "traceparent": parents[0].header() })) })).await;
+    let (frame, reply) = next_frame(&mut app_server).await;
+    assert!(!frame["trace"]["traceparent"].as_str().unwrap().contains(&parents[0].trace_id()));
+    reply.send(json!({ "id": 5, "error": { "code": 1, "message": "no" } })).unwrap();
+    let spans = stored_spans(&dir, 10).await;
+    assert!(spans[8..].iter().all(|s| s["error_kind"] == "internal" && s["duration_ns"].as_u64().unwrap() < 60_000_000_000), "{spans:?}");
+
+    // The app-server goes away with a turn unanswered.
+    other.call(json!({ "type": "work/send", "message": turn_request(6, Value::Null) })).await;
+    next_frame(&mut app_server).await.1.send(Value::Null).unwrap();
+    let spans = stored_spans(&dir, 12).await;
+    assert!(spans[10..].iter().all(|s| s["outcome"] == "disconnected"), "{spans:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(not(unix), ignore = "its stand-in programs are /bin/sh scripts")]
+async fn with_telemetry_off_a_pages_turn_carries_no_trace_and_leaves_nothing() {
+    let scratch = scratch("trace-off");
+    let (mut page, mut app_server, dir, _server) = traced_page(&scratch, false).await;
+    let started = page.call(json!({ "type": "work/start" })).await;
+    assert_eq!(started["result"].get("telemetry"), None, "{started}");
+    page.call(json!({ "type": "work/send", "waited_ms": 5, "message": turn_request(5, json!({ "traceparent": FOREIGN })) })).await;
+    let (frame, reply) = next_frame(&mut app_server).await;
+    let mut sent = turn_request(5, Value::Null);
+    sent.as_object_mut().unwrap().remove("trace");
+    assert_eq!(frame, sent);
+    reply.send(json!({ "id": 5, "result": { "turn": { "id": "turn-5" } } })).unwrap();
+    assert_eq!(page.message().await["id"], 5);
+    page.call(json!({ "type": "work/stop" })).await;
+    assert!(!dir.exists());
 }

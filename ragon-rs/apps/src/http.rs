@@ -76,6 +76,10 @@ pub fn post(
     body: &[u8],
     timeout: Duration,
 ) -> Result<(u16, String), PostError> {
+    let encoded_meta = encode(meta);
+    if encoded_meta.len() > MAX_META_BYTES {
+        return Err(PostError::Before("the message text is too long to send in one request".into()));
+    }
     let target = addr
         .to_socket_addrs()
         .map_err(|error| PostError::Before(format!("bad address {addr}: {error}")))?
@@ -87,7 +91,7 @@ pub fn post(
     let mut request = format!(
         "POST {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nAccept: application/json\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nX-Ragon-Meta: {}\r\n",
         body.len(),
-        encode(meta)
+        encoded_meta
     );
     if let Some(secret) = secret {
         request.push_str(&format!("{AUTH_HEADER}: {secret}\r\n"));
@@ -97,6 +101,10 @@ pub fn post(
     stream.write_all(body).map_err(|error| PostError::Unknown(error.to_string()))?;
     post_response(stream)
 }
+
+/// The most the encoded description may take in its one header line: the service's HTTP server
+/// refuses a header line over 64 KiB, so a longer one is refused here, before anything is sent.
+pub const MAX_META_BYTES: usize = 60 * 1024;
 
 /// Like [`get`], for a file: the body stays bytes and at most [`MAX_DOWNLOAD_BYTES`] are read.
 pub fn download(addr: &str, path: &str, secret: Option<&str>, timeout: Duration) -> Result<Download, DownloadError> {

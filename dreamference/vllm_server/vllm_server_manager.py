@@ -815,11 +815,10 @@ class VLLMServerManager:
         # from Docker's networks).
         from dreamference.vllm_server.model_gate import (
             ENGINE_BIND_ADDRESS,
-            PUBLIC_BIND_ADDRESS,
             ModelGate,
         )
 
-        engine_host = ENGINE_BIND_ADDRESS if gate else PUBLIC_BIND_ADDRESS
+        engine_host = ENGINE_BIND_ADDRESS if gate else ModelGate.public_address()
         engine_port = ModelGate.engine_port(port) if gate else port
 
         recipe = get_model_launch_overrides(model, engine)
@@ -2553,6 +2552,10 @@ class VLLMServerManager:
             # unreachable, so the engine then serves the port itself, as before the gate.
             from dreamference.vllm_server.model_gate import ModelGate
 
+            if gate:
+                from dreamference.hardware import resolve_model_hf_repo
+
+                ModelGate.write_served(resolve_model_hf_repo(model), overrides.get("revision"))
             if gate and ModelGate.start(port, docker_image):
                 _say(
                     f"🚦 Model gate on port {port}; the engine listens behind it on "

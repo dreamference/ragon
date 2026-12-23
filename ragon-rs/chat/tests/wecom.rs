@@ -268,7 +268,7 @@ async fn rig_core(tag: &str, airgapped: bool, timing: Timing, cfg: WecomConfig, 
     tokio::spawn(async move {
         while let Some(command) = commands.recv().await {
             match command {
-                AgentCommand::Request { method, params, reply } => {
+                AgentCommand::Request { method, params, reply, .. } => {
                     log.lock().unwrap().push((method.clone(), params.clone()));
                     let _ = reply.send(script(&method, &params));
                 }

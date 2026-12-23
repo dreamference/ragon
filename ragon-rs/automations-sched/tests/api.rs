@@ -596,6 +596,148 @@ fn discard_keeps_a_staged_version_that_differs_from_the_file_on_disk() {
     }
 }
 
+// Give the child its own PATH so the stand-in cannot affect parallel tests.
+#[cfg(unix)]
+fn discard_with_git(test: &str, legacy: bool, path_prefix: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
+
+    let dir = tempfile::Builder::new()
+        .prefix(path_prefix)
+        .tempdir()
+        .unwrap();
+    let shim = dir.path().join("git");
+    let log = dir.path().join("git.log");
+    std::fs::write(
+        &shim,
+        r#"#!/bin/sh
+case " $* " in
+    *" worktree list --porcelain -z ")
+        echo nul >> "$RAGON_TEST_GIT_LOG"
+        if [ "$RAGON_TEST_LEGACY_GIT" = 1 ]; then
+            printf '%s\n' 'error: unknown switch z' >&2
+            exit 129
+        fi
+        # Generate the NUL form even if the Git running the fixture is old.
+        for arg do
+            shift
+            if [ "$arg" != -z ]; then set -- "$@" "$arg"; fi
+        done
+        result=$(PATH="$RAGON_TEST_REAL_GIT_PATH" git "$@") || exit "$?"
+        printf '%s\n\n' "$result" | tr '\n' '\000'
+        exit "$?"
+        ;;
+    *" worktree list --porcelain ") echo newline >> "$RAGON_TEST_GIT_LOG" ;;
+esac
+PATH="$RAGON_TEST_REAL_GIT_PATH" exec git "$@"
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    let path = std::env::var_os("PATH").unwrap();
+    let shim_path = std::env::join_paths(
+        std::iter::once(dir.path().to_path_buf()).chain(std::env::split_paths(&path)),
+    )
+    .unwrap();
+    let child = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test, "--nocapture"])
+        .env("RAGON_TEST_GIT_LOG", &log)
+        .env("RAGON_TEST_LEGACY_GIT", if legacy { "1" } else { "0" })
+        .env("RAGON_TEST_REAL_GIT_PATH", path)
+        .env("PATH", shim_path)
+        .env("TMPDIR", dir.path())
+        .env("HOME", dir.path())
+        .env("XDG_CONFIG_HOME", dir.path())
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap();
+    assert!(
+        child.status.success(),
+        "child with legacy Git = {legacy}: {}\n{}",
+        String::from_utf8_lossy(&child.stdout),
+        String::from_utf8_lossy(&child.stderr),
+    );
+    let expected = if legacy {
+        "nul\nnewline\nnul\nnewline\nnul\nnewline\n"
+    } else {
+        "nul\nnul\nnul\n"
+    };
+    assert_eq!(std::fs::read_to_string(log).unwrap(), expected);
+}
+
+#[cfg(unix)]
+fn assert_discard_with_git() {
+    let (rig, _work, repo, wt) = staged_run("run-compat", "on disk\n");
+    // Discard must discover the main worktree from Git, even without a configured cwd.
+    let patched = call(
+        &rig,
+        "PATCH",
+        "/api/automations/fix-answer",
+        &[],
+        json!({ "cwds": [] }),
+    );
+    assert_eq!(patched.status, 200, "{:?}", patched.body);
+    let out = call(
+        &rig,
+        "POST",
+        "/api/automations/runs/run-compat/discard",
+        &[],
+        Value::Null,
+    );
+    assert_eq!(out.status, 200, "{:?}", out.body);
+    assert_eq!(out.body["discarded"], true);
+    assert!(!wt.exists());
+    assert!(
+        git_cmd(
+            &repo,
+            &["branch", "--list", "automation/fix-answer/run-compat"]
+        )
+        .is_empty()
+    );
+    assert_eq!(
+        git_cmd(&repo, &["show", "refs/ragon/snapshots/run-compat:lib.rs"]),
+        "on disk"
+    );
+    assert_eq!(
+        git_cmd(
+            &repo,
+            &["show", "refs/ragon/snapshots/run-compat-staged:lib.rs"]
+        ),
+        "staged only"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn discard_retries_worktree_list_when_git_refuses_z() {
+    if std::env::var_os("RAGON_TEST_GIT_LOG").is_some() {
+        assert_discard_with_git();
+        return;
+    }
+    discard_with_git(
+        "discard_retries_worktree_list_when_git_refuses_z",
+        true,
+        "discard-",
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn discard_preserves_spaces_in_both_worktree_list_formats() {
+    if std::env::var_os("RAGON_TEST_GIT_LOG").is_some() {
+        assert_discard_with_git();
+        return;
+    }
+    for legacy in [false, true] {
+        discard_with_git(
+            "discard_preserves_spaces_in_both_worktree_list_formats",
+            legacy,
+            "discard with spaces ",
+        );
+    }
+}
+
 #[test]
 fn discard_adds_no_staged_snapshot_when_the_file_on_disk_is_the_staged_one() {
     let (rig, _work, repo, wt) = staged_run("run-staged-3", "staged only\n");

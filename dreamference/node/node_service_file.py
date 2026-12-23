@@ -12,7 +12,7 @@ from html import escape, unescape
 from pathlib import Path
 from typing import Final, cast
 
-from dreamference.node.node_settings import DISPLAY_NAME_RECORD
+from dreamference.node.node_settings import DISPLAY_NAME_RECORD, NodeSettings
 
 SERVICE_TYPE: Final[str] = "_ragon-node._tcp"
 # The forge's own record beside the node's (specs/DREAMFERENCE_RAGON_FORGEJO.md §2.1).
@@ -22,7 +22,8 @@ FORGE_ROLES: Final[tuple] = ("record", "mirror")
 # Version of the advertised contract. A client refuses a node whose `proto` is higher than its own.
 PROTO: Final[int] = 1
 
-STATES: Final[tuple] = ("stopped", "loading", "ready")
+STOPPED: Final[str] = "stopped"
+STATES: Final[tuple] = (STOPPED, "loading", "ready")
 
 # "Leave this record as it is", for the two records whose value can also be "absent" (None).
 KEEP: Final[object] = object()
@@ -34,6 +35,14 @@ AUTH_PRIMARY: Final[str] = "primary"
 NODE_RECORD: Final[str] = "node"
 MAIN_RECORD: Final[str] = "main"
 ADVISOR_RECORD: Final[str] = "advisor"
+ROLE_RECORD: Final[str] = "role"
+CLUSTER_RECORD: Final[str] = "cluster"
+
+# The `role` record of a machine that a client does not list (specs/DREAMFERENCE_FRONTDOOR.md R11):
+# a node of another machine's cluster, and a box that is not paired yet. A primary sends no `role`,
+# so an advert from before the record existed counts as a primary's.
+ROLE_NODE: Final[str] = "node"
+ROLE_UNPAIRED: Final[str] = "unpaired"
 
 
 class NodeServiceFile:
@@ -58,6 +67,8 @@ class NodeServiceFile:
         platform: str | None = None,
         display_name: str | None = None,
         advisor: bool = False,
+        role: str | None = None,
+        cluster: str | None = None,
     ) -> str:
         """Renders the service file.
 
@@ -79,6 +90,8 @@ class NodeServiceFile:
             display_name: Optional name set explicitly for bridge refusal messages.
             advisor: Whether the node's model has role `advisor`; adds `advisor=1` and takes
                 `main=1` out, so a client never picks the node as its coder.
+            role: `node` or `unpaired` on a machine that clients do not list; None on a primary.
+            cluster: The cluster's name, which a primary advertises.
 
         Returns:
             str: The file's exact text. The instance name is the host name (`%h`).
@@ -103,6 +116,8 @@ class NodeServiceFile:
             records.append(f"platform={platform}")
         if display_name:
             records.append(f"{DISPLAY_NAME_RECORD}={display_name}")
+        places = ((CLUSTER_RECORD, cluster), (ROLE_RECORD, role))
+        records += [f"{key}={value}" for key, value in places if value]
         lines = [
             "<?xml version=\"1.0\" standalone='no'?>",
             '<!DOCTYPE service-group SYSTEM "avahi-service.dtd">',
@@ -193,6 +208,33 @@ class NodeServiceFile:
         return role.group(1), int(port.group(1))
 
     @classmethod
+    def place(
+        cls, previous: dict[str, str] | None, state: str, auth_primary: bool
+    ) -> tuple[str | None, str | None]:
+        """Tells what the machine is in its cluster, for the `role` and `cluster` records.
+
+        The settings decide: a machine that follows a primary is a node, the accounts primary is a
+        primary. A machine with neither serves a model alone, which is a primary with no nodes. It
+        is an unpaired box until its model server first starts, and again after it leaves a cluster.
+
+        Args:
+            previous: The advertised records, or None when the machine was not advertised.
+            state: The state that will be advertised.
+            auth_primary: Whether the machine is the accounts primary.
+
+        Returns:
+            tuple[str | None, str | None]: The `role` and the `cluster` record's values.
+        """
+        from dreamference.node.cluster_name import ClusterName
+
+        if NodeSettings.pinned_primary():
+            return ROLE_NODE, None
+        waits = previous is None or previous.get(ROLE_RECORD) in (ROLE_NODE, ROLE_UNPAIRED)
+        if not auth_primary and state == STOPPED and waits:
+            return ROLE_UNPAIRED, None
+        return None, ClusterName.label()
+
+    @classmethod
     def read(cls) -> dict[str, str] | None:
         """Reads the installed file back.
 
@@ -243,6 +285,8 @@ class NodeServiceFile:
     ) -> bool | None:
         """Changes records of the installed file and leaves the others as they are.
 
+        `role` and `cluster` are written anew from the settings each time (`place`).
+
         Args:
             state: The new `state`, if it changes.
             port: The model server's port, if it changes.
@@ -269,11 +313,14 @@ class NodeServiceFile:
             except OSError:
                 forge = None
         advertised_forge = forge if isinstance(forge, tuple) else None
+        new_state = state or current.get("state", "stopped")
+        leads = current.get("auth") == AUTH_PRIMARY if auth_primary is None else auth_primary
+        role, cluster = cls.place(current, new_state, leads)
         text = cls.render(
             port=int(port if port is not None else current["port"]),
             node_id=current["node"],
             version=version or current.get("version", ""),
-            state=state or current.get("state", "stopped"),
+            state=new_state,
             web_port=(int(current["web"]) if current.get("web", "").isdigit() else None)
             if web_port is KEEP
             else (None if web_port is None else int(cast("int", web_port))),
@@ -285,14 +332,14 @@ class NodeServiceFile:
             if remote is KEEP
             else (str(remote) if remote else None),
             forge=advertised_forge,
-            auth_primary=(current.get("auth") == AUTH_PRIMARY)
-            if auth_primary is None
-            else auth_primary,
+            auth_primary=leads,
             platform=(current.get("platform") or None)
             if platform is KEEP
             else (str(platform) if platform else None),
             display_name=current.get(DISPLAY_NAME_RECORD),
             advisor=(ADVISOR_RECORD in current) if advisor is None else advisor,
+            role=role,
+            cluster=cluster,
         )
         try:
             if cls.service_path.read_text(encoding="utf-8") == text:

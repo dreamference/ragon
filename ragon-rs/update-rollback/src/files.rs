@@ -1,14 +1,15 @@
 use crate::record::{Generation, check_id};
-use crate::{Layout, Result};
+use crate::{Layout, Old, Result, os};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Read, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 const MANIFEST: &str = "manifest.json";
+/// Belongs to the updater, not to a version.
+const INSTALL_LOCK: &str = ".install.lock";
 
 /// What a start after a rollback uses instead of asking a registry or a model hub.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,20 +43,9 @@ pub struct Manifest {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Entry {
-    File {
-        sha256: String,
-        mode: u32,
-        uid: u32,
-        gid: u32,
-    },
-    Folder {
-        mode: u32,
-        uid: u32,
-        gid: u32,
-    },
-    Link {
-        to: PathBuf,
-    },
+    File { sha256: String, access: String },
+    Folder { access: String },
+    Link { to: PathBuf },
 }
 
 /// A file outside the generations that an update changes. `None` removes it.
@@ -75,21 +65,21 @@ struct Saved {
 #[derive(Serialize, Deserialize)]
 struct SavedFile {
     sha256: String,
-    mode: u32,
-    uid: u32,
-    gid: u32,
+    /// Mode and owner, or the access list on Windows.
+    access: String,
 }
 
 fn at(path: &Path, error: impl std::fmt::Display) -> String {
     format!("{}: {error}", path.display())
 }
 
-fn sync_folder(path: &Path) -> io::Result<()> {
-    File::open(path)?.sync_all()
+/// Write beside `path`, flush, rename and flush the folder. Everybody can read the file.
+pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    put(path, bytes, os::publish)
 }
 
-/// Write beside `path`, flush, rename and flush the folder.
-pub fn atomic_write(path: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
+/// As [`atomic_write`]; `rights` sets who can use the new file before it gets its name.
+fn put(path: &Path, bytes: &[u8], rights: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<()> {
     let folder = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
     let mut name = path
         .file_name()
@@ -102,23 +92,16 @@ pub fn atomic_write(path: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
         _ => {}
     }
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&new)?;
+    let mut file = os::private(OpenOptions::new().write(true).create_new(true)).open(&new)?;
     file.write_all(bytes)?;
-    file.set_permissions(fs::Permissions::from_mode(mode))?;
+    rights(&new)?;
     file.sync_all()?;
-    fs::rename(&new, path)?;
-    sync_folder(folder)
+    drop(file);
+    os::replace(&new, path)
 }
 
 fn hash_file(path: &Path) -> io::Result<String> {
-    let mut file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(path)?;
+    let mut file = os::open_not_followed(path)?;
     let mut hash = Sha256::new();
     let mut buffer = vec![0; 1 << 16];
     loop {
@@ -155,29 +138,32 @@ fn walk(root: &Path) -> io::Result<Vec<(String, fs::Metadata)>> {
 }
 
 pub(crate) fn tree_bytes(root: &Path) -> Result<u64> {
+    let data = fs::metadata(root).map_err(|error| at(root, error))?;
+    if data.is_file() {
+        return Ok(os::bytes_on_disk(&data));
+    }
     let files = walk(root).map_err(|error| at(root, error))?;
     Ok(files
         .iter()
         .filter(|(_, data)| data.is_file())
-        .map(|(_, data)| data.blocks() * 512)
+        .map(|(_, data)| os::bytes_on_disk(data))
         .sum())
 }
 
 fn describe(path: &Path) -> io::Result<Entry> {
     let data = fs::symlink_metadata(path)?;
-    let (mode, uid, gid) = (data.mode() & 0o7777, data.uid(), data.gid());
     if data.is_symlink() {
         Ok(Entry::Link {
             to: fs::read_link(path)?,
         })
     } else if data.is_dir() {
-        Ok(Entry::Folder { mode, uid, gid })
+        Ok(Entry::Folder {
+            access: os::access(path, &data)?,
+        })
     } else if data.is_file() {
         Ok(Entry::File {
             sha256: hash_file(path)?,
-            mode,
-            uid,
-            gid,
+            access: os::access(path, &data)?,
         })
     } else {
         Err(io::Error::other("not a file, a folder or a link"))
@@ -194,14 +180,98 @@ pub fn build(
     launch: &Launch,
     stores: &BTreeMap<String, Vec<String>>,
 ) -> Result<Generation> {
+    let entries = walk(source)
+        .map_err(|error| at(source, error))?
+        .into_iter()
+        .map(|(name, data)| (source.join(&name), name, data))
+        .collect();
+    build_entries(layout, id, version, entries, launch, stores)
+}
+
+/// As [`build`], from the old paths.
+pub(crate) fn build_from_old(
+    layout: &Layout,
+    id: &str,
+    version: &str,
+    launch: &Launch,
+    stores: &BTreeMap<String, Vec<String>>,
+) -> Result<Generation> {
+    let mut entries = Vec::new();
+    for old in &layout.old {
+        entries.extend(walk_old(old).map_err(|error| at(&old.path, error))?);
+    }
+    build_entries(layout, id, version, entries, launch, stores)
+}
+
+/// The source, the name in the generation and the metadata of everything at one old path.
+type Source = (PathBuf, String, fs::Metadata);
+
+fn walk_old(old: &Old) -> io::Result<Vec<Source>> {
+    // The path itself may be a link, as the one to the Mac engine.
+    let root = fs::canonicalize(&old.path)?;
+    let data = fs::metadata(&root)?;
+    let below = if data.is_dir() { walk(&root)? } else { vec![] };
+    let mut found = vec![(root.clone(), old.name.clone(), data)];
+    for (name, data) in below {
+        let inside = Path::new(&old.name).join(&name);
+        if name != INSTALL_LOCK {
+            found.push((
+                root.join(&name),
+                inside.to_string_lossy().into_owned(),
+                data,
+            ));
+        }
+    }
+    Ok(found)
+}
+
+/// The old paths hold the files of the first generation, with the same content, and no others.
+pub(crate) fn compare_old(layout: &Layout, generation: &Generation) -> Result<()> {
+    let mut expected = manifest(layout, generation)?.files;
+    for old in &layout.old {
+        for (path, name, _) in walk_old(old).map_err(|error| at(&old.path, error))? {
+            let found = describe(&path).map_err(|error| at(&path, error))?;
+            let same = match (expected.remove(&name), found) {
+                (Some(Entry::File { sha256: left, .. }), Entry::File { sha256: right, .. }) => {
+                    left == right
+                }
+                (Some(Entry::Folder { .. }), Entry::Folder { .. }) => true,
+                (Some(left @ Entry::Link { .. }), right) => left == right,
+                _ => false,
+            };
+            if !same {
+                return Err(changed(&path));
+            }
+        }
+    }
+    expected
+        .keys()
+        .next()
+        .map_or(Ok(()), |name| Err(changed(Path::new(name))))
+}
+
+fn changed(path: &Path) -> String {
+    format!(
+        "{} was changed by another program while rollback was set up",
+        path.display()
+    )
+}
+
+fn build_entries(
+    layout: &Layout,
+    id: &str,
+    version: &str,
+    entries: Vec<Source>,
+    launch: &Launch,
+    stores: &BTreeMap<String, Vec<String>>,
+) -> Result<Generation> {
     check_id(id)?;
     let folder = layout.generation(id);
     fs::create_dir(&folder).map_err(|error| at(&folder, error))?;
     let mut files = BTreeMap::new();
     let mut folders = vec![folder.clone()];
-    let entries = walk(source).map_err(|error| at(source, error))?;
-    for (name, data) in entries {
-        let (from, to) = (source.join(&name), folder.join(&name));
+    for (from, name, data) in entries {
+        let to = folder.join(&name);
         let copy = || -> io::Result<Entry> {
             if name == MANIFEST {
                 return Err(io::Error::other(
@@ -209,14 +279,14 @@ pub fn build(
                 ));
             }
             if data.is_symlink() {
-                std::os::unix::fs::symlink(fs::read_link(&from)?, &to)?;
+                os::link(&fs::read_link(&from)?, &to)?;
             } else if data.is_dir() {
                 fs::create_dir(&to)?;
-                fs::set_permissions(&to, fs::Permissions::from_mode(data.mode() & 0o755))?;
+                os::seal(&to, &data)?;
             } else if data.is_file() {
                 fs::copy(&from, &to)?;
-                fs::set_permissions(&to, fs::Permissions::from_mode(data.mode() & 0o755))?;
-                File::open(&to)?.sync_all()?;
+                os::seal(&to, &data)?;
+                os::flush(&to)?;
             }
             describe(&to)
         };
@@ -235,9 +305,9 @@ pub fn build(
     };
     let bytes = serde_json::to_vec_pretty(&manifest).map_err(|error| error.to_string())?;
     let seal = || -> io::Result<()> {
-        folders.iter().try_for_each(|path| sync_folder(path))?;
-        atomic_write(&folder.join(MANIFEST), &bytes, 0o644)?;
-        sync_folder(&layout.generations)
+        folders.iter().try_for_each(|path| os::sync_folder(path))?;
+        atomic_write(&folder.join(MANIFEST), &bytes)?;
+        os::sync_folder(&layout.generations)
     };
     seal().map_err(|error| at(&folder, error))?;
     Ok(Generation {
@@ -324,12 +394,10 @@ pub(crate) fn save(folder: &Path, paths: &[PathBuf]) -> Result<()> {
                 }
                 Ok(data) => {
                     let bytes = fs::read(path)?;
-                    atomic_write(&folder.join(number.to_string()), &bytes, 0o600)?;
+                    put(&folder.join(number.to_string()), &bytes, |_| Ok(()))?;
                     Some(SavedFile {
                         sha256: hash(&bytes),
-                        mode: data.mode() & 0o7777,
-                        uid: data.uid(),
-                        gid: data.gid(),
+                        access: os::access(path, &data)?,
                     })
                 }
             };
@@ -338,12 +406,12 @@ pub(crate) fn save(folder: &Path, paths: &[PathBuf]) -> Result<()> {
                 file,
             });
         }
-        atomic_write(
+        put(
             &folder.join("index.json"),
             &serde_json::to_vec_pretty(&index)?,
-            0o600,
+            |_| Ok(()),
         )?;
-        folder.parent().map_or(Ok(()), sync_folder)
+        folder.parent().map_or(Ok(()), os::sync_folder)
     };
     work().map_err(|error| at(folder, error))
 }
@@ -374,8 +442,7 @@ pub(crate) fn restore(folder: &Path) -> io::Result<()> {
                 saved.path.display()
             )));
         }
-        atomic_write(&saved.path, &bytes, file.mode)?;
-        std::os::unix::fs::chown(&saved.path, Some(file.uid), Some(file.gid))?;
+        put(&saved.path, &bytes, |new| os::set_access(new, &file.access))?;
     }
     Ok(())
 }
@@ -384,17 +451,13 @@ pub(crate) fn apply(change: &Change) -> io::Result<()> {
     match &change.content {
         None => remove_file(&change.path),
         Some(bytes) => {
-            let old = fs::symlink_metadata(&change.path).ok();
-            atomic_write(
-                &change.path,
-                bytes,
-                old.as_ref().map_or(0o644, |data| data.mode() & 0o7777),
-            )?;
+            let old = match fs::symlink_metadata(&change.path) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                found => Some(os::access(&change.path, &found?)?),
+            };
             match old {
-                Some(data) => {
-                    std::os::unix::fs::chown(&change.path, Some(data.uid()), Some(data.gid()))
-                }
-                None => Ok(()),
+                Some(access) => put(&change.path, bytes, |new| os::set_access(new, &access)),
+                None => atomic_write(&change.path, bytes),
             }
         }
     }
@@ -404,7 +467,7 @@ fn remove_file(path: &Path) -> io::Result<()> {
     match fs::remove_file(path) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
         Err(_) => Ok(()),
-        Ok(()) => path.parent().map_or(Ok(()), sync_folder),
+        Ok(()) => path.parent().map_or(Ok(()), os::sync_folder),
     }
 }
 
@@ -415,55 +478,47 @@ pub(crate) fn remove_tree(path: &Path) -> Result<()> {
     }
 }
 
+/// [`remove_file`] with a message that names the file.
+pub(crate) fn forget(path: &Path) -> Result<()> {
+    remove_file(path).map_err(|error| at(path, error))
+}
+
+pub(crate) fn create_folders<const N: usize>(folders: [&PathBuf; N]) -> Result<()> {
+    folders
+        .into_iter()
+        .try_for_each(|folder| fs::create_dir_all(folder).map_err(|error| at(folder, error)))
+}
+
 /// A held lock. It is released explicitly: a service started meanwhile may have inherited the file.
 pub(crate) struct Lock(File);
 
 impl Drop for Lock {
     fn drop(&mut self) {
-        use std::os::fd::AsRawFd;
-        // SAFETY: the file owns a live descriptor.
-        unsafe { libc::flock(self.0.as_raw_fd(), libc::LOCK_UN) };
+        let _ = self.0.unlock();
     }
 }
 
 /// Take a lock without waiting.
 pub(crate) fn lock(path: &Path) -> Result<Lock> {
-    use std::os::fd::AsRawFd;
-    let file = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .mode(0o600)
+    let file = os::private(OpenOptions::new().create(true).truncate(false).write(true))
         .open(path)
         .map_err(|error| at(path, error))?;
-    // SAFETY: `file` owns a live descriptor; the lock ends when it is closed.
-    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
-        return Ok(Lock(file));
-    }
-    match io::Error::last_os_error() {
-        error if error.kind() == io::ErrorKind::WouldBlock => {
+    match file.try_lock() {
+        Ok(()) => Ok(Lock(file)),
+        Err(TryLockError::WouldBlock) => {
             Err("another update or rollback is running; nothing was changed".into())
         }
-        error => Err(at(path, error)),
+        Err(TryLockError::Error(error)) => Err(at(path, error)),
     }
 }
 
 /// Allocate `bytes` on disk, so that they can be given back when the disk is full.
 pub(crate) fn preallocate(path: &Path, bytes: u64) -> Result<()> {
-    use std::os::fd::AsRawFd;
     let work = || -> io::Result<()> {
-        let file = OpenOptions::new()
-            .create(true)
-            .truncate(true)
-            .write(true)
-            .mode(0o600)
-            .open(path)?;
-        let length = libc::off_t::try_from(bytes).map_err(io::Error::other)?;
-        // SAFETY: `file` owns a live descriptor.
-        match unsafe { libc::posix_fallocate(file.as_raw_fd(), 0, length) } {
-            0 => file.sync_all(),
-            code => Err(io::Error::from_raw_os_error(code)),
-        }
+        let file =
+            os::private(OpenOptions::new().create(true).truncate(true).write(true)).open(path)?;
+        os::allocate(&file, bytes)?;
+        file.sync_all()
     };
     work().map_err(|error| at(path, error))
 }
@@ -491,7 +546,8 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let reserve = folder.path().join("reserve");
         preallocate(&reserve, 8192).unwrap();
-        assert!(fs::metadata(&reserve).unwrap().blocks() * 512 >= 8192);
+        assert!(os::bytes_on_disk(&fs::metadata(&reserve).unwrap()) >= 8192);
+        assert_eq!(fs::metadata(&reserve).unwrap().len(), 8192);
         let written = with_room(&reserve, || {
             if reserve.exists() {
                 Err(io::ErrorKind::StorageFull.into())
@@ -515,6 +571,61 @@ mod tests {
         assert!(reserve.exists());
     }
 
+    /// Only on macOS, where the call takes all blocks or none: a Linux file system may fill up first.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_reserve_the_disk_cannot_hold_is_refused() {
+        let folder = tempfile::tempdir().unwrap();
+        let reserve = folder.path().join("reserve");
+        preallocate(&reserve, 1 << 60).unwrap_err();
+        assert_eq!(fs::metadata(&reserve).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn a_change_and_a_restore_keep_who_may_use_a_file() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("bridge.json");
+        let rights = || os::access(&path, &fs::symlink_metadata(&path).unwrap()).unwrap();
+        fs::write(&path, "old").unwrap();
+        #[cfg(unix)]
+        let own = {
+            let data = fs::symlink_metadata(&path).unwrap();
+            use std::os::unix::fs::MetadataExt;
+            format!("0640 {} {}", data.uid(), data.gid())
+        };
+        // The present owner and group, and full access for administrators and the owner alone.
+        #[cfg(windows)]
+        let own = {
+            let now = rights();
+            format!(
+                "{}D:P(A;;FA;;;BA)(A;;FA;;;OW)",
+                &now[..now.find("D:").unwrap()]
+            )
+        };
+        assert_ne!(rights(), own);
+        os::set_access(&path, &own).unwrap();
+        let own = rights();
+
+        let saved = folder.path().join("saved");
+        save(&saved, std::slice::from_ref(&path)).unwrap();
+        let change = Change {
+            path: path.clone(),
+            content: Some("new".into()),
+        };
+        apply(&change).unwrap();
+        assert_eq!(
+            (fs::read_to_string(&path).unwrap(), rights()),
+            ("new".into(), own.clone())
+        );
+        fs::remove_file(&path).unwrap();
+        restore(&saved).unwrap();
+        assert_eq!(
+            (fs::read_to_string(&path).unwrap(), rights()),
+            ("old".into(), own)
+        );
+    }
+
+    #[cfg(unix)]
     #[test]
     fn a_leftover_link_beside_the_record_is_replaced_not_followed() {
         let folder = tempfile::tempdir().unwrap();
@@ -524,7 +635,7 @@ mod tests {
         );
         fs::write(&victim, "kept").unwrap();
         std::os::unix::fs::symlink(&victim, folder.path().join("record.json.new")).unwrap();
-        atomic_write(&record, b"new", 0o644).unwrap();
+        atomic_write(&record, b"new").unwrap();
         assert_eq!(fs::read_to_string(&victim).unwrap(), "kept");
         assert_eq!(fs::read_to_string(&record).unwrap(), "new");
     }

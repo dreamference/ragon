@@ -88,6 +88,50 @@ O-B may emit only the following pairs. The issue column identifies the consumer.
 | `engine`, `sglang` | `engine.request` | #179 |
 | `launcher` | `telemetry.write` | #173 |
 
+On the desktop, `desktop.send` lasts from the page's send to the end of the turn and
+`desktop.ipc`, its child, from the main process to the app-server's answer. Both are records of
+the main process: the page gives only how long it held the turn. The `trace` field of the app-server
+protocol's `turn/start` names `desktop.ipc`, and `app-server.turn` is its child. A message queued
+behind a running turn or steering one from the desktop starts no trace yet.
+
+In the web service, `web.submit` lasts from a browser's or phone's send to the end of the turn and
+`web.turn`, its child, from the arrival at the web service to the app-server's answer. Both are its
+own records, made after sign-in and the message policy, and `trace` names `web.turn`. A trace in a
+message from the page is removed, with telemetry on or off.
+
+A messenger bridge records `messenger.accept`, from its acceptance of a paired message to the end of
+the turn, and its child `messenger.forward`, from the send to the web service to the app-server's
+answer, with outcome and duration only. It names `messenger.forward` in `traceparent` beside the
+message it sends, not in the message. The web service reads that field only from a signed-in bridge
+of the same account and then records `web.turn` as its child, without a `web.submit`. A message that
+steers a running turn starts no trace; one that waited for another answer is timed from the start of
+its own turn. Matrix turns use the component `matrix`; the other messengers of `ragon chat` use `chat`.
+
+In a terminal session and in `ragon exec` the turn's root is `cli.turn` or `cli.exec`, from the
+start of the turn to its end, made in the process that runs the turn. Below it, and below
+`app-server.turn` in an app-server, each `model.call` is one answer the turn waited for, with
+`provider.dispatch` for the first attempt and one `provider.retry` for every further one, numbered by
+`attempt`. An attempt that was dropped without an error gets its outcome from what followed. Repeats
+the HTTP client makes before it has an answer are inside one attempt. Each `tool.call` is one call
+with its outcome, without the tool's name. The trace stays in the process: it is on no request to the
+model server yet and never in the environment of a child process. Turns of subagents, `review`,
+and a terminal session attached to another app-server start no trace.
+
+The model gate records `gate.request` for each generation request in the OpenAI format, from its head
+to its end, with `gate.route` (admission and routing) and `gate.forward` (the engine's connection and
+answer) below it. It continues the trace of a `traceparent` only when the caller's socket belongs, in
+the kernel's socket table, to the account the gate runs as on the same machine (Linux); any other
+caller starts a new trace. To the engine it sends one `traceparent` of its own, naming `gate.forward`,
+and drops the caller's `traceparent`, `tracestate` and `baggage`. When the cluster's nodes
+answer, `gate.forward` covers the choice of a node, the wait and the answer; no node is sent a
+`traceparent`, as headers pass to a node by a fixed list only (FRONTDOOR R17). The random IDs of the compatibility
+headers are unrelated and unchanged. While telemetry is on, the gate's container gets the writer's
+directory read-only, with an empty file system over the stored traces. The gate reads the switch when
+its container is made. An error inside an answer that began well is not seen, and the Claude format
+(`/v1/messages`) starts no trace yet. Each `ragon-admin` command is one root span `admin.command`,
+without its name or arguments. Both use a producer of the Python standard library; no OpenTelemetry
+package is loaded.
+
 Phone browser submits use `web.submit`. The same gate operations apply on primary and
 secondary nodes. O-B7 exercises these registered pairs across platforms.
 
@@ -97,6 +141,19 @@ legacy `finish` semantics distinct from the telemetry `outcome` enum. Likewise
 `site`, `reason`, `count`, `errors`, `p50_ms` and `p95_ms` on legacy
 suppression, drop and summary lines retain their existing formats. A legacy `site`,
 free-form error or other text field cannot become a telemetry label or attribute.
+
+While `[features] telemetry` is on the text logs hold no content either (O4). A line keeps its form
+and its numbers, ids, enums, versions and error class. A note, a path, a URL, a pseudonym and an
+error's message are written as `<key>_bytes`, at every level, and an address other than loopback as
+`[addr]`. In front of the file, the journal and the container's stream each line is checked again; one that
+could hold text is replaced by `log line refused reason=content bytes=N`. Of the output of another
+program only the size of each line or run is kept: the app-server's in `app-server.log` or the
+supervisor's journal, a sidecar's in its log, an indexer's in `code-index.log`. What a tab shows of
+the app-server's output is not stored and stays. A support bundle takes from a component's log the
+lines that pass the same check and counts the others, so logs from before the switch leak nothing
+through it; it leaves out structured files and files and folders with other names. The shared cases
+are in [content-free.json](../ragon-rs/vectors/logging/content-free.json). A process reads the switch
+when it starts. Off, the default, all of this is as before.
 
 ### 2.2 Trace context and content vectors
 

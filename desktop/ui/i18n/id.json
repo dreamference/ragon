@@ -984,8 +984,8 @@
   "admin.storage.storageText.kinds.logs": "Log",
   "admin.storage.storageText.kinds.indexes": "Indeks",
   "admin.storage.storageText.cleanLabels.caches": "Bersihkan cache",
-  "admin.storage.storageText.cleanLabels.rotated logs": "Bersihkan log berputar",
-  "admin.storage.storageText.cleanLabels.unused images": "Hapus gambar yang tidak digunakan",
+  "admin.storage.storageText.cleanLabels.rotatedLogs": "Bersihkan log berputar",
+  "admin.storage.storageText.cleanLabels.unusedImages": "Hapus gambar yang tidak digunakan",
   "admin.storage.storageText.usageTitle": "Pemakaian disk menurut jenis",
   "admin.storage.storageText.total": "Dipakai",
   "admin.storage.storageText.free": "Tersedia",
@@ -1960,5 +1960,6 @@
   "admin.nodes.pairingText.approved": "Node disetujui. Tanda terima audit {receipt}.",
   "admin.nodes.pairingText.stale": "Permintaan ini kedaluwarsa atau sudah disetujui.",
   "admin.nodes.pairingText.denied": "Sesi admin Anda tidak dapat menyetujui permintaan ini.",
+  "admin.nodes.pairingText.unread": "Permintaan pemasangan tidak dapat dibaca. Segarkan permintaan untuk mencoba lagi.",
   "admin.nodes.pairingText.failed": "Permintaan pemasangan tidak dapat diperbarui. Segarkan permintaan untuk memeriksa statusnya."
 }

@@ -290,6 +290,35 @@ async fn revoking_a_session_removes_the_binding_and_closes_its_link() {
     assert!(notices(&all(&mut rig.telegram)).iter().any(|n| n.contains("Revoked")));
 }
 
+/// A desk task from the phone is the home owner's: another account's chat, an unbound chat and a
+/// node whose owner is unknown start nothing on any link; the owner's chat reaches `ragon web`.
+#[tokio::test]
+async fn a_desk_task_is_started_only_from_the_owners_chat() {
+    let mut rig = rig("desk", Some("ada"), &BOUND, ok_script(), |config| config.settings.desk_work = true);
+    for chat in ["matrix:!b:x", "matrix:!c:x"] {
+        rig.inbound.send(text(chat, "/desk summarise notes.docx")).unwrap();
+    }
+    pause(400).await;
+    let refused = notices(&all(&mut rig.matrix));
+    assert_eq!(refused.iter().filter(|n| n.contains("for the owner of this machine's account")).count(), 2, "{refused:?}");
+    let started = |link: &Link| link.requests.lock().unwrap().iter().any(|m| m == "thread/start");
+    assert!(!started(&rig.owner_link), "the owner's link stays out of it");
+    assert!(rig.link("key-bob").is_none_or(|link| !started(&link)), "so does the other account's own");
+    rig.inbound.send(text("matrix:!a:x", "/desk summarise notes.docx")).unwrap();
+    pause(400).await;
+    assert!(started(&rig.link("key-ada").expect("the owner's chat has its link")));
+    // The owner is unknown: no chat is the owner's.
+    let mut unknown = rig_unknown();
+    unknown.inbound.send(text("matrix:!a:x", "/desk summarise notes.docx")).unwrap();
+    pause(400).await;
+    assert!(notices(&all(&mut unknown.matrix)).iter().any(|n| n.contains("for the owner of this machine's account")));
+    assert!(!started(&unknown.owner_link) && unknown.link("key-ada").is_none_or(|link| !started(&link)));
+}
+
+fn rig_unknown() -> Rig {
+    rig("desk-unknown", None, &BOUND, ok_script(), |config| config.settings.desk_work = true)
+}
+
 /// Asks for a delete on `initial-key`'s running turn and returns the question's id.
 async fn ask_delete(rig: &mut Rig) -> String {
     rig.inbound.send(text("telegram:7", "remove the daily check")).unwrap();

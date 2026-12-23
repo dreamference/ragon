@@ -385,4 +385,38 @@ describe.skipIf(!canRunReal)("the Automations bridge against the real ragon", ()
     expect(items).toHaveLength(1);
     expect(items[0]).toMatchObject({ id: BODY.id, valid: true, validation_error: null });
   }, 90_000);
+
+  /** A run as the runner records it, of the automation `bridge-check`. */
+  function record(scratch: ScratchEnv, run: string, extra: Record<string, unknown> = {}): void {
+    const dir = path.join(scratch.codexHome, "ragon-automations", "bridge-check", "runs");
+    fs.mkdirSync(dir, { recursive: true });
+    const now = Date.now();
+    fs.writeFileSync(path.join(dir, `${run}.json`), JSON.stringify({
+      run_id: run, automation_id: "bridge-check", scheduled_at_ms: now, started_at_ms: now, ended_at_ms: now, state: "done",
+      final_message: "Two old crates.", findings: true, read: false, archived: false, pinned: false, ...extra,
+    }));
+  }
+
+  it("reads and marks the runs of the real scheduler with scheduled_view on, and asks for none with it off", async () => {
+    const scratch = homes();
+    cleanup.push(scratch.home);
+    await serve(scratch, await freePort());
+    const ask = (method: string, route: string, body?: unknown) => automationsRequest(scratch.codexHome, scratch.home, method, route, body) as Promise<Record<string, any>>;
+    const before = Date.now() - 1;
+    const { automation } = await ask("POST", "/api/automations", { ...BODY, status: "PAUSED" });
+    record(scratch, "run-1");
+    record(scratch, "run-2", { findings: false, archived: true, final_message: "NO_FINDINGS" });
+
+    await expect(ask("GET", "/api/automations/runs")).rejects.toThrow(/disallowed automations route/);
+    fs.writeFileSync(path.join(scratch.codexHome, "config.toml"), "[features]\nscheduled_view = true\n");
+    expect((await ask("GET", "/api/automations/runs")).runs.map((run: { run_id: string }) => run.run_id)).toEqual(["run-1", "run-2"]);
+    expect((await ask("GET", "/api/automations/runs?archived=false")).runs).toHaveLength(1);
+    expect((await ask("GET", `/api/automations/reports?after=${before}&desktop=1`)).reports).toMatchObject([{ run_id: "run-1", name: "Bridge check" }]);
+    expect((await ask("POST", "/api/automations/runs/run-1/read", { value: true })).run).toMatchObject({ run_id: "run-1", read: true });
+    expect((await ask("POST", "/api/automations/runs/run-1/pin", { value: true })).run).toMatchObject({ pinned: true });
+    expect((await ask("POST", "/api/automations/runs/run-1/archive", { value: true })).run).toMatchObject({ archived: true });
+    expect((await ask("GET", "/api/automations/runs?archived=false")).runs).toEqual([]);
+    await expect(ask("POST", "/api/automations/runs/run-9/read", { value: true })).rejects.toThrow(/run-9|not found/i);
+    expect(automation).toMatchObject({ id: "bridge-check", foreign: false });
+  }, 90_000);
 });

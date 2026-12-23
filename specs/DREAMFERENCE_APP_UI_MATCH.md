@@ -951,11 +951,11 @@ accessible names, so the checks survive restyling.
   "Notifications" holding "Turn completion notifications"; the Settings navigation has no
   "Project and terminal" and no "Notifications" item.
 - **R30** (D24) Settings › Appearance in Codex's order (C55, C56): Mode as three thumbnails (System,
-  Light, Dark, by accessible name; no visible label needed), Theme (import, copy to a file, the
-  choice of theme), Accent, Background, Foreground (Ragon's "Text"), Font (interface and code font),
-  then an Advanced section for what remains. *Check (e2e):* `getByRole("radiogroup", { name: "Mode" })`
+  Light, Dark, by accessible name; each a small window in that theme's colours), Theme (import, copy
+  to a file, the choice of theme) with Accent, Background, Foreground (Ragon's "Text") and the
+  interface and code font as rows of its card, then what remains behind a closed "Advanced". *Check (e2e):* `getByRole("radiogroup", { name: "Mode" })`
   holds radios "System", "Light", "Dark"; the page's labels "Theme", "Accent", "Background",
-  "Foreground", "Font" come in that order; no control is labelled "Text".
+  "Foreground", "Interface font", "Code font" come in that order; no control is labelled "Text".
 - **R31** (D45) Settings › Voice gains a Microphone choice (the system's input devices) and a
   Language choice for dictation above Ragon's dictation settings and word list (C59), each only once
   Ragon's dictation can use it; today it has neither (`O:settings-voice`), and until then the page stays
@@ -973,8 +973,8 @@ accessible names, so the checks survive restyling.
   "Memories"; Personalization holds the headings "Memory" and "Custom instructions" in that order.
 - **R34** (D49) Settings › Keyboard shortcuts lists by action: a search field that stays at the top
   with a record-keys button, the Number shortcuts choice only if Q3 brings the C66 mode now (R16, §6),
-  and per row the keys as chips, each
-  with edit and delete, several keys per row (C51-top, C66, C67). *Check (e2e):* typing "sidebar" in
+  a card to every group, and per row the action, a sentence on what it does and the keys as chips, one to a line, each
+  with edit and delete as 28px icon buttons, several keys per row (C51-top, C66, C67). *Check (e2e):* typing "sidebar" in
   `getByRole("searchbox", { name: "Search shortcuts" })` leaves only rows whose action names the
   sidebar; "Record keys" then Ctrl+Shift+S leaves the "Toggle Sidebar" row; a key chip has buttons
   "Edit" and "Delete"; adding a second key to a row shows two chips; *(unit):* the keymap model

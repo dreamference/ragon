@@ -400,6 +400,109 @@ fn ladder_waits_and_rollback_deadline_are_enforced() {
     }
 }
 
+/// The owner's values as plain numbers, so that changing a constant fails here (spec W9).
+#[test]
+fn the_ruled_limits_waits_reset_and_reserves_hold() {
+    let durable = Cell::default();
+    let calls = RefCell::default();
+    let mut probes = model_fault(1_000);
+    probes.sample.services[0] = Readiness::Failed;
+    probes.sample.disk = Readiness::Failed;
+    probes.sample.cache_reclaim_allowed = true;
+    probes.sample.group_restart_allowed = true;
+    probes.sample.rollback_allowed = true;
+    probes.sample.update_failure = Some(UpdateFailure {
+        generation: 7,
+        activated_at: 1_000,
+    });
+    // Every fault stays, so a step that had a second try would be asked for again.
+    let rollback = Action::Rollback {
+        update_generation: 7,
+    };
+    for (at, action) in [
+        (1_000, Action::RestartService(Service::Web)),
+        (1_015, Action::RestartGroup),
+        (1_045, Action::ReclaimCaches),
+        (1_105, Action::StartModel),
+        (1_120, rollback),
+        (1_240, Action::SoftwareReboot),
+    ] {
+        if at > 1_000 {
+            probes.sample.now = at - 1;
+            assert_eq!(run(&durable, &calls, &mut probes, None), Outcome::Waiting);
+        }
+        probes.sample.now = at;
+        assert_eq!(
+            run(&durable, &calls, &mut probes, None),
+            Outcome::Requested(action, RequestResult::Submitted)
+        );
+    }
+    probes.sample.now += 1;
+    assert_eq!(run(&durable, &calls, &mut probes, None), Outcome::AlertOnly);
+    assert_eq!(calls.borrow().len(), 6);
+
+    // Ten minutes of passing checks close the incident, and not a second less.
+    let mut passing = healthy(2_000);
+    for now in (2_000..2_600).step_by(30).chain([2_599]) {
+        passing.sample.now = now;
+        assert_eq!(run(&durable, &calls, &mut passing, None), Outcome::Healthy);
+    }
+    passing.sample.now = 2_600;
+    assert_eq!(
+        run(&durable, &calls, &mut passing, None),
+        Outcome::Recovered
+    );
+
+    assert_eq!(service::MEMORY_BYTES, 16_777_216);
+    let (_directory, path) = ledger();
+    assert_eq!(std::fs::metadata(path).unwrap().len(), 2_048);
+}
+
+#[test]
+fn a_running_manual_update_defers_the_next_step_and_the_reset() {
+    let durable = Cell::default();
+    let calls = RefCell::default();
+    let mut fault = healthy(1_000);
+    fault.sample.services[0] = Readiness::Failed;
+    fault.sample.group_restart_allowed = true;
+    run(&durable, &calls, &mut fault, None);
+
+    // The group restart is due at 1015. The update holds it back and spends nothing.
+    let before = durable.get();
+    fault.sample.window = RecoveryWindow::ManualUpdate;
+    for now in [1_015, 1_500] {
+        fault.sample.now = now;
+        assert_eq!(run(&durable, &calls, &mut fault, None), Outcome::Waiting);
+    }
+    assert_eq!(durable.get(), before);
+    fault.sample.window = RecoveryWindow::Ready;
+    fault.sample.now = 1_501;
+    assert_eq!(
+        run(&durable, &calls, &mut fault, None),
+        Outcome::Requested(Action::RestartGroup, RequestResult::Submitted)
+    );
+
+    // Passing checks before the update do not count: the ten minutes start again after it, also
+    // when the update was shorter than the longest gap between samples.
+    let mut passing = healthy(2_000);
+    assert_eq!(run(&durable, &calls, &mut passing, None), Outcome::Healthy);
+    passing.sample.window = RecoveryWindow::ManualUpdate;
+    passing.sample.now = 2_010;
+    assert_eq!(run(&durable, &calls, &mut passing, None), Outcome::Waiting);
+    passing.sample.window = RecoveryWindow::Ready;
+    for now in (2_020..2_620).step_by(30) {
+        passing.sample.now = now;
+        assert_eq!(run(&durable, &calls, &mut passing, None), Outcome::Healthy);
+    }
+    passing.sample.now = 2_619;
+    assert_eq!(run(&durable, &calls, &mut passing, None), Outcome::Healthy);
+    passing.sample.now = 2_620;
+    assert_eq!(
+        run(&durable, &calls, &mut passing, None),
+        Outcome::Recovered
+    );
+}
+
 #[test]
 fn suspended_windows_do_not_latch_faults() {
     for window in [

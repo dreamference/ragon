@@ -1,0 +1,12 @@
+{"type": "llvm.coverage.json.export", "version": "3.1.0", "data": [{"files": [
+    {"filename": "ragon-rs/delegate/src/classes.rs", "summary": {"lines": {"count": 106, "covered": 85}, "regions": {"count": 216, "covered": 193}}},
+    {"filename": "ragon-rs/delegate/src/cli.rs", "summary": {"lines": {"count": 431, "covered": 290}, "regions": {"count": 888, "covered": 593}}},
+    {"filename": "ragon-rs/delegate/src/exclude.rs", "summary": {"lines": {"count": 639, "covered": 626}, "regions": {"count": 1154, "covered": 1136}}},
+    {"filename": "ragon-rs/delegate/src/exec.rs", "summary": {"lines": {"count": 404, "covered": 348}, "regions": {"count": 827, "covered": 723}}},
+    {"filename": "ragon-rs/delegate/src/lookup.rs", "summary": {"lines": {"count": 289, "covered": 242}, "regions": {"count": 583, "covered": 502}}},
+    {"filename": "ragon-rs/delegate/src/main.rs", "summary": {"lines": {"count": 3, "covered": 0}, "regions": {"count": 9, "covered": 0}}},
+    {"filename": "ragon-rs/delegate/src/mcp.rs", "summary": {"lines": {"count": 758, "covered": 642}, "regions": {"count": 1369, "covered": 1200}}},
+    {"filename": "ragon-rs/delegate/src/task.rs", "summary": {"lines": {"count": 1282, "covered": 1203}, "regions": {"count": 2866, "covered": 2707}}},
+    {"filename": "ragon-rs/delegate/src/tools.rs", "summary": {"lines": {"count": 370, "covered": 356}, "regions": {"count": 905, "covered": 871}}},
+    {"filename": "ragon-rs/delegate/src/watch.rs", "summary": {"lines": {"count": 1491, "covered": 1064}, "regions": {"count": 2073, "covered": 1543}}}
+]}]}

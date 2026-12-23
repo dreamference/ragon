@@ -23,7 +23,7 @@ from dreamference.cli.peer_command import PEER_COMMAND, PeerCommand
 from dreamference.config import DreamferenceConfig, ProxyBypass
 from dreamference.config.dreamference_config import DEFAULT_DIFFUSION_MODEL, DEFAULT_MODEL
 from dreamference.config.ports import DEFAULT_MODEL_PORT
-from dreamference.config.setup_logging import setup_logging
+from dreamference.config.setup_logging import command_span, setup_logging
 from dreamference.forge.forge_command import ForgeCommand
 from dreamference.hardware import (
     clear_model_cache,
@@ -217,6 +217,7 @@ _ADVISOR_TEXT_ONLY: Final[str] = "text-only"
 _ARG_SERVER: Final[str] = "server"
 _ARG_SERVE_JOB: Final[str] = "serve-job"
 _ARG_CERTIFICATES: Final[str] = "certificates"
+_ARG_DOOR: Final[str] = "door"
 _ARG_ADMIN_HOP: Final[str] = "admin-hop"
 _ARG_ADMIN_EXEC: Final[str] = "admin-exec"
 _ARG_SETUP: Final[str] = "setup"
@@ -1217,7 +1218,7 @@ class DreamferenceCLIController:
 
     @classmethod
     def _web_public(cls, args: argparse.Namespace) -> int:
-        """`ragon-admin web public status|renew` (PUBLIC_WEB PW-53).
+        """`ragon-admin web public …` (PUBLIC_WEB PW-53).
 
         Args:
             args (argparse.Namespace): The parsed arguments.
@@ -1225,18 +1226,29 @@ class DreamferenceCLIController:
         Returns:
             int: The exit code; 2 without a subcommand.
         """
+        from dreamference.remote.remote_public_setup import RemotePublicSetup
         from dreamference.remote.remote_public_web_admin import PublicWebAdmin
+        from dreamference.remote.remote_public_web_enable import PublicWebEnable
+        from dreamference.remote.remote_public_web_switch import PublicWebSwitch
 
-        admin = PublicWebAdmin()
-        command = getattr(args, "public_command", None)
-        bars = {"deny": admin.deny, "allow": admin.allow}
-        if command in bars:
-            return bars[command](args.user)
-        actions = {"status": admin.status, "renew": admin.renew, "schedule-renewal": admin.schedule}
-        if command not in actions:
-            print("usage: ragon-admin web public {status,renew,schedule-renewal,deny,allow}")
+        actions = {
+            "setup": lambda: RemotePublicSetup.setup(
+                args.name, args.box, args.ssh, box_log=not args.no_box_log, yes=args.yes
+            ),
+            "remove": lambda: RemotePublicSetup.remove(yes=args.yes, box_gone=args.box_gone),
+            "enable": lambda: PublicWebEnable().enable(args.name, staging=args.staging),
+            "disable": lambda: PublicWebSwitch().disable(forget=args.forget),
+            "status": lambda: PublicWebAdmin().status(),
+            "renew": lambda: PublicWebAdmin().renew(),
+            "schedule-renewal": lambda: PublicWebAdmin().schedule(),
+            "deny": lambda: PublicWebAdmin().deny(args.user),
+            "allow": lambda: PublicWebAdmin().allow(args.user),
+        }
+        action = actions.get(getattr(args, "public_command", None) or "")
+        if action is None:
+            print(f"usage: ragon-admin web public {{{','.join(actions)}}}")
             return 2
-        return actions[command]()
+        return action()
 
     @classmethod
     def _remote_certificate(cls, args: argparse.Namespace) -> int:
@@ -3011,6 +3023,38 @@ class DreamferenceCLIController:
             action="store_true",
             help="(On the primary) revoke its certificate and make a new one, for a copied key",
         )
+        node_door = node_subparsers.add_parser(
+            _ARG_DOOR,
+            help="Show the cluster's door: its name, port 443 and the old model port",
+        )
+        door_step = node_door.add_mutually_exclusive_group()
+        door_step.add_argument(
+            "--install",
+            action="store_true",
+            help="(On the primary) open the door; asks for sudo once, and restarts one it finds",
+        )
+        door_step.add_argument(
+            "--remove", action="store_true", help="Close the door and free port 443; asks for sudo"
+        )
+        door_step.add_argument(
+            "--close-model-port",
+            action="store_true",
+            help="(On the primary) answer other machines at the door only, once every client uses it",
+        )
+        node_door.add_argument(
+            "--name",
+            help="(On the primary) give the cluster this name, for example office, and open the door",
+        )
+        node_door.add_argument("--yes", action="store_true", help="Never wait for a password")
+        node_check = node_subparsers.add_parser(
+            _ARG_CHECK,
+            help="(On the primary) find the paired nodes, test those that are due, and show their state",
+        )
+        node_check.add_argument(
+            "--send-model",
+            metavar="NODE_ID",
+            help="Copy this primary's model to one node and start it there instead",
+        )
         node_subparsers.add_parser("askpass", help=argparse.SUPPRESS)
         node_job_exec_parser = node_subparsers.add_parser(
             "job-exec", help="(Run inside a job's systemd unit) carry out one job"
@@ -3449,6 +3493,45 @@ class DreamferenceCLIController:
             help="The page on the internet (specs/DREAMFERENCE_RAGON_PUBLIC_WEB.md §10)",
         )
         web_public_subparsers = web_public_parser.add_subparsers(dest="public_command")
+        setup_public = web_public_subparsers.add_parser(
+            "setup", help="Set up the relay box's half of the page over your own SSH"
+        )
+        setup_public.add_argument("--name", required=True, help="The page's public name")
+        setup_public.add_argument(
+            "--box", default=None, help="The box's DNS name (the one of `remote setup` by default)"
+        )
+        setup_public.add_argument(
+            "--ssh", default=None, help="The SSH destination that logs in on the box"
+        )
+        setup_public.add_argument(
+            "--no-box-log", action="store_true", help="Keep no connection log on the box"
+        )
+        setup_public.add_argument("--yes", action="store_true", help="Do not ask before starting")
+        remove_public = web_public_subparsers.add_parser(
+            "remove", help="Take the page's route off the relay box"
+        )
+        remove_public.add_argument("--yes", action="store_true", help="Do not ask before starting")
+        remove_public.add_argument(
+            "--box-gone",
+            action="store_true",
+            help="The box no longer exists: forget its route here",
+        )
+        enable_public = web_public_subparsers.add_parser(
+            "enable", help="Put the page on the internet (asks for a typed confirmation first)"
+        )
+        enable_public.add_argument(
+            "--name", default=None, help="The page's public name (the one of the route by default)"
+        )
+        enable_public.add_argument(
+            "--staging",
+            action="store_true",
+            help="Try it with the authority's staging service, whose certificates browsers refuse",
+        )
+        web_public_subparsers.add_parser(
+            "disable", help="Turn the page off: stop its route and end every internet session"
+        ).add_argument(
+            "--forget", action="store_true", help="Delete the page's certificate and key too"
+        )
         web_public_subparsers.add_parser(
             "schedule-renewal", help="Arm the renewal timer for the running public page"
         )
@@ -5675,6 +5758,23 @@ class DreamferenceCLIController:
                 sys.exit(
                     NodeCertificate.run(renew=args.renew, replace_primary=args.replace_primary)
                 )
+            if args.node_command == _ARG_DOOR:
+                if not sys.platform.startswith("linux"):
+                    print("The door needs systemd; this machine is not a Linux node.")
+                    sys.exit(0)
+                from dreamference.node.cluster_door_setup import ClusterDoorSetup
+
+                if args.install or args.name is not None:
+                    sys.exit(ClusterDoorSetup.install(yes=args.yes, name=args.name))
+                if args.remove:
+                    sys.exit(ClusterDoorSetup.remove(yes=args.yes))
+                if args.close_model_port:
+                    sys.exit(ClusterDoorSetup.close_model_port())
+                sys.exit(ClusterDoorSetup.status())
+            if args.node_command == _ARG_CHECK:
+                from dreamference.node.node_pool_check import NodePoolCheck
+
+                sys.exit(NodePoolCheck.run(send_model=args.send_model))
             from dreamference.node import NodePairing, NodeRemote, NodeServe
 
             if args.node_command == _ARG_STATUS:
@@ -5780,7 +5880,7 @@ class DreamferenceCLIController:
             if args.node_command == _ARG_PREPARE:
                 from dreamference.node.node_prepare import NodePrepare
 
-                sys.exit(0 if NodePrepare.run() else 1)
+                sys.exit(NodePrepare.exit_status())
             if args.node_command == _ARG_ASKPASS:
                 from dreamference.node.fleet_askpass import FleetAskpass
 
@@ -6113,10 +6213,11 @@ def main(argv: list[str] | None = None) -> None:
     if not matrix_start:
         setup_logging("admin")
     try:
-        if matrix_start:
-            DreamferenceCLIController.run_cli(raw_argv, log_startup=True)
-        else:
-            DreamferenceCLIController.run_cli(argv)
+        with command_span():
+            if matrix_start:
+                DreamferenceCLIController.run_cli(raw_argv, log_startup=True)
+            else:
+                DreamferenceCLIController.run_cli(argv)
     except KeyboardInterrupt:
         print("\nGoodbye!")
         sys.exit(0)

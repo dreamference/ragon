@@ -657,10 +657,10 @@ export const FULL_ACCESS_AT_ON =
 
 /** The picker's rows, in Codex's order and under Codex's names (APP_UI_MATCH R5): the profile each one runs under, or null. */
 const PERMISSION_ROWS: { id: string | null; label: string; detail: string; warning?: boolean }[] = [
-  { id: ":workspace", label: "Ask for approval", detail: "Edits inside the project folder run; anything else asks you first." },
-  { id: null, label: "Approve for me", detail: "A second reviewer on this machine answers the requests that can be." },
+  { id: ":workspace", label: "Ask for approval", detail: "Edits in the project folder run; anything else asks." },
+  { id: null, label: "Approve for me", detail: "A reviewer on this machine answers what it can." },
   { id: ":danger-full-access", label: "Full access", detail: "Commands run with no sandbox and no questions.", warning: true },
-  { id: ":read-only", label: "Read only", detail: "The agent reads files and answers; it changes nothing." },
+  { id: ":read-only", label: "Read only", detail: "Reads files and answers; changes nothing." },
 ];
 
 /**

@@ -45,6 +45,7 @@ pub mod airgapped;
 mod approval_review;
 #[cfg(unix)]
 mod browser_turns;
+pub mod browser_first_run;
 pub mod app;
 pub mod apps;
 pub mod audit;
@@ -68,6 +69,7 @@ pub mod desk_path;
 pub mod desk_release;
 pub mod digest;
 pub mod docs_index;
+pub mod exec_server;
 pub mod exec_tool;
 pub mod guard;
 pub mod help;
@@ -123,6 +125,8 @@ pub mod summary_cap;
 #[cfg(unix)]
 pub mod sync;
 
+pub mod turn_trace;
+mod turn_trace_hooks;
 pub mod uninstall;
 pub mod mac_node_update;
 pub mod node_update;
@@ -440,7 +444,6 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         && matches!(user_args[index].as_str(), "login" | "logout" | "sessions")
         && std::env::var_os(UPSTREAM_TESTS_ENV).is_none()
     {
-        let host = node::resolve_host(false).await?;
         let codex_home = codex_utils_home_dir::find_codex_home()
             .context("could not resolve CODEX_HOME")?
             .as_path()
@@ -450,7 +453,16 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         let mut input = stdin.lock();
         let mut out = std::io::stdout();
         let mut io = auth::commands::Io { input: &mut input, out: &mut out, tty };
-        let outcome = auth::commands::run(&user_args[index], &user_args[index + 1..], &host, &codex_home, &mut io).await?;
+        let (which, rest) = (user_args[index].as_str(), &user_args[index + 1..]);
+        let mut found = login_command(which, rest, &codex_home, &mut io).await;
+        if let Err(error) = found {
+            match auth::commands::met_replaced(which, rest, error, &codex_home, &mut io)? {
+                auth::commands::Met::Done(code) => std::process::exit(code),
+                // Asked once: a second change ends the command with its line.
+                auth::commands::Met::Trusted => found = login_command(which, rest, &codex_home, &mut io).await,
+            }
+        }
+        let (host, outcome) = found?;
         let Some(forward) = outcome.forward else { std::process::exit(outcome.code) };
         let _ = auth::start(&host, &codex_home, false).await?;
         let mut forwarded: Vec<OsString> = args.first().cloned().into_iter().collect();
@@ -838,6 +850,17 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
             bail!("{reason}");
         }
     }
+    // `ragon exec-server --remote` lets the registry's clients run commands here: at a configured
+    // `on`, a registry on the user's own network only (exec_server.rs).
+    if let Some(index) = subcommand
+        && user_args[index].as_str() == "exec-server"
+        && std::env::var_os(UPSTREAM_TESTS_ENV).is_none()
+    {
+        let configured = airgapped::resolve(None);
+        if let Some(reason) = exec_server::remote_refusal(&user_args[index + 1..], configured.level, &configured.source.label(), exec_server::addresses) {
+            bail!("{reason}");
+        }
+    }
     // Over SSH the process lives in a service window station the sandbox's processes cannot open;
     // let them in, or say why commands will not run (winsta.rs; WINDOWS_ARM §23.4 W2).
     if std::env::var_os(UPSTREAM_TESTS_ENV).is_none()
@@ -927,14 +950,27 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
 
     // Where the model server is: configuration, this machine if it is a node, or a node found on
     // the network (node.rs; specs/DREAMFERENCE_RAGON_NODE.md §6.1).
-    let host = node::resolve_host(interactive).await?;
+    // An HTTPS gate is asked with the node's pinned CA, or this machine's own CA on a node, from
+    // the first request on: the wait trusts nothing else (auth::trust_pinned_ca; AUTH §6).
     let codex_home = codex_utils_home_dir::find_codex_home()
         .context("could not resolve CODEX_HOME")?
         .as_path()
         .to_path_buf();
-    // An HTTPS gate is asked with the node's pinned CA, or this machine's own CA on a node, from
-    // the first request on: the wait trusts nothing else (auth::trust_pinned_ca; AUTH §6).
-    let _ = auth::trust_pinned_ca(&host, &codex_home).await;
+    let host = match reach_primary(interactive, &codex_home).await {
+        Ok(host) => host,
+        // A certificate that changed is one question, only at a terminal: an app-server's stdin is
+        // its protocol, and the desktop app and the editor extension ask in their own window.
+        Err(error) => {
+            let Some(replaced) = error.downcast_ref::<auth::pin::Replaced>() else { return Err(error) };
+            if !interactive
+                || !std::io::IsTerminal::is_terminal(&std::io::stdin())
+                || !auth::commands::ask_replaced(replaced, &codex_home, &mut std::io::stdin().lock(), &mut std::io::stderr())?
+            {
+                return Err(error);
+            }
+            reach_primary(interactive, &codex_home).await?
+        }
+    };
     let (model, adapters) =
         wait_for_model_within(&host, model_wait_limit(bare_remote.is_some()), Duration::from_secs(1)).await?;
     // The session's adapter (adapter.rs; specs/DREAMFERENCE_RAGON_ADAPTERS.md §10.3): one the
@@ -1104,7 +1140,7 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     // The test guard and the finish check, when switched on, for every session, `exec` included
     // (guard.rs); before the notice, which shows their lines.
     guard::register(&codex_home, tui);
-    // The advisor's hooks and RAGON_ADVISOR_NODE, when an advisor node resolves (advise.rs).
+    // The advisor's hooks and RAGON_ADVISOR_NODE, when an advisor node is known (advise.rs).
     advise::register(&codex_home, tui, configured.level == airgapped::Level::On);
     let one_shot = subcommand
         .and_then(|index| command.find_subcommand(&user_args[index]))
@@ -1124,7 +1160,7 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     // `docs_search`, `docs_read` and `pdf_search`, as the docs block allows (docs_index.rs).
     let args = docs_index::with_tools(args, &docs_block);
     // One MCP server per declared app (apps.rs).
-    let args = apps::with_servers(args, &declared_apps);
+    let args = apps::with_servers(command, args, &declared_apps, &codex_home, ragon_airgapped::user_config_file().as_deref()).await;
     let app_server = subcommand.is_some_and(|index| user_args[index] == "app-server");
     let args = with_browser_server(args, &user_args, &codex_home, tui, app_server, Default::default()).await;
     // `image_search`, when image search is set up on this node and the air gap is not `on` (images.rs).
@@ -1164,6 +1200,11 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     } else {
         loop_guard::Process::Tui
     };
+    match process {
+        loop_guard::Process::AppServer => {}
+        loop_guard::Process::Exec => turn_trace::configure("cli.exec"),
+        loop_guard::Process::Tui => turn_trace::configure("cli.turn"),
+    }
     loop_guard::configure(process, &codex_home, model.reads_workload_hint());
     // Git over OpenSSL in a sandboxed Windows session: Schannel cannot reach https under the
     // sandbox's restricted token (windows_tls.rs; WINDOWS_ARM §23.4 W3).
@@ -1218,6 +1259,10 @@ async fn with_browser_server(
     if !browser_session(tui, app_server, automation, user_args) {
         return args;
     }
+    if app_server {
+        // Clear previous launch state even when a caller supplies its own browser declaration.
+        browser_first_run::withdraw(codex_home);
+    }
     let cli_args: Vec<String> = args
         .iter()
         .skip(1)
@@ -1237,11 +1282,48 @@ async fn with_browser_server(
         return args;
     }
     let cwd = tui.then(|| code_index::session_dir(user_args));
-    if !browser_use_enabled(codex_home, cwd, user_args, loader).await.unwrap_or(false) {
-        return args;
+    let (state, composer) = browser_use_state(codex_home, cwd, user_args, loader)
+        .await
+        .unwrap_or((BrowserUse::Blocked, false));
+    let binary = std::env::current_exe().ok();
+    let binary = binary.as_deref().and_then(Path::to_str);
+    // Only the desktop launcher publishes app state. A terminal in the same home must leave it alone.
+    if app_server && composer && binary.is_some() {
+        browser_first_run::mark_composer(codex_home, state == BrowserUse::OffBySettings);
     }
-    let Ok(binary) = std::env::current_exe() else { return args };
-    let Some(binary) = binary.to_str() else { return args };
+    let Some(binary) = binary else { return args };
+    if state != BrowserUse::On {
+        return if composer && state == BrowserUse::OffBySettings && app_server {
+            compat_tui::with_settings(args, &browser_declaration(binary, false))
+        } else {
+            args
+        };
+    }
+    if composer {
+        let probe = browser_first_run::Probe::real(airgapped::resolve(None).level == airgapped::Level::On);
+        browser_first_run::announce(codex_home, tui, &probe, &|text| {
+            notice::say(text);
+            notice::publish(codex_home, tui);
+        });
+    }
+    let mut settings = browser_declaration(binary, true);
+    if cli_layer.get("mcp_optional_startup_grace_ms").is_none() {
+        settings.push(format!("mcp_optional_startup_grace_ms={}", code_index::STARTUP_GRACE_MS));
+    }
+    compat_tui::with_settings(args, &settings)
+}
+
+/// What decides browser use for a session: the user's own settings, or a managed requirement or
+/// flag (`Blocked`) that the thread may not override.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BrowserUse {
+    On,
+    OffBySettings,
+    Blocked,
+}
+
+/// The `-c` settings that declare the browser's MCP server (`enabled` false: declared, switched off).
+fn browser_declaration(binary: &str, enabled: bool) -> Vec<String> {
     let quoted = |text: &str| toml::Value::String(text.to_string()).to_string();
     let forwarded: Vec<String> = BROWSER_FORWARDED_ENV.iter().map(|name| quoted(name)).collect();
     let mut settings = vec![
@@ -1249,29 +1331,34 @@ async fn with_browser_server(
         format!("mcp_servers.{BROWSER_MCP_SERVER}.args=[\"browser\", \"serve\"]"),
         format!("mcp_servers.{BROWSER_MCP_SERVER}.env_vars=[{}]", forwarded.join(", ")),
     ];
-    if cli_layer.get("mcp_optional_startup_grace_ms").is_none() {
-        settings.push(format!("mcp_optional_startup_grace_ms={}", code_index::STARTUP_GRACE_MS));
+    if !enabled {
+        settings.push(format!("mcp_servers.{BROWSER_MCP_SERVER}.enabled=false"));
     }
-    compat_tui::with_settings(args, &settings)
+    settings
 }
 
-async fn browser_use_enabled(
+async fn browser_use_state(
     codex_home: &Path,
     cwd: Option<PathBuf>,
     user_args: &[String],
     mut loader: codex_config::LoaderOverrides,
-) -> anyhow::Result<bool> {
+) -> anyhow::Result<(BrowserUse, bool)> {
     use codex_config::{NoopThreadConfigLoader, ProfileV2Name, loader::load_config_layers_state};
     use codex_utils_absolute_path::AbsolutePathBuf;
     use codex_utils_cli::CliConfigOverrides;
 
     let mut raw_overrides: Vec<String> = option_values(user_args, &["-c", "--config"]).map(str::to_string).collect();
+    // A flag or `-c` naming the feature is the caller's own choice: no thread switches it back.
     for (flag, enabled) in [("--enable", true), ("--disable", false)] {
         if option_values(user_args, &[flag]).any(|name| name == "browser_use") {
             raw_overrides.push(format!("features.browser_use={enabled}"));
         }
     }
     let overrides = CliConfigOverrides { raw_overrides }.parse_overrides().map_err(anyhow::Error::msg)?;
+    let by_flag = codex_config::build_cli_overrides_layer(&overrides)
+        .get("features")
+        .and_then(|features| features.get("browser_use"))
+        .is_some();
     if let Some(name) = option_values(user_args, &["-p", "--profile"]).last() {
         let profile: ProfileV2Name = name.parse()?;
         loader.user_config_path = Some(AbsolutePathBuf::resolve_path_against_base(
@@ -1289,22 +1376,29 @@ async fn browser_use_enabled(
         &NoopThreadConfigLoader,
     )
     .await?;
+    let config = stack.effective_config();
+    let composer = config.get("features").and_then(|features| features.get("browser_composer"))
+        .and_then(toml::Value::as_bool) == Some(true);
     let requirements = stack.requirements_toml();
     if requirements.allow_browser_and_computer_use == Some(false) {
-        return Ok(false);
+        return Ok((BrowserUse::Blocked, composer));
     }
     if let Some(required) = requirements
         .feature_requirements
         .as_ref()
         .and_then(|features| features.entries.get("browser_use"))
     {
-        return Ok(*required);
+        return Ok((if *required { BrowserUse::On } else { BrowserUse::Blocked }, composer));
     }
-    let config = stack.effective_config();
-    Ok(config
+    let on = config
         .get("features")
         .and_then(|features| features.get("browser_use"))
-        .is_none_or(|enabled| enabled.as_bool() == Some(true)))
+        .is_none_or(|enabled| enabled.as_bool() == Some(true));
+    Ok((match (on, by_flag) {
+        (true, _) => BrowserUse::On,
+        (false, false) => BrowserUse::OffBySettings,
+        (false, true) => BrowserUse::Blocked,
+    }, composer))
 }
 
 /// Names the model as `-c model="<id>"`, for subcommands that read only `-c` overrides from the
@@ -1862,6 +1956,21 @@ async fn resolved_probe_client<I: Iterator<Item = std::net::SocketAddr>>(
         bail!("could not resolve {name}: no addresses returned");
     }
     Ok(proxy::direct_client_builder(Duration::from_secs(1)).resolve_to_addrs(name, &addresses).build()?)
+}
+
+/// Where the primary is, with its certificate remembered or refused before anything waits for it.
+async fn reach_primary(interactive: bool, codex_home: &std::path::Path) -> anyhow::Result<String> {
+    let host = node::resolve_host(interactive).await?;
+    auth::trust_pinned_ca(&host, codex_home).await?;
+    Ok(host)
+}
+
+/// One run of `login`, `logout` or `sessions`: the gate it used and what it came to. Nothing is
+/// read from `io` before the gate's certificate was compared.
+async fn login_command(which: &str, args: &[String], codex_home: &std::path::Path, io: &mut auth::commands::Io<'_>) -> anyhow::Result<(String, auth::commands::Outcome)> {
+    let host = node::resolve_host(false).await?;
+    let outcome = auth::commands::run(which, args, &host, codex_home, io).await?;
+    Ok((host, outcome))
 }
 
 /// Waits up to `limit` for the server, one progress line every ten seconds, then names the
@@ -2581,7 +2690,25 @@ mod tests {
 
         std::fs::write(&config, "[features]\nbrowser_use = false\n")?;
         assert_eq!(declare(&app, false, true).await, ["ragon", "app-server"]);
+        let marker = home.path().join("browser/switchable.json");
+        let note = home.path().join("browser/first-run.json");
+        assert!(!marker.exists());
+        assert!(!note.exists());
+        std::fs::write(&config, "[features]\nbrowser_use = false\nbrowser_composer = true\n")?;
+        let switchable = declare(&app, false, true).await;
+        assert_eq!(switchable[2], command.as_str());
+        assert!(switchable.contains(&OsString::from("mcp_servers.ragon_browser.enabled=false")));
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&std::fs::read(&marker)?)?["switchable"], true);
         assert_eq!(declare(&[], true, false).await, ["ragon"]);
+        assert!(marker.exists(), "a terminal leaves the desktop state alone");
+        assert_eq!(declare(&["--disable", "browser_use", "app-server"], false, true).await, ["ragon", "--disable", "browser_use", "app-server"]);
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&std::fs::read(&marker)?)?["switchable"], false);
+        assert_eq!(declare(&["--enable", "browser_use", "app-server"], false, true).await[2], command.as_str());
+        assert!(note.exists());
+        std::fs::write(&config, "[features]\nbrowser_use = false\nbrowser_composer = false\n")?;
+        assert_eq!(declare(&app, false, true).await, ["ragon", "app-server"]);
+        assert!(!marker.exists());
+        assert!(!note.exists());
         assert_eq!(
             declare(&["--enable", "browser_use", "exec"], false, false).await,
             ["ragon", "--enable", "browser_use", "exec"],
@@ -2611,7 +2738,16 @@ mod tests {
         assert_eq!(declare(&app, false, true).await[2], command.as_str());
         std::fs::write(&config, "[features]\nbrowser_use = false\n")?;
         assert_eq!(declare(&app, false, true).await, ["ragon", "app-server"]);
+        assert!(!marker.exists());
+        assert!(!note.exists());
+
+        std::fs::write(&config, "[features]\nbrowser_use = false\nbrowser_composer = true\n")?;
+        assert!(declare(&app, false, true).await.contains(&OsString::from("mcp_servers.ragon_browser.enabled=false")));
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&std::fs::read(&marker)?)?["switchable"], true);
+
         std::fs::write(&requirements, "allow_browser_and_computer_use = true\n[features]\nbrowser_use = false\n")?;
+        assert_eq!(declare(&app, false, true).await, ["ragon", "app-server"]);
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&std::fs::read(&marker)?)?["switchable"], false);
         assert_eq!(
             declare(&["--enable", "browser_use", "app-server"], false, true).await,
             ["ragon", "--enable", "browser_use", "app-server"],

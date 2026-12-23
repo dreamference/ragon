@@ -1,0 +1,5 @@
+{"type": "llvm.coverage.json.export", "version": "3.1.0", "data": [{"files": [
+    {"filename": "ragon-rs/masking/src/dropping.rs", "summary": {"lines": {"count": 366, "covered": 349}, "regions": {"count": 848, "covered": 797}}},
+    {"filename": "ragon-rs/masking/src/lib.rs", "summary": {"lines": {"count": 559, "covered": 551}, "regions": {"count": 1330, "covered": 1299}}},
+    {"filename": "ragon-rs/masking/src/window.rs", "summary": {"lines": {"count": 145, "covered": 140}, "regions": {"count": 336, "covered": 315}}}
+]}]}

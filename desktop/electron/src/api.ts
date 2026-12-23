@@ -36,7 +36,8 @@ export type FromView =
   | { type: "ssh-project/close" }
   | RemoteSessionMessage
   | { type: "work/start" }
-  | { type: "work/send"; message: unknown }
+  /** `waited_ms`: how long the page held a turn before it sent it; only while `Started.telemetry` is true. */
+  | { type: "work/send"; message: unknown; waited_ms?: number }
   | { type: "work/stop" }
   /**
    * The window's own account (account.ts, login.ts), every field named by policy.json's
@@ -47,6 +48,8 @@ export type FromView =
   | { type: "account/signIn"; mode: "signIn" | "create"; username: string; password: string }
   | { type: "account/replacePassword"; username: string; password: string; newPassword: string }
   | { type: "account/signOut" }
+  /** Trust the primary that replaced the remembered one: the fingerprint `account/state` named in `replaced`. */
+  | { type: "account/trustPrimary"; certificate: string }
   /** The company-account sign-in (company-login.ts): the server's device-code login, then its cancel. */
   | { type: "account/companyStart" }
   | { type: "account/companyCancel" }
@@ -197,7 +200,7 @@ export type FromView =
   | { type: "git/origin"; dir: string }
   /** Undo in the plain Work view (desk-undo.ts, DESK_WORK §6.3): `ragon desk undo` run by the window, never through the server. */
   | { type: "desk/undo-list"; dir: string }
-  | { type: "desk/undo"; dir: string; target: "change" | "task" }
+  | { type: "desk/undo"; dir: string; target: "change" | "task" | "back" }
   | { type: "night/list" }
   | { type: "night/report"; name: string; archived?: boolean }
   | { type: "night/add"; repo: string; task: string; test: string | null; on?: string | null; bestOf?: number | null }
@@ -303,6 +306,8 @@ export interface Started {
   started: boolean;
   /** The folder Ask threads' scratch folders live in, canonical, as `ragon web` answers it too. */
   ask_root: string | null;
+  /** Turns are traced on this machine (`[features] telemetry`): the page says how long it held one. */
+  telemetry?: true;
 }
 
 /** The Advisor line: on (a node resolves and the level is not off), off, or unknown (the launcher did not answer). */

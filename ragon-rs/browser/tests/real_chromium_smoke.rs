@@ -130,6 +130,27 @@ fn serve_one(mut stream: TcpStream, pages: &PageFn, log: &Mutex<Vec<Logged>>) ->
     stream.flush()
 }
 
+/// The last chat message the server got is `text`; unless `exact`, a space may be a no-break one.
+fn assert_payload(server: &Fixture, text: &str, exact: bool, case: &str) {
+    let requests = server.requests();
+    let path = &requests.iter().rfind(|r| r.path.starts_with("/chat-payload/")).unwrap().path;
+    let mut bytes = Vec::new();
+    let mut rest = path["/chat-payload/".len()..].as_bytes();
+    while let Some((&byte, tail)) = rest.split_first() {
+        if byte == b'%' {
+            let hex = std::str::from_utf8(&tail[..2]).unwrap();
+            bytes.push(u8::from_str_radix(hex, 16).unwrap());
+            rest = &tail[2..];
+        } else {
+            bytes.push(byte);
+            rest = tail;
+        }
+    }
+    let sent = String::from_utf8(bytes).unwrap();
+    assert_eq!(sent.contains('\u{a0}'), !exact, "{case}: {sent:?}");
+    assert_eq!(sent.replace('\u{a0}', " "), text, "{case}");
+}
+
 fn html(body: String) -> Option<(String, Vec<(String, String)>, Vec<u8>)> {
     Some(("text/html; charset=utf-8".to_owned(), Vec::new(), body.into_bytes()))
 }
@@ -205,12 +226,23 @@ fn main_pages(outside_port: u16) -> impl Fn(&str, &str) -> Option<(String, Vec<(
              onkeydown=\"if(event.key==='Enter')fetch('/chat-sent')\">other draft</textarea>\
              <textarea id=\"box\" aria-label=\"Message\">hi team</textarea>{CHAT_SCRIPT}"
         )),
-        "/chat-rich" | "/chat-exact-area" | "/chat-rewrites-area" | "/chat-rewrites-input"
+        "/chat-rich" | "/chat-prewrap" | "/chat-plaintext-only" | "/chat-splits-lines" | "/chat-exact-area" | "/chat-rewrites-area" | "/chat-rewrites-input"
         | "/chat-rewrites-rich" | "/chat-paragraph" | "/chat-span" | "/chat-span-rewrites"
         | "/chat-empty-paragraph" | "/chat-empty-div" | "/chat-two-paragraphs"
         | "/chat-unsupported" => {
             let editor = match path {
                 "/chat-exact-area" | "/chat-rewrites-area" => "<textarea id=box aria-label=Message></textarea>",
+                "/chat-prewrap" => "<div id=box role=textbox aria-label=Message contenteditable style='white-space:pre-wrap'></div>",
+                "/chat-plaintext-only" => "<div id=box role=textbox aria-label=Message contenteditable=plaintext-only></div>",
+                // Keeps one paragraph in the box, as chat editors do, so that Chromium splits it
+                // for each line of one insertion.
+                "/chat-splits-lines" => "<div id=box role=textbox aria-label=Message contenteditable></div>\
+                     <script>document.getElementById('box').addEventListener('beforeinput', e => {
+                         const box = e.currentTarget;
+                         if (e.inputType !== 'insertText' || box.querySelector('p')) return;
+                         box.innerHTML = '<p><br></p>';
+                         getSelection().collapse(box.firstChild, 0);
+                     });</script>",
                 "/chat-rewrites-input" => "<input id=box aria-label=Message>",
                 "/chat-empty-paragraph" => "<div id=box role=textbox aria-label=Message contenteditable><p><br></p></div>",
                 "/chat-empty-div" => "<div id=box role=textbox aria-label=Message contenteditable><div><br></div></div>",
@@ -420,7 +452,13 @@ impl Client {
 // Browser lookup and the host-resolver wrapper
 // ---------------------------------------------------------------------------------------------
 
+/// Looked up once: the tests then point the same variable at scripts of their own.
 fn find_browser() -> Option<PathBuf> {
+    static FOUND: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    FOUND.get_or_init(look_up_browser).clone()
+}
+
+fn look_up_browser() -> Option<PathBuf> {
     if let Some(explicit) = std::env::var_os("RAGON_BROWSER_EXECUTABLE").filter(|v| !v.is_empty()) {
         let path = PathBuf::from(explicit);
         return path.is_file().then_some(path);
@@ -822,6 +860,49 @@ fn real_chromium_gates_hold_over_the_devtools_pipe() {
         }
     }
 
+    // 8d-2. White space that Chromium lays out in its own way still goes out in one call after one
+    // approval. An editor that collapses white space holds a space as a no-break space.
+    for (page, text, exact) in [
+        ("/chat-rich", "one\n\ntwo", true),
+        ("/chat-rich", "one\n\n\ntwo", true),
+        ("/chat-rich", "\none", true),
+        ("/chat-rich", "end ", false),
+        ("/chat-rich", "a  b", false),
+        ("/chat-rich", "if x:\n    a    b\n\n  c   d", false),
+        ("/chat-splits-lines", "one\ntwo", true),
+        ("/chat-splits-lines", "one\n\ntwo", true),
+        ("/chat-splits-lines", "a  b", false),
+        ("/chat-prewrap", "one\ntwo", true),
+        ("/chat-prewrap", "a  b \n\n  c", true),
+        ("/chat-plaintext-only", "one\n\n  two", true),
+        ("/chat-exact-area", "a  b \n\n  c", true),
+    ] {
+        let _ = client.call("browser_open", json!({"url": format!("{main_origin}{page}")}));
+        let (reference, _) = client.find_control("Message");
+        let (asked, before) = (client.prompts.len(), payloads());
+        let result = client.call(
+            "browser_type",
+            json!({"ref": reference, "text": text, "submit": true}),
+        );
+        settle();
+        assert_eq!(client.prompts.len(), asked + 1, "{page} {text:?}: {result}");
+        assert_eq!(result["isError"], false, "{page} {text:?}: {result}");
+        assert_eq!(payloads(), before + 1, "{page} {text:?}");
+        assert_payload(&main, text, exact, page);
+    }
+
+    // The same text also goes out in two steps.
+    let _ = client.call("browser_open", json!({"url": format!("{main_origin}/chat-rich")}));
+    let (reference, _) = client.find_control("Message");
+    let result = client.call("browser_type", json!({"ref": reference, "text": "c  d"}));
+    assert_eq!(result["isError"], false, "{result}");
+    let before = payloads();
+    let result = client.call("browser_press", enter.clone());
+    settle();
+    assert_eq!(result["isError"], false, "{result}");
+    assert_eq!(payloads(), before + 1);
+    assert_payload(&main, "c  d", false, "/chat-rich in two steps");
+
     // 8e. Markup editors keep working even if the page wraps the draft again after typing.
     for (page, draft, encoded) in [
         ("/chat-paragraph", "hi team", "hi%20team"),
@@ -897,9 +978,10 @@ fn real_chromium_gates_hold_over_the_devtools_pipe() {
 
     // A number or multiple-email field submits the exact value shown for approval.
     let submissions = || main.count("GET", "/chat-native-sent");
-    for (page, initial, entered) in [
-        ("/chat-number", "7", "42"),
-        ("/chat-email", "one@example.test,two@example.test", "new@example.test,last@example.test"),
+    for (page, initial, typed, entered) in [
+        ("/chat-number", "7", "42", "42"),
+        ("/chat-email", "one@example.test,two@example.test", "new@example.test,last@example.test", "new@example.test,last@example.test"),
+        ("/chat-email", "one@example.test,two@example.test", " new@example.test, last@example.test ", "new@example.test,last@example.test"),
     ] {
         let url = format!("{main_origin}{page}");
         let _ = client.call("browser_open", json!({"url": url}));
@@ -917,7 +999,7 @@ fn real_chromium_gates_hold_over_the_devtools_pipe() {
             let _ = client.call("browser_open", json!({"url": url}));
             let (reference, _) = client.find_control("Value");
             let (asked, before) = (client.prompts.len(), submissions());
-            let result = client.call("browser_type", json!({"ref": reference, "text": entered, "submit": true}));
+            let result = client.call("browser_type", json!({"ref": reference, "text": typed, "submit": true}));
             settle();
             assert_eq!(client.prompts.len(), asked + 1, "{page} type, rewrite={rewrite}: {result}");
             assert!(client.prompts[asked].contains(&format!("value={entered}")), "{page}");
@@ -1039,6 +1121,112 @@ fn wait_until(what: &str, limit: Duration, mut done: impl FnMut() -> bool) {
     }
 }
 
+/// `ragon browser serve` in this process, its homes, and the real browser it starts.
+struct AirGapSession {
+    client: Client,
+    server: std::thread::JoinHandle<std::io::Result<()>>,
+    codex_home: PathBuf,
+    /// The file `/airgapped` writes for this conversation.
+    level: PathBuf,
+    starts: PathBuf,
+    _owner: TurnOwner,
+    root: tempfile::TempDir,
+}
+
+impl AirGapSession {
+    /// The caller holds [`ENVIRONMENT`].
+    fn start(real: &Path) -> Self {
+        let root = tempfile::Builder::new()
+            .tempdir_in(std::env::temp_dir().canonicalize().unwrap())
+            .unwrap();
+        let home = root.path().join("home");
+        let codex_home = root.path().join("codex-home");
+        let levels = codex_home.join(ragon_airgapped::SESSION_DIR);
+        for dir in [root.path(), &home, &codex_home, &levels] {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        // Every start of the browser leaves its process ID, which is also its process group.
+        let starts = root.path().join("starts");
+        let script = root.path().join("chrome-counted.sh");
+        std::fs::write(
+            &script,
+            format!("#!/bin/sh\necho $$ >> '{}'\nexec '{}' \"$@\"\n", starts.display(), real.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // SAFETY: the tests of this file take turns, so nothing else reads or writes the environment.
+        unsafe {
+            for name in [
+                ragon_airgapped::ENV_VAR,
+                "CODEX_THREAD_ID",
+                "CODEX_SESSION_ID",
+                "DREAMFERENCE_CONFIG_PATH",
+                "DBUS_SESSION_BUS_ADDRESS",
+            ] {
+                std::env::remove_var(name);
+            }
+            std::env::set_var("HOME", &home);
+            std::env::set_var("CODEX_HOME", &codex_home);
+            std::env::set_var("RAGON_BROWSER_EXECUTABLE", &script);
+        }
+
+        let channel_path = root.path().join("0123456789abcdef01234567");
+        let channel_path = channel_path.to_string_lossy().into_owned();
+        // SAFETY: as above. The session's turn channel also says that a person is there.
+        unsafe { std::env::set_var(turn::CHANNEL_ENV, &channel_path) };
+        let _owner = TurnOwner::start(&channel_path, TURN_ID);
+        let (input_server, input_client) = UnixStream::pair().unwrap();
+        let (lines_tx, lines_rx) = channel_pair();
+        let server = {
+            let dispatch = ragon_browser::mcp::production_dispatch(
+                codex_home.clone(),
+                codex_home.join("requirements.toml"),
+            );
+            std::thread::spawn(move || {
+                run_with_elicitor(
+                    BufReader::new(input_server),
+                    LineSink { buffer: Vec::new(), lines: lines_tx },
+                    Some(channel_path),
+                    Duration::from_secs(60),
+                    dispatch,
+                )
+            })
+        };
+        let client = Client {
+            input: input_client,
+            lines: lines_rx,
+            next_id: 0,
+            answer: "deny".into(),
+            prompts: Vec::new(),
+            before_answer: None,
+        };
+        let level = levels.join(THREAD_ID);
+        Self { client, server, codex_home, level, starts, _owner, root }
+    }
+
+    /// The process groups of the browsers started so far.
+    fn groups(&self) -> Vec<i32> {
+        std::fs::read_to_string(&self.starts)
+            .unwrap_or_default()
+            .lines()
+            .map(|line| line.parse().unwrap())
+            .collect()
+    }
+
+    fn wait_until_last_browser_ends(&self, what: &str) {
+        let group = *self.groups().last().unwrap();
+        // SAFETY: signal 0 only asks whether the group exists.
+        wait_until(what, Duration::from_secs(10), || unsafe { libc::kill(-group, 0) == -1 });
+    }
+
+    fn end(self) {
+        drop(self.client);
+        let _ = self.server.join();
+        drop(self.root);
+    }
+}
+
 #[test]
 fn the_air_gap_ends_a_real_chromium_that_no_call_is_using() {
     let Some(real) = find_browser() else {
@@ -1047,47 +1235,7 @@ fn the_air_gap_ends_a_real_chromium_that_no_call_is_using() {
         return;
     };
     let _environment = ENVIRONMENT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let root = tempfile::Builder::new()
-        .tempdir_in(std::env::temp_dir().canonicalize().unwrap())
-        .unwrap();
-    let home = root.path().join("home");
-    let codex_home = root.path().join("codex-home");
-    let levels = codex_home.join(ragon_airgapped::SESSION_DIR);
-    for dir in [root.path(), &home, &codex_home, &levels] {
-        std::fs::create_dir_all(dir).unwrap();
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
-    }
-    // Every start of the browser leaves its process ID, which is also its process group.
-    let starts = root.path().join("starts");
-    let script = root.path().join("chrome-counted.sh");
-    std::fs::write(
-        &script,
-        format!("#!/bin/sh\necho $$ >> '{}'\nexec '{}' \"$@\"\n", starts.display(), real.display()),
-    )
-    .unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let groups = || -> Vec<i32> {
-        std::fs::read_to_string(&starts)
-            .unwrap_or_default()
-            .lines()
-            .map(|line| line.parse().unwrap())
-            .collect()
-    };
-    // SAFETY: the tests of this file take turns, so nothing else reads or writes the environment.
-    unsafe {
-        for name in [
-            ragon_airgapped::ENV_VAR,
-            "CODEX_THREAD_ID",
-            "CODEX_SESSION_ID",
-            "DREAMFERENCE_CONFIG_PATH",
-            "DBUS_SESSION_BUS_ADDRESS",
-        ] {
-            std::env::remove_var(name);
-        }
-        std::env::set_var("HOME", &home);
-        std::env::set_var("CODEX_HOME", &codex_home);
-        std::env::set_var("RAGON_BROWSER_EXECUTABLE", &script);
-    }
+    let mut session = AirGapSession::start(&real);
 
     // The socket server only holds its connection, and says when the browser let go of it.
     let sockets = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1109,50 +1257,20 @@ fn the_air_gap_ends_a_real_chromium_that_no_call_is_using() {
     let busy = Fixture::start(busy_pages(socket_port, stun.local_addr().unwrap().port()));
     let url = json!({"url": format!("http://127.0.0.1:{}/busy", busy.port)});
 
-    let channel_path = root.path().join("0123456789abcdef01234567");
-    let channel_path = channel_path.to_string_lossy().into_owned();
-    // SAFETY: as above. The session's turn channel also says that a person is there.
-    unsafe { std::env::set_var(turn::CHANNEL_ENV, &channel_path) };
-    let _owner = TurnOwner::start(&channel_path, TURN_ID);
-    let (input_server, input_client) = UnixStream::pair().unwrap();
-    let (lines_tx, lines_rx) = channel_pair();
-    let server = {
-        let dispatch = ragon_browser::mcp::production_dispatch(
-            codex_home.clone(),
-            codex_home.join("requirements.toml"),
-        );
-        std::thread::spawn(move || {
-            run_with_elicitor(
-                BufReader::new(input_server),
-                LineSink { buffer: Vec::new(), lines: lines_tx },
-                Some(channel_path),
-                Duration::from_secs(60),
-                dispatch,
-            )
-        })
-    };
-    let mut client = Client {
-        input: input_client,
-        lines: lines_rx,
-        next_id: 0,
-        answer: "deny".into(),
-        prompts: Vec::new(),
-        before_answer: None,
-    };
     let refused = |result: &Value| {
         assert_eq!(result["isError"], true, "{result}");
         assert!(Client::text(result).contains("airgapped mode is on"), "{result}");
     };
 
     // 1. On from the start: nothing starts, not even for a page on this computer.
-    let level = levels.join(THREAD_ID);
+    let level = session.level.clone();
     std::fs::write(&level, "on").unwrap();
-    refused(&client.call("browser_open", url.clone()));
-    assert_eq!(groups(), Vec::<i32>::new());
+    refused(&session.client.call("browser_open", url.clone()));
+    assert_eq!(session.groups(), Vec::<i32>::new());
 
     // 2. Off: the page keeps sending by itself after the call has returned.
     std::fs::remove_file(&level).unwrap();
-    let opened = client.call("browser_open", url.clone());
+    let opened = session.client.call("browser_open", url.clone());
     assert_eq!(opened["isError"], false, "open failed: {opened}");
     for path in ["/tick", "/image", "/redirected"] {
         wait_until(path, Duration::from_secs(15), || busy.count("GET", path) > 2);
@@ -1166,34 +1284,196 @@ fn the_air_gap_ends_a_real_chromium_that_no_call_is_using() {
     eprintln!("before the switch, peer connection datagrams: {}", datagrams());
 
     // 3. On, as `/airgapped on` writes it, and no further browser call: the browser ends.
-    let group = *groups().last().unwrap();
     std::fs::write(&level, "on").unwrap();
-    // SAFETY: signal 0 only asks whether the group exists.
-    wait_until("the browser's processes end", Duration::from_secs(10), || unsafe {
-        libc::kill(-group, 0) == -1
-    });
+    session.wait_until_last_browser_ends("the browser's processes end");
     assert_eq!(socket_rx.recv_timeout(Duration::from_secs(5)), Ok("closed"));
     let _ = datagrams();
     let sent = busy.requests().len();
     settle();
     assert_eq!(busy.requests().len(), sent, "requests after the switch");
     assert_eq!(datagrams(), 0, "datagrams after the switch");
-    refused(&client.call("browser_snapshot", json!({})));
-    refused(&client.call("browser_open", url.clone()));
-    assert_eq!(groups().len(), 1);
+    refused(&session.client.call("browser_snapshot", json!({})));
+    refused(&session.client.call("browser_open", url.clone()));
+    assert_eq!(session.groups().len(), 1);
 
     // 4. Off again: the next call starts a new browser. A level that cannot be read ends it.
     std::fs::remove_file(&level).unwrap();
-    let opened = client.call("browser_open", url.clone());
+    let opened = session.client.call("browser_open", url.clone());
     assert_eq!(opened["isError"], false, "open failed: {opened}");
-    let group = *groups().last().unwrap();
     std::fs::create_dir(&level).unwrap();
-    wait_until("an unreadable level ends the browser", Duration::from_secs(10), || unsafe {
-        libc::kill(-group, 0) == -1
-    });
-    refused(&client.call("browser_open", url));
-    assert_eq!(groups().len(), 2);
+    session.wait_until_last_browser_ends("an unreadable level ends the browser");
+    refused(&session.client.call("browser_open", url));
+    assert_eq!(session.groups().len(), 2);
 
-    drop(client);
-    let _ = server.join();
+    session.end();
+}
+
+/// An address of this computer that is not loopback, as another computer would be reached.
+#[cfg(target_os = "linux")]
+fn outside_address() -> Option<std::net::Ipv4Addr> {
+    let probe = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+    // Sends nothing: it only asks which address a packet to a documentation network would leave from.
+    let routed = probe.connect("192.0.2.1:9").and_then(|()| probe.local_addr());
+    match routed.map(|address| address.ip()) {
+        Ok(std::net::IpAddr::V4(ip)) if !ip.is_loopback() => Some(ip),
+        _ => None,
+    }
+}
+
+/// A local page that tries to reach `outside` in every way a page has.
+#[cfg(target_os = "linux")]
+fn reaching_pages(ip: std::net::Ipv4Addr, tcp: u16, udp: u16) -> impl Fn(&str, &str) -> Option<(String, Vec<(String, String)>, Vec<u8>)> + Send + Sync + 'static {
+    let outside = format!("{ip}:{tcp}");
+    let number = u32::from(ip);
+    move |_, path| match path {
+        "/reaching" => html(format!(
+            r#"<title>Reaching</title><h1>Reaching page</h1><script>
+const quiet = run => {{ try {{ const done = run(); done && done.catch && done.catch(() => 0); }} catch (e) {{}} }};
+// After the page is loaded and read: nobody answers some of these, which would hold it up.
+setTimeout(() => {{
+document.body.insertAdjacentHTML('beforeend', `
+<link rel=stylesheet href=http://{outside}/style><link rel=preconnect href=http://{outside}>
+<img src=/local-image><img src=http://{outside}/image><img src=http://{number}:{tcp}/number>
+<img src=http://[::ffff:{ip}]:{tcp}/mapped><iframe src=http://{outside}/frame></iframe>
+<img src=http://name.example.com/><img src=http://127.0.0.1.example.com/>
+<img src=http://169.254.169.254/><img src=http://[fe80::1]/>`);
+quiet(() => fetch('/local-fetch'));
+quiet(() => fetch('http://{outside}/fetch', {{mode: 'no-cors'}}));
+quiet(() => fetch('/hop', {{mode: 'no-cors'}}));
+quiet(() => {{ navigator.sendBeacon('http://{outside}/beacon', 'x'); }});
+quiet(() => {{ new EventSource('http://{outside}/events'); }});
+quiet(() => {{ new WebSocket('ws://{outside}/socket'); }});
+quiet(() => {{ new Worker('/worker.js'); }});
+quiet(() => {{ new SharedWorker('/worker.js'); }});
+quiet(() => navigator.serviceWorker.register('/service.js'));
+quiet(() => new WebTransport('https://{outside}/transport').ready);
+quiet(() => {{
+    window.peer = new RTCPeerConnection({{iceServers: [{{urls: 'stun:{ip}:{udp}'}},
+        {{urls: 'turn:{outside}?transport=tcp', username: 'u', credential: 'p'}}]}});
+    peer.createDataChannel('x');
+    return peer.createOffer().then(offer => peer.setLocalDescription(offer));
+}});
+}}, 1500);
+</script>"#
+        )),
+        "/worker.js" | "/service.js" => Some((
+            "text/javascript".to_owned(),
+            Vec::new(),
+            format!("fetch('/local-worker'); fetch('http://{outside}/worker', {{mode: 'no-cors'}}).catch(() => 0);").into_bytes(),
+        )),
+        "/hop" => Some((
+            "text/html".to_owned(),
+            vec![("Location".to_owned(), format!("http://{outside}/redirected"))],
+            Vec::new(),
+        )),
+        _ => Some(("text/plain".to_owned(), Vec::new(), b"ok".to_vec())),
+    }
+}
+
+/// `features.browser_airgap_layers` on: under the air gap a local page works, and nothing it
+/// tries leaves this computer.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_air_gap_keeps_a_real_contained_chromium_on_this_computer() {
+    let Some(real) = find_browser() else {
+        assert_ne!(std::env::var("RAGON_REQUIRE_CHROME").as_deref(), Ok("1"), "no browser found");
+        eprintln!("SKIP real_chromium_smoke: no Chrome/Chromium binary installed");
+        return;
+    };
+    let Some(ip) = outside_address() else {
+        assert_ne!(std::env::var("RAGON_REQUIRE_CHROME").as_deref(), Ok("1"), "no network interface");
+        eprintln!("SKIP real_chromium_smoke: this machine has no address but loopback");
+        return;
+    };
+    let _environment = ENVIRONMENT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut session = AirGapSession::start(&real);
+    let level = session.level.clone();
+    let config = session.codex_home.join("config.toml");
+    let layers = |on: bool| {
+        std::fs::write(&config, format!("[features]\nbrowser_airgap_layers = {on}\n")).unwrap();
+    };
+
+    // The outside: every connection and every datagram counts, whatever is in it.
+    let (seen_tx, seen) = channel();
+    let tcp = TcpListener::bind((ip, 0)).unwrap();
+    let udp = std::net::UdpSocket::bind((ip, 0)).unwrap();
+    let ports = (tcp.local_addr().unwrap().port(), udp.local_addr().unwrap().port());
+    let udp_tx = seen_tx.clone();
+    std::thread::spawn(move || {
+        while udp.recv_from(&mut [0; 1500]).is_ok() {
+            let _ = udp_tx.send("datagram".to_owned());
+        }
+    });
+    std::thread::spawn(move || {
+        for stream in tcp.incoming().flatten() {
+            let seen_tx = seen_tx.clone();
+            std::thread::spawn(move || {
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
+                let mut line = String::new();
+                let _ = BufReader::new(stream).read_line(&mut line);
+                let _ = seen_tx.send(format!("connection {}", line.trim()));
+            });
+        }
+    });
+    let arrived = || -> std::collections::BTreeSet<String> {
+        std::thread::sleep(Duration::from_secs(6));
+        seen.try_iter().collect()
+    };
+    let local = Fixture::start(reaching_pages(ip, ports.0, ports.1));
+    let url = json!({"url": format!("http://127.0.0.1:{}/reaching", local.port)});
+    let outside_url = json!({"url": format!("http://{ip}:{}/page", ports.0)});
+    let opened = |result: &Value| assert_eq!(result["isError"], false, "open failed: {result}");
+
+    // 1. Neither: the page does reach the outside, so silence below means something.
+    opened(&session.client.call("browser_open", url.clone()));
+    let before = arrived();
+    eprintln!("no switch, no air gap: {before:?}");
+    assert!(before.contains("datagram"), "{before:?}");
+    for way in ["/image ", "/number ", "/fetch ", "/redirected ", "/worker ", "/socket "] {
+        assert!(before.iter().any(|line| line.contains(way)), "{way} never arrived: {before:?}");
+    }
+
+    // 2. On, with no call running: that browser ends, and the next call gets a contained one.
+    layers(true);
+    std::fs::write(&level, "on").unwrap();
+    session.wait_until_last_browser_ends("the normal browser ends");
+    let _ = arrived();
+    let served = local.requests().len();
+    let result = session.client.call("browser_open", url.clone());
+    opened(&result);
+    assert!(Client::text(&result).contains("Reaching page"), "{result}");
+    let quiet = arrived();
+    assert!(quiet.is_empty(), "left this computer: {quiet:?}");
+    for path in ["/reaching", "/local-image", "/local-fetch", "/local-worker"] {
+        let requests = local.requests();
+        assert!(requests[served..].iter().any(|r| r.path == path), "{path} did not load");
+    }
+    assert_eq!(session.groups().len(), 2);
+
+    // 3. An outside page is refused, and the contained browser stays.
+    let refused = session.client.call("browser_open", outside_url.clone());
+    assert_eq!(refused["isError"], true, "{refused}");
+    assert!(Client::text(&refused).contains("only loopback"), "{refused}");
+    assert!(arrived().is_empty());
+    opened(&session.client.call("browser_open", url.clone()));
+    assert_eq!(session.groups().len(), 2);
+
+    // 4. Off: a normal browser again, whose peer connections still go nowhere.
+    std::fs::remove_file(&level).unwrap();
+    session.wait_until_last_browser_ends("the contained browser ends");
+    opened(&session.client.call("browser_open", url.clone()));
+    let after = arrived();
+    eprintln!("the switch, no air gap: {after:?}");
+    assert!(after.iter().any(|line| line.contains("/image ")), "{after:?}");
+    assert!(!after.contains("datagram"), "{after:?}");
+    assert_eq!(session.groups().len(), 3);
+
+    // 5. The switch off: the air gap leaves no browser.
+    layers(false);
+    std::fs::write(&level, "on").unwrap();
+    session.wait_until_last_browser_ends("the browser ends");
+    let refused = session.client.call("browser_open", url);
+    assert!(Client::text(&refused).contains("the browser is off while airgapped mode is on"), "{refused}");
+    assert_eq!(session.groups().len(), 3);
+    session.end();
 }
