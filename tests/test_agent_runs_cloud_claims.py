@@ -4,21 +4,25 @@ The gate keeps the tasks and the consumer's own sender is used, so that a report
 made shows in the task. The units are faked; the worker is the job unit's own entry point.
 """
 
+import contextlib
 import errno
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 from test_agent_runs_cloud import DONE, SECRET, Primary, placed, records_go_stale, shown
+from test_cloud_task_endings import unreadable
 
 from dreamference.admin.jobs import AdminJobs
 from dreamference.admin.runner import AdminRunner
+from dreamference.node.agent_runs import live_runs, run_queue
 from dreamference.node.agent_runs.agent_run import AgentRun
 from dreamference.node.agent_runs.live_runs import AUTOMATION
 from dreamference.node.agent_runs.primary_runs import RUN_MEMORY, PrimaryRuns
-from dreamference.node.agent_runs.run_queue import STATE_FILE
+from dreamference.node.agent_runs.run_queue import STARTER_GONE_S, STATE_FILE
 from dreamference.remote import cloud_job_consumer as cjc
 from dreamference.remote.cloud_job_consumer import CloudJobConsumer
 from dreamference.remote.cloud_task_claims import TaskClaims
@@ -412,3 +416,280 @@ def test_an_older_versions_worker_counts_for_an_automation_while_no_task_waits(
     assert automation() == []
     line.work("a")
     assert automation() == ["auto"]
+
+
+def asks_for_an_automation() -> list[str]:
+    """The run ids that start when an automation asks for its place."""
+    queue = PrimaryRuns.queue()
+    queue.add(AgentRun("auto", AUTOMATION, RUN_MEMORY, 1.0))
+    started = queue.start(lambda _run: True, mine=lambda run: run.run_id == "auto")
+    return [run.run_id for run in started]
+
+
+def waiting() -> list[str]:
+    return [run.run_id for run in PrimaryRuns.queue().waiting()]
+
+
+def breaks(line: Line, *names: str) -> None:
+    """The unit of the first task is taken by systemd and fails before its worker runs."""
+    line.ask(*names)
+    line.box.broken = True
+    line.tick()
+    line.box.broken = False
+    assert line.box.launched == [names[0]] and line.status(names[0]) == mgc.RUNNING
+
+
+@pytest.mark.parametrize("seen", ["by the consumer", "by another process", "without its claim"])
+def test_a_unit_that_was_taken_and_failed_before_its_worker_ends_the_task_once(
+    line: Line, seen: str
+):
+    """#1542: whoever settles its record first, and whether or not its claim is left."""
+    breaks(line, "a", "b")
+    if seen != "by the consumer":
+        AdminJobs.mark_interrupted()
+    if seen == "without its claim":
+        line.claims.drop("a")
+    line.tick()
+    assert line.status("a") == mgc.FAILED and line.error("a") == cjc.NO_UNIT
+    assert not line.box.file("a").exists() and line.claimed() == ["b"]
+    run_out(line, "b")
+    assert line.box.launched == ["a", "b"]
+
+
+def test_a_failed_unit_is_not_started_again_while_that_cannot_be_reported(
+    line: Line, monkeypatch: pytest.MonkeyPatch
+):
+    breaks(line, "a")
+    with monkeypatch.context() as patch:
+        patch.setattr(cjc, "_keep_and_send", lambda *_a: (False, 0))
+        for _ in range(2):
+            line.tick()
+            assert line.box.launched == ["a"] and line.box.file("a").exists()
+    line.tick()
+    assert line.status("a") == mgc.FAILED and line.box.launched == ["a"]
+
+
+def test_a_unit_nobody_can_ask_about_is_neither_ended_nor_started_again(line: Line):
+    breaks(line, "a")
+    AdminJobs.mark_interrupted()
+    real = line.box.systemctl
+    line.box.systemctl = lambda asked: subprocess.CompletedProcess(asked, 1, "", "no answer")
+    line.tick()
+    line.box.systemctl = real
+    assert line.status("a") == mgc.RUNNING and line.box.launched == ["a"]
+    line.tick()
+    assert line.status("a") == mgc.FAILED and line.box.launched == ["a"]
+
+
+def test_a_refused_task_that_stays_in_the_spool_is_not_started_after_its_report(
+    line: Line, monkeypatch: pytest.MonkeyPatch
+):
+    line.ask("a", "b")
+    line.box.problem = "The task image is not built."
+    with monkeypatch.context() as patch:
+        patch.setattr(cjc, "unlink_at", lambda *_a: None)
+        line.tick()
+    line.box.problem = None
+    assert line.box.file("a").exists()
+    line.tick()
+    assert "a" not in line.box.launched
+    assert line.status("a") == mgc.FAILED and not line.box.file("a").exists()
+
+
+@pytest.mark.parametrize("how", ["open", "read"])
+def test_a_job_that_cannot_be_read_once_keeps_its_file_and_its_place(
+    line: Line, monkeypatch: pytest.MonkeyPatch, how: str
+):
+    """#1539, #1517."""
+    line.ask("c")
+    line.tick()
+    line.ask("a", "b")
+    line.tick()
+    line.work("c")
+    with monkeypatch.context() as patch:
+        unreadable(patch, "a.json", how)
+        line.tick()
+    assert line.box.file("a").exists() and waiting() == ["a", "b"]
+    assert line.box.launched == ["c"], "b does not overtake it"
+    run_out(line, "a", "b")
+
+
+def test_a_job_that_cannot_be_read_when_it_comes_does_not_lose_its_turn(
+    line: Line, monkeypatch: pytest.MonkeyPatch
+):
+    line.ask("a", "b")
+    with monkeypatch.context() as patch:
+        unreadable(patch, "a.json", "open")
+        line.tick()
+    run_out(line, "a", "b")
+
+
+def test_a_job_that_can_never_be_read_does_not_hold_up_the_others(
+    line: Line, monkeypatch: pytest.MonkeyPatch
+):
+    line.ask("a", "b")
+    unreadable(monkeypatch, "a.json", "open")
+    line.tick()
+    later = mgc.time.time() + STARTER_GONE_S + 1
+    monkeypatch.setattr(PrimaryRuns, "clock", staticmethod(lambda: later))
+    line.tick()
+    assert line.box.running() == ["b"]
+    assert line.box.file("a").exists() and line.status("a") == mgc.RUNNING
+
+
+@pytest.mark.parametrize("claimed", [False, True])
+def test_a_spool_entry_that_cannot_be_looked_at_once_costs_the_task_nothing(
+    line: Line, monkeypatch: pytest.MonkeyPatch, claimed: bool
+):
+    line.ask("a", "b")
+    if claimed:  # counted, and its unit never came up
+        line.box.lost = True
+        line.tick()
+        line.box.lost = False
+        records_go_stale(monkeypatch)
+        line.box.launched.clear()
+    else:
+        line.box.free = 0
+        line.tick()
+        line.box.free = 1 << 50
+    real = os.stat
+
+    def fails(path: object, *given: object, **named: object) -> os.stat_result:
+        if str(path).endswith("a.json"):
+            raise OSError(errno.EIO, "x")
+        return real(path, *given, **named)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "stat", fails)
+        line.tick()
+    assert line.box.launched == [] and waiting() == ["a", "b"]
+    run_out(line, "a", "b")
+
+
+@pytest.mark.parametrize("claimed", [True, False])
+def test_an_older_versions_worker_counts_before_the_consumers_first_pass(line: Line, claimed: bool):
+    """#1511, #1547: an automation asks, or Night Shift looks, right after the update."""
+    line.ask("a")
+    line.tick()
+    (PrimaryRuns.folder() / STATE_FILE).unlink()
+    if not claimed:
+        line.claims.drop("a")
+    assert PrimaryRuns.queue().places() == [(RUN_MEMORY, 0)]
+    assert asks_for_an_automation() == []
+    assert len(PrimaryRuns.queue().places()) == 1, "counted once"
+    line.work("a")
+    assert PrimaryRuns.queue().places() == []
+    assert asks_for_an_automation() == ["auto"]
+
+
+def test_a_full_line_hides_no_run_that_runs(line: Line, monkeypatch: pytest.MonkeyPatch):
+    """#1549."""
+    line.ask("a")
+    line.tick()
+    (PrimaryRuns.folder() / STATE_FILE).unlink()
+    monkeypatch.setattr(run_queue, "MOST_WAITING", 1)
+    PrimaryRuns.queue().add(AgentRun("auto", AUTOMATION, RUN_MEMORY, 1.0))
+    line.tick()
+    assert asks_for_an_automation() == []
+    line.work("a")
+    assert asks_for_an_automation() == ["auto"]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [["/opt/x/ragon-automation-run-one"], ["/opt/x/ragon", "automations", "run-one"]],
+)
+def test_an_automation_that_no_queue_knows_counts_while_its_runner_lives(
+    line: Line, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: list[str]
+):
+    """An older version's scheduler started it and told nobody."""
+    process = tmp_path / "proc" / "123" / "cmdline"
+    process.parent.mkdir(parents=True)
+    process.write_bytes("\0".join([*command, "run-1", ""]).encode())
+    monkeypatch.setattr(live_runs, "PROC", tmp_path / "proc")
+    line.box.runners.append("run-1")
+    line.ask("a")
+    assert line.tick() == 0 and line.box.launched == []
+    assert len(PrimaryRuns.queue().places()) == 1
+    process.unlink()
+    assert line.tick() == 1
+
+
+@pytest.mark.parametrize("up", [True, False])
+@pytest.mark.parametrize("how", ["open", "read"])
+def test_a_job_record_that_cannot_be_read_once_does_not_end_or_double_its_task(
+    line: Line, monkeypatch: pytest.MonkeyPatch, how: str, up: bool
+):
+    """Its worker runs, or its unit was asked for and may still come up."""
+    line.box.lost = not up
+    line.ask("a", "b")
+    line.tick()
+    real = Path.read_text
+
+    def fails(path: Path, *given: object, **named: object) -> str:
+        if path.name == "record.json":
+            raise OSError(errno.EIO, "x")
+        return real(path, *given, **named)
+
+    with monkeypatch.context() as patch:
+        unreadable(patch, "record.json", how)
+        patch.setattr(Path, "read_text", fails)  # what `AdminJobs` uses where `os.open` is patched
+        if up:
+            assert len(PrimaryRuns.queue().places()) == 1
+            assert asks_for_an_automation() == []
+            PrimaryRuns.queue().remove("auto")
+        line.tick()
+    assert line.box.launched == ["a"] and line.claimed() == ["a"]
+    assert line.status("a") == mgc.RUNNING and line.box.file("b").exists()
+    if not up:
+        line.box.lost = False
+        line.box.active.append(AdminJobs.records()[0]["id"])
+    line.work("a")
+    run_out(line, "b")
+
+
+def test_a_line_that_cannot_be_read_once_is_not_written_over(
+    line: Line, monkeypatch: pytest.MonkeyPatch
+):
+    line.ask("a")
+    line.tick()
+    assert asks_for_an_automation() == []
+    line.ask("b")
+    line.tick()
+    assert waiting() == ["auto", "b"]
+    real = Path.read_text
+
+    def fails(path: Path, *given: object, **named: object) -> str:
+        if path.name == STATE_FILE:
+            raise OSError(errno.EIO, "x")
+        return real(path, *given, **named)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "read_text", fails)
+        assert len(PrimaryRuns.queue().places()) == 1, "a runs, whatever the state says"
+        with contextlib.suppress(OSError):
+            line.tick()
+    assert waiting() == ["auto", "b"] and line.box.launched == ["a"]
+
+
+def test_a_job_store_that_cannot_be_listed_lets_nothing_start(
+    line: Line, monkeypatch: pytest.MonkeyPatch
+):
+    line.ask("a", "b")
+    line.tick()
+    real_iterdir, real_listdir = Path.iterdir, os.listdir
+
+    def fails(real, path, *given):
+        if not isinstance(path, int) and Path(path) != AdminJobs.jobs_dir():
+            return real(path, *given)
+        raise OSError(errno.EIO, "x")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "iterdir", lambda path: fails(real_iterdir, path))
+        patch.setattr(os, "listdir", lambda path=".": fails(real_listdir, path))
+        assert len(PrimaryRuns.queue().places()) == 1
+        with contextlib.suppress(OSError):
+            assert asks_for_an_automation() == []
+        with contextlib.suppress(OSError):
+            line.tick()
+    assert line.box.launched == ["a"] and line.status("a") == mgc.RUNNING

@@ -36,6 +36,17 @@ class Primary:
         self.active: list[str] = []
         self.launched: list[str] = []
         self.lost = False
+        self.broken = False
+        self.failed: list[str] = []
+        # The process list is the whole machine's: only the runners a test names are its own.
+        self.runners: list[str] = []
+        real = getattr(LiveRuns, "_runners", list)
+        monkeypatch.setattr(
+            LiveRuns,
+            "_runners",
+            staticmethod(lambda: [run_id for run_id in real() if run_id in self.runners]),
+            raising=False,
+        )
         self.dies = False
         self.dies_before = False
         self.problem: str | None = None
@@ -63,11 +74,13 @@ class Primary:
             if self.dies_before:
                 raise KeyboardInterrupt  # the consumer is killed: a record, and no unit
             self.launched.append(self.task(job))
-            if not self.lost:  # else systemd took the start, and the unit never comes up
+            if self.broken:  # systemd took the start, and the unit fails before its worker runs
+                self.failed.append(job)
+            elif not self.lost:  # else systemd took the start, and the unit never comes up
                 self.active.append(job)
             if self.dies:
                 raise KeyboardInterrupt  # the consumer is killed right after the unit started
-        text = "active" if job in self.active else "inactive"
+        text = "failed" if job in self.failed else "active" if job in self.active else "inactive"
         return subprocess.CompletedProcess(
             arguments, 0, f"{text}\n" if arguments[0] == "is-active" else "", ""
         )

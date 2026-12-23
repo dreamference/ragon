@@ -7,13 +7,14 @@ kind; a run whose starter has stopped asking is passed over until it asks again.
 counted before its process exists stays in line until that is up: if it never comes, the run is the
 next one again. The state is one private file under a lock, so that starters in different processes
 share it and a restart keeps the order. Whether a run still runs is asked anew each time and never
-counted, so that a killed run gives its place back.
+counted, so that a killed run gives its place back. A run that runs holds a place also when nobody
+told this queue of it: every answer here looks at what the machine shows, not only at the state.
 """
 
 import json
 import os
 import time
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import asdict, replace
 from pathlib import Path
@@ -48,6 +49,7 @@ class AgentRunQueue:
         others: Callable[[], Sequence[tuple[int, int]]] = NightRuns.places,
         clock: Callable[[], float] = time.time,
         launched: Callable[[AgentRun], bool] = lambda _run: True,
+        present: Callable[[], Iterable[AgentRun]] = tuple,
     ) -> None:
         """Open the queue; nothing is read or written yet.
 
@@ -62,6 +64,7 @@ class AgentRunQueue:
             clock: The wall clock, only for whether a starter still asks for its runs.
             launched: Whether a run that `used` counts has really begun; one that has not may still
                 fail to, and keeps its place in line until then.
+            present: The runs that the machine shows, known here or not; `used` is asked of each.
         """
         self._folder = folder
         self._limit = limit
@@ -70,6 +73,7 @@ class AgentRunQueue:
         self._others = others
         self._clock = clock
         self._launched = launched
+        self._present = present
 
     def add(self, run: AgentRun) -> bool:
         """Let a run wait. False when the queue is full.
@@ -147,12 +151,26 @@ class AgentRunQueue:
             yield
 
     def places(self) -> list[tuple[int, int]]:
-        """The memory limit and the present use of each run that runs, read without the lock."""
-        return [(run.memory_bytes, used) for run, used in self._held(self._read()).items()]
+        """The memory limit and the present use of each run that runs, read without the lock.
+
+        A state that cannot be read now hides none of them: the machine shows them too. When it is
+        the machine's own records that cannot be read, those the state has as running count, whole.
+        """
+        try:
+            runs = self._read()
+        except OSError:
+            runs = {WAITING: [], RUNNING: []}
+        try:
+            held = self._held(runs)
+        except OSError:
+            held = dict.fromkeys(runs[RUNNING], 0)
+        return [(run.memory_bytes, used) for run, used in held.items()]
 
     def _held(self, runs: Runs) -> dict[AgentRun, int]:
         """The runs that run now, whatever the state says of them, and the memory each one uses."""
         known = [*runs[RUNNING], *runs[WAITING]]
+        names = {run.run_id for run in known}
+        known += [run for run in self._present() if run.run_id not in names]
         return {run: used for run in known if (used := self._used(run)) is not None}
 
     def _settle(self, runs: Runs) -> dict[AgentRun, int]:
@@ -212,10 +230,14 @@ class AgentRunQueue:
                 FileLock.unlock(handle)
 
     def _read(self) -> Runs:
-        """The state; a file that is missing or damaged is an empty queue, its runs are added again."""
+        """The state; a file that is missing or damaged is an empty queue, its runs are added again.
+
+        Raises:
+            OSError: When it cannot be read now: the line in it must not be written over.
+        """
         try:
             state = json.loads((self._folder / STATE_FILE).read_text(encoding="utf-8"))
-        except (OSError, ValueError, RecursionError):
+        except (FileNotFoundError, ValueError, RecursionError):
             state = None
         found = state if isinstance(state, dict) else {}
         runs = {part: self._runs(found.get(part)) for part in (WAITING, RUNNING)}

@@ -15,7 +15,9 @@ from dreamference.node.agent_runs.primary_runs import RUN_MEMORY, PrimaryRuns
 HELPER = """
 import sys
 from dreamference.cli import DreamferenceCLIController
+from dreamference.node.agent_runs.live_runs import LiveRuns
 from dreamference.node.agent_runs.primary_runs import PrimaryRuns
+LiveRuns._runners = staticmethod(list)  # those of this machine are not the test's
 PrimaryRuns.available = staticmethod(lambda: 1 << 50)
 PrimaryRuns.others = staticmethod(list)
 PrimaryRuns.limit = staticmethod(lambda: 1)

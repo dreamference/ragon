@@ -8,14 +8,13 @@ from typing import Final
 from dreamference.admin.jobs import AdminJobs
 from dreamference.config.admin_settings import AdminSettings
 from dreamference.config.config_path_resolver import ConfigPathResolver
-from dreamference.node.agent_runs.live_runs import LiveRuns
+from dreamference.node.agent_runs.live_runs import RUN_MEMORY, LiveRuns
 from dreamference.node.agent_runs.night_runs import NightRuns
 from dreamference.node.agent_runs.run_memory import RunMemory
 from dreamference.node.agent_runs.run_queue import AgentRunQueue
 
 FOLDER: Final[str] = "agent-runs"
-# What one run may take: `MemoryMax` of the admin job unit and of an automation's scope.
-RUN_MEMORY: Final[int] = 8 * 1024**3
+__all__ = ["RUN_MEMORY", "PrimaryRuns"]
 
 
 class PrimaryRuns:
@@ -48,6 +47,7 @@ class PrimaryRuns:
             cls.folder(),
             limit=cls.limit,
             used=live.used,
+            present=live.now,
             launched=live.begun,
             available=lambda: cls.available(),
             others=lambda: cls.others(),
