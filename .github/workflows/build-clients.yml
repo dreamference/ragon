@@ -309,7 +309,7 @@ jobs:
         run: |
           work="$(mktemp -d)"
           trap 'rm -rf "$work"' EXIT
-          cp -R ragon-rs/supervisor ragon-rs/node-package "$work/"
+          cp -R ragon-rs/supervisor ragon-rs/node-package ragon-rs/log ragon-rs/vectors "$work/"
           cd "$work/supervisor"
           export RAGON_LAUNCHAGENT_TEST_LAUNCHER="$RAGON_BIN/ragon"
           cargo test --release --test drills user_launchagent_starts_and_removes_the_stand_in -- --exact --ignored --nocapture
