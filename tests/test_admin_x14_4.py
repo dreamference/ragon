@@ -141,7 +141,7 @@ def test_alerts_set_and_placement_maintenance_live_gate_enforcement(
         )["ok"]
         is True
     )
-    state_dir = str(cluster_home / ".local" / "state" / "dreamference")
+    state_dir = str(cluster_home / ".local" / "state" / "dreamference" / "model-gate")
     gate = GatePlacement(state_dir)
     cfg = gate.config()
     assert cfg is not None

@@ -7,17 +7,22 @@ from pathlib import Path
 
 import pytest
 
+from dreamference.admin.local_reads import AdminLocalReads
 from dreamference.admin.runner import AdminRunner
+from dreamference.node.node_identity import NodeIdentity
 from dreamference.vllm_server import model_gate
 from dreamference.vllm_server.model_gate_placement import GatePlacement
 from dreamference.vllm_server.model_gate_settings import GATE_DIR_REL, GateSettings
 
 NODE = "11111111-1111-4111-8111-111111111111"
+OTHER = "22222222-2222-4222-8222-222222222222"
 
 
 @pytest.fixture
 def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(NodeIdentity, "read", classmethod(lambda _cls: NODE))
+    monkeypatch.setattr(AdminLocalReads, "known_node_ids", staticmethod(lambda: [NODE, OTHER]))
     return tmp_path
 
 
@@ -68,10 +73,20 @@ def test_admins_node_rule_reaches_a_running_gate(home: Path) -> None:
     assert gate(home).config().rules[NODE]["accepts"] is False
 
 
-def test_a_single_box_gets_no_placement_file_from_admin(home: Path) -> None:
-    assert admin("placement.set", {"node": NODE, "accepts": False})["ok"] is True
+def test_a_rule_that_restricts_nothing_leaves_a_single_box_without_placement(home: Path) -> None:
+    assert admin("placement.set", {"node": NODE, "accepts": True})["ok"] is True
     assert gate(home).config() is None
     assert gate(home).unusable is False
+
+
+def test_a_restriction_on_a_box_without_placement_is_read_by_the_gate(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(NodeIdentity, "read", classmethod(lambda _cls: None))
+    assert admin("placement.set", {"node": NODE, "accepts": False})["ok"] is True
+    config = gate(home).config()
+    assert config is not None and config.node_id == NODE
+    assert config.rules[NODE]["accepts"] is False
 
 
 def test_drain_and_caps_are_stored_for_the_gate(home: Path) -> None:
@@ -128,6 +143,8 @@ def test_old_values_are_taken_over_once_at_the_gates_first_start(
     assert gate(home).node_settings()["nodes"][NODE]["accepts"] is False
     assert (old / "maintenance.json.moved").is_file()
     assert not (old / "maintenance.json").exists() and not (old / "placement.json").exists()
+    # A rule that never had an effect does not start placement by itself at an upgrade.
+    assert gate(home).config() is None
     assert admin("maintenance.off", {})["ok"] is True
     GateSettings().adopt_legacy()
     assert gate(home).check_maintenance() is None
@@ -135,9 +152,8 @@ def test_old_values_are_taken_over_once_at_the_gates_first_start(
 
 def test_admin_takes_old_values_over_before_it_writes(home: Path) -> None:
     old_values(home)
-    other = "22222222-2222-4222-8222-222222222222"
-    assert admin("placement.set", {"node": other, "accepts": True})["ok"] is True
-    assert set(GateSettings().rules()) == {NODE, other}
+    assert admin("placement.set", {"node": OTHER, "accepts": True})["ok"] is True
+    assert set(GateSettings().rules()) == {NODE, OTHER}
 
 
 def test_what_the_gate_already_holds_wins_over_the_old_values(home: Path) -> None:

@@ -53,7 +53,7 @@ PLACEMENT_FILE: Final[str] = "placement.json"
 MAINTENANCE_FILE: Final[str] = "maintenance.json"
 MODELS_FILE: Final[str] = "account-models.json"
 # What Admin saves about nodes and users (FrontDoor, spec §2.6 and R55), written by
-# `dreamference.node.node_settings`:
+# `dreamference.vllm_server.model_gate_settings`:
 # {"version": 1, "user_cap": 4, "nodes": {"<id>": {"drain": true, "cap": 8, "accepts": false,
 #  "reservedUser": null, "reservedGroup": null}}}
 SETTINGS_FILE: Final[str] = "node-settings.json"
