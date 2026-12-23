@@ -19,6 +19,7 @@ Arming (all on the node): RAGON_CONFORM_RAGON, RAGON_T9_BINARY, RAGON_E2E_RAGON 
 files, and RAGON_CONFORM_CODEX an unmodified codex of the pinned tag; RAGON_SIDECAR_LIVE names the platform (RAGON_SIDECAR_LIVE_SEARCH_OK=1 permits its searches), RAGON_SIDECAR_WEB_URL and RAGON_SIDECAR_FORGE_SSH the
 live node's web port and forge ssh port; RAGON_VOICE_COOKIE is the paired cookie of the speech cases.
 RAGON_E2E_PLAYWRIGHT_DIR is a node-provided switch (the directory holding the browser test runner's node_modules).
+RAGON_REMOTE_REACHABILITY_BIN_DIR holds the pinned NetBird client and server extracted by the workflow.
 RAGON_KEYCLOAK_CONTAINER_TESTS and RAGON_FORGE_CONTAINER_TESTS are set here.
 The release build runs web-signin separately with its freshly built RAGON_WEB_SIGNIN_NODE example.
 """
@@ -56,6 +57,11 @@ LIVE_IMAGE_SKIP = "its cases run on fixture upstreams only"
 
 SUITES: tuple[Suite, ...] = (
     Suite("remote-conform", ("tests/test_remote_conform_t*.py",), needs=("RAGON_CONFORM_RAGON",)),
+    Suite(
+        "remote-reachability",
+        ("tests/test_remote_reachability_live.py",),
+        needs=("RAGON_REMOTE_REACHABILITY_BIN_DIR",),
+    ),
     # An unmodified codex lists and installs from the plugin mirror with no vendor route.
     Suite("plugin-mirror", ("tests/test_plugin_mirror_proof.py",), needs=("RAGON_CONFORM_CODEX",)),
     Suite(
