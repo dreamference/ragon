@@ -38,6 +38,7 @@ BUILD_JOBS: Final = {
     "desktop-mac",
     "desktop-stop-revert-mac",
     "desktop-stop-revert-windows",
+    "desktop-remote-awake",
     "ide-extension",
     "required-jobs",
 }
@@ -268,6 +269,21 @@ def test_the_shared_build_holds_every_build_and_publishes_nothing() -> None:
         if name in release_inputs:
             assert spec.get("default") == release_inputs[name].get("default"), name
     assert build_inputs["sign"]["default"] is False
+
+
+def test_native_keep_awake_runs_on_hosted_mac_and_windows() -> None:
+    build = workflow("release-build.yml")["jobs"]
+    assert build["desktop-remote-awake"] == {"uses": "./.github/workflows/desktop-remote-awake.yml"}
+    assert "desktop-remote-awake" in build["required-jobs"]["needs"]
+    native = workflow("desktop-remote-awake.yml")["jobs"]["native"]
+    assert native["runs-on"] == "${{ matrix.runner }}"
+    assert native["strategy"]["matrix"]["runner"] == ["macos-15", "windows-2025"]
+    step = next(
+        step for step in native["steps"] if step.get("name") == "Run remote-awake-native.cjs"
+    )
+    assert "node node_modules/electron/cli.js e2e/remote-awake-native.cjs" in step["run"]
+    assert {"if", "continue-on-error"}.isdisjoint(step)
+    assert "continue-on-error" not in native
 
 
 def test_account_browser_check_uses_only_the_current_release_build_artifact() -> None:
