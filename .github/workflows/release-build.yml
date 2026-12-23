@@ -814,6 +814,12 @@ jobs:
           export RAGON_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
           test -x "$RAGON_BIN"
           RAGON_RELEASE_GATE=1 python -m pytest -q -rs tests/test_night_shift_compaction_audit_real_ledger.py
+      # Tracker #1260: `ragon exec` ends a turn whose node refuses, falls silent or never answers.
+      - name: Check exec ends when its model node goes away
+        run: |
+          export RAGON_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
+          test -x "$RAGON_BIN"
+          RAGON_RELEASE_GATE=1 python -m pytest -q -rs tests/test_node_silence.py
       - name: Check Linux node update, Night Shift migration and rollback
         run: |
           export RAGON_LINUX_UPDATE_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
