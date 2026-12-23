@@ -1386,6 +1386,7 @@
 /tests/claude_api/                               @dreamference/nodes @dreamference/models
 /tests/test_claude_conformance.py                @dreamference/nodes @dreamference/models
 /tests/test_claude_conformance_node.py           @dreamference/nodes @dreamference/models
+/tests/test_docs_claude_api.py                   @dreamference/docs
 /ragon-rs/signal/tests/migrate_command.rs         @dreamference/messengers
 /scripts/qa/web_browser_e2e_panes_drive.mjs     @dreamference/quality
 /scripts/qa/web_browser_e2e_redeem.py           @dreamference/quality
