@@ -305,7 +305,7 @@ class PairingRequests:
             ).fetchone()
             if result is None:
                 return HTTPStatus.NOT_FOUND
-            self.store.db.execute("INSERT INTO pairing_audit_due VALUES (?)", (request_id,))
+            self.store.db.execute("INSERT INTO pairing_audit_due (id) VALUES (?)", (request_id,))
             self._clear_overflow()
         self.record_approvals()
         return HTTPStatus.OK
@@ -313,36 +313,59 @@ class PairingRequests:
     def record_approvals(self) -> None:
         """Writes the audit lines of approvals that have none yet, oldest first.
 
-        The approval commits together with the note that its line is due, and the note goes only
-        once the journal has taken the line. A stop between the two can repeat a line, never lose
-        one. The service calls this at its start and whenever an admin reads the queue.
+        The approval commits together with the note that its line is due. Each note goes on its
+        own, once the journal has taken its line, so a stop can repeat one line and lose none. A
+        line that was tried before says so when it goes out again. The service calls this at its
+        start and whenever an admin reads the queue.
         """
-        db = self.store.db
         try:
-            if db.execute("SELECT 1 FROM pairing_audit_due").fetchone() is None:
-                return
-            with db:
-                db.execute("BEGIN IMMEDIATE")
-                self._send_due_approvals()
+            while self._send_due_approval():
+                pass
         except sqlite3.OperationalError as error:
             LOG.warning(f"The audit line of a node approval is still due: {error}")
 
-    def _send_due_approvals(self) -> None:
+    def _send_due_approval(self) -> bool:
+        """Sends the oldest due line; False when none is left or the journal did not take it."""
         db = self.store.db
-        due = db.execute(
+        row = db.execute(
             "SELECT id, node_id, admin_name, approved_at FROM pairing_requests"
-            " JOIN pairing_audit_due due USING (id) ORDER BY due.rowid"
-        ).fetchall()
-        for row in due:
-            if not self.store.audit_kept(
+            " JOIN pairing_audit_due due USING (id) ORDER BY due.rowid LIMIT 1"
+        ).fetchone()
+        if row is None:
+            return False
+        with db:
+            tried = db.execute(
+                "UPDATE pairing_audit_due SET tried = tried + 1 WHERE id = ? RETURNING tried",
+                (row["id"],),
+            ).fetchone()
+        if tried is None:  # Another process has sent it meanwhile.
+            return True
+        repeat = ",repeat:possible" if tried["tried"] > 1 else ""
+        with db:
+            # Taken before the line goes out: another process that sends due lines waits here.
+            taken = db.execute("DELETE FROM pairing_audit_due WHERE id = ?", (row["id"],))
+            if taken.rowcount and not self.store.audit_kept(
                 "node_pairing_approved",
                 row["admin_name"],
                 "node-pairing",
-                f"request:{row['id']},node:{row['node_id']},time:{row['approved_at']}",
+                f"request:{row['id']},node:{row['node_id']},time:{row['approved_at']}{repeat}",
             ):
+                db.rollback()
                 LOG.warning("The journal did not take the audit line of a node approval.")
-                return
-            db.execute("DELETE FROM pairing_audit_due WHERE id = ?", (row["id"],))
+                return False
+        return True
+
+    def end_approval(self, request_id: object) -> None:
+        """Ends the approval behind a membership that is being removed, used or not.
+
+        Without this a node whose primary stopped before it noted the use could come back with it.
+        """
+        with self.store.db as db:
+            db.execute(
+                "UPDATE pairing_requests SET receipt_hash = NULL, expires = approved_at"
+                " WHERE id = ? AND approved_at IS NOT NULL",
+                (request_id,),
+            )
 
     def take_grant(self, receipt: object, node_id: str, public_key: str) -> bool:
         """Consumes one authorization for the exact node and key at the trusted pairing step."""
