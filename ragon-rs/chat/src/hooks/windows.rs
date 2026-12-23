@@ -3,7 +3,7 @@ use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr::null_mut;
 
-use windows_sys::Win32::Foundation::{GENERIC_ALL, GENERIC_READ, LocalFree, PSID};
+use windows_sys::Win32::Foundation::{GENERIC_ALL, GENERIC_READ, GENERIC_WRITE, LocalFree, PSID};
 use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT};
 use windows_sys::Win32::Security::{
     ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, DACL_SECURITY_INFORMATION, EqualSid, GetAce,
@@ -11,7 +11,9 @@ use windows_sys::Win32::Security::{
     PSECURITY_DESCRIPTOR, SID, TOKEN_QUERY, TOKEN_USER, TokenUser, WinBuiltinAdministratorsSid,
     WinLocalSystemSid,
 };
-use windows_sys::Win32::Storage::FileSystem::{FILE_READ_DATA, WRITE_DAC, WRITE_OWNER};
+use windows_sys::Win32::Storage::FileSystem::{
+    DELETE, FILE_APPEND_DATA, FILE_READ_DATA, FILE_WRITE_DATA, WRITE_DAC, WRITE_OWNER,
+};
 use windows_sys::Win32::System::SystemServices::{ACCESS_ALLOWED_ACE_TYPE, ACCESS_DENIED_ACE_TYPE};
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
@@ -49,7 +51,7 @@ fn current_user() -> io::Result<Vec<usize>> {
     Ok(user)
 }
 
-/// Only the process user, SYSTEM, and Administrators may read or take control of this file.
+/// Only the process user, SYSTEM, and Administrators may read, write, delete, or control this file.
 pub(super) fn check_private(file: &File) -> io::Result<()> {
     let user = current_user()?;
     let mut descriptor = Descriptor(null_mut());
@@ -119,10 +121,18 @@ pub(super) fn check_private(file: &File) -> io::Result<()> {
             {
                 return Err(io::Error::other("invalid trustee in access list"));
             }
-            let sensitive = FILE_READ_DATA | GENERIC_READ | GENERIC_ALL | WRITE_DAC | WRITE_OWNER;
+            let sensitive = FILE_READ_DATA
+                | FILE_WRITE_DATA
+                | FILE_APPEND_DATA
+                | GENERIC_READ
+                | GENERIC_WRITE
+                | GENERIC_ALL
+                | DELETE
+                | WRITE_DAC
+                | WRITE_OWNER;
             if grant.Mask & sensitive != 0 && !trusted(sid.cast()) {
                 return Err(io::Error::other(
-                    "access list grants another account read or control",
+                    "access list grants another account read, write, delete, or control access",
                 ));
             }
         }
