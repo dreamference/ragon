@@ -4,7 +4,8 @@ The answer is held back until the node's first token, so a node that fails befor
 and the client notices nothing (OP12). What the node sent is held no longer than `HOLD_S`: then the
 client gets it, and the node's progress marks as they come, because its own idle limit would end
 the request otherwise. A failure after that ends as one after the first token does, with an error
-the client can retry.
+the client can retry. When no other node is left for a retry, the client gets what the node itself
+answered, for example a 503 with its `Retry-After`; without such an answer, a 502.
 
 A running answer has no time limit (R30). A node counts as stalled after `STALL_S` without a mark
 or a token (OP11), but only a node that promises marks for the whole of a streamed answer
@@ -14,6 +15,7 @@ hung ends only the requests that brought nothing for `STALL_S`.
 """
 
 import asyncio
+import contextlib
 import ssl
 import time
 from collections.abc import Awaitable, Callable
@@ -38,6 +40,7 @@ from dreamference.node.group_endpoint.forward_stream import ForwardStream
 from dreamference.node.group_endpoint.node_failed_error import (
     NODE_ERROR,
     REFUSED,
+    NodeAnswer,
     NodeFailedError,
 )
 from dreamference.node.group_endpoint.node_link import NodeLink
@@ -48,6 +51,9 @@ HOLD_S: Final[float] = 45.0  # below the 60 s after which common proxies give up
 RETRIES: Final[int] = 1  # OP13
 MARKS_PER_STALL: Final[int] = 2  # one late mark is no stall
 WHOLE_LIMIT: Final[int] = 64 << 20
+# A node's error answer is short and comes at once.
+ERROR_LIMIT: Final[int] = 64 << 10
+ERROR_S: Final[float] = 5.0
 REFUSED_STATUSES: Final[tuple[int, ...]] = (
     401,
     403,
@@ -59,8 +65,9 @@ ANSWER_HEADERS: Final[tuple[str, ...]] = (
     "retry-after",
     "x-ragon-drafter",
 )
-# Called with the node that failed: the next node, or the error to give the client.
-Another = Callable[[ForwardNode], Awaitable[ForwardNode | GroupEndpointError]]
+# Called with the node that failed and the kind of the failure: the next node, the error to give the
+# client, or None when no other node is left.
+Another = Callable[[ForwardNode, str], Awaitable[ForwardNode | GroupEndpointError | None]]
 
 
 class Forwarder:
@@ -137,6 +144,7 @@ class Forwarder:
         another: Another,
     ) -> None:
         error = GroupEndpointError.unreachable()
+        answer: NodeAnswer | None = None
         until = time.monotonic() + self._hold_s
         for retry in range(RETRIES + 1):
             result.node_id = node.node_id
@@ -144,6 +152,7 @@ class Forwarder:
                 await self._attempt(request, node, client, until)
             except NodeFailedError as failure:
                 result.failures.append((node.node_id, failure.kind))
+                answer, kind = failure.answer or answer, failure.kind
             except ClusterTlsError:
                 await client.error(error)
                 result.outcome = NO_LINK
@@ -155,12 +164,17 @@ class Forwarder:
                 result.outcome = CUT
                 return
             if retry < RETRIES:
-                found = await another(node)
+                found = await another(node, kind)
+                if found is None:
+                    break
                 if isinstance(found, GroupEndpointError):
-                    error = found
+                    error, answer = found, None
                     break
                 node = found
-        await client.error(error)
+        if answer is None:
+            await client.error(error)
+        else:
+            await self._give(client, answer)
         result.outcome = FAILED
 
     async def _attempt(
@@ -178,9 +192,9 @@ class Forwarder:
             status, headers = await link.head()
             if status in REFUSED_STATUSES:
                 raise NodeFailedError(REFUSED)
-            if status >= FIRST_NODE_ERROR:
-                raise NodeFailedError(NODE_ERROR)
             passed = [(name, headers[name]) for name in ANSWER_HEADERS if name in headers]
+            if status >= FIRST_NODE_ERROR:
+                raise NodeFailedError(NODE_ERROR, await self._said(link, (status, passed)))
             if headers.get("content-type", "").startswith("text/event-stream"):
                 events = ForwardEvents(request.path)
                 await ForwardStream(link, client, events, (status, passed), until).run()
@@ -196,13 +210,30 @@ class Forwarder:
         link: NodeLink, client: ForwardClient, head: tuple[int, list[tuple[str, str]]]
     ) -> None:
         """Pass on an answer that is not a stream once all of it is here."""
+        await Forwarder._give(client, (*head, await Forwarder._read(link, WHOLE_LIMIT)))
+
+    @staticmethod
+    async def _said(link: NodeLink, head: tuple[int, list[tuple[str, str]]]) -> NodeAnswer | None:
+        """Return a node's own error answer; None when it is cut, slow or too long."""
+        with contextlib.suppress(NodeFailedError, TimeoutError):
+            async with asyncio.timeout(ERROR_S):
+                return (*head, await Forwarder._read(link, ERROR_LIMIT))
+        return None
+
+    @staticmethod
+    async def _read(link: NodeLink, limit: int) -> bytes:
         answer = bytearray()
         async for piece in link.body():
             answer += piece
-            if len(answer) > WHOLE_LIMIT:
+            if len(answer) > limit:
                 raise NodeFailedError(NODE_ERROR)
-        await client.start(*head)
-        await client.data(bytes(answer))
+        return bytes(answer)
+
+    @staticmethod
+    async def _give(client: ForwardClient, answer: NodeAnswer) -> None:
+        status, headers, body = answer
+        await client.start(status, headers)
+        await client.data(body)
         await client.end()
 
     def _mark_limit(self, request: ForwardRequest, node: ForwardNode) -> float | None:

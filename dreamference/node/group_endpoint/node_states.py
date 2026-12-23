@@ -180,9 +180,13 @@ class NodeStates:
         if found is not None:
             nodes = found["nodes"]
             self._drained = frozenset(name for name in nodes if nodes[name].get("drain"))
-        for node in self._nodes.values():
+        out = {name: self._drained is None or name in self._drained for name in self._nodes}
+        # The nodes that come back first: a request that waits must not find the pool empty only
+        # because one save drained a node and gave another one free.
+        for node_id in sorted(self._nodes, key=out.__getitem__):
+            node = self._nodes[node_id]
             word = node.state.word
-            node.state.drain(self._drained is None or node.node_id in self._drained)
+            node.state.drain(out[node_id])
             self._apply(node, word)
 
     def word(self, node_id: str) -> str:
