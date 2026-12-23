@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import Final
 
 from dreamference.link_or_copy import is_link
+from dreamference.node.service_key import is_private_path, set_windows_acl
 from dreamference.remote.remote_box import (
     AS_ROOT,
     HAPROXY_CONFIG,
@@ -210,18 +211,32 @@ class RemotePublicRoute:
         return text if ROUTE_SECRET_RE.fullmatch(text) else None
 
     @staticmethod
+    def _close_to_others(path: Path) -> None:
+        """Leave `path` to this account and the machine's own; OSError when it stays open."""
+        set_windows_acl(path)
+        if not is_private_path(path):
+            raise OSError(f"other accounts can open {path.name}")
+
+    @classmethod
+    def _publish_by_path(cls, path: Path, secret: str) -> None:
+        """`_publish_secret` on Windows, where a new file takes its access list from the folder."""
+        if is_link(path.parent):
+            raise OSError("the route-secret directory is a link")
+        cls._close_to_others(path.parent)
+        descriptor, name = tempfile.mkstemp(dir=path.parent, prefix=".route-secret-")
+        try:
+            with os.fdopen(descriptor, "w") as handle:
+                cls._close_to_others(Path(name))
+                handle.write(secret + "\n")
+            Path(name).replace(path)
+        finally:
+            Path(name).unlink(missing_ok=True)
+
+    @staticmethod
     def _publish_secret(path: Path, secret: str) -> None:
         """Publish a complete private credential in its directory."""
         if os.open not in os.supports_dir_fd:
-            if is_link(path.parent):
-                raise OSError("the route-secret directory is a link")
-            descriptor, name = tempfile.mkstemp(dir=path.parent, prefix=".route-secret-")
-            try:
-                with os.fdopen(descriptor, "w") as handle:
-                    handle.write(secret + "\n")
-                Path(name).replace(path)
-            finally:
-                Path(name).unlink(missing_ok=True)
+            RemotePublicRoute._publish_by_path(path, secret)
             return
         with ExitStack() as cleanup:
             directory = os.open(path.parent, os.O_DIRECTORY | os.O_NOFOLLOW)
