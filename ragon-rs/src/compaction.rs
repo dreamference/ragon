@@ -477,20 +477,33 @@ pub(crate) fn windows_hook_command(exe: &Path, args: &str) -> String {
 pub(crate) fn windows_hook_script_command(script: &str) -> String {
     // Resolve the system executable before running in the workspace. In particular, cmd searches
     // the working directory for a bare program name, including for a trusted hook.
-    let system_root = std::env::var("SystemRoot").ok().filter(|root| {
-        let bytes = root.as_bytes();
-        bytes.first().is_some_and(u8::is_ascii_alphabetic)
-            && bytes.get(1..3) == Some(b":\\")
-            && bytes[3..].iter().all(|byte| byte.is_ascii_alphanumeric() || b"\\_.-".contains(byte))
-    });
-    let root = system_root.as_deref().unwrap_or(r"C:\Windows").trim_end_matches('\\');
+    let system_root = std::env::var("SystemRoot").ok().filter(|root| is_windows_root(root));
+    let root = system_root.as_deref().unwrap_or(r"C:\Windows");
+    windows_hook_script_command_in(root, script)
+}
+
+/// A folder the launcher takes Windows to be installed in: a drive's absolute path in plain characters.
+fn is_windows_root(root: &str) -> bool {
+    let bytes = root.as_bytes();
+    bytes.first().is_some_and(u8::is_ascii_alphabetic)
+        && bytes.get(1..3) == Some(b":\\")
+        && bytes[3..].iter().all(|byte| byte.is_ascii_alphanumeric() || b"\\_.-".contains(byte))
+}
+
+fn windows_hook_script_command_in(root: &str, script: &str) -> String {
+    let root = root.trim_end_matches('\\');
     let bytes: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
     format!(r"{root}\{WINDOWS_POWERSHELL}{WINDOWS_HOOK_PREFIX}{}{WINDOWS_HOOK_SUFFIX}", STANDARD.encode(bytes))
 }
 
+/// The script in a command of [`windows_hook_script_command`], whichever folder Windows was in then.
+/// The whole command is written again and has to be the same, so one with anything of the user's
+/// before, inside or after it is not the launcher's.
 pub(crate) fn decode_windows_hook_script(command: &str) -> Option<String> {
     let (program, script) = command.split_once(WINDOWS_HOOK_PREFIX)?;
-    if !program.ends_with(WINDOWS_POWERSHELL) {
+    let root = program.strip_suffix(WINDOWS_POWERSHELL)?.strip_suffix('\\')?;
+    // The writer drops a separator at the end, so a drive's own root is left as `C:`.
+    if !is_windows_root(&format!(r"{root}\")) {
         return None;
     }
     let encoded = script.strip_suffix(WINDOWS_HOOK_SUFFIX)?;
@@ -500,7 +513,8 @@ pub(crate) fn decode_windows_hook_script(command: &str) -> Option<String> {
         return None;
     }
     let utf16: Vec<u16> = words.iter().copied().map(u16::from_le_bytes).collect();
-    String::from_utf16(&utf16).ok()
+    let script = String::from_utf16(&utf16).ok()?;
+    (windows_hook_script_command_in(root, &script) == command).then_some(script)
 }
 
 /// The hash Codex compares with `hooks.state.<key>.trusted_hash` before it runs a hook
