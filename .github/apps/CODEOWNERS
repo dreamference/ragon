@@ -1205,6 +1205,7 @@
 /desktop/electron/e2e/admin-entry.e2e.ts         @dreamference/desktop
 /desktop/electron/e2e/mcp-real.e2e.ts            @dreamference/desktop
 /desktop/electron/e2e/real-work-stop-revert.e2e.ts @dreamference/desktop
+/desktop/electron/e2e/real-app-remote-sessions.e2e.ts @dreamference/desktop
 /desktop/electron/e2e/real-app-continue.e2e.ts   @dreamference/desktop
 /desktop/electron/e2e/real-app-init.e2e.ts       @dreamference/desktop
 /desktop/electron/e2e/real-app-delete.e2e.ts @dreamference/desktop
