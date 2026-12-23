@@ -44,6 +44,7 @@ class NodeState:
         self._silent = 0
         self._good = 0
         self._errors = 0
+        self._turned_away = False
         self._bad_since: float | None = None
         self._needed = 1
         self._tested = tested
@@ -105,6 +106,7 @@ class NodeState:
         """
         self._hold = hold
         self._misses = self._silent = 0
+        self._turned_away = False
         self._bad_since = None
         self._good += 1
         if self._good >= self._needed:
@@ -120,6 +122,7 @@ class NodeState:
             silent: The node did not answer at all.
         """
         self._misses += 1
+        self._turned_away = False
         if self._bad_since is None:
             self._bad_since = now
         self._silent = self._silent + 1 if silent else 0
@@ -135,6 +138,23 @@ class NodeState:
         self._bad_since = None
         self._hold = ""
         self._fail(CERTIFICATE, why)
+
+    def turned_away(self, why: str, unsure: str, now: float) -> None:
+        """The node proved who it is and closed without a word.
+
+        A node that refuses the primary's certificate does that each time, a node that shuts down
+        once. So the second time in a row is a refusal, and the first is only a failed check.
+
+        Args:
+            why: The reason of a refusal.
+            unsure: The reason of a failed check.
+            now: The time.
+        """
+        if self._turned_away:
+            self.refused(why)
+        else:
+            self.missed(unsure, now)
+        self._turned_away = True
 
     def request_failed(self, why: str) -> None:
         """A request found no node there, or lost it: Down at once, and half of a dead node.

@@ -29,9 +29,9 @@ class ForwardNode:
     port: int
     marks_every_s: float | None
     lost: asyncio.Event | None = None
-    hung: asyncio.Event | None = None
     local: bool = False
     engine_key: str = field(default="", repr=False)
+    hung: asyncio.Event | None = None
 
     def __post_init__(self) -> None:
         """Refuse a plain connection that leaves this machine, and a key sent to another one."""

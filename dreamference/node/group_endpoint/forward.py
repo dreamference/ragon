@@ -167,7 +167,10 @@ class Forwarder:
         self, request: ForwardRequest, node: ForwardNode, client: ForwardClient, until: float
     ) -> None:
         link = NodeLink(node, None if node.local else self._context(), self._stall_s, self._clock)
-        watch = asyncio.gather(self._drop_when_lost(node, link), self._drop_when_hung(node, link))
+        watches = [
+            asyncio.ensure_future(self._drop_when_lost(node, link)),
+            asyncio.ensure_future(self._drop_when_hung(node, link)),
+        ]
         try:
             await link.open(self._connect_s)
             await link.send(request)
@@ -185,7 +188,8 @@ class Forwarder:
                 await self._whole(link, client, (status, passed))
         finally:
             link.drop()
-            watch.cancel()
+            for watch in watches:
+                watch.cancel()
 
     @staticmethod
     async def _whole(
@@ -217,7 +221,7 @@ class Forwarder:
     async def _drop_when_hung(self, node: ForwardNode, link: NodeLink) -> None:
         while node.hung is not None:
             await node.hung.wait()
-            left = link.moved + self._stall_s - self._clock()
+            left = self._stall_s - link.quiet_s
             if left <= 0:
                 link.drop()
                 return

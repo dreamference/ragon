@@ -776,6 +776,28 @@ def test_a_hung_node_ends_only_the_requests_that_bring_nothing(links, piece):
     run(scenario())
 
 
+def test_a_client_that_reads_slowly_is_not_a_hung_node(links):
+    """While the client takes its piece, the node owes nothing."""
+
+    async def scenario():
+        async with StandIn(links / NODE, NODE, answers(CREATED, FIRST, LAST)) as node:
+            now = [0.0]
+            link = NodeLink(node.node(), ClusterTls.primary_client_context(links), 0.6, lambda: now[0])
+            await link.open(5)
+            await link.send(request())
+            now[0] = 40.0
+            assert link.quiet_s == 40.0
+            await link.head()
+            pieces = link.body()
+            await anext(pieces)
+            now[0] = 90.0
+            assert link.quiet_s == 0.0
+            await anext(pieces)
+            link.drop()
+
+    run(scenario())
+
+
 def test_a_node_that_is_back_from_a_hang_ends_no_request(links):
     async def script(node, reader, writer):
         await node.read(reader)

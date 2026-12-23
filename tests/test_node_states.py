@@ -19,6 +19,7 @@ from dreamference.node.group_endpoint.node_report import NodeReport
 from dreamference.node.group_endpoint.node_report_error import (
     NOT_A_REPORT,
     REFUSED,
+    TURNED_AWAY,
     UNREACHABLE,
     NodeReportError,
 )
@@ -240,6 +241,31 @@ def test_failures_that_come_in_one_after_the_other_do_not_hurry_the_three_checks
             cluster.states.request_failed("a", kind)
         await cluster.until(READY)
         assert 5.9 < cluster.loop.time() - start < 6.1
+
+    play(scene)
+
+
+def test_a_node_that_closes_once_without_a_word_keeps_its_requests(play):
+    async def scene(cluster):
+        await cluster.next_check()
+        cluster.node.answer = NodeReportError(TURNED_AWAY)
+        await cluster.next_check()
+        assert cluster.states.word("a") == READY and cluster.serves()
+        await cluster.next_check()
+        assert cluster.states.word("a") == CERTIFICATE and not cluster.serves()
+
+    play(scene)
+
+
+@pytest.mark.parametrize("before", [UNREACHABLE, "starting"])
+def test_a_node_that_closes_while_it_stops_is_down_and_not_refused(play, before):
+    async def scene(cluster):
+        await cluster.next_check()
+        cluster.node.answer = _report(before) if before == "starting" else NodeReportError(before)
+        await cluster.next_check()
+        cluster.node.answer = NodeReportError(TURNED_AWAY)
+        await cluster.next_check()
+        assert cluster.states.word("a") == DOWN
 
     play(scene)
 

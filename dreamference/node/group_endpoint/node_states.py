@@ -32,6 +32,7 @@ from dreamference.node.group_endpoint.node_report import NodeReport
 from dreamference.node.group_endpoint.node_report_error import (
     NOT_A_REPORT,
     REFUSED,
+    TURNED_AWAY,
     UNREACHABLE,
     NodeReportError,
 )
@@ -248,12 +249,14 @@ class NodeStates:
 
     def _silent(self, node: WatchedNode, why: str, cause: BaseException | None) -> None:
         # The node may just close on a primary whose certificate ended, so silence is looked at too.
-        own = self._own_certificate() if why in (UNREACHABLE, REFUSED) else ""
+        own = self._own_certificate() if why != NOT_A_REPORT else ""
         if own:
             node.state.refused(own)
         elif why == REFUSED:
             code = cause.verify_code if isinstance(cause, ssl.SSLCertVerificationError) else 0
             node.state.refused(VERIFY_REASONS.get(code, CERTIFICATE_REFUSED))
+        elif why == TURNED_AWAY:
+            node.state.turned_away(CERTIFICATE_REFUSED, UNREACHABLE, self._clock())
         else:
             node.state.missed(why, self._clock(), silent=why == UNREACHABLE)
 

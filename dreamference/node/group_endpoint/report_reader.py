@@ -10,6 +10,7 @@ from dreamference.node.group_endpoint.node_report import NodeReport
 from dreamference.node.group_endpoint.node_report_error import (
     NOT_A_REPORT,
     REFUSED,
+    TURNED_AWAY,
     UNREACHABLE,
     NodeReportError,
 )
@@ -94,10 +95,9 @@ class ReportReader:
             # In TLS 1.3 a refused primary learns it only when it reads.
             raise NodeReportError(REFUSED) from error
         except (ConnectionError, asyncio.IncompleteReadError) as error:
-            # The node proved who it is and then closed without a word: that is how its port turns
-            # away a certificate, because asyncio closes without the TLS alert.
+            # A node's port turns a certificate away without the TLS alert: asyncio just closes.
             turned_away = writer is not None and not head and not getattr(error, "partial", b"")
-            raise NodeReportError(REFUSED if turned_away else UNREACHABLE) from error
+            raise NodeReportError(TURNED_AWAY if turned_away else UNREACHABLE) from error
         except (OSError, TimeoutError) as error:
             raise NodeReportError(UNREACHABLE) from error
         except asyncio.LimitOverrunError as error:

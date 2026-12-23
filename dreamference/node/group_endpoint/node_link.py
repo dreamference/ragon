@@ -63,10 +63,17 @@ class NodeLink:
         # How long a read may wait; None for ever. The caller changes it as the answer goes on.
         self.limit: float | None = None
         self._clock = clock
-        # When the last piece of the answer came, a token or a mark; before the first, the start.
-        self.moved = clock()
+        # Since when the node owes the next piece of the answer, a token or a mark.
+        self._owed = clock()
+        # The client still takes the last piece, so nothing is read and the node owes nothing.
+        self._held = False
         # Whether HTTP itself says where the body ends.
         self.framed = True
+
+    @property
+    def quiet_s(self) -> float:
+        """How long the node has brought nothing while the primary waited for it."""
+        return 0.0 if self._held else self._clock() - self._owed
 
     async def open(self, connect_s: float) -> None:
         """Connect and shake hands.
@@ -143,8 +150,9 @@ class NodeLink:
             self.framed = False
             reader, _ = self._open_streams()
             while piece := await self._guard(reader.read(BUFFER), self.limit):
-                self.moved = self._clock()
+                self._held = True
                 yield piece
+                self._owed, self._held = self._clock(), False
             if self._dropped:
                 raise NodeFailedError(LOST)
 
@@ -166,8 +174,9 @@ class NodeLink:
             if not piece:
                 raise NodeFailedError(LOST)
             size -= len(piece)
-            self.moved = self._clock()
+            self._held = True
             yield piece
+            self._owed, self._held = self._clock(), False
 
     @staticmethod
     def _number(text: str, base: int) -> int:
