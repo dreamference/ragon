@@ -608,6 +608,18 @@ describe("answer adapter on the official Admin REST v1 (askAdmin, adminReference
       ? { status: 429, body: undefined } : { status: 200, body: { summary: "", items: installed, nextPageToken: "p2" } });
     await expect(broken.reference!()).rejects.toThrow("reference 429");
   });
+  it("an answer keeps its source when the reference read after it fails (#781)", async () => {
+    const answering = (source: string) => createAskAnswerPort(async call => call.operation === "adminReference"
+      ? { status: 503, body: undefined }
+      : { status: 200, body: { summary: "It makes a link with which one person signs up.", referenceIds: [], review: null,
+        citations: [{ id: "node.user.invite", value: "", source, observedAt: "" }] } });
+    const ask = (source: string) => answering(source).ask("What does Invite a person do?", ctx, new AbortController().signal);
+    const shown = { kind: "answer", text: "It makes a link with which one person signs up.", evidence: [{ area: "accounts", node: "primary" }] };
+    expect(await ask("Accounts")).toEqual(shown);
+    expect(await ask("Accounts → Groups")).toEqual(shown);
+    // A source this build knows no page for: a failure that can be asked again, never an answer without its source.
+    await expect(ask("Somewhere new")).rejects.toThrow("reference unread");
+  });
   it("keeps a node row out of askAdmin: its schema names no node kind (additionalProperties false)", async () => {
     const calls: AskCall[] = [];
     const port = createAskAnswerPort(async call => { calls.push(call); return { status: 200, body: { summary: "ok", referenceIds: [], review: null } }; });
