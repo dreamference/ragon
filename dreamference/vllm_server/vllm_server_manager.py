@@ -13,6 +13,8 @@ import shutil
 import subprocess
 import sys
 import time
+from collections.abc import Callable
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, ClassVar, Final, TypeVar
 
@@ -31,6 +33,7 @@ from dreamference.hardware.gpu_platform import (
     kfd_has_svm,
     platform_ragon_plan,
     read_strix_memory,
+    smallest_context,
     strix_memory_verdict,
     strix_stuck_gpu_memory,
 )
@@ -67,6 +70,14 @@ def _say(*parts: object) -> None:
 
 DEFAULT_MAX_MODEL_LEN: Final[int] = 16384
 SPECULATIVE_CONFIG_KEY: Final[str] = "speculative_config"
+# Told the context (tokens) a start settles on, as soon as it does: the Admin job keeps it in its
+# record, so that a retry never has to read it back from a log that is cut.
+CONTEXT_SINK: Final[ContextVar[Callable[[int], None] | None]] = ContextVar(
+    "vllm_start_context_sink", default=None
+)
+# Longest process line a refused start prints: ten full command lines can push the refusal itself
+# out of the 16 KiB the Admin page reads its cause from.
+PROCESS_LINE_MAX: Final[int] = 200
 DEFAULT_GPU_MEMORY_UTILIZATION: Final[float] = 0.50
 # Memory held back from the vLLM container so the host keeps a responsive desktop and enough
 # page cache to stream weights. On unified memory every byte vLLM pins is a byte the compositor,
@@ -827,7 +838,7 @@ class VLLMServerManager:
         engine_port = ModelGate.engine_port(port) if gate else port
 
         recipe = get_model_launch_overrides(model, engine)
-        if max_model_len:
+        if max_model_len is not None:
             # Part of the recipe before the platform cuts it, as in start_server's memory check;
             # applied afterwards it would undo the cut that check sized.
             recipe = self.with_context_cap(recipe, max_model_len)
@@ -1915,14 +1926,34 @@ class VLLMServerManager:
         return cleared
 
     @staticmethod
-    def with_context_cap(recipe: dict[str, Any], cap: int) -> dict[str, Any]:
-        """Copies a recipe with at most `cap` tokens of context; a cap above the recipe's limit changes nothing."""
-        limit = recipe.get("max_model_len") or (
-            QWEN38_RAGON_FLAT_CONTEXT
-            if RagonServeLaunchBuilder.is_ragon(recipe)
-            else DEFAULT_MAX_MODEL_LEN
+    def context_of(recipe: dict[str, Any]) -> int:
+        """The context, in tokens, a recipe is launched with."""
+        return int(
+            recipe.get("max_model_len")
+            or (
+                QWEN38_RAGON_FLAT_CONTEXT
+                if RagonServeLaunchBuilder.is_ragon(recipe)
+                else DEFAULT_MAX_MODEL_LEN
+            )
         )
-        return {**recipe, "max_model_len": min(cap, int(limit))}
+
+    @classmethod
+    def with_context_cap(cls, recipe: dict[str, Any], cap: int) -> dict[str, Any]:
+        """Copies a recipe with at most `cap` tokens of context; a cap above the recipe's limit changes nothing.
+
+        Raises:
+            ValueError: The cap is not positive. An engine would read 0 or -1 in its own way.
+        """
+        if cap < 1:
+            raise ValueError(f"a context of {cap} tokens cannot be served")
+        return {**recipe, "max_model_len": min(cap, cls.context_of(recipe))}
+
+    @staticmethod
+    def _tell_context(tokens: int) -> None:
+        """Hands the context this start settled on to whoever runs it."""
+        sink = CONTEXT_SINK.get()
+        if sink is not None:
+            sink(tokens)
 
     @staticmethod
     def platform_plan_of(recipe: dict[str, Any]) -> tuple[int, int, int] | None:
@@ -2155,6 +2186,12 @@ class VLLMServerManager:
         Returns:
             Optional[subprocess.Popen]: Popen object if background=True, else None.
         """
+        if max_context is not None and max_context < smallest_context():
+            raise SystemExit(
+                f"❌ A context of {max_context:,} tokens is below the {smallest_context():,} this "
+                "machine serves at least. Nothing was started."
+            )
+
         if not self.is_docker_available():
             raise RuntimeError(
                 "Docker is required to run vLLM but is not available. "
@@ -2209,10 +2246,10 @@ class VLLMServerManager:
         from dreamference.hardware import get_model_launch_overrides
 
         overrides = get_model_launch_overrides(model, engine)
-        if max_context or no_draft:
+        if max_context is not None or no_draft:
             # The retry after a failed start: the memory check below plans the smaller start.
             overrides = dict(overrides)
-            if max_context:
+            if max_context is not None:
                 overrides = self.with_context_cap(overrides, max_context)
                 if overrides["max_model_len"] < max_context:
                     sys.stdout.write(
@@ -2265,7 +2302,9 @@ class VLLMServerManager:
                 ps_output = subprocess.check_output(
                     ["ps", "-eo", "pid,user,%mem,rss,cmd", "--sort=-%mem"], text=True
                 )
-                top_procs = "\n".join(ps_output.splitlines()[:11])
+                top_procs = "\n".join(
+                    line[:PROCESS_LINE_MAX] for line in ps_output.splitlines()[:11]
+                )
             except (OSError, subprocess.SubprocessError):
                 top_procs = "Could not retrieve process list."
             _say(f"\n❌ {headline}\n{detail}\n\nTop memory consuming processes:\n{top_procs}\n")
@@ -2370,6 +2409,7 @@ class VLLMServerManager:
                     f"at {context:,} tokens (KV pool {pool_mb} MiB). Starting with that.\n"
                 )
             overrides = self.with_platform_plan(overrides) or overrides
+        self._tell_context(self.context_of(overrides))
         if not engine_plans and actual_free_gb < required_gb:
             # The arena is a fraction of total memory, so the fix is expressed as the fraction
             # that would fit — otherwise the operator is left to work backwards from four numbers.
@@ -2459,6 +2499,7 @@ class VLLMServerManager:
                     "recipe's arena.\n"
                 )
             else:
+                self._tell_context(min(int(plan["max_context"]), self.context_of(overrides)))
                 basis_gb = self.host_plan_gb(plan)
                 basis = (
                     f"ragon-serve's plan: {plan['sessions']} sessions x {plan['max_context']:,} tokens, "

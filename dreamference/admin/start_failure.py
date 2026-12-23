@@ -15,11 +15,12 @@ import time
 from collections.abc import Mapping
 from typing import Final
 
+from dreamference.hardware.gpu_platform import MIN_CONTEXT
+
 PORT: Final[str] = "port"
 GPU: Final[str] = "gpu"
 MEMORY: Final[str] = "memory"
 CAUSES: Final[tuple[str, ...]] = (PORT, GPU, MEMORY)
-MIN_CONTEXT: Final = 256
 MAX_CONTEXT: Final = 4_194_304
 TAIL_BYTES: Final[int] = 16384
 ENGINES: Final[tuple[str, ...]] = ("ragon", "sglang")
@@ -60,12 +61,6 @@ _PATTERNS: Final[tuple[tuple[str, re.Pattern[str]], ...]] = (
             re.I,
         ),
     ),
-)
-
-# What `server start` prints about the context it used: the engine's plan, and a cap above the recipe's.
-_CONTEXT_LINES: Final[tuple[re.Pattern[str], ...]] = (
-    re.compile(r"ragon-serve's plan: [0-9]{1,6} sessions x ([0-9,]{1,10}) tokens, batch "),
-    re.compile(r"The recipe's context limit is ([0-9,]{1,10}) tokens"),
 )
 
 # What a log echoes back says what was asked for, not what went wrong: the launch line, the argument
@@ -171,15 +166,11 @@ def retry_settings(inputs: Mapping[str, object]) -> dict[str, object] | None:
     return kept
 
 
-def attempted_context(text: str, requested: object) -> int | None:
-    """The smallest of the recorded request, the recipe's limit and the failed engine plan."""
-    limits = []
-    if type(requested) is int and MIN_CONTEXT <= requested <= MAX_CONTEXT:
-        limits.append(requested)
-    for line in _CONTEXT_LINES:
-        said = line.search(text)
-        if said and re.fullmatch(r"[1-9][0-9]{0,2}(?:,[0-9]{3})*|[1-9][0-9]{0,6}", said[1]):
-            effective = int(said[1].replace(",", ""))
-            if effective <= MAX_CONTEXT:
-                limits.append(effective)
-    return min(limits, default=None)
+def attempted_context(recorded: object) -> int | None:
+    """The context the failed start wrote in its record; None when it has none.
+
+    Nothing stands in for it: the request may be above the recipe's limit, and the log is cut.
+    """
+    if type(recorded) is int and MIN_CONTEXT <= recorded <= MAX_CONTEXT:
+        return recorded
+    return None

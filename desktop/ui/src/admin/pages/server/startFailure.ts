@@ -62,8 +62,13 @@ export interface FailedStart {
 
 /** Memory short: a smaller context, or no drafter. Port busy: another port. GPU taken: no drafter.
  * Every retry repeats the failed attempt's settings, and all but the port one its port; without
- * either there is none. */
-export function remedies(failure: StartFailure | undefined, attempt: FailedStart): Remedy[] {
+ * either there is none. `accepts` is what the connected primary's catalogue lists: it refuses a whole start
+ * for one input it does not know, before the node sees it, so such a retry is not offered. */
+export function remedies(failure: StartFailure | undefined, attempt: FailedStart, accepts: readonly string[] = []): Remedy[] {
+  return remediesFor(failure, attempt).filter(({ inputs }) => Object.keys(inputs).every(name => accepts.includes(name)));
+}
+
+function remediesFor(failure: StartFailure | undefined, attempt: FailedStart): Remedy[] {
   const attempted = validPort(attempt.failedPort);
   const settings = retrySettings(attempt.failedSettings);
   if (attempted === undefined || settings === undefined) return [];

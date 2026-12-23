@@ -8,7 +8,7 @@ export function StartRecovery({ failure, attempt, start, node, session, transpor
   failure: StartFailure | undefined; attempt: FailedStart; start: Action | undefined;
   node: NodeInfo; session: Session; transport: AdminTransport; openJob(id: string): void;
 }) {
-  const offered = start ? remedies(failure, attempt) : [];
+  const offered = start ? remedies(failure, attempt, start.accepts) : [];
   if (!failure || !start || offered.length === 0) return null;
   return <section aria-label={en.startRecovery}>
     <p role="status">{en.startFailureCause[failure]}</p>
