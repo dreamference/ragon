@@ -6,25 +6,13 @@ import { fileURLToPath } from "node:url";
 import react from "@vitejs/plugin-react";
 import { defineConfig, type Plugin } from "vite";
 import { workspaceStyles } from "./workspace-styles";
+import { REMOVED_ADDRESSES, takeOut } from "./src/ide/addresses";
 
 const absent = fileURLToPath(new URL("./src/ide/absent.tsx", import.meta.url));
 
 /** What the panel does not carry: see src/ide/absent.tsx. */
 const ABSENT =
   /^(?:mermaid|pdfjs-dist(?:\/.*)?|\.\/(?:TerminalView|SettingsDialog|ExtensionsView|ScheduledView|WelcomeDialog|PetView|QuickView|docslink)|\.\/admin\/(?:AdminShell|transport|production|ask\/connect))$/;
-
-/**
- * The addresses taken out of the panel, a fixed list: one that is on neither this list nor the package's own
- * (ide/vscode/test/bundle.test.ts) fails the bundle test. None is a link the panel shows. The first four are
- * help pages inside the libraries' error texts; the last is what marked puts before a bare `www.` name.
- */
-export const REMOVED_ADDRESSES = [
-  "https://react.dev/errors/",
-  "https://github.com/highlightjs/highlight.js/issues/2277",
-  "https://github.com/highlightjs/highlight.js/wiki/security",
-  "https://github.com/markedjs/marked",
-  "http://",
-];
 
 function editorPanel(): Plugin {
   return {
@@ -40,10 +28,8 @@ function editorPanel(): Plugin {
       for (const file of Object.values(bundle)) {
         if (file.type !== "chunk") continue;
         for (const address of REMOVED_ADDRESSES) {
-          // The whole address only, never the start of a longer one.
-          const whole = new RegExp(`${address.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}(?=[\\s"'\`<>()[\\]{}\\\\,;.]|$)`, "g");
           const before = file.code.length;
-          file.code = file.code.replace(whole, "");
+          file.code = takeOut(file.code, address);
           if (file.code.length === before) this.error(`the panel no longer has ${address}: take it off REMOVED_ADDRESSES`);
           this.info(`took out ${address}`);
         }
