@@ -400,6 +400,14 @@ mod windows {
         }
     }
 
+    #[test]
+    fn the_pipes_name_is_the_one_other_languages_compute() {
+        let shared = include_str!("../../../vectors/logging/telemetry-pipe.json");
+        let shared: serde_json::Value = serde_json::from_str(shared).unwrap();
+        let dir = Path::new(shared["dir"].as_str().unwrap());
+        assert_eq!(shared["app"], pipe(dir, "app"));
+    }
+
     pub fn connect(dir: &Path, component: &str) -> io::Result<Box<dyn Write + Send>> {
         let name = pipe(dir, component);
         let mut tries = 0;
