@@ -2474,21 +2474,24 @@ def test_a_pairing_that_the_node_does_not_confirm_ends_the_stage_of_the_earlier_
     assert windows_scm.image is None and not NodePairing.record_path(windows_pair["node"]).exists()
 
 
-@pytest.mark.parametrize("meanwhile", ["paired again", "removal open"])
+@pytest.mark.parametrize("meanwhile", ["paired again", "removal open", "removal opened"])
 def test_a_failed_confirmation_leaves_what_is_not_its_own(
     env, windows_scm, windows_pair, meanwhile, monkeypatch, capsys
 ):
     """#1450: the rollback took the record and the stage of whichever pairing was there by then."""
     attempt = {**windows_pair, "pairing": "the attempt", "wipe_token": "first"}
     kept = {**windows_pair, "pairing": "another", "wipe_token": "second"}
+    removal = NodePairing.removal_path(windows_pair["node"])
+    removal.parent.mkdir(parents=True, exist_ok=True)
     if meanwhile == "removal open":  # so the attempt is not saved, and the older record stays
         NodePairing._save(kept)
-        NodePairing.removal_path(windows_pair["node"]).parent.mkdir(parents=True, exist_ok=True)
-        NodePairing.removal_path(windows_pair["node"]).write_text("{}")
+        removal.write_text("{}")
 
     def no_answer(*_, **__):
         if meanwhile == "paired again":
             NodePairing.publish(kept)
+        if meanwhile == "removal opened":
+            removal.write_text("{}")
         return subprocess.CompletedProcess([], 255, "", "")
 
     monkeypatch.setattr(NodePairing, "_prepare_certificate", lambda *_: None)
@@ -2496,10 +2499,11 @@ def test_a_failed_confirmation_leaves_what_is_not_its_own(
     before = _contents(env.root)
     assert not NodePairing._confirm_pairing(attempt, "host")
     stored = NodePairing.stored(windows_pair)
-    assert (stored["pairing"], stored["wipe_token"]) == ("another", "second")
+    expected = attempt if meanwhile == "removal opened" else kept
+    assert stored["wipe_token"] == expected["wipe_token"]
     assert windows_scm.running and _contents(env.root) == before
-    said = capsys.readouterr()
-    assert "stage-peer" in said.out + said.err
+    said = "paired again meanwhile" if meanwhile == "paired again" else "removal of stage-peer"
+    assert said in "".join(capsys.readouterr())
 
 
 def test_an_end_that_an_older_release_left_is_finished_by_no_pairing(
