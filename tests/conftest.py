@@ -558,12 +558,14 @@ THROWAWAY_FORGE_PREFIX: str = "ragon-forge-test-"
 UPDATE_CONTAINER_MARK: str = "update_container"
 
 
-UPDATE_CONTAINER_TESTS: frozenset[str] = frozenset(
-    {
-        "test_ragon_update_on_a_node_installs_a_signed_candidate_and_runs_the_night_migration",
-        "test_the_same_scenario_notices_a_build_that_skips_the_night_migration",
-    }
-)
+UPDATE_CONTAINER_BINARIES: dict[str, str] = {
+    "test_ragon_update_on_a_node_installs_a_signed_candidate_and_runs_the_night_migration": (
+        "RAGON_E2E_UPDATE_BIN"
+    ),
+    "test_the_same_scenario_notices_a_build_that_skips_the_night_migration": (
+        "RAGON_E2E_UPDATE_BIN_NO_MIGRATION"
+    ),
+}
 
 
 def _throwaway_update_container(request, argv) -> bool:
@@ -575,27 +577,24 @@ def _throwaway_update_container(request, argv) -> bool:
     """
     if not request.node.get_closest_marker(UPDATE_CONTAINER_MARK):
         return False
-    if getattr(request.node, "originalname", None) not in UPDATE_CONTAINER_TESTS:
-        return False
-    if not isinstance(argv, (list, tuple)):
+    binary_env = UPDATE_CONTAINER_BINARIES.get(getattr(request.node, "originalname", None))
+    binary = os.environ.get(binary_env) if binary_env else None
+    image = os.environ.get("RAGON_E2E_NODE_IMAGE")
+    scratch = request.node.funcargs.get("tmp_path")
+    if not (binary and image and isinstance(scratch, Path) and isinstance(argv, (list, tuple))):
         return False
     words = [str(w) for w in argv]
-    binaries = {
-        os.environ.get("RAGON_E2E_UPDATE_BIN"),
-        os.environ.get("RAGON_E2E_UPDATE_BIN_NO_MIGRATION"),
-    } - {None, ""}
-    image = os.environ.get("RAGON_E2E_NODE_IMAGE")
-    if len(words) != 17 or not image or Path(words[0]).name != "docker":
+    if len(words) != 17 or Path(words[0]).name != "docker" or image.startswith("-"):
         return False
-    fixture, binary = words[11], words[13]
+    fixture = scratch.resolve() / "fixture"
     return (
         words[1:7] == ["run", "--rm", "--pull=never", "--network", "none", "--platform"]
         and words[7] in ("linux/amd64", "linux/arm64")
         and words[8:11] == ["--add-host", "api.github.com:127.0.0.1", "-v"]
-        and fixture.endswith("/fixture:/fixture:ro")
+        and words[11] == f"{fixture}:/fixture:ro"
+        and not fixture.is_symlink()
         and words[12] == "-v"
-        and binary.endswith(":/ragon-under-test:ro")
-        and binary[: -len(":/ragon-under-test:ro")] in binaries
+        and words[13] == f"{Path(binary).resolve()}:/ragon-under-test:ro"
         and words[14:] == [image, "sh", "/fixture/scenario.sh"]
     )
 
@@ -2487,6 +2486,19 @@ def _isolate_home(tmp_path_factory, monkeypatch):
                 )
 
 
+@pytest.fixture(autouse=True)
+def _private_runtime_folder(request, monkeypatch):
+    # `ragon web serve` finds the app-server's socket in XDG_RUNTIME_DIR, not under HOME. On a
+    # machine whose user has Ragon running, a page under test showed that user's own chats, and a
+    # turn sent from it would have run there. The folder is short: a socket's path has a limit.
+    if not request.path.name.endswith("_browser.py"):
+        yield
+        return
+    with tempfile.TemporaryDirectory(prefix="rg-", ignore_cleanup_errors=True) as folder:
+        monkeypatch.setenv("XDG_RUNTIME_DIR", folder)
+        yield
+
+
 def _under_real_home(value) -> bool:
     text = str(value)
     if text == CHECKOUT or text.startswith(CHECKOUT + os.sep):
@@ -2766,6 +2778,7 @@ LINUX_ONLY_TESTS = {
         (
             "test_a_cancelled_job_holds_the_node_until_its_unit_stopped",
             "test_a_failed_or_interrupted_job_lets_the_node_go",
+            "test_a_forced_reboot_or_shutdown_passes_a_member_job",
             "test_a_held_member_still_reads_energy_and_labs_and_refuses_their_changes",
             "test_a_job_folder_half_pruned_never_holds_the_node",
             "test_a_job_folder_without_a_readable_record_holds_the_node_while_its_unit_may_run",

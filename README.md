@@ -1,4 +1,4 @@
-An open-source Codex fork that runs entirely on your DGX Spark, Apple silicon Mac or AMD Ryzen AI Max PC.
+A turnkey local AI engine. Fully compatible with Claude and Codex. Match Anthropic and OpenAI on hardware you own. Runs entirely on your DGX Spark, Apple silicon Mac or AMD Ryzen AI Max PC.
 
 <div align="center">
 
@@ -7,7 +7,7 @@ An open-source Codex fork that runs entirely on your DGX Spark, Apple silicon Ma
   <img src="images/ragon-logo-light-outlined.svg" alt="Ragon" width="320">
 </picture>
 
-## Frontier AI on hardware you own. Fully compatible with Claude and OpenAI.
+## Match Anthropic and OpenAI on hardware you own.
 
 **A fully local alternative to cloud coding agents.** A coding agent, a chat assistant and a desktop
 app, running entirely on your own node. No cloud. No cloud account. No API bill. No telemetry.

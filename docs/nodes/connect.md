@@ -53,7 +53,7 @@ you are sitting at manages the others, with `ragon-admin`:
 | `ragon-admin node start <node>` / `stop <node>` | Start or stop its model server |
 | `ragon-admin node run <node> -- <command>` | Run a command there, in the current repository at its last commit. Its changes come back as a branch, `job/<id>` |
 | `ragon-admin node jobs`, `logs <job>`, `cancel <job>`, `fetch <job>` | Follow, stop and collect jobs |
-| `ragon-admin node remove <node>` | Undo the pairing |
+| `ragon-admin node remove <node>` | Remove the node: its certificate stops working at once, its running answers move to other nodes, and the cluster's keys and certificates on it are deleted. Its projects, sessions and models stay. It asks first; `--yes` skips the question. A node that is off is removed too, and deletes them when it is back |
 | `ragon-admin node remove <node> --local-only` | Undo the pairing with a node that is gone or was reinstalled, on this primary only |
 
 Using a node (asking its model, searching) needs no pairing. Changing one, or running something
@@ -129,9 +129,7 @@ model; give it one with `ragon-admin node set <node> --model <key>`.
 
 ### By a request from the new node
 
-!!! warning "Not finished yet"
-    Approving a request does not pair the node yet: the approval is recorded, and nothing more
-    happens. Use `ragon-admin node push` or `ragon-admin node add` to pair it.
+The new node needs an SSH server on port 22: the primary logs in to it once to finish the pairing.
 
 1. On the new Linux node, run `ragon-admin node request`. Choose the primary from the list, or type its
    domain, address or [overlay](remote.md) name. The node shows a comparison code and waits for ten
@@ -146,6 +144,13 @@ model; give it one with `ragon-admin node set <node> --model <key>`.
 | Admin | **Node pairing requests** on the Admin dashboard, then **Approve** |
 | Telegram, Discord or Matrix | A paired admin gets a private message with the node and the code, and a button to approve |
 | Signal | The same message; react to it with ✅ to approve |
+
+After the approval the new node finishes the pairing by itself, and its command ends with "This machine
+is now a member." `ragon-admin node list` on the primary now shows it.
+
+If the command was stopped, or says that the primary could not log in, run `ragon-admin node request`
+again on the new node. For ten minutes after the approval it continues the same request without asking
+again; after that it offers a new one. A request that nobody approves changes nothing on either node.
 
 At most five requests wait at once; the primary refuses more until one is approved, cancelled or
 expires. KakaoTalk and WeChat cannot approve requests.

@@ -674,8 +674,10 @@ async fn start_session(
     let (inbound_tx, inbound) = mpsc::unbounded_channel();
     let hub_airgap = airgapped_fn.clone();
     let user_config_path = dirs.user_config_for(environment);
+    let mut settings = hub_config_in(&user_config_path, data_dir);
+    settings.browser_home = Some(environment.codex_home.clone());
     let mut hub = Hub::new(
-        hub_config_in(&user_config_path, data_dir),
+        settings,
         agent,
         Box::new(move || (hub_airgap)()),
     );

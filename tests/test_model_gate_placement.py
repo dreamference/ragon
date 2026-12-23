@@ -17,6 +17,7 @@ import time
 from pathlib import Path
 
 import pytest
+from test_model_gate_control import Host
 from test_model_gate_session_ws import (
     CLOSE,
     TEXT,
@@ -29,6 +30,7 @@ from test_model_gate_session_ws import (
 
 from dreamference.accounts.accounts_secondary import AccountsSecondary
 from dreamference.vllm_server import model_gate_placement as mgp
+from dreamference.vllm_server import model_gate_relay as relay
 from dreamference.vllm_server.model_gate_service import ModelGateService
 from dreamference.vllm_server.model_gate_tls import ModelGateTls
 
@@ -1563,3 +1565,337 @@ def test_a_call_stamped_in_seconds_by_an_older_node_verifies_once(tmp_path):
     assert placement.verify_call(config, request, values) is None
     late = {**values, mgp.TIME_HEADER: str(int(now) - 31).encode()}
     assert not mgp.NodeCall.verify(KEY, request, late, now)
+
+
+# -- Account-side relay placement and ticket redemption ---------------------------------------------
+
+CONTROLLER = "test-controller-bearer"
+OTHER_CONTROLLER = "test-other-controller-bearer"
+OWNER = relay.RelayAccount("stable-owner", "alice")
+RELAY_CLAIM_PATH = "/ragon/v1/relay/claim"
+RELAY_HOSTS_PATH = "/ragon/v1/relay/hosts"
+RELAY_REVOKE_PATH = "/ragon/v1/relay/revoke"
+DEEP = "[" * 200_000  # nested past what the JSON decoder follows: RecursionError, not ValueError
+
+
+@contextlib.asynccontextmanager
+async def linked_relay(c, monkeypatch):
+    control = c.nodes["P"]["gate"].control
+
+    async def identify(bearer):
+        return {CONTROLLER: OWNER, OTHER_CONTROLLER: relay.RelayAccount("other-owner", "bob")}.get(
+            bearer
+        )
+
+    for node in c.nodes.values():
+        auth = node["gate"].auth
+        check = auth.check_credential
+
+        async def admitted(bearer, headers, check=check):
+            if bearer == CONTROLLER:
+                return {"verdict": "serve", "user": OWNER.name, "credentialed": True}
+            return await check(bearer, headers)
+
+        monkeypatch.setattr(auth, "check_credential", admitted)
+    monkeypatch.setattr(control, "identify", identify)
+    monkeypatch.setattr(control.hosts, "identify", identify)
+
+    enrolled = control.hosts.enroll(
+        OWNER,
+        "test-installation",
+        {
+            "installation_id": "test-installation",
+            "name": "laptop",
+            "os": "linux",
+            "arch": "test",
+            "app_server_version": "test",
+        },
+    )
+    record = control.hosts.hosts[enrolled["server_id"]]
+    linked = Host(control)
+    tasks = [
+        asyncio.create_task(control.hub.serve_host(record, linked, [])),
+        asyncio.create_task(linked.script()),
+    ]
+    try:
+        # serve_host registers the socket before its first read.
+        await asyncio.sleep(0)
+        assert record.connected
+        yield control, record, linked
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+def relay_switch(node, enabled):
+    (node["state"] / "config.toml").write_text(f"[features]\nremote_sessions = {enabled}\n")
+
+
+async def relay_account(c, method, path, document=None, bearer=CONTROLLER, dest="P"):
+    raw = await node_call(c, dest, method, path, document, bearer, sign=False)
+    return status(raw), json.loads(body(raw))
+
+
+@pytest.mark.parametrize("switch", ["true", "false", None, '"true"'])
+def test_relay_claim_list_revoke_respect_the_primarys_switch(tmp_path, monkeypatch, switch):
+    async def go():
+        async with cluster(tmp_path) as c, linked_relay(c, monkeypatch) as (control, record, _):
+            if switch is not None:
+                relay_switch(c.nodes["P"], switch)
+            relay_switch(c.nodes["S"], "true")
+            with monkeypatch.context() as pairing:
+                code = "ab_CD" * 6 + "_z"
+                pairing.setattr(relay.secrets, "token_urlsafe", lambda _size: code)
+                assert control.hosts.pair(record, {})["pairing_code"] == code
+            claim = RELAY_CLAIM_PATH
+            listing = RELAY_HOSTS_PATH
+            revoke = RELAY_REVOKE_PATH
+            server = {"server_id": record.server_id}
+
+            assert (await relay_account(c, "GET", listing, dest="S"))[0] == 404
+            claimed = await relay_account(c, "POST", claim, {"code": code})
+            listed = await relay_account(c, "GET", listing)
+            if switch != "true":
+                assert claimed[0] == listed[0] == 404
+                assert (await relay_account(c, "POST", revoke, server))[0] == 404
+                assert control.hosts.hosts[record.server_id] is record
+                assert not control.hosts.clients.get(record.environment_id)
+                return
+            assert claimed[0] == 200 and claimed[1]["name"] == record.name
+            assert listed == (
+                200,
+                {
+                    "hosts": [
+                        {
+                            **server,
+                            "name": record.name,
+                            "linked": True,
+                            "paired": True,
+                            "device_only": False,
+                        }
+                    ]
+                },
+            )
+            assert await relay_account(c, "GET", listing, bearer=OTHER_CONTROLLER) == (
+                200,
+                {"hosts": []},
+            )
+            assert (await relay_account(c, "POST", revoke, server, bearer=OTHER_CONTROLLER))[
+                0
+            ] == 404
+            assert (await relay_account(c, "GET", listing, bearer=BOB)) == (
+                401,
+                {"detail": "Sign in with an account; API keys cannot link hosts"},
+            )
+            assert (await relay_account(c, "POST", revoke, server, bearer="not-signed-in"))[
+                0
+            ] == 401
+            assert (await relay_account(c, "POST", revoke, server)) == (
+                200,
+                {"revoked": record.server_id},
+            )
+            assert (await relay_account(c, "GET", listing)) == (200, {"hosts": []})
+            assert record.server_id not in control.hub.sockets
+
+    run(go())
+
+
+@pytest.mark.parametrize("form", ["pairing_code", "manual_pairing_code"])
+def test_an_account_claim_of_a_paired_only_desktop_leaves_its_code_to_the_device(
+    tmp_path, monkeypatch, form
+):
+    async def go():
+        async with cluster(tmp_path) as c, linked_relay(c, monkeypatch) as (control, record, _):
+            relay_switch(c.nodes["P"], "true")
+            record.paired_only = True
+            issued = control.hosts.pair(record, {"manual_code": True})
+            code = issued[form]
+
+            async def listed():
+                answer = await relay_account(c, "GET", RELAY_HOSTS_PATH)
+                assert answer[0] == 200
+                (row,) = answer[1]["hosts"]
+                return row["paired"], row["device_only"]
+
+            for _attempt in range(relay.MAX_CLAIM_FAILURES + 1):  # and it is no wrong guess
+                refused = await relay_account(c, "POST", RELAY_CLAIM_PATH, {"code": code})
+                assert refused == (409, {"detail": relay.DEVICE_ONLY})
+            assert not control.hosts.clients[record.environment_id]
+            assert not any(kept.claimed for kept in control.hosts.codes.values())
+            assert await listed() == (False, True)
+            # Another account learns nothing about the code.
+            other = await relay_account(
+                c, "POST", RELAY_CLAIM_PATH, {"code": code}, bearer=OTHER_CONTROLLER
+            )
+            assert other == (404, {"detail": "Pairing code not found"})
+
+            paired = await relay_account(c, "POST", relay.CLAIM_PATH, {form: code})
+            assert paired[0] == 200 and paired[1]["client_token"]
+            assert list(control.hosts.clients[record.environment_id]) == [paired[1]["client_id"]]
+            assert await listed() == (True, True)
+            spent = await relay_account(c, "POST", RELAY_CLAIM_PATH, {"code": code})
+            assert spent == (404, {"detail": "Pairing code not found"})
+
+    run(go())
+
+
+@pytest.mark.parametrize("switch", ["true", "false"])
+@pytest.mark.parametrize(
+    ("record", "primary"),
+    [
+        ({"node_id": "P", "primary_id": "P", "secondary": False}, True),
+        ({"node_id": "S", "primary_id": None, "secondary": True}, False),
+        ({"node_id": "S", "primary_id": None, "secondary": False}, False),
+        ({"node_id": "S", "primary_id": "P", "secondary": False}, False),
+        ({"node_id": None, "primary_id": None, "secondary": False}, False),
+        ({"node_id": "", "primary_id": "", "secondary": False}, False),
+        (None, False),
+        ("{", False),
+        ("[]", False),
+        pytest.param('{"node_id": "P", "primary_id": "P", "x": ' + DEEP, False, id="too-deep"),
+    ],
+)
+def test_without_placement_data_only_a_proven_primary_serves_the_relay_routes(
+    tmp_path, monkeypatch, record, primary, switch
+):
+    async def go():
+        async with cluster(tmp_path) as c, linked_relay(c, monkeypatch) as (control, linked, host):
+            node = c.nodes["P"]
+            (node["state"] / mgp.PLACEMENT_FILE).unlink()
+            if record is not None:
+                text = record if isinstance(record, str) else json.dumps(record)
+                (node["state"] / "node.json").write_text(text, encoding="utf-8")
+            relay_switch(node, switch)
+            assert node["gate"].placement.config() is None
+            listed = await relay_account(c, "GET", RELAY_HOSTS_PATH)
+            assert listed[0] == (200 if primary and switch == "true" else 404)
+
+            # The owner drives a linked host by attaching directly, whatever the node is.
+            pairing = control.hosts.pair(linked, {})
+            control.hosts.claim(OWNER, {"pairing_code": pairing["pairing_code"]})
+            reader, writer, head = await attach_at(node, CONTROLLER)
+            try:
+                assert status(head) == 101
+                request = {"id": 8, "method": "thread/list"}
+                _, reply = await say(reader, writer, json.dumps(request).encode())
+                assert json.loads(reply) == {"id": 8, "result": {"m": "thread/list"}}
+                assert host.seen == [request]
+            finally:
+                writer.close()
+                await writer.wait_closed()
+
+    run(go())
+
+
+@pytest.mark.parametrize("origin", ["P", "S"])
+@pytest.mark.parametrize("switch", ["true", "false"])
+def test_paired_controller_placement_uses_the_switch(tmp_path, monkeypatch, origin, switch):
+    async def go():
+        async with cluster(tmp_path) as c, linked_relay(c, monkeypatch) as (control, record, host):
+            relay_switch(c.nodes["P"], switch)
+            pairing = control.hosts.pair(record, {"manual_code": True})
+            if switch == "true":
+                claimed = await relay_account(
+                    c,
+                    "POST",
+                    RELAY_CLAIM_PATH,
+                    {"code": pairing["manual_pairing_code"]},
+                )
+                assert claimed[0] == 200
+            else:
+                control.hosts.claim(OWNER, {"pairing_code": pairing["pairing_code"]})
+
+            request = {"id": 8, "method": "thread/list"}
+            reader, writer, head = await attach_at(c.nodes[origin], CONTROLLER)
+            try:
+                assert status(head) == 101
+                payload = json.dumps(request).encode()
+                kind, reply = await say(reader, writer, payload)
+                assert kind == TEXT
+                if switch == "true" or origin == "P":
+                    # The directly attached owner could already drive under the legacy policy.
+                    assert json.loads(reply) == {"id": 8, "result": {"m": "thread/list"}}
+                    assert host.seen == [request]
+                    assert c.frames("P") == c.frames("S") == []
+                else:
+                    assert reply == payload
+                    assert host.seen == []
+            finally:
+                writer.close()
+                await writer.wait_closed()
+
+    run(go())
+
+
+@pytest.mark.parametrize("change", ["switch", "unlink", "revoke"])
+def test_the_primary_rechecks_relay_ticket_eligibility_at_attach(tmp_path, monkeypatch, change):
+    async def go():
+        async with cluster(tmp_path) as c, linked_relay(c, monkeypatch) as (control, record, host):
+            primary = c.nodes["P"]
+            relay_switch(primary, "true")
+            pairing = control.hosts.pair(record, {})
+            client = control.hosts.claim(OWNER, {"pairing_code": pairing["pairing_code"]})
+            raw = await node_call(c, "P", "POST", mgp.PLACE_PATH, {}, CONTROLLER)
+            answer = json.loads(body(raw))
+            assert status(raw) == 200
+            assert answer["node"] == "P" and answer["placed"] == f"relay:{record.server_id}"
+            token = answer["ticket"]
+            assert mgp.Ticket.claims_of(token)["sub"] == OWNER.sub
+            assert status(await refused_at(c.nodes["S"], None, ticket_header(token))) == 401
+
+            if change == "switch":
+                relay_switch(primary, "false")
+            elif change == "unlink":
+                control.hosts.touch(record.server_id, connected=False)
+            else:
+                control.hosts.revoke(OWNER, record.environment_id, client["client_id"])
+            assert status(await refused_at(primary, None, ticket_header(token))) == 503
+            assert host.seen == [] and c.frames("P") == c.frames("S") == []
+
+    run(go())
+
+
+@pytest.mark.parametrize("switch", ["true", "false"])
+def test_a_paired_only_desktop_is_reached_by_its_device_and_never_by_placement(
+    tmp_path, monkeypatch, switch
+):
+    async def go():
+        async with cluster(tmp_path) as c, linked_relay(c, monkeypatch) as (control, record, host):
+            relay_switch(c.nodes["P"], switch)
+            record.paired_only = True
+            code = control.hosts.pair(record, {})["pairing_code"]
+            device = control.hosts.claim(OWNER, {"pairing_code": code})["client_token"]
+            request = {"id": 8, "method": "thread/list"}
+            payload = json.dumps(request).encode()
+            reply = json.dumps({"id": 8, "result": {"m": "thread/list"}}).encode()
+            header = f"Ragon-Paired-Client: {device}\r\n".encode()
+            for extra, answer, seen in ((b"", payload, []), (header, reply, [request])):
+                reader, writer, head = await attach_at(c.nodes["P"], CONTROLLER, extra)
+                try:
+                    assert status(head) == 101
+                    _, said = await say(reader, writer, payload)
+                    assert json.loads(said) == json.loads(answer)
+                    assert host.seen == seen
+                finally:
+                    writer.close()
+                    await writer.wait_closed()
+
+    run(go())
+
+
+def test_unpaired_live_host_is_not_chosen_for_a_new_controller(tmp_path, monkeypatch):
+    async def go():
+        async with cluster(tmp_path) as c, linked_relay(c, monkeypatch) as (_, _, host):
+            relay_switch(c.nodes["P"], "true")
+            for origin in ("P", "S"):
+                reader, writer, head = await attach_at(c.nodes[origin], CONTROLLER)
+                try:
+                    assert status(head) == 101
+                    assert await say(reader, writer, b"local echo") == (TEXT, b"local echo")
+                finally:
+                    writer.close()
+                    await writer.wait_closed()
+            assert host.seen == []
+
+    run(go())

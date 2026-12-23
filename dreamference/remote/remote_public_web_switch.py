@@ -19,7 +19,7 @@ from dreamference.remote.remote_public_route_error import PublicRouteError
 from dreamference.remote.remote_public_web_service import PublicWebService
 from dreamference.remote.remote_public_web_settings import PublicWebSettings, replace_private_file
 from dreamference.remote.remote_public_web_store import PublicWebStore
-from dreamference.remote.remote_public_web_tunnel import PUBLIC_TUNNEL_UNIT, PublicWebTunnel
+from dreamference.remote.remote_public_web_tunnel import PublicWebTunnel
 
 CLOSED_BY_AIRGAP: Final[str] = "~/.config/dreamference/web-public-airgap-closed"
 AIRGAP_OFF: Final[str] = "off"
@@ -72,7 +72,7 @@ class PublicWebSwitch:
             print(f"The route's tunnel files could not be removed: {error}")
             removed = False
         if not removed:
-            print(f"The route's tunnel could not be stopped: stop {PUBLIC_TUNNEL_UNIT} by hand.")
+            print(f"The route's tunnel could not be stopped: stop {self.tunnel.name()} by hand.")
             closed = False
         if self.serving() and not (self.service.restart() and not self.serving()):
             print("The page's listener on this node still answers: restart `ragon web` by hand.")
@@ -108,10 +108,15 @@ class PublicWebSwitch:
         """Closes the page when `/airgapped` is on; True when there was something to close."""
         if not (self.settings.recorded_on() or self.tunnel.enabled()) or self.airgap_is_off():
             return False
-        self.close()
+        closed = self.close()
         self.closed_marker.parent.mkdir(parents=True, exist_ok=True)
         replace_private_file(self.closed_marker, "closed by /airgapped on\n")
-        print("/airgapped is on: the public page was closed and stays off until you enable it.")
+        if closed:
+            print("/airgapped is on: the public page was closed and stays off until you enable it.")
+        else:
+            print(
+                "/airgapped is on: the public page is not fully closed; the next run tries again."
+            )
         return True
 
 

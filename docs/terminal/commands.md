@@ -51,6 +51,7 @@ Use `ragon worktree on` before starting a new interactive session in a Git repos
 | `ragon ide install` | Install the bundled extension. See [Ragon in VS Code](../ide.md). |
 | `ragon app`, `ragon update`, `ragon uninstall`, `ragon doctor` | Open the desktop app, update, remove a supported client install, or check your setup. |
 | `ragon server start`, `ragon server stop`, `ragon server status` | Manage the model server on a Windows or Mac node. For Linux, use [`ragon-admin server`](../reference/admin.md#ragon-admin-server). |
+| `ragon content-debug` | Keep the text of your turns on this machine to look into a problem, list the records with their sizes, and delete them. Off until you turn it on. See [Troubleshooting](troubleshooting.md#keep-the-text-of-your-turns). |
 | `ragon audit egress` | Check network activity for a local Windows session. On Linux, see [`ragon-admin audit egress`](../reference/admin.md#ragon-admin-audit-egress). |
 
 On Linux and macOS, `ragon browser clear` clears the local profile for the terminal browser tool. See [Web and browser tools](web-search.md).

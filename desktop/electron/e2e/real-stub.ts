@@ -10,6 +10,7 @@ export interface Stub {
   url: string;
   /** The JSON body of each `/v1/responses` request, in order. */
   requests: Record<string, unknown>[];
+  versionRequests: string[];
   close(): Promise<void>;
 }
 
@@ -90,16 +91,22 @@ export function patchItem(callId: string, body: string[]): Record<string, unknow
   return { type: "custom_tool_call", call_id: callId, name: "apply_patch", input: ["*** Begin Patch", ...body, "*** End Patch", ""].join("\n") };
 }
 
-export async function startStub(answer: string | StubResponder, ownedBy = "ci"): Promise<Stub> {
+export async function startStub(answer: string | StubResponder, ownedBy = "ci", version?: string): Promise<Stub> {
   const requests: Record<string, unknown>[] = [];
   const responder: StubResponder = typeof answer === "function" ? answer : () => answer;
+  const versionRequests: string[] = [];
   let callCount = 0;
   const server = http.createServer((req, res) => {
     const chunks: Buffer[] = [];
     req.on("data", (chunk) => chunks.push(chunk));
     req.on("end", async () => {
       const path = (req.url ?? "").split("?")[0].replace(/\/$/, "");
-      if (req.method === "GET" && path === "/v1/models") {
+      if (req.method === "GET" && path === "/ragon/v1/version") {
+        versionRequests.push(path);
+        const body = JSON.stringify({ version: version ?? null });
+        res.writeHead(200, { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) });
+        res.end(body);
+      } else if (req.method === "GET" && path === "/v1/models") {
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ object: "list", data: [{ id: "stub-model", object: "model", owned_by: ownedBy, max_model_len: 32768 }] }));
       } else if (req.method === "POST" && path === "/v1/responses") {
@@ -136,5 +143,5 @@ export async function startStub(answer: string | StubResponder, ownedBy = "ci"):
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const port = (server.address() as AddressInfo).port;
-  return { url: `http://127.0.0.1:${port}`, requests, close: () => new Promise((resolve) => server.close(() => resolve())) };
+  return { url: `http://127.0.0.1:${port}`, requests, versionRequests, close: () => new Promise((resolve) => server.close(() => resolve())) };
 }

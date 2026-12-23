@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { StartRow, locationLabel, locationRows, matchProjects, projectChipName, type StartProject } from "./StartRow";
+import { StartRow, locationLabel, locationRows, matchProjects, projectChipName, withOlderTasks, type StartProject } from "./StartRow";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -58,6 +58,19 @@ describe("helpers", () => {
   });
 });
 
+describe("withOlderTasks", () => {
+  const row = (id: string) => ({ id, title: id, environmentLabel: "", status: "completed" as const });
+  const ids = (list: { tasks: { id: string }[] }) => list.tasks.map((task) => task.id);
+  it("adds the next page once, and shows a task that moved between pages once", () => {
+    const first = { tasks: [row("c"), row("b")], cursor: "2" };
+    const second = { tasks: [row("b"), row("a")], cursor: null };
+    const both = withOlderTasks(first, "2", second);
+    expect([ids(both), both.cursor]).toEqual([["c", "b", "a"], null]);
+    expect(withOlderTasks(both, "2", second)).toBe(both);
+    expect(withOlderTasks({ tasks: [], cursor: null }, "2", second)).toEqual({ tasks: [], cursor: null });
+  });
+});
+
 describe("StartRow", () => {
   it("offers cloud environments only when provided and selects the chosen environment", () => {
     const onCloudEnvironment = vi.fn();
@@ -93,6 +106,17 @@ describe("StartRow", () => {
     render(props({ cloudTasks: [] }));
     click(host.querySelector(".location-chip"));
     expect(host.querySelector(".location-menu")?.textContent).not.toContain("Cloud tasks");
+  });
+  it("asks for older cloud tasks in the open menu, only while there are some", () => {
+    const onMoreCloudTasks = vi.fn();
+    const task = { id: "task_1", title: "Fix the retry", environmentLabel: "Spark Cloud", status: "completed" as const };
+    render(props({ cloudTasks: [task], onMoreCloudTasks }));
+    click(host.querySelector(".location-chip"));
+    click(item("Show older cloud tasks"));
+    expect(onMoreCloudTasks).toHaveBeenCalledTimes(1);
+    expect(host.querySelector(".location-menu")).not.toBeNull();
+    render(props({ cloudTasks: [task], onMoreCloudTasks: null }));
+    expect(host.querySelector(".location-menu")?.textContent).not.toContain("Show older cloud tasks");
   });
   it("shows chip names and the menus are closed at first", () => {
     render(props());

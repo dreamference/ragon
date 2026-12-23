@@ -29,6 +29,7 @@ import { LabsPage } from "./pages/labs/LabsPage";
 import { transportLabs } from "./pages/labs/labsSource";
 import { ServerPage } from "./pages/server/ServerPage";
 import { SidecarsPage } from "./pages/sidecars/SidecarsPage";
+import { TracesPage } from "./pages/traces/TracesPage";
 import { UsagePage } from "./pages/usage/UsagePage";
 import { usageText } from "./pages/usage/text";
 import { SettingsPage } from "./pages/settings/SettingsPage";
@@ -49,7 +50,7 @@ const areaIcons: Record<Area, IconName> = {
   accounts: "shield", usage: "activity", remote: "globe", messengers: "messageSquare", updates: "refresh", host: "monitor",
   night: "moon", forge: "gitFork", monitor: "activity", services: "plug", adapters: "plug",
   mail: "messageSquare", storage: "folder", backups: "archive", sidecars: "plug", keys: "shield",
-  settings: "settings", energy: "activity", labs: "code", audit: "file", developer: "terminal",
+  settings: "settings", energy: "activity", labs: "code", audit: "file", traces: "activity", developer: "terminal",
 };
 
 const phoneQuery = "(width < 700px)";
@@ -178,7 +179,7 @@ export function AdminPage({
     </button>}
   </section>;
   const heading = area === "dashboard" ? en.fleetOverview : area === "audit" ? en.fleetAudit
-    : area === "keys" ? areas.keys : area === "usage" ? usageText.heading : en.page(areas[area], node.name);
+    : area === "keys" ? areas.keys : area === "usage" ? usageText.heading : area === "traces" ? areas.traces : en.page(areas[area], node.name);
   return <><h1>{heading}</h1>
     {area === "dashboard" ? <>
       {node.id === transport.primary && session.accounts && canAdmin(session) && transport.pairing &&
@@ -197,6 +198,7 @@ export function AdminPage({
     : area === "audit" ? <AuditPage key={transport.primary} source={transportAudit(transport, transport.primary)} save={save} />
     : area === "usage" ? (session.accounts && transport.catalogue(transport.primary).some(action => action.id === "node.user.usage")
       ? <UsagePage transport={transport} node={transport.primary} download={save} /> : unavailable)
+    : area === "traces" ? (transport.telemetry?.() ? <TracesPage transport={transport} /> : unavailable)
     : area === "nodes" && (hasPlacement || canMove) ? <>
         {hasPlacement && <NodePlacement {...{ session, transport }} />}
         {canMove && transport.moveJob &&
@@ -258,6 +260,10 @@ export function AdminPage({
       <CatalogueForms actions={additional} {...{ node, session, transport, openJob }} />}
   </>;
 }
+
+/** Developer tools are shown once switched on, traces while the primary has telemetry on; every other area always. */
+const areaOffered = (area: Area, developer: boolean, traces: boolean): boolean =>
+  area === "developer" ? developer : area === "traces" ? traces : true;
 
 export function AdminLayout({ session, transport, modes, phone, initialArea = "dashboard", initialNode, initialDeveloper = false, ask }: {
   session: Session; transport: AdminTransport; modes: ReactNode; phone: boolean;
@@ -388,9 +394,10 @@ export function AdminLayout({ session, transport, modes, phone, initialArea = "d
   }, [idleState.bootstrap, node, transport]);
   const nodeHasSource = nodeSourceCapability(transport, node)?.hasSource === true;
   const developerVisible = developerOn && nodeHasSource;
-  const visibleAreas = (Object.keys(areas) as Area[]).filter(id => id !== "developer" || developerVisible);
+  const tracesVisible = transport.telemetry?.() === true;
+  const visibleAreas = (Object.keys(areas) as Area[]).filter(id => areaOffered(id, developerVisible, tracesVisible));
   const shown = new Set(visibleAreas.filter(id => matchesArea(id, areas[id], query)));
-  const activeArea: Area = area === "developer" && !developerVisible ? "dashboard" : area;
+  const activeArea: Area = areaOffered(area, developerVisible, tracesVisible) ? area : "dashboard";
   const firstRunOpen = wizardShown(firstRunAt, activeArea, node.id, transport.primary);
   useEffect(() => { if (firstRunAt !== null && !firstRunOpen) setFirstRunAt(null); }, [firstRunAt, firstRunOpen]);
   const firstRunOffer = firstRunAt === null && activeArea === "dashboard"
@@ -406,6 +413,7 @@ export function AdminLayout({ session, transport, modes, phone, initialArea = "d
     restoreJobsDrawerFocus(pending.opener, pending.jobId);
   }, [jobId]);
   const openArea = (next: Area, nodeId = node.id) => {
+    if (next === "traces" && !tracesVisible) return;
     if (next === "developer" && !developerVisible && nodeId === node.id) return;
     const nextTarget = transport.nodes.some(item => item.id === nodeId) ? nodeId : node.id;
     navigateAdmin({ area: next, target: nextTarget });

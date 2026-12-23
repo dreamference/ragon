@@ -4,6 +4,7 @@
 //! parameter, so the tests need no clock.
 
 use crate::host::Host;
+use crate::instruments;
 use crate::metrics::{self, Collector};
 use crate::store::Store;
 use crate::{Config, Item, disk, memory, server, units};
@@ -89,6 +90,10 @@ impl Sampler {
             self.metrics_due = now + metrics::INTERVAL_SECS;
             let sample = self.collector.sample(now, host, config);
             metrics::record(store.conn(), &sample)?;
+            if instruments::switched_on(host) {
+                let extra = instruments::Extra::sample(&self.collector, host);
+                instruments::record(store.conn(), now, &extra)?;
+            }
         }
         if now - self.last_maintain >= 3600 {
             self.last_maintain = now;

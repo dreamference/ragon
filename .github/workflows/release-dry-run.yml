@@ -141,7 +141,7 @@ jobs:
       - name: Remote session
         run: python -m pytest tests/test_e2e_remote_session.py tests/test_remote_reconnect_line.py -q
       - name: Pairing and revocation against the installed Linux node
-        run: python -m pytest tests/test_e2e_node_pair.py -q
+        run: python -m pytest tests/test_e2e_node_pair.py tests/test_e2e_node_request.py -q
 
   # Codex's own tests on the patched tree, with Ragon's overlay and skip list (codex-tests/): the only
   # test of the commands ragon inherits (exec, review, resume, fork, apply, mcp, plugin, completion).

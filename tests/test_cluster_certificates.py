@@ -149,6 +149,17 @@ class Node:
         assert not self.program or self.pin.read_bytes() == pin
         self.pin.write_bytes(pin)
 
+    def certify(self):
+        """Gives it its certificate as a pairing does; whether it is paired stays as it was."""
+        path = NodePairing.record_path(self.node_id)
+        paired = path.is_file()
+        if not paired:
+            NodePairing._save(self.record)
+        problem = NodeCertificate.ensure(self.record)
+        if not paired:
+            path.unlink()
+        return problem
+
     def environment(self):
         return {**os.environ, "HOME": str(self.home), "PYTHONPATH": str(REPO)}
 
@@ -235,7 +246,7 @@ class Port:
 
 @pytest.fixture
 def port(nodes):
-    assert NodeCertificate.ensure(nodes[NODE].record) == ""
+    assert nodes[NODE].certify() == ""
     NodeCertificate.ensure_primary()
     made = Port(nodes[NODE])
     yield made
@@ -259,7 +270,7 @@ def test_the_node_port_accepts_only_its_primary(port, nodes, tmp_path):
         "did not return a certificate" in said or "sent no certificates" in said
     )
 
-    assert NodeCertificate.ensure(nodes[OTHER].record) == ""
+    assert nodes[OTHER].certify() == ""
     read, said = port.call(_client(folder, nodes[OTHER].folder / "node.pem"))
     assert read is None and ("purpose" in said or "client authentication" in said)
 
@@ -357,7 +368,7 @@ def test_pairing_leaves_the_node_with_a_certificate(nodes, primary, pairing_key,
     ClusterTls.primary_client_context()
 
     # Asked again, nothing is due: the same certificate stays.
-    assert NodeCertificate.ensure(node.record) == ""
+    assert node.certify() == ""
     assert (node.folder / "node.pem").read_text() == held
 
 
@@ -530,7 +541,7 @@ def test_the_authority_outlives_what_it_signed(tmp_path, port, nodes, authority)
     ClusterAuthority.ensure()
     assert (authority.ca / "ca.pem").read_bytes() != old
     assert port.call(ClusterTls.primary_client_context()) == (b"served", "accepted")
-    assert NodeCertificate.ensure(nodes[NODE].record) == ""
+    assert nodes[NODE].certify() == ""
     assert (nodes[NODE].folder / "trust.pem").read_bytes() == (
         ClusterTls.directory() / "trust.pem"
     ).read_bytes()
@@ -721,7 +732,7 @@ def test_an_older_revocation_list_is_not_taken_back(nodes):
     node = nodes[NODE]
     old = ClusterAuthority.ensure()
     ClusterAuthority.revoke_primary()
-    assert NodeCertificate.ensure(node.record) == ""
+    assert node.certify() == ""
     result = node.serve("certificate-install", _package(NODE, "", old))
     assert result.returncode == 1 and "older than" in result.stderr
 
@@ -772,7 +783,7 @@ def test_a_node_whose_delivery_was_never_recorded_is_named(nodes, monkeypatch, c
 
 
 def test_a_revocation_that_was_cut_off_is_finished_by_the_next_run(nodes, authority):
-    assert NodeCertificate.ensure(nodes[OTHER].record) == ""
+    assert nodes[OTHER].certify() == ""
     leaf = x509.load_pem_x509_certificate((nodes[OTHER].folder / "node.pem").read_bytes())
     whole = authority.script.read_text()
     assert whole.count("    ca_crl\n    rm -f revoke.due") == 1
@@ -791,12 +802,12 @@ def test_a_revocation_that_was_cut_off_is_finished_by_the_next_run(nodes, author
 
 def test_a_detached_node_deletes_its_certificate_and_may_be_added_again(nodes):
     node = nodes[NODE]
-    assert NodeCertificate.ensure(node.record) == ""
+    assert node.certify() == ""
     trust = (node.folder / "trust.pem").read_bytes()
     assert NodeCertificate.withdraw(node.record)
     assert [path.name for path in node.folder.iterdir()] == ["trust.pem"]
     assert (node.folder / "trust.pem").read_bytes() == trust
-    assert NodeCertificate.ensure(node.record) == ""
+    assert node.certify() == ""
     assert (node.folder / "node.pem").exists()
 
 

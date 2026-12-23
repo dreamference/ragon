@@ -382,6 +382,8 @@ The server adds its own, which are **to be verified by the audit** (§9.3, sessi
 
 QUIC is off, and WebRTC is limited to proxied routes (`--webrtc-ip-handling-policy=disable_non_proxied_udp` and the preference `webrtc.ip_handling_policy`; the `--force-` spelling, which only content_shell and Electron read, does nothing in Chromium by itself). `--disable-crashpad-for-testing` is not used: with it Chromium 1243 and 1259 crash every page process at its start, so no page loads. There is no telemetry of any kind.
 
+**As built (BU23).** The switches and preferences the server adds, and the separate profile they use, come with `features.browser_airgap_layers` (off by default) and **on Linux only**. On macOS the switch changes nothing: the clean browser starts there with its original profile and arguments, because Chromium on macOS can choose another profile directory before it reads the locked one.
+
 ### 9.2 `/airgapped on`
 
 - The server asks the one air-gap reader (`ragon airgapped --json`) at browser start and before every navigation, and fails closed: if the reader fails, the state is treated as on.
@@ -392,7 +394,7 @@ QUIC is off, and WebRTC is limited to proxied routes (`--webrtc-ip-handling-poli
   3. the proxy is set to a refusing local address with loopback bypassed, so a request that escaped interception still cannot connect.
 - Turning airgapped on while the clean browser runs restarts it with these settings.
 
-**As built (BU23-b).** With `features.browser_airgap_layers` off (the default), on macOS, or with a config that cannot be read, airgapped on leaves **no browser**: every tool is refused and the clean browser is killed within 200 ms. With the switch on, on Linux:
+**As built (BU23-b).** With `features.browser_airgap_layers` off (the default), on macOS, or with a config that cannot be read, airgapped on leaves **no browser** (both parts of the switch, this one and §9.1's, are Linux only): every tool is refused and the clean browser is killed within 200 ms. With the switch on, on Linux:
 - layers 2 and 3 hold the browser. They are start-up switches, so a browser is contained from its launch to its end; the kill switch ends one that is not, even while it starts, and lets only a contained one start. A contained browser that cannot start is an error, never a normal browser.
 - **layer 1 is not built.** Pausing every request of every page and worker needs an answer from the server for each, and the server reads the browser's events only during a tool call: pages would stand still between calls. The address given to `browser_open` is still checked before anything is asked of the browser, in every conversation of the server, since they share one browser.
 - link-local addresses (`169.254.0.0/16`, `fe80::/10`) are held by layer 2 alone: Chromium never sends them to a proxy.

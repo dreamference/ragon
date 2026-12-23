@@ -10,11 +10,13 @@
 //! be put in one, and the writer stores its own rendering of what it accepted, never the bytes it was sent.
 
 mod context;
+pub mod instrument;
 mod ipc;
 mod producer;
 mod record;
 mod storage;
 mod turns;
+pub mod view;
 mod writer;
 
 pub use context::TraceContext;
@@ -77,6 +79,11 @@ pub fn enabled(config: &str) -> bool {
         .ok()
         .and_then(|table| table.get("features")?.get("telemetry")?.as_bool())
         .unwrap_or(false)
+}
+
+/// Makes `dir` this account's own private directory, or says why it is not.
+pub(crate) fn private_dir(dir: &Path) -> std::io::Result<()> {
+    ipc::private_dir(dir)
 }
 
 fn home() -> Option<PathBuf> {

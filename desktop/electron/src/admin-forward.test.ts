@@ -139,6 +139,19 @@ describe("the forwarder checks in the main process", () => {
     ]);
   });
 
+  it("reads the primary's traces and one trace on the v1 routes, and no other name", async () => {
+    const { seen, forwarder } = recorder();
+    const id = "0af7651916cd43dd8448eb211c80319c";
+    await forwarder.forward({ type: "admin/v1/traces", node: NODE, days: 7 });
+    await forwarder.forward({ type: "admin/v1/trace", node: NODE, trace: id });
+    expect(seen.map(request => [request.method, request.url, request.body])).toEqual([
+      ["GET", `https://primary.example:3100/api/admin/v1/nodes/${NODE}/traces?days=7`, null],
+      ["GET", `https://primary.example:3100/api/admin/v1/nodes/${NODE}/traces/${id}`, null],
+    ]);
+    for (const trace of ["../counters", "", 7]) await expect(forwarder.forward({ type: "admin/v1/trace", node: NODE, trace })).rejects.toThrow();
+    await expect(forwarder.forward({ type: "admin/v1/traces", node: NODE, days: 15 })).rejects.toThrow();
+  });
+
   it("forwards the review id of an Ask card dismissed before its ticket", async () => {
     const { seen, forwarder } = recorder();
     await forwarder.forward({ type: "admin/v1/askCancel", review: "rv-0123456789abcdef" });

@@ -4,7 +4,7 @@
 //
 // Acceptance:
 // - A shell write asking for approval raises the Work approval card (`Run this command?`).
-// - Deny sits behind the `shellApprovalDeny` switch, off by default; with it on,
+// - Deny sits behind the `shellApprovalDeny` switch, on by default; Settings switches it off.
 // - Deny leaves the file untouched; auto-approving the request would write the file here and fail.
 // - Approve (`Allow once`) executes the command and writes the file.
 // - Selecting `Read only` in the permission picker blocks a shell write on disk.
@@ -88,7 +88,7 @@ test.describe("Work command approval and Read only against the real ragon app-se
     let prompt = "Write target.txt first try";
     stub = await startStub((req) => (asksFor(req, prompt) ? shellCallItem(req, nextCall) : null) ?? messageItem(doneText));
 
-    const { page, home } = await launchWorkApp(stub.url, { shellApprovalDeny: true });
+    const { page, home } = await launchWorkApp(stub.url);
     await switchToWork(page);
     const projectDir = await createAndSelectProject(page, home, "approvalproj");
     const targetFile = path.join(projectDir, "target.txt");
@@ -133,7 +133,7 @@ test.describe("Work command approval and Read only against the real ragon app-se
     expect(fs.readFileSync(targetFile, "utf8")).toBe("written-after-approve");
   });
 
-  test("Deny is off by default: the card offers Allow once and Stop the turn until Settings switches it on", async () => {
+  test("Deny is on by default: the card offers it until Settings switches it off, and again once it is back on", async () => {
     test.setTimeout(240_000);
     const prompt = "Write switch.txt";
     stub = await startStub(
@@ -157,21 +157,22 @@ test.describe("Work command approval and Read only against the real ragon app-se
     const card = page.locator(".approval", { hasText: "Run this command?" });
     await expect(card.getByRole("button", { name: "Allow once", exact: true })).toBeVisible({ timeout: 60_000 });
     await expect(card.getByRole("button", { name: "Stop the turn", exact: true })).toBeVisible();
-    await expect(card.getByRole("button", { name: "Deny", exact: true })).toHaveCount(0);
+    await expect(card.getByRole("button", { name: "Deny", exact: true })).toBeVisible();
 
-    // Switched on in Settings, the waiting card gains Deny; switched off again, it loses it.
+    // Switched off in Settings, the waiting card loses Deny; switched on again, it gains it back.
     await page.keyboard.press("Control+,");
     const toggle = page.getByRole("checkbox", { name: /Offer Deny on command approvals/ });
-    await toggle.check();
     await expect(toggle).toBeChecked();
-    await page.getByRole("button", { name: "Back to the app" }).click();
-    await expect(card.getByRole("button", { name: "Deny", exact: true })).toBeVisible();
-    await page.keyboard.press("Control+,");
     await toggle.uncheck();
     await expect(toggle).not.toBeChecked();
     await page.getByRole("button", { name: "Back to the app" }).click();
     await expect(card.getByRole("button", { name: "Allow once", exact: true })).toBeVisible();
     await expect(card.getByRole("button", { name: "Deny", exact: true })).toHaveCount(0);
+    await page.keyboard.press("Control+,");
+    await toggle.check();
+    await expect(toggle).toBeChecked();
+    await page.getByRole("button", { name: "Back to the app" }).click();
+    await expect(card.getByRole("button", { name: "Deny", exact: true })).toBeVisible();
     expect(fs.existsSync(path.join(projectDir, "switch.txt")), "nothing ran while the card waited").toBe(false);
   });
 

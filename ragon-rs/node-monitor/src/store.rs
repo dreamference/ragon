@@ -7,6 +7,8 @@ use crate::{
     Item,
     fleet_alerts::{Alerts, EN_TABLE, Event, Kind, Notice, Urgency},
 };
+use crate::health_rules::Health;
+use crate::health_state::{FRESH_SECS, NodeState};
 use rusqlite::{Connection, OpenFlags, params};
 use serde::Serialize;
 use std::io;
@@ -63,7 +65,7 @@ fn err(e: rusqlite::Error) -> io::Error {
 }
 
 #[cfg(unix)]
-fn protect_database(path: &Path) -> io::Result<()> {
+pub(crate) fn protect_database(path: &Path) -> io::Result<()> {
     use std::fs::{self, OpenOptions, Permissions};
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
@@ -178,6 +180,80 @@ fn repair_event(
     Ok(Some(event))
 }
 
+/// The states of the primary's nodes that somebody still watches at `now`.
+fn health_states(conn: &Connection, now: i64) -> io::Result<Vec<(String, NodeState)>> {
+    let mut stmt = conn
+        .prepare_cached("SELECT node, doc FROM health_state WHERE abs(?1 - at) <= ?2 ORDER BY node")
+        .map_err(err)?;
+    let rows = stmt
+        .query_map([now, FRESH_SECS], |row| Ok((row.get(0)?, row.get(1)?)))
+        .map_err(err)?;
+    // Only a later version writes a document that does not read here.
+    rows.filter_map(|row| match row {
+        Ok((node, doc)) => {
+            let doc: String = doc;
+            Some(Ok((node, serde_json::from_str(&doc).ok()?)))
+        }
+        Err(error) => Some(Err(err(error))),
+    })
+    .collect()
+}
+
+/// What is to be told now about a node's incident, marked as told. An incident that ended or
+/// recovered before anybody was told is not told.
+fn health_event(
+    tx: &Connection,
+    node: &str,
+    state: &NodeState,
+    quiet: bool,
+) -> io::Result<Option<Event>> {
+    use rusqlite::OptionalExtension;
+    let Some(incident) = &state.incident else {
+        return Ok(None);
+    };
+    let told: Option<(i64, bool, bool, bool)> = tx
+        .query_row(
+            "SELECT incident, started, urgent, ended FROM health_told WHERE node = ?1",
+            [node],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .optional()
+        .map_err(err)?;
+    let (_, started, urgent, ended) = told
+        .filter(|told| told.0 == incident.opened)
+        .unwrap_or((incident.opened, false, false, false));
+    let finding = &incident.finding;
+    let (mut event, urgency, marks) = match incident.ended {
+        Some(at) if started && !ended => {
+            let red = u64::try_from(at - incident.opened).unwrap_or(0);
+            let event = Event::recovered(node, finding.topic.as_str(), red);
+            (event, Urgency::Waits, (true, urgent, true))
+        }
+        Some(_) => return Ok(None),
+        None if state.health == Health::Healthy => return Ok(None),
+        None if incident.urgent && !urgent => {
+            let event = Event::notice(node, finding.topic.as_str(), &finding.reason);
+            (event, Urgency::Now, (true, true, false))
+        }
+        None if !started => {
+            let event = Event::notice(node, finding.topic.as_str(), &finding.reason);
+            (event, Urgency::Waits, (true, false, false))
+        }
+        None => return Ok(None),
+    };
+    if quiet && urgency == Urgency::Waits {
+        return Ok(None);
+    }
+    event.repair = Some(urgency);
+    tx.execute(
+        "INSERT OR REPLACE INTO health_told(node, incident, started, urgent, ended)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![node, incident.opened, marks.0, marks.1, marks.2],
+    )
+    .map_err(err)?;
+    Ok(Some(event))
+}
+
 impl Store {
     /// Opens (creating) the database at `path`.
     pub fn open(path: &Path) -> io::Result<Store> {
@@ -214,6 +290,11 @@ impl Store {
              CREATE TABLE IF NOT EXISTS repair_told(node TEXT NOT NULL, service TEXT NOT NULL,
                  generation INTEGER NOT NULL, started INTEGER NOT NULL, failed INTEGER NOT NULL,
                  ended INTEGER NOT NULL, PRIMARY KEY(node, service)) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS health_state(node TEXT PRIMARY KEY, at INTEGER NOT NULL,
+                 doc TEXT NOT NULL) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS health_told(node TEXT PRIMARY KEY, incident INTEGER NOT NULL,
+                 started INTEGER NOT NULL, urgent INTEGER NOT NULL,
+                 ended INTEGER NOT NULL) WITHOUT ROWID;
              CREATE TABLE IF NOT EXISTS notice_outbox(
                  id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL,
                  recipient TEXT NOT NULL, events TEXT NOT NULL,
@@ -221,6 +302,8 @@ impl Store {
         )
         .map_err(err)?;
         conn.execute_batch(crate::metrics::SCHEMA).map_err(err)?;
+        conn.execute_batch(crate::instruments::SCHEMA)
+            .map_err(err)?;
         Ok(Store {
             conn,
             cap_bytes: CAP_BYTES,
@@ -251,6 +334,47 @@ impl Store {
         remaining: Duration,
     ) -> io::Result<()> {
         self.save_checkpoint("health_pull", snapshot, remaining)
+    }
+
+    /// The states a primary left when it last ran, whatever their age.
+    pub(crate) fn load_health_states(&self) -> io::Result<Vec<(String, NodeState)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT node, doc FROM health_state")
+            .map_err(err)?;
+        let rows = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get::<_, String>(1)?)))
+            .map_err(err)?;
+        rows.filter_map(|row| match row {
+            Ok((node, doc)) => Some(Ok((node, serde_json::from_str(&doc).ok()?))),
+            Err(error) => Some(Err(err(error))),
+        })
+        .collect()
+    }
+
+    /// Replaces the states of all nodes. A node that is gone is forgotten.
+    pub(crate) fn save_health_states<'a>(
+        &mut self,
+        at: i64,
+        states: impl Iterator<Item = (&'a str, &'a NodeState)>,
+    ) -> io::Result<()> {
+        self.conn
+            .busy_timeout(FLEET_WRITE_BUSY_LIMIT)
+            .map_err(err)?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(err)?;
+        tx.execute("DELETE FROM health_state", []).map_err(err)?;
+        for (node, state) in states {
+            let doc = serde_json::to_string(state).map_err(io::Error::other)?;
+            tx.execute(
+                "INSERT INTO health_state(node, at, doc) VALUES (?1, ?2, ?3)",
+                params![node, at, doc],
+            )
+            .map_err(err)?;
+        }
+        tx.commit().map_err(err)
     }
 
     fn load_checkpoint(&self, table: &'static str, max_bytes: i64) -> io::Result<Option<String>> {
@@ -352,7 +476,8 @@ impl Store {
     /// that the service recovered, each once. The marks and the messages are one transaction, so a
     /// restart neither repeats nor loses one and a second monitor does not tell it again. In quiet
     /// hours only a failed repair is told; what is still true when they end is told then, in one
-    /// message. An incident seen only after it ended is not told.
+    /// message. An incident seen only after it ended is not told. The incidents of the
+    /// other nodes that the health pull stored are told with them, by the same rules.
     pub fn tell_repairs<'a>(
         &mut self,
         ts: i64,
@@ -367,6 +492,13 @@ impl Store {
         let (mut urgent, mut waiting) = (Vec::new(), Vec::new());
         for (service, incident) in incidents {
             match repair_event(&tx, node, service, quiet, incident)? {
+                Some(event) if event.repair == Some(Urgency::Now) => urgent.push(vec![event]),
+                Some(event) => waiting.push(event),
+                None => {}
+            }
+        }
+        for (node, state) in health_states(&tx, ts)? {
+            match health_event(&tx, &node, &state, quiet)? {
                 Some(event) if event.repair == Some(Urgency::Now) => urgent.push(vec![event]),
                 Some(event) => waiting.push(event),
                 None => {}
@@ -643,6 +775,7 @@ impl Store {
         cut("rollup_1h", HOUR_KEEP_SECS, &self.conn).map_err(err)?;
         cut("notice_outbox", OUTBOX_KEEP_SECS, &self.conn).map_err(err)?;
         crate::metrics::prune(&self.conn, now)?;
+        crate::instruments::prune(&self.conn, now)?;
         // A pre-upgrade backlog can already exceed the outbox budget. Keep it through the normal
         // alert retention window and keep its excess from consuming the history budget.
         let legacy_excess = (outbox_bytes(&self.conn)? - OUTBOX_CAP_BYTES).max(0);

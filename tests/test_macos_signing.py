@@ -234,6 +234,27 @@ def test_the_release_asks_for_signing_and_says_which_mac_app_it_carries() -> Non
     )
 
 
+def test_the_windows_certificate_comes_from_the_release_environment_only() -> None:
+    windows = workflow("windows.yml")
+    called = trigger(windows)["workflow_call"]
+    assert isinstance(called, dict)
+    assert called["inputs"]["sign"]["default"] is False
+    build = workflow("release-build.yml")
+    assert build["jobs"]["windows"]["with"]["sign"] == "${{ inputs.sign }}"  # type: ignore[index]
+    for file in (windows, build):
+        assert "secrets" not in trigger(file)["workflow_call"]  # type: ignore[operator]
+    assert "secrets" not in build["jobs"]["windows"]  # type: ignore[index]
+    jobs = windows["jobs"]
+    assert isinstance(jobs, dict)
+    signing = {name for name, job in jobs.items() if "secrets.WINDOWS_SIGNING_" in str(job)}
+    assert signing == {"ragon", "desktop"}
+    for name in signing:
+        assert jobs[name]["environment"] == "${{ inputs.sign && 'release' || '' }}"
+    for path in WORKFLOWS.glob("*.yml"):
+        if path.name != "windows.yml":
+            assert "secrets.WINDOWS_SIGNING_" not in path.read_text(encoding="utf-8"), path.name
+
+
 def run_gate(tmp_path: Path, sign: str, secrets: tuple[str, ...]) -> tuple[int, str, str]:
     output = tmp_path / "output"
     output.write_text("", encoding="utf-8")

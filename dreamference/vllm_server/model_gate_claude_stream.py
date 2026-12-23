@@ -27,14 +27,17 @@ CUT_OFF: Final[str] = "The model server stopped before its answer was complete."
 class ModelGateClaudeStream:
     """One streamed message: the engine's chunks in, the API's events out (CL-7, CL-8)."""
 
-    def __init__(self, chat: dict[str, Any], model: str) -> None:
+    def __init__(self, chat: dict[str, Any], model: str, thinking: Any) -> None:  # noqa: ANN401 - a ModelGateClaudeThinking
         """Start a message.
 
         Args:
             chat: The request `to_chat` made, for its limit and stop sequences.
             model: The id of the model that answers.
+            thinking: The request's thinking, which signs the blocks of it.
         """
         self.chat = chat
+        self.thinking = thinking
+        self.thought: list[str] = []  # the open thinking block's text so far
         self.model = model
         self.blocks: list[dict[str, Any]] = []
         self.open = False
@@ -105,6 +108,9 @@ class ModelGateClaudeStream:
         delta = choice.get("delta") if isinstance(choice, dict) else None
         events: list[dict[str, Any]] = []
         if isinstance(delta, dict):
+            thought = self.thinking.reasoning(delta)
+            if thought and not self.thinking.hidden:
+                events += self.reason(thought)
             text = delta.get("content")
             if isinstance(text, str) and text:
                 events += self.text(text)
@@ -157,6 +163,18 @@ class ModelGateClaudeStream:
             events = self.begin({"type": claude.TEXT, "text": "", "citations": None})
         return [*events, self.delta({"type": "text_delta", "text": text})]
 
+    def reason(self, thought: str) -> list[dict[str, Any]]:
+        """A piece of the model's reasoning, in the open thinking block or a new one (CL-8)."""
+        events = []
+        if not self.open or self.blocks[-1]["type"] != claude.THINKING:
+            events = self.begin({"type": claude.THINKING, "thinking": "", "signature": ""})
+            self.thought = []
+        shown = self.thinking.shown(thought)
+        if not shown and self.thought:
+            return events
+        self.thought.append(shown)
+        return [*events, self.delta({"type": "thinking_delta", "thinking": shown})]
+
     def tool_call(self, call: object) -> list[dict[str, Any]]:
         """A piece of a tool call: the whole call, its name, or more of its input."""
         function = call.get("function") if isinstance(call, dict) else None
@@ -197,6 +215,10 @@ class ModelGateClaudeStream:
         if not self.open:
             return []
         self.open = False
+        last = {"type": "content_block_stop", "index": len(self.blocks) - 1}
+        if self.blocks[-1]["type"] == claude.THINKING:
+            signature = self.thinking.signature("".join(self.thought))
+            return [self.delta({"type": "signature_delta", "signature": signature}), last]
         if self.blocks[-1]["type"] == claude.TOOL_USE and not cut:
             try:
                 whole = isinstance(json.loads(self.given or "{}"), dict)
@@ -204,7 +226,7 @@ class ModelGateClaudeStream:
                 whole = False
             if not whole:
                 raise ClaudeError(claude.API, claude.UNREADABLE_CALL)
-        return [{"type": "content_block_stop", "index": len(self.blocks) - 1}]
+        return [last]
 
     # -- errors --------------------------------------------------------------------------------
 

@@ -114,8 +114,23 @@ start of the turn to its end, made in the process that runs the turn. Below it, 
 `attempt`. An attempt that was dropped without an error gets its outcome from what followed. Repeats
 the HTTP client makes before it has an answer are inside one attempt. Each `tool.call` is one call
 with its outcome, without the tool's name. The trace stays in the process: it is on no request to the
-model server yet (#178) and never in the environment of a child process. Turns of subagents, `review`,
+model server yet and never in the environment of a child process. Turns of subagents, `review`,
 and a terminal session attached to another app-server start no trace.
+
+The model gate records `gate.request` for each generation request in the OpenAI format, from its head
+to its end, with `gate.route` (admission and routing) and `gate.forward` (the engine's connection and
+answer) below it. It continues the trace of a `traceparent` only when the caller's socket belongs, in
+the kernel's socket table, to the account the gate runs as on the same machine (Linux); any other
+caller starts a new trace. To the engine it sends one `traceparent` of its own, naming `gate.forward`,
+and drops the caller's `traceparent`, `tracestate` and `baggage`. When the cluster's nodes
+answer, `gate.forward` covers the choice of a node, the wait and the answer; no node is sent a
+`traceparent`, as headers pass to a node by a fixed list only (FRONTDOOR R17). The random IDs of the compatibility
+headers are unrelated and unchanged. While telemetry is on, the gate's container gets the writer's
+directory read-only, with an empty file system over the stored traces. The gate reads the switch when
+its container is made. An error inside an answer that began well is not seen, and the Claude format
+(`/v1/messages`) starts no trace yet. Each `ragon-admin` command is one root span `admin.command`,
+without its name or arguments. Both use a producer of the Python standard library; no OpenTelemetry
+package is loaded.
 
 Phone browser submits use `web.submit`. The same gate operations apply on primary and
 secondary nodes. O-B7 exercises these registered pairs across platforms.
@@ -126,6 +141,19 @@ legacy `finish` semantics distinct from the telemetry `outcome` enum. Likewise
 `site`, `reason`, `count`, `errors`, `p50_ms` and `p95_ms` on legacy
 suppression, drop and summary lines retain their existing formats. A legacy `site`,
 free-form error or other text field cannot become a telemetry label or attribute.
+
+While `[features] telemetry` is on the text logs hold no content either (O4). A line keeps its form
+and its numbers, ids, enums, versions and error class. A note, a path, a URL, a pseudonym and an
+error's message are written as `<key>_bytes`, at every level, and an address other than loopback as
+`[addr]`. In front of the file, the journal and the container's stream each line is checked again; one that
+could hold text is replaced by `log line refused reason=content bytes=N`. Of the output of another
+program only the size of each line or run is kept: the app-server's in `app-server.log` or the
+supervisor's journal, a sidecar's in its log, an indexer's in `code-index.log`. What a tab shows of
+the app-server's output is not stored and stays. A support bundle takes from a component's log the
+lines that pass the same check and counts the others, so logs from before the switch leak nothing
+through it; it leaves out structured files and files and folders with other names. The shared cases
+are in [content-free.json](../ragon-rs/vectors/logging/content-free.json). A process reads the switch
+when it starts. Off, the default, all of this is as before.
 
 ### 2.2 Trace context and content vectors
 
@@ -148,6 +176,39 @@ records contain only the allowed metadata and omit the content. Sink tests use t
 sentinels against raw and decoded outputs, as specified by O-C. O-A1 exercises
 test-only reference parsers and the existing typed size projection in Python and Rust.
 Subsequent producers exercise the same file through their production entry points.
+
+### 2.3 Instruments and the Admin view (O-D1)
+
+The names of the measurements, their kinds, units and permitted dimensions are one list in
+[instrument.rs](../ragon-rs/log/src/telemetry/instrument.rs). The view, the node monitor and the exporter take
+them from there, so a sample is mapped once. The node monitor keeps its samples in its own database and
+answers `ragon-node-monitor instruments --days N`; they are not copied into the trace store. Queue depth, the
+engine's mean time to the first token and memory pressure are sampled only while telemetry is on.
+
+**First word.** The service that takes a turn in writes one event in its root span when the first piece of
+the answer's text arrives: the operation of that span, `severity` `info`, `duration_ns` from the send to
+that moment, and no `outcome`. The desktop app and `ragon web` write it. The engine's first token is the
+same event of `engine.request`; until an engine writes it the view says "not recorded", and the monitor's
+mean per interval is shown as a chart, never as the value of a trace. Queue wait is the duration of
+`gate.route`. A terminal turn has no first word event yet.
+
+**View.** `GET /api/admin/v1/nodes/{nodeId}/traces?days=1..14` and `/traces/{id}` read the primary's store for
+a signed-in administrator. While `[features] telemetry` is off, for an admin key, for another node and for an
+unknown trace they answer as a path that does not exist, and Admin has no Traces page. A span whose parent is
+not in the store is drawn below a missing step, which was not recorded, was sampled away or is still
+running. The page shows the counters of the writer by reason. The view's answer to one store is the shared
+vector [trace-view.json](../ragon-rs/vectors/logging/trace-view.json), read by the crate, the web server and
+the page's tests.
+
+### 2.4 The content-debug store (O4, #182)
+
+`ragon content-debug on` makes `content-debug/on` in the user's Ragon home (`CODEX_HOME` or `~/.ragon`). That file is the only switch: no feature flag, level, project or imported setting turns it on. While it is there, each turn that this account's `ragon` or app-server runs makes one record `<milliseconds>-<8 hex>.jsonl` with the turn's input and each finished part of the answer. Tool results are not recorded. Directory 0700, files 0600.
+
+- **Quota:** 256 MiB for all records, separate from the ordinary diagnostics. Full, the store refuses new text, counts it and shows that at the session's start and in the list. It never evicts.
+- **Kept until deleted.** Turning it off or ending a session deletes nothing. `ragon content-debug` lists each record with its size; `delete <id>` and `delete --all` delete. A record deleted while its turn runs is not made again.
+- **Sinks.** The logs, the trace store, the Admin pages and the exporter do not read the directory. A support bundle skips it. `ragon-admin diag --content-record <id>` adds one named record, redacted, with its last 256 KiB; the Admin's bundle job has no such input.
+- **`logs_2.sqlite`** keeps the size of a text in place of the text, always ([codex-log-store.md](../docs/dev/codex-log-store.md)).
+- **Open:** a list with a delete button in the desktop app and `ragon web`.
 
 ## 3. Build and acceptance
 
@@ -184,6 +245,6 @@ Admin shows record counts by reason from the writer. Count discarded records on 
 
 ## 4. Open design details
 
-- O-C/O-D must finalize the listing surface and per-record bundle confirmation. Use a separate bounded debug store as the design baseline so captures cannot evict ordinary signals. Set the quota before enabling capture. When it fills, refuse new captures visibly and preserve existing records until the user deletes them.
+- The debug store, its quota, its command-line list and the per-record bundle choice are built (§2.4). O-D still owes the list with a delete button in the app.
 - O-A2 may exercise provisional 8 MiB aggregate queued bytes and 4 KiB framed record size behind the telemetry switch. These are engineering limits for the staged contract, pending confirmation before the budget freeze. Set artifact-size, incremental RSS and latency ceilings from matched platform builds after 0.9.11 ships.
 - O-E must qualify the native interface and route classifiers and collector authentication configuration. Any LAN collector requiring reusable credentials uses TLS. Extending trace views to non-admins requires a separate account-scoped access design and confirmation.

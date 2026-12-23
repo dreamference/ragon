@@ -826,7 +826,8 @@ pub async fn serve_with_dirs(
     let state_for_users = web_state.clone();
     let ragon_for_users = web_program.clone();
     let events_for_users = events_tx.clone();
-    let settings = hub_config_in(&user_config, &dir);
+    let mut settings = hub_config_in(&user_config, &dir);
+    settings.browser_home = Some(web_home.clone());
     let airgapped_fn: std::sync::Arc<dyn Fn() -> bool + Send + Sync> = if supervised_node {
         let watch = crate::sidecar::AirgapWatch::new(dirs.node_dir.as_deref(), &environment.home);
         std::sync::Arc::new(move || watch.is_airgapped())
@@ -911,12 +912,13 @@ pub async fn serve_with_dirs(
     let mut matrix_health = None;
     if let Some(config) = matrix_config {
         let (out_tx, out_rx) = mpsc::unbounded_channel();
+        let groups = groups_on(&std::fs::read_to_string(&user_config).unwrap_or_default(), "matrix_groups");
         let started = if let Some(sidecar) = &sidecar {
-            sidecar.start(&config, inbound_tx.clone(), out_rx, accounts).await.map(|health| {
+            sidecar.start(&config, inbound_tx.clone(), out_rx, accounts, groups).await.map(|health| {
                 matrix_health = Some(health);
             })
         } else {
-            crate::matrix::start(&config, dir.clone(), inbound_tx.clone(), out_rx, accounts).await
+            crate::matrix::start(&config, dir.clone(), inbound_tx.clone(), out_rx, accounts, groups).await
         };
         match started {
             Ok(()) => {
@@ -1404,8 +1406,8 @@ pub fn discord_options(text: &str) -> discord::Options {
 }
 
 /// Whether a messenger's bot serves groups: its own `[chat]` switch (`discord_groups`,
-/// `telegram_groups`), and only while `[features] messenger_groups` is on. Groups on another
-/// messenger never keep a bot in a server or a group.
+/// `telegram_groups`, `matrix_groups`), and only while `[features] messenger_groups` is on. Groups
+/// on another messenger never keep a bot in a server or a group.
 pub fn groups_on(text: &str, switch: &str) -> bool {
     let Ok(table) = text.parse::<toml::Table>() else { return false };
     let on = |section: &str, key: &str| table.get(section).and_then(|part| part.get(key)).and_then(toml::Value::as_bool) == Some(true);
@@ -2882,6 +2884,10 @@ approval_timeout_s = 81
         assert_eq!(groups.role("telegram:-100", "42", false), crate::groups::Role::AnswersOnly);
         let log = std::fs::read_to_string(env.dir().join("group-admin.log")).unwrap();
         assert_eq!(log.lines().count(), 3);
+        // Matrix ids, as the bot's notice and the guide give them.
+        assert_eq!(run(&["matrix", "group", "allow", "!room:node.tail.ts.net", "Team"]).await, 0);
+        assert_eq!(run(&["matrix", "group", "members", "add", "!room:node.tail.ts.net", "@bo:node.tail.ts.net"]).await, 0);
+        assert_eq!(crate::groups::Groups::load(&env.dir()).role("matrix:!room:node.tail.ts.net", "@bo:node.tail.ts.net", false), crate::groups::Role::Member);
         // An unwritable audit log fails the command with the policy unchanged.
         std::fs::remove_file(env.dir().join("group-admin.log")).unwrap();
         std::fs::create_dir(env.dir().join("group-admin.log")).unwrap();

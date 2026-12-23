@@ -8,6 +8,7 @@ import path from "node:path";
 import { PassThrough } from "node:stream";
 import type { BrowserWindow } from "electron";
 import { afterEach, expect, it, vi } from "vitest";
+import { binName } from "../e2e/node-bin";
 import { AdminForwarder, type AdminTransport } from "./admin-forward";
 import { AdminSession } from "./admin-connection";
 import { SPEECH_URL } from "./voice";
@@ -140,7 +141,7 @@ function fixture() {
   fs.mkdirSync(ask, { recursive: true });
   fs.writeFileSync(file, "sample");
   // An executable fixture path also keeps the macOS command-line-tools probe off the host.
-  for (const name of ["git", "code", "ptyxis"]) fs.writeFileSync(path.join(home, name), "", { mode: 0o700 });
+  for (const name of ["git", "code", "ptyxis"]) fs.writeFileSync(path.join(home, binName(name)), "", { mode: 0o700 });
   for (const [key, value] of Object.entries({
     HOME: home, USERPROFILE: home, CODEX_HOME: agent, PATH: home, RAGON_BIN: "", RAGON_ADMIN: "", RAGON_GH: "",
     RAGON_INSTALL_DIR: home, LOCALAPPDATA: home, XDG_DATA_HOME: home, XDG_DATA_DIRS: home,
@@ -351,7 +352,7 @@ type ExecCallback = (err: null, stdout: string, stderr: string) => void;
 function stubGit(f: Fixture, replies: GitReply[] = [], gh?: { file: string; args: unknown[]; stdout: string }) {
   const commands = vi.fn<(args: string[], cwd: string) => void>();
   const stdin = { on: vi.fn(), end: vi.fn() };
-  const execGit = path.join(f.home, "git");
+  const execGit = path.join(f.home, binName("git"));
   desktop.execFile.mockImplementation((file: string, args: string[], options: { cwd?: string }, reply: ExecCallback) => {
     const { cwd } = options;
     if (gh && file === gh.file) {
@@ -494,7 +495,7 @@ const cases = {
   },
   "ssh-project/open": ({ agent, home }) => {
     switchOn(agent, "remote_sessions");
-    fs.writeFileSync(path.join(home, "ssh"), "", { mode: 0o700 });
+    fs.writeFileSync(path.join(home, binName("ssh")), "", { mode: 0o700 });
     stubRagon(home, [["airgapped", "--json"], '{"level":"off","source":"fixture"}']);
     // The question's Cancel answer: no connection is made (ssh-project.real.test.ts opens one).
     return [{ host: "fixture-host", cwd: "/srv/fixture" }, refusal("SSH connection canceled.")];
@@ -876,24 +877,24 @@ const cases = {
   "open/terminal": ({ home }) => {
     spawnFixture();
     return [{ dir: home }, value(null, () => {
-      expect(desktop.spawn).toHaveBeenCalledExactlyOnceWith(path.join(home, "ptyxis"),
+      expect(desktop.spawn).toHaveBeenCalledExactlyOnceWith(path.join(home, binName("ptyxis")),
         ["--new-window", "--working-directory", home], expect.objectContaining({ cwd: home }));
     })];
   },
   "open/editor": ({ home }) => {
     spawnFixture();
     return [{ dir: home, editor: "code" }, value(null, () => {
-      expect(desktop.spawn).toHaveBeenCalledExactlyOnceWith(path.join(home, "code"), [home], expect.objectContaining({ cwd: home }));
+      expect(desktop.spawn).toHaveBeenCalledExactlyOnceWith(path.join(home, binName("code")), [home], expect.objectContaining({ cwd: home }));
     })];
   },
   "open/folder": ({ home }) => [{ dir: home }, value(null, () => expect(desktop.openPath).toHaveBeenCalledExactlyOnceWith(home))],
   "open/reveal": ({ file }) => [{ path: file }, value(null, () => expect(desktop.reveal).toHaveBeenCalledWith(file))],
-  "editors/list": ({ home }) => [{}, value(expect.arrayContaining([expect.objectContaining({ id: "code", command: path.join(home, "code") })]))],
+  "editors/list": ({ home }) => [{}, value(expect.arrayContaining([expect.objectContaining({ id: "code", command: path.join(home, binName("code")) })]))],
   "editor/open": (f) => {
     stubGit(f);
     spawnFixture();
     return [{ root: f.home, path: document, line: 42, editor: "code" }, value(null, () => {
-      expect(desktop.spawn).toHaveBeenCalledExactlyOnceWith(path.join(f.home, "code"),
+      expect(desktop.spawn).toHaveBeenCalledExactlyOnceWith(path.join(f.home, binName("code")),
         ["--goto", `${f.file}:42`], expect.objectContaining({ cwd: f.home }));
     })];
   },
@@ -1062,9 +1063,9 @@ const cases = {
     })];
   },
   "cloud/tasks": async ({ agent }) => {
-    const asked = await stubCloud(agent, { items: [{ id: "task-fixture", title: "Fix it", task_status_display: { environment_label: "Fixture", latest_turn_status_display: { turn_status: "completed" } } }], cursor: null });
-    return [{}, value({ enabled: true, tasks: [{ id: "task-fixture", title: "Fix it", environmentLabel: "Fixture", status: "completed" }], error: null }, () => {
-      expect(asked).toEqual([{ call: "GET /backend-api/wham/tasks/list?limit=20", key: "Bearer fixture", body: null }]);
+    const asked = await stubCloud(agent, { items: [{ id: "task-fixture", title: "Fix it", task_status_display: { environment_label: "Fixture", latest_turn_status_display: { turn_status: "completed" } } }], cursor: "60" });
+    return [{ cursor: "40" }, value({ enabled: true, tasks: [{ id: "task-fixture", title: "Fix it", environmentLabel: "Fixture", status: "completed" }], cursor: "60", error: null }, () => {
+      expect(asked).toEqual([{ call: "GET /backend-api/wham/tasks/list?limit=20&cursor=40", key: "Bearer fixture", body: null }]);
     })];
   },
   "cloud/create": async ({ agent }) => {

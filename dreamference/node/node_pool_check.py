@@ -35,13 +35,14 @@ from dreamference.node.group_endpoint.door_nodes import SERVED_FILE
 from dreamference.node.group_endpoint.forward_node import ForwardNode
 from dreamference.node.group_endpoint.node_failed_error import NodeFailedError
 from dreamference.node.group_endpoint.node_report import NodeReport
-from dreamference.node.node_certificate import NodeCertificate
+from dreamference.node.node_certificate import NODE_TIMEOUT_S, NodeCertificate
 from dreamference.node.node_first_model import IN_USE, LEFT_ALONE
 from dreamference.node.node_pairing import INFO_OPERATION, NODE_ID, NodePairing
 from dreamference.node.node_pool_timer import NodePoolTimer
 from dreamference.node.node_self_test import GENERATION_S, REPORT_S, NodeSelfTest
 from dreamference.node.node_serve import FIRST_MODEL_OPERATION
 from dreamference.node.node_verdict import NodeVerdict
+from dreamference.node.removed_nodes import PAIRING_S, RemovedNodes
 
 # How long a node that failed its self-test rests before the next one, if nothing changed there.
 AGAIN_S: Final[float] = 600.0
@@ -54,8 +55,8 @@ NODE_S: Final[float] = 2 * INFO_S + OWN_S + GENERATION_S + 6 * REPORT_S
 LOOKUP_S: Final[float] = 0.0
 # Nor may one whose name no name server answers for.
 PLACES_S: Final[float] = 15.0
-# How long a node may be marked as new before its pairing is there.
-PAIRING_S: Final[float] = 600.0
+# Removed nodes are asked at the end of a look, so one that hangs must not delay the next look.
+REMOVED_S: Final[float] = NODE_TIMEOUT_S + 5.0
 LOOPBACK: Final[str] = "127.0.0.1"
 OPEN: Final[str] = "open"
 
@@ -116,7 +117,7 @@ class NodePoolCheck:
     def follow_nodes(cls) -> None:
         """Start the timer on a primary that has nodes; called when the model server starts."""
         with suppress(OSError, ValueError):
-            if NodeCertificate.is_primary() and NodePairing.paired():
+            if NodeCertificate.is_primary() and (NodePairing.paired() or RemovedNodes.waiting()):
                 NodePoolTimer.look_now()
 
     @classmethod
@@ -146,6 +147,7 @@ class NodePoolCheck:
                     sys.stdout.write("The nodes are being looked at already.\n")
                     return 0
                 cls().look()
+                cls.tell_removed()
             cls._end_without_nodes()
             sys.stdout.write("\n".join(cls.lines()) + "\n")
         except (OSError, ValueError) as error:
@@ -153,15 +155,30 @@ class NodePoolCheck:
             return 1
         return 0
 
+    @classmethod
+    def tell_removed(cls) -> None:
+        """Go on with each removal: the steps on this side, then the nodes that have to confirm."""
+        removals = RemovedNodes.waiting()
+        RemovedNodes.spread(removals)
+        cls.each(
+            {
+                str(each["node"]): partial(RemovedNodes.tell, each)
+                for each in removals
+                if RemovedNodes.unfinished_there(each)
+            },
+            REMOVED_S,
+        )
+
     @staticmethod
     def _end_without_nodes() -> None:
         """Remove the timer when the last node is gone; the next pairing starts it again.
 
-        Not while a node is being paired: it is marked as new, and saved a moment later.
+        Not while a node is being paired: it is marked as new, and saved a moment later. Nor while
+        a removed node still holds the cluster's secrets: this timer asks for them.
         """
         if DoorNodeList.pairing_now(PAIRING_S):
             return
-        if NodePairing.paired() or not NodePoolTimer.remove():
+        if NodePairing.paired() or RemovedNodes.waiting() or not NodePoolTimer.remove():
             return
         if DoorNodeList.pairing_now(PAIRING_S) or NodePairing.paired():  # in the order of a pairing
             NodePoolTimer.install()  # a pairing began or ended in between
@@ -184,7 +201,7 @@ class NodePoolCheck:
             else:
                 state = f"not tested yet ({row.get('waiting') or 'next'}): {row.get('detail', '')}"
             out.append(f"{record.get('name') or record['node']}: {state}")
-        return out or ["No node is paired."]
+        return [*(out or ["No node is paired."]), *RemovedNodes.lines()]
 
     def look(self) -> None:
         """Look at each paired node once and bring the list in line."""
@@ -192,7 +209,7 @@ class NodePoolCheck:
         DoorNodeList.keep()
         records = {str(record["node"]): record for record in NodePairing.paired()}
         rows = DoorNodeList.rows()
-        reports: dict[str, NodeReport | None] = self._each(
+        reports: dict[str, NodeReport | None] = self.each(
             {
                 node: partial(self._test.report, node, row["host"], row["port"])
                 for node, row in rows.items()
@@ -200,8 +217,8 @@ class NodePoolCheck:
             2 * REPORT_S,
         )
         silent = [node for node in records if reports.get(node) is None]
-        places = self._each({node: partial(self._places, node) for node in silent}, PLACES_S)
-        self._each(
+        places = self.each({node: partial(self._places, node) for node in silent}, PLACES_S)
+        self.each(
             {
                 node: partial(self._look_at, record, reports.get(node), places.get(node, []))
                 for node, record in records.items()
@@ -211,7 +228,7 @@ class NodePoolCheck:
         )
 
     @staticmethod
-    def _each[T](
+    def each[T](
         work: dict[str, Callable[[], T]],
         limit: float,
         overdue: Callable[[str], None] = lambda _: None,

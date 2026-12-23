@@ -5,9 +5,11 @@ use crate::fleet::health_inventory;
 use crate::health::enabled_on;
 use crate::host::{Host, RealHost};
 use crate::repair::{
-    Caller, Ledger, Reply, Request, SERVICES, ServiceKey, ServiceManager, Target, UnitState,
+    Caller, Ledger, Outcome, Reply, Request, SERVICES, ServiceKey, ServiceManager, Target,
+    UnitState,
 };
 use crate::store::{DB_PATH, Store};
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -58,6 +60,8 @@ type Properties = BTreeMap<String, String>;
 pub struct Systemd<'a> {
     host: &'a dyn Host,
     runtime_dir: String,
+    /// A service that runs and does not answer. It counts as dead until its one restart.
+    hung: Cell<Option<ServiceKey>>,
 }
 
 impl<'a> Systemd<'a> {
@@ -66,7 +70,13 @@ impl<'a> Systemd<'a> {
         Self {
             host,
             runtime_dir: format!("XDG_RUNTIME_DIR=/run/user/{uid}"),
+            hung: Cell::new(None),
         }
+    }
+
+    fn with_hung(self, service: Option<ServiceKey>) -> Self {
+        self.hung.set(service);
+        self
     }
 
     /// The user's own manager, whatever address the environment names.
@@ -96,6 +106,9 @@ impl<'a> Systemd<'a> {
 
     fn user_state(&self, service: ServiceKey, units: &BTreeMap<String, Properties>) -> UnitState {
         match unit_state(service.systemd_unit(), units) {
+            UnitState::Passing if self.hung.get() == Some(service) => UnitState::Failed {
+                unrepairable: self.unrepairable(service, units),
+            },
             UnitState::Failed { .. } => UnitState::Failed {
                 unrepairable: self.unrepairable(service, units),
             },
@@ -318,10 +331,11 @@ impl ServiceManager for Systemd<'_> {
         if service == ServiceKey::Signal {
             return Err(io::ErrorKind::Unsupported.into());
         }
+        let hung = self.hung.take() == Some(service);
         let output = self.user(
             &[
                 "--job-mode=ignore-dependencies",
-                "start",
+                if hung { "restart" } else { "start" },
                 service.systemd_unit(),
             ],
             RESTART_TIMEOUT,
@@ -408,6 +422,74 @@ pub fn tick(
     Ok(())
 }
 
+/// What the primary's watchdog asks of this installation's shared tries. It runs this program as
+/// the installation's account and links none of its code.
+#[derive(Clone, Copy, Debug)]
+pub struct Asked<'a> {
+    pub service: ServiceKey,
+    /// The watchdog's own check found that the service runs and does not answer.
+    pub hung: bool,
+    /// Restart it under this request id; without one, only look.
+    pub restart: Option<&'a str>,
+}
+
+/// One word for the watchdog. A look says how the service is, or for a failed one whose turn it is:
+/// `off`, `starting`, `passing`, `unknown`, `unmanaged`, `later`, `spent` or `free`. A restart
+/// says `submitted`, `refused` or `failed`.
+pub fn for_watchdog(
+    host: &dyn Host,
+    uid: u32,
+    ledger: &Ledger,
+    clock: &dyn Fn() -> i64,
+    asked: Asked<'_>,
+) -> io::Result<&'static str> {
+    let Asked {
+        service,
+        hung,
+        restart,
+    } = asked;
+    let allowed = || watchdog_on(host);
+    let manager = Systemd::new(host, uid).with_hung(hung.then_some(service));
+    let caller = Caller::PrimaryWatchdog;
+    let Some(id) = restart else {
+        return Ok(match ledger.look(caller, service, clock(), &manager)? {
+            None => "free",
+            Some(Reply::NotDead(state)) => match state {
+                UnitState::Passing => "passing",
+                UnitState::Off => "off",
+                UnitState::Starting => "starting",
+                UnitState::Failed { .. } | UnitState::Unknown => "unknown",
+            },
+            Some(Reply::Unrepairable(_)) => "unmanaged",
+            Some(Reply::RepairFailed) => "spent",
+            Some(_) => "later",
+        });
+    };
+    let request = Request {
+        caller,
+        service,
+        generation: None,
+        id: id.to_owned(),
+    };
+    Ok(match ledger.request(&request, &allowed, clock, &manager)? {
+        Reply::Attempted { outcome, .. } => match outcome {
+            Outcome::Running | Outcome::Starting => "submitted",
+            Outcome::Failed | Outcome::Lost => "failed",
+        },
+        _ => "refused",
+    })
+}
+
+/// `[features] primary_watchdog` of this installation, off unless it is plainly on.
+fn watchdog_on(host: &dyn Host) -> bool {
+    let read = || {
+        let path = format!("{}/.config/dreamference/config.toml", host.home()?);
+        let config: toml::Table = host.read_file(&path).ok()?.parse().ok()?;
+        config.get("features")?.get("primary_watchdog")?.as_bool()
+    };
+    read().unwrap_or(false)
+}
+
 /// Whether the admins' phone quiet hours, in UTC, hold at `now`: the window that Admin's alert
 /// settings keep. No window, or one that cannot be read, holds nothing.
 pub fn quiet_at(host: &dyn Host, now: i64) -> bool {
@@ -475,7 +557,20 @@ pub fn run(host: &RealHost) -> io::Result<()> {
                 node: node.trim(),
                 quiet: quiet_at(host, clock()),
             });
-            made.and_then(|()| tick(&primary, &clock, &manager, &ledger, told))
+            let result = made.and_then(|()| tick(&primary, &clock, &manager, &ledger, told));
+            // This node's record being unreadable does not silence the other nodes' health.
+            if result.is_err()
+                && primary()
+                && let Some(store) = &mut store
+            {
+                let _ = store.tell_repairs(
+                    clock(),
+                    node.trim(),
+                    quiet_at(host, clock()),
+                    std::iter::empty(),
+                );
+            }
+            result
         } else {
             store = None;
             Ok(())

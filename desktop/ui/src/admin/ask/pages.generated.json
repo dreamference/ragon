@@ -2206,6 +2206,30 @@
     "perNode": false
   },
   {
+    "page": "traces",
+    "id": "fact.traces.list",
+    "kind": "fact",
+    "perNode": false
+  },
+  {
+    "page": "traces",
+    "id": "fact.traces.scope",
+    "kind": "fact",
+    "perNode": false
+  },
+  {
+    "page": "traces",
+    "id": "traces.days",
+    "kind": "control",
+    "perNode": false
+  },
+  {
+    "page": "traces",
+    "id": "traces.refresh",
+    "kind": "control",
+    "perNode": false
+  },
+  {
     "page": "usage",
     "id": "node.user.usage",
     "kind": "action",

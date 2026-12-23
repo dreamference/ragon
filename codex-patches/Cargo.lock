@@ -12943,6 +12943,7 @@ dependencies = [
 name = "ragon-apps"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "ragon-airgapped",
  "ragon-node-locator",
  "serde_json",
@@ -13013,6 +13014,7 @@ dependencies = [
  "ragon-airgapped",
  "ragon-log",
  "ragon-node-locator",
+ "ragon-signal",
  "ragon-web-server",
  "rand 0.9.3",
  "rcgen",
@@ -13052,6 +13054,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
+ "toml 0.9.11+spec-1.1.0",
 ]
 
 [[package]]
@@ -13092,6 +13095,7 @@ dependencies = [
  "codex-core",
  "codex-exec-server",
  "codex-extension-api",
+ "codex-features",
  "codex-http-client",
  "codex-login",
  "codex-mcp-extension",
@@ -13099,6 +13103,7 @@ dependencies = [
  "codex-prompts",
  "codex-protocol",
  "codex-sandboxing",
+ "codex-state",
  "codex-utils-absolute-path",
  "codex-utils-cli",
  "codex-utils-home-dir",
@@ -13137,6 +13142,7 @@ dependencies = [
  "ragon-sync",
  "ragon-test-home-macros",
  "ragon-tools",
+ "ragon-update-rollback",
  "ragon-web-server",
  "rand 0.9.3",
  "ratatui",
@@ -13157,6 +13163,8 @@ dependencies = [
  "tokio-tungstenite",
  "toml 0.9.11+spec-1.1.0",
  "toml_edit 0.24.0+spec-1.1.0",
+ "tracing",
+ "tracing-subscriber",
  "windows-sys 0.52.0",
  "winreg 0.55.0",
  "wiremock",
@@ -13231,6 +13239,7 @@ dependencies = [
  "httparse",
  "libc",
  "openssl",
+ "ragon-log",
  "ragon-monitor",
  "rusqlite",
  "serde",
@@ -13350,6 +13359,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "ragon-update-rollback"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "windows-sys 0.52.0",
+]
+
+[[package]]
 name = "ragon-web-server"
 version = "0.1.0"
 dependencies = [
@@ -13360,6 +13381,7 @@ dependencies = [
  "libc",
  "qrcodegen",
  "ragon-airgapped",
+ "ragon-apps",
  "ragon-automations-sched",
  "ragon-log",
  "ragon-node-monitor",

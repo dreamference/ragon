@@ -731,6 +731,60 @@ pub fn sealed_in(dir: &Path, pid: u32) -> bool {
         .any(|entry| std::fs::read_to_string(entry.path()).is_ok_and(|text| text.trim() == own))
 }
 
+/// The `config` entry with which `ragon web` tells the shared app-server that a thread belongs to a
+/// phone bridge and may have the browser tools (BROWSER_USE §15.2 BR-8).
+pub const PHONE_BROWSER_CONFIG: &str = "ragon_phone_browser";
+
+/// The start of the name of a bridge mark: `<this>-<thread>`, beside the seals.
+const BRIDGE_MARK: &str = "ragon-bridge-thread";
+
+/// Where the phone bridge marks the threads whose turn it is running: the runtime directory, which
+/// a sandboxed command cannot write; where there is none (macOS), the Ragon home.
+pub fn bridge_marks_dir(codex_home: &Path) -> PathBuf {
+    runtime_dir().unwrap_or_else(|| codex_home.to_path_buf())
+}
+
+fn bridge_mark(dir: &Path, thread: &str) -> Option<PathBuf> {
+    let named = !thread.is_empty()
+        && thread.len() <= 64
+        && thread.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    named.then(|| dir.join(format!("{BRIDGE_MARK}-{thread}")))
+}
+
+/// Marks `thread` in `dir` as one whose running turn came from a phone. `proof` is a fresh secret:
+/// the browser takes an approval only with it, so only the bridge that wrote the mark can approve.
+pub fn mark_bridge_thread(dir: &Path, thread: &str, proof: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let path = bridge_mark(dir, thread)
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a thread id"))?;
+    // A mark left by a bridge that was stopped mid-turn holds a proof nobody has any more.
+    match std::fs::remove_file(&path) {
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err),
+        _ => {}
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(&path)?.write_all(proof.as_bytes())
+}
+
+/// Removes the mark when the bridge's turn is over.
+pub fn unmark_bridge_thread(dir: &Path, thread: &str) {
+    if let Some(path) = bridge_mark(dir, thread) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// The proof in `thread`'s mark; None when no phone turn runs in it or the mark cannot be read.
+pub fn bridge_proof(dir: &Path, thread: &str) -> Option<String> {
+    let path = bridge_mark(dir, thread)?;
+    if !std::fs::symlink_metadata(&path).ok()?.is_file() {
+        return None;
+    }
+    std::fs::read_to_string(path).ok().filter(|proof| proof.len() >= 32)
+}
+
 /// Whether `id` may name a seal: ids are UUIDs, as for [`session_file`].
 fn seal_file_name(id: &str) -> bool {
     !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
@@ -1206,6 +1260,43 @@ pub fn validate_cloud_tasks_base_url(input: &str) -> Result<String, &'static str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bridge_mark_holds_its_proof_until_the_turn_ends() {
+        let dir = std::env::temp_dir().join(format!("ragon-bridge-marks-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (first, second) = ("a".repeat(64), "b".repeat(64));
+        assert_eq!(bridge_proof(&dir, "th-1"), None);
+        mark_bridge_thread(&dir, "th-1", &first).unwrap();
+        assert_eq!(bridge_proof(&dir, "th-1"), Some(first));
+        assert_eq!(bridge_proof(&dir, "th-2"), None);
+        // The next turn's mark replaces the last one's proof.
+        mark_bridge_thread(&dir, "th-1", &second).unwrap();
+        assert_eq!(bridge_proof(&dir, "th-1"), Some(second.clone()));
+        unmark_bridge_thread(&dir, "th-1");
+        assert_eq!(bridge_proof(&dir, "th-1"), None);
+        for odd in ["", "../x", "a/b", "a b", &"x".repeat(65)] {
+            assert!(mark_bridge_thread(&dir, odd, &second).is_err(), "{odd:?}");
+        }
+        // A mark without a real proof lets nothing through.
+        mark_bridge_thread(&dir, "th-3", "").unwrap();
+        assert_eq!(bridge_proof(&dir, "th-3"), None);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            mark_bridge_thread(&dir, "th-4", &second).unwrap();
+            let mark = bridge_mark(&dir, "th-4").unwrap();
+            assert_eq!(std::fs::metadata(&mark).unwrap().permissions().mode() & 0o777, 0o600);
+            // A link is not a mark, and marking replaces the link, not what it points at.
+            let linked = bridge_mark(&dir, "th-5").unwrap();
+            std::os::unix::fs::symlink(&mark, &linked).unwrap();
+            assert_eq!(bridge_proof(&dir, "th-5"), None);
+            mark_bridge_thread(&dir, "th-5", &"c".repeat(64)).unwrap();
+            assert_eq!(bridge_proof(&dir, "th-4"), Some(second));
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     fn config(path: &str, text: &str) -> (PathBuf, String) {
         (PathBuf::from(path), text.to_string())

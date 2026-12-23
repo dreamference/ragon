@@ -574,7 +574,9 @@ function freePort(): Promise<number> {
 
 function makeFakeJwt(username: string, role: string): string {
   const header = Buffer.from(JSON.stringify({ alg: "none", typ: "JWT" })).toString("base64url");
-  const payload = Buffer.from(JSON.stringify({ sub: username, preferred_username: username, role })).toString("base64url");
+  // The account service signs the role as the plan type (accounts_jwt.py); it sends no top-level role.
+  const claims = { sub: username, preferred_username: username, "https://api.openai.com/auth": { chatgpt_plan_type: role } };
+  const payload = Buffer.from(JSON.stringify(claims)).toString("base64url");
   return `${header}.${payload}.sig`;
 }
 

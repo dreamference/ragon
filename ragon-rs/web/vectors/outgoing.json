@@ -2,6 +2,21 @@
   "comment": "Conformance cases for policy.json (specs/DREAMFERENCE_RAGON_ASK.md §2.3, §13). Every implementation of the policy runs every case with the same stubs, at the air-gap level the case names in `airgapped` (\"off\" when absent): a named prompt's composed text is the string \"PROMPT:<name>\"; the scratch folders it creates are \"SCRATCH/1\", \"SCRATCH/2\", ... in order of creation, counted across the whole file; and a thread whose id starts with \"ask-\" or \"chat-\" is an existing Ask thread whose folder is \"ASK/<id>\" (no other thread has one). A folder whose path starts with \"WORK/\" is a Work folder (an existing directory outside the Ask root), and no other is. `pending` lists the ids (as JSON text) of server requests waiting for an answer before the case. `out` is the exact message forwarded to the app-server, compared as JSON values; `pendingAfter` the ids still waiting after it. `browserSwitchable` (false when absent) is the host's word that the user's settings have browser use off and no managed requirement forbids it, so the desktop app may switch it on for one thread; `ragon web` and a phone bridge never say so.",
   "cases": [
     {
+      "name": "a renderer cannot use a reserved heartbeat client ID in turn start",
+      "message": {"id":1,"method":"turn/start","params":{"threadId":"t","clientUserMessageId":"ragon-heartbeat:fake","input":[]}},
+      "accept": false
+    },
+    {
+      "name": "a renderer cannot queue a reserved heartbeat client ID",
+      "message": {"id":1,"method":"thread/queue/add","params":{"threadId":"t","clientUserMessageId":"ragon-heartbeat:fake","input":[]}},
+      "accept": false
+    },
+    {
+      "name": "a renderer cannot use a reserved heartbeat client ID in turn steer",
+      "message": {"id":1,"method":"turn/steer","params":{"threadId":"t","clientUserMessageId":"ragon-heartbeat:fake","input":[]}},
+      "accept": false
+    },
+    {
       "name": "an allowed request passes unchanged, its jsonrpc field removed",
       "message": {"jsonrpc": "2.0", "id": 1, "method": "thread/list", "params": {"limit": 5}},
       "accept": true,
@@ -1869,11 +1884,11 @@
       "accept": false
     },
     {
-      "name": "an answers-only link sends initialize with who it is and nothing else (no capabilities)",
+      "name": "an answers-only link sends initialize with who it is and the capabilities the server sets, not its own",
       "profile": "answers",
       "message": {"method": "initialize", "params": {"clientInfo": {"name": "bridge", "title": null, "version": "1", "extra": "x"}, "capabilities": {"experimentalApi": true, "optOutNotificationMethods": ["thread/started"]}}, "id": 1020},
       "accept": true,
-      "out": {"id": 1020, "method": "initialize", "params": {"clientInfo": {"name": "bridge", "title": null, "version": "1"}}}
+      "out": {"id": 1020, "method": "initialize", "params": {"clientInfo": {"name": "bridge", "title": null, "version": "1"}, "capabilities": {"experimentalApi": true}}}
     },
     {
       "name": "an answers-only link sends the initialized notification",

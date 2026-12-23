@@ -474,5 +474,7 @@ class AccountsSecondary:
                 "email": name,
                 "name": name,
                 "preferred_username": name,
+                # An API key's reference: this node's gate counts the key's usage by it.
+                **({"key_ref": document["key_ref"]} if document.get("key_ref") else {}),
             },
         )
