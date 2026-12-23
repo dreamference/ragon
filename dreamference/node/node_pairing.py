@@ -1744,6 +1744,17 @@ class NodePairing:
         said = "".join(char for char in lines[-1] if char.isprintable()) if lines else ""
         return f"It said: {said[:MAX_REASON]} " if said else ""
 
+    @staticmethod
+    def left_over_there(name: str, answer: subprocess.CompletedProcess) -> str:
+        """What a node said, as it ended a pairing, of an earlier Advisor setup; "" when nothing.
+
+        It says it with the words of `LEFT_OVER`, so only our own text is shown, and there the node
+        has its name.
+        """
+        from dreamference.advisor.link_authorization import LEFT_OVER
+
+        return LEFT_OVER.replace("this node", name) if LEFT_OVER in (answer.stderr or "") else ""
+
     @classmethod
     def stage_stopped(cls, record: dict[str, Any]) -> contextlib.AbstractContextManager[str]:
         """Runs its body with the advisor stage that was set up with a node stopped, its setup kept.
@@ -1867,6 +1878,8 @@ class NodePairing:
                     f"as a service, in {MAC_SERVICE_DIRECTORY} or under the --state-dir it was "
                     "installed with.\n"
                 )
+            if left := cls.left_over_there(record["name"], answer):
+                sys.stderr.write(f"⚠️  {left}\n")
             # Once revoked, the key cannot authenticate another cleanup request.
             record[UNPAIR_CONFIRMED] = True
             cls._update(record)

@@ -231,13 +231,23 @@ class LinkAuthorization:
     def _proved(
         root: Path, removed: str, recorded: Callable[[OwnStage], str], *, wipe: bool = False
     ) -> tuple[OwnStage, bool]:
-        """The setup and the stage here, and whether the removal takes them away."""
+        """The setup and the stage here, and whether the removal takes them away.
+
+        Whom the setup was made with is read only where that decides something. What an earlier
+        setup left, readable or not, holds up no removal.
+        """
         try:
             stage = OwnStage(root)
         except OSError as error:
             raise StageStopError(f"Could not check the advisor stage: {error}") from error
-        peer = recorded(stage)
-        if stage.anothers():
+        peer, anothers = "", stage.anothers()
+        try:
+            if stage.whole() and not wipe:
+                peer = recorded(stage)
+        except (OSError, UnicodeError) as error:
+            if not anothers:
+                raise StageStopError(f"Could not check the advisor stage: {error}") from error
+        if anothers:
             if wipe:
                 raise StageStopError(ANOTHERS_MODEL)
         elif stage.here and not (stage.ours() and (peer or wipe)):
