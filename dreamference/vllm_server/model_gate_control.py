@@ -204,10 +204,11 @@ class ModelGateControl:
             try:
                 writer.write(head + data)
                 await writer.drain()
-                raw = await reader.read(-1)  # the accounts service closes after its answer
-                if len(raw) > MAX_BODY:
-                    raise OSError("accounts service answer too large")
-                return raw
+                try:
+                    await reader.readexactly(MAX_BODY + 1)
+                except asyncio.IncompleteReadError as end:
+                    return end.partial  # the accounts service closes after its answer
+                raise OSError("accounts service answer too large")
             finally:
                 writer.close()
 
@@ -221,7 +222,7 @@ class ModelGateControl:
         payload = rest.partition(b"\r\n\r\n")[2]
         try:
             return status, json.loads(payload) if payload else None
-        except ValueError:
+        except (ValueError, RecursionError):
             return status, None
 
     # ---- the routes the gate answers before its own bearer check --------------------------

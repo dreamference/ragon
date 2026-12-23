@@ -517,6 +517,21 @@ def test_the_dialer_opens_a_node_over_tls_with_the_ticket_and_nothing_else(tmp_p
     assert b"authorization" not in seen[0].lower() and b"cookie" not in seen[0].lower()
 
 
+def test_the_dialer_never_reaches_a_node_that_resolves_off_the_local_network(tmp_path, monkeypatch):
+    async def go():
+        server, target, seen = await tls_server(tmp_path, lambda key: head_of(key))
+        target.host = "node.example"
+        tgp.resolve_to(monkeypatch, "127.0.0.1", "8.8.8.8")
+        try:
+            with pytest.raises(ConnectionError):
+                await mgr.Dialer("P", None, {"S": target}, lambda _node: "T1").open("S")
+        finally:
+            server.close()
+        assert seen == []
+
+    run(go())
+
+
 @pytest.mark.parametrize(
     "script",
     [

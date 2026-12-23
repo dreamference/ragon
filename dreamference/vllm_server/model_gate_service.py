@@ -2962,8 +2962,8 @@ class ModelGateService:
     ) -> tuple[asyncio.StreamReader, asyncio.StreamWriter, bytes] | None:
         """Hands the upgrade on to the app-server's socket, or to another node, and reads the head.
 
-        Another node is dialled over TLS under its pinned CA, its certificate and name verified,
-        with every wait bounded.
+        Another node is dialled at a local address only, over TLS under its pinned CA, its
+        certificate and name verified, with every wait bounded.
 
         Returns:
             tuple | None: The app-server's stream, its writer and its answer's head; None when
@@ -2974,16 +2974,7 @@ class ModelGateService:
             return None
         held: list[asyncio.StreamWriter] = []
         try:
-            if target is None:
-                connect = self._connect_local_app_server()
-            else:
-                connect = asyncio.open_connection(
-                    target.host,
-                    target.port,
-                    ssl=target.context(),
-                    server_hostname=target.server_name,
-                    limit=HEAD_LIMIT,
-                )
+            connect = target.open(HEAD_LIMIT) if target else self._connect_local_app_server()
             upstream_reader, upstream_writer = await asyncio.wait_for(
                 connect, UPSTREAM_CONNECT_TIMEOUT_S
             )
