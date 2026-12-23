@@ -47,13 +47,13 @@ export function useDismiss(open: boolean, close: () => void) {
   return ref;
 }
 
-export function SpaceRail(props: { spaces: Space[]; pinned: string[]; onPin: (id: string) => void; onHome: () => void; onScheduled: () => void; onCustomize: () => void; scheduledBadge: number; avatar: ReactNode; homeActive: boolean }) {
+export function SpaceRail(props: { spaces: Space[]; pinned: string[]; onPin: (id: string) => void; onHome: () => void; onScheduled: () => void; onCustomize: () => void; scheduledBadge: number; avatar: ReactNode; homeActive: boolean; scheduledActive?: boolean; customizeActive?: boolean }) {
   const { text, shared } = useDesktopText();
   const [more, setMore] = useState(false);
   const ref = useDismiss(more, () => setMore(false));
   const onRail = props.spaces.filter((space) => props.pinned.includes(space.id));
   const button = (label: string, icon: IconName, run: () => void, extra?: { active?: boolean; badge?: number }) => (
-    <button key={label} className={`rail-button${extra?.active ? " active" : ""}`} aria-label={label} onClick={run}>
+    <button key={label} className={`rail-button${extra?.active ? " active" : ""}`} aria-label={label} aria-current={extra?.active ? "page" : undefined} onClick={run}>
       <Icon name={icon} size={20} />
       {extra?.badge ? <span className="rail-badge" aria-label={`${extra.badge} new`}>{extra.badge}</span> : null}
       <span role="tooltip" className="tip">{label}</span>
@@ -62,19 +62,20 @@ export function SpaceRail(props: { spaces: Space[]; pinned: string[]; onPin: (id
   return (
     <nav className="rail" aria-label={text("spaces")}>
       {button(text("home"), "house", props.onHome, { active: props.homeActive })}
-      {button(text("scheduled"), "clock", props.onScheduled, { badge: props.scheduledBadge })}
-      {button(text("customize"), "plug", props.onCustomize)}
+      {button(text("scheduled"), "clock", props.onScheduled, { badge: props.scheduledBadge, active: props.scheduledActive })}
+      {button(text("customize"), "plug", props.onCustomize, { active: props.customizeActive })}
       <span className="menu-anchor rail-more" ref={ref}>
         <button className="rail-button" aria-label={shared("admin.dashboard.dashboardText.more")} aria-haspopup="menu" aria-expanded={more} onClick={() => setMore(!more)}><Icon name="more" size={20} />{more ? null : <span role="tooltip" className="tip">{shared("admin.dashboard.dashboardText.more")}</span>}</button>
         {more ? (
           <span className="menu rail-menu" role="menu" aria-label={shared("admin.dashboard.dashboardText.more")}>
+            <span className="menu-label" role="presentation">{text("spaces")}</span>
             {props.spaces.map((space) => {
               const pinned = props.pinned.includes(space.id);
               return (
                 <span key={space.id} className="menu-row" role="presentation">
                   <button role="menuitem" onClick={() => { setMore(false); space.open(); }}><Icon name={space.icon} size={14} />{space.label}{space.badge ? <span className="count">{space.badge}</span> : null}</button>
                   <button className="icon pin-space" aria-label={text(pinned ? "unpin" : "pin")} aria-pressed={pinned} title={pinned ? `Unpin ${space.label} from the rail` : `Pin ${space.label} to the rail`}
-                    onClick={() => props.onPin(space.id)}><Icon name="pin" size={14} /></button>
+                    onClick={() => props.onPin(space.id)}><Icon name={pinned ? "check" : "pin"} size={16} /></button>
                 </span>
               );
             })}
@@ -264,7 +265,7 @@ export function ActivitySidebar(props: {
       <h2 className="section-label activity-heading">
         <span>Needs you</span>
         <span className="menu-anchor" ref={ref}>
-          <button className="icon" aria-label="More" aria-haspopup="menu" aria-expanded={menu} onClick={() => setMenu(!menu)}><Icon name="more" size={14} /></button>
+          <button className="icon" aria-label="More" aria-haspopup="menu" aria-expanded={menu} onClick={() => setMenu(!menu)}><Icon name="more" size={16} /></button>
           {menu ? (
             <span className="menu" role="menu" aria-label="Activity options">
               {ACTIVITY_SECTIONS.map((section) => (

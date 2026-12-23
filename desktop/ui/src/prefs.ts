@@ -59,6 +59,8 @@ export interface Prefs {
   projectsOpen: boolean;
   /** The First steps card of a new installation was closed. */
   firstStepsHidden: boolean;
+  /** The Skills page's card about importing skills was closed. */
+  skillsNoteHidden: boolean;
   /** The spaces of the rail's More menu pinned onto the rail (APP_UI_MATCH R11). */
   pinnedSpaces: string[];
   /** The activity view's sections the Show menu turned off (R13). */
