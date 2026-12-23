@@ -1386,6 +1386,19 @@ const GIT_TIMEOUT_MS = 120_000;
 
 export const WEB_NEEDED = "Automation runs need ragon web on this machine: start it with `ragon web`.";
 
+/** What this computer's own store says where nothing runs a schedule (`not_run_here`); null on Linux. */
+function notRunHere(platform: NodeJS.Platform): string | null {
+  return platform === "linux" ? null : "Scheduled automations run on Linux only. Nothing on this computer runs them.";
+}
+
+/** Refuses to save an automation, or to resume one, that nothing here would ever run. */
+function refuseUnrunnable(codexHome: string, method: AutomationHttpMethod, routePath: string, body: unknown, why: string): void {
+  if (method === "POST") throw new HttpStatusError(409, `The automation was not saved. ${why}`);
+  if (method !== "PATCH" || !isObject(body) || body.status !== "ACTIVE") return;
+  const file = loadOne(codexHome, routePath.slice(routePath.lastIndexOf("/") + 1))?.file;
+  if (file && file.status !== "ACTIVE") throw new HttpStatusError(409, `The automation was not resumed. ${why}`);
+}
+
 function allowedRoute(method: unknown, routePath: unknown, webRoutes: boolean): { method: AutomationHttpMethod; routePath: string; webOnly: boolean } {
   if (method !== "GET" && method !== "POST" && method !== "PATCH" && method !== "DELETE") {
     throw new Error("unsupported automations method");
@@ -1413,6 +1426,8 @@ function allowedRoute(method: unknown, routePath: unknown, webRoutes: boolean): 
  * and refuses the app is an error the window shows: an automation written past it could be one its
  * scheduler never runs. Runs and their actions (`WEB_ROUTES`, with `scheduled_view` on) have no local
  * fallback: Apply and Discard change checkouts, and only the scheduler's own code does that.
+ * Off Linux nothing runs what the local store holds: it takes no new automation there and resumes
+ * none, and its other answers say so in `not_run_here`.
  */
 export async function automationsRequest(
   codexHome: string,
@@ -1421,6 +1436,7 @@ export async function automationsRequest(
   rawPath: unknown,
   body?: unknown,
   renew?: RenewSignIn,
+  platform: NodeJS.Platform = process.platform,
 ): Promise<unknown> {
   const { method, routePath, webOnly } = allowedRoute(rawMethod, rawPath, scheduledViewEnabled(codexHome));
   const session = await localWebSession(codexHome, false, renew);
@@ -1455,9 +1471,11 @@ export async function automationsRequest(
     }
   }
 
-  if (webOnly) throw new Error(WEB_NEEDED);
-  if (method === "GET") {
-    return localAutomationsRequest(codexHome, homeDir, method, routePath, body);
-  }
-  return withStoreLockAsync(codexHome, () => localAutomationsRequest(codexHome, homeDir, method, routePath, body, Date.now(), true));
+  const why = notRunHere(platform);
+  if (webOnly) throw new Error(why ?? WEB_NEEDED);
+  if (why) refuseUnrunnable(codexHome, method, routePath, body, why);
+  const answer = method === "GET"
+    ? localAutomationsRequest(codexHome, homeDir, method, routePath, body)
+    : await withStoreLockAsync(codexHome, () => localAutomationsRequest(codexHome, homeDir, method, routePath, body, Date.now(), true));
+  return why ? { ...(answer as JsonObject), not_run_here: why } : answer;
 }

@@ -76,7 +76,7 @@ import { pullRequestDescription } from "./prtext";
 import { SubagentsPanel } from "./SubagentsPanel";
 import { AutomationRunBanner } from "./AutomationRunBanner";
 import { badgeRuns, resolveAutomationPermissions, scheduledViewOn, type AutomationRun, type AutomationView } from "./automations";
-import { AutomationsPanel } from "./AutomationsPanel";
+import { AutomationsPanel, SavedAutomationsNote } from "./AutomationsPanel";
 import { ScheduledView } from "./ScheduledView";
 import { markRead, prunedNight, unreadRuns } from "./nightinbox";
 import { SyncedView, useSynced } from "./SyncedView";
@@ -4424,7 +4424,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             <AutomationsPanel key={automationAsked ? `asked-${automationAsked.run ?? ""}` : "panel"} projects={projects(state, askRoot, (thread) => projectFolder(thread, links)).map((project) => project.cwd)}
               defaultProject={workFolder ?? null} openCreate={automationAsked?.run === null} openRun={automationAsked?.run}
               permissions={automationPermissions} onOpenRun={openAutomationRun} onRuns={automationRunsChanged} notice={notice} />
-          ) : null}
+          ) : /Linux/.test(navigator.userAgent) ? null : <SavedAutomationsNote />}
           openRun={scheduledRun} onQueued={(said) => { if (selected && view === "work") updatePrefs({ nightThreads: tieTask(prefsRef.current.nightThreads, said, selected.thread.id) }); }} />
       ) : null}
       {syncedOpen && synced.status ? <SyncedView status={synced.status} onClose={() => setSyncedOpen(false)} onChanged={synced.refresh} notice={notice} /> : null}

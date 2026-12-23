@@ -30,7 +30,25 @@ import { describeRrule } from "./rrule";
 
 const said = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
+/**
+ * Off Linux nothing runs the automations saved on this computer: with `[features] scheduled_view` off,
+ * Scheduled names them and says so. Shows nothing while there are none.
+ */
+export function SavedAutomationsNote() {
+  const [listed, setListed] = useState<{ why: string; names: string[] } | null>(null);
+  useEffect(() => {
+    let shown = true;
+    bridge.automations.list().then(({ automations, not_run_here: why }) => {
+      if (shown && why && automations.length) setListed({ why, names: automations.map((item) => item.file?.name?.trim() || item.id) });
+    }).catch(() => {}); // No answer: nothing is known to be saved here.
+    return () => { shown = false; };
+  }, []);
+  return listed ? <p className="planned-note" role="status">{listed.why} Saved here: {listed.names.join(", ")}.</p> : null;
+}
+
 interface ListProps {
+  /** Nothing on this computer runs its automations. */
+  notRun: boolean;
   automations: readonly AutomationView[];
   onEdit: (item: AutomationView) => void;
   onRunNow: (item: AutomationView) => void;
@@ -56,6 +74,7 @@ function AutomationsList(props: ListProps) {
                 <td>
                   <strong>{title}</strong>
                   {isNight ? <span className="night-status automation-tag">Night Shift</span> : null}
+                  {props.notRun && !item.foreign ? <span className="planned-note"> · does not run here</span> : null}
                   {item.foreign ? <span className="planned-note"> · owned by <code>{item.owner}</code></span> : null}
                   {!item.valid && item.validation_error ? (
                     <div className="automation-error">Invalid: {item.validation_error}</div>
@@ -73,10 +92,12 @@ function AutomationsList(props: ListProps) {
                 <td className="shortcut-actions">
                   {item.valid && item.file ? (
                     <>
-                      <button className="link-button" onClick={() => props.onRunNow(item)}>Run now</button>
-                      <button className="link-button" onClick={() => props.onToggleStatus(item)}>
-                        {item.file.status === "ACTIVE" ? "Pause" : "Resume"}
-                      </button>
+                      {props.notRun ? null : <button className="link-button" onClick={() => props.onRunNow(item)}>Run now</button>}
+                      {props.notRun && item.file.status !== "ACTIVE" ? null : (
+                        <button className="link-button" onClick={() => props.onToggleStatus(item)}>
+                          {item.file.status === "ACTIVE" ? "Pause" : "Resume"}
+                        </button>
+                      )}
                       <button className="link-button" onClick={() => props.onEdit(item)}>Edit</button>
                     </>
                   ) : null}
@@ -193,6 +214,8 @@ export function AutomationsPanel(props: AutomationsPanelProps) {
   const [machine, setMachine] = useState<string | null>(null);
   const [automations, setAutomations] = useState<AutomationView[]>([]);
   const [runs, setRuns] = useState<AutomationRun[]>([]);
+  /** Why nothing on this computer runs its automations (`not_run_here`). */
+  const [notRun, setNotRun] = useState<string | null>(null);
   /** Why the automations or the runs could not be read. */
   const [refused, setRefused] = useState<string | null>(null);
   const [form, setForm] = useState<{ editing: AutomationView | null } | null>(props.openCreate ? { editing: null } : null);
@@ -204,9 +227,11 @@ export function AutomationsPanel(props: AutomationsPanelProps) {
     if (listed.status === "fulfilled") {
       setMachine(listed.value.machine);
       setAutomations(listed.value.automations);
+      setNotRun(listed.value.not_run_here ?? null);
     }
     if (ran.status === "fulfilled") setRuns(ran.value.runs);
-    const failed = listed.status === "rejected" ? listed : ran.status === "rejected" ? ran : null;
+    // Without a scheduler there are no runs to read: `notRun` says why.
+    const failed = listed.status === "rejected" ? listed : ran.status === "rejected" && !listed.value.not_run_here ? ran : null;
     setRefused(failed ? said(failed.reason) : null);
   }, []);
   useEffect(() => { void load(); }, [load]);
@@ -230,11 +255,12 @@ export function AutomationsPanel(props: AutomationsPanelProps) {
     <section className="automations" aria-label="Automations">
       <div className="night-inbox-head">
         <h3>Automations</h3>
-        <button className="pill" onClick={() => setForm({ editing: null })}>New automation</button>
+        {notRun ? null : <button className="pill" onClick={() => setForm({ editing: null })}>New automation</button>}
       </div>
+      {notRun ? <p className="warn" role="status">{notRun}</p> : null}
       {refused ? <p className="planned-note" role="status">{refused}</p> : null}
       {told ? <div className="notice" role="status">{told}</div> : null}
-      {form ? (
+      {form && !(notRun && !form.editing) ? (
         <AutomationForm
           key={form.editing?.id ?? "new"} editing={form.editing} machine={machine} projects={props.projects} defaultProject={props.defaultProject}
           permissions={permissions} onProjectFocus={showPermissions} notice={notice} onCancel={() => setForm(null)}
@@ -246,7 +272,7 @@ export function AutomationsPanel(props: AutomationsPanelProps) {
         />
       ) : null}
       <AutomationsList
-        automations={automations}
+        automations={automations} notRun={notRun !== null}
         onEdit={(editing) => setForm({ editing })}
         onRunNow={(item) => change(bridge.automations.runNow(item.id, at(item)).then(() => `${nameOf(item)} starts now.`))}
         onToggleStatus={(item) => {
