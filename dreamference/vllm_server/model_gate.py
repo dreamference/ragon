@@ -24,7 +24,7 @@ from typing import Any, Final
 
 from dreamference.config.container_log_options import ContainerLogOptions
 from dreamference.config.host_mount_sources import HostMountSources
-from dreamference.config.ports import ENGINE_PORT_OFFSET
+from dreamference.config.ports import ENGINE_PORT_OFFSET, NODE_LINK_PORT_OFFSET
 from dreamference.vllm_server.adapter_serving import AdapterServing
 from dreamference.vllm_server.model_gate_exec_registry import FEATURE_FILE
 from dreamference.vllm_server.model_gate_pdf import LIBRARY_NAME
@@ -43,6 +43,7 @@ from dreamference.vllm_server.model_gate_tls import ModelGateTls
 # Where the gate's state lives on the host; mounted read-only into its container.
 GATE_DIR: Final[Path] = Path("~/.local/state/dreamference/model-gate").expanduser()
 CONTAINER_STATE_DIR: Final[str] = "/ragon-gate"
+CONTAINER_CLUSTER_DIR: Final[str] = "/ragon-cluster-tls"
 # The desktop installers the primary's operator staged: named by this variable for `server start`,
 # and read by the service from its own copy of it, which names the mount.
 DESKTOP_DISTRIBUTION_ENV: Final[str] = "RAGON_DESKTOP_DISTRIBUTION"
@@ -86,6 +87,14 @@ EXEC_REGISTRY_SOURCES: Final[tuple[Path, ...]] = tuple(
 )
 # Cloud tasks as node jobs (§7.5 of the remote-sessions spec), copied too.
 CLOUD_SOURCE: Final[Path] = Path(__file__).with_name("model_gate_cloud.py")
+# The node's report to its primary (FRONTDOOR R66), with the link's TLS and the load it reports.
+REPORT_SOURCES: Final[tuple[Path, ...]] = (
+    Path(__file__).with_name("model_gate_report.py"),
+    Path(__file__).parents[1] / "node" / "cluster_tls.py",
+    Path(__file__).parents[1] / "node" / "group_endpoint" / "load.py",
+)
+# What this start serves, for the report (`model_gate_report.SERVED_FILE`).
+SERVED_FILE: Final[str] = "served.json"
 
 # Claude's Messages API (`[features] claude_api`), the PDF reader it starts and the OpenAI routes'
 # gaps (`[features] openai_api_gaps`), copied too.
@@ -170,6 +179,22 @@ class ModelGate:
         )
 
     @classmethod
+    def link_port(cls, port: int) -> int:
+        """The port on which a paired node answers its primary, over mutual TLS only.
+
+        Args:
+            port: The model server's public port on that node.
+
+        Returns:
+            int: The link's port.
+        """
+        return (
+            port + NODE_LINK_PORT_OFFSET
+            if port + NODE_LINK_PORT_OFFSET <= MAX_PORT
+            else port - NODE_LINK_PORT_OFFSET
+        )
+
+    @classmethod
     def container_name(cls, port: int) -> str:
         """The name of the gate's container.
 
@@ -195,6 +220,8 @@ class ModelGate:
         Returns:
             List[str]: The command.
         """
+        from dreamference.node.cluster_tls import ClusterTls
+
         return [
             "docker",
             "run",
@@ -220,6 +247,9 @@ class ModelGate:
             "PYTHONDONTWRITEBYTECODE=1",
             "-v",
             f"{GATE_DIR}:{CONTAINER_STATE_DIR}:ro",
+            # The folder, not its files: a pairing and a renewal replace them while the gate runs.
+            "-v",
+            f"{ClusterTls.directory()}:{CONTAINER_CLUSTER_DIR}:ro",
             *AdapterServing.gate_mounts(),
             *cls.runtime_mounts(),
             *cls.cloud_mounts(),
@@ -234,6 +264,10 @@ class ModelGate:
             f"{ENGINE_BIND_ADDRESS}:{cls.engine_port(port)}",
             "--state",
             CONTAINER_STATE_DIR,
+            "--link",
+            f"{PUBLIC_BIND_ADDRESS}:{cls.link_port(port)}",
+            "--cluster-tls",
+            CONTAINER_CLUSTER_DIR,
         ]
 
     @classmethod
@@ -339,6 +373,7 @@ class ModelGate:
             CLOUD_SOURCE,
             *EXEC_REGISTRY_SOURCES,
             *CLAUDE_SOURCES,
+            *REPORT_SOURCES,
         ):
             shutil.copyfile(source, GATE_DIR / source.name)
         cls.copy_pdf_library()
@@ -751,6 +786,20 @@ class ModelGate:
         staging = target.with_name(f".{target.name}.{os.getpid()}.tmp")
         staging.write_text(json.dumps(cls.node_info()) + "\n")
         staging.replace(target)
+
+    @classmethod
+    def write_served(cls, model: str, revision: str | None) -> None:
+        """Writes what this start serves, which the node reports to its primary.
+
+        Args:
+            model: The model's repository, or its folder.
+            revision: The pinned revision; None when the recipe pins none.
+        """
+        from dreamference import __version__
+
+        GATE_DIR.mkdir(parents=True, exist_ok=True)
+        build = f"{model}@{revision}" if revision else model
+        cls._write(GATE_DIR / SERVED_FILE, {"version": __version__, "build": build})
 
     @classmethod
     def write_remote_session_features(cls) -> None:
