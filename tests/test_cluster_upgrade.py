@@ -21,7 +21,7 @@ from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_pairing import NodePairing
 from dreamference.node.node_pool_check import NodePoolCheck
 from dreamference.node.node_settings import NodeSettings
-from dreamference.node.old_way_nodes import OLD_WAY
+from dreamference.node.old_way_nodes import OLD_WAY, OldWayNodes
 from tests.test_cluster_certificates import (  # noqa: F401 - fixtures
     NODE,
     OTHER,
@@ -230,11 +230,11 @@ def test_of_two_boxes_the_second_works_as_before_until_it_is_paired(cluster, doo
     )
     assert certified(second) and in_node(second, PRIMARY_ONLY) == "True\n"
     assert DoorNodeList.read()["new"] == [NODE]
-    assert OLD_WAY not in json.loads(NodePairing.record_path(NODE).read_text())
+    assert not OldWayNodes.waits(json.loads(NodePairing.record_path(NODE).read_text()))
     # Once its requests go there the node is no longer listed as new; its certificate is on record.
     DoorNodeList.settled(NODE)
     assert ClusterUpgrade.run() == 0
-    assert OLD_WAY not in json.loads(NodePairing.record_path(NODE).read_text())
+    assert not OldWayNodes.waits(json.loads(NodePairing.record_path(NODE).read_text()))
     assert in_node(second, UPGRADE) == f"{NO_DOOR}\n", "nothing is left to say there"
 
     # The pairing started the renewal; the other one still works as before.
@@ -271,7 +271,7 @@ def test_adding_a_node_of_the_old_release_again_takes_it_in(cluster, monkeypatch
     monkeypatch.setattr(NodePairing, "ensure_key", classmethod(lambda cls: "ssh-ed25519 AAAA"))
     monkeypatch.setattr(NodePairing, "authorize_on_node", classmethod(lambda cls, *_: True))
     assert NodePairing.add(name) is True, capsys.readouterr()
-    assert OLD_WAY not in json.loads(NodePairing.record_path(NODE).read_text())
+    assert not OldWayNodes.waits(json.loads(NodePairing.record_path(NODE).read_text()))
     assert certified(cluster[NODE]) and not certified(cluster[OTHER])
 
 
