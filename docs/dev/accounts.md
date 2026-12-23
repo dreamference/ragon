@@ -28,6 +28,18 @@ It runs beside the model gate, not in it: the user unit `ragon-accounts.service`
 
 `mod.rs::start` runs at every start: it asks the gate who it is (`/ragon/v1/info`), pins the node's CA at first contact (`pin.rs`), marks the primary's entry active (`switcher.rs`) and sets the environment every Codex process inherits. Against a node with no gate it does nothing. `screen.rs` is the sign-in screen, `commands.rs` the `login`, `logout` and `sessions` forms, `slash.rs` the account slash commands, `signin_rpc.rs` the app-server request, `strings.rs` the five-language table. It writes `auth.json` only through Codex's `save_auth`; the `active` marker is the one thing it edits directly.
 
+## Managed settings for one account's remote sessions
+
+With `[features] remote_sessions = true` in the primary's `~/.ragon/config.toml`, the operator can give an account Codex settings for its remote sessions: `~/.local/state/dreamference/model-gate/managed-config/<account id>.toml`, at most 64 KiB (`ragon-admin node user export` shows the id). `dreamference/vllm_server/model_gate_managed.py` reads the file once per attach and adds the settings to `thread/start`, `thread/resume` and `thread/fork` of that connection, as Codex's `config` overrides. The shared app-server checks them like any other setting; its own login plays no part, so two accounts on one node never see each other's settings.
+
+- They are defaults: a setting that the client sends itself stays, and a thread that is already loaded keeps what it runs with.
+- A change, a new file and the switch count from the next attach. An account without a file is carried byte for byte.
+- A file that is not usable (not TOML, too large, a date in it) refuses that account's attach with 500 `managed_config_unavailable`; other accounts are not affected.
+- A session that goes to the account's own linked computer (remote control) does not get them.
+- `GET /backend-api/wham/config/bundle` answers the same file in Codex's bundle format to the signed-in account, `{}` without a file and the old 404 with the switch off. Ragon's own client does not ask for it.
+
+The test with a real app-server runs with `RAGON_MANAGED_CONFIG_TEST_BIN=<built ragon> pytest tests/test_model_gate_managed.py`.
+
 ## The first account (AUTH §8.6)
 
 `GET /ragon/v1/setup` says whether the node still has no account and whether the caller is on the node. The gate (`model_gate_service.py`, `mark_local` and `on_this_machine`) strips a client's `X-Ragon-Local` and adds it only for a loopback peer or one from the address it reached; the service (`accounts_oauth.py`, `first_account_refused`) refuses the first account without it. The first account runs `AccountsMigrate.migrate` once (`accounts_service.py::first_account`, and `accounts_admin.py::_first_account` for `node user add`). `AccountsService.ensure_running` installs the `ragon-accounts.service` user unit from `ModelGate.start`. In the launcher, `auth::start(gate, home, interactive)` reads the setup document only when `interactive`, and `first_run` decides: the create form (`screen::Node.first`), the plain line for another machine's node, or the usual screen. Unattended callers must stay outside that branch; `tests/auth_old_gate.rs` holds the test.
