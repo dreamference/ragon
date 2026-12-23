@@ -8,7 +8,7 @@ import { advisorLine } from "./advisor";
 import { CommandMenu } from "./CommandMenu";
 import { PermissionPicker } from "./ComposerView";
 import { adminLocales, loadAdminLocale, type AdminLocale } from "./i18n";
-import { COMMAND_TEXT, commandText } from "./i18n/commandText";
+import { COMMAND_TEXT, commandText, noteMessage, noteText } from "./i18n/commandText";
 import { DesktopLanguage, desktopLabel, withParts } from "./i18n/desktop";
 import { desktopMessages, type DesktopMessage } from "./i18n/desktopMessages";
 import { KEYMAP } from "./keymap";
@@ -55,6 +55,18 @@ describe("the command menu", () => {
       }
     }
     expect(commandText({ id: "goToChat3", label: "Go to chat 3", group: "Chats" }, "pt")).toEqual({ label: "Ir para a conversa 3", group: "Conversas" });
+  });
+
+  it("has a name and a sentence for every key of the keymap, whose English is the keymap's own", () => {
+    for (const action of KEYMAP) {
+      expect(COMMAND_TEXT[action.id.replace(/\d+$/, "")], action.id).toBeDefined();
+      expect(desktopMessages.en[noteMessage(action.id)], action.id).toBe(action.note);
+      for (const locale of [null, "en"] as const) expect(noteText(action, locale)).toBe(action.note);
+      for (const locale of adminLocales) expect(noteText(action, locale), `${locale}:${action.id}`).toBe(desktopMessages[locale][noteMessage(action.id)]);
+    }
+    const named = new Set(KEYMAP.map((action) => noteMessage(action.id)));
+    // "notes" without an action behind them would be translated for nothing.
+    expect(Object.keys(desktopMessages.en).filter((key) => /^note[A-Z]/.test(key) && !named.has(key as DesktopMessage))).toEqual([]);
   });
 
   it("shows its field, its kinds and an empty list in the chosen language, and in English without one", () => {

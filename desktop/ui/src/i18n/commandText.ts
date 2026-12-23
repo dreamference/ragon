@@ -14,15 +14,34 @@ export const COMMAND_TEXT: Record<string, DesktopMessage> = {
   recentModels: "recentModels", projectPicker: "projectPicker", viewAsk: "viewAsk", viewWork: "viewWork", togglePet: "togglePet",
   activityView: "toggleActivity", searchFiles: "searchFiles", fileTree: "toggleFileTree", reviewTab: "openReview", chatTabsToggle: "chatTabsToggle",
   cycleLayout: "cycleLayout", toggleBrowser: "toggleBrowser", focusMainChat: "focusMainChat", focusTab: "focusTabNumber", fullView: "toggleFullView",
-  previewOpen: "openBrowserTab", copyConversationPath: "copyConversationPath", copyDeepLink: "copyDeepLink", copyWorkingDirectory: "copyWorkingDirectory",
+  previewOpen: "openBrowserTab", commandMenu: "openCommandMenu", terminal: "toggleTerminal", clearTerminal: "clearTerminal", send: "sendMessage",
+  newLine: "startNewLine", restorePrompt: "restorePrompt", nextPrompt: "nextPrompt", stopTurn: "stopRunningTurn", editPrevious: "editPrevious",
+  approve: "approveRequest", decline: "declineRequest", voice: "dictate", environmentAction: "runEnvironmentAction", goToLine: "goToLine",
+  addressBar: "focusAddressBar", previewBack: "previewBack", previewForward: "previewForward", previewReload: "previewReload",
+  previewReloadHard: "previewReloadHard", copyUrl: "copyPreviewAddress", commentMode: "toggleCommentMode", copyConversationPath: "copyConversationPath", copyDeepLink: "copyDeepLink", copyWorkingDirectory: "copyWorkingDirectory",
 };
 
 const GROUP_TEXT: Record<string, DesktopMessage> = { General: "groupGeneral", Chats: "chats", Input: "groupInput", Workspace: "groupWorkspace" };
 
-/** A command's name and group in the command menu. English keeps the keymap's own words. */
+/** An action's id without its number: `goToChat3` is `goToChat`. */
+const actionName = (id: string): string => id.replace(/\d+$/, "");
+
+/** The message that holds an action's sentence in Settings › Keyboard shortcuts: `goToChat3` has `noteGoToChat`. */
+export function noteMessage(id: string): DesktopMessage {
+  const name = actionName(id);
+  return `note${name[0].toUpperCase()}${name.slice(1)}` as DesktopMessage;
+}
+
+/** That sentence in `locale`. English keeps the keymap's own words. */
+export function noteText(action: { id: string; note: string }, locale: AdminLocale | null): string {
+  return !locale || locale === "en" ? action.note : desktopMessages[locale][noteMessage(action.id)] ?? action.note;
+}
+
+/** A command's name and group in the command menu and in Settings › Keyboard shortcuts. English keeps the keymap's own words. */
 export function commandText(action: { id: string; label: string; group: string }, locale: AdminLocale | null): { label: string; group: string } {
   if (!locale || locale === "en") return { label: action.label, group: action.group };
-  const [, name, number] = /^(.*?)(\d*)$/.exec(action.id) ?? ["", action.id, ""];
+  const name = actionName(action.id);
+  const number = action.id.slice(name.length);
   const label = COMMAND_TEXT[name];
   const group = GROUP_TEXT[action.group];
   return {

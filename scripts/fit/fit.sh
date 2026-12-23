@@ -21,8 +21,9 @@ FIT_TABLE='
 "rules": {"nominal_sizes_gb": [16, 24, 32, 36, 48, 64, 96, 128, 192, 256], "below_fraction": 0.85, "tiers": [{"min_gb": 128, "tier": "full"}, {"min_gb": 64, "tier": "entry"}, {"min_gb": 0, "tier": "client"}], "disk_needed_gb": 0},
 "families": [
 {"id": "nvidia-gb10", "match": {"os": "linux", "gpu_pci": "10de:2e12", "gpu_name": "GB10"}, "engine": true},
-{"id": "apple-m5", "match": {"os": "macos", "cpu_brand_re": "^Apple M([5-9]|[1-9][0-9])"}, "engine": true, "min_os": "27.2", "speed": "full"},
-{"id": "apple-silicon", "match": {"os": "macos", "cpu_brand_re": "^Apple M[0-9]"}, "engine": true, "min_os": "27.2", "speed": "slower", "min_memory_gb": 48},
+{"id": "apple-m5", "match": {"os": "macos", "cpu_brand_re": "^Apple M([5-9]|[1-9][0-9])"}, "engine": true, "min_os": "27.2", "speed": "full", "warn_memory_gb": 48},
+{"id": "apple-silicon", "match": {"os": "macos", "cpu_brand_re": "^Apple M[34]"}, "engine": true, "min_os": "27.2", "speed": "slower", "min_memory_gb": 48, "warn_memory_gb": 48},
+{"id": "apple-m1-m2", "match": {"os": "macos", "cpu_brand_re": "^Apple M[12]"}, "engine": false, "reason": "needs_m3"},
 {"id": "amd-gfx1151", "match": {"cpu_brand_re": "Ryzen AI Max\\+? 395"}, "engine": true}
 ],
 "rows": [
@@ -183,6 +184,10 @@ load_table() {
     [ -n "$DISK_NEEDED" ] || DISK_NEEDED=0
 }
 
+# A Mac of a family's warn_memory_gb is a node with this warning; install.sh prints the same words
+# (a test keeps them equal).
+MAC_TIGHT_WARNING="This Mac has 48 GB of memory: the model fits, but there is little room for a long conversation."
+
 # -- the rule -----------------------------------------------------------------------------
 
 nominal_gb() { # bytes -> smallest nominal size that is at least the bytes; one step down under 85 %
@@ -261,7 +266,7 @@ find_row() { # the row for this family and nominal memory; sets ROW
 }
 
 decide() { # sets TIER, REASON, and ROW
-    TIER=client; REASON=; ROW=; SPEED=; MEM_FLOOR=
+    TIER=client; REASON=; ROW=; SPEED=; MEM_FLOOR=; TIGHT=0
     mem_tier=client
     if [ "$MEM_GB" -gt 0 ]; then mem_tier=$(tier_for_gb "$MEM_GB"); fi
     family_of
@@ -274,8 +279,17 @@ decide() { # sets TIER, REASON, and ROW
     fi
     if [ "$(jbool engine "$FAM")" != true ]; then
         REASON=fc.client_chip
-        if [ "$(jstr reason "$FAM")" = chip_generation ]; then REASON=fc.client_chip_generation; fi
+        case "$(jstr reason "$FAM")" in
+            chip_generation) REASON=fc.client_chip_generation ;;
+            needs_m3)        REASON=fc.client_chip_m3 ;; # Apple M1 and M2: the engine does not start there
+        esac
         return 0
+    fi
+    # the size a family takes with the little-room warning (48 GB on a Mac) is an entry node
+    warn_gb=$(jnum warn_memory_gb "$FAM")
+    if [ -n "$warn_gb" ] && [ "$MEM_GB" = "$warn_gb" ]; then
+        mem_tier=entry; MEM_TIER=entry
+        TIGHT=1
     fi
     # a family with a memory floor (older Apple silicon, 48 GB for the full context): a Mac with a
     # known size below it is refused with the floor as the reason, whatever the macOS version; at or
@@ -303,12 +317,11 @@ decide() { # sets TIER, REASON, and ROW
     if [ "$mem_tier" = client ] || [ -z "$mem_tier" ]; then
         REASON=fc.client_memory
         if [ -z "$MEM_BYTES" ]; then REASON=fc.client_memory_unknown; fi
-        # 48 GB is under study (FC1): a plainer sentence, still client only
-        if [ "$MEM_GB" = 48 ]; then REASON=fc.client_memory_48; fi
         return 0
     fi
     TIER=$mem_tier
     REASON=fc.$mem_tier
+    if [ "$TIGHT" = 1 ]; then REASON=fc.entry_48; fi
     find_row
 }
 
@@ -330,7 +343,7 @@ print_json() {
     printf ' "expect": {"read_tps": %s, "write_tps": %s,\n' "$(json_cell "$E_READ")" "$(json_cell "$E_WRITE")"
     printf '            "first_token_2k_s": %s, "conversations": %s},\n' "$(json_cell "$E_FIRST")" "$(json_cell "$E_CONV")"
     if [ "$TIER" != client ] && [ -n "$SPEED" ]; then printf ' "speed": "%s",\n' "$SPEED"; fi
-    if [ -n "$CARVEOUT_WARNING" ]; then printf ' "warning": "%s",\n' "$CARVEOUT_WARNING"; fi
+    if [ -n "$WARNING" ]; then printf ' "warning": "%s",\n' "$WARNING"; fi
     printf ' "next_key": "%s", "disk_short_gb": %s}\n' "$NEXT_KEY" "$DISK_SHORT"
 }
 
@@ -341,7 +354,7 @@ sentence() {
     if [ "$OS" = macos ]; then noun="This Mac"; noun_l="this Mac"; fi
     case "$REASON" in
         fc.full)  echo "$noun runs Ragon as a full node." ;;
-        fc.entry)
+        fc.entry|fc.entry_48)
             if [ "$SPEED" = slower ]; then
                 echo "$noun runs Ragon as an entry node, at the slower speed of this chip, with fewer conversations at once."
             else
@@ -355,14 +368,15 @@ sentence() {
                 echo "$lead; $noun_l can use Ragon as a client of a node."
             fi ;;
         fc.client_memory_unknown) echo "This machine's memory could not be read; for now it can use Ragon as a client of a node." ;;
-        fc.client_memory_48) echo "48 GB is under study; today the model does not fit with room for a conversation. $noun can use Ragon as a client of a node." ;;
         fc.client_os)
             have="its macOS version could not be read"
             if [ -n "$OS_VER" ]; then have="$noun_l has macOS $OS_VER"; fi
             after="After an update it can use Ragon as a client of a node."
             if [ "$MEM_TIER" = full ]; then after="After an update it runs Ragon as a full node."; fi
             if [ "$MEM_TIER" = entry ]; then after="After an update it runs Ragon as an entry node."; fi
+            if [ "$TIGHT" = 1 ]; then after="After an update it runs Ragon as an entry node, with little room for a long conversation."; fi
             echo "The Mac engine needs macOS ${MIN_OS} or later; $have. $after" ;;
+        fc.client_chip_m3) echo "A Mac node needs an Apple M3 or later chip; $noun_l can use Ragon as a client of a node." ;;
         fc.client_chip_generation) echo "Ragon has not yet been checked on this chip generation ($CHIP); for now it can use Ragon as a client of a node." ;;
         *) echo "Ragon's model server does not run on this chip yet; $noun_l can use Ragon as a client of a node." ;;
     esac
@@ -387,7 +401,7 @@ print_text() {
     esac
     printf '  %s\n\n' "$(sentence)"
     if [ "$TIER" != client ] && [ "$SPEED" = slower ]; then
-        printf '  Supported, slower: M5 runs at full speed; older Apple silicon with enough memory is supported but slower (proven on M2 Ultra; other chips expected, not proven).\n\n'
+        printf '  Supported, slower: M5 runs at full speed; M3 and M4 with enough memory are supported, slower (expected, not proven).\n\n'
     fi
     if [ "$TIER" != client ]; then
         date=$(jstr date "$ROW")
@@ -412,7 +426,7 @@ print_text() {
         else printf '    conversations at once: not measured yet\n'; fi
         printf '\n'
     fi
-    if [ -n "$CARVEOUT_WARNING" ]; then printf '  Warning: %s\n' "$CARVEOUT_WARNING"; fi
+    if [ -n "$WARNING" ]; then printf '  Warning: %s\n' "$WARNING"; fi
     case "$TIER" in
         full|entry) printf '  Next: install the node with install.sh --role node (from the latest Ragon release).\n' ;;
         *)            printf '  Next: install the client with install.sh, and use a node on your network.\n' ;;
@@ -454,10 +468,12 @@ if [ "$MEM_GB" = 0 ]; then
 fi
 decide
 
-CARVEOUT_WARNING=
+WARNING=
 if [ "$OS" = linux ] && [ "$(jstr id "$FAM")" = amd-gfx1151 ] && [ "$MEM_GB" -ge 64 ] &&
     awk -v v="$STRIX_VRAM" 'BEGIN { exit !(v ~ /^[0-9]+$/ && v + 0 < 34000000000) }'; then
-    CARVEOUT_WARNING="BIOS GPU carve-out is below 34 GB. Check the UMA Frame Buffer Size before installing the node. The factory Auto setting can reserve too little GPU memory."
+    WARNING="BIOS GPU carve-out is below 34 GB. Check the UMA Frame Buffer Size before installing the node. The factory Auto setting can reserve too little GPU memory."
+elif [ "$REASON" = fc.entry_48 ]; then
+    WARNING=$MAC_TIGHT_WARNING
 fi
 
 CHIP=$CPU

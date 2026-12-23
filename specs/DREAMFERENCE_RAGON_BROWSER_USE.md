@@ -385,6 +385,8 @@ QUIC is off, and WebRTC is limited to proxied routes (`--webrtc-ip-handling-poli
 
 **As built (BU23).** The switches and preferences the server adds, and the separate profile they use, come with `features.browser_airgap_layers` (off by default), on Linux and on macOS. On macOS an administrator can force another profile directory (the policy `UserDataDir`), which Chromium takes over the locked one: the server looks for that policy before it starts the browser and checks afterwards which profile the browser opened. In both cases it refuses the clean browser and names the policy.
 
+With the switches listed above, idle browsers still asked for hosts of their own: Google Chrome 150 for `accounts.google.com` (the list of signed-in accounts), `android.clients.google.com` (registration for push messages) and `safebrowsingohttpgateway.googleapis.com` (the key for looking up visited addresses), Chrome 159 for the first and for that key at `www.gstatic.com`, and Chromium 153 for the first two and `update.googleapis.com` (a component installed on demand). The key is not fetched with `SafeBrowsingHashPrefixRealTimeLookups` disabled. No switch or preference was found that turns the others off, so `--gaia-url`, `--gcm-checkin-url` and `--component-updater=url-source=` point them at port 1 of this computer, which Chromium refuses to connect to (`ERR_UNSAFE_PORT`). Measured on Linux with these three versions, headless and with windows, idle for 150 s: no request leaves. A Google page the agent opens is still requested at its own address.
+
 ### 9.2 `/airgapped on`
 
 - The server asks the one air-gap reader (`ragon airgapped --json`) at browser start and before every navigation, and fails closed: if the reader fails, the state is treated as on.

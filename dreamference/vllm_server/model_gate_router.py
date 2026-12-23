@@ -2407,7 +2407,7 @@ class Dialer:
         Args:
             local: This node's id (its app-server is reached on `socket_path`, with no ticket).
             socket_path: The app-server's socket, or None when there is none.
-            targets: Node id to target (`host`, `port`, `server_name`, `context()`).
+            targets: Node id to target (`server_name`, `open()`).
             ticket_for: A fresh single-use ticket for a node id, None when it cannot be issued.
         """
         self.local = local
@@ -2466,11 +2466,4 @@ class Dialer:
         """The raw stream: the unix socket for this node, TLS under the node's pinned CA otherwise."""
         if node_id == self.local:
             return await self.connect_local()
-        target = self.targets[node_id]
-        return await asyncio.open_connection(
-            target.host,
-            target.port,
-            ssl=target.context(),
-            server_hostname=target.server_name,
-            limit=HEAD_MAX,
-        )
+        return await self.targets[node_id].open(HEAD_MAX)

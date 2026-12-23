@@ -18,6 +18,7 @@ AUTH_PRIMARY: Final[str] = "primary"
 ROLE_SINGLE: Final[str] = "single"
 ROLE_PRIMARY: Final[str] = "primary"
 ROLE_SECONDARY: Final[str] = "secondary"
+MAX_PORT: Final[int] = 65535
 PRIMARY_BROWSE_TIMEOUT_S: Final[int] = 2
 # The settings the advertisement shows (`NodeServiceFile.place`).
 ADVERTISED_SETTINGS: Final[frozenset[str]] = frozenset({"auth", "primary", "cluster_name"})
@@ -373,6 +374,33 @@ class NodeSettings:
 
         path = Path("~/.config/dreamference/config.toml").expanduser()
         return NightShiftSettings.read_table(path, section="features").get("claude_api") is True
+
+    @classmethod
+    def api_services(cls) -> dict[str, dict[str, object]]:
+        """Where this node's own services listen on loopback, for the gate's three API routes.
+
+        Speech to text is the node's own, on its own port. An embedding and a text-to-speech service
+        are the user's: `embeddings_port` and `speech_port` of `[api_services]` in the user-level
+        `config.toml`. A value that is not a port is named on the console of the start and left out.
+        """
+        from dreamference.chat.speech_sidecar import STT_HOST_PORT, STT_MODEL
+        from dreamference.night_shift.night_shift_settings import NightShiftSettings
+
+        path = Path("~/.config/dreamference/config.toml").expanduser()
+        settings = NightShiftSettings.read_table(path, section="api_services")
+        found: dict[str, dict[str, object]] = {
+            "transcriptions": {"port": STT_HOST_PORT, "model": STT_MODEL}
+        }
+        for name in ("embeddings", "speech"):
+            port = settings.get(f"{name}_port")
+            if type(port) is int and 0 < port <= MAX_PORT:
+                found[name] = {"port": port}
+            elif port is not None:
+                sys.stderr.write(
+                    f"warning: [api_services] {name}_port = {str(port)[:40]!r} in {path} is not a "
+                    f"port number (1 to {MAX_PORT}, without quotes); the route stays off\n"
+                )
+        return found
 
     @classmethod
     def openai_api_gaps(cls) -> bool:

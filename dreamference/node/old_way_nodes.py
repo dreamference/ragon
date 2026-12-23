@@ -7,15 +7,22 @@ is the one step that takes it into the cluster; from then on it accepts only the
 
 Each record says which of the two its node is. So a backup of the primary carries it, and on the
 machine it is restored on nothing has to be guessed.
+
+A Mac or Windows node that 0.9.11 paired never learned the primary's id, so it cannot be taken in:
+it has to be added again. Its record notes that as soon as the node says so, for Admin's page.
 """
 
 import json
+import shlex
 import sys
 from typing import Any, Final
 
 from dreamference.node.cluster_tls import ClusterTls
 
 OLD_WAY: Final[str] = "old_way"
+# In the record of a node whose pairing does not name this primary; a new pairing drops it.
+NAMES_NO_PRIMARY: Final[str] = "names_no_primary"
+SSH_PORT: Final[int] = 22
 FOLLOWS: Final[str] = "follows"  # in a node's `info`; an older release leaves it out
 INFO_S: Final[float] = 60.0
 WAITS: Final[str] = "works as before 0.9.12 until it is paired: ragon-admin node upgrade {name}"
@@ -38,6 +45,37 @@ class OldWayNodes:
     def waits(record: dict[str, Any]) -> bool:
         """Whether this paired node still works the old way."""
         return record.get(OLD_WAY) is True
+
+    @staticmethod
+    def add_command(record: dict[str, Any]) -> str | None:
+        """The command that adds this node again, when pairing it from here can only fail.
+
+        Args:
+            record: The pairing record of a node that still works the old way.
+
+        Returns:
+            str | None: The command for the primary; None for a node that may be paired.
+        """
+        if record.get(NAMES_NO_PRIMARY) is not True:
+            return None
+        # A record keeps an address only when it was given by hand; any other may have moved since.
+        fixed = record.get("address") if record.get("address_fixed") else None
+        words = ["ragon-admin", "node", "add", str(fixed or record["name"])]
+        if record.get("user"):
+            words += ["--user", str(record["user"])]
+        if record.get("ssh_port", SSH_PORT) != SSH_PORT:
+            words += ["--ssh-port", str(record["ssh_port"])]
+        return shlex.join(words)
+
+    @classmethod
+    def look(cls, record: dict[str, Any], timeout: float) -> None:
+        """Asks such a node whether its pairing names this primary, and notes the answer.
+
+        Args:
+            record: Its pairing record.
+            timeout: Seconds after which a node that says nothing counts as offline.
+        """
+        cls._not_ready(record, timeout)
 
     @classmethod
     def names(cls) -> list[str]:
@@ -81,6 +119,18 @@ class OldWayNodes:
             NodePairing._save({**record, OLD_WAY: waits})
 
     @classmethod
+    def _note_id(cls, node_id: str, *, missing: bool) -> None:
+        """Writes into the record of now whether the node's pairing lacks the primary's id."""
+        from dreamference.node.node_pairing import NodePairing
+
+        with NodePairing.node_lock(node_id):
+            if not NodePairing.is_member(node_id):
+                return
+            record = json.loads(NodePairing.record_path(node_id).read_text())
+            if cls.waits(record) and (record.get(NAMES_NO_PRIMARY) is True) != missing:
+                NodePairing._save({**record, NAMES_NO_PRIMARY: missing})
+
+    @classmethod
     def pair(cls, name: str) -> int:
         """`ragon-admin node upgrade <name>`: takes one such node into the cluster.
 
@@ -118,13 +168,13 @@ class OldWayNodes:
         sys.stdout.write(NOW_A_NODE.format(name=record["name"]))
         return int(bool(warning))
 
-    @staticmethod
-    def _not_ready(record: dict[str, Any]) -> str:
+    @classmethod
+    def _not_ready(cls, record: dict[str, Any], timeout: float = INFO_S) -> str:
         """Asks the node whether it can take part; returns why it cannot, or an empty string."""
         from dreamference.node.node_identity import NodeIdentity
         from dreamference.node.node_pairing import INFO_OPERATION, NodePairing
 
-        answer = NodePairing.run(record, INFO_OPERATION, timeout=INFO_S)
+        answer = NodePairing.run(record, INFO_OPERATION, timeout=timeout)
         try:
             info = json.loads(answer.stdout) if answer.returncode == 0 else None
         except (TypeError, ValueError):
@@ -133,6 +183,7 @@ class OldWayNodes:
             return "it does not answer"
         if FOLLOWS not in info:
             return "it runs an older Ragon; update it first"
+        cls._note_id(str(record["node"]), missing=info[FOLLOWS] == "")
         if info[FOLLOWS] == "":
             return NO_ID.format(name=record["name"])
         if info[FOLLOWS] != (own := NodeIdentity.read()):

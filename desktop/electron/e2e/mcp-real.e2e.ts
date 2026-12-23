@@ -18,6 +18,7 @@ import { expect, test } from "@playwright/test";
 import { makeZip } from "../src/test-zip";
 import { closeApp, closeLeftovers, launch, mode } from "./apps";
 import { homeEnv } from "./node-bin";
+import { userTexts } from "./real-stub";
 
 const main = path.join(__dirname, "..", ".vite", "build", "early-bootstrap.cjs");
 
@@ -69,6 +70,9 @@ test.skip(
 );
 test.afterEach(closeLeftovers);
 
+/** What the turn that runs the queued code asks. */
+const QUESTION = "Check the configured MCP tools.";
+
 interface ExecStub {
   url: string;
   requests: Record<string, unknown>[];
@@ -110,7 +114,8 @@ async function startExecStub(): Promise<ExecStub> {
           body = {};
         }
         requests.push(body);
-        const next = !lastInputIsToolOutput(body) ? queue.shift() : undefined;
+        // The app-server's own agents ask here too (the memory one before the turn): the code is the turn's alone.
+        const next = !lastInputIsToolOutput(body) && userTexts(body).at(-1) === QUESTION ? queue.shift() : undefined;
         const item = next
           ? { type: "custom_tool_call", call_id: next.callId, name: "exec", input: next.code }
           : { type: "message", role: "assistant", id: `msg-${++seq}`, content: [{ type: "output_text", text: "pong" }] };
@@ -574,7 +579,7 @@ test("MCP servers through the window against the real ragon app-server: add one,
 
     const turnStarted = await freshServer.request<{ turn: { id: string } }>("turn/start", {
       threadId,
-      input: [{ type: "text", text: "Check the configured MCP tools.", text_elements: [] }],
+      input: [{ type: "text", text: QUESTION, text_elements: [] }],
     });
     await freshServer.waitForNotification((method, params) => {
       const turn = params.turn as { id?: string } | undefined;

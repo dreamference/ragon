@@ -10,6 +10,8 @@ import io
 import json
 import re
 import shlex
+import shutil
+import subprocess
 import sys
 import tarfile
 from pathlib import Path
@@ -429,7 +431,69 @@ def test_a_mac_below_the_smallest_recipe_starts_with_the_launchers_warning(
     assert "❌" not in result.stdout and "Nothing was installed" not in result.stdout
 
 
-@pytest.mark.parametrize("gb", [36, 48, 64, 128, 256])
+def installer_constant(name):
+    text = INSTALL_SH.read_text(encoding="utf-8")
+    found = re.search(rf'^{name}="?(.*?)"?(?:\s+#.*)?$', text, re.MULTILINE)
+    assert found, f"install.sh has no {name}"
+    return found.group(1)
+
+
+@pytest.mark.parametrize("chip", ["Apple M3 Max", "Apple M4 Pro", "Apple M5 Pro"])
+def test_a_48_gb_mac_is_admitted_with_the_fit_checks_warning(tmp_path, release_server, chip):
+    result = dry_run(tmp_path, release_server, FAKE_CHIP=chip, FAKE_MEM_GB="48")
+    assert result.returncode == 0, result.stdout + result.stderr
+    warning = (
+        "This Mac has 48 GB of memory: the model fits, but there is little room for a long "
+        "conversation."
+    )
+    assert f"⚠️  memory: 48 GB. {warning}" in result.stdout
+    assert "✅ memory" not in result.stdout and "❌" not in result.stdout
+    guide = (REPO_ROOT / "docs/nodes/mac.md").read_text(encoding="utf-8")
+    assert "the model fits, but there is little room for a long conversation" in guide
+
+
+CHIPS = ("M1", "M2 Ultra", "M3", "M3 Ultra", "M4", "M4 Pro", "M5", "M5 Max")
+
+
+@pytest.mark.parametrize("chip", CHIPS)
+@pytest.mark.parametrize("gb", [48, 64, 96, 128, 192])
+def test_the_fit_check_and_the_installer_give_one_answer(tmp_path, release_server, chip, gb):
+    """The same Mac is a node, or a client, for both; with the same reason or the same warning."""
+    result = dry_run(tmp_path, release_server, FAKE_CHIP=f"Apple {chip}", FAKE_MEM_GB=str(gb))
+    fit = fit_check(tmp_path, f"Apple {chip}", gb)
+    assert (result.returncode == 0) == (fit["tier"] != "client"), (result.stdout, fit)
+    warned = re.search(r"⚠️  memory: \d+ GB\. (.*)", result.stdout)
+    assert (warned.group(1) if warned else None) == fit.get("warning")
+    if fit["tier"] == "client":
+        assert "needs an Apple M3 or later chip" in result.stdout
+        assert fit["reason_key"] == "fc.client_chip_m3"
+
+
+@pytest.mark.parametrize("chip", ["M1", "M2", "M3", "M4 Pro"])
+@pytest.mark.parametrize("gb", [16, 24, 32, 36])
+def test_below_48_gb_an_older_mac_is_a_client_for_both(tmp_path, release_server, chip, gb):
+    result = dry_run(tmp_path, release_server, FAKE_CHIP=f"Apple {chip}", FAKE_MEM_GB=str(gb))
+    assert result.returncode == 1
+    assert fit_check(tmp_path, f"Apple {chip}", gb)["tier"] == "client"
+
+
+def fit_check(tmp_path, chip, gb):
+    """The fit check's JSON answer, from its own embedded table, for a Mac of this chip and size."""
+    facts = tmp_path / "fit"
+    shutil.copytree(REPO_ROOT / "tests/fixtures/fit/m5max-128-macos26", facts)
+    (facts / "cpu_brand").write_text(f"{chip}\n", encoding="utf-8")
+    (facts / "memsize").write_text(f"{gb * 1073741824}\n", encoding="utf-8")
+    done = subprocess.run(
+        ["sh", str(REPO_ROOT / "scripts/fit/fit.sh"), "--json"],
+        capture_output=True,
+        text=True,
+        env={"PATH": "/usr/bin:/bin", "RAGON_FIT_FIXTURES": str(facts), "HOME": str(tmp_path)},
+        check=True,
+    )
+    return json.loads(done.stdout)
+
+
+@pytest.mark.parametrize("gb", [36, 64, 128, 256])
 def test_a_mac_of_36_gb_and_more_is_not_warned(tmp_path, release_server, gb):
     result = dry_run(tmp_path, release_server, FAKE_MEM_GB=str(gb))
     assert result.returncode == 0, result.stdout + result.stderr
@@ -642,6 +706,12 @@ def test_the_constants_equal_the_recipes_the_fit_table_and_the_registry():
     family = next(f for f in table["families"] if f["id"] == "apple-silicon")
     assert family["min_os"] == value("MAC_MIN_MACOS")
     assert family["min_memory_gb"] == int(value("MAC_SLOWER_MIN_GB"))
+    # the size that is admitted with the little-room warning, and its words, are the fit check's
+    for apple in (f for f in table["families"] if f["match"].get("os") == "macos" and f["engine"]):
+        assert apple["warn_memory_gb"] == int(value("MAC_TIGHT_GB")), apple["id"]
+    assert installer_constant("MAC_TIGHT_WARNING") == re.search(
+        r'^MAC_TIGHT_WARNING="(.*)"$', fit, re.MULTILINE
+    ).group(1)
 
     from dreamference.hardware import model_matrix_registry as registry
 

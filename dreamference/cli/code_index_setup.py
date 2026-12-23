@@ -32,6 +32,7 @@ import zipfile
 from pathlib import Path
 from typing import Final, NamedTuple
 
+from dreamference.link_or_copy import is_link, link_or_copy
 from dreamference.runner.codex_branded_builder import INSTALL_DIR
 
 # The pinned tools and the npm lockfile: package data, shipped in the wheel (setup.py).
@@ -351,12 +352,12 @@ class CodeIndexSetup:
                 staging = f"{link}.new"
                 if os.path.lexists(staging):
                     Path(staging).unlink()
-                Path(staging).symlink_to(found[name])
+                link_or_copy(Path(staging), Path(found[name]))
                 if not hasattr(os, "getuid") and os.path.lexists(link):
                     Path(link).unlink()
                 Path(staging).replace(link)
                 print(f"✅ Recorded {name}: {found[name]}")
-            elif Path(link).is_symlink():
+            elif is_link(Path(link)):
                 Path(link).unlink()
 
     @classmethod
@@ -404,7 +405,7 @@ class CodeIndexSetup:
         staging = f"{link}.new"
         if os.path.lexists(staging):
             Path(staging).unlink()
-        Path(staging).symlink_to(node)
+        link_or_copy(Path(staging), Path(node))
         if not hasattr(os, "getuid") and os.path.lexists(link):
             Path(link).unlink()
         Path(staging).replace(link)

@@ -249,6 +249,15 @@ describe("git on a checkout the agent wrote the config of", () => {
     expect(git.SAFE_CONFIG).toContain("gpg.ssh.defaultKeyCommand=");
   });
 
+  it("removes them by any spelling on Windows, whose names have no case, and keeps its Path", () => {
+    const base = { Path: "C:\\Git\\cmd", git_config_count: "1", Git_Config_Key_0: "core.pager", git_config_value_0: "x", Git_Config_Global: "C:\\x", git_external_diff: "x" };
+    const env = git.gitEnv(base, "win32");
+    expect(Object.keys(env).filter((name) => /^git_(config|external)/i.test(name))).toEqual([]);
+    expect(env.Path).toBe("C:\\Git\\cmd");
+    // Elsewhere these are other variables, which git does not read.
+    expect(git.gitEnv(base, "linux")).toMatchObject(base);
+  });
+
   it("parses porcelain v2 headers, renames and conflicts, and handles diff/apply/discard/PR URL edge cases", async () => {
     const raw = [
       "# branch.oid (initial)",

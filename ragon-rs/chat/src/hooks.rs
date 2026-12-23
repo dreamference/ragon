@@ -38,6 +38,9 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
 use tokio_rustls::TlsAcceptor;
 
+#[cfg(windows)]
+mod windows;
+
 /// The default port on the node's loopback; the tunnel's second `-R` forwards to it.
 pub const DEFAULT_PORT: u16 = 3110;
 /// The one path prefix; the secret follows it.
@@ -91,7 +94,7 @@ impl std::fmt::Debug for HooksConfig {
 }
 
 impl HooksConfig {
-    /// A config with an explicit secret (tests; the loader checks the file's mode).
+    /// A config with an explicit secret (tests; the loader checks the file's permissions).
     pub fn new(port: u16, cert: PathBuf, key: PathBuf, secret: &str) -> Option<Self> {
         valid_secret(secret).then(|| Self { port, cert, key, secret: secret.to_string(), media_origin: None })
     }
@@ -117,7 +120,14 @@ impl HooksConfig {
         if !cert.is_file() || !key.is_file() {
             return None;
         }
-        let secret = read_file(&dir.join(SECRET_FILE), SECRET_LEN + 2, true)?;
+        let secret_path = dir.join(SECRET_FILE);
+        let secret = read_regular(&secret_path, SECRET_LEN + 2, true)
+            .map_err(|err| {
+                if cfg!(windows) {
+                    eprintln!("Remote hooks: {err}");
+                }
+            })
+            .ok()?;
         let mut config = Self::new(port, cert, key, std::str::from_utf8(&secret).ok()?.trim())?;
         config.media_origin = settings.get("name").and_then(serde_json::Value::as_str)
             .filter(|host| valid_media_host(host)).map(|host| format!("https://{host}"));
@@ -138,6 +148,17 @@ pub(crate) fn read_file(path: &Path, limit: usize, private: bool) -> Option<Vec<
 }
 
 pub(crate) fn read_regular(path: &Path, limit: usize, private: bool) -> io::Result<Vec<u8>> {
+    let result = read_regular_file(path, limit, private);
+    #[cfg(windows)]
+    if private {
+        return result.map_err(|err| {
+            io::Error::new(err.kind(), format!("invalid private file {}: {err}", path.display()))
+        });
+    }
+    result
+}
+
+fn read_regular_file(path: &Path, limit: usize, private: bool) -> io::Result<Vec<u8>> {
     use std::io::Read;
     let mut options = fs::OpenOptions::new();
     options.read(true);
@@ -153,7 +174,11 @@ pub(crate) fn read_regular(path: &Path, limit: usize, private: bool) -> io::Resu
         use std::os::unix::fs::PermissionsExt;
         if meta.permissions().mode() & 0o077 != 0 { return Err(io::Error::other("invalid private file")); }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    if private {
+        windows::check_private(&file)?;
+    }
+    #[cfg(not(any(unix, windows)))]
     let _ = private;
     if !meta.is_file() || meta.len() > limit as u64 { return Err(io::Error::other("invalid private file")); }
     let mut bytes = Vec::new();
@@ -505,6 +530,34 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|window| window == needle)
 }
 
+#[cfg(all(test, windows))]
+pub(crate) fn set_test_secret_acl(path: &Path) {
+    use std::process::Command;
+
+    let user = Command::new("whoami.exe")
+        .args(["/user", "/fo", "csv", "/nh"])
+        .output()
+        .unwrap();
+    assert!(user.status.success(), "could not get fixture owner SID");
+    let csv = String::from_utf8_lossy(&user.stdout);
+    let sid = csv.trim().rsplit_once(',').unwrap().1.trim_matches('"');
+    assert!(sid.starts_with("S-1-"), "expected a fixture owner SID");
+    let status = Command::new("icacls.exe")
+        .arg(path)
+        .args([
+            "/inheritance:r",
+            "/grant:r",
+            &format!("*{sid}:(F)"),
+            "*S-1-5-18:(F)",
+            "*S-1-5-32-544:(F)",
+            "/Q",
+        ])
+        .output()
+        .unwrap()
+        .status;
+    assert!(status.success(), "could not make the fixture ACL private");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -514,6 +567,44 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_listener_rejects_a_secret_other_accounts_can_read_or_write() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = folder(home.path());
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(SETTINGS_FILE), br#"{"enabled":true,"port":3110}"#).unwrap();
+        fs::write(dir.join(CERT_FILE), []).unwrap();
+        fs::write(dir.join(KEY_FILE), []).unwrap();
+        let secret = dir.join(SECRET_FILE);
+        fs::write(&secret, "a".repeat(SECRET_LEN)).unwrap();
+
+        set_test_secret_acl(&secret);
+        assert!(HooksConfig::load(home.path()).is_some(), "private ACL permits startup");
+
+        for (grant, right) in [
+            ("*S-1-5-32-545:(R)", "read"),
+            ("*S-1-5-32-545:(W)", "write"),
+        ] {
+            let status = std::process::Command::new("icacls.exe")
+                .arg(&secret)
+                .args(["/grant:r", grant, "/Q"])
+                .output()
+                .unwrap()
+                .status;
+            assert!(
+                status.success(),
+                "could not grant the local Users group {right} access"
+            );
+            assert!(
+                HooksConfig::load(home.path()).is_none(),
+                "a secret the local Users group can {right} must prevent startup"
+            );
+            let err = read_regular(&secret, SECRET_LEN + 2, true).unwrap_err();
+            assert!(err.to_string().contains(SECRET_FILE), "{err}");
+        }
     }
 
     #[test]

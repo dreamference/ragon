@@ -994,7 +994,8 @@ def _night_systemd_check_run_kv(
     if opt in ("-v", "--volume"):
         return _night_systemd_allowed_volume(lease, val)
     fixed_values = {
-        "--cap-add": ("SYS_ADMIN",),
+        # NET_ADMIN: the network is always `none`, so it can only make interfaces inside.
+        "--cap-add": ("SYS_ADMIN", "NET_ADMIN"),
         "--security-opt": ("apparmor=unconfined", "no-new-privileges"),
     }
     return val in fixed_values[opt] if opt in fixed_values else bool(val)
@@ -3211,3 +3212,15 @@ def ask_docker(request, monkeypatch):
     fake = FakeDocker()
     monkeypatch.setattr(stage_a, "_docker", fake)
     return fake
+
+
+@pytest.fixture
+def no_symlinks(monkeypatch) -> None:
+    """A Windows account without the privilege to create symbolic links (WinError 1314)."""
+
+    def refused(source, link, *_args, **_kwargs):
+        error = OSError(22, "A required privilege is not held by the client", str(source))
+        error.winerror = 1314
+        raise error
+
+    monkeypatch.setattr(os, "symlink", refused)

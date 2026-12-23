@@ -279,6 +279,24 @@ describe("a node that an older release paired", () => {
     expect((button(text.pairNode("kappa")) as HTMLButtonElement).disabled).toBe(true);
   });
 
+  it("is added again, not paired, when its pairing does not name the primary", async () => {
+    const command = "ragon-admin node add kappa --user ana";
+    const nodes = answer().nodes.map(each =>
+      each.name === "kappa" ? { ...each, reason: "no-primary-id", detail: "In English.", addCommand: command } : each);
+    const { transport, run } = primary(everything, { read: async () => ({ ...answer(), nodes }) });
+    await open(transport);
+    expect(host.querySelectorAll("[data-admin-control='nodes.pair']")).toHaveLength(0);
+    expect(row("kappa").querySelector("[data-node-state]")?.textContent).toBe(text.states["old-way"] + text.oldWayAgain);
+    expect(row("kappa").querySelectorAll("button")).toHaveLength(1);
+    await click(button(text.addAgainNode("kappa")));
+    const dialog = host.querySelector("dialog")!;
+    expect(dialog.querySelector("output")?.textContent).toBe(command);
+    expect(dialog.textContent).toContain(text.addAgainHow("kappa", "alpha"));
+    await click(dialog.querySelector("[data-admin-control='nodes.add-again-close']")!);
+    expect(host.querySelector("dialog")).toBeNull();
+    expect(run).not.toHaveBeenCalled();
+  });
+
   it("says that nothing was done when the primary refuses", async () => {
     const { transport, run } = primary();
     run.mockResolvedValueOnce({ summary: "no", ok: false });

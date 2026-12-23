@@ -1442,8 +1442,11 @@ def test_a_hold_on_the_primary_leaves_the_nodes_to_a_claude_client(messages):
 def test_a_messages_request_needs_no_running_engine_on_the_primary(messages):
     front, *_ = messages
     assert answered_by(front) in "ab"
+    probe = {"prompt": "only here"}  # no node is asked for tokens: this machine's engine answers
+    assert front.post(probe, path="/tokenize").startswith(b"HTTP/1.1 200 ")
+    assert probe in [json.loads(body) for body in front.engine.bodies]
     front.engine.stop()
-    front.until(lambda: b"HTTP/1.1 502" in front.post({"input": 1}, path="/v1/embeddings")[:12])
+    front.until(lambda: front.post(probe, path="/tokenize").startswith(b"HTTP/1.1 502 "))
     time.sleep(5.5)  # what the gate knows of its engine's models is that old at most
     assert answered_by(front) in "ab"
 

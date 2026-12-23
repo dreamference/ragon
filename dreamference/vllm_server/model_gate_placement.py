@@ -34,6 +34,7 @@ import contextlib
 import errno
 import hashlib
 import hmac
+import ipaddress
 import json
 import os
 import re
@@ -41,7 +42,6 @@ import secrets
 import socket
 import ssl
 import stat
-import sys
 import tempfile
 import threading
 import time
@@ -87,11 +87,13 @@ BODY_LIMIT: Final[int] = 4096
 ANSWER_LIMIT: Final[int] = 64 * 1024
 TABLE_LIMIT: Final[int] = 4096
 DEFAULT_CAPACITY: Final[int] = 12
+# Above any real session count, and small enough that a load is always a finite float.
+MAX_COUNT: Final[int] = (1 << 31) - 1
 # The `placement.json` Admin writes to make a rule apply on a box that had none: it names no
 # capacity and, while it has no peers, sets no session limit.
 GENERATED_KEY: Final[str] = "generated_by"
 GENERATED_BY: Final[str] = "admin-rules"
-UNCAPPED: Final[int] = sys.maxsize
+UNCAPPED: Final[int] = MAX_COUNT
 TICKET_KEY_LABEL: Final[bytes] = b"ragon-session-ticket"
 CALL_KEY_LABEL: Final[bytes] = b"ragon-node-call"
 PRIMARY: Final[str] = "primary"
@@ -128,6 +130,22 @@ STAMP_DIGITS: Final[int] = 14
 STAMP_PER_S: Final[int] = 1000
 SEEN_PER_CALLER: Final[int] = 1024
 NODE_NAME: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,63}")
+IPV6_SOCKADDR_LEN: Final[int] = 4
+ZONE_MARK: Final[str] = "%"
+OVERLAY_RANGE: Final[ipaddress.IPv4Network] = ipaddress.IPv4Network("100.64.0.0/10")
+
+
+def is_local_address(text: str) -> bool:
+    """True for a loopback, private, link-local or overlay address (an IPv6 zone is ignored)."""
+    try:
+        ip = ipaddress.ip_address(text.split(ZONE_MARK, 1)[0])
+    except ValueError:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    if isinstance(ip, ipaddress.IPv4Address) and ip in OVERLAY_RANGE:
+        return True
+    return ip.is_loopback or ip.is_private or ip.is_link_local
 
 
 def derive(key: bytes, label: bytes) -> bytes:
@@ -151,6 +169,47 @@ class Target:
         context.check_hostname = True
         context.verify_mode = ssl.CERT_REQUIRED
         return context
+
+    async def addresses(self) -> list[str]:
+        """The node's addresses as its host resolves now; OSError when any is not local.
+
+        Nodes are dialled on the local network or the overlay only. The check is on the resolved
+        address and the caller dials that address, so a second lookup cannot change the answer.
+        """
+        found = await asyncio.get_running_loop().getaddrinfo(
+            self.host, self.port, type=socket.SOCK_STREAM
+        )
+        addresses: list[str] = []
+        for entry in found:
+            sockaddr: tuple[Any, ...] = entry[4]
+            address = str(sockaddr[0])
+            if not is_local_address(address):
+                raise OSError(f"node {self.node_id} is not on the local network or the overlay")
+            scope = sockaddr[3] if len(sockaddr) == IPV6_SOCKADDR_LEN else 0
+            if scope and ZONE_MARK not in address:
+                address = f"{address}{ZONE_MARK}{scope}"
+            if address not in addresses:
+                addresses.append(address)
+        return addresses
+
+    async def connect(self, **options: Any) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:  # noqa: ANN401
+        """The first of the node's local addresses that accepts (`asyncio.open_connection` options).
+
+        A TLS failure ends the dial: the node was reached and is not the one trusted here.
+        """
+        failure = OSError(f"node {self.node_id} has no address")
+        for address in await self.addresses():
+            try:
+                return await asyncio.open_connection(address, self.port, **options)
+            except ssl.SSLError:
+                raise
+            except OSError as error:
+                failure = error
+        raise failure
+
+    async def open(self, limit: int) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+        """A TLS stream to the node, its certificate and name verified under its pinned CA."""
+        return await self.connect(ssl=self.context(), server_hostname=self.server_name, limit=limit)
 
 
 @dataclass
@@ -417,10 +476,12 @@ class GatePlacement:
 
     @classmethod
     def models_of(cls, value: Any) -> list[str] | None:  # noqa: ANN401
-        """A model list from the file; None (all) when absent or not a list of text."""
+        """A model list: None (all) when absent, empty (none) when it is not a list of text."""
+        if value is None:
+            return None
         if isinstance(value, list) and all(isinstance(item, str) for item in value):
             return list(value)
-        return None
+        return []
 
     def config(self) -> Config | None:
         """The parsed file, re-read when it changes; None when there is none or it is unusable.
@@ -605,7 +666,7 @@ class GatePlacement:
             router is None
             or not isinstance(capacity, int)
             or isinstance(capacity, bool)
-            or capacity < 1
+            or not 1 <= capacity <= MAX_COUNT
         ):
             return None
         config = Config(
@@ -723,7 +784,7 @@ class GatePlacement:
                 return None
         if not isinstance(capacity, int) or not isinstance(sessions, int):
             return None
-        if capacity < 1 or sessions < 0:
+        if not 1 <= capacity <= MAX_COUNT or not 0 <= sessions <= MAX_COUNT:
             return None
         # An older node sends none of these fields: it admits, with its memory unknown and its
         # model counted as up (its own `admitting` already covers a model that is down).
@@ -996,9 +1057,7 @@ class GatePlacement:
 
         context = target.context()
         try:
-            reader, writer = await asyncio.wait_for(
-                asyncio.open_connection(target.host, target.port), CALL_TIMEOUT_S
-            )
+            reader, writer = await asyncio.wait_for(target.connect(), CALL_TIMEOUT_S)
         except OSError as error:
             if not isinstance(error, (TimeoutError, socket.gaierror)) and error.errno not in (
                 errno.ECONNREFUSED,

@@ -38,7 +38,8 @@
 # refusal ends "Nothing was installed.": Apple silicon (M5: full speed; M3 and M4
 # with at least 48 GB: supported, slower, expected, not proven; less memory is refused; M1 and M2
 # are refused), macOS 27.2 or later (the engine's release floor), memory by the Metal
-# recipes (36 GB and more as they are, less with the recipes' warning and the install going on), the
+# recipes (36 GB and more as they are, 48 GB with the fit check's little-room warning, less than
+# 36 GB with the recipes' warning; the install goes on), the
 # Command Line Tools. FileVault, Remote Login, the GPU working-set cap, the power source and
 # cable or Wi-Fi are reported. Then, with one sudo named up front: the engine tarball (checked
 # against SHA256SUMS) unpacked root-owned under /usr/local/lib/ragon, the hidden role account
@@ -358,6 +359,8 @@ MAC_MODES="standard older slower slower-fp8"
 MAC_OLDER_LABEL="Older-Mac mode: this Mac is older Apple silicon, so conversations are limited to 64K tokens of context"
 MAC_SLOWER_LABEL="$MAC_OLDER_LABEL, and it serves one conversation at a time (a second one waits for the first)"
 MAC_MIN_MACOS=27.2      # the engine release's floor (the fit table's min_os)
+MAC_TIGHT_GB=48         # a Mac of this size starts with the fit check's little-room warning (its warn_memory_gb)
+MAC_TIGHT_WARNING="This Mac has 48 GB of memory: the model fits, but there is little room for a long conversation."
 MAC_SMALL_BELOW_GB=36   # below this the Mac starts with the warning (recipes: small_memory_below_gb)
 MAC_SMALL_WARNING="This Mac has less memory than the model is sized for (36 GB). It starts, but expect one short conversation at a time and refused requests while other apps use memory."
 # The model's pins: the same snapshot the GB10's server start downloads (the hardware registry; a
@@ -498,7 +501,7 @@ MAC_MODE=standard
 refuse_mac() { MAC_REFUSALS="$MAC_REFUSALS$1
 "; say "  ❌ $1"; }
 mac_node_checks() {
-    local value major gb cap filevault batt iface wifi_dev chip
+    local value major gb cap filevault batt iface wifi_dev chip too_old=0
     say "🔎 Checking this Mac (nothing is changed) ..."
 
     chip="$(probe sysctl -n machdep.cpu.brand_string)"
@@ -509,6 +512,7 @@ mac_node_checks() {
             "Apple M"[0-9]*)
                 value="${chip#Apple M}"; value="${value%%[!0-9]*}"
                 if [ "$value" -lt "$MAC_MIN_CHIP" ]; then
+                    too_old=1
                     refuse_mac "$chip: a Mac node needs an Apple M3 or later chip; this Mac can use Ragon as a client of a node"
                 elif [ "$value" -ge "$MAC_FULL_SPEED_CHIP" ]; then say "  ✅ $chip (full speed)"
                 else MAC_SLOWER=1; say "  ✅ $chip (supported, slower: $MAC_SUPPORT_NOTE)"; fi ;;
@@ -536,14 +540,16 @@ mac_node_checks() {
     case "$value" in ''|*[!0-9]*) value=0 ;; esac
     gb=$((value / 1073741824))
     MAC_MEM_GB="$gb"
-    # The launcher's rule (ragon-rs/src/metal_recipe.rs): from MAC_SMALL_BELOW_GB up no warning, below
-    # it the same warning and the install goes on; only a size the Mac does not report is refused.
+    # The launcher's rule (ragon-rs/src/metal_recipe.rs): below MAC_SMALL_BELOW_GB its warning, and the
+    # install goes on; only a size the Mac does not report is refused. MAC_TIGHT_GB: the fit check's warning.
     if [ "$gb" -le 0 ]; then
         refuse_mac "memory: the size is unknown (sysctl hw.memsize gave no number)"
     elif [ "$MAC_SLOWER" = 1 ] && [ "$gb" -lt "$MAC_SLOWER_MIN_GB" ]; then
         refuse_mac "memory: $gb GB is not enough for this chip: older Apple silicon needs at least $MAC_SLOWER_MIN_GB GB for the full context ($MAC_SUPPORT_NOTE)"
     elif [ "$gb" -lt "$MAC_SMALL_BELOW_GB" ]; then
         say "  ⚠️  memory: $gb GB. $MAC_SMALL_WARNING"
+    elif [ "$gb" -eq "$MAC_TIGHT_GB" ] && [ "$too_old" = 0 ]; then
+        say "  ⚠️  memory: $gb GB. $MAC_TIGHT_WARNING"
     else
         say "  ✅ memory: $gb GB"
     fi

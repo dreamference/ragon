@@ -587,6 +587,24 @@ def test_the_release_build_tests_every_ragon_rs_package() -> None:
     assert listed == {d.name for d in manifests if names[d] in leaves}
 
 
+def test_programs_with_their_own_lockfile_run_their_whole_suite_and_stop_a_release() -> None:
+    """`ragon-web-rs`, `ragon-docs-rs`, `ragon-code-rs`: every target of each, not only `--lib`."""
+    job = yaml.safe_load((WORKFLOWS / "release-build.yml").read_text(encoding="utf-8"))["jobs"][
+        "ragon"
+    ]
+    programs = {path.parent.name for path in ROOT.glob("*/Cargo.toml")} - {"ragon-rs"}
+    whole = {
+        step["working-directory"]
+        for step in job["steps"]
+        if step.get("working-directory") in programs
+        and step["run"].splitlines()[-1] == "~/.cargo/bin/cargo test --release --locked"
+        and "if" not in step
+        and "continue-on-error" not in step
+    }
+    assert "continue-on-error" not in job
+    assert whole == programs, f"no blocking step runs the whole suite of {programs - whole}"
+
+
 def test_the_e2e_step_leaves_no_spec_a_reason_to_skip_but_the_gate_fixtures() -> None:
     """The e2e step feeds the look and theme specs.
 

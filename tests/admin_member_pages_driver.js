@@ -135,6 +135,8 @@ const flows = {
   const browser = await chromium.launch();
   page = await (await browser.newContext({ locale: "en-US" })).newPage();
   page.setDefaultTimeout(30000);
+  // A fresh home shows the welcome page, sometimes only after the first click: dismissed as a user would.
+  await page.addLocatorHandler(page.locator('.welcome-page button:has-text("Not now")'), (later) => later.click());
   page.on("response", async (reply) => {
     if (!reply.url().includes("/admin")) return;
     const text = await reply.text().catch(() => "");

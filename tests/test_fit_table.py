@@ -8,6 +8,7 @@ import importlib.util
 import json
 import re
 import shutil
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -105,6 +106,17 @@ def test_a_row_whose_tier_disagrees_with_its_memory_is_caught(copy_root: Path) -
         _row(table, "apple-m5", 64, "macos")["tier"] = "full"
 
     assert any("disagrees with the rule" in e for e in _edit(copy_root, change))
+
+
+def test_a_48_gb_mac_row_is_an_entry_node_and_nothing_else(copy_root: Path) -> None:
+    """The size a Mac family takes with the little-room warning is a node (spec §3.1)."""
+
+    def add(tier: str) -> Callable[[dict[str, Any]], None]:
+        row = {"family": "apple-m5", "memory_gb": 48, "os": "macos", "tier": tier}
+        return lambda table: table["rows"].append(row)
+
+    assert _edit(copy_root, add("entry")) == []
+    assert any("disagrees with the rule ('entry')" in e for e in _edit(copy_root, add("client")))
 
 
 def test_an_unknown_cell_is_absent_not_empty(copy_root: Path) -> None:

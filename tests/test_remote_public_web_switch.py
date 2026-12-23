@@ -3,6 +3,7 @@
 import socket
 import stat
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -61,6 +62,8 @@ class Node:
 
     def open(self) -> None:
         """The page as `enable` leaves it."""
+        if sys.platform == "win32":
+            pytest.skip("only a node that runs Linux or macOS serves the page")
         self.settings.write(NAME, staging=True)
         assert PublicWebTunnel.install(BOX)
         self.listening = True

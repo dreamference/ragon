@@ -2086,5 +2086,10 @@
   "admin.nodes.tableText.secretsLeft": "{node} was removed, but the cluster's secrets are still on it. Switch it on and connect it, so that the primary can delete them.",
   "admin.nodes.tableText.failed": "The nodes could not be read. Rows shown are from the last answer. Refresh to try again.",
   "admin.nodes.tableText.undrainNode": "Undrain {node}",
-  "admin.shell.catalogueText.actions.node.upgrade": "Pair a node of an older release"
+  "admin.shell.catalogueText.actions.node.upgrade": "Pair a node of an older release",
+  "admin.nodes.tableText.oldWayAgain": "Its old pairing does not name this primary: add the node again to take it into the cluster.",
+  "admin.nodes.tableText.addAgain": "Add again",
+  "admin.nodes.tableText.addAgainNode": "Add {node} again",
+  "admin.nodes.tableText.addAgainHow": "Run this command in a terminal on {primary}. It asks for the password of the account on {node}.",
+  "admin.nodes.tableText.addAgainCommand": "Command"
 }

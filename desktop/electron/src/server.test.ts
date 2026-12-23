@@ -40,6 +40,60 @@ describe("the app-server's process", () => {
     }
   });
 
+  /** The path variables the child process gets when the app runs on `platform` with only `pathVars` set. */
+  async function childPaths(platform: NodeJS.Platform, pathVars: Record<string, string>): Promise<{ resources: string; paths: Record<string, string> }> {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-server-path-"));
+    const resources = path.join(dir, "resources");
+    fs.mkdirSync(resources);
+    const savedPaths = Object.entries(process.env).filter(([name]) => /^path$/i.test(name));
+    const clear = () => Object.keys(process.env).filter((name) => /^path$/i.test(name)).forEach((name) => delete process.env[name]);
+    const realPlatform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    const source = `
+const paths = Object.fromEntries(Object.entries(process.env).filter(([name]) => /^path$/i.test(name)));
+console.log(JSON.stringify({ jsonrpc: "2.0", method: "paths", params: paths }));
+setTimeout(() => {}, 3000);
+`;
+    const standIn = nodeScript(dir, "ragon", source);
+    // By Node's own place, not `env node`: the child's PATH is what this looks at.
+    if (process.platform !== "win32") fs.writeFileSync(standIn, `#!${process.execPath}\n${source}`);
+    process.env.CODEX_HOME = path.join(dir, "home");
+    process.env.RAGON_BIN = standIn;
+    let paths: Record<string, string> | null = null;
+    const server = new AppServer(resources, {
+      deliver: (message) => {
+        const payload = message.payload as { method?: string; params?: Record<string, string> } | null;
+        if (message.channel === "work://message" && payload?.method === "paths") paths = payload.params ?? {};
+      },
+      busyChanged: () => {},
+    });
+    try {
+      clear();
+      Object.assign(process.env, pathVars);
+      Object.defineProperty(process, "platform", { ...realPlatform, value: platform });
+      server.start();
+      for (let i = 0; i < 250 && !paths; i++) await new Promise((resolve) => setTimeout(resolve, 20));
+      if (!paths) throw new Error("the stand-in did not answer");
+      return { resources, paths };
+    } finally {
+      Object.defineProperty(process, "platform", realPlatform);
+      clear();
+      for (const [name, value] of savedPaths) process.env[name] = value;
+      server.stop();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  it("keeps the user's whole path on Windows, where the variable is named Path", async () => {
+    const user = "C:\\Windows\\System32;C:\\Program Files\\Git\\cmd";
+    const { resources, paths } = await childPaths("win32", { Path: user });
+    expect(Object.values(paths)).toEqual([`${resources};${user}`]);
+  });
+
+  it.skipIf(process.platform === "win32")("leaves a variable named Path alone off Windows", async () => {
+    const { resources, paths } = await childPaths("linux", { Path: "/not/it", PATH: "/usr/bin:/bin" });
+    expect(paths).toEqual({ Path: "/not/it", PATH: `${resources}:/usr/bin:/bin` });
+  });
+
   it.skipIf(process.platform === "win32")("delivers trailing stderr and protocol lines flushed after exit", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-server-post-exit-it's "));
     process.env.CODEX_HOME = path.join(dir, "home");

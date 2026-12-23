@@ -118,6 +118,8 @@ CONTAINER_TELEMETRY_DIR: Final[str] = "/ragon-telemetry"
 CLAUDE_SOURCES: Final[tuple[Path, ...]] = tuple(
     Path(__file__).with_name(name)
     for name in (
+        "model_gate_api_error.py",
+        "model_gate_api_services.py",
         "model_gate_claude.py",
         "model_gate_claude_access.py",
         "model_gate_claude_betas.py",
@@ -867,7 +869,8 @@ class ModelGate:
             `follows` (the id of the primary a node of a cluster is paired with, else None), and
             `secondary` (a primary is pinned), which the gate's credential check reads,
             `follows_name` (that primary's name, on a node that accepts only it), and
-            `claude_api` and `openai_api_gaps` (two switches); `/ragon/v1/info` serves none of the last four.
+            `claude_api` and `openai_api_gaps` (two switches) and `api_services` (where the node's
+            own services listen); `/ragon/v1/info` serves none of the last five.
             On a node that is not paired `unpaired` is the text the gate refuses requests with.
         """
         from dreamference import __version__
@@ -902,7 +905,11 @@ class ModelGate:
             **({UNPAIRED: unpaired} if unpaired else {}),
             # What a refused client reads; a browse of the network, so only where it is needed.
             **({"follows_name": NodeSettings.primary_name()} if NodePrimaryOnly.on() else {}),
-            **({"claude_api": True} if NodeSettings.claude_api() else {}),
+            **(
+                {"claude_api": True, "api_services": NodeSettings.api_services()}
+                if NodeSettings.claude_api()
+                else {}
+            ),
             **({"openai_api_gaps": True} if NodeSettings.openai_api_gaps() else {}),
         }
 

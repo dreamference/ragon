@@ -28,7 +28,10 @@ const BACKGROUND_OFF_SWITCHES: &[&str] = &[
     // Chromium also uses this switch to skip Safe Browsing list updates.
     "--disable-background-networking",
     "--disable-component-update",
-    "--disable-features=AimEnabled,AutofillServerCommunication,NetworkTimeServiceQuerying,MediaRouter,Translate,OptimizationHints,DialMediaRouteProvider,InterestFeedContentSuggestions,CertificateTransparencyComponentUpdater,DnsOverHttps,AsyncDns",
+    // Chromium 153 still installs a component on demand at its start. Port 1 is an address that
+    // Chromium itself refuses to connect to; it stands for "nowhere" here and below.
+    "--component-updater=url-source=http://127.0.0.1:1/",
+    "--disable-features=AimEnabled,AutofillServerCommunication,NetworkTimeServiceQuerying,MediaRouter,Translate,OptimizationHints,DialMediaRouteProvider,InterestFeedContentSuggestions,CertificateTransparencyComponentUpdater,DnsOverHttps,AsyncDns,SafeBrowsingHashPrefixRealTimeLookups",
     "--blink-settings=dnsPrefetchingEnabled=false",
     // Even a later managed preference refresh cannot fetch a translation script.
     "--translate-script-url=about:blank",
@@ -41,6 +44,10 @@ const BACKGROUND_OFF_SWITCHES: &[&str] = &[
     "--safebrowsing-disable-auto-update",
     "--no-pings",
     "--disable-sync",
+    // With `--disable-sync` and sign-in off Chromium still asks for the list of signed-in accounts
+    // and registers for push messages. A page of Google's keeps its own address.
+    "--gaia-url=http://127.0.0.1:1/",
+    "--gcm-checkin-url=http://127.0.0.1:1/",
     "--disable-quic",
     // Both spellings: the browser reads the first, content_shell and Electron the second.
     "--webrtc-ip-handling-policy=disable_non_proxied_udp",
@@ -1175,7 +1182,8 @@ IFS= read -r -d '' request <&3
             let mut expected = vec![
                 "--disable-background-networking",
                 "--disable-component-update",
-                "--disable-features=AimEnabled,AutofillServerCommunication,NetworkTimeServiceQuerying,MediaRouter,Translate,OptimizationHints,DialMediaRouteProvider,InterestFeedContentSuggestions,CertificateTransparencyComponentUpdater,DnsOverHttps,AsyncDns",
+                "--component-updater=url-source=http://127.0.0.1:1/",
+                "--disable-features=AimEnabled,AutofillServerCommunication,NetworkTimeServiceQuerying,MediaRouter,Translate,OptimizationHints,DialMediaRouteProvider,InterestFeedContentSuggestions,CertificateTransparencyComponentUpdater,DnsOverHttps,AsyncDns,SafeBrowsingHashPrefixRealTimeLookups",
                 "--blink-settings=dnsPrefetchingEnabled=false",
                 "--translate-script-url=about:blank",
                 "--metrics-recording-only",
@@ -1186,6 +1194,8 @@ IFS= read -r -d '' request <&3
                 "--safebrowsing-disable-auto-update",
                 "--no-pings",
                 "--disable-sync",
+                "--gaia-url=http://127.0.0.1:1/",
+                "--gcm-checkin-url=http://127.0.0.1:1/",
                 "--disable-quic",
                 "--webrtc-ip-handling-policy=disable_non_proxied_udp",
                 "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
