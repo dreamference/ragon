@@ -388,6 +388,23 @@ impl Server {
         (self.served_account()? == identity.user_id).then_some(identity)
     }
 
+    /// The `Authorization` value this node sends to its own primary for the account it serves
+    /// (the gate refuses a cloud create with none): the sign-in handed to the app-server, else the
+    /// home's recorded one, each only while the accounts service confirms it as a person's session
+    /// of that account. Never anything a request carries. None when the node holds no such token.
+    pub(crate) async fn primary_credential(&self) -> Option<HeaderValue> {
+        let held = [self.login.access_token(), crate::app_session::recorded_sign_in(&self.config.codex_home).map(|(_, token)| token)];
+        for token in held.into_iter().flatten() {
+            if self.verify_served(&token).await.is_some_and(|identity| identity.key_name.is_none())
+                && let Ok(mut value) = HeaderValue::from_str(&format!("Bearer {token}"))
+            {
+                value.set_sensitive(true);
+                return Some(value);
+            }
+        }
+        None
+    }
+
     /// A home with no account takes the first sign-in handed over from a caller this machine
     /// already trusts (its own session or a paired device's cookie): `served-account.json` names it
     /// from then on. Before this, any account's token opened a home that named none.
@@ -1170,9 +1187,13 @@ async fn bridge_js() -> Response {
     (StatusCode::OK, [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], assets::BRIDGE_JS).into_response()
 }
 
-/// The phone page's checks, run in the handler as well as in `guard`: the credential on every
+/// The phone page's checks, run in the handler as well as in `guard`: the page's own switch, off
+/// by default, before anything is served or a primary is asked; then the credential on every
 /// route, the internet route only when switched on, a watch device never changing anything.
 fn phone_check(server: &Server, path: &str, headers: &HeaderMap, from_public: bool, changes: bool) -> Result<crate::phone::Route, Response> {
+    if !crate::phone::page_on(&server.config.state_dir) {
+        return Err(StatusCode::NOT_FOUND.into_response());
+    }
     let route = if from_public {
         crate::phone::Route::Internet
     } else {
@@ -1213,14 +1234,15 @@ async fn phone_route(State(server): State<Arc<Server>>, headers: HeaderMap, from
 }
 
 /// A cloud task from the phone: the primary's create call (`/backend-api/wham/tasks`, §7.5),
-/// made on loopback with the page's own fields only; the page's credential is not passed on.
+/// made on loopback with the page's own fields only and the node's own credential for the account it
+/// serves; the page's credential is not passed on.
 async fn phone_cloud_task(State(server): State<Arc<Server>>, headers: HeaderMap, from_public: Option<axum::Extension<crate::public::FromPublic>>, body: axum::body::Body) -> Response {
     if let Err(refused) = phone_check(&server, "/api/phone/cloud-task", &headers, from_public.is_some(), true) {
         return refused;
     }
     let fail = |status: StatusCode, why: &str| json_response(status, json!({ "error": why }));
-    let Some(authority) = crate::phone::primary_address(&server.config.state_dir) else {
-        return fail(StatusCode::SERVICE_UNAVAILABLE, "No primary is set for cloud tasks on this node.");
+    let Some(authority) = crate::phone::cloud_primary(&server.config.state_dir, server.config.accounts_url.as_deref()) else {
+        return fail(StatusCode::SERVICE_UNAVAILABLE, "The gate for cloud tasks is not on this machine. Check the phone-primary file and RAGON_ACCOUNTS_URL.");
     };
     let Ok(body) = axum::body::to_bytes(body, crate::phone::PROMPT_MAX + 1024).await else {
         return fail(StatusCode::PAYLOAD_TOO_LARGE, "Too large.");
@@ -1232,7 +1254,10 @@ async fn phone_cloud_task(State(server): State<Arc<Server>>, headers: HeaderMap,
         Ok(payload) => payload,
         Err(why) => return fail(StatusCode::BAD_REQUEST, why),
     };
-    match crate::phone::post_to_primary(&authority, &payload).await {
+    let Some(credential) = server.primary_credential().await else {
+        return fail(StatusCode::SERVICE_UNAVAILABLE, "This node is not signed in for cloud tasks. Run `ragon login` on it.");
+    };
+    match crate::phone::post_to_primary(&authority, credential, &payload).await {
         Ok((status, answer)) => json_response(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY), answer),
         Err(why) => fail(StatusCode::BAD_GATEWAY, &why),
     }
@@ -2585,6 +2610,7 @@ mod tests {
     async fn phone_route_uses_the_public_front_marker() {
         let dir = tempfile::tempdir().unwrap();
         let server = Server::new(Config::for_test(dir.path(), dir.path().join("home"), 3100)).unwrap();
+        std::fs::write(server.config.state_dir.join(crate::phone::PAGE_MARKER), "").unwrap();
         let mut headers = HeaderMap::new();
         let owner = format!("{}={}", auth::SESSION_COOKIE, server.new_session_with(false));
         headers.insert(header::COOKIE, HeaderValue::from_str(&owner).unwrap());
@@ -2608,6 +2634,7 @@ mod tests {
     async fn phone_routes_require_a_browser_credential() {
         let dir = tempfile::tempdir().unwrap();
         let server = Server::new(Config::for_test(dir.path(), dir.path().join("home"), 3100)).unwrap();
+        std::fs::write(server.config.state_dir.join(crate::phone::PAGE_MARKER), "").unwrap();
         let bridge = format!("{}={}", auth::SESSION_COOKIE, server.new_session_with(true));
         let mut headers = HeaderMap::new();
         headers.insert(header::COOKIE, HeaderValue::from_str(&bridge).unwrap());
