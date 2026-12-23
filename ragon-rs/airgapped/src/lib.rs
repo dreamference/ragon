@@ -806,7 +806,7 @@ fn file_tier(result: std::io::Result<String>) -> Option<FileRead> {
 pub const AUTOMATION_CONFIG_LIMIT: usize = 256 * 1024;
 
 /// Reads one tier without blocking on a pipe or device. A link is followed, as every other reader
-/// of these files does.
+/// of these files does, but a link to nothing is an unreadable tier here.
 #[cfg(feature = "automation-reader")]
 fn read_automation_file(path: &Path) -> Option<FileRead> {
     use std::io::{Error, Read};
@@ -823,7 +823,15 @@ fn read_automation_file(path: &Path) -> Option<FileRead> {
             use std::os::windows::fs::OpenOptionsExt;
             options.security_qos_flags(0); // SECURITY_ANONYMOUS
         }
-        let file = options.open(path)?;
+        let file = options.open(path).map_err(|err| {
+            // A link to nothing, here or on the way here, is not a tier that is absent.
+            let dangling = |part: &Path| part.is_symlink() && !part.exists();
+            if err.kind() == std::io::ErrorKind::NotFound && path.ancestors().any(dangling) {
+                Error::other("automation configuration is a dangling link")
+            } else {
+                err
+            }
+        })?;
         let metadata = file.metadata()?;
         if !metadata.is_file() {
             return Err(Error::other(
