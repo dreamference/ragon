@@ -1210,6 +1210,7 @@
 /tests/test_build_wsl_distribution.py          @dreamference/release
 /tests/test_install_wsl_ps1.py                @dreamference/release
 /tests/test_windows_qa_gates.py               @dreamference/release
+/tests/test_box_proofs.py                     @dreamference/quality
 /desktop/ui/src/admin/pages/energy/dailySort.test.tsx @dreamference/desktop
 /tests/test_model_gate_cloud_task_store_edges.py    @dreamference/quality
 /tests/test_accounts_key_rollover_through_secondary.py  @dreamference/nodes @dreamference/security
