@@ -1065,6 +1065,10 @@
 /tests/test_voice_sidecar_source_matches_descriptor.py @dreamference/quality
 /tests/data/sidecar_conformance/README.md       @dreamference/quality
 
+/dreamference/remote/remote_public_record.py @dreamference/nodes @dreamference/security
+/dreamference/remote/remote_public_route_record.py @dreamference/nodes @dreamference/security
+/dreamference/remote/remote_public_setup.py @dreamference/nodes @dreamference/security
+/tests/test_remote_public_setup.py @dreamference/nodes @dreamference/security
 /dreamference/remote/remote_public_web_admin.py @dreamference/nodes @dreamference/security
 /dreamference/remote/remote_public_web_notice.py @dreamference/nodes @dreamference/security
 /dreamference/remote/remote_public_web_settings.py @dreamference/nodes @dreamference/security
