@@ -545,16 +545,22 @@ pub(super) async fn pre_admit(
             {
                 Ok((_, mut upstream)) => {
                     let cookie = upstream.as_object_mut().and_then(|set| set.remove("browser_cookie"));
+                    let session = upstream.get("access_token").and_then(Value::as_str).and_then(crate::app_session::session_of);
                     let mut response = no_store(answer(StatusCode::OK, credential_set(&upstream)));
-                    if let Some(cookie) = cookie.as_ref().and_then(Value::as_str)
-                        && cookie.len() == 43 && cookie.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
-                    {
+                    if let Some(cookie) = cookie.as_ref().and_then(Value::as_str).filter(|cookie| server::browser_cookie_shaped(cookie)) {
+                        // Without its number the cookie could not be told from another sign-in's.
+                        let Some(session) = session.filter(|session| *session > 0) else {
+                            return accounts_unavailable("The accounts service named no session.");
+                        };
                         let secure = server.secure_cookie(&head.headers, &head.extensions);
-                        let value = format!("{}={cookie}; HttpOnly; SameSite=Strict; Path=/; Max-Age={}{secure}", server::BROWSER_DEVICE_COOKIE, server::DEVICE_COOKIE_MAX_AGE);
+                        let value = format!("{}={cookie}; HttpOnly; SameSite=Strict; Path=/; Max-Age={}{secure}", server::browser_cookie_name(session), server::DEVICE_COOKIE_MAX_AGE);
                         if let Ok(value) = HeaderValue::from_str(&value) {
-                            server.browser_replaced(&head.headers);
                             response.headers_mut().insert(header::SET_COOKIE, value);
                         }
+                        // The sign-in this browser has now stays until the page has stored the new one; the
+                        // ones before it opened nothing any more.
+                        let before = server::browser_cookies(&head.headers).into_iter().skip(1).map(|(of, _)| of);
+                        server::delete_browser_cookies(&mut response, before);
                     }
                     response
                 }
@@ -642,6 +648,9 @@ pub(super) async fn pre_admit(
             response
         }
         "signOut" => {
+            if let Some(response) = server::end_overtaken(server, &head.headers).await {
+                return response;
+            }
             // Whatever the accounts service answers, this session's Ask conversation ends here.
             end_ask_conversations(server, &head.headers, false).await;
             if head.uri.query().is_some() {
@@ -651,20 +660,21 @@ pub(super) async fn pre_admit(
                     "Unexpected query string.",
                 );
             }
-            if let Some(response) = server::browser_logout(server, &head.headers).await {
+            if let Some(response) = server::browser_logout(server, &head.headers, None).await {
                 return response;
             }
-            if !server.sign_out(&head.headers).await {
-                return err(
+            match server.sign_out(&head.headers).await {
+                Ok(true) => no_store(answer(
+                    StatusCode::OK,
+                    json!({ "state": "signed_out", "ok": true, "newer": server::newer_browsers(&head.headers) }),
+                )),
+                Ok(false) => err(
                     StatusCode::UNAUTHORIZED,
                     "invalid_token",
                     "Invalid access token.",
-                );
+                ),
+                Err(reason) => accounts_unavailable(&reason),
             }
-            no_store(answer(
-                StatusCode::OK,
-                json!({ "state": "signed_out", "ok": true }),
-            ))
         }
         "approveDevice" => {
             let Some(token) = web_login::bearer(header_str(&head.headers, header::AUTHORIZATION))

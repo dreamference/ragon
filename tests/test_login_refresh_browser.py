@@ -191,8 +191,6 @@ def test_the_side_by_side_cases_catch_each_part_undone(fault):
             "async function exclusive(run) {", "async function exclusive(run) {\n    return run();"
         )
         assert broken != device
-        out = run_page(1, 0, beside="signOut", write=1, deviceJs=broken)
-        assert out["stored"]["refresh_token"] == "rt2", "the sign-out was undone"
         out = run_page(1, 0, beside="signIn", write=1, refresh_status=401, deviceJs=broken)
         assert out["stored"] is None, "the new sign-in was erased"
         return
@@ -202,7 +200,7 @@ def test_the_side_by_side_cases_catch_each_part_undone(fault):
             "if (renewed) tabs.add(set);",
         ),
         "a grant replaces the sign-in, not its text": (
-            "now.session !== replaced.session || now.account !== replaced.account",
+            "browserGrant ? !tabs.replaces(then, parts) : stored() !== ours",
             "stored() !== ours",
         ),
     }[fault]

@@ -408,6 +408,7 @@
     var grant = { grant_type: "password", username: $("username").value, password: $("password").value };
     // An invited or reset account must choose its new password in the same request (AUTH 5.4).
     if (!$("new-password-row").hidden) grant.new_password = $("new-password").value;
+    var then = tabs.submitted();
     fetch(V1 + "/account/token", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -428,37 +429,39 @@
         return null;
       }
       return exclusive(function () {
+        // Another tab signed in, or a sign-out was clicked, after this was sent: that one stands.
+        if (!tabs.replaces(then, ["account"])) return false;
         localStorage.setItem(TOKEN, r.data.access_token);
         if (r.data.refresh_token) localStorage.setItem(REFRESH, r.data.refresh_token);
         else localStorage.removeItem(REFRESH);
+        return true;
+      }).then(function (written) {
+        return written ? null : tabs.discard(r.data).catch(function () {});
       }).then(refresh);
     }).catch(function (e) { say(e.message, true); });
   });
 
   $("signout").addEventListener("click", function () {
-    var was = tabs.held();
-    if (tabs.active()) {
-      fetch(V1 + "/access/session", { method: "DELETE", headers: bearer(localStorage.getItem(TOKEN)) }).then(function (response) {
-        // 401: an earlier try ended it at the service already.
-        if (!response.ok && response.status !== 401) throw new Error(t("access.js.requestFailedPlain", "Request failed."));
-        return forget([was.session, was.account]).then(function () { location.replace("/"); });
-      }).catch(function (error) { say(error.message, true); });
-      return;
-    }
-    var refresh_token = localStorage.getItem(REFRESH);
-    var done = function () {
-      return forget([was.account]).then(function () { location.reload(); });
-    };
-    if (!refresh_token) return done().catch(function (error) { say(error.message, true); });
-    fetch(V1 + "/account:sign-out", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ token: refresh_token })
-    }).then(function (response) {
-      // A refusal or an unreachable service did not end the session: say so, keep the page signed in.
-      if (!response.ok) throw new Error(t("access.js.requestFailedPlain", "Request failed."));
-      return done();
-    }).catch(function (error) { say(error.message, true); });
+    var was = tabs.held(), refresh_token = localStorage.getItem(REFRESH), device = tabs.active();
+    var session = null;
+    try { session = JSON.parse(localStorage.getItem("ragon.session")); } catch (e) { /* none */ }
+    // The node first: it may hold this sign-in, and says when it does not.
+    var hands = session && (device || was.account === was.session);
+    tabs.signOut(hands ? was.session : was.account, function () {
+      return (hands ? tabs.leave(session) : Promise.resolve()).then(function () {
+        if (device || !refresh_token) return null;
+        return fetch(V1 + "/account:sign-out", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ token: refresh_token })
+        }).then(function (response) {
+          // A refusal or an unreachable service did not end the session: say so, keep the page signed in.
+          if (!response.ok) throw new Error();
+        });
+      });
+    }).then(function () { return forget([was.account]); }).then(function () {
+      if (device) location.replace("/"); else location.reload();
+    }).catch(function (error) { say(error.message || t("access.js.requestFailedPlain", "Request failed."), true); });
   });
 
   $("revoke-all").addEventListener("click", function () {
