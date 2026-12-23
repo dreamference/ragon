@@ -11,6 +11,7 @@ from pathlib import Path
 from types import ModuleType
 
 import pytest
+from site_browser import site_browser
 
 ROOT = Path(__file__).resolve().parent.parent
 WEBSITE = ROOT / "website"
@@ -255,10 +256,10 @@ def test_demo_slot_has_no_iframe_video_or_hosted_demo(tmp_path: Path) -> None:
 
 def test_demo_workspace_in_headless_browser(tmp_path: Path) -> None:
     """Exercise the rendered section with a real mouse, keyboard and touch, in an isolated profile."""
-    chrome = shutil.which("google-chrome") or shutil.which("chromium")
+    chrome = site_browser()
     node = shutil.which("node")
-    if not chrome or not node:
-        pytest.skip("the browser integration test needs Chrome and Node")
+    if not node:
+        pytest.skip("the browser integration test needs Node")
     section = _demo_section(_built_next_page(tmp_path))
     # Exercise the actual built styles and section with just its script: no other
     # page interactions, browser extensions or live services run in this fixture.
@@ -286,10 +287,10 @@ def test_demo_workspace_in_headless_browser(tmp_path: Path) -> None:
 @pytest.mark.parametrize("check", ["pictures", "live-controls"])
 def test_product_picture_rules_and_live_controls(tmp_path: Path, check: str) -> None:
     """Check all built preview pages and walk the additional product controls in Chromium."""
-    chrome = shutil.which("google-chrome") or shutil.which("chromium")
+    chrome = site_browser()
     node = shutil.which("node")
-    if not chrome or not node:
-        pytest.skip("the browser integration test needs Chrome and Node")
+    if not node:
+        pytest.skip("the browser integration test needs Node")
     page = _built_next_page(tmp_path)
     # Use the built bundles through file URLs so a test never needs a listening server.
     for path in ("/next/next.js", "/next/next.css"):
