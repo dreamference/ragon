@@ -929,6 +929,9 @@ impl Tab {
         self.shared.trace(|traces| {
             if let Some(turn) = traces.begin(&vetted, Duration::from_secs_f64(waited / 1000.0), parent) {
                 vetted["trace"] = json!({ "traceparent": turn.header() });
+                if let Some(may_leave) = self.may_leave(&vetted) {
+                    traces.exportable_while(may_leave);
+                }
             }
         });
         upstream_tx.send(UpstreamMessage::Text(vetted.to_string().into())).map_err(|err| {
@@ -938,6 +941,22 @@ impl Tab {
             }
             format!("could not reach the agent's server: {err}")
         })
+    }
+
+    /// Whether the records of the turn `request` starts may leave the machine, asked for each of them:
+    /// `None` unless export is on, this tab knows where the thread works and it is not air-gapped.
+    fn may_leave(&self, request: &Value) -> Option<impl Fn() -> bool + Send + use<>> {
+        let config = self.server.config.codex_home.join("config.toml");
+        let export = move || ragon_log::telemetry::export_enabled_in(&config);
+        if !export() {
+            return None;
+        }
+        let thread = request.pointer("/params/threadId")?.as_str()?;
+        let place = self.shared.places.lock().unwrap_or_else(|p| p.into_inner()).get(thread).cloned()?;
+        let asked = request.pointer("/params/cwd").and_then(Value::as_str).map(PathBuf::from);
+        let folders: Vec<&std::path::Path> = std::iter::once(place.as_path()).chain(asked.as_deref()).collect();
+        let open = ragon_airgapped::Open::now(&[thread], &folders)?;
+        Some(move || export() && open.still())
     }
 
     /// Closes this tab's connection; the server itself goes on for other tabs and other clients.

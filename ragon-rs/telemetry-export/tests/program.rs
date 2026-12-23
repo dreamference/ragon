@@ -142,6 +142,13 @@ impl Drop for Running {
     }
 }
 
+/// A record made now, as a producer writes it.
+fn event() -> String {
+    let operation = Operation::registered("web", "web.turn").unwrap();
+    let record = Record::event(operation, Severity::Info, now_ns());
+    record.exportable(true).to_json()
+}
+
 fn error(out: &Output) -> String {
     assert!(!out.status.success());
     String::from_utf8_lossy(&out.stderr).trim().to_string()
@@ -305,8 +312,7 @@ fn proxies_and_sdk_variables_change_nothing() {
     command.env("OTEL_EXPORTER_OTLP_INSECURE", "true");
     let mut run = Running::of(&mut command);
     assert_eq!(run.says(), "ready");
-    let operation = Operation::registered("web", "web.turn").unwrap();
-    let line = Record::event(operation, Severity::Info, now_ns()).to_json();
+    let line = event();
     let stdin = run.child.stdin.as_mut().unwrap();
     // Twice: the first line after `ready` may still be thrown away.
     for _ in 0..2 {
