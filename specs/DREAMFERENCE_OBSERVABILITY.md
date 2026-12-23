@@ -88,6 +88,12 @@ O-B may emit only the following pairs. The issue column identifies the consumer.
 | `engine`, `sglang` | `engine.request` | #179 |
 | `launcher` | `telemetry.write` | #173 |
 
+On the desktop, `desktop.send` lasts from the page's send to the end of the turn and
+`desktop.ipc`, its child, from the main process to the app-server's answer. Both are records of
+the main process: the page gives only how long it held the turn. The `trace` field of the app-server
+protocol's `turn/start` names `desktop.ipc`, and `app-server.turn` is its child. A message queued
+behind a running turn or steering one from the desktop starts no trace yet.
+
 Phone browser submits use `web.submit`. The same gate operations apply on primary and
 secondary nodes. O-B7 exercises these registered pairs across platforms.
 

@@ -44,6 +44,8 @@ export interface Started {
   started: boolean;
   /** The folder Ask threads' scratch folders live in (`$CODEX_HOME/ask`), when the host knows it. */
   ask_root?: string | null;
+  /** The host traces turns on this machine (`[features] telemetry`): it is told how long the page held one. */
+  telemetry?: boolean;
 }
 
 /**
@@ -256,8 +258,12 @@ export function listenRemoteSession(listener: (event: RemoteSessionEvent) => voi
 export const adminMessage = (message: { type: string }) =>
   send<{ status: number; body: unknown; retryAfter?: number }>(message);
 
+/** Whether the host said it traces turns; until then, and while it does not, no message says how long it was held. */
+let tracing = false;
+
 export const bridgeTransport: Transport = {
-  send: (message: object) => send<void>({ type: "work/send", message }),
+  send: (message: object, waitedMs?: number) =>
+    send<void>({ type: "work/send", message, ...(tracing && (message as { method?: unknown }).method === "turn/start" ? { waited_ms: waitedMs } : {}) }),
 };
 
 export const sshProject = {
@@ -276,7 +282,11 @@ export const sshProject = {
   },
 };
 
-export const startServer = () => send<Started>({ type: "work/start" });
+export const startServer = async (): Promise<Started> => {
+  const started = await send<Started>({ type: "work/start" });
+  tracing = started?.telemetry === true;
+  return started;
+};
 export const stopServer = () => send<void>({ type: "work/stop" });
 export const workTarget = () => send<LinkTarget | null>({ type: "work/target" });
 export const advisorStatus = (cwd: string | null, thread: string | null) => send<AdvisorStatus>({ type: "work/advisor-status", cwd, thread });
