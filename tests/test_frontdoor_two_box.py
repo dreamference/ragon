@@ -353,6 +353,8 @@ class NoCluster:
     ],
 )
 def test_only_a_missing_feature_with_an_issue_fails_as_expected(monkeypatch, name, raised, result):
+    monkeypatch.setattr(suite, "OPEN_ISSUES", {"queue-position": 1112})
+
     def scenario(_):
         if raised:
             raise raised
@@ -434,7 +436,10 @@ def places(*positions):
         ([(200, {})], "fail"),
     ],
 )
-def test_only_a_position_that_moves_counts_and_only_a_missing_route_is_expected(answers, result):
+def test_only_a_position_that_moves_counts_and_only_a_missing_route_is_expected(
+    monkeypatch, answers, result
+):
+    monkeypatch.setattr(suite, "OPEN_ISSUES", {"queue-position": 1112})
     assert suite.run_scenario(Told(*answers), "queue-position")["result"] == result
 
 
@@ -494,7 +499,8 @@ class Late(Told):
 
 
 @pytest.mark.parametrize("name", ["queue-when-all-seats-are-taken", "user-cap"])
-def test_late_headers_alone_do_not_show_that_a_request_waited(name):
+def test_late_headers_alone_do_not_show_that_a_request_waited(monkeypatch, name):
+    monkeypatch.setattr(suite, "OPEN_ISSUES", {name: 1112})
     row = suite.run_scenario(Late(), name)
     assert (row["result"], row.get("issue")) == ("expected-fail", 1112), row
 
