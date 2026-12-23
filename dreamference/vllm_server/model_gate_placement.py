@@ -42,6 +42,7 @@ import secrets
 import socket
 import ssl
 import stat
+import sys
 import tempfile
 import threading
 import time
@@ -89,6 +90,11 @@ BODY_LIMIT: Final[int] = 4096
 ANSWER_LIMIT: Final[int] = 64 * 1024
 TABLE_LIMIT: Final[int] = 4096
 DEFAULT_CAPACITY: Final[int] = 12
+# The `placement.json` Admin writes to make a rule apply on a box that had none: it names no
+# capacity and, while it has no peers, sets no session limit.
+GENERATED_KEY: Final[str] = "generated_by"
+GENERATED_BY: Final[str] = "admin-rules"
+UNCAPPED: Final[int] = sys.maxsize
 TICKET_KEY_LABEL: Final[bytes] = b"ragon-session-ticket"
 CALL_KEY_LABEL: Final[bytes] = b"ragon-node-call"
 PRIMARY: Final[str] = "primary"
@@ -633,7 +639,8 @@ class GatePlacement:
     def parse(cls, data: dict[str, Any]) -> Config | None:
         """A `Config` from the file's object; None when it is unusable (then nothing is placed)."""
         node_id, role = data.get("node_id"), data.get("role")
-        capacity = data.get("capacity", DEFAULT_CAPACITY)
+        alone = data.get(GENERATED_KEY) == GENERATED_BY and not data.get("peers")
+        capacity = data.get("capacity", UNCAPPED if alone else DEFAULT_CAPACITY)
         if not isinstance(node_id, str) or not NODE_NAME.fullmatch(node_id):
             return None
         if role not in (PRIMARY, SECONDARY):

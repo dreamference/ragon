@@ -209,7 +209,6 @@ def test_clearing_a_restriction_leaves_no_session_limit(home: Path, cleared: str
     if cleared == "reservedUser":
         closing = {"node": NODE, "accepts": True, "reservedUser": "bob"}
     assert admin("placement.set", closing)["ok"] is True
-    assert gate(home).config().capacity == 12
     if cleared == "fleet":
         from dreamference.admin.cluster_index_actions import AdminClusterIndexActions
 
@@ -217,6 +216,45 @@ def test_clearing_a_restriction_leaves_no_session_limit(home: Path, cleared: str
     else:
         assert admin("placement.set", {"node": NODE, "accepts": True})["ok"] is True
     assert gate(home).config() is None and gate(home).unusable is False
+
+
+@pytest.mark.parametrize("rule", ["group", "user"])
+def test_a_restriction_on_a_single_box_brings_no_session_limit(
+    home: Path, monkeypatch: pytest.MonkeyPatch, rule: str
+) -> None:
+    user, group = (None, "lab") if rule == "group" else ("alice", None)
+    GateSettings().set_rule(NODE, True, user, group, NODE)
+    service = ModelGateService(("127.0.0.1", 0), ("127.0.0.1", 1), str(home / GATE_DIR_REL))
+    service.placement.note_group("alice", "lab")
+
+    async def thirteen() -> list[str]:
+        kinds = []
+        for _ in range(13):
+            # A first attach each time: no last node carries it past a full box.
+            service.placement.last_table().clear()
+            decision = await service.decide_placement(service.placement.config(), "alice", [])
+            kinds.append(decision.kind)
+            service.count_session(decision.target, 1)
+        return kinds
+
+    assert asyncio.run(thirteen()) == [gate_placement.LOCAL] * 13
+
+
+def test_an_owners_capacity_stays_under_a_restriction(home: Path) -> None:
+    topology(home)
+    assert admin("placement.set", {"node": NODE, "accepts": False})["ok"] is True
+    assert gate(home).config().capacity == 12
+
+
+@pytest.mark.parametrize(("payload", "kept"), [({"userCap": None}, None), ({}, 5)])
+def test_a_fleet_restore_removes_a_cap_only_when_it_says_null(
+    home: Path, payload: dict, kept: int | None
+) -> None:
+    from dreamference.admin.cluster_index_actions import AdminClusterIndexActions
+
+    GateSettings().set_user_cap(5)
+    AdminClusterIndexActions._apply_placement({"rules": {}, **payload})
+    assert GateSettings().read()["user_cap"] == kept
 
 
 def test_clearing_keeps_a_placement_the_owner_set_and_its_rules(home: Path) -> None:
