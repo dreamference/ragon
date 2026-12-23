@@ -95,7 +95,8 @@ pub const RULE_PREFIX: &str = "Ragon-mDNS-";
 /// What the command line asked for.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Options {
-    /// `--node`: also take down a Linux node (its services, `ragon-admin` and its venv, the node id).
+    /// `--node`: also take down the node: Linux's services, `ragon-admin` and its venv and the node
+    /// id; a Mac's daemons, root-owned files and account (src/uninstall_mac.rs).
     pub node: bool,
     pub purge: bool,
     pub yes: bool,
@@ -411,6 +412,10 @@ pub fn run_cli(args: &[String]) -> i32 {
         eprintln!("❌ ragon uninstall: {} has no folder", exe.display());
         return 1;
     };
+    #[cfg(unix)]
+    if options.node && let Some(mac) = mac::Mac::here() {
+        return uninstall_mac_node(&mac, args, &options, &exe, bin);
+    }
     let is_node = !cfg!(windows) && ragon_node_locator::is_node();
     if options.node && cfg!(windows) {
         eprintln!("{WINDOWS_NODE}");
@@ -418,10 +423,6 @@ pub fn run_cli(args: &[String]) -> i32 {
     }
     if options.node && !is_node {
         eprintln!("❌ Not uninstalled: this machine is not a Ragon node (no ~/.config/dreamference/node-id); `ragon uninstall` removes the client.");
-        return 1;
-    }
-    if options.node && cfg!(target_os = "macos") {
-        eprintln!("❌ Not uninstalled: a Mac node has no uninstaller yet (its _ragon user, /usr/local/lib/ragon and LaunchDaemons stay); `ragon uninstall` without --node would leave them too.");
         return 1;
     }
     let undo = match crate::update_rollback::undo_before_uninstall() {
@@ -441,6 +442,42 @@ pub fn run_cli(args: &[String]) -> i32 {
     }
     let codex_home = ragon_node_locator::codex_home();
     platform::run(&options, &exe, &bin, codex_home.as_deref())
+}
+
+/// `--node` on a Mac: the node, then this user's client. The node's own ragon, which goes with the
+/// node, can do the first half alone (the client may be gone already).
+#[cfg(unix)]
+fn uninstall_mac_node(mac: &mac::Mac, args: &[String], options: &Options, exe: &Path, bin: PathBuf) -> i32 {
+    let undo = match crate::update_rollback::undo_before_uninstall() {
+        Ok(undo) => undo,
+        Err(reason) => {
+            eprintln!("❌ Not uninstalled: {reason}.");
+            return 1;
+        }
+    };
+    let bin = &undo.as_ref().map_or(bin, |undo| undo.client.clone());
+    let codex_home = ragon_node_locator::codex_home();
+    let nodes_own = bin.starts_with(resolved_exe(&mac.prefix));
+    let refused = (!nodes_own).then(|| refusal(crate::update::RAGON_VERSION, bin, false, true)).flatten();
+    if let Some(reason) = refused {
+        eprintln!("❌ Not uninstalled: {reason}.");
+        return 1;
+    }
+    // The daemons run the kept versions there, so their set-up goes first and the installed client goes on.
+    if let Some(undo) = undo {
+        return undo.then_uninstall(args, options.yes, ragon_update_rollback::is_administrator());
+    }
+    let client = (!nodes_own).then(|| {
+        let purged = codex_home.as_ref().filter(|_| options.purge);
+        let settings = purged.map(|home| format!(", and {} (--purge: sessions, settings)", home.display()));
+        format!("then this user's client: {} and its links in ~/.local/bin{}", bin.display(), settings.unwrap_or_default())
+    });
+    if let Some(code) = mac::run(mac, options, exe, client.as_deref()) {
+        return code;
+    }
+    // Agreed to above, with the node.
+    let client = Options { node: false, yes: true, ..*options };
+    platform::run(&client, exe, bin, codex_home.as_deref())
 }
 
 /// The running `ragon` as the install folder holds it. On macOS `current_exe` is the path as invoked,
@@ -494,6 +531,10 @@ fn go_ahead(plan: &[String], yes: bool) -> Option<i32> {
         }
     }
 }
+
+#[cfg(unix)]
+#[path = "uninstall_mac.rs"]
+mod mac;
 
 #[cfg(not(windows))]
 mod platform {
