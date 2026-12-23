@@ -2789,7 +2789,9 @@ async fn a_named_member_is_answered_in_the_group_and_may_stop_it_a_stranger_may_
     let count = |method: &str| calls.lock().unwrap().iter().filter(|(m, _)| m == method).count();
     let mut config = HubConfig::new(dir.clone());
     config.messenger_groups = true;
-    let mut hub = Hub::new(config, agent, Box::new(|| false));
+    let gap = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let read = gap.clone();
+    let mut hub = Hub::new(config, agent, Box::new(move || read.load(std::sync::atomic::Ordering::SeqCst)));
     let (out, mut shown) = mpsc::unbounded_channel();
     hub.add_adapter("telegram", out);
     let in_topic = |user: i64, text: &str, topic: i64| {
@@ -2839,6 +2841,23 @@ async fn a_named_member_is_answered_in_the_group_and_may_stop_it_a_stranger_may_
     }
     let answer = stand.bodies("sendMessage").pop().unwrap();
     assert_eq!((&answer["chat_id"], &answer["message_thread_id"], &answer["text"]), (&json!(GROUP), &json!(41), &json!("A language.")));
+
+    // The air gap comes on while the next answer is written: the group is told, and gets none of it.
+    poller.handle(&in_topic(222, "@my_ragon_bot and what is cargo", 41)).await;
+    hub.on_inbound(inbound.try_recv().unwrap()).await;
+    let sent = stand.bodies("sendMessage").len();
+    gap.store(true, std::sync::atomic::Ordering::SeqCst);
+    let item = json!({ "type": "agentMessage", "id": "b", "text": "A build tool.", "phase": "final_answer" });
+    hub.on_event(json!({ "method": "item/completed", "params": { "threadId": "th1", "turnId": "tu1", "item": item } })).await;
+    hub.on_tick();
+    hub.on_event(json!({ "method": "turn/completed", "params": { "threadId": "th1", "turn": { "id": "tu1", "status": "completed", "items": [] } } })).await;
+    while let Ok(out) = shown.try_recv() {
+        renderer.render(out).await;
+    }
+    let told = stand.bodies("sendMessage").split_off(sent);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0]["text"].as_str().unwrap().starts_with("The air gap was turned on"), "{told:?}");
+    assert!(!serde_json::to_string(&*stand.bodies("sendMessageDraft")).unwrap().contains("build tool"));
     std::fs::remove_dir_all(dir).unwrap();
 }
 
