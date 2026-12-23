@@ -527,6 +527,29 @@ async fn an_approval_is_asked_in_text_and_answered_by_yes_one_to_one() {
 }
 
 #[tokio::test]
+async fn the_acceptance_sequence_ping_pong_approve_then_decline() {
+    let rig = default_rig("acceptance").await;
+    rig.deliver(callback("req-1", "m1", OWNER, None, "ping"));
+    until("the agent got ping", || !rig.turn_starts().is_empty()).await;
+    assert_eq!(rig.turn_starts()[0]["input"][0]["text"], "ping");
+    rig.events.send(event("item/completed", json!({ "threadId": "th1", "turnId": "tu1", "item": { "type": "agentMessage", "id": "b", "text": "pong", "phase": "final_answer" } }))).unwrap();
+    rig.events.send(event("turn/completed", json!({ "threadId": "th1", "turn": { "id": "tu1", "status": "completed" } }))).unwrap();
+    until("pong", || rig.stand.texts().iter().any(|t| t == "pong")).await;
+
+    rig.deliver(callback("req-2", "m2", OWNER, None, "do something"));
+    until("the second turn", || rig.turn_starts().len() == 2).await;
+    let asked = |stand: &Stand| stand.texts().iter().filter(|t| t.contains("Reply YES or NO (code ")).count();
+    for (n, (reply, decision, outcome)) in [("YES", "accept", "Approved."), ("NO", "decline", "Declined.")].into_iter().enumerate() {
+        rig.events.send(json!({ "id": 61 + n, "method": "item/commandExecution/requestApproval", "params": { "threadId": "th1", "command": "ls", "reason": "look", "cwd": "/w" } })).unwrap();
+        until("the approval text", || asked(&rig.stand) == n + 1).await;
+        rig.deliver(callback(&format!("req-a{n}"), &format!("ma{n}"), OWNER, None, reply));
+        until("the answer reached the agent", || rig.responses.lock().unwrap().len() == n + 1).await;
+        assert_eq!(rig.responses.lock().unwrap()[n].1["decision"], decision);
+        until("the phone reads the outcome", || rig.stand.texts().iter().any(|t| t == outcome)).await;
+    }
+}
+
+#[tokio::test]
 async fn a_wrong_or_stale_code_answers_nothing() {
     let rig = default_rig("wrong-code").await;
     let code = open_approval(&rig, None, OWNER, 56).await;
