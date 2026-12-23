@@ -81,6 +81,11 @@ pub fn enabled(config: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// Makes `dir` this account's own private directory, or says why it is not.
+pub(crate) fn private_dir(dir: &Path) -> std::io::Result<()> {
+    ipc::private_dir(dir)
+}
+
 fn home() -> Option<PathBuf> {
     let name = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
     std::env::var_os(name)
