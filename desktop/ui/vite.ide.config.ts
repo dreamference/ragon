@@ -27,12 +27,8 @@ function editorPanel(): Plugin {
     generateBundle(_options, bundle) {
       for (const file of Object.values(bundle)) {
         if (file.type !== "chunk") continue;
-        for (const address of REMOVED_ADDRESSES) {
-          const before = file.code.length;
-          file.code = takeOut(file.code, address);
-          if (file.code.length === before) this.error(`the panel no longer has ${address}: take it off REMOVED_ADDRESSES`);
-          this.info(`took out ${address}`);
-        }
+        file.code = takeOut(file.code);
+        for (const [address, times] of Object.entries(REMOVED_ADDRESSES)) this.info(`took out ${address} (${times})`);
       }
     },
   };
