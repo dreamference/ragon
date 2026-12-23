@@ -25,6 +25,11 @@ pub fn path(codex_home: &Path, node_id: &str) -> PathBuf {
     codex_home.join("nodes").join(safe.trim_matches('.')).join("ca.pem")
 }
 
+/// Whether any node is paired with this machine: a pinned CA of one is stored. Reads a folder only.
+pub fn any(codex_home: &Path) -> bool {
+    std::fs::read_dir(codex_home.join("nodes")).is_ok_and(|nodes| nodes.flatten().any(|node| node.path().join("ca.pem").is_file()))
+}
+
 /// The certificate's text without line endings and spacing, so a CRLF copy compares equal.
 fn canonical(pem: &str) -> String {
     pem.split_whitespace().collect()
