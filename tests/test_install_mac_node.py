@@ -1313,7 +1313,15 @@ def test_a_mac_without_a_node_id_is_told_how_to_get_one(
     assert result.returncode == 0, result.stdout + result.stderr
     assert "Run this installer again without --no-advertise" in result.stdout
     assert BY_HAND not in result.stdout and saved(tmp_path, "joins-cluster") is not None
-    assert pairing_calls(tmp_path) == ([REQUEST] if terminal else [])
+    calls = pairing_calls(tmp_path)
+    assert calls == ([REQUEST] if terminal else [])
+    # What it says works: the next run has the id, and goes on with the answer.
+    again = join(tmp_path, release_server, "")
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert WORDS["question"] not in again.stdout and "Going on with" in again.stdout
+    assert (tmp_path / "mac/state-root/.config/dreamference/node-id").stat().st_size
+    assert pairing_calls(tmp_path) == [*calls, REQUEST]
+    assert "✅ added to the cluster" in again.stdout and saved(tmp_path, "joins-cluster") is None
 
 
 @pytest.mark.parametrize("resumed", [False, True])

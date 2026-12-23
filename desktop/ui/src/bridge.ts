@@ -691,7 +691,7 @@ export interface NodeList {
 
 export type InstallKind = "first" | "join";
 /** Whether the first start of a Mac or Windows node asks the installer's question (nodes.ts). */
-export interface InstallQuestion { ask: boolean; self: string | null; command: string | null }
+export interface InstallQuestion { ask: boolean; self: string | null; command: string | null; readId?: string }
 
 /** Settings › Node: `ragon node list --json` and `ragon node use <name>`, in the main process. */
 export const nodes = {

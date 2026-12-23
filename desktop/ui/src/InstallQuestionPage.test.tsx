@@ -89,6 +89,19 @@ describe("the page", () => {
     expect(save.mock.calls).toEqual([["first"]]);
   });
 
+  it("tells who may not read the node id how an administrator does, and not to install again (#1494)", async () => {
+    const readId = "Get-Content -LiteralPath 'C:\\ProgramData\\Ragon\\node-id'";
+    const command = "ragon-admin node add <node id> --user RagonJob";
+    await show(async () => listOf(OFFICE), { ask: true, self: null, command, readId });
+    await click(WORDS.join);
+    expect(host.querySelector("pre")).toBeNull();
+    await click("office");
+    expect([...host.querySelectorAll("pre")].map((each) => each.textContent)).toEqual([readId, command]);
+    expect(host.textContent).toContain("only an administrator may read it");
+    expect(host.textContent).toContain("run this on office");
+    expect(host.textContent).not.toMatch(/installer|--no-advertise/);
+  });
+
   it("keeps no answer when a primary was only chosen: nothing is paired yet (#1410)", async () => {
     await show(async () => listOf(OFFICE));
     await click(WORDS.join);

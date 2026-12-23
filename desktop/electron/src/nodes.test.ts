@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { Nodes, installKindFile, installQuestion, isStatusKind, parseList, saveInstallKind, statusText, type Machine } from "./nodes";
 import { nodeScript } from "./test-ragon";
@@ -113,6 +113,41 @@ describe("the installer's question at the first start (FRONTDOOR R2, OP25, OP26)
   it("names no command that would fail for a Mac without a node id (#1455), and keeps shell characters out of the others", async () => {
     expect(await installQuestion(machine("darwin", true, false))).toEqual({ ask: true, self: null, command: null });
     expect((await installQuestion({ ...machine("darwin", true), user: "$(id)" })).command).toBe(`ragon-admin node add ${ID} --user <account>`);
+  });
+
+  describe("on a PC whose node id only administrators may read (#1494)", () => {
+    const closed = (pc: Machine) => {
+      const id = path.join(pc.env.ProgramData!, "Ragon", "node-id");
+      const read = fs.readFileSync;
+      return vi.spyOn(fs, "readFileSync").mockImplementation(((file: fs.PathOrFileDescriptor, ...rest: [BufferEncoding]) => {
+        if (file === id) throw Object.assign(new Error(`EPERM: operation not permitted, open '${id}'`), { code: "EPERM" });
+        return read(file, ...rest);
+      }) as typeof fs.readFileSync);
+    };
+    afterEach(() => vi.restoreAllMocks());
+
+    it("reads the copy that install.ps1 leaves for every user", async () => {
+      const pc = machine("win32", true);
+      write(path.join(pc.env.ProgramFiles!, "Ragon", "node-id"), `${ID}\n`);
+      const spy = closed(pc);
+      expect(await installQuestion(pc)).toEqual({ ask: true, self: ID, command: `ragon-admin node add ${ID} --user RagonJob` });
+      expect(spy).toHaveBeenCalled();
+    });
+
+    it("names how an administrator reads it on an install without the copy", async () => {
+      const pc = machine("win32", true);
+      closed(pc);
+      expect(await installQuestion(pc)).toEqual({
+        ask: true, self: null, command: "ragon-admin node add <node id> --user RagonJob",
+        readId: `Get-Content -LiteralPath '${path.join(pc.env.ProgramData!, "Ragon", "node-id")}'`,
+      });
+    });
+
+    it("still says that there is none when the file is missing", async () => {
+      const pc = machine("win32", true);
+      fs.rmSync(path.join(pc.env.ProgramData!, "Ragon", "node-id"));
+      expect(await installQuestion(pc)).toEqual({ ask: true, self: null, command: null });
+    });
   });
 
   it("asks once: a saved answer, the installer's or the app's, ends it, and a damaged one does not", async () => {

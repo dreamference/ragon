@@ -138,6 +138,8 @@ export interface InstallQuestion {
   self: string | null;
   /** What to run on the chosen primary; null when there is nothing to ask. */
   command: string | null;
+  /** What an administrator runs here for the id that `command` leaves open, when this person may not read it. */
+  readId?: string;
 }
 
 export interface Machine {
@@ -156,7 +158,7 @@ export interface Machine {
  * is no mark of it: the uninstall of a Windows node keeps it with the data. There the record and the
  * program go with the service (`Uninstall-RagonNode` in install.ps1).
  */
-function nodeFiles({ platform, env, root = "/" }: Machine): { installed: string[]; id: string } | null {
+function nodeFiles({ platform, env, root = "/" }: Machine): { installed: string[]; id: string; publicId?: string } | null {
   if (platform === "darwin") {
     return {
       installed: [path.join(root, "Library/LaunchDaemons/ai.dreamference.ragon-node.plist")],
@@ -168,6 +170,8 @@ function nodeFiles({ platform, env, root = "/" }: Machine): { installed: string[
     return {
       installed: [path.join(programs, "node-install"), path.join(programs, "current", "bin", "ragon.exe")],
       id: path.join(env.ProgramData, "Ragon", "node-id"),
+      // install.ps1 closes the id's own file to standard users and leaves them this copy.
+      publicId: path.join(programs, "node-id"),
     };
   }
   return null;
@@ -183,6 +187,16 @@ function isThere(file: string): boolean {
     return true;
   } catch (error) {
     return ["EACCES", "EPERM"].includes((error as NodeJS.ErrnoException).code ?? "");
+  }
+}
+
+/** False only when the system refuses `file` to this person; a missing file is not refused. */
+function mayRead(file: string): boolean {
+  try {
+    fs.readFileSync(file);
+    return true;
+  } catch (error) {
+    return !["EACCES", "EPERM"].includes((error as NodeJS.ErrnoException).code ?? "");
   }
 }
 
@@ -237,11 +251,17 @@ export async function installQuestion(machine: Machine): Promise<InstallQuestion
   const joining = path.join(path.dirname(installKindFile(machine.home)), "joins-cluster");
   const answered = ["first", "join"].includes(readWord(installKindFile(machine.home))) || fs.existsSync(joining);
   if (!files || answered || !files.installed.every((file) => fs.existsSync(file)) || await isPaired(machine)) return { ask: false, self: null, command: null };
-  const id = readWord(files.id);
-  // `node add` asks this machine for its id, whatever name it is given: without one it can only refuse.
-  if (!NODE_ID.test(id)) return { ask: true, self: null, command: null };
+  const own = readWord(files.id);
+  const id = own || !files.publicId ? own : readWord(files.publicId);
   const user = machine.platform === "win32" ? WINDOWS_JOB_ACCOUNT : machine.user;
-  return { ask: true, self: id, command: `ragon-admin node add ${id} --user ${WORD.test(user) ? user : "<account>"}` };
+  const command = (node: string) => `ragon-admin node add ${node} --user ${WORD.test(user) ? user : "<account>"}`;
+  if (NODE_ID.test(id)) return { ask: true, self: id, command: command(id) };
+  // An install from before the copy: there is an id, and installing again is refused.
+  if (files.publicId && !mayRead(files.id)) {
+    return { ask: true, self: null, command: command("<node id>"), readId: `Get-Content -LiteralPath '${files.id.replaceAll("'", "''")}'` };
+  }
+  // `node add` asks this machine for its id, whatever name it is given: without one it can only refuse.
+  return { ask: true, self: null, command: null };
 }
 
 /** Saves the answer where the installers save theirs, so that neither asks again. */

@@ -18,6 +18,11 @@ const title = (node: NodeEntry) => node.name || node.id;
 const NO_NODE_ID = "This machine has no node id, by which a primary adds it (--no-advertise leaves it out). "
   + "Run the installer again without --no-advertise, then open Ragon again.";
 
+/** Said before the command when this person may not read the id that it needs. */
+const CLOSED_NODE_ID = "This machine has a node id, but only an administrator may read it. "
+  + "In PowerShell opened as administrator on this machine, run this to see it:";
+const PUT_NODE_ID = "Put that id in place of <node id>.";
+
 type Found = { state: "asking" | "looking" } | { state: "found"; primaries: NodeEntry[] } | { state: "failed"; why: string };
 
 export function InstallQuestionPage(props: {
@@ -89,8 +94,15 @@ export function InstallQuestionPage(props: {
         {chosen && props.question.command === null ? <p role="alert">{NO_NODE_ID}</p> : null}
         {chosen && props.question.command !== null ? (
           <>
+            {props.question.readId ? (
+              <>
+                <p>{CLOSED_NODE_ID}</p>
+                <pre><code>{props.question.readId}</code></pre>
+              </>
+            ) : null}
             <p>{WORDS.finish.replace("{primary}", title(chosen))}</p>
             <pre><code>{props.question.command}</code></pre>
+            {props.question.readId ? <p>{PUT_NODE_ID}</p> : null}
           </>
         ) : null}
         {found.state === "asking" || found.state === "looking" ? null : (
