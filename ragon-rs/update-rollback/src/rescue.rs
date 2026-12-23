@@ -2,6 +2,8 @@
 
 use crate::cli::{self, Io, say};
 use crate::engine::{Engine, NOT_SET_UP};
+#[cfg(unix)]
+use crate::entries;
 use crate::machine::{Machine, PLACE, Place};
 use crate::{Folders, RECORD, Result, os};
 use std::path::Path;
@@ -10,6 +12,10 @@ use std::path::Path;
 const USER: &str = "--user=";
 #[cfg(unix)]
 const START: &str = "--start=";
+#[cfg(unix)]
+const WHICH: &str = "--which";
+#[cfg(unix)]
+const WHICH_USAGE: &str = "usage: ragon-rescue --which -- <program>";
 
 /// Run `ragon-rescue <args>` on this machine and return its exit code.
 pub fn run(args: &[&str], io: &mut Io) -> i32 {
@@ -37,6 +43,19 @@ pub fn run_in(
         let why = start(folders, trusted, service, command).unwrap_or_else(|why| why);
         say(io, &why);
         return 1;
+    }
+    #[cfg(unix)]
+    if let [WHICH, rest @ ..] = args {
+        let ["--", program] = rest else {
+            say(io, WHICH_USAGE);
+            return 2;
+        };
+        let (line, code) = match which(folders, trusted, program) {
+            Ok(command) => (serde_json::json!(command).to_string(), 0),
+            Err(why) => (why, 1),
+        };
+        say(io, &line);
+        return code;
     }
     let user = args.iter().find_map(|arg| arg.strip_prefix(USER));
     let args: Vec<&str> = args
@@ -115,6 +134,40 @@ fn one(
         enabled: place.enabled(),
     };
     cli::run(args, &mut engine, "ragon-rescue", io)
+}
+
+/// `--which -- <program>`: the command line that starts the installed version of the program at an old
+/// path, for one that a person starts: `ragon-admin` or the desktop app. It changes nothing and takes no
+/// lock. A program of no old path is its own answer, and so is every program without a record.
+#[cfg(unix)]
+fn which(
+    folders: &Folders,
+    trusted: fn(&Path) -> Result<()>,
+    program: &str,
+) -> Result<Vec<String>> {
+    for state in folders.installations(RECORD)? {
+        [
+            state.join(RECORD),
+            state.join(PLACE),
+            folders.generations.clone(),
+        ]
+        .iter()
+        .try_for_each(|path| trusted(path))?;
+        let layout = Place::read(&state)?.layout(folders);
+        if entries::below(&layout, Path::new(program)).is_none() {
+            continue;
+        }
+        let command = entries::resolve(&layout, &crate::entry(&layout)?, &[program.into()]);
+        let missing = command.iter().find(|word| {
+            // The rest of a script's first line is no path.
+            word.starts_with(&*folders.generations.to_string_lossy()) && !Path::new(word).is_file()
+        });
+        return match missing {
+            Some(word) => Err(format!("{word} is missing")),
+            None => Ok(command),
+        };
+    }
+    Ok(vec![program.into()])
 }
 
 /// `--start=<service> -- <command line>`: what a guarded launchd definition runs, in the account of its

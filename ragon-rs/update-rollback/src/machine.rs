@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 pub const MISSING: &str = if cfg!(windows) {
     "guarded service entries and an update through the record"
 } else if cfg!(target_os = "linux") {
-    "guarded containers and a guarded start of the desktop app"
+    "guarded containers"
 } else {
     "a guarded start of the desktop app and an update through the record"
 };
