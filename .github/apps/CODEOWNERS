@@ -362,6 +362,7 @@
 /docs/dev/browser-extension.md                    @dreamference/agent
 /scripts/build_firefox_extension.py               @dreamference/agent
 /tests/test_firefox_extension.py                  @dreamference/agent
+/tests/test_firefox_extension_idle.py             @dreamference/agent
 /ragon-rs/src/browser_turns.rs                   @dreamference/agent
 /ragon-rs/src/approval_review.rs                @dreamference/agent
 /ragon-rs/tests/browser_lifecycle.rs             @dreamference/agent
