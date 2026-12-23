@@ -125,6 +125,14 @@ def test_live_image_refusals_are_by_design_but_any_other_skip_fails(tmp_path: Pa
     assert "RAGON_SIDECAR_LIVE_SEARCH_OK" in sidecars.needs
 
 
+def test_the_sidecars_suite_is_not_armed_until_the_run_says_it_is_on_the_node() -> None:
+    sidecars = next(s for s in rcs.SUITES if s.name == "sidecars")
+    environ = dict.fromkeys(sidecars.needs, "1")
+    assert rcs.unarmed(sidecars, environ) == []
+    environ.pop("RAGON_SIDECAR_ON_NODE", None)
+    assert rcs.unarmed(sidecars, environ) == ["RAGON_SIDECAR_ON_NODE"]
+
+
 def test_the_sidecars_suite_asks_for_the_switches_its_files_read() -> None:
     sidecars = next(s for s in rcs.SUITES if s.name == "sidecars")
     files = [*sidecars.targets, "tests/sidecar_conformance.py"]
