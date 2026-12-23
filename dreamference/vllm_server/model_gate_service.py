@@ -47,6 +47,7 @@ import ipaddress
 import json
 import os
 import re
+import signal
 import sys
 import time
 import urllib.parse
@@ -154,6 +155,12 @@ RESPONSES_PATH: Final[str] = "/v1/responses"
 OPENAI_PLAN: Final[contextvars.ContextVar[Any]] = contextvars.ContextVar(
     "openai_plan", default=None
 )
+# The reference of the API key a connection's request came with, for its usage (CL-47).
+CALLER_KEY: Final[contextvars.ContextVar[str | None]] = contextvars.ContextVar(
+    "caller_key", default=None
+)
+# What reads that key's usage from the answer of a generation request (`ModelGateKeyMeter`).
+KEY_METER: Final[contextvars.ContextVar[Any]] = contextvars.ContextVar("key_meter", default=None)
 CLAUDE_PATHS: Final[tuple[str, ...]] = ("/v1/messages", "/v1/models")
 CLAUDE_HEADER: Final[bytes] = b"anthropic-version"
 STATE_CLOSED: Final[str] = "closed"
@@ -427,6 +434,8 @@ class ModelGateService:
         self.cloud_reports_reading = 0
         self.telemetry = self.load_telemetry()
         self.claude: Any = None  # the Claude routes, loaded on their first request
+        self.stopping: asyncio.Future[None] | None = None  # the last write of those counts
+        self.key_usage: Any = None  # what each API key used, loaded with the first count
         self.ids: list[str] = []
         self.listed: Any = None  # the model list the ids came from
         self.ids_at = 0.0
@@ -916,6 +925,8 @@ class ModelGateService:
                 continue
             if note is not None:
                 note(code)
+            if tap is not None:
+                tap["status"] = code
             sink.write(GateCompat.head_with(cls.rewrite_head(head), extra or []))
             await sink.drain()
             break
@@ -1159,8 +1170,8 @@ class ModelGateService:
         """
         if self.tls_context is None or writer.get_extra_info("ssl_object") is not None:
             return False
-        if self.is_loopback(peer_address):
-            return False
+        if self.is_loopback(peer_address) or self.is_claude(request):
+            return False  # The Claude routes apply the rule themselves, in the API's shape.
         method, path, headers = request
         if not self.needs_https(path, headers):
             self.count_plain(peer_address)
@@ -1427,7 +1438,7 @@ class ModelGateService:
                     await self.copy_body(reader, framing, upstream_writer)
                 await self.watch_client(reader)
 
-            tap = self.usage_tap(method, path, headers)
+            tap = self.answer_tap(method, path, headers)
             if tap is not None and user not in ("", NO_USER):
                 tap["user"] = user
             tasks = [
@@ -1456,8 +1467,9 @@ class ModelGateService:
         ):
             pass
         finally:
+            left = bool(tasks) and not tasks[1].done()
             await self.close_connection(tasks, (upstream_writer, writer))
-            self.log_usage(tap)
+            self.end_tap(tap, left=left)
             self.note(trace, "finish")
 
     async def head_for_engine(
@@ -1653,18 +1665,110 @@ class ModelGateService:
         Returns:
             bool: True when the request was answered here.
         """
-        method, path, headers = request
-        known = path.startswith(CLAUDE_PATHS) or any(name == CLAUDE_HEADER for name, _ in headers)
-        if not known or method == METHOD_OPTIONS:
-            return False
-        if (self.read_json(Path(self.state_dir) / NODE_FILE) or {}).get("claude_api") is not True:
-            return False
-        if self.claude is None:
-            self.claude = self.load_claude().ModelGateClaudeRoute(self)
-        if not self.claude.applies(method, path, headers):
+        if not self.is_claude(request):
             return False
         await self.claude.answer(reader, writer, request, context)
         return True
+
+    def claude_api(self) -> bool:
+        """Whether `[features] claude_api` is on, read anew each time."""
+        node = self.read_json(Path(self.state_dir) / NODE_FILE) or {}
+        return node.get("claude_api") is True
+
+    def is_claude(self, request: tuple[str, str, list[tuple[bytes, bytes]]]) -> bool:
+        """Whether a request (method, path, headers) is one for the Claude routes, now loaded."""
+        method, path, headers = request
+        known = path.startswith(CLAUDE_PATHS) or any(name == CLAUDE_HEADER for name, _ in headers)
+        if not known or method == METHOD_OPTIONS or not self.claude_api():
+            return False
+        if self.claude is None:
+            self.claude = self.load_claude().ModelGateClaudeRoute(self)
+        return bool(self.claude.applies(method, path, headers))
+
+    def answer_tap(
+        self,
+        method: str,
+        path: str,
+        headers: list[tuple[bytes, bytes]],
+        body: bytes | None = None,
+    ) -> dict[str, Any] | None:
+        """What reads the usage of an answer: for a request that names its job or came with a key.
+
+        Args:
+            method: The request's method.
+            path: Its path.
+            headers: Its headers, names lowercased.
+            body: The engine's request, when it is not the one `adapter_request` read.
+
+        Returns:
+            dict | None: The tap for `feed_usage` and `end_tap`; None when nothing is counted.
+        """
+        tap = self.usage_tap(method, path, headers)
+        key = CALLER_KEY.get()
+        if (
+            key is None
+            or method != POST
+            or path not in gate_adapters.GENERATION_PATHS
+            or not self.claude_api()
+        ):
+            return tap
+        meter = KEY_METER.get() if body is None else self.key_meter(path, body)
+        counted = {"key": key, "requests": 1, "meter": meter}
+        return {"carry": b"", "usage": None, **(tap or {}), **counted}
+
+    def key_meter(self, path: str, body: bytes) -> Any:  # noqa: ANN401 - as `load_key_usage`
+        """A `ModelGateKeyMeter` for a request; None when nothing is counted."""
+        if CALLER_KEY.get() is None or not self.claude_api():
+            return None
+        return self.load_key_usage("model_gate_key_meter").ModelGateKeyMeter(path, body)
+
+    def end_tap(self, tap: dict[str, Any] | None, *, left: bool = False) -> None:
+        """Logs a tagged request's usage and counts a key's, once its connection is closed.
+
+        Args:
+            tap: `answer_tap()`'s answer after the engine's was copied.
+            left: Whether the client left before the end of it.
+        """
+        if tap is None:
+            return
+        meter = tap.get("meter")
+        if meter is not None and tap["usage"] is None:
+            tap["usage"] = meter.usage
+        if tap.get("job"):
+            self.log_usage(tap)
+        if tap.get("key"):
+            if self.key_usage is None:
+                counts = self.load_key_usage().ModelGateKeyUsage
+                self.key_usage = counts(self.state_dir, self.log)
+                self.write_when_stopped()
+            used = tap["usage"]
+            if used is None and meter is not None:
+                used = meter.used(tap.get("status"), left=left)
+            self.key_usage.add(tap["key"], used, tap["requests"])
+
+    def write_when_stopped(self) -> None:
+        """Has the keys' counts written at `docker stop`, whose signal does to the gate what it did."""
+        loop = asyncio.get_running_loop()
+
+        async def write() -> None:
+            await self.key_usage.close()
+            loop.remove_signal_handler(signal.SIGTERM)
+            os.kill(os.getpid(), signal.SIGTERM)
+
+        def start() -> None:
+            self.stopping = asyncio.ensure_future(write())
+
+        # Only the main thread's loop can have a handler, and the gate's is that one.
+        with contextlib.suppress(NotImplementedError, RuntimeError, ValueError):
+            loop.add_signal_handler(signal.SIGTERM, start)
+
+    @classmethod
+    def load_key_usage(cls, name: str = "model_gate_key_usage") -> Any:  # noqa: ANN401 - the module, loaded only while the switch is on
+        """The usage counts' module, imported on first use so a gate without it still starts."""
+        try:
+            return importlib.import_module(f"dreamference.vllm_server.{name}")
+        except ImportError:
+            return importlib.import_module(name)
 
     @classmethod
     def load_claude(cls) -> Any:  # noqa: ANN401 - the module, loaded only while the switch is on
@@ -1705,12 +1809,21 @@ class ModelGateService:
         return json.dumps(plan.record).encode("utf-8")
 
     def openai_reader(self, source: asyncio.StreamReader) -> Any:  # noqa: ANN401 - a reader's two calls
-        """The engine's answer; through the adapter for a client that sent `functions`."""
-        plan = OPENAI_PLAN.get()
-        if plan is None or not plan.functions:
+        """The engine's answer; through the adapter for a client that sent `functions`.
+
+        A stream that is counted for a key is read along on its way.
+        """
+        plan, meter = OPENAI_PLAN.get(), KEY_METER.get()
+        functions = plan is not None and plan.functions
+        metered = meter is not None and meter.stream
+        if not functions and not metered:
             return source
-        pieces = self.load_claude().ModelGateClaudeRoute(self).pieces
-        return self.openai().OpenaiFunctionAnswer(source, functools.partial(pieces, tap=None))
+        pieces = functools.partial(self.load_claude().ModelGateClaudeRoute(self).pieces, tap=None)
+        answer: Any = source
+        if metered:
+            reads = self.load_key_usage("model_gate_metered_answer")
+            answer = reads.ModelGateMeteredAnswer(answer, pieces, meter)
+        return self.openai().OpenaiFunctionAnswer(answer, pieces) if functions else answer
 
     @classmethod
     def load_router(cls) -> Any:  # noqa: ANN401 - the module, loaded only for a primary that asks for the router
@@ -2630,6 +2743,8 @@ class ModelGateService:
             )
         else:
             self.log(f"request user={user} kind={kind} {method} {path}")
+            key = outcome.get("key")
+            CALLER_KEY.set(key if isinstance(key, str) else None)
         return str(user), outcome["sub"] if credentialed else None
 
     async def divert(
@@ -3354,7 +3469,7 @@ class ModelGateService:
         if (
             method != POST
             or path not in gate_adapters.GENERATION_PATHS
-            or not (for_node or self.body_is_read(listing, framing))
+            or not (for_node or self.body_is_read(listing, framing) or self.counts_chunked(framing))
         ):
             return self.rewrite_head(head, key), None, None
         refusal, sent, replacement = await self.read_and_rewrite(
@@ -3363,6 +3478,9 @@ class ModelGateService:
         if refusal is not None:
             await self.respond(writer, refusal[0], "Refused", refusal[1])
             return None
+        meter = self.key_meter(path, sent)
+        KEY_METER.set(meter)
+        sent = sent if meter is None else meter.body
         return self.rewrite_head(head, key, len(sent)), sent, replacement
 
     async def refuse_route(
@@ -3472,6 +3590,11 @@ class ModelGateService:
         if GateCompat.unknown(model, ids):
             return (HTTP_NOT_FOUND, GateCompat.unknown_model(model)), body
         return None, body
+
+    def counts_chunked(self, framing: tuple[str, int]) -> bool:
+        """Whether a chunked body is read all the same, to count what its key uses."""
+        chunked = framing[0] == gate_adapters.FRAMING_CHUNKED
+        return chunked and CALLER_KEY.get() is not None and self.claude_api()
 
     @classmethod
     def body_is_read(cls, listing: dict[str, object] | None, framing: tuple[str, int]) -> bool:
@@ -3606,6 +3729,8 @@ class ModelGateService:
                 reporting.cancel()
             if self.nodes is not None:
                 self.nodes.close()
+            if self.key_usage is not None:
+                await self.key_usage.close()
 
 
 def _address(text: str) -> tuple[str, int]:
