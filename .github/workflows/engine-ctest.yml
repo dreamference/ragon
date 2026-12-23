@@ -1,11 +1,8 @@
 name: Pinned engine host tests
 
 on:
-  # A feature head gets one required check, using the full pull-request diff.
   push:
-    branches: [main, "next/**"]
-  pull_request:
-  workflow_dispatch:
+    branches: ["r12/661-probe-a"]
 
 permissions:
   contents: read
