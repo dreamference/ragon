@@ -18,6 +18,8 @@ class ForwardNode:
             no stall limit applies. No engine promises it today: ragon-serve stops its marks at the
             first token, and is then silent while it writes a tool call, which it sends whole.
         lost: Set when the node is declared down or is removed: its requests then fail at once.
+        hung: Set while the node's engine is believed to hang. A request there then fails once it has
+            brought neither a token nor a mark for the stall time; one that moves goes on.
         local: The primary's own engine: plain HTTP, and only on a loopback address.
         engine_key: The own engine's API key, for a local node only.
     """
@@ -29,6 +31,7 @@ class ForwardNode:
     lost: asyncio.Event | None = None
     local: bool = False
     engine_key: str = field(default="", repr=False)
+    hung: asyncio.Event | None = None
 
     def __post_init__(self) -> None:
         """Refuse a plain connection that leaves this machine, and a key sent to another one."""

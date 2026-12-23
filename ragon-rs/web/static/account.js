@@ -464,7 +464,11 @@
   if ($("revoke-all-confirm")) {
     $("revoke-all-confirm").addEventListener("click", function () {
       closeRevokeAllDialog();
-      api("DELETE", V1 + "/account/sessions", undefined, { "Admin-Confirm-Target": (me && me.username) || "sessions" }).then(refresh, function (e) { say(e.message, true); });
+      api("DELETE", V1 + "/account/sessions", undefined, { "Admin-Confirm-Target": (me && me.username) || "sessions" }).then(function () {
+        // This browser's refresh token was revoked with the others: keep no dead credential.
+        localStorage.removeItem(REFRESH);
+        return refresh();
+      }, function (e) { say(e.message, true); });
     });
   }
 

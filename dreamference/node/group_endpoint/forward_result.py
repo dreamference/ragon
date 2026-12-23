@@ -9,6 +9,7 @@ CLIENT_GONE: Final[str] = (
 )
 CUT: Final[str] = "cut"  # the node failed after the first byte: the client got the error of OP12
 FAILED: Final[str] = "failed"  # no node answered: the client got a clear error
+REFUSED: Final[str] = "refused"  # no node had the request: the client got the primary's error
 NO_LINK: Final[str] = "no-link"  # the primary's own certificate is missing or unusable
 
 

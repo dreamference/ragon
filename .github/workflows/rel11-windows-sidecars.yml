@@ -16,11 +16,18 @@ on:
 permissions:
   contents: read
 
+# One push run per branch at a time; the newest waits. A manual run has its own group.
+concurrency:
+  group: rel11-windows-sidecars-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
+  cancel-in-progress: false
+
 jobs:
   select:
     uses: ./.github/workflows/amd-linux-platform.yml
     with:
       selector_only: true
+      # A push may have replaced a waiting run whose files nobody tested, so its own do not decide.
+      full: true
 
   sidecars:
     needs: select

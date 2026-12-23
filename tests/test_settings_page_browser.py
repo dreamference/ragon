@@ -17,6 +17,7 @@ import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 import tomllib
 import urllib.error
@@ -25,6 +26,9 @@ from pathlib import Path
 
 import pytest
 
+from dreamference.accounts import AccountsJwt, AccountsOauth, AccountsService, AccountsStore
+
+USER, PASSWORD = "alice", "settings-password-long-enough"
 STUB_MODEL = Path(__file__).resolve().parent.parent / ".github" / "scripts" / "stub_model_server.py"
 DRIVER = Path(__file__).with_name("settings_page_driver.js")
 RAGON = os.environ.get("RAGON_E2E_RAGON", "")
@@ -75,6 +79,21 @@ FRESH = pytest.param(
 )
 
 
+def _accounts(tmp_path: Path, codex_home: Path):
+    """A real accounts service holding the one account the node serves; the browser signs in as it."""
+    store = AccountsStore(tmp_path / "accounts.db", primary_name="box", audit_sink=lambda _l: None)
+    signer = AccountsJwt(tmp_path / "key.pem", AccountsService.issuer("box"), "node-1", "box")
+    store.create_user(USER, PASSWORD)
+    service = AccountsService.server(AccountsOauth(store, signer, log=lambda _l: None), port=0)
+    threading.Thread(target=service.serve_forever, daemon=True).start()
+    served = codex_home / "web"
+    served.mkdir()
+    (served / "served-account.json").write_text(
+        json.dumps({"user_id": store.user_by_name(USER)["user_id"], "username": USER})
+    )
+    return service
+
+
 def _wait_http(url: str, seconds: int) -> None:
     deadline = time.time() + seconds
     while time.time() < deadline:
@@ -121,8 +140,11 @@ def test_settings_switches_reach_config_toml_and_survive_a_reload(tmp_path, seed
         stderr=subprocess.DEVNULL,
         start_new_session=True,
     )
+    accounts = _accounts(tmp_path, codex_home)
+    accounts_port = str(accounts.server_address[1])
     env = dict(
         os.environ,
+        RAGON_ACCOUNTS_URL=f"http://127.0.0.1:{accounts_port}",
         HOME=str(home),
         CODEX_HOME=str(codex_home),
         DREAMFERENCE_VLLM_HOST=f"http://127.0.0.1:{model_port}",
@@ -130,7 +152,7 @@ def test_settings_switches_reach_config_toml_and_survive_a_reload(tmp_path, seed
     port = _free_port()
     _wait_http(f"http://127.0.0.1:{model_port}/v1/models", 30)
     web = subprocess.Popen(
-        [RAGON, "web", "serve", "--port", str(port)],
+        [RAGON, "web", "serve", "--port", str(port), "--accounts-port", accounts_port],
         env=env,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
@@ -149,7 +171,12 @@ def test_settings_switches_reach_config_toml_and_survive_a_reload(tmp_path, seed
         login_url = opened.stdout.strip().splitlines()[-1]
         run = subprocess.run(
             [NODE, str(DRIVER), login_url],
-            env=dict(env, RAGON_E2E_PLAYWRIGHT_DIR=PLAYWRIGHT_DIR),
+            env=dict(
+                env,
+                RAGON_E2E_PLAYWRIGHT_DIR=PLAYWRIGHT_DIR,
+                RAGON_E2E_USER=USER,
+                RAGON_E2E_PASSWORD=PASSWORD,
+            ),
             capture_output=True,
             text=True,
             timeout=180,
@@ -159,12 +186,12 @@ def test_settings_switches_reach_config_toml_and_survive_a_reload(tmp_path, seed
             and not seed
             and "memories.generate_memories did not become false" in run.stderr
         ):
-            # The known bug only when the real app-server answered the write with okOverridden (the
-            # driver watches the page's socket for it; the UI itself shows nothing) AND the write
+            # The known bug only when the real app-server answered this key's own write with okOverridden
+            # (the driver pairs answer and request by id; the UI itself shows nothing) AND the write
             # reached disk; a missing write or any other outcome is a real failure.
             written = tomllib.loads((codex_home / "config.toml").read_text())
             reached_disk = written.get("memories", {}).get("generate_memories") is False
-            if "app-server answered okOverridden: true" in run.stderr and reached_disk:
+            if "app-server answered this key's write: okOverridden" in run.stderr and reached_disk:
                 raise KnownSessionOverrideError(run.stderr[-600:])
         assert run.returncode == 0, run.stderr[-2000:]
         seen = json.loads(run.stdout.strip().splitlines()[-1])
@@ -172,6 +199,7 @@ def test_settings_switches_reach_config_toml_and_survive_a_reload(tmp_path, seed
     finally:
         _stop(web)
         _stop(model)
+        accounts.shutdown()
     # The page started from the defaults (both on) and, after a full reload, shows what it wrote.
     assert seen["initial"] == {"memories": True, "generate": True}
     assert seen["afterReloadGenerate"] is False

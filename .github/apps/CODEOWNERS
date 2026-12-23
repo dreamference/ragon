@@ -228,6 +228,7 @@
 /scripts/build_desk_bundle.py                @dreamference/release
 /.github/workflows/messengers-e2e.yml        @dreamference/release @dreamference/messengers
 /.github/workflows/amd-linux-platform.yml        @dreamference/release
+/.github/workflows/amd-linux-platform-push.yml   @dreamference/release
 /.github/workflows/public-certificate-pebble.yml   @dreamference/release
 /.github/workflows/searxng-docker.yml             @dreamference/release
 /tests/integration/searxng-docker.sh             @dreamference/release
@@ -243,6 +244,7 @@
 /scripts/amd_linux_release_check.ids            @dreamference/release
 /tests/test_amd_linux_ci.py                    @dreamference/release
 /tests/test_ci_path_selection.py               @dreamference/release
+/tests/test_workflow_concurrency.py            @dreamference/release
 /tests/test_unrun_tests_workflow.py           @dreamference/release
 /tests/test_amd_linux_release_check.py         @dreamference/release
 /scripts/macos/                                 @dreamference/release @dreamference/security
@@ -329,6 +331,9 @@
 /ragon-rs/web/tests/fixtures/emergency_browser.mjs @dreamference/web
 /ragon-rs/web/tests/fixtures/emergency_secondary.py @dreamference/web
 /ragon-rs/web/static/locked-form.html            @dreamference/web
+/ragon-rs/web/tests/browser_speech.mjs            @dreamference/web
+/ragon-rs/web/tests/browser_speech.py             @dreamference/web
+/ragon-rs/web/tests/browser_speech.wav            @dreamference/web
 /ragon-rs/web/vectors/signed-out-web.json         @dreamference/web
 /ragon-rs/web/static/device-session.js           @dreamference/web
 /ragon-rs/names/                                 @dreamference/web
@@ -629,7 +634,14 @@
 /dreamference/node/node_certificate.py           @dreamference/nodes
 /dreamference/node/node_certificate_receiver.py  @dreamference/nodes
 /tests/test_cluster_certificates.py              @dreamference/nodes
+/tests/test_node_report.py                       @dreamference/nodes
+/tests/test_node_states.py                       @dreamference/nodes
 /tests/test_group_endpoint_forward.py            @dreamference/nodes
+/tests/test_group_endpoint_door_parts.py         @dreamference/nodes
+/tests/test_front_door.py                        @dreamference/nodes
+/tests/test_front_door_gate.py                   @dreamference/nodes
+/tests/test_group_endpoint_forward.py            @dreamference/nodes
+/tests/test_group_endpoint_waited_out.py         @dreamference/nodes
 /dreamference/accounts/                          @dreamference/nodes @dreamference/security
 /dreamference/accounts/accounts_parallel_server.py        @dreamference/nodes @dreamference/security
 /dreamference/accounts/accounts_enterprise_enforcement.py  @dreamference/nodes @dreamference/security
@@ -737,6 +749,7 @@
 /ragon-rs/node-monitor/tests/notice_add.rs        @dreamference/nodes
 /ragon-rs/supervisor/                            @dreamference/nodes
 /ragon-rs/watchdog/                              @dreamference/nodes
+/ragon-rs/watchdog/src/service/tests/mod.rs        @dreamference/nodes
 /ragon-rs/supervisor/tests/job_plumbing.rs        @dreamference/nodes
 /ragon-rs/supervisor/sidecars/voice.json        @dreamference/web
 /ragon-rs/image-search/                          @dreamference/web

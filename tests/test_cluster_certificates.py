@@ -163,7 +163,7 @@ def nodes(primary, tmp_path, monkeypatch):
     def run(cls, record, request, capture=True, input_text=None, timeout=None, **_):
         if request == "info":
             return answer(out=json.dumps({"node": record["node"]}))
-        assert timeout, "a node that hangs would hold up all the others"
+        assert timeout or request == "unpair", "a node that hangs would hold up all the others"
         if record["node"] in made["offline"]:
             return answer(255, err="no route to host")
         return made[record["node"]].serve(request, input_text)
@@ -731,6 +731,10 @@ def test_a_pairing_the_node_asked_for_answers_its_request(nodes, monkeypatch):
     assert row["not_after"] is None and "confirms" in row["problem"]
     assert row["list_number"] is None
     NodeCertificateReceiver.check(signed["certificate"], signed["trust"], NODE)
+    nodes["offline"].add(NODE)
+    NodeCertificate.renew_all()
+    assert not NodeCertificate.withdraw(nodes[NODE].record), "it may hold the one that was sent"
+    nodes["offline"].clear()
     assert NodeCertificate.renew_all() == []
     [row] = NodeCertificate.nodes()
     assert row["not_after"] and row["problem"] == ""
