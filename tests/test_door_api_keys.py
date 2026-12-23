@@ -9,6 +9,8 @@ import itertools
 import json
 import re
 import socket
+import socketserver
+import tempfile
 import threading
 from pathlib import Path
 
@@ -55,6 +57,28 @@ def store(door, tmp_path):  # noqa: F811
     yield accounts
     server.shutdown()
     server.server_close()
+
+
+@pytest.fixture
+def app_server(door):  # noqa: F811
+    """The shared app-server's socket, as far as an attach: it takes the upgrade and hangs up."""
+    taken = []
+
+    class Attach(socketserver.StreamRequestHandler):
+        def handle(self):
+            taken.append(self.rfile.readline())
+            while self.rfile.readline().strip():
+                pass
+            self.wfile.write(b"HTTP/1.1 101 Switching Protocols\r\n\r\n")
+
+    # A socket's path has a short limit, which pytest's folders can exceed.
+    with tempfile.TemporaryDirectory() as folder:
+        path = f"{folder}/app-server.sock"
+        with socketserver.ThreadingUnixStreamServer(path, Attach) as server:
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            door.gate.app_server_socket = path
+            yield taken
+            server.shutdown()
 
 
 def admin(store, *words):
@@ -125,7 +149,7 @@ def test_a_key_made_in_admin_answers_at_the_printed_address_until_it_is_revoked(
     assert attach(door, key) == 401
 
 
-def test_a_key_reaches_its_users_own_sessions_and_no_others(door, store):  # noqa: F811
+def test_a_key_reaches_its_users_own_sessions_and_no_others(door, store, app_server):  # noqa: F811
     ann, bob = sign_in(door, "ann"), sign_in(door, "bob")
     key = store.mint_key("ann", "ci")
     own, other = sessions(door, ann), sessions(door, bob)
@@ -141,7 +165,7 @@ def test_a_key_reaches_its_users_own_sessions_and_no_others(door, store):  # noq
     assert sessions(door, key) == set() and sessions(door, bob) == other
     # A key opens a remote session as a sign-in does.
     assert attach(door, key) == attach(door, bob) == 101
-    assert attach(door) == 401
+    assert attach(door) == 401 and len(app_server) == 2
 
 
 def test_the_printed_lines_make_another_computer_trust_the_address(door, store, listening, capsys):  # noqa: F811
