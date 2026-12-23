@@ -968,6 +968,7 @@
 /scripts/remote_conformance.py                   @dreamference/nodes @dreamference/security
 /scripts/claude_conformance_node.py               @dreamference/nodes @dreamference/models
 /tests/test_remote_conformance.py               @dreamference/nodes @dreamference/security
+/tests/test_remote_named_curve.py               @dreamference/nodes @dreamference/security
 /scripts/remote_acceptance/public-certificate-pebble.sh @dreamference/nodes @dreamference/security @dreamference/quality
 
 # Security & Egress: last, so its paths are never shadowed by the area that holds them.
