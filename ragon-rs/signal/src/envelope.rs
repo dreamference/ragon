@@ -169,16 +169,42 @@ impl OwnAccount<'_> {
 /// writes a sync message's destination as `destinationNumber`/`destinationUuid` and the message's
 /// own fields (`message`, `attachments`, `groupInfo`) beside them (its `JsonSyncDataMessage`).
 pub fn parse(params: &Value, own: OwnAccount) -> Option<Envelope> {
+    parse_message(params, own, false).map(|(envelope, _)| envelope)
+}
+
+/// Reads a message or the approval reaction to a message sent by this account.
+/// The caller still applies the existing owner, device and replay checks to the envelope.
+pub(crate) fn parse_with_approval(params: &Value, own: OwnAccount<'_>) -> Option<(Envelope, Option<u64>)> {
+    parse_message(params, own, true)
+}
+
+fn approval_target(message: &Value, own: OwnAccount<'_>) -> Option<u64> {
+    let reaction = message.get("reaction")?;
+    let uuid = reaction.get("targetAuthorUuid").and_then(Value::as_str);
+    let number = reaction.get("targetAuthorNumber").and_then(Value::as_str);
+    let ours = match (uuid, own.uuid) {
+        (Some(author), Some(account)) => author == account,
+        _ => own.number.is_some() && number == own.number,
+    };
+    (ours && reaction["emoji"] == "✅" && reaction["isRemove"] == false)
+        .then(|| reaction["targetSentTimestamp"].as_u64()).flatten()
+}
+
+fn parse_message(params: &Value, own: OwnAccount<'_>, approvals: bool) -> Option<(Envelope, Option<u64>)> {
     let envelope = params.get("envelope")?;
     let timestamp = envelope.get("timestamp").and_then(Value::as_u64)?;
     let source_uuid = envelope.get("sourceUuid").and_then(Value::as_str).map(str::to_string);
     let source_number = envelope.get("sourceNumber").and_then(Value::as_str).map(str::to_string);
     let source_device = envelope.get("sourceDevice").and_then(Value::as_u64);
+    let mut target = None;
     let body = if let Some(data) = envelope.get("dataMessage").filter(|d| !d.is_null()) {
         if let Some(group) = group_of(data) {
             Body::Group(group)
-        } else if data.get("reaction").is_some_and(|r| !r.is_null()) || data.get("remoteDelete").is_some_and(|r| !r.is_null()) {
+        } else if data.get("remoteDelete").is_some_and(|r| !r.is_null()) {
             Body::Other
+        } else if data.get("reaction").is_some_and(|r| !r.is_null()) {
+            target = approvals.then(|| approval_target(data, own)).flatten();
+            if target.is_some() { Body::Direct { text: String::new(), attachments: Vec::new() } } else { Body::Other }
         } else {
             let text = data.get("message").and_then(Value::as_str).unwrap_or_default().to_string();
             let attachments = attachments(data);
@@ -188,17 +214,20 @@ pub fn parse(params: &Value, own: OwnAccount) -> Option<Envelope> {
         let to_self = own.is_destination(sent);
         if let Some(group) = group_of(sent) {
             Body::Group(group)
-        } else if to_self {
+        } else if !to_self || sent.get("remoteDelete").is_some_and(|r| !r.is_null()) {
+            Body::Other
+        } else if sent.get("reaction").is_some_and(|r| !r.is_null()) {
+            target = approvals.then(|| approval_target(sent, own)).flatten();
+            if target.is_some() { Body::NoteToSelf { text: String::new(), attachments: Vec::new() } } else { Body::Other }
+        } else {
             let text = sent.get("message").and_then(Value::as_str).unwrap_or_default().to_string();
             let attachments = attachments(sent);
             if text.is_empty() && attachments.is_empty() { Body::Other } else { Body::NoteToSelf { text, attachments } }
-        } else {
-            Body::Other
         }
     } else {
         Body::Other
     };
-    Some(Envelope { source_uuid, source_number, source_device, timestamp, body })
+    Some((Envelope { source_uuid, source_number, source_device, timestamp, body }, target))
 }
 
 /// When Signal's server took the message from the sender and when it handed it to this device
@@ -330,4 +359,39 @@ mod tests {
         let deletion = json!({"envelope": {"sourceUuid": "x", "timestamp": 2, "dataMessage": {"message": "rm -rf", "remoteDelete": {"timestamp": 1}}}});
         assert_eq!(parse(&deletion, me).unwrap().body, Body::Other);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn only_a_positive_reaction_to_our_private_prompt_reaches_the_owner_gate() {
+    let own = OwnAccount { uuid: Some("bridge"), number: None };
+    let reaction = serde_json::json!({
+        "emoji": "✅", "isRemove": false, "targetAuthorUuid": "bridge", "targetSentTimestamp": 45
+    });
+    let direct = serde_json::json!({
+        "envelope": { "sourceUuid": "owner", "timestamp": 46, "dataMessage": { "reaction": reaction } }
+    });
+    let (envelope, target) = parse_with_approval(&direct, own).unwrap();
+    assert_eq!(target, Some(45));
+    let owner = crate::gate::Owner { aci: "owner".into(), fingerprint: "fixture-key".into() };
+    let mut gate = crate::gate::Gate::new(Some(owner));
+    use crate::gate::{Mode, Verdict};
+    let mut stranger = envelope.clone();
+    stranger.source_uuid = Some("stranger".into());
+    assert_eq!(gate.check(&stranger, &Mode::Dedicated, Some("fixture-key"), 46), Verdict::Ignored);
+    assert!(matches!(gate.check(&envelope, &Mode::Dedicated, Some("fixture-key"), 46), Verdict::Accept(_)));
+    assert_eq!(gate.check(&envelope, &Mode::Dedicated, Some("fixture-key"), 46), Verdict::Ignored);
+
+    for (path, value) in [
+        ("/envelope/dataMessage/reaction/isRemove", serde_json::json!(true)),
+        ("/envelope/dataMessage/reaction/targetAuthorUuid", serde_json::json!("someone-else")),
+        ("/envelope/dataMessage/reaction/emoji", serde_json::json!("❌")),
+    ] {
+        let mut wrong = direct.clone();
+        *wrong.pointer_mut(path).unwrap() = value;
+        assert_eq!(parse_with_approval(&wrong, own).unwrap().1, None);
+    }
+    let mut group = direct.clone();
+    group["envelope"]["dataMessage"]["groupInfo"] = serde_json::json!({});
+    assert_eq!(parse_with_approval(&group, own).unwrap().1, None);
 }

@@ -2,7 +2,7 @@
 //! signal-cli as a child, keeps one connection to `ragon web`, and carries out what the conversation
 //! (`bridge.rs`) decides. Nothing here decides anything: every rule is in `gate.rs` and `bridge.rs`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -43,6 +43,14 @@ use crate::state::Conversation;
 use crate::bridge::Delivery;
 use crate::timing;
 use crate::timing::Timing;
+
+const PAIRING_MESSENGER_PATH: &str = "/ragon/v1/nodes/pairing/messenger";
+
+struct NodePairPrompt {
+    request: String,
+    binding_key: String,
+    answered: bool,
+}
 
 /// Waits between attempts to reach `ragon web`.
 const BACKOFF_S: [u64; 5] = [1, 2, 5, 10, 30];
@@ -187,6 +195,7 @@ struct Daemon {
     /// the first look after a start only notes the newest.
     sync_seen: Option<u64>,
     sync_notices: bool,
+    node_pair_prompts: HashMap<u64, NodePairPrompt>,
     status: Option<OpenStatus>,
     /// The allowed Signal groups' threads and turns (GR7); never the owner's conversation.
     group_turns: GroupTurns,
@@ -341,6 +350,7 @@ fn start_daemon(start: DaemonStart<'_>) -> Result<(Daemon, crate::rpc::Notificat
         automation_reports: true,
         sync_seen: None,
         sync_notices: true,
+        node_pair_prompts: HashMap::new(),
         status: None,
         timing: None,
     };
@@ -382,6 +392,8 @@ pub(crate) async fn serve_inner(
     eprintln!("ragon-signal {}: started ({} mode)", env!("CARGO_PKG_VERSION"), match daemon.config.mode { Mode::Dedicated => "dedicated", Mode::Linked { .. } => "linked" });
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     let mut airgap = tokio::time::interval(AIRGAP_EVERY);
+    let mut node_pairs = tokio::time::interval(Duration::from_secs(30));
+    node_pairs.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     #[cfg(unix)]
     let mut stop = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).map_err(|err| Stop::Failed(err.to_string()))?;
     #[cfg(windows)]
@@ -459,6 +471,7 @@ pub(crate) async fn serve_inner(
                 }
             }
             _ = airgap.tick() => daemon.poll_airgap().await,
+            _ = node_pairs.tick() => daemon.push_node_pairs().await,
             _ = &mut stopping => {
                 daemon.save_conversation();
                 daemon.flush_conversation().await;
@@ -588,6 +601,76 @@ impl Daemon {
             let reply = crate::format::reply(&format!("{text} (open Other devices in Ragon)"));
             self.carry_out(vec![Action::Reply(reply)]).await;
             self.sync_seen = Some(seq);
+        }
+    }
+
+    fn node_pair_binding(&self) -> Option<state::AccountBinding> {
+        if !self.airgap_known || self.bridge.airgapped() || self.config.owner.is_none() {
+            return None;
+        }
+        state::load_binding(&self.state_dir).filter(|binding| binding.identity == self.config.account)
+    }
+
+    async fn push_node_pairs(&mut self) {
+        let Some(binding) = self.node_pair_binding() else { return };
+        let body = json!({ "kind": "signal", "identity": binding.identity });
+        let Ok(value) = agent::web_json(self.config.port, &binding.credential(), PAIRING_MESSENGER_PATH, Some(&body)).await else { return };
+        let Some(requests) = value["requests"].as_array() else { return };
+        self.node_pair_prompts.retain(|_, prompt| {
+            prompt.binding_key == binding.key && requests.iter().any(|entry| entry["id"] == prompt.request)
+        });
+        if !self.linked() {
+            let Some(owner) = &self.config.owner else { return };
+            if self.fingerprint(&owner.aci).await.as_deref() != Some(owner.fingerprint.as_str()) {
+                return;
+            }
+            // Dedicated installations may have only the bridge's phone number in their config.
+            // Resolve the bridge's own ACI so UUID-only reactions still name the prompt's author.
+            if self.config.own_uuid.is_none() && !requests.is_empty() {
+                let number = self.config.account.as_str();
+                if let Ok(status) = self.signal.call("getUserStatus", json!({ "recipients": [number] })).await {
+                    self.config.own_uuid = status.as_array().and_then(|entries| {
+                        entries.iter().find(|entry| entry["number"] == number && entry["isRegistered"] == true)
+                    }).and_then(|entry| entry["uuid"].as_str())
+                        .filter(|aci| !aci.is_empty() && *aci != owner.aci)
+                        .map(str::to_string);
+                }
+            }
+        }
+        for entry in requests {
+            let (Some(id), Some(node), Some(code)) = (entry["id"].as_str(), entry["node_id"].as_str(), entry["code"].as_str()) else { continue };
+            if self.node_pair_prompts.values().any(|prompt| prompt.request == id) {
+                continue;
+            }
+            let message = Styled::plain(&format!("Node {node} requests pairing. Compare {code} with the code on the secondary, then react ✅ to approve."));
+            let Some(params) = self.send_params(&message, &[]) else { continue };
+            if let Ok(result) = self.signal.call("send", params).await
+                && let Some(timestamp) = rpc::sent_timestamp(&result)
+            {
+                self.node_pair_prompts.insert(timestamp, NodePairPrompt {
+                    request: id.to_string(), binding_key: binding.key.clone(), answered: false,
+                });
+            }
+        }
+    }
+
+    async fn approve_node_pair(&mut self, timestamp: u64) {
+        let Some(binding) = self.node_pair_binding() else { return };
+        let Some(prompt) = self.node_pair_prompts.get_mut(&timestamp) else { return };
+        if prompt.answered || prompt.binding_key != binding.key {
+            return;
+        }
+        prompt.answered = true;
+        let body = json!({ "kind": "signal", "identity": binding.identity, "id": prompt.request });
+        let result = agent::web_json(self.config.port, &binding.credential(), PAIRING_MESSENGER_PATH, Some(&body)).await;
+        let outcome = if result.is_ok_and(|value| value["status"] == "approved") {
+            "Node pairing approved."
+        } else {
+            self.node_pair_prompts.remove(&timestamp);
+            "Node pairing could not be approved. Check the pending requests on the primary."
+        };
+        if let Some(params) = self.send_params(&Styled::plain(outcome), &[]) {
+            let _ = self.signal.call("send", params).await;
         }
     }
 
@@ -812,7 +895,7 @@ impl Daemon {
         let own = envelope::OwnAccount { uuid: self.config.own_uuid.as_deref(), number: Some(self.config.account.as_str()) };
         // Every attachment signal-cli downloaded for this message; only the owner's are kept.
         let downloaded = envelope::attachment_ids(&params);
-        let Some(envelope) = envelope::parse(&params, own) else {
+        let Some((envelope, approval_target)) = envelope::parse_with_approval(&params, own) else {
             self.forget(&downloaded);
             return;
         };
@@ -830,6 +913,11 @@ impl Daemon {
         let now = now_ms();
         match self.gate.check(&envelope, &self.config.mode, fingerprint.as_deref(), now) {
             Verdict::Accept(message) => {
+                if let Some(target) = approval_target {
+                    self.approve_node_pair(target).await;
+                    self.forget(&downloaded);
+                    return;
+                }
                 self.last_owner_message_ms = Some(now);
                 let (server_received, server_delivered) = envelope::server_times(&params);
                 eprintln!("{}", timing::received_line(message.timestamp, server_received, server_delivered, now));
@@ -1465,14 +1553,18 @@ mod tests {
             user: None,
             delivery: crate::bridge::Delivery::Messages,
         };
-        let launch = Launch::for_config(&config, &state);
+        daemon_of(&state, config)
+    }
+
+    fn daemon_of(state: &std::path::Path, config: Config) -> Daemon {
+        let launch = Launch::for_config(&config, state);
         let (signal, _rx) = SignalCli::spawn(&launch).unwrap();
         let info = Info { node: "test-node".to_string(), bridge_version: "0.1.0".to_string(), signal_cli_version: "0.14.9".to_string() };
         let mut bridge = Bridge::new(None, vec![], info);
         bridge.on_airgap(false, 0);
         let (conversation_out, _conversation_rx) = tokio::sync::watch::channel(None);
-        let mut daemon = Daemon {
-            state_dir: state.clone(),
+        Daemon {
+            state_dir: state.to_path_buf(),
             runtime_dir: None,
             config: config.clone(),
             cookie: "ragon_device=test".to_string(),
@@ -1500,10 +1592,211 @@ mod tests {
             automation_reports: true,
             sync_seen: None,
             sync_notices: true,
+            node_pair_prompts: HashMap::new(),
             status: None,
             timing: None,
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn node_pairing_uses_the_dedicated_bridges_aci_and_reprompts_on_failure() {
+        check_node_pairing(Mode::Dedicated).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn node_pairing_uses_a_linked_note_to_self_and_reprompts_on_failure() {
+        check_node_pairing(Mode::Linked { own_device: 4 }).await;
+    }
+
+    #[cfg(unix)]
+    async fn check_node_pairing(mode: Mode) {
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+
+        let linked = matches!(mode, Mode::Linked { .. });
+        let name = if linked { "linked" } else { "dedicated" };
+        let dir = std::env::temp_dir().join(format!("ragon-signal-node-pair-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("sent.log");
+        let cli = dir.join("fake-signal-cli");
+        std::fs::write(&cli, format!(r#"#!/bin/sh
+while IFS= read -r line; do
+    id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+    case "$line" in
+      *'"method":"listIdentities"'*) result='[{{"uuid":"owner","fingerprint":"fp-owner","trustLevel":"TRUSTED_VERIFIED"}}]' ;;
+      *'"method":"getUserStatus"'*) result='[{{"number":"+15550001","uuid":"unrelated","isRegistered":true}},{{"number":"+15550000","uuid":"bridge","isRegistered":true}}]' ;;
+      *'"method":"send"'*) printf '%s\n' "$line" >> '{}'; result='{{"timestamp":'"$id"'}}' ;;
+      *) exit 1 ;;
+    esac
+    printf '{{"jsonrpc":"2.0","result":%s,"id":%s}}\n' "$result" "$id"
+done
+"#, log.display())).unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let enabled = Arc::new(AtomicBool::new(false));
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let polls = Arc::new(AtomicUsize::new(0));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = {
+            let enabled = enabled.clone();
+            let attempts = attempts.clone();
+            let polls = polls.clone();
+            tokio::spawn(async move {
+                while let Ok((stream, _)) = listener.accept().await {
+                    let mut stream = BufReader::new(stream);
+                    let mut line = String::new();
+                    stream.read_line(&mut line).await.unwrap();
+                    assert_eq!(line.trim_end(), format!("POST {PAIRING_MESSENGER_PATH} HTTP/1.1"));
+                    let mut length: usize = 0;
+                    let mut authorized = false;
+                    loop {
+                        line.clear();
+                        assert_ne!(stream.read_line(&mut line).await.unwrap(), 0);
+                        if line == "\r\n" {
+                            break;
+                        }
+                        if let Some(value) = line.strip_prefix("Content-Length: ") {
+                            length = value.trim().parse().unwrap();
+                        }
+                        authorized |= line.trim_end().eq_ignore_ascii_case("Authorization: Bearer fixture-binding");
+                    }
+                    assert!(authorized);
+                    let mut bytes = vec![0; length];
+                    stream.read_exact(&mut bytes).await.unwrap();
+                    let body: Value = serde_json::from_slice(&bytes).unwrap();
+                    assert_eq!(body["kind"], "signal");
+                    assert_eq!(body["identity"], "+15550000");
+                    let decision = body.get("id").is_some();
+                    if !decision {
+                        polls.fetch_add(1, Ordering::SeqCst);
+                    }
+                    let (status, reply) = if !enabled.load(Ordering::SeqCst) {
+                        (404, json!({ "error": "switch off" }))
+                    } else if decision {
+                        assert_eq!(body["id"], "request-a");
+                        if attempts.fetch_add(1, Ordering::SeqCst) == 0 {
+                            (502, json!({ "error": "transient" }))
+                        } else {
+                            (200, json!({ "status": "approved" }))
+                        }
+                    } else if attempts.load(Ordering::SeqCst) >= 2 {
+                        (200, json!({ "requests": [] }))
+                    } else {
+                        (200, json!({ "requests": [{ "id": "request-a", "node_id": "node-a", "code": "123 456" }] }))
+                    };
+                    let reply = reply.to_string();
+                    let response = format!("HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len());
+                    stream.get_mut().write_all(response.as_bytes()).await.unwrap();
+                }
+            })
         };
-        daemon
+
+        state::save_binding(&dir, &state::AccountBinding {
+            username: "fixture-admin".into(), key: "fixture-binding".into(), identity: "+15550000".into(),
+        }).unwrap();
+        let config = Config {
+            mode,
+            account: "+15550000".into(),
+            own_uuid: linked.then(|| "owner".into()),
+            owner: Some(crate::gate::Owner { aci: "owner".into(), fingerprint: "fp-owner".into() }),
+            binding: None,
+            port,
+            node: "fixture-node".into(),
+            signal_cli: cli,
+            signal_cli_args: vec![],
+            signal_cli_env: vec![],
+            signal_cli_version: "0.14.9".into(),
+            vision: false,
+            instance: None,
+            user: None,
+            delivery: Delivery::Messages,
+        };
+        let mut daemon = daemon_of(&dir, config);
+        daemon.push_node_pairs().await;
+        assert_eq!(polls.load(Ordering::SeqCst), 1);
+        assert!(daemon.node_pair_prompts.is_empty());
+        assert!(!log.exists());
+
+        enabled.store(true, Ordering::SeqCst);
+        if !linked {
+            // Another device answers for the owner's account: the code is not sent to it.
+            let changed = "fp-changed".to_string();
+            let known = std::mem::replace(&mut daemon.config.owner.as_mut().unwrap().fingerprint, changed);
+            daemon.push_node_pairs().await;
+            assert!(daemon.node_pair_prompts.is_empty());
+            assert!(!log.exists());
+            daemon.config.owner.as_mut().unwrap().fingerprint = known;
+        }
+        daemon.push_node_pairs().await;
+        daemon.push_node_pairs().await;
+        let first = *daemon.node_pair_prompts.keys().next().unwrap();
+        let messages = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(messages.lines().count(), 1);
+        let sent: Value = serde_json::from_str(messages.lines().next().unwrap()).unwrap();
+        assert!(sent["params"]["message"].as_str().unwrap().contains("123 456"));
+        if linked {
+            assert_eq!(sent["params"]["noteToSelf"], true);
+        } else {
+            assert_eq!(sent["params"]["recipient"], json!(["owner"]));
+        }
+
+        let own_author = if linked { "owner" } else { "bridge" };
+        let now = now_ms();
+        let react = |sender: &str, author: &str, target: u64| {
+            let reaction = json!({ "emoji": "✅", "isRemove": false, "targetAuthorUuid": author, "targetSentTimestamp": target });
+            let data = if linked {
+                json!({ "syncMessage": { "sentMessage": { "destinationUuid": "owner", "reaction": reaction } } })
+            } else {
+                json!({ "dataMessage": { "reaction": reaction } })
+            };
+            let mut envelope = json!({ "sourceUuid": sender, "sourceDevice": 1, "timestamp": now });
+            envelope.as_object_mut().unwrap().extend(data.as_object().unwrap().clone());
+            json!({ "envelope": envelope })
+        };
+        daemon.on_signal(react("stranger", own_author, first)).await;
+        daemon.on_signal(react("owner", "unrelated", first)).await;
+        let mut wrong_conversation = react("owner", own_author, first);
+        if linked {
+            wrong_conversation["envelope"]["syncMessage"]["sentMessage"]["destinationUuid"] = json!("unrelated");
+        } else {
+            wrong_conversation["envelope"]["dataMessage"]["groupInfo"] = json!({});
+        }
+        daemon.on_signal(wrong_conversation).await;
+        // A separate receipt timestamp for each event admitted by the owner gate.
+        let mut unrelated = react("owner", own_author, first + 100);
+        unrelated["envelope"]["timestamp"] = json!(now + 1);
+        daemon.on_signal(unrelated).await;
+        assert_eq!(attempts.load(Ordering::SeqCst), 0);
+        let mut approve = react("owner", own_author, first);
+        approve["envelope"]["timestamp"] = json!(now + 2);
+        daemon.on_signal(approve).await;
+        assert_eq!(attempts.load(Ordering::SeqCst), 1);
+        daemon.push_node_pairs().await;
+        let retry = *daemon.node_pair_prompts.keys().next().unwrap();
+        assert_ne!(first, retry);
+        assert_eq!(daemon.node_pair_prompts.len(), 1);
+
+        for (index, target) in [first, retry, retry].into_iter().enumerate() {
+            let mut event = react("owner", own_author, target);
+            event["envelope"]["timestamp"] = json!(now + 3 + index as u64);
+            daemon.on_signal(event).await;
+        }
+        assert_eq!(attempts.load(Ordering::SeqCst), 2);
+        daemon.push_node_pairs().await;
+        assert!(daemon.node_pair_prompts.is_empty());
+        let messages = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(messages.matches("123 456").count(), 2);
+        assert_eq!(messages.matches("Node pairing approved.").count(), 1);
+        assert_eq!(messages.matches("Node pairing could not be approved.").count(), 1);
+        daemon.signal.kill().await;
+        server.abort();
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// Budget: the stamps the journal's answer line needs are set by the call that sees the event

@@ -42,6 +42,7 @@ use toml_edit::value;
 
 pub mod adapter;
 pub mod airgapped;
+mod approval_review;
 #[cfg(unix)]
 mod browser_turns;
 pub mod app;

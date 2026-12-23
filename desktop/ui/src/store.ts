@@ -7,6 +7,7 @@ import type { ErrorNotification } from "./protocol/v2/ErrorNotification";
 import type { ServerNotification } from "./protocol/ServerNotification";
 import type { ServerRequest } from "./protocol/ServerRequest";
 import type { PermissionProfileSummary } from "./protocol/v2/PermissionProfileSummary";
+import type { ItemGuardianApprovalReviewCompletedNotification } from "./protocol/v2/ItemGuardianApprovalReviewCompletedNotification";
 import type { QueuedSubmission } from "./protocol/v2/QueuedSubmission";
 import type { ThreadGoal } from "./protocol/v2/ThreadGoal";
 import type { Thread } from "./protocol/v2/Thread";
@@ -42,6 +43,7 @@ export interface TurnView {
   advisorInterrupted?: boolean;
   /** The advisor's hook runs that ended and did not start again: a preview that arrives late is not shown. */
   advisorEnded?: string[];
+  approvalReviews?: Record<string, Pick<ItemGuardianApprovalReviewCompletedNotification, "action" | "review">>;
 }
 
 /** One consult's answer, or its preview. Every Stop consult of a turn has the same hook run id. */
@@ -200,6 +202,7 @@ export function mergedTurns(snapshot: TurnView[], known: TurnView[]): TurnView[]
       advisor: before.advisor?.filter((entry) => entry.complete || turn.status === "inProgress"),
       advisorInterrupted: before.advisorInterrupted,
       advisorEnded: before.advisorEnded,
+      approvalReviews: turn.approvalReviews ?? before.approvalReviews,
     };
   });
   const inSnapshot = new Set(snapshot.map((turn) => turn.id));
@@ -308,6 +311,13 @@ function onNotification(state: WorkState, notification: ServerNotification): Wor
         })),
         activeTurnId: view.activeTurnId === turn.id ? null : view.activeTurnId,
       }));
+    }
+    case "item/autoApprovalReview/completed": {
+      const { threadId, turnId, reviewId, review, action } = notification.params;
+      return withThread(state, threadId, (view) => withTurn(view, turnId, (turn) => ({
+        ...turn,
+        approvalReviews: { ...turn.approvalReviews, [reviewId]: { review, action } },
+      })));
     }
     case "item/started":
     case "item/completed": {
@@ -656,13 +666,12 @@ const PERMISSION_ROWS: { id: string | null; label: string; detail: string; warni
 /**
  * The permission picker's rows (§8.2): Codex's three names in its order, then our own Read only as a
  * fourth choice (owner answer 6: it is kept, never dropped). At `/airgapped on` Full access is shown disabled with the
- * reason. That is a courtesy: the refusal that binds is the server's. "Approve for me" waits for the
- * automatic reviewer and is shown disabled until the server offers a profile for it.
+ * reason. The desktop host advertises whether the local reviewer is available.
  */
-export function permissionChoices(profiles: PermissionProfileSummary[], airgappedOn: boolean): PermissionChoice[] {
+export function permissionChoices(profiles: PermissionProfileSummary[], airgappedOn: boolean, approveForMe = false): PermissionChoice[] {
   return PERMISSION_ROWS.map((row) => {
-    const profile = row.id === null ? undefined : profiles.find((entry) => entry.id === row.id);
-    const reason = row.id === null
+    const profile = profiles.find((entry) => entry.id === (row.id ?? ":workspace"));
+    const reason = row.id === null && !approveForMe
       ? "not available in this build yet"
       : profile && !profile.allowed
         ? "not allowed by this machine's requirements"
