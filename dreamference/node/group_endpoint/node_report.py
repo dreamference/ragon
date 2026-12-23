@@ -1,0 +1,79 @@
+"""What a node tells its primary about itself (specs/DREAMFERENCE_FRONTDOOR.md R66, R67)."""
+
+import json
+from dataclasses import dataclass
+from typing import Any, Final, Self
+
+from dreamference.node.group_endpoint.node_report_error import NOT_A_REPORT, NodeReportError
+
+READY: Final[str] = "ok"
+
+
+@dataclass(frozen=True)
+class NodeReport:
+    """One report. A None means that the node does not know.
+
+    Attributes:
+        state: ``ok``, ``loading`` (never served since its gate started) or ``unhealthy``.
+        hold: What keeps the node from taking requests: ``{"kind", "until"}``, or None. The kinds
+            are ``operator`` (maintenance), ``bench``, ``night`` and ``gpu-lock``.
+        node_id: The node's id.
+        version: The version of Ragon that runs there.
+        build: The model it serves: repository and revision.
+        running: Requests its engine runs now, of every client.
+        queued: Requests that wait in its engine.
+        cap: How many it runs at once.
+        max_length: The longest request in tokens.
+        marks_every_s: How often it marks a streamed request that has no token yet; None when it
+            is not known to send marks.
+        dropped: The keys of the histories it dropped since the last report the primary read;
+            None when it dropped all of them.
+        seen: What to acknowledge with the next question. Empty when the node said nothing about
+            its histories, and then ``dropped`` is empty too.
+    """
+
+    state: str
+    hold: dict[str, Any] | None
+    node_id: str | None
+    version: str | None
+    build: str | None
+    running: int
+    queued: int
+    cap: int | None
+    max_length: int | None
+    marks_every_s: float | None
+    dropped: frozenset[str] | None
+    seen: str
+
+    @classmethod
+    def parse(cls, body: bytes) -> Self:
+        """Read a node's answer.
+
+        Raises:
+            NodeReportError: It is not a report.
+        """
+        try:
+            found = json.loads(body)
+            histories = found["histories"]
+            dropped: frozenset[str] | None = frozenset()
+            seen = ""
+            if histories is not None:
+                seen = f"{histories['epoch']} {int(histories['last'])}"
+                named = frozenset(str(key) for key in histories["dropped"])
+                dropped = None if histories["all"] else named
+            return cls(
+                state=str(found["state"]),
+                hold=found["hold"],
+                node_id=found["node_id"],
+                version=found["version"],
+                build=found["build"],
+                running=int(found["sessions_busy"]),
+                queued=int(found["queue"]),
+                cap=found["sessions_total"],
+                max_length=found["max_context"],
+                marks_every_s=found["marks_every_s"],
+                dropped=dropped,
+                seen=seen,
+            )
+        except (ValueError, KeyError, TypeError, RecursionError) as error:
+            raise NodeReportError(NOT_A_REPORT) from error

@@ -6,13 +6,15 @@ and no limit of its own: it goes when its node reports that it dropped the histo
 node is removed (R66).
 """
 
+from collections.abc import Callable
+
 
 class StickyTable:
     """An in-memory table of (user, session id) to home node."""
 
     def __init__(self) -> None:
         """Create an empty table."""
-        self._homes: dict[tuple[str, str], str] = {}
+        self._homes: dict[tuple[str, str], tuple[str, int]] = {}
 
     def __len__(self) -> int:
         """Return the number of sessions that have a home."""
@@ -20,11 +22,12 @@ class StickyTable:
 
     def get(self, user: str, session: str) -> str | None:
         """Return the home node of a user's session, or None."""
-        return self._homes.get((user, session))
+        entry = self._homes.get((user, session))
+        return None if entry is None else entry[0]
 
-    def put(self, user: str, session: str, node: str) -> None:
-        """Record that a request of the session was sent to the node; a session moves this way."""
-        self._homes[user, session] = node
+    def put(self, user: str, session: str, node: str, sent: int = 0) -> None:
+        """Record that request number ``sent`` of the session went to the node; it moves this way."""
+        self._homes[user, session] = (node, sent)
 
     def drop(self, user: str, session: str, node: str) -> bool:
         """Forget a history the node reports as dropped.
@@ -38,14 +41,20 @@ class StickyTable:
             True when the entry went. The report of a node the session has since moved away from
             changes nothing: the entry already names the new home.
         """
-        if self._homes.get((user, session)) != node:
+        if self.get(user, session) != node:
             return False
         del self._homes[user, session]
         return True
 
     def drop_node(self, node: str) -> int:
         """Forget every session of a removed node; return how many there were."""
-        doomed = [slot for slot, home in self._homes.items() if home == node]
+        return self.drop_where(node, lambda _user, _session, _sent: True)
+
+    def drop_where(self, node: str, gone: Callable[[str, str, int], bool]) -> int:
+        """Forget the sessions of a node that ``gone(user, session, sent)`` picks; return how many."""
+        doomed = [
+            slot for slot, (home, sent) in self._homes.items() if home == node and gone(*slot, sent)
+        ]
         for slot in doomed:
             del self._homes[slot]
         return len(doomed)

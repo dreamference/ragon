@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import time
 from collections import Counter
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from typing import Final
 
 from dreamference.node.group_endpoint.placement_limits import PlacementLimits
@@ -168,6 +168,34 @@ class Placement:
         self._table.drop(user, session, node_id)
         return self._run(self._read_clock())
 
+    @property
+    def sent(self) -> int:
+        """How many requests were sent so far: what `histories_dropped` calls ``asked_at``."""
+        return self._gives
+
+    def histories_dropped(
+        self, node_id: str, sessions: Collection[str] | None, asked_at: int
+    ) -> PlacementStep:
+        """A node's report names the histories it dropped (R66).
+
+        The report and a request can cross. A session that was sent to the node after the report
+        was asked for, or that has a request running there, keeps its entry: that request makes
+        the history anew.
+
+        Args:
+            node_id: The node.
+            sessions: The history keys it dropped; None when it dropped all of them.
+            asked_at: :attr:`sent` at the time the node was asked.
+        """
+        busy = {(r.user, r.session) for r, node in self._running.values() if node == node_id}
+
+        def gone(user: str, session: str, sent: int) -> bool:
+            named = sessions is None or session in sessions
+            return named and sent <= asked_at and (user, session) not in busy
+
+        self._table.drop_where(node_id, gone)
+        return self._run(self._read_clock())
+
     def set_user_sessions(self, user_sessions: int) -> PlacementStep:
         """Admin changed ``K``, the cap on parallel sessions of one user.
 
@@ -290,7 +318,7 @@ class Placement:
         self._gives += 1
         self._given[node_id] = self._gives
         if request.session is not None:
-            self._table.put(request.user, request.session, node_id)
+            self._table.put(request.user, request.session, node_id, self._gives)
 
     def _release(self, request_id: int) -> tuple[PlacementRequest, str]:
         """Free the seat of a running request."""
