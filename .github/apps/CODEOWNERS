@@ -1243,6 +1243,9 @@
 /tests/test_first_run_e2e.py                     @dreamference/quality
 /tests/fixtures/first_run/                       @dreamference/quality
 /tests/test_component_coverage.py           @dreamference/quality
+/scripts/coverage_change.py                 @dreamference/quality
+/tests/test_coverage_change.py              @dreamference/quality
+/.github/workflows/coverage-change.yml      @dreamference/release @dreamference/quality
 /tests/coverage/python_branch.json          @dreamference/quality
 /tests/coverage/rust/                       @dreamference/quality
 /tests/test_accounts_page_phone_and_must_change_browser.py  @dreamference/nodes @dreamference/security
