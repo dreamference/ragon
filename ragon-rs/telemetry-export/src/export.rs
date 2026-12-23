@@ -33,6 +33,18 @@ pub fn now_ns() -> u64 {
     since.map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX))
 }
 
+/// The next line of the writer, or `None` when it went away. A longer one than a record may be comes
+/// in pieces, which are no records.
+pub fn next_line(from: &mut impl BufRead) -> Option<Vec<u8>> {
+    let mut line = Vec::new();
+    let limit = RECORD_MAX_BYTES as u64;
+    let read = from.by_ref().take(limit).read_until(b'\n', &mut line);
+    if line.ends_with(b"\n") {
+        line.pop();
+    }
+    read.ok().filter(|n| *n > 0).map(|_| line)
+}
+
 #[derive(Default)]
 struct State {
     /// Why the generation ended; once set it stays.
@@ -131,15 +143,10 @@ impl Generation {
 
     /// Takes lines until the writer goes away, which ends the generation.
     pub fn read_from(&self, mut from: impl BufRead) {
-        let mut line = Vec::new();
-        loop {
-            line.clear();
-            let limit = RECORD_MAX_BYTES as u64;
-            match from.by_ref().take(limit).read_until(b'\n', &mut line) {
-                Ok(n) if n > 0 => self.take(line.strip_suffix(b"\n").unwrap_or(&line)),
-                _ => return self.cut("the telemetry writer ended"),
-            }
+        while let Some(line) = next_line(&mut from) {
+            self.take(&line);
         }
+        self.cut("the telemetry writer ended");
     }
 
     /// Whether the permission this generation began with still stands; ends it if not.

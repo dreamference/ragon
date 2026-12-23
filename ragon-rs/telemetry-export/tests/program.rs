@@ -279,6 +279,25 @@ fn ended_returns_only_when_no_export_runs() {
     assert!(ended().status.success());
 }
 
+/// Ruling 5 of #185: the reader waits for a line before the generation is there, and that line may
+/// be the only one for hours.
+#[test]
+fn the_first_record_after_a_lifted_air_gap_is_taken() {
+    let home = Home::new();
+    assert!(home.enable("https://192.0.2.7").status.success());
+    home.policy("ragon_airgapped = \"on\"\n");
+    let mut run = Running::of(&mut home.command("run"));
+    assert_eq!(run.says(), "held: the machine is air-gapped");
+    home.policy("ragon_airgapped = \"off\"\n");
+    assert_eq!(run.says(), "ready");
+    let line = event();
+    writeln!(run.child.stdin.as_mut().unwrap(), "{line}").unwrap();
+    // The writer goes away; the last word counts what was taken and not sent any more.
+    drop(run.child.stdin.take());
+    assert_eq!(run.says(), "ended: the telemetry writer ended");
+    assert_eq!(home.status()["last"]["dropped"], 1);
+}
+
 /// The supervisor starts it once there are settings; whoever starts it earlier is told why it leaves.
 #[test]
 fn a_run_without_a_collector_leaves_and_makes_nothing() {
@@ -313,11 +332,7 @@ fn proxies_and_sdk_variables_change_nothing() {
     let mut run = Running::of(&mut command);
     assert_eq!(run.says(), "ready");
     let line = event();
-    let stdin = run.child.stdin.as_mut().unwrap();
-    // Twice: the first line after `ready` may still be thrown away.
-    for _ in 0..2 {
-        writeln!(stdin, "{line}").unwrap();
-    }
+    writeln!(run.child.stdin.as_mut().unwrap(), "{line}").unwrap();
     assert_eq!(
         run.says(),
         "refused: the collector's name leads to a loopback address"
