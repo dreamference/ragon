@@ -2163,12 +2163,20 @@ async fn telemetry_export_is_set_only_by_an_admin_with_a_step_up_for_these_input
     env.users.lock().unwrap().insert("tok-key".into(), json!({ "user_id": "u1", "username": "ana", "role": "admin", "key_name": "ci", "admin_key": true }));
     let keys = Arc::new(KeySet(vec![("ci", "telemetry.export.set"), ("ci", "telemetry.export.off")]));
     env.server.admin.set_parts(move |parts| parts.keys = keys);
-    for who in ["tok-user", "tok-key"] {
-        let (status, _) = send(&env, &run_with(set, N1, inputs.clone(), 20, &token).as_token(who)).await;
-        assert!(status.is_client_error(), "{who}: {status}");
-        let off = Spec::post("run", run_body(N1, "telemetry.export.off", json!({}), 21)).as_token(who);
-        assert!(send(&env, &off).await.0.is_client_error(), "{who}");
+    for (nonce, who, refused) in [(20, "tok-user", StatusCode::NOT_FOUND), (22, "tok-key", StatusCode::FORBIDDEN)] {
+        let (status, body) = send(&env, &run_with(set, N1, inputs.clone(), nonce, &token).as_token(who)).await;
+        assert_eq!(status, refused, "{who}: {body}");
+        let off = Spec::post("run", run_body(N1, "telemetry.export.off", json!({}), nonce + 1)).as_token(who);
+        let (status, body) = send(&env, &off).await;
+        assert_eq!(status, refused, "{who}: {body}");
     }
+
+    // The same gate on the v1 route.
+    let mut confirmed = inputs.clone();
+    confirmed["confirm"] = confirm_for(N1, set, &inputs);
+    let (status, body) = send(&env, &rest_post(N1, "telemetry-export:set", confirmed, 25)).await;
+    assert_eq!(status, StatusCode::PRECONDITION_REQUIRED, "{body}");
+    assert_eq!(json_of(&body)["stepUp"], "required");
     assert_eq!(runs(&env), 0);
 
     // The request the password was typed for runs once, and the token stays out of the record.
@@ -2180,10 +2188,35 @@ async fn telemetry_export_is_set_only_by_an_admin_with_a_step_up_for_these_input
     assert_eq!(send(&env, &run_with(set, N1, inputs, 31, &token)).await.0, StatusCode::FORBIDDEN);
     assert_eq!(runs(&env), 1);
 
+    // A certificate authority of one's own comes along as a file, up to its limit.
+    let with_authority = |bytes: usize| {
+        let mut inputs = to("https://otel.example.org:4318");
+        let data = "QUFB".repeat(bytes / 3);
+        inputs["authority"] = json!({ "name": "ca.pem", "type": "pem", "size": bytes, "data": data });
+        inputs
+    };
+    let own = with_authority(3000);
+    let token = token_for(&env, set, N1, &own).await;
+    let (status, body) = send(&env, &run_with(set, N1, own.clone(), 32, &token)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(env.runs.lock().unwrap().last().unwrap().inputs, own);
+    let large = with_authority(65_538);
+    let token = token_for(&env, set, N1, &large).await;
+    let (status, body) = send(&env, &run_with(set, N1, large, 33, &token)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(runs(&env), 2);
+
     // Stopping it needs no password.
     let off = Spec::post("run", run_body(N1, "telemetry.export.off", json!({}), 40));
     assert_eq!(send(&env, &off).await.0, StatusCode::OK);
-    assert_eq!(runs(&env), 2);
+    assert_eq!(runs(&env), 3);
+
+    let doc = json_of(ragon_web_server::admin::openapi::description());
+    let served = &doc["paths"]["/nodes/{nodeId}/telemetry-export:set"]["post"];
+    let shape = &served["requestBody"]["content"]["application/json"]["schema"];
+    assert_eq!(shape["properties"]["authority"]["properties"]["size"]["maximum"], 65_536, "{served}");
+    assert_eq!(shape["properties"]["token"]["writeOnly"], true);
+    assert!(!shape["required"].as_array().unwrap().contains(&json!("authority")), "{served}");
 }
 
 #[tokio::test]

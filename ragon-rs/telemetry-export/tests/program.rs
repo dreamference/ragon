@@ -272,6 +272,15 @@ fn ended_returns_only_when_no_export_runs() {
     assert!(ended().status.success());
 }
 
+/// The supervisor starts it once there are settings; whoever starts it earlier is told why it leaves.
+#[test]
+fn a_run_without_a_collector_leaves_and_makes_nothing() {
+    let home = Home::new();
+    let out = home.command("run").stdin(Stdio::null()).output().unwrap();
+    assert_eq!(error(&out), "no collector is set");
+    assert_eq!(find(home.0.path(), "running.lock"), None);
+}
+
 #[test]
 fn proxies_and_sdk_variables_change_nothing() {
     let elsewhere = TcpListener::bind("127.0.0.1:0").unwrap();
