@@ -403,7 +403,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[test]
     async fn a_pinned_package_is_dropped_and_kept_on_disk() {
         let home = home(&["packages/app-server-daemon/releases/1.0.0/bin/codex", "packages/app-server-daemon/auto-update-version", "app-server-daemon/daemon.pid"]);
         let packages = packages(home.path());
@@ -422,7 +422,7 @@ mod tests {
         assert!(state(home.path()).join("daemon.pid").is_file());
     }
 
-    #[tokio::test]
+    #[test]
     async fn a_legacy_daemon_keeps_its_record_under_the_new_name() {
         // The log alone, left by a stopped daemon, selects the legacy package too.
         for files in [&["app-server-daemon/app-server.stderr.log"][..], &["app-server-daemon/app-server.pid", "app-server-daemon/app-server-updater.pid"]] {
@@ -437,7 +437,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[test]
     async fn a_legacy_record_beside_a_daemon_that_ran_is_left_alone() {
         let home = home(&["app-server-daemon/app-server.pid", "app-server-daemon/daemon.pid"]);
         assert!(!package_selected(home.path()));
@@ -446,7 +446,7 @@ mod tests {
         assert!(state(home.path()).join("app-server.pid").is_file());
     }
 
-    #[tokio::test]
+    #[test]
     async fn a_selection_left_by_an_update_is_dropped_once_no_daemon_runs() {
         let left = home(&["app-server-daemon/app-server.pid", "app-server-daemon/drop-selection"]);
         settle(left.path(), &words("app-server daemon start")).await;
@@ -494,7 +494,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
+    #[test]
     async fn a_daemon_says_whether_a_chat_is_at_work() {
         let version = "0.9.11".to_string();
         let idle = answering(home(&[]).path(), |method, params| two_pages("idle", method, params)).await;
@@ -506,7 +506,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
+    #[test]
     async fn a_chat_that_took_its_turn_just_now_is_at_work() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         static READS: AtomicUsize = AtomicUsize::new(0);
@@ -520,7 +520,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
+    #[test]
     async fn a_daemon_that_does_not_say_is_not_taken_for_idle() {
         let refused = answering(home(&[]).path(), |method, params| match method {
             "thread/read" => json!({ "error": { "code": -1, "message": "unknown method" } }),
