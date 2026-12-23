@@ -18,6 +18,8 @@ use aws_lc_rs::signature::{KeyPair as _, RSA_PKCS1_SHA256};
 use ragon_remote_node::cluster_certificate::{ClusterNode, INSTALL_OPERATION, READ_OPERATION, directory, node_name, sent_digest};
 use ragon_remote_node::cluster_port::NodePort;
 use ragon_remote_node::link_report::Identity;
+#[cfg(unix)]
+use ragon_remote_node::node_account::{NodeKeeper, SOCKET_NAME, ServiceNode, administers};
 use ragon_remote_node::node_doors::{NodeDoors, Ports};
 use ragon_remote_node::primary_pin;
 use ragon_supervisor::json::{self, Value};
@@ -649,6 +651,124 @@ fn the_ports_follow_the_pairing() {
     assert_eq!(doors.engine_port(), Some(engine.port));
     fs::remove_file(primary_pin::path(&home.0)).unwrap();
     assert_eq!(doors.engine_port(), None);
+}
+
+/// A node whose service has an account of its own, as an installed Mac node: the paired account's
+/// home, the service's folder, and the way from the one to the other.
+#[cfg(unix)]
+struct Installed {
+    home: Folder,
+    state: Folder,
+    service: ServiceNode,
+}
+
+#[cfg(unix)]
+impl Installed {
+    fn new(name: &str, admits: fn(u32) -> bool) -> Installed {
+        let home = Folder::new(&format!("{name}-home"));
+        // The temporary folder of a Mac is too long for the address of a socket.
+        let state = Folder(Path::new("/tmp").join(format!("ragon-{name}-{}", std::process::id())));
+        fs::create_dir_all(&state.0).unwrap();
+        let id = home.0.join("node-id");
+        fs::write(&id, format!("{NODE}\n")).unwrap();
+        NodeKeeper::new(&state.0, &id, admits).open(&state.0.join(SOCKET_NAME)).unwrap();
+        let service = ServiceNode::new(&state.0);
+        Installed { home, state, service }
+    }
+
+    fn serve(&self, operation: &str, input: &str) -> Result<String, String> {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = self.service.serve(operation, &mut input.as_bytes(), &mut out, &mut err);
+        if code == 0 { Ok(String::from_utf8(out).unwrap()) } else { Err(String::from_utf8(err).unwrap()) }
+    }
+
+    fn pin(&self) -> Option<primary_pin::Pin> {
+        primary_pin::Pin::read(&primary_pin::path(&self.state.0))
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_node_that_runs_as_a_service_account_answers_its_primary_and_refuses_the_others() {
+    let node = Installed::new("service", administers);
+    let (primary, authority, engine) = (Primary::new(), Authority::new(), Engine::new());
+    let (mut doors, ports) = doors(&node.state.0, engine.port, |_, _| false);
+    assert_eq!((doors.engine_port(), plain(ports.link, LOAD)), (None, None), "not paired yet");
+
+    node.service.keep(&primary.pairing_key(PRIMARY, NODE), || Ok(())).unwrap();
+    let asked = json::parse(&node.serve(READ_OPERATION, "").unwrap()).unwrap();
+    let certificate = authority.node(asked.get("request").and_then(Value::as_str).unwrap(), NODE, 1, 40);
+    let trust = authority.trust(1, &[]);
+    assert_eq!(node.serve(INSTALL_OPERATION, &primary.package(NODE, &certificate, &trust)).unwrap(), "installed\n");
+
+    doors.follow(doors.engine_port().is_some());
+    assert!(ask(ports.link, &trust, &authority.caller(7), LOAD).starts_with("HTTP/1.1 200 "));
+    assert!(plain(ports.model, &post("/v1/responses", "{}")).unwrap().contains("primary_only"));
+    // The paired account holds nothing of it, and the key was never in an answer.
+    let held: Vec<_> = fs::read_dir(&node.home.0).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+    assert_eq!(held, ["node-id"]);
+    let answer = node.serve(READ_OPERATION, "").unwrap();
+    assert!(answer.contains("BEGIN CERTIFICATE") && !answer.contains("PRIVATE KEY"), "{answer}");
+
+    // What it refuses, it refuses in the words of a node that keeps its own files.
+    let foreign = Primary::new().package(NODE, "", "");
+    let said = node.serve(INSTALL_OPERATION, &foreign).unwrap_err();
+    assert_eq!(said, serve(&node.state.0, INSTALL_OPERATION, &foreign).unwrap_err());
+    node.serve(INSTALL_OPERATION, &primary.package(NODE, "", "")).unwrap();
+    assert_eq!(doors.engine_port(), None, "detached");
+}
+
+#[cfg(unix)]
+#[test]
+fn only_an_account_that_administers_the_machine_pairs_it() {
+    let node = Installed::new("service-stranger", |_| false);
+    let key = Primary::new().pairing_key(PRIMARY, NODE);
+    let granted = std::cell::Cell::new(false);
+    let grant = || {
+        granted.set(true);
+        Ok(())
+    };
+    assert!(node.service.keep(&key, grant).unwrap_err().contains("does not administer"));
+    assert!(!granted.get() && node.pin().is_none());
+    assert!(node.serve(READ_OPERATION, "").unwrap_err().contains("does not administer"));
+    // A request larger than the socket holds is refused as well, and does not hang.
+    assert!(node.serve(INSTALL_OPERATION, &"x".repeat(1 << 20)).unwrap_err().contains("does not administer"));
+    assert!(!directory(&node.state.0).exists());
+
+    assert!(administers(0) && administers(ragon_supervisor::job_socket::current_uid()));
+    assert!(!administers(4_000_000), "an account that does not exist");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_pin_is_taken_back_when_the_key_was_not_authorised() {
+    let node = Installed::new("service-grant", administers);
+    let key = Primary::new().pairing_key(PRIMARY, NODE);
+    let fails = || Err("no space".to_string());
+    // A laptop that only runs jobs here asks the service nothing.
+    node.service.keep("ssh-ed25519 AAAA somebody", || Ok(())).unwrap();
+    assert_eq!(node.service.keep(&key, fails).unwrap_err(), "no space");
+    assert!(node.pin().is_none());
+    node.service.keep(&key, || Ok(())).unwrap();
+    let held = node.pin();
+    assert!(held.is_some());
+    assert_eq!(node.service.keep(&key, fails).unwrap_err(), "no space");
+    assert_eq!(node.pin(), held, "it was pinned before");
+    assert!(node.service.keep(&Primary::new().pairing_key(OTHER, NODE), || Ok(())).unwrap_err().contains(PRIMARY));
+}
+
+#[cfg(unix)]
+#[test]
+fn without_its_service_a_node_is_not_paired_at_all() {
+    let state = Folder::new("service-off");
+    let service = ServiceNode::new(&state.0);
+    let key = Primary::new().pairing_key(PRIMARY, NODE);
+    let said = service.keep(&key, || panic!("the key counts only with its pin")).unwrap_err();
+    assert!(said.contains("ragon server start"), "{said}");
+    let mut err = Vec::new();
+    assert_eq!(service.serve(READ_OPERATION, &mut "".as_bytes(), &mut Vec::new(), &mut err), 1);
+    assert!(String::from_utf8(err).unwrap().contains("does not answer"));
+    assert_eq!(fs::read_dir(&state.0).unwrap().count(), 0);
 }
 
 /// The engine of [`a_node_that_is_paired_while_it_serves`], in a process of its own: this program
