@@ -459,23 +459,35 @@ class Fleet:
             assert status == 200, tokens
             self.people[name] = self.store.user_by_name(name)
             self.keys[name] = self.store.mint_key(name, "work")
+        self.refreshed = time.time()
         self.recheck = AccountsEnterpriseRecheck(self.node.flow.links, self.node.flow.provider)
 
     def answers(self) -> dict[str, str]:
         """Everyone checked now; what the re-check made of each answer."""
         self.recheck.open_round(time.time(), everyone_now=True)
         self.recheck.tick()
+        self.refreshed = time.time()
         links = self.node.flow.links
         return {
             name: links.link_for_user(self.people[name]["user_id"])["check_result"]
             for name in self.NAMES
         }
 
+    def past_the_last_refresh(self) -> None:
+        """Wait for the second after the last refresh.
+
+        A logout ends the tokens issued before its own second, so one in the same second as the
+        last refresh leaves that token valid.
+        """
+        while int(time.time()) <= int(self.refreshed):
+            time.sleep(0.05)
+
     def live(self, name: str) -> bool:
         return self.store.verify_key(self.keys[name]) is not None
 
     def change(self, label: str, name: str, method: str, path: str, document=None) -> str:
         """Something an operator does at the provider, then one round; the person's answer."""
+        self.past_the_last_refresh()
         self.keycloak.admin(method, f"/{REALM}/users/{self.keycloak.users[name]}{path}", document)
         found = self.answers()[name]
         print(f"KEYCLOAK {label}: {found}")
@@ -493,19 +505,21 @@ def test_the_recheck_follows_what_keycloak_answers(keycloak, tmp_path):
     fleet.change("assignment removed", "unassigned", "DELETE", "/role-mappings/realm", [role])
     reset = {"type": "password", "value": secrets.token_urlsafe(18), "temporary": False}
     fleet.change("password reset", "reset", "PUT", "/reset-password", reset)
-    fleet.change("sessions revoked", "revoked", "POST", "/logout")
-    assert fleet.live("steady") and fleet.live("revoked")
-    # What does end an offline token: the user's consent for the application revoked.
-    assert fleet.change("consent revoked", "revoked", "DELETE", f"/consents/{CLIENT}") == "no"
-    assert not fleet.live("revoked")
-
-    # A company sign-in within 30 days lifts the suspension and the keys work again.
-    again, _ = fleet.node.round_trip("signin", "revoked")
-    assert again["ok"], again
-    assert fleet.live("revoked")
-    assert (
-        fleet.node.flow.links.link_for_user(fleet.people["revoked"]["user_id"])["suspended"] is None
+    # Two things end the offline token: an administrator's logout of the user, and the user's consent
+    # for the application revoked. After each, a company sign-in within 30 days lifts the suspension
+    # and the keys work again.
+    endings = (
+        ("sessions revoked", "POST", "/logout"),
+        ("consent revoked", "DELETE", f"/consents/{CLIENT}"),
     )
+    for label, method, path in endings:
+        assert fleet.change(label, "revoked", method, path) == "no", label
+        assert not fleet.live("revoked") and fleet.live("steady"), label
+        again, _ = fleet.node.round_trip("signin", "revoked")
+        assert again["ok"], again
+        assert fleet.live("revoked"), label
+        link = fleet.node.flow.links.link_for_user(fleet.people["revoked"]["user_id"])
+        assert link["suspended"] is None, label
 
 
 def test_a_realm_wide_logout_is_held_and_a_stopped_provider_ends_nothing(keycloak, tmp_path):
