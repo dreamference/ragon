@@ -13,6 +13,7 @@ the available budget and status decisions.
 
 import json
 import os
+import subprocess
 import sys
 from types import SimpleNamespace
 
@@ -308,14 +309,18 @@ def test_live_scan_includes_unexpected_ports_only_for_the_owning_sidecar():
     live = sc.LivePlatform(
         "linux", pids={name: data["port"] for name, data in DATA["sidecars"].items()}
     )
-    assert live.listening("speech", process=Process) == [
+    no_docker = SimpleNamespace(process_iter=lambda attrs: [])
+    assert live.listening("speech", process=Process, system=no_docker) == [
         (sc.LOOPBACK, DATA["sidecars"]["speech"]["port"]),
         (sc.LOOPBACK, 4567),
     ]
 
 
-def _other_users_node(listeners, proxies):
-    """Stand in for psutil as the node's user sees it: other users' sockets have no owner."""
+def _other_users_node(listeners, proxies, unread=()):
+    """Stand in for psutil as the node's user sees it: other users' sockets have no owner.
+
+    `unread` are port proxies whose command line is closed too.
+    """
     import psutil
 
     class Denied:
@@ -332,10 +337,18 @@ def _other_users_node(listeners, proxies):
     }
     commands[1] = ["/sbin/init"]
     commands[2] = []
+    commands.update(dict.fromkeys(unread))
     return SimpleNamespace(
         Process=Denied,
         process_iter=lambda attrs: [
-            SimpleNamespace(pid=pid, info={"cmdline": words}) for pid, words in commands.items()
+            SimpleNamespace(
+                pid=pid,
+                info={
+                    "name": "docker-proxy" if pid in proxies or pid in unread else "other",
+                    "cmdline": words,
+                },
+            )
+            for pid, words in commands.items()
         ],
         net_connections=lambda kind: [
             SimpleNamespace(status="LISTEN", laddr=SimpleNamespace(ip=ip, port=port), pid=None)
@@ -397,6 +410,66 @@ def test_live_scan_names_the_sockets_it_cannot_attribute():
         _scan(_other_users_node(listeners, proxies), pid=1)
 
 
+def _readable(node, own):
+    """The same node seen by a user who may read the scanned process's sockets, `own`."""
+    sockets = [
+        SimpleNamespace(status="LISTEN", laddr=SimpleNamespace(ip=ip, port=port))
+        for ip, port in own
+    ]
+    node.Process = lambda pid: SimpleNamespace(net_connections=lambda kind: sockets)
+    return node
+
+
+def test_live_scan_checks_a_readable_proxys_siblings_too():
+    from ipaddress import IPv4Address
+
+    wide = str(IPv4Address(0))
+    own = (sc.LOOPBACK, SPEECH_PORT)
+    proxies = {700: (*own, "192.0.2.2"), 701: (wide, 4567, "192.0.2.2")}
+    node = _readable(_other_users_node([own, (wide, 4567)], proxies), [own])
+    assert _scan(node) == [own, (wide, 4567)]
+
+
+def test_live_scan_tells_containers_apart_by_address_not_only_by_port(recwarn):
+    from ipaddress import IPv4Address
+
+    wide = str(IPv4Address(0))
+    own, other = (sc.LOOPBACK, SPEECH_PORT), ("192.0.2.9", 4567)
+    proxies = {
+        700: (*own, "192.0.2.2"),
+        701: (sc.LOOPBACK, 4567, "192.0.2.2"),
+        702: (*other, "192.0.2.3"),
+    }
+    listeners = [own, (sc.LOOPBACK, 4567), other]
+    assert _scan(_other_users_node(listeners, proxies)) == listeners[:2]
+    # One that no proxy names, on a port the container publishes, counts against it.
+    node = _other_users_node([*listeners, (wide, 4567)], proxies)
+    assert sc.non_loopback(_scan(node)) == [(wide, 4567)]
+    assert not recwarn.list
+
+
+@pytest.mark.parametrize("readable", [False, True])
+def test_live_scan_fails_on_a_wildcard_listener_that_may_be_a_sidecars(readable):
+    from ipaddress import IPv4Address
+
+    wide = str(IPv4Address(0))
+    own = (sc.LOOPBACK, SPEECH_PORT)
+    proxies = {700: (*own, "192.0.2.2")}
+
+    def scan(at, unread=()):
+        node = _other_users_node([own, at], proxies, unread)
+        return _scan(_readable(node, [own]) if readable else node)
+
+    # Another sidecar's recorded port; then any port, while a port proxy cannot be read.
+    port = DATA["sidecars"]["search"]["port"]
+    with pytest.raises(ValueError, match=f"may be a sidecar's.*{wide} port {port}$"):
+        scan((wide, port))
+    with pytest.raises(ValueError, match=f"may be a sidecar's.*{wide} port 4567$"):
+        scan((wide, 4567), unread=[701])
+    with pytest.warns(UserWarning, match="port 4567$"):
+        assert scan((sc.LOOPBACK, 4567), unread=[701]) == [own]
+
+
 def test_stand_in_scan_uses_sockets_without_procfs(node, monkeypatch):
     from pathlib import Path
 
@@ -438,7 +511,36 @@ def test_the_live_budget_is_read_in_the_nodes_own_home(tmp_path, monkeypatch, kn
     assert sc.LivePlatform("linux", home=home).service_allowance() == expected
 
 
+@pytest.mark.parametrize("value", [None, "", "0", "1"])
+def test_only_the_switch_says_that_the_run_is_on_the_node(monkeypatch, value):
+    monkeypatch.setenv("RAGON_SIDECAR_LIVE", "linux")
+    monkeypatch.delenv("RAGON_SIDECAR_ON_NODE", raising=False)
+    if value is not None:
+        monkeypatch.setenv("RAGON_SIDECAR_ON_NODE", value)
+    assert sc.on_node() is (value == "1")
+
+
+def test_a_run_through_forwarded_ports_does_not_judge_this_machines_budget():
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("RAGON_SIDECAR", "PYTEST_"))}
+    name = "test_live_production_status_and_budget"
+    done = subprocess.run(
+        [
+            *(sys.executable, "-m", "pytest", f"{__file__}::{name}"),
+            *("-q", "-rs", "-n0", "-p", "no:cacheprovider"),
+        ],
+        env={**env, "RAGON_SIDECAR_LIVE": "linux"},
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=120,
+    )
+    assert "1 skipped" in done.stdout and "RAGON_SIDECAR_ON_NODE=1" in done.stdout, done.stdout
+
+
 @pytest.mark.skipif(not LIVE, reason="requires installed sidecars on a gate node")
+@pytest.mark.skipif(
+    not sc.on_node(), reason="reads this machine's home and Docker: needs RAGON_SIDECAR_ON_NODE=1"
+)
 def test_live_production_status_and_budget():
     adapter = sc.LivePlatform(LIVE, home=REAL_HOME)
     assert "running" in adapter.speech_status().lower()

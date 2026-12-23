@@ -13,6 +13,7 @@ import pathlib
 import stat
 import subprocess
 import sys
+import time
 
 # tests/conftest.py guards `subprocess.run` against a real docker command; the guard is bypassed
 # by the originals taken here at import, which is safe because PATH then holds only this stand-in.
@@ -69,8 +70,17 @@ if argv[0] == "exec":
     detached = argv[1] == "-d"
     command = [word.replace(":8000", ":" + port) for word in argv[3 if detached else 2:]]
     if detached:
+        # As in Docker, the caller does not wait; the exit code is kept for `detached_exit`.
         quiet = subprocess.DEVNULL
-        subprocess.Popen(command, stdin=quiet, stdout=quiet, stderr=quiet)
+        keep = (
+            "import os, subprocess, sys; code = subprocess.run(sys.argv[2:]).returncode; "
+            "open(sys.argv[1] + '.part', 'w').write(str(code)); "
+            "os.replace(sys.argv[1] + '.part', sys.argv[1])"
+        )
+        done = os.path.join(root, "detached.exit")
+        subprocess.Popen(
+            [sys.executable, "-c", keep, done, *command], stdin=quiet, stdout=quiet, stderr=quiet
+        )
         sys.exit(0)
     sys.exit(subprocess.run(command).returncode)
 fail("fake docker: unhandled " + repr(argv))
@@ -133,6 +143,22 @@ class FakeDocker:
         """
         path = self.root / "argv.log"
         return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def detached_exit(self, limit: float = 30.0) -> int:
+        """Waits until the `exec -d` command ended.
+
+        Args:
+            limit (float): Seconds to wait before the test fails.
+
+        Returns:
+            int: The command's exit code.
+        """
+        path = self.root / "detached.exit"
+        end = time.monotonic() + limit
+        while not path.exists():
+            assert time.monotonic() < end, f"the detached command still runs after {limit} s"
+            time.sleep(0.02)
+        return int(path.read_text())
 
     def containers(self) -> dict:
         """The containers that exist now.

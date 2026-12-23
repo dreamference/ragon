@@ -709,6 +709,14 @@ class StandInPlatform:
                 self.models.add(model)
 
 
+def on_node() -> bool:
+    """Whether the run says it is on the node itself (`RAGON_SIDECAR_ON_NODE=1`).
+
+    With forwarded ports, this machine's home and Docker are not the node's.
+    """
+    return os.environ.get("RAGON_SIDECAR_ON_NODE") == "1"
+
+
 class LivePlatform:
     """A real node's sidecars on their real loopback ports (`RAGON_SIDECAR_LIVE=<platform>`)."""
 
@@ -745,8 +753,8 @@ class LivePlatform:
     def listening(self, sidecar, process=None, system=None):
         """Inspect the configured listener process for each role, including unexpected ports.
 
-        The sockets of another user's process are closed to the node's user; `_published` then
-        reads those of Docker's port proxies from what every user may see.
+        A Docker port proxy holds one of its container's sockets, and another user's is closed to
+        the node's user: `_published` reads them all from what every user may see.
         """
         import psutil
 
@@ -763,53 +771,83 @@ class LivePlatform:
             or any(type(pid) is not int or pid <= 0 for pid in pids.values())
         ):
             raise ValueError("invalid sidecar process map")
+        system = system or psutil
+        pid = pids[sidecar]
         try:
             sockets = [
                 (c.laddr.ip, c.laddr.port)
-                for c in process(pids[sidecar]).net_connections(kind="tcp")
+                for c in process(pid).net_connections(kind="tcp")
                 if c.status == "LISTEN"
             ]
         except psutil.AccessDenied:
-            sockets = self._published(pids[sidecar], system or psutil)
+            sockets = None
+        proxies, unread = self._port_proxies(system)
+        if sockets is None or pid in proxies or pid in unread:
+            published = self._published(pid, system, proxies, unread)
+            sockets = list(dict.fromkeys([*(sockets or []), *published]))
         if self.data["sidecars"][sidecar]["port"] not in {port for _, port in sockets}:
             raise ValueError("configured process does not own the sidecar listener")
         return sockets
 
     @staticmethod
-    def _published(pid: int, system) -> list[tuple[str, int]]:
+    def _port_proxies(system) -> tuple[dict[int, tuple[str, tuple[str, int]]], set[int]]:
+        """Docker's TCP port proxies: PID to (container address, published address and port).
+
+        The second value holds the port proxies whose command line does not say what they publish.
+        """
+        proxies, unread = {}, set()
+        for found in system.process_iter(["name", "cmdline"]):
+            words = found.info["cmdline"] or [""]
+            if "docker-proxy" not in (found.info["name"], Path(words[0]).name):
+                continue
+            options = dict(itertools.pairwise(words))
+            try:
+                at = (options["-host-ip"], int(options["-host-port"]))
+                if options["-proto"] == "tcp":
+                    proxies[found.pid] = (options["-container-ip"], at)
+            except (KeyError, ValueError):
+                unread.add(found.pid)
+        return proxies, unread
+
+    def _published(self, pid: int, system, proxies, unread) -> list[tuple[str, int]]:
         """The listening sockets of the container whose port proxy is `pid`, as any user sees them.
 
-        A port proxy's command line names the one address it publishes and the container it serves;
-        the kernel's listing says what really listens on those ports. All ports of the container
-        count, so one published too widely is found. A socket whose owner cannot be told is named
-        in a warning; when `pid` is no port proxy, the scan fails and names them.
+        A socket belongs to the container of its owner, or of the proxy that names its address and
+        port. One that nothing claims counts as this container's on a port the container publishes.
+        Elsewhere it fails the scan when it is open beyond loopback and may be a sidecar's: on a
+        recorded sidecar port, or on any port while a port proxy cannot be read. Any other is named
+        in a warning; when `pid` is no readable port proxy, the scan fails and names them all.
         """
-        proxies = {}
-        for found in system.process_iter(["cmdline"]):
-            words = found.info["cmdline"] or [""]
-            if Path(words[0]).name == "docker-proxy":
-                options = dict(itertools.pairwise(words))
-                proxies[found.pid] = (options["-container-ip"], int(options["-host-port"]))
-        listeners = [
-            ((c.laddr.ip, c.laddr.port), c.pid)
-            for c in system.net_connections(kind="tcp")
-            if c.status == "LISTEN"
-        ]
-        published = {port for _, port in proxies.values()}
-        unowned = sorted(
-            {at for at, owner in listeners if owner is None and at[1] not in published}
-        )
-        named = ", ".join(f"{address} port {port}" for address, port in unowned) or "none"
-        if pid not in proxies:
+        claimed = {at: container for container, at in proxies.values()}
+        container = proxies[pid][0] if pid in proxies else None
+        ports = {at[1] for address, at in proxies.values() if address == container}
+        sockets, unowned = [], set()
+        for c in system.net_connections(kind="tcp"):
+            if c.status != "LISTEN":
+                continue
+            at = (c.laddr.ip, c.laddr.port)
+            owner = proxies[c.pid][0] if c.pid in proxies else claimed.get(at)
+            if owner is None and c.pid is not None and c.pid not in unread:
+                continue  # another program's
+            if owner is None and at[1] not in ports:
+                unowned.add(at)
+            elif owner in (None, container):
+                sockets.append(at)
+        named = ", ".join(f"{address} port {port}" for address, port in sorted(unowned)) or "none"
+        if container is None:
             raise ValueError(
                 f"process {pid} is another user's and no Docker port proxy, so its sockets cannot "
                 f"be read; listening sockets whose owner cannot be told: {named}"
             )
+        recorded = {sidecar["port"] for sidecar in self.data["sidecars"].values()}
+        if any(unread or at[1] in recorded for at in non_loopback(sorted(unowned))):
+            raise ValueError(
+                "a socket open beyond loopback may be a sidecar's; "
+                f"listening sockets whose owner cannot be told: {named}"
+            )
         if unowned:
             warnings.warn(f"listening sockets whose owner cannot be told: {named}", stacklevel=2)
-        container = proxies[pid][0]
-        ports = {port for address, port in proxies.values() if address == container}
-        return [at for at, _ in listeners if at[1] in ports]
+        return sockets
 
 
 # Live searches reach public engines (rule I4 PACING): at most one request per engine every 10 s,
