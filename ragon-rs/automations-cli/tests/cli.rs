@@ -1564,66 +1564,22 @@ fn a_primary_reached_over_https_gets_no_plain_http_after_its_ca_is_lost() {
 }
 
 #[test]
-fn the_older_list_of_https_primaries_still_counts_and_a_damaged_one_too() {
-    let h = Harness::new();
-    let list = h.env.codex_home.join("web/primary-https");
-    std::fs::create_dir_all(list.parent().unwrap()).unwrap();
-    let listener = TcpListener::bind((lan_ip(), 0)).unwrap();
-    let addr = listener.local_addr().unwrap().to_string();
-    let seen = plain_primary(listener);
-    let mut cli = fixture_cli(&h);
-    cli.args(["list", "--json"])
-        .env("RAGON_AUTOMATIONS_COOKIE", "ragon_device=synthetic-fixture")
-        .env("RAGON_AUTOMATIONS_API_URL", format!("http://{addr}"));
-    let cut = &addr[..addr.len() - 1];
-    for damaged in [format!("{addr}\n"), addr.clone(), format!("{addr}192.0.2.7:1\n"), cut.into(), String::new()] {
-        std::fs::write(&list, &damaged).unwrap();
-        assert_eq!(fixture_json(&mut cli)["automations"], json!([]), "{damaged:?}");
-        assert!(seen.lock().unwrap().is_empty(), "{damaged:?}");
-        assert_eq!(std::fs::read_to_string(&list).unwrap(), damaged, "the list is never written");
-    }
-    // A whole list without this primary leaves its plain HTTP alone, also when one there starts like it.
-    for other in ["192.0.2.7:1".to_string(), format!("1{addr}"), "[fd00::1]:80".into()] {
-        std::fs::write(&list, format!("{other}\n192.0.2.8:3100\n")).unwrap();
-        assert_eq!(fixture_json(&mut cli)["automations"][0]["id"], "plain-job", "{other}");
-    }
-}
-
-#[test]
-fn a_listed_primary_needs_no_new_record_and_a_longer_port_is_another_primary() {
+fn a_primary_whose_https_cannot_be_recorded_is_not_asked() {
     let h = Harness::new();
     let ca = fixture_ca();
     let web = h.env.codex_home.join("web");
     std::fs::create_dir_all(&web).unwrap();
     std::fs::write(web.join("primary-ca.pem"), ca.pem()).unwrap();
-    // Nothing can be recorded: a file stands where the folder of the records belongs.
     std::fs::write(web.join("https-primaries"), "").unwrap();
-    for (listed, answer) in [(true, json!("tls-only-job")), (false, Value::Null)] {
-        let listener = TcpListener::bind((lan_ip(), 0)).unwrap();
-        let addr = listener.local_addr().unwrap();
-        let _request = serve_tls_once(listener, lan_tls_config(&ca));
-        let entry = if listed { addr.to_string() } else { "192.0.2.7:1".into() };
-        std::fs::write(web.join("primary-https"), format!("{entry}\n")).unwrap();
-        let mut cli = fixture_cli(&h);
-        cli.args(["list", "--json"])
-            .env("RAGON_AUTOMATIONS_COOKIE", "ragon_device=synthetic-fixture")
-            .env("RAGON_AUTOMATIONS_API_URL", format!("http://{addr}"));
-        assert_eq!(fixture_json(&mut cli)["automations"][0]["id"], answer, "listed: {listed}");
-    }
-
-    // 192.0.2.7:8080 in the list says nothing of 192.0.2.7:80; here with this machine's address.
-    let listener = (1100..6553).find_map(|port| TcpListener::bind((lan_ip(), port)).ok()).unwrap();
-    let longer = format!("{}0", listener.local_addr().unwrap());
-    std::fs::remove_file(web.join("primary-ca.pem")).unwrap();
-    std::fs::remove_file(web.join("https-primaries")).unwrap();
-    std::fs::write(web.join("primary-https"), format!("{longer}\n")).unwrap();
+    let listener = TcpListener::bind((lan_ip(), 0)).unwrap();
     let addr = listener.local_addr().unwrap();
-    let _seen = plain_primary(listener);
+    let request = serve_tls_once(listener, lan_tls_config(&ca));
     let mut cli = fixture_cli(&h);
     cli.args(["list", "--json"])
         .env("RAGON_AUTOMATIONS_COOKIE", "ragon_device=synthetic-fixture")
         .env("RAGON_AUTOMATIONS_API_URL", format!("http://{addr}"));
-    assert_eq!(fixture_json(&mut cli)["automations"][0]["id"], "plain-job");
+    assert_eq!(fixture_json(&mut cli)["automations"], json!([]));
+    assert!(request.try_recv().is_err(), "no request, so no cookie, was sent");
 }
 
 #[test]
