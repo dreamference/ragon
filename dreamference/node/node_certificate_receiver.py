@@ -22,6 +22,7 @@ from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 from dreamference.node.cluster_tls import NODE_FILE, TRUST_FILE, ClusterTls, ClusterTlsError
 from dreamference.node.node_identity import NodeIdentity
+from dreamference.node.node_settings import PAIRING_ID, NodeSettings
 
 READ_OPERATION: Final[str] = "certificate-read"
 INSTALL_OPERATION: Final[str] = "certificate-install"
@@ -71,7 +72,10 @@ class NodeCertificateReceiver:
 
     @classmethod
     def read(cls) -> dict[str, str]:
-        """Returns the request, and the certificate and trust in use (empty when there is none)."""
+        """Returns the request, the certificate and trust in use, and the id of the pairing.
+
+        What there is none of is empty.
+        """
         folder = ClusterTls.directory()
         certificate = trust = ""
         try:
@@ -80,7 +84,12 @@ class NodeCertificateReceiver:
             trust = (folder / TRUST_FILE).read_text(encoding="ascii")
         except (OSError, ValueError):
             pass
-        return {"request": cls.request(), "certificate": certificate, "trust": trust}
+        return {
+            "request": cls.request(),
+            "certificate": certificate,
+            "trust": trust,
+            PAIRING_ID: NodeSettings.pairing(),
+        }
 
     @staticmethod
     def digest(certificate: str, trust: str) -> str:

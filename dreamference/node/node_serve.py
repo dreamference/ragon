@@ -26,6 +26,7 @@ from dreamference.node.node_pairing import (
     INFO_OPERATION,
     KEY_COMMENT,
     MIN_KEY_FIELDS,
+    PAIRING_PREFIX,
     PAIRING_PROBE_PREFIX,
     WINDOWS_EXECUTABLE_SUFFIX,
     WIPE_TOKEN_PREFIX,
@@ -248,7 +249,7 @@ class NodeServe:
         except ValueError as exc:
             _say(f"❌ Could not authorise this key: {exc}.")
             return False
-        from dreamference.node.node_admin_runtime import NodeAdminRuntime
+        from dreamference.node.node_admin_runtime import PIN_COMMENT, NodeAdminRuntime
 
         if reason := NodeAdminRuntime.pairing_refusal(
             public_key, NodeIdentity.ensure(), persist_pin=not probe_only
@@ -281,6 +282,8 @@ class NodeServe:
         _say(f"✅ Authorised for Ragon node operations only ({path}).")
         if issue_wipe and not probe_only:
             _say(f"{WIPE_TOKEN_PREFIX}{cls.issue_wipe_token(tag)}")
+            if f" {PIN_COMMENT}:" in public_key:
+                _say(f"{PAIRING_PREFIX}{NodeSettings.pairing()}")
         return True
 
     @classmethod
@@ -422,10 +425,12 @@ class NodeServe:
 
     @classmethod
     def revoke_push(cls, tag: str) -> bool:
-        """Removes the provisional push key and its wipe token, including on retry."""
+        """Removes the provisional push key and its wipe token, including on retry.
+
+        The key goes last: over it a removal that was cut off is asked for again.
+        """
         if not re.fullmatch(r"[0-9a-f]{16}", tag):
             return False
-        cls.unauthorize(tag)
         path = cls.wipe_tokens()
         if path.is_file():
             lines = path.read_text().splitlines(keepends=True)
@@ -435,6 +440,7 @@ class NodeServe:
                 staging.write_text("".join(kept))
                 staging.chmod(0o600)
                 staging.replace(path)
+        cls.unauthorize(tag)
         return True
 
     @classmethod

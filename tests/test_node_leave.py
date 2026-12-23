@@ -8,17 +8,22 @@ import asyncio
 import base64
 import json
 import re
+import shlex
 import subprocess
 import sys
+import threading
+import time
 
 import pytest
 
 from dreamference.admin.runner import AdminRunner
 from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
+from dreamference.config.file_lock import FileLock
 from dreamference.node.cluster_authority import ClusterAuthority
 from dreamference.node.cluster_authority_error import ClusterAuthorityError
 from dreamference.node.cluster_tls import ClusterTls
 from dreamference.node.door_node_list import DoorNodeList
+from dreamference.node.node_admin_runtime import NodeAdminRuntime
 from dreamference.node.node_certificate import PURPOSE, NodeCertificate
 from dreamference.node.node_certificate_receiver import NodeCertificateReceiver
 from dreamference.node.node_identity import NodeIdentity
@@ -27,6 +32,7 @@ from dreamference.node.node_monitor_service import NodeMonitorService
 from dreamference.node.node_pairing import KEY_COMMENT, NodePairing
 from dreamference.node.node_pool_check import NodePoolCheck
 from dreamference.node.node_pool_timer import TIMER_UNIT
+from dreamference.node.node_remove import NodeRemove
 from dreamference.node.removed_nodes import RemovedNodes
 from dreamference.vllm_server import model_gate
 from tests.test_cluster_certificates import (  # noqa: F401 - three of them are fixtures
@@ -70,8 +76,8 @@ def paired(nodes, monkeypatch):  # noqa: F811
     pins = []
     for node_id in (NODE, OTHER):
         node = nodes[node_id]
-        assert NodeCertificate.ensure(node.record) == ""
         NodePairing._save({**node.record, "wipe_token": "tok"})
+        assert NodeCertificate.ensure(node.record) == ""
         pins.append(f"{NodePairing.host_alias(node_id)} ssh-ed25519 {HOST_KEY}\n")
         DoorNodeList.place(node_id, "127.0.0.1", 9)
         home = node.home
@@ -93,6 +99,11 @@ def paired(nodes, monkeypatch):  # noqa: F811
     NodePairing.known_hosts().write_text("".join(pins))
     NodeCertificate.ensure_primary()
     return nodes
+
+
+def is_noted(node_id):
+    """Whether the primary has a note about the node's certificate."""
+    return (ClusterTls.directory() / f"nodes/{node_id}.json").is_file()
 
 
 def remove(*arguments):
@@ -221,7 +232,7 @@ def test_a_node_that_is_off_is_removed_and_told_when_it_is_back(paired, primary,
     finally:
         port.close()
     said = capsys.readouterr().out
-    assert "still on it (no route to host)" in said and f"remove {NAME} --local-only" in said
+    assert "still on it (no route to host)" in said and f"remove {NODE} --local-only" in said
     assert f"daily run: {OTHER_NAME}" in said, "it did not take the new list"
     assert [record["node"] for record in NodePairing.paired()] == [OTHER]
     assert NODE not in DoorNodeList.rows() and tree(paired[NODE].home) == before
@@ -252,14 +263,14 @@ def test_a_node_that_is_paired_again_is_not_told_to_leave(paired):
     NodePoolCheck.tell_removed()
     assert tree(paired[NODE].home) == before, "its pairing may be saved in this moment"
     assert len(RemovedNodes.lines()) == 1, "a pairing that is cut off leaves the secrets there"
+    NodePairing.publish(paired[NODE].record)
     assert NodeCertificate.ensure(paired[NODE].record) == ""
-    NodePairing._save(paired[NODE].record)
     assert RemovedNodes.lines() == []
     before = tree(paired[NODE].home)
     # A check that had read the record just before.
     assert RemovedNodes.tell(record) == (True, "")
     assert tree(paired[NODE].home) == before and RemovedNodes.all() == []
-    assert NodeCertificate.may_hold(NODE)
+    assert is_noted(NODE)
     assert NodePairing.host_alias(NODE) in NodePairing.known_hosts().read_text()
 
 
@@ -297,9 +308,11 @@ def test_a_certificate_that_cannot_be_revoked_keeps_the_node(paired, monkeypatch
     assert len(NodePairing.paired()) == 2 and NODE in DoorNodeList.rows()
     assert tree(paired[NODE].home) == before
 
-    # One that never had a certificate can be removed without an authority.
+    # A note that is missing here does not say that it has none: only the authority knows.
     NodeCertificate.forget(NODE)
-    assert remove(NAME, "--yes") == 0
+    assert remove(NAME, "--yes") == 1
+    assert "the helper is away" in capsys.readouterr().out
+    assert len(NodePairing.paired()) == 2 and RemovedNodes.all() == []
 
 
 @pytest.mark.parametrize(("unpaired", "left"), [(0, True), (255, False)])
@@ -416,4 +429,309 @@ def test_admin_removes_without_a_second_question(paired, capsys):
     with pytest.raises(SystemExit) as ended:
         AdminRunner._call_command(AdminRunner.build_namespace("node.remove", inputs))
     assert ended.value.code == 0 and "is removed" in capsys.readouterr().out
+    assert [record["node"] for record in NodePairing.paired()] == [OTHER]
+
+
+def pair(node):
+    """Pairs a node as `node add` does: it authorises the key, and the primary saves its record."""
+    code = "import sys; from dreamference.node.node_serve import NodeServe\n"
+    code += "sys.exit(0 if NodeServe.authorize(sys.argv[1]) else 1)"
+    key = NodeAdminRuntime.pairing_key("ssh-ed25519 AAAA", node.node_id)
+    said = node.ask(key, None, [sys.executable, "-c", code])
+    assert said.returncode == 0, said.stdout
+    NodePairing.keep_wipe_token(node.record, said.stdout)
+    assert NodePairing._confirm_pairing(node.record, "box")
+    assert NodeCertificate.ensure(node.record) == ""
+
+
+def on(monkeypatch, operation, act):
+    """Has `act(send)` answer NODE's next request `operation`; `send` carries it out."""
+    send, due = NodePairing.run, [act]
+
+    def run_there(record, request, **kwargs):
+        def go():
+            return send(record, request, **kwargs)
+
+        if record["node"] == NODE and request == operation and due:
+            due.pop()
+            return act(lambda: (go(), kwargs.get("input_text")))
+        return go()
+
+    monkeypatch.setattr(NodePairing, "run", staticmethod(run_there))
+
+
+def valid_certificates(authority, node_id):  # noqa: F811
+    rows = (authority.ca / "index.txt").read_text().splitlines()
+    return [row for row in rows if row.startswith("V") and node_id in row]
+
+
+def refused_as_it_was(node, body, reason):
+    before = tree(node.home)
+    late = node.serve("cluster-leave", body)
+    assert late.returncode == 1 and reason in late.stderr
+    assert tree(node.home) == before
+
+
+def test_a_late_leave_does_not_end_a_newer_pairing(paired, monkeypatch):
+    node = paired[NODE]
+    pair(node)
+    sent = []
+
+    def lost(_send):
+        return answer(255, err="connection reset")
+
+    def noted(record, request, input_text=None, **kwargs):
+        if request == "cluster-leave":
+            sent.append(input_text)
+        return plain(record, request, input_text=input_text, **kwargs)
+
+    on(monkeypatch, "cluster-leave", lost)
+    plain = NodePairing.run
+    monkeypatch.setattr(NodePairing, "run", staticmethod(noted))
+    assert remove(NAME, "--yes") == 0
+    pair(node)
+    refused_as_it_was(node, sent[0], "paired again")
+    assert remove(NAME, "--yes") == 0
+    assert RemovedNodes.all() == [] and not node.pin.exists()
+
+
+def test_a_pairing_made_with_an_older_primary_can_be_ended_after_the_daily_run(paired):
+    """The node has an id that the record lacks; the leave is refused until both have the same."""
+    node = paired[NODE]
+    pair(node)
+    node.record.pop("pairing", None)
+    NodePairing._save(node.record)
+    nothing = NodeCertificateReceiver.digest("", "")
+    token = NodeCertificate.signed(node.record, LEAVE_PURPOSE, nothing)
+    refused_as_it_was(node, json.dumps({"token": token}), "paired again")
+    assert NodeCertificate.renew_all() == []
+    assert remove(NAME, "--yes") == 0 and RemovedNodes.all() == []
+
+
+def leave_request(node):
+    pairing = node.record.get("pairing", "")
+    digest = NodeCertificateReceiver.digest(pairing, "")
+    token = NodeCertificate.signed(node.record, LEAVE_PURPOSE, digest)
+    return json.dumps({"token": token, "pairing": pairing})
+
+
+def test_a_node_that_became_the_primary_keeps_its_new_role(paired):
+    """A move of the primary leaves the old pin there until its end."""
+    node = paired[NODE]
+    role = node.home / f"{CONFIG}/node-advertise.json"
+    role.write_text(json.dumps({"auth": "primary"}))
+    refused_as_it_was(node, leave_request(node), "does not follow")
+
+    # The role changes while the request waits for the lock.
+    role.write_text(json.dumps({"primary": NodeIdentity.read()}))
+    ended = []
+    asked = threading.Thread(
+        target=lambda: ended.append(node.serve("cluster-leave", leave_request(node)))
+    )
+    with node.pin.with_suffix(".lock").open("a+b") as lock:
+        FileLock.lock(lock)
+        asked.start()
+        time.sleep(4)
+        role.write_text(json.dumps({"auth": "primary"}))
+        before = tree(node.home)
+    asked.join(60)
+    assert ended[0].returncode == 1 and tree(node.home) == before
+
+
+def test_a_leave_goes_on_after_the_role_or_the_pin_is_gone(paired):
+    node = paired[NODE]
+    pair(node)
+    role = node.home / f"{CONFIG}/node-advertise.json"
+    role.write_text(json.dumps({"pairing": node.record.get("pairing", "")}))
+    assert node.serve("cluster-leave", leave_request(node)).returncode == 0
+    assert not node.pin.exists()
+    keys = node.home / ".ssh/authorized_keys"
+    keys.write_text(f'command="serve-job --key {TAG}",restrict ssh-ed25519 K {KEY_COMMENT}\n')
+    assert node.serve("cluster-leave", leave_request(node)).returncode == 0
+    assert TAG not in keys.read_text()
+
+
+@pytest.mark.parametrize("how_far", ["paired", "pinned"])
+def test_a_late_answer_takes_nothing_from_a_new_pairing(paired, monkeypatch, how_far):
+    node = paired[NODE]
+
+    def again(send):
+        said, _ = send()
+        if how_far == "paired":
+            pair(node)
+        else:
+            assert NodePairing.pin_host_keys(NODE, [f"ssh-ed25519 {HOST_KEY}"])
+        return said
+
+    on(monkeypatch, "cluster-leave", again)
+    assert remove(NAME, "--yes") == 0
+    assert NodePairing.host_alias(NODE) in NodePairing.known_hosts().read_text()
+    assert RemovedNodes.all() == []
+    assert is_noted(NODE) is (how_far == "paired")
+    assert NodePairing.record_path(NODE).is_file() is (how_far == "paired")
+
+
+def test_a_renewal_during_the_removal_signs_nothing(paired, authority, monkeypatch):  # noqa: F811
+    revoke, problems = NodeRemove.revoke_service_key, []
+
+    def renewed_meanwhile(node_id, store):
+        problems.append(NodeCertificate.ensure(paired[NODE].record))
+        return revoke(node_id, store)
+
+    monkeypatch.setattr(NodeRemove, "revoke_service_key", staticmethod(renewed_meanwhile))
+    assert remove(NAME, "--yes") == 0
+    assert valid_certificates(authority, NODE) == []
+    assert "being removed" in problems[0]
+
+
+def test_a_renewal_that_began_before_the_removal_signs_nothing(paired, authority, monkeypatch):  # noqa: F811
+    def removed_meanwhile(send):
+        said, _ = send()
+        assert remove(NAME, "--local-only") == 0
+        return answer(out=json.dumps({**json.loads(said.stdout), "certificate": ""}))
+
+    on(monkeypatch, "certificate-read", removed_meanwhile)
+    assert NodeCertificate.ensure(paired[NODE].record) != ""
+    assert valid_certificates(authority, NODE) == []
+    assert not is_noted(NODE)
+
+
+def cut_off(monkeypatch, where, name):
+    """Runs the removal, which is killed when it calls `name`."""
+
+    def killed(*_, **__):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patched:
+        patched.setattr(where, name, killed)
+        with pytest.raises(KeyboardInterrupt):
+            DreamferenceCLIController.run_cli(["node", "remove", NAME, "--yes"])
+
+
+@pytest.mark.parametrize("resume", ["remove", "check"])
+def test_a_removal_that_was_cut_off_sends_the_list_before_the_node_is_told(
+    paired, monkeypatch, resume
+):
+    cut_off(monkeypatch, NodePoolCheck, "each")
+    assert [record["node"] for record in NodePairing.paired()] == [OTHER]
+    assert NODE in DoorNodeList.rows()
+    seen, send = [], NodePairing.run
+
+    def watched(record, request, **kwargs):
+        seen.append((record["node"], request, NODE in DoorNodeList.rows()))
+        return send(record, request, **kwargs)
+
+    monkeypatch.setattr(NodePairing, "run", staticmethod(watched))
+    if resume == "remove":
+        assert remove(NAME, "--yes") == 0
+    else:
+        NodePoolCheck.tell_removed()
+    assert seen == [
+        (OTHER, "certificate-read", True),
+        (OTHER, "certificate-install", True),
+        (NODE, "cluster-leave", False),
+    ]
+    trust = (paired[OTHER].folder / "trust.pem").read_text()
+    assert trust == (ClusterTls.directory() / "trust.pem").read_text()
+    assert RemovedNodes.all() == []
+
+
+def test_a_removal_that_was_cut_off_early_is_shown_and_finished_by_the_command(
+    paired,
+    authority,  # noqa: F811
+    monkeypatch,
+):
+    cut_off(monkeypatch, NodeRemove, "revoke_service_key")
+    assert len(NodePairing.paired()) == 2
+    assert NodeCertificate.renew_all() == []
+    NodePoolCheck.tell_removed()
+    assert valid_certificates(authority, NODE) == []
+    [line] = RemovedNodes.lines()
+    assert "was cut off" in line and line.endswith(f"node remove {NODE}")
+    assert remove(NODE, "--yes") == 0
+    assert RemovedNodes.all() == []
+    assert [record["node"] for record in NodePairing.paired()] == [OTHER]
+
+
+def test_the_primarys_key_stays_until_the_rest_is_done(paired):
+    """What stops the node after its key is gone could never be finished from the primary."""
+    node = paired[NODE]
+    before = tree(node.home)
+    tokens = node.home / f"{CONFIG}/wipe-tokens"
+    whole = tokens.read_bytes()
+    tokens.write_bytes(b"\xff" + whole)
+    assert remove(NAME, "--yes") == 0
+    assert TAG in (node.home / ".ssh/authorized_keys").read_text()
+    assert len(RemovedNodes.all()) == 1
+    tokens.write_bytes(whole)
+    NodePoolCheck.tell_removed()
+    assert RemovedNodes.all() == []
+    leaves_nothing_but_the_owners_files(node, before)
+
+
+def older_node(monkeypatch, codes):
+    """NODE runs an older release; `codes` is what it answers to each request."""
+    asked = []
+
+    def run_there(cls, record, request, **_):
+        if record["node"] == NODE:
+            asked.append(request)
+            return answer(codes[request], out="{}")
+        return answer(out="{}")
+
+    monkeypatch.setattr(NodePairing, "run", classmethod(run_there))
+    return asked
+
+
+def test_an_older_node_keeps_the_key_until_its_certificate_is_gone(paired, monkeypatch):
+    codes = {"cluster-leave": 2, "certificate-install": 1, "unpair": 0}
+    asked = older_node(monkeypatch, codes)
+    NodeCertificate.forget(NODE)  # what is known here may be missing
+    assert remove(NAME, "--yes") == 0
+    assert "unpair" not in asked and "certificate" in RemovedNodes.lines()[0]
+    codes["certificate-install"] = 0
+    NodePoolCheck.tell_removed()
+    assert asked[-1] == "unpair"
+
+
+def test_what_is_left_to_do_by_hand_is_shown_until_it_was_read(paired, monkeypatch, capsys):
+    codes = {"cluster-leave": 255, "certificate-install": 0, "unpair": 0}
+    asked = older_node(monkeypatch, codes)
+    assert remove(NAME, "--yes") == 0
+    codes["cluster-leave"] = 2  # it is back
+    NodePoolCheck.tell_removed()
+    told = len(asked)
+    capsys.readouterr()
+    for _ in range(2):
+        NodePoolCheck.tell_removed()
+        [line] = NodePoolCheck.lines()[1:]
+        assert "service-key" in line and f"remove {NODE} --local-only" in line
+    assert len(asked) == told, "its key is gone: it is not asked any more"
+    with pytest.raises(SystemExit):
+        DreamferenceCLIController.run_cli(["node", "list"])
+    assert "service-key" in capsys.readouterr().out
+    assert remove(NODE, "--local-only") == 0
+    assert RemovedNodes.lines() == []
+
+
+def test_a_node_that_waits_for_its_removal_is_not_told_without_a_question(paired, capsys):
+    paired["offline"].add(NODE)
+    assert remove(NAME, "--yes") == 0
+    paired["offline"].clear()
+    before = tree(paired[NODE].home)
+    capsys.readouterr()
+    assert remove(NAME) == 1, "without a terminal it needs --yes"
+    assert "add --yes" in capsys.readouterr().out
+    assert tree(paired[NODE].home) == before and len(RemovedNodes.all()) == 1
+    assert remove(NAME, "--yes") == 0 and RemovedNodes.all() == []
+
+
+def test_giving_up_names_the_removed_node_and_not_one_with_its_name(paired):
+    paired["offline"].add(NODE)
+    assert remove(NAME, "--yes") == 0
+    NodePairing._save({**paired[OTHER].record, "name": NAME})
+    [line] = RemovedNodes.lines()
+    command = shlex.split(line.rpartition("ragon-admin node remove ")[2])
+    assert remove(*command) == 0
+    assert RemovedNodes.lines() == []
     assert [record["node"] for record in NodePairing.paired()] == [OTHER]

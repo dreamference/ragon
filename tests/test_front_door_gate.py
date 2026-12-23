@@ -215,7 +215,7 @@ class Machine(Rig):
 def machines(nodes, tmp_path):  # noqa: F811 - the fixture above
     """A primary with the model `m` and two nodes with the models `a` and `b`."""
     for node_id in (NODE, OTHER):
-        assert NodeCertificate.ensure(nodes[node_id].record) == ""
+        assert nodes[node_id].certify() == ""
     NodeCertificate.ensure_primary()
     made = [
         Machine(tmp_path / "p", PRIMARY, Engine("m"), ClusterTls.directory()),

@@ -176,7 +176,7 @@ class Rig:
             return probe.connect_ex(("127.0.0.1", port)) == 0
 
     def pair(self):
-        assert NodeCertificate.ensure(self.node.record) == ""
+        assert self.node.certify() == ""
         NodeCertificate.ensure_primary()
         self.until(lambda: self.is_open(self.link))
 
@@ -368,7 +368,7 @@ def test_only_the_primary_gets_a_report_and_never_over_plain_http(rig, nodes):  
     nobody = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     nobody.load_verify_locations(ClusterTls.directory() / "trust.pem")
     assert _raw(rig.link, REPORT, nobody) == b""
-    assert NodeCertificate.ensure(nodes[OTHER].record) == ""
+    assert nodes[OTHER].certify() == ""
     nobody.load_cert_chain(nodes[OTHER].folder / "node.pem")
     assert _raw(rig.link, REPORT, nobody) == b""
     public = _raw(rig.port, REPORT.replace(b"\r\n\r\n", b"\r\nconnection: close\r\n\r\n"))
@@ -409,6 +409,7 @@ def test_a_detached_node_closes_its_port_and_keeps_it_closed(rig, tmp_path):
     assert NodeCertificate.renew_all() == []  # the daily run
     time.sleep(FOLLOW_S + 1)
     assert not rig.is_open(rig.link) and rig.fails() == UNREACHABLE
+    rig.node.follow()  # the removal took its pin
     rig.pair()
     assert rig.read().state == "ok"
 

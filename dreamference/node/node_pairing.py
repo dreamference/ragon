@@ -7,6 +7,7 @@ sets the key up once; the user never types an SSH command.
 """
 
 import base64
+import contextlib
 import hmac
 import ipaddress
 import json
@@ -21,12 +22,13 @@ import sys
 import tempfile
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING, Any, ClassVar, Final
 
 from dreamference.config.ports import DEFAULT_MODEL_PORT
 from dreamference.node.node_browser import NodeBrowser
+from dreamference.node.node_settings import PAIRING_ID
 
 if TYPE_CHECKING:
     from dreamference.node.fleet_session import FleetSession
@@ -98,6 +100,9 @@ ADDRESS_KEY: Final = "address"
 
 
 WIPE_TOKEN_PREFIX: Final[str] = "wipe-token "  # `node authorize` prints it once (node_serve)
+PAIRING_PREFIX: Final[str] = "pairing-id "  # printed beside it: NodeSettings.pairing() of the node
+REMOVED_FOLDER: Final[str] = "removed"  # nodes whose removal is not finished (removed_nodes.py)
+PIN_IN_USE: Final[str] = "pin_in_use"  # in such a record: a new pairing relies on the host pin
 
 
 # IPv4 LAN prefixes: RFC 1918 and link-local. The overlay uses a separate peer map.
@@ -644,8 +649,7 @@ class NodePairing:
         """
         if record.get("address_fixed") or record.pop("address", None) is None:
             return
-        if cls.record_path(record["node"]).is_file():
-            cls._save(record)
+        cls._update(record)
 
     @classmethod
     def _refresh_name(cls, record: dict[str, Any], name: str | None) -> None:
@@ -657,6 +661,12 @@ class NodePairing:
         """
         if name and name != record.get("name"):
             record["name"] = name
+            cls._update(record)
+
+    @classmethod
+    def _update(cls, record: dict[str, Any]) -> None:
+        """Saves a changed record, unless its node was removed meanwhile."""
+        with cls.node_lock(record["node"]):
             if cls.record_path(record["node"]).is_file():
                 cls._save(record)
 
@@ -749,6 +759,51 @@ class NodePairing:
         if not NODE_ID.fullmatch(node_id):
             raise ValueError(f"{node_id!r} is not a node id")
         return cls.nodes_dir() / f"{node_id}.json"
+
+    @classmethod
+    def removal_path(cls, node_id: str) -> Path:
+        """Returns where a node is kept while its removal is not finished."""
+        path = cls.record_path(node_id)
+        return path.parent / REMOVED_FOLDER / path.name
+
+    @classmethod
+    @contextlib.contextmanager
+    def node_lock(cls, node_id: str) -> Iterator[None]:
+        """Serializes what gives a node something with what takes it away.
+
+        Under it a certificate is signed or revoked, a pairing published or removed. It is not
+        reentrant, and nothing that asks the node runs inside it.
+        """
+        from dreamference.config.file_lock import FileLock
+
+        path = cls.record_path(node_id).with_name(f".{node_id}.lock")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a+b") as lock:
+            FileLock.lock(lock)
+            yield
+
+    @classmethod
+    def is_member(cls, node_id: str) -> bool:
+        """Tells whether a node is paired and not being removed; stable under its `node_lock`."""
+        return cls.record_path(node_id).is_file() and not cls.removal_path(node_id).is_file()
+
+    @classmethod
+    def publish(cls, record: dict[str, Any]) -> None:
+        """Saves a new pairing. It ends a removal that was still open for the node's last one."""
+        with cls.node_lock(record["node"]):
+            cls._save(record)
+            cls.removal_path(record["node"]).unlink(missing_ok=True)
+
+    @classmethod
+    def _hold_pin(cls, node_id: str) -> None:
+        """Has an open removal leave the host pin alone, which the pairing that begins now uses."""
+        from dreamference.node.cluster_tls import ClusterTls
+
+        with cls.node_lock(node_id):
+            path = cls.removal_path(node_id)
+            if path.is_file():
+                kept = {**json.loads(path.read_text(encoding="utf-8")), PIN_IN_USE: True}
+                ClusterTls.write(path, (json.dumps(kept) + "\n").encode())
 
     @classmethod
     def paired(cls) -> list[dict[str, Any]]:
@@ -851,11 +906,12 @@ class NodePairing:
         print(
             f"🔑 Pairing with {record['name']} ({record['address']}). Its password is asked once, by ssh."
         )
+        cls._hold_pin(str(record["node"]))
         if not cls.authorize_on_node(record, public_key, identity):
             print("❌ The node did not authorise the key.")
             return False
         cls._prepare_certificate(record)
-        cls._save(record)
+        cls.publish(record)
         answer = cls.run(record, INFO_OPERATION)
         if answer.returncode != 0:
             print(f"❌ The node did not answer through the new key: {answer.stderr.strip()[-200:]}")
@@ -1244,17 +1300,17 @@ class NodePairing:
             if authorized.returncode != 0 or not cls._verified_push(record, probe):
                 _say("❌ The secondary did not confirm the locked pairing key.")
                 return False
-            if session.run(
-                f"{admin} node authorize --follow-primary", input_text=follow
-            ).returncode:
+            followed = session.run(f"{admin} node authorize --follow-primary", input_text=follow)
+            if followed.returncode:
                 _say("❌ The secondary could not follow this primary.")
                 return False
-            cls.keep_wipe_token(record, authorized.stdout or "")
+            cls.keep_wipe_token(record, (authorized.stdout or "") + (followed.stdout or ""))
+            cls._hold_pin(record["node"])
             keys = sorted(cls._pinned_host_keys(probe, record["node"]))
             if not cls._append_host_keys(cls.known_hosts(), record["node"], keys):
                 return False
             cls._prepare_certificate(record)
-            cls._save(record)
+            cls.publish(record)
             complete = True
         finally:
             if not complete:
@@ -1269,7 +1325,7 @@ class NodePairing:
     def _confirm_pairing(cls, record: dict[str, Any], host: str) -> bool:
         # Older pairings resolve by discovery. Check the original address just this once.
         cls._prepare_certificate(record)
-        cls._save(record)
+        cls.publish(record)
         check = cls.run(dict(record, address=host, address_fixed=True), INFO_OPERATION)
         if cls._matches_info(check, record["node"]):
             return True
@@ -1321,6 +1377,7 @@ class NodePairing:
         """
         from dreamference.config.file_lock import FileLock
 
+        cls._hold_pin(node_id)
         path = cls.known_hosts()
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.with_suffix(".lock").open("a+b") as lock:
@@ -1462,19 +1519,21 @@ class NodePairing:
 
     @classmethod
     def keep_wipe_token(cls, record: dict[str, Any], output: str) -> str:
-        """Takes the one-time wipe token out of `node authorize`'s output into the record.
+        """Takes the one-time wipe token and the pairing's id out of `node authorize`'s output.
 
         Args:
-            record: The node's record; gets `wipe_token`.
+            record: The node's record; gets `wipe_token` and `pairing`.
             output: What `node authorize` printed.
 
         Returns:
-            str: The output without the token line.
+            str: The output without these lines.
         """
         shown = []
         for line in output.splitlines(keepends=True):
             if line.startswith(WIPE_TOKEN_PREFIX):
                 record["wipe_token"] = line[len(WIPE_TOKEN_PREFIX) :].strip()
+            elif line.startswith(PAIRING_PREFIX):
+                record[PAIRING_ID] = line[len(PAIRING_PREFIX) :].strip()
             else:
                 shown.append(line)
         return "".join(shown)
@@ -1653,7 +1712,7 @@ class NodePairing:
     @classmethod
     def save_approved_peer(cls, record: dict[str, Any]) -> None:
         """Publishes the verified peer while the primary holds its completion transaction."""
-        cls._save(record)
+        cls.publish(record)
 
     @classmethod
     def _save(cls, record: dict[str, Any]) -> None:

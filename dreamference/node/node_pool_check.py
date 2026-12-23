@@ -42,7 +42,7 @@ from dreamference.node.node_pool_timer import NodePoolTimer
 from dreamference.node.node_self_test import GENERATION_S, REPORT_S, NodeSelfTest
 from dreamference.node.node_serve import FIRST_MODEL_OPERATION
 from dreamference.node.node_verdict import NodeVerdict
-from dreamference.node.removed_nodes import RemovedNodes
+from dreamference.node.removed_nodes import NODE, STEPS, RemovedNodes
 
 # How long a node that failed its self-test rests before the next one, if nothing changed there.
 AGAIN_S: Final[float] = 600.0
@@ -119,7 +119,7 @@ class NodePoolCheck:
     def follow_nodes(cls) -> None:
         """Start the timer on a primary that has nodes; called when the model server starts."""
         with suppress(OSError, ValueError):
-            if NodeCertificate.is_primary() and (NodePairing.paired() or RemovedNodes.all()):
+            if NodeCertificate.is_primary() and (NodePairing.paired() or RemovedNodes.waiting()):
                 NodePoolTimer.look_now()
 
     @classmethod
@@ -159,11 +159,14 @@ class NodePoolCheck:
 
     @classmethod
     def tell_removed(cls) -> None:
-        """Ask each removed node that has not confirmed it yet to delete the cluster's secrets."""
+        """Go on with each removal: the steps on this side, then the nodes that have to confirm."""
+        removals = RemovedNodes.waiting()
+        RemovedNodes.spread(removals)
         cls.each(
             {
-                str(record["node"]): partial(RemovedNodes.tell, record)
-                for record in RemovedNodes.all()
+                str(each["node"]): partial(RemovedNodes.tell, each)
+                for each in removals
+                if NODE in each[STEPS]
             },
             REMOVED_S,
         )
@@ -177,7 +180,7 @@ class NodePoolCheck:
         """
         if DoorNodeList.pairing_now(PAIRING_S):
             return
-        if NodePairing.paired() or RemovedNodes.all() or not NodePoolTimer.remove():
+        if NodePairing.paired() or RemovedNodes.waiting() or not NodePoolTimer.remove():
             return
         if DoorNodeList.pairing_now(PAIRING_S) or NodePairing.paired():  # in the order of a pairing
             NodePoolTimer.install()  # a pairing began or ended in between

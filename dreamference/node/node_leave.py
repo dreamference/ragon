@@ -2,7 +2,8 @@
 
 Its primary asks for it over the pairing's SSH key (`cluster-leave`). More than one machine may hold
 a pairing key of this node, so the request is signed with the Admin key of the one primary this
-node follows, like the one that installs the certificate.
+node follows, like the one that installs the certificate. It names the pairing it ends, and is
+refused when this node was paired again since, or has become a primary: the request may be late.
 
 Named files are deleted, never a folder: the folders also hold the owner's own sessions, projects,
 settings and models. Afterwards the machine is a node that is not paired (OP39).
@@ -16,7 +17,7 @@ from typing import Final, TextIO
 
 from dreamference.node.cluster_tls import NODE_FILE, TRUST_FILE, ClusterTls, ClusterTlsError
 from dreamference.node.node_certificate_receiver import PENDING_KEY, NodeCertificateReceiver
-from dreamference.node.node_settings import NodeSettings
+from dreamference.node.node_settings import PAIRING_ID, NodeSettings
 
 LEAVE_PURPOSE: Final[str] = "ragon-cluster-leave-v1"
 MAX_BYTES: Final[int] = 64 * 1024
@@ -47,12 +48,13 @@ class NodeLeave:
         ]
 
     @classmethod
-    def leave(cls, key_tag: str) -> None:
+    def leave(cls, pin: Path, key_tag: str) -> None:
         """Deletes the cluster's secrets and stops following its primary.
 
-        The primary's SSH key and its pin go last: until then a leave that failed can be repeated.
+        The pin and then the primary's SSH key go last: until then the primary can ask again.
 
         Args:
+            pin: The primary's Admin key, under the pin lock. Without one only the rest is done.
             key_tag: The tag of the primary's pairing key.
 
         Raises:
@@ -63,7 +65,7 @@ class NodeLeave:
         from dreamference.node.node_admin_runtime import NodeAdminRuntime
         from dreamference.node.node_serve import NodeServe
 
-        with NodeAdminRuntime.pin_lock() as pin:
+        if pin.is_file():
             primary = NodeSettings.pinned_primary() or NodeAdminRuntime.read_pin(pin)[0]
             for path in cls.files(primary):
                 path.unlink(missing_ok=True)
@@ -75,8 +77,31 @@ class NodeLeave:
             # The accounts service holds answers of the primary in memory until it restarts.
             AccountsMigrate.advertise()
             AccountsMigrate.follow_role()
-            NodeServe.revoke_push(key_tag)
-            pin.unlink(missing_ok=True)
+            pin.unlink()
+        NodeSettings.set_pairing("")
+        NodeServe.revoke_push(key_tag)
+
+    @classmethod
+    def _check(cls, sent: object, pin: Path) -> None:
+        """Checks under the pin lock that the primary ends the pairing this node has now.
+
+        Raises:
+            ClusterTlsError: Naming why it is refused.
+        """
+        from dreamference.node.node_admin_runtime import NodeAdminRuntime
+
+        fields = sent if isinstance(sent, dict) else {}
+        pairing = fields.get(PAIRING_ID, "")
+        if not isinstance(pairing, str):
+            raise ClusterTlsError("malformed request")
+        NodeCertificateReceiver.check_signed(
+            fields.get("token"), LEAVE_PURPOSE, NodeCertificateReceiver.digest(pairing, "")
+        )
+        bound, follows = NodeAdminRuntime.read_pin(pin)[0], NodeSettings.pinned_primary()
+        if not (NodeSettings.primary_unchosen() or (follows and follows == (bound or follows))):
+            raise ClusterTlsError("this machine does not follow that primary any more")
+        if pairing != NodeSettings.pairing():
+            raise ClusterTlsError("this node was paired again since")
 
     @classmethod
     def serve(cls, source: TextIO, key_tag: str) -> int:
@@ -85,13 +110,16 @@ class NodeLeave:
         Returns:
             int: 0 when this machine left its cluster, 1 when not (the reason is on standard error).
         """
+        from dreamference.node.node_admin_runtime import NodeAdminRuntime
+
         try:
             sent = json.loads(source.read(MAX_BYTES))
-            token = sent.get("token") if isinstance(sent, dict) else None
-            NodeCertificateReceiver.check_signed(
-                token, LEAVE_PURPOSE, NodeCertificateReceiver.digest("", "")
-            )
-            cls.leave(key_tag)
+            with NodeAdminRuntime.pin_lock() as pin:
+                # Without a pin and a role this node has left already, but for the caller's own
+                # SSH key, which any caller may give up (`unpair`).
+                if pin.is_file() or not NodeSettings.primary_unchosen():
+                    cls._check(sent, pin)
+                cls.leave(pin, key_tag)
         except (ClusterTlsError, OSError, ValueError) as error:
             sys.stderr.write(f"This node did not leave its cluster: {error}\n")
             return 1

@@ -7,7 +7,8 @@ Detach and wipe also asks the node to delete its Ragon data.
 
 On a primary the node leaves the cluster (FRONTDOOR R44): its cluster certificate is revoked first,
 then the gate loses it, which moves its running answers to other nodes, and the node deletes the
-cluster's secrets. A node that is off is removed all the same and asked again (`removed_nodes.py`).
+cluster's secrets. A node that is off is removed all the same and asked again. What a removal that
+was cut off had left to do is kept, and done later (`removed_nodes.py`).
 
 The password step-up (a `danger`
 action) is the web layer's; this handler only carries the removal out.
@@ -33,7 +34,7 @@ from dreamference.node.node_pairing import (
     UNPAIR_CONFIRMED,
     NodePairing,
 )
-from dreamference.node.removed_nodes import RemovedNodes
+from dreamference.node.removed_nodes import NODE, REASON, STEPS, RemovedNodes
 from dreamference.node.service_key import KEY_NAME
 
 if TYPE_CHECKING:
@@ -58,8 +59,7 @@ DATA_FOLDERS: Final[tuple[str, ...]] = (
 CLUSTER_CERTIFICATE: Final[str] = "cluster-certificate"
 # In `unconfirmed`: the node is removed, and has not deleted the cluster's secrets yet.
 CLUSTER_SECRETS: Final[str] = "cluster-secrets"
-# How long a person waits for the other nodes to take the new list, and for the node itself.
-SEND_S: Final[float] = 30.0
+# How long a person waits for the node itself.
 TELL_S: Final[float] = 60.0
 CERTIFICATE_SUFFIXES: Final[tuple[str, ...]] = (".crt", ".key", ".csr")
 MESSAGES: Final[dict[str, str]] = {
@@ -90,6 +90,12 @@ MESSAGES: Final[dict[str, str]] = {
     "node.remove.given_up": (
         "{name} is not asked any more. The cluster's secrets may still be on it; its certificate is "
         "revoked."
+    ),
+    "node.remove.read": "{name} is removed; nothing is open any more.",
+    "node.remove.ask_again": (
+        "{name} is removed already. Ask it again to delete the cluster's secrets on it?\n"
+        "  Lost: the cluster's certificate, keys and account copies on it.\n"
+        "  Kept on it: its projects, sessions, models and the Ragon install."
     ),
     "node.remove.secrets_unknown": "The cluster's secrets may still be on it.",
     "node.remove.wipe_later": (
@@ -166,44 +172,50 @@ class NodeRemove:
             and (failure := cls._confirm_wipe(record, label))
         ):
             return failure
+        return cls._take_out(record, store, local_only=local_only)
+
+    @classmethod
+    def _take_out(
+        cls, record: dict[str, Any], store: "AccountsStore", *, local_only: bool
+    ) -> dict[str, Any]:
+        """Revokes what a node has and ends its pairing; `remove` has wiped it if that was asked."""
+        node_id, label = str(record["node"]), record["name"]
         wiped = record.get(WIPE_CONFIRMED) is True
-        in_cluster = NodeCertificate.is_primary()
-        revoked, failed, why = cls._revoke(node_id, store, in_cluster=in_cluster)
+        removal = None
+        told = not (wiped or local_only)
+        if NodeCertificate.is_primary():
+            try:
+                removal = RemovedNodes.begin(record, ask_node=told)
+            except FAILURES as error:
+                why = str(error) or type(error).__name__
+                message = MESSAGES["node.remove.not_revoked"].format(name=label, why=why)
+                return cls.answer(False, wiped, [], [CLUSTER_CERTIFICATE], message)
+        revoked, failed = cls._revoke(node_id, store)
+        if removal is not None:
+            revoked.insert(0, CLUSTER_CERTIFICATE)
         if failed:
-            message = MESSAGES["node.remove.not_revoked" if why else "node.remove.failed"]
-            return cls.answer(False, wiped, revoked, failed, message.format(name=label, why=why))
-        told = in_cluster and not (wiped or local_only)
-        if told:
-            result = cls._leave(record, label, revoked)
-        else:
-            result = cls.finish(record, label, wiped, revoked, local_only=local_only)
-        if in_cluster and not told and result["removed"]:
+            message = MESSAGES["node.remove.failed"].format(name=label)
+            return cls.answer(False, wiped, revoked, failed, message)
+        if removal is not None and told:
+            return cls._leave(removal, label, revoked)
+        result = cls.finish(record, label, wiped, revoked, local_only=local_only)
+        if removal is not None and result["removed"]:
             unknown = [] if wiped else [MESSAGES["node.remove.secrets_unknown"]]
-            result["message"] = " ".join([result["message"], *unknown, *cls._drop(node_id)])
-            NodeCertificate.forget(node_id)
+            result["message"] = " ".join([result["message"], *unknown, *cls._spread(removal)])
         return result
 
     @classmethod
-    def _revoke(
-        cls, node_id: str, store: "AccountsStore", *, in_cluster: bool
-    ) -> tuple[list[str], list[str], str]:
-        """Revokes what the primary gave a node, its cluster certificate first.
+    def _revoke(cls, node_id: str, store: "AccountsStore") -> tuple[list[str], list[str]]:
+        """Revokes what the primary gave a node beside its cluster certificate.
 
         Returns:
-            tuple[list[str], list[str], str]: What was revoked, what failed, and why the cluster
-            certificate could not be; then nothing else was tried.
+            tuple[list[str], list[str]]: What was revoked, and what failed.
         """
         # Here, not at the top: `dreamference.accounts` needs argon2, which a client lacks.
         from dreamference.accounts.accounts_error import AccountsError
 
         revoked: list[str] = []
         failed: list[str] = []
-        if in_cluster:
-            try:
-                if NodeCertificate.revoke(node_id):
-                    revoked.append(CLUSTER_CERTIFICATE)
-            except FAILURES as error:
-                return [], [CLUSTER_CERTIFICATE], str(error) or type(error).__name__
         for kind, step in (
             ("service-key", lambda: cls.revoke_service_key(node_id, store)),
             ("forgejo-client", lambda: cls.revoke_forgejo_client(node_id, store)),
@@ -215,11 +227,13 @@ class NodeRemove:
                     revoked.append(kind)
             except (AccountsError, sqlite3.Error, OSError):
                 failed.append(kind)
-        return revoked, failed, ""
+        return revoked, failed
 
     @classmethod
     def question(cls, name: str, *, wipe: bool) -> str | None:
         """Says what a removal takes away; None when there is no such node or nothing to lose.
+
+        A node that is removed already loses something too, if it has not been told yet.
 
         Args:
             name: The node.
@@ -227,66 +241,62 @@ class NodeRemove:
         """
         record = NodePairing.find(name, browse=False)
         if record is None:
-            return None
+            removal = RemovedNodes.find(name) if NodeCertificate.is_primary() else None
+            if removal is None or NODE not in removal[STEPS] or wipe:
+                return None
+            return MESSAGES["node.remove.ask_again"].format(name=removal["name"])
         kind = "ask_wipe" if wipe else "ask" if NodeCertificate.is_primary() else "ask_detach"
         return MESSAGES[f"node.remove.{kind}"].format(name=record["name"])
 
     @classmethod
-    def _leave(cls, record: dict[str, Any], label: str, revoked: list[str]) -> dict[str, Any]:
+    def _leave(cls, removal: dict[str, Any], label: str, revoked: list[str]) -> dict[str, Any]:
         """Takes a node out of the cluster, whether it answers or not."""
-        node_id = str(record["node"])
+        node_id = str(removal["node"])
         try:
             # While it is marked as new, a node without a record looks like one being paired.
             DoorNodeList.settled(node_id)
-            RemovedNodes.keep(record)
+            RemovedNodes.detach(removal)
         except (OSError, ValueError):
             message = f"Could not finish local cleanup for {label}; retry removal."
             return cls.answer(False, False, revoked, ["pairing"], message)
-        notes = cls._drop(node_id)
-        result = cls._tell({**record, "name": label}, revoked)
+        notes = cls._spread(removal)
+        result = cls._tell({**removal, "name": label}, revoked)
         cls._sweep_owner_pairings(node_id, result)
         result["message"] = " ".join([result["message"], *notes])
         return result
 
     @classmethod
-    def _drop(cls, node_id: str) -> list[str]:
-        """Sends the other nodes the new list and takes the node from the gate; returns remarks."""
-        from dreamference.node.node_pool_check import NodePoolCheck
-
-        others = {str(each["node"]): each for each in NodePairing.paired()}
-        with cls._no_long_search():
-            sent = NodePoolCheck.each(
-                {other: partial(NodeCertificate.ensure, each) for other, each in others.items()},
-                SEND_S,
-            )
-        missed = [str(each["name"]) for other, each in others.items() if sent.get(other) != ""]
+    def _spread(cls, removal: dict[str, Any]) -> list[str]:
+        """Does what is open of a removal on this side of the link; returns remarks."""
         notes = []
-        if missed:
-            notes.append(MESSAGES["node.remove.list_later"].format(names=", ".join(missed)))
         try:
-            DoorNodeList.forget(node_id)
+            with cls._no_long_search():
+                missed = RemovedNodes.spread([removal])
+            if missed:
+                notes.append(MESSAGES["node.remove.list_later"].format(names=", ".join(missed)))
         except (OSError, ValueError) as error:
             notes.append(MESSAGES["node.remove.row"].format(why=error))
         return notes
 
     @classmethod
-    def _tell(cls, record: dict[str, Any], revoked: list[str]) -> dict[str, Any]:
+    def _tell(cls, removal: dict[str, Any], revoked: list[str]) -> dict[str, Any]:
         """Asks a removed node to delete the cluster's secrets, and says how that went."""
         from dreamference.node.node_pool_check import NodePoolCheck
         from dreamference.node.node_pool_timer import NodePoolTimer
 
-        node_id, label = str(record["node"]), str(record["name"])
+        node_id, label = str(removal["node"]), str(removal["name"])
         with cls._no_long_search():
-            told = NodePoolCheck.each({node_id: partial(RemovedNodes.tell, record)}, TELL_S)
+            told = NodePoolCheck.each({node_id: partial(RemovedNodes.tell, removal)}, TELL_S)
         left, remark = told.get(node_id, (False, "it did not answer in time"))
         if left:
+            RemovedNodes.was_read(removal)
             kind = "by_hand" if remark else "left"
             message = MESSAGES[f"node.remove.{kind}"].format(name=label, why=remark)
             result = cls.answer(True, False, ["pairing", "host-key", *revoked], [], message)
             result["unconfirmed"] = []
             return result
         message = MESSAGES["node.remove.still_there"].format(
-            name=label, why=remark, give_up=RemovedNodes.give_up(label)
+            name=label, why=remark, give_up=RemovedNodes.give_up_command(removal)
         )
         if not NodePoolTimer.install():
             message = f"{message} {MESSAGES['node.remove.no_timer']}"
@@ -297,22 +307,31 @@ class NodeRemove:
     @classmethod
     def _not_paired(cls, name: str, *, wipe: bool, local_only: bool) -> dict[str, Any]:
         """Answers for a name that is not paired: unknown, or removed and with secrets still on it."""
-        record = RemovedNodes.find(name) if NodeCertificate.is_primary() else None
-        if record is None:
+        removal = RemovedNodes.find(name) if NodeCertificate.is_primary() else None
+        if removal is None:
             message = MESSAGES["node.remove.unknown"].format(name=name)
             return cls.answer(False, False, [], [], message)
-        label = str(record["name"])
+        label, asking = str(removal["name"]), NODE in removal[STEPS]
         if wipe:
             message = MESSAGES["node.remove.wipe_later"].format(name=label)
             return cls.answer(False, False, [], [], message)
-        if not local_only:
-            return cls._tell(record, [])
+        notes = cls._spread(removal)
+        if asking and not local_only:
+            result = cls._tell(removal, [])
+            result["message"] = " ".join([result["message"], *notes])
+            return result
         try:
-            RemovedNodes.drop(str(record["node"]))
+            if local_only:
+                RemovedNodes.give_up(removal)
+            else:
+                RemovedNodes.was_read(removal)
         except OSError as error:
             return cls.answer(False, False, [], ["host-key"], str(error))
-        message = MESSAGES["node.remove.given_up"].format(name=label)
-        return cls.answer(True, False, ["host-key"], [], message)
+        kind = "given_up" if asking else "read" if local_only or not removal[REASON] else "by_hand"
+        message = MESSAGES[f"node.remove.{kind}"].format(name=label, why=removal[REASON])
+        return cls.answer(
+            True, False, ["host-key"] if asking else [], [], " ".join([message, *notes])
+        )
 
     @staticmethod
     @contextlib.contextmanager
