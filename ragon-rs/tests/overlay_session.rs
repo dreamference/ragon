@@ -510,7 +510,10 @@ async fn a_remembered_overlay_machine_that_joined_a_cluster_leads_to_its_primary
     let (primary, _) = node(&primary_gate, &[PRIMARY_NAME], PRIMARY, Info::Answer).await;
     // The primary is asked at the model port of the remembered machine.
     let both = by_name(PRIMARY_NAME, primary, member).await;
-    let resolver = resolves_to(both);
+    let resolver = move |name: &str, _: u16| {
+        assert!([OVERLAY, PRIMARY_NAME].contains(&name), "only the two overlay names may be resolved: {name}");
+        vec![both]
+    };
     let peer = || ragon_node_locator::node_peer(PRIMARY_NAME).unwrap();
     let start = async |home: &std::path::Path, peers: Vec<ragon_node_locator::Node>| {
         ragon_launcher::node::overlay_primary_session(&resolver, Some(home), &remembered(both), || peers).await
