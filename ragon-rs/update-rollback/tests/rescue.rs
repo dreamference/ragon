@@ -151,8 +151,9 @@ fn which(root: &Path, program: &Path) -> Vec<String> {
 #[cfg(unix)]
 #[test]
 fn a_program_at_its_old_path_asks_which_version_to_start() {
-    let root = tempfile::tempdir().unwrap();
-    let root = root.path();
+    let folder = tempfile::tempdir().unwrap();
+    // A Mac's folder for temporary files is behind a link.
+    let root = &folder.path().canonicalize().unwrap();
     let place = client(root, "501");
     let old = root.join("501/bin/ragon");
     // Never set up: every program goes on itself.
