@@ -113,6 +113,7 @@ class Collector:
         self.count = count
         self.until_utc = until_utc
         self.emitted_total = 0
+        self.last_utc: datetime | None = None
         self.results: list[str] = []
 
     def accept(self, occ_utc: datetime) -> bool:
@@ -120,6 +121,9 @@ class Collector:
             return True
         if self.until_utc is not None and occ_utc > self.until_utc:
             return False
+        if self.last_utc is not None and occ_utc <= self.last_utc:
+            return True  # two wall times of one spring-forward gap are the same instant
+        self.last_utc = occ_utc
         self.emitted_total += 1
         if occ_utc > self.after_utc:
             self.results.append(_format_utc(occ_utc))
@@ -322,22 +326,21 @@ def _eval_minutely(rule: ParsedRule, col: Collector) -> None:
         cur += step
 
 
-def _hour_expanded_minutes(hour_cur: datetime, rule: ParsedRule) -> list[datetime]:
-    loc = hour_cur.astimezone(rule.tz)
+def _hour_expanded_minutes(loc: datetime, rule: ParsedRule) -> list[datetime]:
     if rule.bymonths is not None and loc.month not in rule.bymonths:
         return []
     if rule.byday is not None and loc.weekday() not in rule.byday:
         return []
     if rule.has_byhour and loc.hour not in rule.byhours:
         return []
-    return [
-        loc.replace(minute=mm, second=0, microsecond=0).astimezone(UTC) for mm in rule.byminutes
-    ]
+    return [_resolve_wall_time(loc.date(), loc.hour, mm, rule.tz) for mm in rule.byminutes]
 
 
 def _eval_hourly(rule: ParsedRule, col: Collector) -> None:
+    # Hours of the wall clock, so the fall-back hour runs once (§6.1) and half-hour zones stay on
+    # their own hours.
     step = timedelta(hours=rule.interval)
-    hour_cur = rule.anchor_local.replace(minute=0, second=0, microsecond=0).astimezone(UTC)
+    hour_cur = rule.anchor_local.replace(minute=0, second=0, microsecond=0, tzinfo=None)
     for _ in range(50_000):
         for occ in _hour_expanded_minutes(hour_cur, rule):
             if not col.accept(occ):
@@ -383,6 +386,8 @@ def _month_days_times(year: int, month: int, rule: ParsedRule) -> list[datetime]
     if rule.bymonthdays is not None:
         raw_days = [d if d > 0 else days_in_m + 1 + d for d in rule.bymonthdays]
         valid_days = sorted({d for d in raw_days if 1 <= d <= days_in_m})
+    elif rule.byday is not None:
+        valid_days = list(range(1, days_in_m + 1))
     else:
         valid_days = [rule.anchor_local.day] if rule.anchor_local.day <= days_in_m else []
     return [occ for d_num in valid_days for occ in _day_times(date(year, month, d_num), rule)]
@@ -400,7 +405,12 @@ def _eval_monthly(rule: ParsedRule, col: Collector) -> None:
 
 
 def _eval_yearly(rule: ParsedRule, col: Collector) -> None:
-    months = rule.bymonths if rule.bymonths is not None else [rule.anchor_local.month]
+    if rule.bymonths is not None:
+        months = rule.bymonths
+    elif rule.bymonthdays is not None or rule.byday is not None:
+        months = list(range(1, 13))
+    else:
+        months = [rule.anchor_local.month]
     year = rule.anchor_local.year
     for _ in range(200):
         raw = [cand for m in months for cand in _month_days_times(year, m, rule)]

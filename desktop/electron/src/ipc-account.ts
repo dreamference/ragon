@@ -4,7 +4,7 @@
 
 import type { Requester, SignInMode, SignInResult } from "../../shared/login";
 import { POLICY, vetDesktopAccount } from "../../shared/policy";
-import { accountState, signOut, type AccountState } from "./account";
+import { accountState, signOut, trustPrimary, type AccountState } from "./account";
 import type { CompanyLogin, CompanyStart } from "./company-login";
 
 export interface AccountIpc {
@@ -14,6 +14,8 @@ export interface AccountIpc {
   locale: () => string;
   session: { signIn(server: Requester, mode: SignInMode, username: string, password: string, newPassword?: string): Promise<SignInResult>; clear(): void };
   companyLogin: CompanyLogin;
+  /** Stops the agent's server: it holds the certificate it started with, so the window starts another. */
+  stopServer: () => void;
 }
 
 export type AccountMessage = { type: string; [field: string]: unknown };
@@ -36,6 +38,11 @@ export async function accountMessage(message: AccountMessage, ipc: AccountIpc): 
     case "account/companyCancel":
       await ipc.companyLogin.cancel(ipc.server);
       return { ok: true };
+    case "account/trustPrimary": {
+      const answer = await trustPrimary(ipc.ragon(), message.certificate as string, ipc.locale());
+      if (answer.ok) ipc.stopServer();
+      return answer;
+    }
     case "account/signOut":
       ipc.session.clear();
       await ipc.companyLogin.cancel(ipc.server);

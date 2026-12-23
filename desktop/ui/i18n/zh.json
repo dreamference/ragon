@@ -1960,5 +1960,6 @@
   "admin.nodes.pairingText.approved": "节点已批准。审计凭证 {receipt}。",
   "admin.nodes.pairingText.stale": "此请求已过期或已获批准。",
   "admin.nodes.pairingText.denied": "您的管理员会话无法批准此请求。",
+  "admin.nodes.pairingText.unread": "无法读取配对请求。请刷新请求以重试。",
   "admin.nodes.pairingText.failed": "无法更新配对请求。请刷新请求以查看其状态。"
 }

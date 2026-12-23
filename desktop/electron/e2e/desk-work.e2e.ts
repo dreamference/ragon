@@ -24,6 +24,7 @@ function websiteTask(home: string, deskWork: string): void {
   fs.mkdirSync(store, { recursive: true });
   fs.writeFileSync(path.join(store, "snapshots.json"), JSON.stringify([
     { id: 1, created_at: 1, task_id: "w3", kind: "before_change", task_start: true, file: "notes.txt", content: "before\n" },
+    { id: 2, created_at: 2, task_id: "w3", kind: "before_change", task_start: false, file: "notes.txt", content: "after\n" },
   ]));
 }
 const notes = (home: string) => fs.readFileSync(path.join(projectFolders(home).website, "notes.txt"), "utf8");
@@ -50,11 +51,24 @@ test("desk work on: an approval in plain words is answered natively, and Undo pu
     await page.locator(".thread", { hasText: "Compress the hero image" }).click();
     await page.getByRole("button", { name: "Show as files" }).click();
     const undo = page.getByRole("group", { name: "Undo" });
+    const change = undo.getByRole("button", { name: "Undo this change" });
+    const back = undo.getByRole("button", { name: "Bring it back" });
+    await expect(back).toHaveCount(0);
+    await change.click();
+    await expect(undo.getByRole("status")).toHaveText("The change was undone. Press it again to go one change further back.");
+    expect(notes(home)).toBe("before\n");
+    await change.click();
+    await expect(undo.getByRole("alert")).toHaveText("Undo did not work: there is no saved change to undo.");
+    expect(notes(home)).toBe("before\n");
+    await back.click();
+    await expect(undo.getByRole("status")).toHaveText("The change is back.");
+    expect(notes(home)).toBe("after\n");
+    await expect(back).toHaveCount(0);
     await undo.getByRole("button", { name: "Undo the whole task" }).click();
     await expect(undo.getByRole("status")).toHaveText("The whole task was undone. “Undo this change” brings it back.");
     expect(notes(home)).toBe("before\n");
-    await undo.getByRole("button", { name: "Undo this change" }).click();
-    await expect(undo.getByRole("status")).toHaveText("The change was undone. Undo it again to bring it back.");
+    await change.click();
+    await expect(undo.getByRole("status")).toHaveText("The change was undone. Press it again to go one change further back.");
     expect(notes(home)).toBe("after\n");
   } finally {
     await close();

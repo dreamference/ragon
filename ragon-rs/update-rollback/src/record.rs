@@ -2,7 +2,7 @@ use crate::{Layout, Result};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-/// The spec fixes the field names only with R1 to R3, so this is a draft: no released version reads
+/// The spec fixes the field names only when R1 to R3 are closed, so this is a draft: no released version reads
 /// or writes it, and a record with any other format starts nothing.
 pub const FORMAT: u32 = 0;
 
@@ -13,6 +13,23 @@ pub struct Generation {
     pub version: String,
     /// SHA-256 of the sealed manifest. Empty while the folder is still being built.
     pub manifest: String,
+}
+
+impl Generation {
+    /// The number by which the watchdog names an installed version in its ledger.
+    pub fn number(&self) -> Option<u64> {
+        u64::from_str_radix(self.manifest.get(..16)?, 16).ok()
+    }
+}
+
+/// The one rollback that the watchdog may ask for after an update.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Attempt {
+    /// The time read before it was claimed.
+    pub at: u64,
+    /// It is the operation that is running. Otherwise it is spent.
+    pub running: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,7 +60,7 @@ pub struct Record {
     pub state: State,
     pub installed: Generation,
     pub previous: Option<Generation>,
-    /// Seconds since 1970 at which `installed` was committed.
+    /// [`crate::Host::now`] when `installed` was committed; 0 if the time was not known.
     pub activated: u64,
     pub operation: Option<Operation>,
     pub target: Option<Generation>,
@@ -59,6 +76,8 @@ pub struct Record {
     pub leftovers: Vec<String>,
     /// While `Adopting`: the boot in which the last step before the restart was done.
     pub boot: Option<String>,
+    /// Since `installed` was committed.
+    pub watchdog: Option<Attempt>,
 }
 
 impl Record {

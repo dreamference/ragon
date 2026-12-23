@@ -19183,6 +19183,23 @@
    "action": null
   },
   {
+   "path": "web public enable",
+   "help": "Put the page on the internet (asks for a typed confirmation first)",
+   "options": [
+    {
+     "name": "--name",
+     "dest": "name",
+     "help": "The page's public name (the one of the route by default)"
+    },
+    {
+     "name": "--staging",
+     "dest": "staging",
+     "help": "Try it with the authority's staging service, whose certificates browsers refuse"
+    }
+   ],
+   "action": null
+  },
+  {
    "path": "web public disable",
    "help": "Turn the page off: stop its route and end every internet session",
    "options": [

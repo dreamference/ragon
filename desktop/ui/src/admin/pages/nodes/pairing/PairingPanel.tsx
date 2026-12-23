@@ -9,12 +9,11 @@ export function PairingQueue({ requests, busy, notice, refresh, approve }: {
   refresh(): void;
   approve(id: string): void;
 }) {
-  if (!requests && !notice) return null;
+  if (!requests && !notice && !busy) return null;
   return <section aria-label={text.title}>
     <h2>{text.title}</h2>
     <p role="status">{notice}</p>
-    {requests && <>
-      {requests.length ? <>
+    {requests && (requests.length ? <>
         <p>{text.check}</p>
         <ul>{requests.map(({ id, nodeId, code }) => <li key={id}>
           {nodeId} · <code>{code}</code>{" "}
@@ -22,9 +21,8 @@ export function PairingQueue({ requests, busy, notice, refresh, approve }: {
             {text.approve}
           </button>
         </li>)}</ul>
-      </> : <p>{text.none}</p>}
-      <button type="button" disabled={busy} onClick={refresh}>{text.refresh}</button>
-    </>}
+      </> : <p>{text.none}</p>)}
+    <button type="button" disabled={busy} onClick={refresh}>{text.refresh}</button>
   </section>;
 }
 
@@ -36,12 +34,15 @@ export function PairingPanel({ api }: { api: PairingApi }) {
 
   useEffect(() => {
     let current = true;
-    // Keep the feature hidden until the primary returns a queue, including an empty one.
-    void api.pending().then(queue => { if (current) setRequests(queue); }).catch(() => {});
+    // A primary with pairing off answers no queue (null) and the feature stays hidden.
+    void api.pending().then(
+      queue => { if (current) setRequests(queue); },
+      () => { if (current) setNotice(text.unread); },
+    );
     return () => { current = false; };
   }, [api]);
 
-  async function run(action: () => Promise<void>) {
+  async function run(action: () => Promise<void>, failed: string) {
     if (operation.current) return;
     operation.current = true;
     setBusy(true);
@@ -49,7 +50,7 @@ export function PairingPanel({ api }: { api: PairingApi }) {
     try {
       await action();
     } catch {
-      setNotice(text.failed);
+      setNotice(failed);
     } finally {
       operation.current = false;
       setBusy(false);
@@ -57,7 +58,7 @@ export function PairingPanel({ api }: { api: PairingApi }) {
   }
 
   return <PairingQueue {...{ requests, busy, notice }}
-    refresh={() => void run(async () => setRequests(await api.pending()))}
+    refresh={() => void run(async () => setRequests(await api.pending()), text.unread)}
     approve={id => void run(async () => {
       const result = await api.approve(id);
       if (result.status === "unavailable" || result.status === "denied") {
@@ -69,5 +70,5 @@ export function PairingPanel({ api }: { api: PairingApi }) {
       setNotice(result.status === "approved"
         ? text.approved(result.id)
         : text.stale);
-    })} />;
+    }, text.failed)} />;
 }

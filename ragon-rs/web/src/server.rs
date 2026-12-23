@@ -1525,7 +1525,8 @@ async fn forge_status(State(server): State<Arc<Server>>, headers: HeaderMap) -> 
     json_response(StatusCode::OK, json!({ "available": available, "control": control, "path": "/forge/" }))
 }
 
-/// `/forge/`: account browsers use their own Forgejo session. Local control uses the owner session.
+/// `/forge/`: the node's forge, signed in as its owner. An account browser that signed in on the
+/// forge's own page keeps that Forgejo session instead.
 async fn forge_proxy(State(server): State<Arc<Server>>, request: Request) -> Response {
     let git = crate::forge::is_git(request.uri().path());
     if !git && !crate::forge::may_sign_in(&server.config.state_dir, server.owner_session(request.headers()), request.headers()) {

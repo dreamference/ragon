@@ -147,6 +147,11 @@ mod mac {
             }
         }
 
+        /// Pairing changes what is advertised under a healthy engine: looked at again every minute.
+        fn recheck(&self) -> Option<std::time::Duration> {
+            Some(std::time::Duration::from_secs(60))
+        }
+
         fn on_state(&mut self, state: &str, admitting: bool) {
             let node_id = std::fs::read_to_string(self.home.join(".config/dreamference/node-id")).ok();
             let ad = super::advertisement(
@@ -157,7 +162,8 @@ mod mac {
                 ragon_web_server::cli::overlay_name(&self.home),
                 state,
                 admitting,
-            );
+            )
+            .map(|ad| ad.in_cluster(&self.home));
             if ad == self.advertised {
                 return;
             }

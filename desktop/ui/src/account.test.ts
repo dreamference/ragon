@@ -12,7 +12,7 @@ import {
   accountView, checkForm, dismissible, ENGLISH, isGate, refusalText, say, validUsername,
   type AccountState, type AccountView, type SignInAnswer,
 } from "./account";
-import { AccountChip, AccountGate, COMPANY_IDLE, endsThisLogin, pressCompany, pressSend, wrapFocus, type FormStatus, type Submit } from "./AccountGate";
+import { AccountChip, AccountGate, COMPANY_IDLE, endsThisLogin, pressCompany, pressSend, pressTrust, ReplacedDialog, wrapFocus, type FormStatus, type Submit } from "./AccountGate";
 import gateSource from "./AccountGate.tsx?raw";
 import accountSource from "./account.ts?raw";
 import tableText from "../../../ragon-rs/tests/fixtures/account-text.json?raw";
@@ -51,6 +51,42 @@ describe("which face the window shows", () => {
     expect(faces.map(dismissible)).toEqual([false, false, true, true]);
     expect(isGate({ kind: "signedIn", user: "ann", role: null })).toBe(false);
     expect(isGate({ kind: "none" })).toBe(false);
+  });
+});
+
+describe("the primary was replaced", () => {
+  const replaced = { name: "main-box", certificate: "0f".repeat(32) };
+  const away = (lang = "en") => state({ reachable: false, accounts: false, error: "main-box was replaced.", replaced }, lang);
+
+  it("asks before anything else, a kept sign-in included, and can be put away", () => {
+    for (const over of [{}, { signedIn: true, user: "ann" }]) expect(accountView({ ...away(), ...over })).toEqual({ kind: "replaced", ...replaced });
+    expect(isGate(accountView(away())) && dismissible(accountView(away()))).toBe(true);
+    // An older launcher names no such field, and a connected node answers null.
+    expect(accountView(state({ replaced: null }))).toEqual({ kind: "signIn" });
+  });
+
+  it("is one labelled question with two answers, in the user's language", () => {
+    for (const lang of LANGS) {
+      const html = renderToStaticMarkup(createElement(ReplacedDialog, {
+        state: away(lang), view: { kind: "replaced", ...replaced }, trust: vi.fn(), onTrusted: () => {}, onDismiss: () => {}, initialError: "no",
+      }));
+      expect(html).toContain('role="alertdialog" aria-modal="true" aria-labelledby="account-title" aria-describedby="account-body"');
+      expect(html).toContain(say(TABLES[lang], "ReplacedTitle", "main-box"));
+      expect(html).toContain(`>${TABLES[lang].TrustAction}</button>`);
+      expect(html).toContain(`class="primary">${TABLES[lang].NotNowAction}</button>`);
+      expect(html).toContain('role="alert">no</p>');
+      expect(html.match(/<button/g)).toHaveLength(2);
+    }
+  });
+
+  it("sends the certificate the question named, and keeps the question with the reason of a refusal", async () => {
+    const trust = vi.fn(async () => ({ ok: true, message: null as string | null }));
+    expect(await pressTrust(trust, replaced.certificate)).toBeNull();
+    expect(trust.mock.calls).toEqual([[replaced.certificate]]);
+    trust.mockResolvedValueOnce({ ok: false, message: "another certificate now" });
+    expect(await pressTrust(trust, replaced.certificate)).toBe("another certificate now");
+    trust.mockRejectedValueOnce(new Error("gone"));
+    expect(await pressTrust(trust, replaced.certificate)).toBe("gone");
   });
 });
 

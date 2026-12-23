@@ -1960,5 +1960,6 @@
   "admin.nodes.pairingText.approved": "تمت الموافقة على العُقدة. إيصال التدقيق {receipt}.",
   "admin.nodes.pairingText.stale": "انتهت صلاحية هذا الطلب أو سبقت الموافقة عليه.",
   "admin.nodes.pairingText.denied": "لم تتمكن جلسة المدير من الموافقة على هذا الطلب.",
+  "admin.nodes.pairingText.unread": "تعذّرت قراءة طلبات الإقران. حدّث الطلبات للمحاولة مرة أخرى.",
   "admin.nodes.pairingText.failed": "تعذّر تحديث طلب الإقران. حدّث الطلبات للتحقق من حالته."
 }

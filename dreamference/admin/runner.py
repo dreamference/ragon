@@ -1293,6 +1293,8 @@ class AdminRunner:
         )
         if not changing:
             return cls._execute(action, inputs, spec)
+        if catalogue.forced_power(action, inputs):
+            return cls._execute(action, inputs, spec)
         with cls._node_exclusive() as busy:
             return busy or cls._execute(action, inputs, spec)
 

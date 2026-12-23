@@ -23,7 +23,7 @@ from dreamference.cli.peer_command import PEER_COMMAND, PeerCommand
 from dreamference.config import DreamferenceConfig, ProxyBypass
 from dreamference.config.dreamference_config import DEFAULT_DIFFUSION_MODEL, DEFAULT_MODEL
 from dreamference.config.ports import DEFAULT_MODEL_PORT
-from dreamference.config.setup_logging import setup_logging
+from dreamference.config.setup_logging import command_span, setup_logging
 from dreamference.forge.forge_command import ForgeCommand
 from dreamference.hardware import (
     clear_model_cache,
@@ -1228,6 +1228,7 @@ class DreamferenceCLIController:
         """
         from dreamference.remote.remote_public_setup import RemotePublicSetup
         from dreamference.remote.remote_public_web_admin import PublicWebAdmin
+        from dreamference.remote.remote_public_web_enable import PublicWebEnable
         from dreamference.remote.remote_public_web_switch import PublicWebSwitch
 
         actions = {
@@ -1235,6 +1236,7 @@ class DreamferenceCLIController:
                 args.name, args.box, args.ssh, box_log=not args.no_box_log, yes=args.yes
             ),
             "remove": lambda: RemotePublicSetup.remove(yes=args.yes, box_gone=args.box_gone),
+            "enable": lambda: PublicWebEnable().enable(args.name, staging=args.staging),
             "disable": lambda: PublicWebSwitch().disable(forget=args.forget),
             "status": lambda: PublicWebAdmin().status(),
             "renew": lambda: PublicWebAdmin().renew(),
@@ -3513,6 +3515,17 @@ class DreamferenceCLIController:
             "--box-gone",
             action="store_true",
             help="The box no longer exists: forget its route here",
+        )
+        enable_public = web_public_subparsers.add_parser(
+            "enable", help="Put the page on the internet (asks for a typed confirmation first)"
+        )
+        enable_public.add_argument(
+            "--name", default=None, help="The page's public name (the one of the route by default)"
+        )
+        enable_public.add_argument(
+            "--staging",
+            action="store_true",
+            help="Try it with the authority's staging service, whose certificates browsers refuse",
         )
         web_public_subparsers.add_parser(
             "disable", help="Turn the page off: stop its route and end every internet session"
@@ -6200,10 +6213,11 @@ def main(argv: list[str] | None = None) -> None:
     if not matrix_start:
         setup_logging("admin")
     try:
-        if matrix_start:
-            DreamferenceCLIController.run_cli(raw_argv, log_startup=True)
-        else:
-            DreamferenceCLIController.run_cli(argv)
+        with command_span():
+            if matrix_start:
+                DreamferenceCLIController.run_cli(raw_argv, log_startup=True)
+            else:
+                DreamferenceCLIController.run_cli(argv)
     except KeyboardInterrupt:
         print("\nGoodbye!")
         sys.exit(0)

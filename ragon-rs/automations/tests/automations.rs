@@ -1169,3 +1169,68 @@ fn heartbeat_target_thread_envelope_floor_and_no_findings_vectors() {
     assert!(has_findings(false, "NO_FINDINGS_EXTRA"));
     assert!(has_findings(false, "NO_FINDINGS\nActually found an error."));
 }
+
+/// Vectors on which the runner still differs from the preview. It refuses a `DTSTART` line, and it
+/// keeps the seconds of the creation time, which the preview drops.
+const RUNNER_DIFFERS: [&str; 5] = [
+    "rfc5545_daily_count_10",
+    "rfc5545_weekly_interval_2_mo_we_fr_until",
+    "hourly_interval_2_expand_byminute_non_aligned_anchor",
+    "daily_count_3_created_after_slot_with_seconds",
+    "explicit_dtstart_with_tzid",
+];
+
+/// The vectors that the preview of the Scheduled form is tested against (`desktop/ui/src/rrule.ts`):
+/// a rule must run when its preview said it would.
+#[test]
+fn the_shared_rrule_vectors_match_the_runner() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/data/automations/rrule_vectors.json"
+    );
+    let doc: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(path).expect("vector file")).expect("json");
+    let millis = |value: &serde_json::Value| {
+        chrono::DateTime::parse_from_rfc3339(value.as_str().expect("time"))
+            .expect("RFC 3339")
+            .timestamp_millis()
+    };
+    let run = |vector: &serde_json::Value, limit: usize| {
+        next_occurrences(
+            vector["rrule"].as_str().expect("rrule"),
+            vector["timezone"].as_str().expect("timezone"),
+            millis(&vector["created_at"]),
+            millis(&vector["after"]),
+            limit,
+            vector["floor_minutes"].as_u64().map(|floor| floor as u32),
+        )
+    };
+    let vectors = doc["vectors"].as_array().expect("vectors");
+    assert!(vectors.len() >= 30);
+    let (mut differs, mut wrong) = (Vec::new(), Vec::new());
+    for vector in vectors {
+        let expected: Vec<i64> = vector["expected_utc"]
+            .as_array()
+            .expect("expected_utc")
+            .iter()
+            .map(millis)
+            .collect();
+        let limit = vector["limit"].as_u64().expect("limit") as usize;
+        let name = vector["name"].as_str().expect("name");
+        match run(vector, limit) {
+            Ok(got) if got == expected => {}
+            _ if RUNNER_DIFFERS.contains(&name) => differs.push(name),
+            other => wrong.push(format!("{name}: {other:?}, not {expected:?}")),
+        }
+    }
+    for vector in doc["invalid"].as_array().expect("invalid") {
+        if let Ok(got) = run(vector, 5) {
+            wrong.push(format!("{}: accepted, {got:?}", vector["name"]));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert_eq!(
+        differs, RUNNER_DIFFERS,
+        "a listed vector now matches: take it off the list"
+    );
+}

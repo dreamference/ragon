@@ -509,6 +509,7 @@
 /desktop/ui/src/RemoteSessions.tsx              @dreamference/desktop
 /desktop/ui/src/RemoteSessions.test.tsx         @dreamference/desktop
 /desktop/electron/e2e/remote-control-pair.e2e.ts @dreamference/desktop
+/desktop/electron/e2e/replaced-primary.ts        @dreamference/desktop
 /ragon-rs/vectors/desktop/                       @dreamference/desktop
 /desktop/electron/src/main-router.test.ts       @dreamference/desktop
 /desktop/ui/src/admin/CheckStatus.test.ts        @dreamference/desktop
@@ -663,6 +664,7 @@
 /tests/test_group_endpoint_door_parts.py         @dreamference/nodes
 /tests/test_front_door.py                        @dreamference/nodes
 /tests/test_front_door_gate.py                   @dreamference/nodes
+/tests/test_group_endpoint_routing_log.py        @dreamference/nodes
 /tests/test_node_pool_check.py                   @dreamference/nodes
 /tests/test_node_first_model.py                  @dreamference/nodes
 /tests/test_group_endpoint_forward.py            @dreamference/nodes
@@ -1016,6 +1018,7 @@
 /dreamference/admin/root_ticket_error.py       @dreamference/nodes @dreamference/security
 /dreamference/admin/update_power_actions.py    @dreamference/security @dreamference/web
 /tests/test_admin_x14_3.py                     @dreamference/security @dreamference/web
+/tests/test_admin_forced_power.py             @dreamference/security @dreamference/web
 /tests/test_admin_update_power_errors.py          @dreamference/security @dreamference/web
 /tests/test_admin_update_real_binary.py              @dreamference/quality
 /tests/test_fleet_monitor_messages.py            @dreamference/nodes
@@ -1096,6 +1099,9 @@
 /dreamference/remote/remote_public_setup.py @dreamference/nodes @dreamference/security
 /tests/test_remote_public_setup.py @dreamference/nodes @dreamference/security
 /dreamference/remote/remote_public_web_admin.py @dreamference/nodes @dreamference/security
+/dreamference/remote/remote_public_web_accounts.py @dreamference/nodes @dreamference/security
+/dreamference/remote/remote_public_web_enable.py @dreamference/nodes @dreamference/security
+/dreamference/remote/remote_public_web_first_notice.py @dreamference/nodes @dreamference/security
 /dreamference/remote/remote_public_web_notice.py @dreamference/nodes @dreamference/security
 /dreamference/remote/remote_public_web_settings.py @dreamference/nodes @dreamference/security
 /dreamference/remote/remote_public_web_timer.py @dreamference/nodes @dreamference/security
@@ -1241,6 +1247,7 @@
 /tests/test_remote_public_web_notice.py @dreamference/nodes @dreamference/security
 /tests/test_remote_public_web_timer.py @dreamference/nodes @dreamference/security
 /tests/test_remote_public_web_switch.py @dreamference/nodes @dreamference/security
+/tests/test_remote_public_web_enable.py @dreamference/nodes @dreamference/security
 /tests/test_remote_public_acme_http.py @dreamference/nodes @dreamference/security
 /desktop/electron/src/ssh-connections.ts        @dreamference/desktop
 /desktop/electron/src/ssh-connections.test.ts   @dreamference/desktop
@@ -1345,3 +1352,4 @@
 /desktop/ui/src/browserFirstRun.test.ts          @dreamference/desktop
 /ragon-rs/src/browser_first_run.rs                @dreamference/agent
 /desktop/ui/src/ComposerView.test.tsx              @dreamference/desktop
+/tests/test_remote_public_web_cli.py @dreamference/nodes @dreamference/security

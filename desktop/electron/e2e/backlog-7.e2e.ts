@@ -16,9 +16,10 @@ test("B7: Ctrl+Shift+V starts and stops dictation, and the word list in Settings
     await page.keyboard.press("ControlOrMeta+,");
     const settings = page.getByRole("region", { name: "Settings" });
     await settings.getByRole("navigation", { name: "Settings pages" }).getByRole("button", { name: "Voice" }).click();
+    await settings.getByRole("button", { name: "Manage the words" }).click();
     const words = settings.getByRole("textbox", { name: "Words to spell as written" });
     await words.fill("NVFP4\nfetcher/client.py\n\nNVFP4");
-    await words.blur();
+    await settings.getByRole("button", { name: "Save" }).click();
     await expect.poll(() => readPrefs(home).dictationWords).toEqual(["NVFP4", "fetcher/client.py"]);
     await page.keyboard.press("Escape");
     // The speech-to-text service replaced in the main process: what it is sent is recorded.

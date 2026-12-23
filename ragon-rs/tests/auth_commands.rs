@@ -169,6 +169,9 @@ fn the_forms_are_parsed_and_the_codex_ones_forwarded() {
     assert!(commands::parse_login(&args(&["--password-stdin"])).is_err());
     assert_eq!(commands::parse_login(&args(&["status", "--all"])), Ok(Cmd::Status { all: true }));
     assert_eq!(commands::parse_login(&args(&["status", "--json"])), Ok(Cmd::StatusJson));
+    assert_eq!(commands::parse_login(&args(&["--reset-pin"])), Ok(Cmd::ResetPin { certificate: None }));
+    assert_eq!(commands::parse_login(&args(&["--reset-pin", "--certificate", "0f"])), Ok(Cmd::ResetPin { certificate: Some("0f".into()) }));
+    assert!(commands::parse_login(&args(&["--reset-pin", "--certificate"])).is_err());
     assert_eq!(commands::parse_sessions(&args(&["--revoke", "s1"])), Ok(Cmd::Sessions { revoke: Some("s1".into()) }));
     assert_eq!(commands::parse_logout(&args(&["--all"])), Cmd::LogoutAll);
     let Ok(Cmd::Forward(device)) = commands::parse_login(&args(&["--device-auth"])) else { panic!("device auth is forwarded") };

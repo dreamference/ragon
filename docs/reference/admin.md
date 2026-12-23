@@ -1846,6 +1846,15 @@ Take the page's route off the relay box.
 | `--yes` | Do not ask before starting. |
 | `--box-gone` | The box no longer exists: forget its route here. |
 
+#### `ragon-admin web public enable`
+
+Put the page on the internet (asks for a typed confirmation first).
+
+| Option | Description |
+|---|---|
+| `--name` | The page's public name (the one of the route by default) |
+| `--staging` | Try it with the authority's staging service, whose certificates browsers refuse. |
+
 #### `ragon-admin web public disable`
 
 Turn the page off: stop its route and end every internet session.

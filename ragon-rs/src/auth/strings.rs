@@ -321,6 +321,16 @@ table! {
     ContinueAction => ["Continue", "Continuar", "Continuar", "Fortfahren", "Continuer"],
     BackAction => ["Back", "Voltar", "Atrás", "Zurück", "Retour"],
     NotNowAction => ["Not now", "Agora não", "Ahora no", "Nicht jetzt", "Pas maintenant"],
+    ReplacedTitle => [
+        "{0} was replaced", "{0} foi substituído", "{0} fue reemplazado", "{0} wurde ersetzt", "{0} a été remplacé"],
+    ReplacedAsk => [
+        "{0} was replaced or set up again: its certificate is not the one this computer remembers. Trust the new one?",
+        "{0} foi substituído ou configurado de novo: o certificado não é o que este computador guardou. Confiar no novo?",
+        "{0} fue reemplazado o configurado de nuevo: su certificado no es el que este equipo recuerda. ¿Confiar en el nuevo?",
+        "{0} wurde ersetzt oder neu eingerichtet: Sein Zertifikat ist nicht das, das dieser Computer kennt. Dem neuen vertrauen?",
+        "{0} a été remplacé ou réinstallé : son certificat n'est pas celui que cet ordinateur connaît. Faire confiance au nouveau ?"],
+    TrustAction => [
+        "Trust the new one", "Confiar no novo", "Confiar en el nuevo", "Dem neuen vertrauen", "Faire confiance au nouveau"],
     RetryAction => ["Try again", "Tentar novamente", "Reintentar", "Erneut versuchen", "Réessayer"],
 }
 

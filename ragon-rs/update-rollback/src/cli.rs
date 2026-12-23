@@ -4,7 +4,7 @@ use crate::engine::{Engine, Outcome, Plan};
 use crate::{Host, Result};
 use std::io::{BufRead, Write};
 
-const USAGE: &str = "usage: ragon-rescue --rollback [--yes | --check [--json]] | --resume";
+const USAGE: &str = "usage: ragon-rescue --rollback [--yes | --check [--json] | --watchdog=<update>] | --status | --resume";
 
 pub struct Io<'a> {
     pub input: &'a mut dyn BufRead,
@@ -15,6 +15,16 @@ pub struct Io<'a> {
 
 /// Run one command and return its exit code: 0 done, 1 refused or returned, 2 wrong usage.
 pub fn run<H: Host>(args: &[&str], engine: &mut Engine<H>, asked_by: &str, io: &mut Io) -> i32 {
+    if args == ["--status"] {
+        say(io, &engine.status().to_string());
+        return 0;
+    }
+    // The watchdog's request has this one form, and nobody to ask.
+    let update = match args {
+        ["--rollback", request] => request.strip_prefix("--watchdog="),
+        _ => None,
+    }
+    .and_then(|number| number.parse().ok());
     let has = |flag: &str| args.contains(&flag);
     let known = args.iter().all(|arg| {
         matches!(
@@ -27,7 +37,7 @@ pub fn run<H: Host>(args: &[&str], engine: &mut Engine<H>, asked_by: &str, io: &
         && !(has("--resume") && args.len() > 1)
         && !(has("--check") && has("--yes"))
         && (has("--check") || !has("--json"));
-    if !valid {
+    if !valid && update.is_none() {
         say(io, USAGE);
         return 2;
     }
@@ -36,6 +46,8 @@ pub fn run<H: Host>(args: &[&str], engine: &mut Engine<H>, asked_by: &str, io: &
     }
     let result = if has("--resume") {
         engine.resume()
+    } else if let Some(update) = update {
+        engine.rollback_for_watchdog(update)
     } else {
         rollback(engine, has("--yes"), asked_by, io)
     };

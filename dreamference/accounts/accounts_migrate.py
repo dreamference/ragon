@@ -353,9 +353,11 @@ class AccountsMigrate:
             cls.advertise()
             cls.follow_role()
             return CHOICE_PRIMARY
+        from dreamference.node.node_browser import NodeBrowser
+
         primaries = cls.advertised_primaries(browse)
         for number, entry in enumerate(primaries, 1):
-            say(f"  {number}. {entry.get('name', '?')} ({entry.get('node', '?')})")
+            say(f"  {number}. {NodeBrowser.title(entry)} ({entry.get('node', '?')})")
         if not primaries:
             say("No primary is advertised on this network.")
             return None
