@@ -232,18 +232,46 @@ fn escape(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
-/// The token set of the sign-in this browser just finished, once.
-async fn session(State(server): State<Arc<Server>>, extensions: Extensions, headers: HeaderMap) -> Response {
+/// The account a page's `{"remember_device": true}` asks the web page's cookie for: always the one
+/// this server serves, never one the request names. `Ok(None)`: not asked. Err: no account is served.
+fn browser_home(server: &Server, raw: &[u8]) -> Result<Option<String>, Response> {
+    let body: Value = serde_json::from_slice(raw).unwrap_or(Value::Null);
+    if body["remember_device"].as_bool() != Some(true) {
+        return Ok(None);
+    }
+    server.served_account().map(Some).ok_or_else(|| json_answer(StatusCode::FORBIDDEN, &wrong_account()))
+}
+
+fn wrong_account() -> Value {
+    json!({ "error": "wrong-account", "error_description": "That company account is not the one this home serves." })
+}
+
+/// The token set of the sign-in this browser just finished, once. With `remember_device` the
+/// accounts service first matches the person to the account served, and the answer also sets the
+/// cookie that opens the web page, as a password sign-in's does.
+async fn session(State(server): State<Arc<Server>>, extensions: Extensions, headers: HeaderMap, raw: axum::body::Bytes) -> Response {
     let browser = handle(&headers);
     if browser.is_empty() {
         return json_answer(StatusCode::BAD_REQUEST, &json!({ "error": "invalid_grant", "error_description": "Sign in again." }));
     }
-    let answer = server.login.enterprise("handoff", &json!({ "handle": browser }), &peer(&server, &extensions, &headers), None).await;
-    let Ok((status, body)) = answer else {
+    let mut wanted = json!({ "handle": browser });
+    match browser_home(&server, &raw) {
+        Ok(Some(home)) => wanted["browser_home"] = Value::from(home),
+        Ok(None) => {}
+        Err(refused) => return refused,
+    }
+    let answer = server.login.enterprise("handoff", &wanted, &peer(&server, &extensions, &headers), None).await;
+    let Ok((status, mut body)) = answer else {
+        return json_answer(StatusCode::BAD_GATEWAY, &unreachable());
+    };
+    let Ok(device) = server.take_browser_cookie(&mut body, &headers, &extensions) else {
         return json_answer(StatusCode::BAD_GATEWAY, &unreachable());
     };
     let mut response = json_answer(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY), &body);
     set_cookie(&mut response, "", 0);
+    if let Some(device) = device {
+        response.headers_mut().append(header::SET_COOKIE, device);
+    }
     response
 }
 
@@ -328,17 +356,25 @@ async fn home_start(State(server): State<Arc<Server>>, extensions: Extensions, h
 /// The home's one fetch: while the person has not decided, the accounts service's word
 /// (`authorization_pending`); once approved, the token set, but only for the account this home
 /// serves. Any other account's tokens are dropped unread and the code is spent.
-async fn home_session(State(server): State<Arc<Server>>, extensions: Extensions, headers: HeaderMap) -> Response {
+async fn home_session(State(server): State<Arc<Server>>, extensions: Extensions, headers: HeaderMap, raw: axum::body::Bytes) -> Response {
     let cookies = headers.get(header::COOKIE).and_then(|value| value.to_str().ok());
     let handle = crate::auth::cookie(cookies, HOME_COOKIE).unwrap_or_default().to_string();
     if handle.is_empty() {
         return json_answer(StatusCode::BAD_REQUEST, &json!({ "error": "expired_token", "error_description": "Start again." }));
     }
-    let wanted = json!({ "handle": handle, "origin": home_origin(&headers) });
-    let Ok((status, answer)) = server.login.enterprise("home/take", &wanted, &peer(&server, &extensions, &headers), None).await else {
+    let mut wanted = json!({ "handle": handle, "origin": home_origin(&headers) });
+    match browser_home(&server, &raw) {
+        Ok(Some(home)) => wanted["browser_home"] = Value::from(home),
+        Ok(None) => {}
+        Err(refused) => return refused,
+    }
+    let Ok((status, mut answer)) = server.login.enterprise("home/take", &wanted, &peer(&server, &extensions, &headers), None).await else {
         return json_answer(StatusCode::BAD_GATEWAY, &unreachable());
     };
     let status = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY);
+    let Ok(device) = server.take_browser_cookie(&mut answer, &headers, &extensions) else {
+        return json_answer(StatusCode::BAD_GATEWAY, &unreachable());
+    };
     if let Some(token) = answer["access_token"].as_str()
         && status == StatusCode::OK
     {
@@ -350,18 +386,21 @@ async fn home_session(State(server): State<Arc<Server>>, extensions: Extensions,
             !server.authenticated("/api/auth/session", &headers)
         };
         let mut response = if mismatch {
-            json_answer(StatusCode::FORBIDDEN, &json!({ "error": "wrong-account", "error_description": "That company account is not the one this home serves." }))
+            json_answer(StatusCode::FORBIDDEN, &wrong_account())
         } else {
             json_answer(StatusCode::OK, &answer)
         };
         home_cookie(&mut response, "", 0);
+        if let Some(device) = device.filter(|_| !mismatch) {
+            response.headers_mut().append(header::SET_COOKIE, device);
+        }
         return response;
     }
     let mut response = json_answer(status, &answer);
     retry_after(&mut response, &answer);
     // Only an ended transaction drops the cookie; pending, slow-down, a rate limit or a failed
     // call to the service leaves it so the next poll can still take the session.
-    if matches!(answer["error"].as_str(), Some("access_denied" | "expired_token" | "invalid_grant")) {
+    if matches!(answer["error"].as_str(), Some("access_denied" | "expired_token" | "invalid_grant" | "wrong-account")) {
         home_cookie(&mut response, "", 0);
     }
     response

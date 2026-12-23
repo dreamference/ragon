@@ -554,19 +554,12 @@ pub(super) async fn pre_admit(
             .await
             {
                 Ok((_, mut upstream)) => {
-                    let cookie = upstream.as_object_mut().and_then(|set| set.remove("browser_cookie"));
-                    let session = upstream.get("access_token").and_then(Value::as_str).and_then(crate::app_session::session_of);
+                    let Ok(cookie) = server.take_browser_cookie(&mut upstream, &head.headers, &head.extensions) else {
+                        return accounts_unavailable("The accounts service named no session.");
+                    };
                     let mut response = no_store(answer(StatusCode::OK, credential_set(&upstream)));
-                    if let Some(cookie) = cookie.as_ref().and_then(Value::as_str).filter(|cookie| server::browser_cookie_shaped(cookie)) {
-                        // Without its number the cookie could not be told from another sign-in's.
-                        let Some(session) = session.filter(|session| *session > 0) else {
-                            return accounts_unavailable("The accounts service named no session.");
-                        };
-                        let secure = server.secure_cookie(&head.headers, &head.extensions);
-                        let value = format!("{}={cookie}; HttpOnly; SameSite=Strict; Path=/; Max-Age={}{secure}", server::browser_cookie_name(session), server::DEVICE_COOKIE_MAX_AGE);
-                        if let Ok(value) = HeaderValue::from_str(&value) {
-                            response.headers_mut().insert(header::SET_COOKIE, value);
-                        }
+                    if let Some(cookie) = cookie {
+                        response.headers_mut().insert(header::SET_COOKIE, cookie);
                         // The cookies there now stay: which sign-in the page stores is not settled yet
                         // (`refresh_browser`).
                     }

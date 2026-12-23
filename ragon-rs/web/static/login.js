@@ -292,10 +292,15 @@
     begun = tabs.submitted();
     try { sessionStorage.setItem(BEGUN_KEY, JSON.stringify(begun)); } catch (e) { /* no storage */ }
   }
-  function storeCompany(set) {
+  // Whether a finished company sign-in also asks for the cookie that opens the web page, as a password does
+  // (`signIn`): on the locked page, and in a browser that holds a web account already.
+  function companyDevice() {
+    return browserSignIn || hasBrowserAccount() ? { remember_device: true } : null;
+  }
+  // `device`: what the grant was asked with (`companyDevice`); the node set the cookie then, or refused.
+  function storeCompany(set, device) {
     try { sessionStorage.removeItem(BEGUN_KEY); } catch (e) { /* no storage */ }
-    // A company grant can replace the web account after attachment, but has no browser-device cookie.
-    return store(set, hasBrowserAccount() ? "company" : undefined, undefined, begun);
+    return store(set, device ? "device" : hasBrowserAccount() ? "company" : undefined, undefined, begun);
   }
   function signIn(create) {
     var request = { username: $("username").value, password: $("password").value, create: !!create };
@@ -423,6 +428,10 @@
   var hasCompany = Boolean($("do-company"));
   if (hasCompany) {
     $("do-company").textContent = tc("company");
+  }
+  // The locked page has the button but neither the device approval nor the choice of a first name.
+  var hasFirst = Boolean($("do-first"));
+  if (hasFirst) {
     $("do-deny").textContent = tc("deny");
     $("do-first").textContent = tc("next");
     $("first-intro").textContent = tc("first");
@@ -438,8 +447,9 @@
   }
   function pollHome(deadline, wait) {
     homeTimer = setTimeout(function () {
-      post("/auth/enterprise/home/session").then(function (r) {
-        if (r.ok && r.body.access_token) { stopHome(); storeCompany(r.body).then(function (res) { if (signedIn(res)) { say("", false); afterSignIn(); } }); return; }
+      var device = companyDevice();
+      post("/auth/enterprise/home/session", device).then(function (r) {
+        if (r.ok && r.body.access_token) { stopHome(); storeCompany(r.body, device).then(function (res) { if (signedIn(res)) { say("", false); afterSignIn(); } }); return; }
         var err = r.body && r.body.error;
         if (err === "authorization_pending" || err === "slow_down") {
           if (Date.now() < deadline) pollHome(deadline, 5000); else { stopHome(); say(tc("codeExpired"), true); }
@@ -466,7 +476,7 @@
     begin();
     if (isHome) { startHome(); return; }
     remember(path === "/device" ? codeValue() : "");
-    post("/auth/enterprise/start", { purpose: "signin", return_to: path === "/device" ? "/device?company=1" : "/signin?company=1" }).then(function (r) {
+    post("/auth/enterprise/start", { purpose: "signin", return_to: path === "/device" ? "/device?company=1" : browserSignIn ? "/?company=1" : "/signin?company=1" }).then(function (r) {
       if (r.ok && r.body.authorization_url) { location.href = r.body.authorization_url; return; }
       say(r.body.error === "rate-limited" ? tc("wait") : tc("refused"), true);
     });
@@ -507,7 +517,7 @@
       else { say(tc(err === "expired" ? "expired" : "refused"), true); show("signin"); }
     });
   }
-  if (hasCompany) {
+  if (hasFirst) {
     $("do-first").addEventListener("click", finishFirst);
     $("first-name").addEventListener("keydown", function (e) { if (e.key === "Enter") finishFirst(); });
   }
@@ -529,17 +539,20 @@
     if (query.get("company") === "new") return askFirst();
     if (query.get("company") !== "1") return fresh();
     history.replaceState(null, "", path);
-    return post("/auth/enterprise/session").then(function (r) {
+    var device = companyDevice();
+    return post("/auth/enterprise/session", device).then(function (r) {
       // A failed handoff never falls back to a session an earlier person left in this browser.
-      if (r.ok) return storeCompany(r.body).then(function (res) { return signedIn(res) ? res.session : "pending"; });
-      say(tc(r.body && r.body.error === "expired" ? "expired" : "refused"), true);
+      if (r.ok) return storeCompany(r.body, device).then(function (res) { return signedIn(res) ? res.session : "pending"; });
+      var why = r.body && r.body.error;
+      say(tc(why === "expired" ? "expired" : why === "wrong-account" ? "wrongAccount" : "refused"), true);
       return null;
     });
   }
 
   loadAuthorizeContext();
 
-  if (browserSignIn || reauth) { show("signin"); return; }
+  // The locked page goes on only with a company sign-in that began on it.
+  if (reauth || (browserSignIn && query.get("company") !== "1")) { show("signin"); return; }
   company().then(function (s) {
     if (s === "pending") return;
     if (s) afterSignIn(); else show("signin");
