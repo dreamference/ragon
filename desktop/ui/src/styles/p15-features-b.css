@@ -56,12 +56,12 @@ html.quick-page body { margin: 0; background: var(--canvas); }
   color: var(--text);
   font: inherit;
   font-size: var(--size-prose);
-  line-height: 1.45;
+  line-height: 1.43;
 }
 .quick-hint { margin: 0; color: var(--faint); font-size: 12px; }
 /* Its recent questions (DESKTOP §16 B24): one line each, the window grown by a line per question (quick.ts `quickSize`). */
 .quick-recent { display: flex; flex-direction: column; gap: 2px; padding-top: 6px; border-top: 1px solid var(--line); -webkit-app-region: no-drag; }
-.quick-recent button { height: 26px; padding: 0 6px; border: none; border-radius: var(--radius-sm); background: transparent; color: var(--muted); font: inherit; font-size: 13px; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.quick-recent button { height: 28px; padding: 0 6px; border: none; border-radius: var(--radius-sm); background: transparent; color: var(--muted); font: inherit; font-size: 13px; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .quick-recent button:hover, .quick-recent button:focus-visible { background: var(--hover); color: var(--text); }
 .quick-entry .dialog-note.warning { color: var(--danger); }
 .quick-row textarea, .quick-row textarea:focus, .quick-row textarea:focus-visible { border: none; box-shadow: none; outline: none; padding: 0; border-radius: 0; }
@@ -87,7 +87,7 @@ html.quick-page body { margin: 0; background: var(--canvas); }
 
 /* An incognito question (DESKTOP_PARITY_CLAUDE §4.3): a dashed frame round the thread and a note that leaving deletes it. */
 .thread-pane.incognito { outline: 2px dashed var(--muted); outline-offset: -6px; }
-.incognito-banner { display: flex; gap: 10px; align-items: flex-start; margin: 12px auto 4px; max-width: 760px; padding: 10px 14px; border: 1px dashed var(--muted); border-radius: var(--radius-md); background: var(--panel); color: var(--text); font-size: 13px; line-height: 1.45; }
+.incognito-banner { display: flex; gap: 10px; align-items: flex-start; margin: 12px auto 4px; max-width: 760px; padding: 10px 14px; border: 1px dashed var(--muted); border-radius: var(--radius-md); background: var(--panel); color: var(--text); font-size: 13px; line-height: 1.43; }
 .incognito-banner svg { flex: none; margin-top: 2px; }
 .chip.incognito-toggle { display: inline-flex; gap: 6px; align-items: center; cursor: pointer; border: 1px solid var(--line); background: transparent; color: var(--muted); }
 .chip.incognito-toggle.active { border-style: dashed; border-color: var(--text); color: var(--text); background: var(--selected); }
@@ -104,7 +104,7 @@ button.worked-for:hover { background: none; color: var(--text); }
 
 /* Inline diff editing (item 16): a hunk's lines edited in place in the review pane. */
 .hunk-editor { padding: 8px; background: var(--code-bg); }
-.hunk-editor textarea { width: 100%; box-sizing: border-box; font-family: var(--font-code); font-size: 13px; line-height: 1.4; color: var(--text); background: var(--canvas); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); padding: 6px 8px; resize: vertical; tab-size: 4; }
+.hunk-editor textarea { width: 100%; box-sizing: border-box; font-family: var(--font-code); font-size: 13px; line-height: 1.38; color: var(--text); background: var(--canvas); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); padding: 6px 8px; resize: vertical; tab-size: 4; }
 .hunk-editor .buttons { display: flex; gap: 8px; align-items: center; margin-top: 6px; }
 /* Projects (projects.ts, ProjectDialog.tsx): the dialog's folders and files, and the project a new thread starts in. */
 .dialog.project-dialog { width: min(560px, calc(100vw - 32px)); max-height: calc(90vh - 16px); overflow: auto; }
@@ -205,7 +205,7 @@ button.worked-for:hover { background: none; color: var(--text); }
 .welcome-page { position: fixed; inset: var(--title-row, 0px) 0 0; z-index: 40; background: var(--canvas); display: flex; justify-content: center; overflow-y: auto; }
 .welcome-page .welcome { width: 100%; max-width: 640px; padding: 56px 24px 32px; box-sizing: border-box; display: flex; flex-direction: column; gap: 14px; }
 .welcome-page h2 { font-size: 24px; font-weight: 600; margin: 24px 0 0; }
-.welcome-page p { margin: 0; line-height: 1.55; }
+.welcome-page p { margin: 0; line-height: 1.54; }
 .welcome-page .welcome-head { justify-content: space-between; }
 .welcome-question { color: var(--muted); margin-top: 6px !important; }
 .welcome-choice.selected { border-color: var(--accent); background: var(--accent-soft); }
@@ -301,7 +301,7 @@ button.worked-for:hover { background: none; color: var(--text); }
 .side-chat > header .spacer { flex: 1; }
 .side-chat-of { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); min-width: 0; }
 .side-chat-turns { flex: 1; min-height: 0; overflow-y: auto; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
-.side-chat-note { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.4; }
+.side-chat-note { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.38; }
 .side-chat-message { font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
 .side-chat-message.user { align-self: flex-end; max-width: 90%; padding: 6px 10px; border-radius: var(--radius-md); background: var(--hover); white-space: pre-wrap; }
 .side-chat-message.working { color: var(--muted); }

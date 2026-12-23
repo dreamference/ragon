@@ -48,6 +48,10 @@
 /specs/DREAMFERENCE_NODE_HEALTH.md @dreamference/docs
 /specs/DREAMFERENCE_PRIMARY_WATCHDOG.md @dreamference/docs
 /specs/DREAMFERENCE_RAGON_UPDATE_ROLLBACK.md @dreamference/docs
+/tests/admin_storage_driver.js @dreamference/quality
+/tests/test_admin_storage_browser.py @dreamference/quality
+/tests/test_work_composer_browser.py @dreamference/quality
+/tests/work_composer_driver.js @dreamference/quality
 /tests/test_update_rollback_spec.py @dreamference/docs
 /specs/DREAMFERENCE_PLATFORM_QUALITY.md         @dreamference/docs
 /specs/DREAMFERENCE_APP_UI_MATCH.md             @dreamference/docs
@@ -259,6 +263,8 @@
 /tests/test_homebrew_release.py                  @dreamference/release
 /scripts/scoop_manifest.py                       @dreamference/release
 /tests/test_scoop_manifest.py                    @dreamference/release
+/.github/workflows/package-channels.yml          @dreamference/release
+/tests/test_package_channels_workflow.py         @dreamference/release
 /scripts/package_windows_engine.ps1             @dreamference/release
 /scripts/plugin_mirror.py                       @dreamference/release
 /scripts/plugin_mirror_proof.sh                 @dreamference/release
@@ -635,6 +641,12 @@
 /dreamference/node/cluster_tls.py                @dreamference/nodes
 /dreamference/node/cluster_authority.py          @dreamference/nodes
 /dreamference/node/cluster_certificate_timer.py  @dreamference/nodes
+/dreamference/node/node_verdict.py               @dreamference/nodes
+/dreamference/node/node_self_test.py             @dreamference/nodes
+/dreamference/node/node_pool_timer.py            @dreamference/nodes
+/dreamference/node/node_pool_check.py            @dreamference/nodes
+/dreamference/node/node_first_model.py           @dreamference/nodes
+/dreamference/node/door_node_list.py             @dreamference/nodes
 /dreamference/node/node_certificate.py           @dreamference/nodes
 /dreamference/node/node_certificate_receiver.py  @dreamference/nodes
 /tests/test_cluster_certificates.py              @dreamference/nodes
@@ -651,6 +663,8 @@
 /tests/test_group_endpoint_door_parts.py         @dreamference/nodes
 /tests/test_front_door.py                        @dreamference/nodes
 /tests/test_front_door_gate.py                   @dreamference/nodes
+/tests/test_node_pool_check.py                   @dreamference/nodes
+/tests/test_node_first_model.py                  @dreamference/nodes
 /tests/test_group_endpoint_forward.py            @dreamference/nodes
 /tests/test_group_endpoint_waited_out.py         @dreamference/nodes
 /dreamference/accounts/                          @dreamference/nodes @dreamference/security
@@ -1084,6 +1098,9 @@
 /dreamference/remote/remote_public_web_notice.py @dreamference/nodes @dreamference/security
 /dreamference/remote/remote_public_web_settings.py @dreamference/nodes @dreamference/security
 /dreamference/remote/remote_public_web_timer.py @dreamference/nodes @dreamference/security
+/dreamference/remote/remote_public_web_service.py @dreamference/nodes @dreamference/security
+/dreamference/remote/remote_public_web_switch.py @dreamference/nodes @dreamference/security
+/dreamference/remote/remote_public_web_tunnel.py @dreamference/nodes @dreamference/security
 /ragon-rs/web/src/public_restart.rs @dreamference/web
 /ragon-rs/web/src/public_wiring.rs @dreamference/web
 /ragon-rs/web/src/door.rs @dreamference/web @dreamference/nodes
@@ -1183,6 +1200,8 @@
 /tests/admin_member_job_driver.js  @dreamference/quality
 /tests/test_admin_developer_browser.py  @dreamference/quality
 /tests/admin_developer_driver.js  @dreamference/quality
+/tests/test_forge_signin_browser.py  @dreamference/quality
+/tests/forge_signin_driver.js  @dreamference/quality
 /tests/test_accounts_signin_company_browser.py  @dreamference/nodes @dreamference/security
 /tests/signin_page_driver.js  @dreamference/nodes @dreamference/security
 /tests/test_hooks_rehearsal_helpers.py       @dreamference/quality
@@ -1218,6 +1237,7 @@
 /dreamference/admin/__init__.py                   @dreamference/security @dreamference/web
 /tests/test_remote_public_web_notice.py @dreamference/nodes @dreamference/security
 /tests/test_remote_public_web_timer.py @dreamference/nodes @dreamference/security
+/tests/test_remote_public_web_switch.py @dreamference/nodes @dreamference/security
 /tests/test_remote_public_acme_http.py @dreamference/nodes @dreamference/security
 /desktop/electron/src/ssh-connections.ts        @dreamference/desktop
 /desktop/electron/src/ssh-connections.test.ts   @dreamference/desktop
@@ -1316,3 +1336,8 @@
 /tests/sidecar_conformance_live.py               @dreamference/quality
 /tests/sidecar_conformance_controls.py           @dreamference/quality
 /desktop/ui/src/admin/pages/nodes/pairing/       @dreamference/desktop
+/desktop/ui/src/BrowserFirstRunCard.tsx          @dreamference/desktop
+/desktop/ui/src/browserFirstRun.ts               @dreamference/desktop
+/desktop/ui/src/browserFirstRun.test.ts          @dreamference/desktop
+/ragon-rs/src/browser_first_run.rs                @dreamference/agent
+/desktop/ui/src/ComposerView.test.tsx              @dreamference/desktop

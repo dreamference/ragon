@@ -2769,7 +2769,7 @@ async fn a_named_member_is_answered_in_the_group_and_may_stop_it_a_stranger_may_
     tokio::spawn(async move {
         while let Some(command) = commands.recv().await {
             match command {
-                AgentCommand::Request { method, params, reply } => {
+                AgentCommand::Request { method, params, reply, .. } => {
                     let result = match method.as_str() {
                         "thread/start" => json!({ "thread": { "id": "th1" } }),
                         "turn/start" => json!({ "turn": { "id": "tu1", "status": "inProgress", "items": [] } }),

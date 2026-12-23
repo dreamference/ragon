@@ -962,7 +962,7 @@ export function createMessageHandler({
         // then vetted against the policy like every message (server.ts).
         const routed = hub.outgoing(String(own.webContents.id), message.message);
         if (routed.reply) send(own, { channel: "work://message", payload: routed.reply });
-        if (routed.send !== null) await server.send(routed.send);
+        if (routed.send !== null) await server.send(routed.send, message.waited_ms);
         // The page answered a request for the user (an approval): the pet stops waiting on it.
         const sent = message.message as { id?: unknown; method?: unknown; result?: unknown; error?: unknown };
         if (sent && sent.id !== undefined && sent.method === undefined && petStatus.answered(sent.id)) sendPet();

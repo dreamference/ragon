@@ -32,6 +32,7 @@ interface Case {
   repoFullAccess?: string[];
   bridge?: boolean;
   profile?: "answers";
+  browserSwitchable?: boolean;
   workspaceSandbox?: Partial<WorkspaceSandbox>;
 }
 
@@ -87,6 +88,7 @@ describe("the extension's policy", () => {
       repoThreadCwd: (thread) => testCase.repoThreads?.[thread] ?? null,
       repoThreadFullAccess: (thread) => (testCase.repoFullAccess ?? []).includes(thread),
       isBridge: () => Boolean(testCase.bridge),
+      browserSwitchable: () => Boolean(testCase.browserSwitchable),
       workspaceSandbox: () => ({ ...NO_EXTRAS, ...testCase.workspaceSandbox }),
       workFolder: (cwd) => cwd.startsWith("WORK/"),
     };

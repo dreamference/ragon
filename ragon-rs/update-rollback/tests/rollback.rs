@@ -1,12 +1,13 @@
-//! The Linux cases of specs/DREAMFERENCE_RAGON_UPDATE_ROLLBACK.md §10, on a test install.
+//! The cases for one node of specs/DREAMFERENCE_RAGON_UPDATE_ROLLBACK.md §10, on a test install.
 
 mod support;
 
 use ragon_update_rollback::{Engine, Outcome, State, entry};
+use std::env::consts::EXE_SUFFIX;
 use std::fs;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::process::Command;
-use support::{Machine, N, N1, N2};
+use support::{Machine, N, N1, N2, at_every_point};
 
 fn updated(root: &std::path::Path) -> Machine {
     let mut machine = Machine::new(root);
@@ -118,26 +119,6 @@ fn b3_switch_off_refuses_and_keeps_nothing() {
     assert_eq!(machine.update(false, N2).unwrap(), Outcome::Done);
     machine.assert_installed(N2, &[N2]);
     assert_eq!(machine.record().previous, None);
-}
-
-/// Run `action` and lose power at every effect in turn. After each loss, `check` gets the machine
-/// before anything recovered. Returns the number of points tried.
-fn at_every_point(
-    prepare: impl Fn(&std::path::Path) -> Machine,
-    action: impl Fn(&mut Machine) -> Result<Outcome, String>,
-    check: impl Fn(&mut Machine, usize),
-) -> usize {
-    for point in 0.. {
-        let root = tempfile::tempdir().unwrap();
-        let mut machine = prepare(root.path());
-        machine.effects = 0;
-        machine.crash_at = Some(point);
-        if catch_unwind(AssertUnwindSafe(|| action(&mut machine))).is_ok() {
-            return point;
-        }
-        check(&mut machine, point);
-    }
-    unreachable!()
 }
 
 /// What may run right after power returns, before any recovery.
@@ -259,8 +240,7 @@ fn crash_when(
     let copy = root.with_extension("copy");
     for point in 0.. {
         let _ = fs::remove_dir_all(&copy);
-        let copied = Command::new("cp").arg("-a").args([&root, &copy]).status();
-        assert!(copied.unwrap().success());
+        support::copy_tree(&root, &copy);
         machine.effects = 0;
         machine.crash_at = Some(point);
         catch_unwind(AssertUnwindSafe(|| action(machine)))
@@ -325,7 +305,7 @@ fn b4_an_unreadable_record_starts_nothing() {
         String::new(),
         good[..good.len() / 2].into(),
         good.replace("\"format\": 0", "\"format\": 99"),
-        good.replace("\"stable\"", "\"adopting\""),
+        good.replace("\"stable\"", "\"elsewhere\""),
         good.replace("\"stable\"", "\"held\""),
         good.replace("\"id\": \"0.9.13\"", "\"id\": \"../elsewhere\""),
     ];
@@ -373,7 +353,13 @@ fn b6_what_the_previous_version_needs_is_checked_first() {
     );
     machine.images.insert("sha256:engine-0.9.12".into());
 
-    let blob = root.path().join("models/blob-0.9.12");
+    // Where links exist, a snapshot holds links into the model cache.
+    let weights = if cfg!(unix) {
+        "blob-0.9.12"
+    } else {
+        "0.9.12/weights"
+    };
+    let blob = root.path().join("models").join(weights);
     fs::rename(&blob, root.path().join("models/away")).unwrap();
     refuses(
         &mut machine,
@@ -529,7 +515,7 @@ fn b8_the_rescue_program_works_when_the_launcher_does_not() {
     let tests = std::env::current_exe().unwrap();
     let rescue = tests
         .ancestors()
-        .map(|folder| folder.join("examples/rescue_fixture"))
+        .map(|folder| folder.join(format!("examples/rescue_fixture{EXE_SUFFIX}")))
         .find(|program| program.is_file())
         .expect("build the example first: cargo test runs it, cargo test --test does not");
     // Without a network where the kernel lets an ordinary user make an empty one.
@@ -614,7 +600,6 @@ fn a_copy_that_cannot_be_restored_starts_nothing() {
 
 #[test]
 fn only_one_operation_at_a_time() {
-    use std::os::fd::AsRawFd;
     let root = tempfile::tempdir().unwrap();
     let mut machine = updated(root.path());
     for lock in [
@@ -622,16 +607,14 @@ fn only_one_operation_at_a_time() {
         machine.layout.install_lock.clone(),
     ] {
         let file = fs::File::open(&lock).unwrap();
-        // SAFETY: `file` owns a live descriptor.
-        assert_eq!(unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) }, 0);
+        file.lock().unwrap();
         refuses(
             &mut machine,
             &["another update or rollback is running"],
             Machine::rollback,
         );
         // Closing is not enough: a program another test starts just now may have inherited the file.
-        // SAFETY: `file` owns a live descriptor.
-        assert_eq!(unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_UN) }, 0);
+        file.unlock().unwrap();
     }
     assert_eq!(machine.rollback().unwrap(), Outcome::Done);
 }

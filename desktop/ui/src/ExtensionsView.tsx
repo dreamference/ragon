@@ -283,7 +283,10 @@ export function ExtensionsView(props: { /** The app's place for this page's own 
         {props.tab === "plugins" ? <PluginsTab client={client} marketplaces={marketplaces} focusPlugin={props.focusPlugin} search={search} adding={addingMarket} onCloseAdd={() => setAddingMarket(false)} act={act} writeConfig={writeHooks} notice={notice} /> : null}
         {props.tab === "hooks" ? (
           <>
-            <p className="dialog-note">Hooks run at points of a turn, as you and outside the sandbox. One that is not managed runs only once you trust it as it is now, and again after it changes; Ragon's own ledger hook is among them.</p>
+            <div className="page-subtitle">
+              <p className="dialog-note">Hooks run at points of a turn, as you and outside the sandbox. One that is not managed runs only once you trust it as it is now, and again after it changes; Ragon's own ledger hook is among them.</p>
+              <button onClick={load}>Reload hooks</button>
+            </div>
             {waiting.length ? (
               <div className="notice" role="status">
                 {waiting.length === 1 ? "One hook is" : `${waiting.length} hooks are`} skipped until you review and trust {waiting.length === 1 ? "it" : "them"}.

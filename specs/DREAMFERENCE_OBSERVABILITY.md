@@ -88,6 +88,35 @@ O-B may emit only the following pairs. The issue column identifies the consumer.
 | `engine`, `sglang` | `engine.request` | #179 |
 | `launcher` | `telemetry.write` | #173 |
 
+On the desktop, `desktop.send` lasts from the page's send to the end of the turn and
+`desktop.ipc`, its child, from the main process to the app-server's answer. Both are records of
+the main process: the page gives only how long it held the turn. The `trace` field of the app-server
+protocol's `turn/start` names `desktop.ipc`, and `app-server.turn` is its child. A message queued
+behind a running turn or steering one from the desktop starts no trace yet.
+
+In the web service, `web.submit` lasts from a browser's or phone's send to the end of the turn and
+`web.turn`, its child, from the arrival at the web service to the app-server's answer. Both are its
+own records, made after sign-in and the message policy, and `trace` names `web.turn`. A trace in a
+message from the page is removed, with telemetry on or off.
+
+A messenger bridge records `messenger.accept`, from its acceptance of a paired message to the end of
+the turn, and its child `messenger.forward`, from the send to the web service to the app-server's
+answer, with outcome and duration only. It names `messenger.forward` in `traceparent` beside the
+message it sends, not in the message. The web service reads that field only from a signed-in bridge
+of the same account and then records `web.turn` as its child, without a `web.submit`. A message that
+steers a running turn starts no trace; one that waited for another answer is timed from the start of
+its own turn. Matrix turns use the component `matrix`; the other messengers of `ragon chat` use `chat`.
+
+In a terminal session and in `ragon exec` the turn's root is `cli.turn` or `cli.exec`, from the
+start of the turn to its end, made in the process that runs the turn. Below it, and below
+`app-server.turn` in an app-server, each `model.call` is one answer the turn waited for, with
+`provider.dispatch` for the first attempt and one `provider.retry` for every further one, numbered by
+`attempt`. An attempt that was dropped without an error gets its outcome from what followed. Repeats
+the HTTP client makes before it has an answer are inside one attempt. Each `tool.call` is one call
+with its outcome, without the tool's name. The trace stays in the process: it is on no request to the
+model server yet (#178) and never in the environment of a child process. Turns of subagents, `review`,
+and a terminal session attached to another app-server start no trace.
+
 Phone browser submits use `web.submit`. The same gate operations apply on primary and
 secondary nodes. O-B7 exercises these registered pairs across platforms.
 

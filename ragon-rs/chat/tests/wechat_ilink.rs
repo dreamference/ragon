@@ -376,7 +376,7 @@ async fn rig(tag: &str, airgapped: bool, accounts: bool) -> Rig {
     tokio::spawn(async move {
         while let Some(command) = commands.recv().await {
             match command {
-                AgentCommand::Request { method, params, reply } => {
+                AgentCommand::Request { method, params, reply, .. } => {
                     log.lock().unwrap().push((method.clone(), params.clone()));
                     let _ = reply.send(script(&method, &params));
                 }
@@ -452,7 +452,7 @@ async fn started_wechat_adapter_routes_a_turn_through_the_hub() {
     let (turn_tx, mut turn_started) = mpsc::unbounded_channel();
     tokio::spawn(async move {
         while let Some(command) = commands.recv().await {
-            if let AgentCommand::Request { method, params, reply } = command {
+            if let AgentCommand::Request { method, params, reply, .. } = command {
                 let response = match method.as_str() {
                     "thread/start" => json!({ "thread": { "id": "thread-1" } }),
                     "turn/start" => {

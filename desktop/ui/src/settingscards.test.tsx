@@ -70,7 +70,12 @@ describe("every Settings group is the one card", () => {
 
   it("Appearance keeps its groups in order and its theme tools one size, by name", async () => {
     const props = await show("appearance", { prefs: { ...DEFAULT_PREFS, appearance: { accent: "#7c3aed" } } });
-    expect([...main().querySelectorAll("legend")].map((legend) => legend.textContent)).toEqual(["Mode", "Theme", "Accent", "Background", "Foreground", "Font", "Advanced"]);
+    expect([...main().querySelectorAll("legend")].map((legend) => legend.textContent)).toEqual(["Mode", "Theme"]);
+    // The colours and the fonts are rows of the Theme card; the rest waits behind Advanced (tracker #968).
+    const theme = [...main().querySelectorAll("fieldset")].find((group) => group.querySelector("legend")?.textContent === "Theme")!;
+    expect([...theme.querySelectorAll(".setting-title")].map((title) => title.textContent)).toEqual(["Theme file", "Accent", "Background", "Foreground", "Interface font", "Code font"]);
+    expect(theme.querySelector(".colour-pill")?.textContent).toBe("#7c3aed");
+    expect(main().querySelector("details.setting-more:not([open]) > summary")?.textContent).toBe("Advanced");
     const tools = [...main().querySelectorAll<HTMLButtonElement>(".theme-tools > button.icon")];
     expect(tools.map((tool) => tool.getAttribute("aria-label"))).toEqual(["Import", "Copy to a file", "Back to Ragon's own"]);
     const picker = main().querySelector<HTMLInputElement>('input[aria-label="Import a theme file"]')!;
@@ -103,6 +108,56 @@ describe("every Settings group is the one card", () => {
     expect(wipe?.querySelector("svg path")).not.toBeNull();
   });
 
+  it("Personalization saves with a plain button, and Configuration says under its title what it is (tracker #965)", async () => {
+    await show("personalization");
+    expect([...main().querySelectorAll("button")].filter((button) => button.textContent === "Save").length).toBeGreaterThan(1);
+    expect(main().querySelector("button.primary")).toBeNull();
+    await show("configuration");
+    expect(main().querySelector("h3 + p")?.textContent).toBe("What a new chat starts from, shared with ragon.");
+  });
+
+  it("Hooks has its line under the title and reads the hooks again on Reload hooks (tracker #965)", async () => {
+    const request = vi.fn(async (_method: string) => ({ data: [] }));
+    await show("hooks", { customize: { client: { request }, listen: () => () => {}, cwd: null, airgapped: false } as unknown as SettingsProps["customize"] });
+    const asked = () => request.mock.calls.filter(([method]) => method === "hooks/list").length;
+    const before = asked();
+    const reload = main().querySelector<HTMLButtonElement>(".page-subtitle > p + button")!;
+    expect(reload.textContent).toBe("Reload hooks");
+    await act(async () => reload.click());
+    expect(asked()).toBe(before + 1);
+  });
+
+  it("each mode shows a small window in that theme's colours, still a radio by name (tracker #968)", async () => {
+    const props = await show("appearance", { prefs: { ...DEFAULT_PREFS, theme: "dark" } });
+    const modes = [...main().querySelectorAll<HTMLButtonElement>('[role="radiogroup"] [role="radio"]')];
+    expect(modes.map((mode) => [mode.getAttribute("aria-label"), mode.getAttribute("aria-checked"), mode.querySelector(".theme-tile")?.className])).toEqual([
+      ["System", "false", "theme-tile system"], ["Light", "false", "theme-tile light"], ["Dark", "true", "theme-tile dark"],
+    ]);
+    act(() => modes[1].click());
+    expect(props.onChange).toHaveBeenCalledWith({ theme: "light" });
+  });
+
+  it("the shortcuts are two-line rows in a card, with a button and no text link for every change (tracker #968)", async () => {
+    const props = await show("shortcuts", { prefs: { ...DEFAULT_PREFS, keyOverrides: { toggleSidebar: ["Ctrl+B", "Ctrl+Alt+Y"], searchChats: [] } } });
+    const row = (label: string) => [...main().querySelectorAll(".setting-rows.table-card tr")].find((entry) => entry.querySelector(".setting-title")?.textContent === label)!;
+    const names = (line: Element) => [...line.querySelectorAll("button")].map((button) => button.getAttribute("aria-label"));
+    const sidebar = row("Toggle sidebar");
+    expect(sidebar.querySelector(".setting-note")?.textContent).toBe("Shows or hides the list of chats.");
+    expect([...sidebar.querySelectorAll(".key-line")].map(names)).toEqual([["Edit", "Reset", "Add a key", "Delete"], ["Edit", "Delete"]]);
+    expect(names(row("Search chats").querySelector(".key-line")!)).toEqual(["Reset", "Set a key"]);
+    expect(main().querySelector("table .link-button")).toBeNull();
+    act(() => sidebar.querySelectorAll<HTMLButtonElement>('button[aria-label="Delete"]')[1].click());
+    expect(props.onChange).toHaveBeenCalledWith({ keyOverrides: { toggleSidebar: ["Ctrl+B"], searchChats: [] } });
+    act(() => sidebar.querySelector<HTMLButtonElement>('button[aria-label="Add a key"]')!.click());
+    expect(sidebar.querySelectorAll(".key-line")).toHaveLength(3);
+    expect(sidebar.querySelector(".key-line:last-child > button.recording")).not.toBeNull();
+  });
+
+  it("the notes under Personalization's settings name no path (tracker #968)", async () => {
+    await show("personalization");
+    for (const note of main().querySelectorAll(".setting-note")) expect(note.textContent).not.toMatch(/~\/|\/home\//);
+  });
+
   it("with memories off the three switches under it wait", async () => {
     await show("personalization", { readConfig: async () => ({}) });
     expect(box("Memories")?.disabled).toBe(false);
@@ -125,7 +180,11 @@ describe("the Settings navigation, the profile and the pet", () => {
     expect(main().querySelector(".profile-avatar")?.textContent).toBe("S");
     expect(main().querySelector("h3")?.textContent).toBe("sam");
     expect(main().querySelector(".profile-handle")?.textContent).toBe("Signed in as sam (admin)");
-    expect(main().querySelector(".info-rows")?.textContent).toContain("48,210");
+    expect(main().querySelector(".info-rows")).toBeNull();
+    // Five numbers in one strip, each named (tracker #968).
+    expect([...main().querySelectorAll(".stat-strip > div")].map((cell) => [cell.querySelector("dd")?.textContent, cell.querySelector("dt")?.textContent])).toEqual([
+      ["3", "Sessions, on 2 days"], ["48,210", "Tokens, all time"], ["None yet", "Busiest day"], ["1 day", "Streak now, 2 days at the longest"], ["None yet", "Longest session"],
+    ]);
     await show("profile", { profile: null });
     expect(main().querySelector("h3")?.textContent).toBe("Profile");
     expect(main().querySelector(".profile-handle")).toBeNull();
