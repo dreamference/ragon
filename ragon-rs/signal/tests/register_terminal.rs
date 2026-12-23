@@ -160,11 +160,15 @@ fn registers(name: &str, more: &[&str], register: &[&str]) {
     assert_eq!(asked, expected, "{}", done.output);
     // The registration lock's PIN is kept for the bridge's account.
     assert_eq!(std::fs::read_to_string(done.home.0.join("kept/var/lib/ragon-signal/pin")).unwrap(), pin);
-    // Then the bridge is paired, configured for this number (not linked), and started.
-    assert!(done.called(&["bridge", "pair", "--state", "/var/lib/ragon-signal", "--port", "3177"]), "{:?}", done.calls);
+    // Then the bridge is configured for this number (not linked), bound to the signed-in account, and started.
     let init = done.calls.iter().find(|call| call.starts_with(&["bridge".into(), "init".into()])).expect("init");
     assert!(init.windows(2).any(|pair| pair == ["--account", NUMBER]), "{init:?}");
+    assert!(init.windows(2).any(|pair| pair == ["--port", "3177"]), "{init:?}");
     assert!(!init.iter().any(|word| word == "--linked"), "{init:?}");
+    let bind = ["bridge", "account-bind", "--state", "/var/lib/ragon-signal"];
+    let bound = done.calls.iter().find(|call| call.len() == 5 && call[..4] == bind).expect("account-bind");
+    let binding: Value = serde_json::from_str(&bound[4]).unwrap();
+    assert_eq!((&binding["identity"], &binding["key"]), (&NUMBER.into(), &"sk-ragon-fixture".into()), "{binding}");
     assert!(done.called(&["sudo", "systemctl", "enable", "--now"]), "{:?}", done.calls);
     assert!(done.output.contains("OWNER-CODE-42"), "{}", done.output);
 }
