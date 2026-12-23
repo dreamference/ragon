@@ -43,6 +43,15 @@ pub fn run_env(
     env
 }
 
+/// Whether the user's config opts an automation into unattended browsing.
+pub(crate) fn bridge_browser_enabled(codex_home: &Path) -> bool {
+    std::fs::read_to_string(codex_home.join("config.toml"))
+        .ok()
+        .and_then(|document| document.parse::<toml::Table>().ok())
+        .and_then(|table| table.get("features")?.get("bridge_browser")?.as_bool())
+        .unwrap_or(false)
+}
+
 /// Nonempty read-only mode marker. The historic name also works with older declarations.
 pub const BROWSER_LOG: &str = "RAGON_BROWSER_UNATTENDED_LOG";
 
