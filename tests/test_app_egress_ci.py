@@ -428,6 +428,9 @@ def test_a_node_search_whose_sender_or_receiver_is_ambiguous_stays_in_the_trace(
     start = '10 execve("/r/ragon", ["/r/ragon", "advise", "--status"], 0x1 /* 9 vars */) = 0\n'
     known = start + thread + own
     assert CI._without_node_search(known + wake + ask, "/r/ragon") == known
+    # Interrupted by another thread's line, as strace writes it.
+    half = own.replace(f"{peer}, [128 => 16]) = 0", " <unfinished ...>")
+    assert CI._without_node_search(start + half + wake, "/r/ragon") == start + half
     # A thread id used twice; a process that became another program; a port two processes had; no owner.
     for unsure, packet in (
         ("99 clone3({flags=CLONE_VM, exit_signal=0}, 88) = 11\n" + known, ask),
