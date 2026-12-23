@@ -1371,7 +1371,7 @@ export function createMessageHandler({
         }
         const userHome = app.getPath("home");
         if (message.type === "desk/undo-list") return snapshotsForTask(await listSnapshots(ragon, folder, userHome, env), thread);
-        if (message.target !== "task" && message.target !== "change") throw new Error("unknown undo request");
+        if (message.target !== "task" && message.target !== "change" && message.target !== "back") throw new Error("unknown undo request");
         return deskUndo(ragon, folder, thread, message.target, userHome, env);
       }
       case "docs/open": {

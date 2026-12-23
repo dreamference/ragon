@@ -8,19 +8,23 @@ export interface DeskUndoApi {
   list: (dir: string) => Promise<DeskUndoRecord[]>;
   change: (dir: string) => Promise<{ restored: number; savedPresent: number | null }>;
   task: (dir: string) => Promise<{ restored: number; savedPresent: number | null }>;
+  /** Brings back what the last `change` undid. */
+  back: (dir: string) => Promise<{ restored: number; savedPresent: number | null }>;
 }
 
 export interface DeskUndoState {
-  /** The folder has a snapshot to go back to (the newest one: the last change, or an undo to bring back). */
+  /** The folder has a snapshot to go back to (the last change, or a whole-task undo to bring back). */
   canChange: boolean;
   /** The task has a start to go back to. */
   canTask: boolean;
+  /** The newest entry is an "Undo this change": what it undid can be brought back. */
+  canBack: boolean;
 }
 
-/** What the two buttons may do, from the folder's snapshots (oldest first). */
+/** What the buttons may do, from the folder's snapshots (oldest first). */
 export function undoState(records: readonly DeskUndoRecord[]): DeskUndoState {
   const any = records.length > 0;
-  return { canChange: any, canTask: records.some((record) => record.kind === "before_change" && record.task_start === true) };
+  return { canChange: any, canTask: records.some((record) => record.kind === "before_change" && record.task_start === true), canBack: records.at(-1)?.stepped_to !== undefined };
 }
 
 /** The words for a refusal or a failure: the program's own sentence, without a path of ours or a code. */
@@ -32,11 +36,16 @@ export function undoErrorWords(error: unknown): string {
 
 export type DeskUndoOutcome = { ok: true; message: string } | { ok: false; message: string };
 
+const SAID = {
+  change: "The change was undone. Press it again to go one change further back.",
+  task: "The whole task was undone. “Undo this change” brings it back.",
+  back: "The change is back.",
+};
+
 /** Runs one undo, then the page's refresh of the folder's files and preview; never throws. */
-export async function runDeskUndo(kind: "change" | "task", dir: string, api: DeskUndoApi, refresh: () => void | Promise<void>): Promise<DeskUndoOutcome> {
+export async function runDeskUndo(kind: "change" | "task" | "back", dir: string, api: DeskUndoApi, refresh: () => void | Promise<void>): Promise<DeskUndoOutcome> {
   try {
-    if (kind === "task") await api.task(dir);
-    else await api.change(dir);
+    await api[kind](dir);
   } catch (error) {
     return { ok: false, message: undoErrorWords(error) };
   }
@@ -45,5 +54,5 @@ export async function runDeskUndo(kind: "change" | "task", dir: string, api: Des
   } catch {
     // The files list is read again by the folder's next change; the undo itself worked.
   }
-  return { ok: true, message: kind === "task" ? "The whole task was undone. “Undo this change” brings it back." : "The change was undone. Undo it again to bring it back." };
+  return { ok: true, message: SAID[kind] };
 }

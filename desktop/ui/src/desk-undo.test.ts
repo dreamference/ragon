@@ -11,14 +11,20 @@ const api = (overrides: Partial<DeskUndoApi> = {}): DeskUndoApi => ({
   list: vi.fn(async () => []),
   change: vi.fn(async () => ({ restored: 2, savedPresent: 3 })),
   task: vi.fn(async () => ({ restored: 1, savedPresent: 4 })),
+  back: vi.fn(async () => ({ restored: 3, savedPresent: 5 })),
   ...overrides,
 });
 
 describe("the state of the buttons", () => {
   it("has nothing to undo without a snapshot, and no task to undo without a change of Ragon's", () => {
-    expect(undoState([])).toEqual({ canChange: false, canTask: false });
-    expect(undoState([record(1, "before_undo")])).toEqual({ canChange: true, canTask: false });
-    expect(undoState([record(1, "before_change"), record(2, "before_undo")])).toEqual({ canChange: true, canTask: true });
+    expect(undoState([])).toEqual({ canChange: false, canTask: false, canBack: false });
+    expect(undoState([record(1, "before_undo")])).toEqual({ canChange: true, canTask: false, canBack: false });
+    expect(undoState([record(1, "before_change"), record(2, "before_undo")])).toEqual({ canChange: true, canTask: true, canBack: false });
+  });
+  it("offers to bring a change back only right after it was undone", () => {
+    const undone = { ...record(2, "before_undo"), stepped_to: 1 };
+    expect(undoState([record(1, "before_change"), undone]).canBack).toBe(true);
+    expect(undoState([record(1, "before_change"), undone, record(3, "before_change")]).canBack).toBe(false);
   });
 });
 
@@ -30,7 +36,13 @@ describe("running an undo", () => {
     expect(calls.change).toHaveBeenCalledWith("/f");
     expect(calls.task).not.toHaveBeenCalled();
     expect(refresh).toHaveBeenCalledOnce();
-    expect(outcome).toEqual({ ok: true, message: "The change was undone. Undo it again to bring it back." });
+    expect(outcome).toEqual({ ok: true, message: "The change was undone. Press it again to go one change further back." });
+  });
+  it("brings the undone change back", async () => {
+    const calls = api();
+    expect(await runDeskUndo("back", "/f", calls, () => {})).toEqual({ ok: true, message: "The change is back." });
+    expect(calls.back).toHaveBeenCalledWith("/f");
+    expect(calls.change).not.toHaveBeenCalled();
   });
   it("undoes the whole task", async () => {
     const calls = api();
@@ -56,15 +68,17 @@ describe("running an undo", () => {
 
 describe("the buttons", () => {
   const html = (props: Partial<Parameters<typeof DeskUndoButtons>[0]> = {}) =>
-    renderToStaticMarkup(createElement(DeskUndoButtons, { state: { canChange: true, canTask: true }, busy: false, message: null, onChange: () => {}, onTask: () => {}, ...props }));
+    renderToStaticMarkup(createElement(DeskUndoButtons, { state: { canChange: true, canTask: true, canBack: false }, busy: false, message: null, onChange: () => {}, onTask: () => {}, onBack: () => {}, ...props }));
   it("shows both words and enables them when there is something to undo", () => {
     const markup = html();
     expect(markup).toContain("Undo this change");
     expect(markup).toContain("Undo the whole task");
     expect(markup).not.toContain("disabled");
+    expect(markup).not.toContain("Bring it back");
+    expect(html({ state: { canChange: true, canTask: true, canBack: true } })).toContain("Bring it back");
   });
   it("disables them with nothing to undo or while one runs", () => {
-    expect(html({ state: { canChange: false, canTask: false } }).match(/disabled/g)).toHaveLength(2);
+    expect(html({ state: { canChange: false, canTask: false, canBack: false } }).match(/disabled/g)).toHaveLength(2);
     expect(html({ busy: true }).match(/disabled/g)).toHaveLength(2);
   });
   it("shows what was said, as an alert when it failed, without the word thread", () => {
