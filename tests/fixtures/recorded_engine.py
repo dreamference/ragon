@@ -98,8 +98,10 @@ class RecordedEngineHandler(BaseHTTPRequestHandler):
         if self.path == "/v1/responses" and self.server.responses is not None:
             self.answer_response(body)
             return
-        if self.path == "/tokenize" and self.server.tokenize:
-            if isinstance(body, dict) and body.get("messages"):
+        if self.path == "/tokenize":
+            if self.server.tokenize != 200:
+                self.reply(self.server.tokenize, {"error": {"message": "no route"}})
+            elif isinstance(body, dict) and body.get("messages"):
                 count = len(json.dumps(body["messages"]).split())
                 self.reply(200, {"tokens": [1] * count, "count": count, "max_model_len": WINDOW})
             else:
@@ -199,7 +201,7 @@ class RecordedEngine:
             True  # False: a model without images; None: an engine that does not say
         )
         self.server.owner = "ragon-engine"
-        self.server.tokenize = True  # False: a build of the engine without the route
+        self.server.tokenize = 200  # 404: a build of the engine without the route
         self.server.responses = None  # (body) -> output items, for a test of /v1/responses
         self.server.chat = None  # (body) -> chunks, in place of the queue
         self.server.left = threading.Event()

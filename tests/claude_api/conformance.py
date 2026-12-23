@@ -450,7 +450,7 @@ class Conformance:
         self.take(said, ASK | {"stream": True})
         self.take(said, ASK | {"model": "unknown"})
         self.take(said, ASK | {"max_tokens": 0})
-        for status in (500, 503, 504):
+        for status in (429, 500, 503, 504):
             self.gate.engine.queue({"error": {"message": "words"}}, status)
             self.take(said, ASK)
         for name, record in self.refusing_states():
