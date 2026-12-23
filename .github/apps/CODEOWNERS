@@ -713,6 +713,8 @@
 /tests/test_front_door.py                        @dreamference/nodes
 /tests/test_front_door_gate.py                   @dreamference/nodes
 /tests/test_unpaired_node.py                     @dreamference/nodes
+/scripts/frontdoor_two_box.py                    @dreamference/nodes
+/tests/test_frontdoor_two_box.py                 @dreamference/nodes
 /tests/test_group_endpoint_routing_log.py        @dreamference/nodes
 /tests/test_cluster_export.py                    @dreamference/nodes
 /tests/test_cluster_role.py                      @dreamference/nodes
