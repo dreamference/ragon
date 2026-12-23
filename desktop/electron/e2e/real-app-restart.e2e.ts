@@ -66,10 +66,16 @@ function asked(body: Record<string, unknown>): string {
   return input.filter((item) => item.role === "user").at(-1)?.content?.map((part) => part.text ?? "").join("\n") ?? "";
 }
 
+/** The turn is over: until then a new message steers it, and a closed window cuts it off. */
+async function turnEnded(page: Page): Promise<void> {
+  await expect(page.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0, { timeout: 90_000 });
+}
+
 async function send(page: Page, text: string, answers: number): Promise<void> {
   await page.locator(".composer textarea").fill(text);
   await page.keyboard.press("Enter");
   await expect(page.locator(".item.agent")).toHaveCount(answers, { timeout: 90_000 });
+  await turnEnded(page);
 }
 
 /** The conversation as it is on screen: the user's messages, then the answers. */
@@ -81,7 +87,8 @@ async function shows(page: Page, users: string[]): Promise<void> {
 test("both versions of an edited message reopen with their own history after a restart", async () => {
   test.setTimeout(300_000);
   // The answer names the message it answers (the last line of what was sent), so each history can be told apart.
-  const stub = await startStub((body) => `heard: ${asked(body).trim().split("\n").at(-1)}`);
+  // The turn ends a second after its answer is on screen, as it can on a busy machine.
+  const stub = await startStub((body) => `heard: ${asked(body).trim().split("\n").at(-1)}`, "ci", undefined, 1000);
   const home = newHome();
   try {
     let { page, close } = await open(home, stub);
@@ -96,6 +103,7 @@ test("both versions of an edited message reopen with their own history after a r
     await page.keyboard.press("Enter");
     await expect(page.locator(".turn").nth(1).getByLabel("Version 2 of 2")).toBeVisible({ timeout: 90_000 });
     await shows(page, ["alpha question", "beta reworded"]);
+    await turnEnded(page);
     await close();
 
     ({ page, close } = await open(home, stub));

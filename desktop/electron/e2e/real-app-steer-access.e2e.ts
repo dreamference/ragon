@@ -100,7 +100,8 @@ async function writesUnder(row: string, reaches: boolean): Promise<void> {
   // The command ran both times: a missing file alone would also follow from a call that never started.
   expect(outputs[0]).toMatch(reaches ? /status 0/ : /status [1-9]/);
   // The error is on stderr, the status on stdout: either can be read first.
-  if (!reaches) expect(outputs[0]).toContain("Read-only file system");
+  // macOS's sandbox denies the call; Linux's mounts the rest of the disk read-only.
+  if (!reaches) expect(outputs[0]).toMatch(process.platform === "darwin" ? /operation not permitted/i : /Read-only file system/);
 }
 
 test("Ask for approval: a command writes in the project folder and not outside it", () => writesUnder("Ask for approval", false));
