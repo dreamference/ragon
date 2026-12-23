@@ -29,6 +29,17 @@ pub(crate) fn replace(new: &Path, path: &Path) -> io::Result<()> {
     path.parent().map_or(Ok(()), sync_folder)
 }
 
+/// An account of this machine.
+#[cfg(unix)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[derive(Clone, Debug)]
+pub struct Account {
+    pub name: String,
+    pub user: u32,
+    pub group: u32,
+    pub home: std::path::PathBuf,
+}
+
 #[cfg(unix)]
 mod unix {
     use super::*;
@@ -111,15 +122,25 @@ mod unix {
         pub parents: bool,
     }
 
-    /// `SF_IMMUTABLE`: not even root writes, and only root takes it away.
+    /// `SF_IMMUTABLE`, on Linux `FS_IMMUTABLE_FL`: not even root writes, and only root takes it away.
     pub(crate) const FENCE: Fence = Fence {
-        flag: 0x2_0000,
+        flag: if cfg!(target_os = "linux") {
+            0x10
+        } else {
+            0x2_0000
+        },
         parents: false,
     };
     /// `UF_IMMUTABLE` does the same for the owner, who may set it without being root.
     #[cfg(all(test, target_os = "macos"))]
     pub(crate) const TEST_FENCE: Fence = Fence {
         flag: 0x2,
+        parents: false,
+    };
+    /// `FS_NODUMP_FL`: the owner may set it. It closes nothing, so it shows only that every file has it.
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) const TEST_FENCE: Fence = Fence {
+        flag: 0x40,
         parents: false,
     };
 
@@ -187,28 +208,101 @@ mod unix {
         Ok(())
     }
 
-    /// Linux has a flag too; its set-up is not written yet (#216).
-    #[cfg(not(target_os = "macos"))]
-    pub(crate) use elsewhere::*;
-    #[cfg(not(target_os = "macos"))]
-    mod elsewhere {
+    #[cfg(target_os = "linux")]
+    pub(crate) use linux::*;
+    #[cfg(target_os = "linux")]
+    mod linux {
         use super::*;
 
-        fn none<T>() -> io::Result<T> {
-            Err(io::ErrorKind::Unsupported.into())
+        /// Itself and not what a link leads to. `None`: the kernel keeps no flags for it, as for a link.
+        fn open_itself(path: &Path) -> io::Result<Option<File>> {
+            let kind = fs::symlink_metadata(path)?;
+            if !kind.is_file() && !kind.is_dir() {
+                return Ok(None);
+            }
+            let mut options = OpenOptions::new();
+            options
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+            options.open(path).map(Some)
         }
-        pub(crate) fn is_fenced(_: &Path, fence: Fence, _: bool) -> io::Result<bool> {
-            let _ = fence.flag;
-            none()
+
+        fn flags(file: &File) -> io::Result<u32> {
+            let mut flags: libc::c_uint = 0;
+            // SAFETY: the kernel writes one `int` to `flags`, which lives through the call.
+            match unsafe { libc::ioctl(file.as_raw_fd(), libc::FS_IOC_GETFLAGS, &raw mut flags) } {
+                0 => Ok(flags),
+                _ => Err(io::Error::last_os_error()),
+            }
         }
-        pub(crate) fn fence(_: &Path, _: Fence, _: bool, _: bool) -> io::Result<()> {
-            none()
+
+        /// Nobody can replace a link in a closed folder, so there it is closed as well.
+        pub(crate) fn is_fenced(path: &Path, fence: Fence, _whole: bool) -> io::Result<bool> {
+            match (open_itself(path)?, path.parent()) {
+                (Some(file), _) => Ok(flags(&file)? & fence.flag != 0),
+                (None, Some(folder)) => is_fenced(folder, fence, true),
+                (None, None) => Ok(false),
+            }
         }
-        pub(crate) fn can_fence(_: &Path) -> io::Result<bool> {
-            Ok(false)
+
+        pub(crate) fn fence(path: &Path, fence: Fence, whole: bool, on: bool) -> io::Result<()> {
+            let Some(file) = open_itself(path)? else {
+                return if on && !is_fenced(path, fence, whole)? {
+                    Err(io::Error::other("is a link in an open folder"))
+                } else {
+                    Ok(())
+                };
+            };
+            let now = flags(&file)?;
+            let wanted = if on {
+                now | fence.flag
+            } else {
+                now & !fence.flag
+            };
+            // SAFETY: the kernel reads one `int` from `wanted`, which lives through the call.
+            if wanted != now
+                && unsafe {
+                    libc::ioctl(file.as_raw_fd(), libc::FS_IOC_SETFLAGS, &raw const wanted)
+                } != 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
         }
-        pub(crate) fn sync_volume(_: &Path) -> io::Result<()> {
-            none()
+
+        /// The file systems that keep the flag, while they can be written.
+        pub(crate) fn can_fence(path: &Path) -> io::Result<bool> {
+            const F2FS: u32 = 0xF2F5_2010;
+            const KEEP: [u32; 4] = [
+                libc::EXT4_SUPER_MAGIC as u32,
+                libc::XFS_SUPER_MAGIC as u32,
+                libc::BTRFS_SUPER_MAGIC as u32,
+                F2FS,
+            ];
+            let Some(file) = open_itself(path)? else {
+                return Ok(false);
+            };
+            // SAFETY: zeroed ones are valid, and the calls fill them.
+            let (mut data, mut mount): (libc::statfs, libc::statvfs) =
+                unsafe { std::mem::zeroed() };
+            // SAFETY: the descriptor is open for as long as `file` lives.
+            if unsafe { libc::fstatfs(file.as_raw_fd(), &raw mut data) } != 0
+                || unsafe { libc::fstatvfs(file.as_raw_fd(), &raw mut mount) } != 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            let open = mount.f_flag & libc::ST_RDONLY == 0;
+            Ok(open && KEEP.contains(&(data.f_type as u32)))
+        }
+
+        /// Returns when everything written to the volume of `path` survives loss of power.
+        pub(crate) fn sync_volume(path: &Path) -> io::Result<()> {
+            let file = File::open(path)?;
+            // SAFETY: the descriptor is open for as long as `file` lives.
+            match unsafe { libc::syncfs(file.as_raw_fd()) } {
+                0 => Ok(()),
+                _ => Err(io::Error::last_os_error()),
+            }
         }
     }
 
@@ -257,12 +351,90 @@ mod unix {
         }
         if let Some(account) = account {
             let name = std::ffi::CString::new(account)?;
-            // SAFETY: `name` ends with a zero; the result is read before the next call.
-            let user = unsafe { libc::getpwnam(name.as_ptr()).as_ref() };
-            let user = user.ok_or_else(|| io::Error::other(format!("no account {account}")))?;
-            std::os::unix::fs::chown(path, Some(user.pw_uid), None)?;
+            // SAFETY: `name` ends with a zero, and the rest is as `account` asks.
+            let user = self::account(|found, text, size, result| unsafe {
+                libc::getpwnam_r(name.as_ptr(), found, text, size, result)
+            })?
+            .ok_or_else(|| io::Error::other(format!("no account {account}")))?;
+            std::os::unix::fs::chown(path, Some(user.user), None)?;
         }
         fs::set_permissions(path, Permissions::from_mode(0o600))
+    }
+
+    /// The account that owns `path`.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn account_of(path: &Path) -> io::Result<Account> {
+        let user = fs::metadata(path)?.uid();
+        // SAFETY: as `account` asks.
+        account(|found, text, size, result| unsafe {
+            libc::getpwuid_r(user, found, text, size, result)
+        })?
+        .ok_or_else(|| io::Error::other("its owner has no account"))
+    }
+
+    /// The account that `look` finds. The plain calls answer in one place for the whole process, so
+    /// another thread could put a different account there before it is read.
+    fn account(
+        look: impl Fn(
+            *mut libc::passwd,
+            *mut libc::c_char,
+            libc::size_t,
+            *mut *mut libc::passwd,
+        ) -> libc::c_int,
+    ) -> io::Result<Option<Account>> {
+        let mut size = 4096;
+        loop {
+            let mut text = vec![0; size];
+            // SAFETY: a zeroed `passwd` is valid, and the call fills it.
+            let mut found: libc::passwd = unsafe { std::mem::zeroed() };
+            let mut result = std::ptr::null_mut();
+            match look(&raw mut found, text.as_mut_ptr(), size, &raw mut result) {
+                0 if result.is_null() => return Ok(None),
+                0 => {}
+                libc::ERANGE if size < 1 << 20 => {
+                    size *= 2;
+                    continue;
+                }
+                error => return Err(io::Error::from_raw_os_error(error)),
+            }
+            // SAFETY: both end with a zero and are in `text`.
+            let read = |text| unsafe { std::ffi::CStr::from_ptr(text) }.to_bytes();
+            return Ok(Some(Account {
+                name: String::from_utf8_lossy(read(found.pw_name)).into_owned(),
+                user: found.pw_uid,
+                group: found.pw_gid,
+                home: std::ffi::OsStr::from_bytes(read(found.pw_dir)).into(),
+            }));
+        }
+    }
+
+    /// Reach files with the rights of `account`, so that a link it has made in its folders leads this
+    /// program nowhere the account could not go itself. The rest of the process keeps its rights.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn as_account<T>(account: &Account, work: impl FnOnce() -> T) -> io::Result<T> {
+        struct Back(libc::c_int, libc::c_int);
+        impl Drop for Back {
+            fn drop(&mut self) {
+                // SAFETY: both take a number and change this thread only.
+                unsafe {
+                    libc::setfsuid(self.0.cast_unsigned());
+                    libc::setfsgid(self.1.cast_unsigned());
+                }
+            }
+        }
+        // The group first: without root's rights it cannot be changed. Both return what was there.
+        // SAFETY: as above.
+        let _back = unsafe {
+            let group = libc::setfsgid(account.group);
+            Back(libc::setfsuid(account.user), group)
+        };
+        // They report no failure; an impossible number changes nothing and shows what is there.
+        // SAFETY: as above.
+        let now = unsafe { (libc::setfsuid(u32::MAX), libc::setfsgid(u32::MAX)) };
+        if now != (account.user.cast_signed(), account.group.cast_signed()) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        Ok(work())
     }
 
     /// Hand an open file, and the lock on it, to the program that this process becomes.

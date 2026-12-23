@@ -7,11 +7,13 @@ use crate::files::{self, at};
 use crate::record::{Entry, check_id, entry};
 use crate::{Layout, Result, os};
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// The end of the name under which a guarded service is written down.
+pub(crate) const SAVED: &str = ".plist";
 const ARRAY: &str = "<key>ProgramArguments</key>";
 
 /// The launchd definitions of a machine, for one installation.
@@ -98,7 +100,7 @@ impl Entries<'_> {
             if !found {
                 return Err(format!("the start of {label} was changed or removed"));
             }
-            let program = resolve(self.layout, &args)?.swap_remove(0);
+            let program = resolve(self.layout, &entry(self.layout)?, &args).swap_remove(0);
             if !Path::new(&program).is_file() {
                 return Err(format!("{label} cannot start: {program} is missing"));
             }
@@ -179,13 +181,7 @@ impl Entries<'_> {
     }
 
     fn names_old(&self, text: &str) -> bool {
-        self.layout.old.iter().any(|old| {
-            let old = old.path.to_string_lossy();
-            text.match_indices(&*old).any(|(start, _)| {
-                let next = text[start + old.len()..].chars().next();
-                next.is_none_or(|next| !next.is_alphanumeric() && !matches!(next, '-' | '_' | '.'))
-            })
-        })
+        names_old(self.layout, text)
     }
 
     fn guard_of(&self, label: &str) -> String {
@@ -210,7 +206,7 @@ impl Entries<'_> {
     }
 
     fn saved(&self, label: &str) -> PathBuf {
-        self.services().join(format!("{label}.plist"))
+        saved_file(&self.layout.state, label)
     }
 
     fn originals(&self) -> Result<Vec<(String, String)>> {
@@ -246,6 +242,11 @@ pub(crate) fn lock_file(state: &Path, label: &str) -> PathBuf {
     state.join("services").join(format!("{label}.lock"))
 }
 
+/// What the set-up wrote down about the service. Gone when the set-up was undone.
+pub(crate) fn saved_file(state: &Path, label: &str) -> PathBuf {
+    state.join("services").join(format!("{label}{SAVED}"))
+}
+
 /// `ragon-rescue --start=<label> -- <command line>`, in the account of the service. Returns only when
 /// nothing was started.
 pub(crate) fn start(layout: &Layout, label: &str, args: &[&str]) -> String {
@@ -254,59 +255,120 @@ pub(crate) fn start(layout: &Layout, label: &str, args: &[&str]) -> String {
         Err(why) => return why,
     };
     // The set-up was undone: the program is at its old path, which never changed.
-    let undone = !layout.record().exists()
-        && !layout
-            .state
-            .join("services")
-            .join(format!("{label}.plist"))
-            .exists();
-    let args: Vec<String> = args.iter().map(ToString::to_string).collect();
-    let args = match if undone {
-        Ok(args)
-    } else {
-        resolve(layout, &args)
-    } {
-        Ok(args) => args,
-        Err(why) => return format!("{label} was not started: {why}"),
-    };
+    let undone = !layout.record().exists() && !saved_file(&layout.state, label).exists();
+    if args.is_empty() {
+        return format!("{label} was not started: no program was named");
+    }
+    let mut args: Vec<String> = args.iter().map(ToString::to_string).collect();
+    let mut search = std::env::var("PATH").ok();
+    if !undone {
+        // Read once, so all of it is from one version.
+        let entry = match entry(layout) {
+            Ok(entry) => entry,
+            Err(why) => return format!("{label} was not started: {why}"),
+        };
+        args = resolve(layout, &entry, &args);
+        search = search.map(|search| {
+            let folders = search
+                .split(':')
+                .map(|folder| moved(layout, &entry, folder));
+            folders.collect::<Vec<_>>().join(":")
+        });
+    }
     let error = match os::keep_over_exec(&lock) {
-        Ok(()) => Command::new(&args[0]).args(&args[1..]).exec(),
+        Ok(()) => Command::new(&args[0])
+            .args(&args[1..])
+            .envs(search.map(|search| ("PATH", search)))
+            .exec(),
         Err(error) => error,
     };
     format!("{label} was not started: {}: {error}", args[0])
 }
 
+/// A label names files, so it is one plain name; `x@.service` is a template of systemd.
+pub(crate) fn check_label(label: &str) -> Result<()> {
+    check_id(&label.replacen("@.", ".", 1))
+}
+
 fn take(layout: &Layout, label: &str) -> Result<fs::File> {
-    check_id(label)?;
+    check_label(label)?;
     let path = lock_file(&layout.state, label);
     let lock = os::open_not_followed(&path).map_err(|error| at(&path, error))?;
-    lock.try_lock()
-        .map_err(|_| format!("{label} was not started: it runs already"))?;
+    // The instances of a systemd template run side by side, and hold its lock together.
+    if label.contains("@.") {
+        lock.try_lock_shared()
+    } else {
+        lock.try_lock()
+    }
+    .map_err(|_| format!("{label} was not started: it runs already"))?;
     Ok(lock)
 }
 
-/// The command line with every old path replaced by the same path in the installed generation. The
-/// record is read once, so all of it is from one version.
-fn resolve(layout: &Layout, args: &[String]) -> Result<Vec<String>> {
-    if args.is_empty() {
-        return Err("no program was named".into());
-    }
-    let Entry::Generation(folder) = entry(layout)? else {
-        return Ok(args.to_vec());
+/// An old path as the same path in the installed generation, and any other word as it is.
+fn moved(layout: &Layout, entry: &Entry, word: &str) -> String {
+    let Entry::Generation(folder) = entry else {
+        return word.into();
     };
-    Ok(args
-        .iter()
-        .map(|arg| match below(layout, Path::new(arg)) {
-            Some((name, file)) if file.as_os_str().is_empty() => folder.join(name),
-            Some((name, file)) => folder.join(name).join(file),
-            None => arg.into(),
+    let path = match below(layout, Path::new(word)) {
+        Some((name, file)) if file.as_os_str().is_empty() => folder.join(name),
+        Some((name, file)) => folder.join(name).join(file),
+        None => return word.into(),
+    };
+    path.to_string_lossy().into_owned()
+}
+
+/// The command line with every old path moved into the installed generation.
+pub(crate) fn resolve(layout: &Layout, entry: &Entry, args: &[String]) -> Vec<String> {
+    let args: Vec<String> = args.iter().map(|arg| moved(layout, entry, arg)).collect();
+    if matches!(entry, Entry::Old) {
+        return args;
+    }
+    // A script of the Python environment names its interpreter by the old path, in its copy too.
+    let mut line = interpreter(Path::new(&args[0]));
+    if line
+        .first()
+        .is_none_or(|program| below(layout, Path::new(program)).is_none())
+    {
+        return args;
+    }
+    line[0] = moved(layout, entry, &line[0]);
+    line.extend(args);
+    line
+}
+
+/// The words after `#!` in the first line of a script, or nothing.
+fn interpreter(program: &Path) -> Vec<String> {
+    let mut start = Vec::new();
+    let read = fs::File::open(program).and_then(|file| file.take(4096).read_to_end(&mut start));
+    let start = String::from_utf8_lossy(&start);
+    let first = start
+        .lines()
+        .next()
+        .and_then(|line| line.strip_prefix("#!"));
+    match (read, first) {
+        // The kernel gives everything after the interpreter as one word.
+        (Ok(_), Some(line)) => line
+            .trim()
+            .splitn(2, char::is_whitespace)
+            .map(|word| word.trim().to_string())
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Whether a text names an old path.
+pub(crate) fn names_old(layout: &Layout, text: &str) -> bool {
+    layout.old.iter().any(|old| {
+        let old = old.path.to_string_lossy();
+        text.match_indices(&*old).any(|(start, _)| {
+            let next = text[start + old.len()..].chars().next();
+            next.is_none_or(|next| !next.is_alphanumeric() && !matches!(next, '-' | '_' | '.'))
         })
-        .map(|path| path.to_string_lossy().into_owned())
-        .collect())
+    })
 }
 
 /// The part that holds `path`, and the path below that part. A link into a part counts as well.
-fn below<'a>(layout: &'a Layout, path: &Path) -> Option<(&'a str, PathBuf)> {
+pub(crate) fn below<'a>(layout: &'a Layout, path: &Path) -> Option<(&'a str, PathBuf)> {
     let find = |path: &Path| {
         layout.old.iter().find_map(|old| {
             let file = path.strip_prefix(&old.path).ok()?;
