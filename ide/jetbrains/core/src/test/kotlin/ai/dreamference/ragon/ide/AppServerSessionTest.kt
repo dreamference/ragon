@@ -20,7 +20,7 @@ class AppServerSessionTest {
     private var session: AppServerSession? = null
 
     private val listener = object : SessionListener {
-        override fun message(message: Map<String, Any?>) { messages.add(message) }
+        override fun message(message: Map<String, Any?>, generation: Int) { messages.add(message) }
         override fun diagnostic(text: String) { diagnostics.add(text) }
         override fun exited(code: Int?) { exits.add(code) }
         override fun initialized(answer: Map<String, Any?>) { reconnects.add(answer) }
@@ -56,6 +56,27 @@ class AppServerSessionTest {
         awaitUntil("the answer to initialize") { reconnects.isNotEmpty() }
         assertEquals("ragon_jetbrains", Json.asObject(reconnects.first()["result"])!!["echoedClient"])
         awaitUntil("the initialized notification") { messages.any { it["method"] == "stand-in/initialized-seen" } }
+    }
+
+    @Test fun aBridgeWithoutAFeatureFrameLeavesApprovalsOff() {
+        val s = open()
+        awaitUntil("initialize") { reconnects.isNotEmpty() }
+        assertEquals(null, s.approvalGeneration)
+    }
+
+    @Test fun onlyBooleanTrueEnablesApprovalsInTheInitializedChild() {
+        for ((setting, enabled) in listOf("false" to false, "string" to false, "true" to true)) {
+            reconnects.clear()
+            val s = open("ide-features", setting)
+            try {
+                awaitUntil("initialize with $setting") { reconnects.isNotEmpty() }
+                assertEquals(enabled, s.approvalGeneration != null, setting)
+                assertFalse(messages.any { "__ragonIdeFeatures" in it })
+            } finally {
+                s.stop()
+            }
+            assertEquals(null, s.approvalGeneration)
+        }
     }
 
     @Test fun theServersRequestReachesThePanelAndTheAnswerGoesBack() {

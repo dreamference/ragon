@@ -1,0 +1,104 @@
+{
+ "node": {
+  "state": "ok"
+ },
+ "items": [
+  {
+   "name": "engine_health",
+   "state": "ok",
+   "detail": "answered in 3 ms",
+   "values": {
+    "ms": 3
+   }
+  },
+  {
+   "name": "mem_available",
+   "state": "ok",
+   "detail": "free",
+   "values": {
+    "bytes": 8589934592
+   }
+  }
+ ],
+ "health": {
+  "version": 1,
+  "run": "1700000000-42",
+  "sequence": 7,
+  "capabilities": [
+   "engine_counters.decode_seconds_total",
+   "engine_counters.generation_tokens_total",
+   "engine_counters.num_queue_reqs",
+   "engine_counters.num_running_reqs",
+   "engine_counters.time_to_first_token_seconds_count",
+   "engine_counters.time_to_first_token_seconds_sum",
+   "engine_health.ms",
+   "mem_available.bytes",
+   "oom_kills.total",
+   "psi.full_avg60",
+   "psi.some_avg60",
+   "swap.used_bytes"
+  ],
+  "measurements": {
+   "engine_counters.decode_seconds_total": {
+    "unit": "s",
+    "value": null,
+    "age_s": null
+   },
+   "engine_counters.generation_tokens_total": {
+    "unit": "{token}",
+    "value": null,
+    "age_s": null
+   },
+   "engine_counters.num_queue_reqs": {
+    "unit": "{request}",
+    "value": null,
+    "age_s": null
+   },
+   "engine_counters.num_running_reqs": {
+    "unit": "{request}",
+    "value": null,
+    "age_s": null
+   },
+   "engine_counters.time_to_first_token_seconds_count": {
+    "unit": "{request}",
+    "value": null,
+    "age_s": null
+   },
+   "engine_counters.time_to_first_token_seconds_sum": {
+    "unit": "s",
+    "value": null,
+    "age_s": null
+   },
+   "engine_health.ms": {
+    "unit": "ms",
+    "value": 3.0,
+    "age_s": 10
+   },
+   "mem_available.bytes": {
+    "unit": "By",
+    "value": 8589934592.0,
+    "age_s": 10
+   },
+   "oom_kills.total": {
+    "unit": "{kill}",
+    "value": null,
+    "age_s": null
+   },
+   "psi.full_avg60": {
+    "unit": "%",
+    "value": null,
+    "age_s": null
+   },
+   "psi.some_avg60": {
+    "unit": "%",
+    "value": null,
+    "age_s": null
+   },
+   "swap.used_bytes": {
+    "unit": "By",
+    "value": null,
+    "age_s": null
+   }
+  }
+ }
+}
