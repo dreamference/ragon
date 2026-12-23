@@ -98,6 +98,20 @@ describe("the card beside a chat's row", () => {
   });
 });
 
+describe("the card in a right-to-left language", () => {
+  it("opens to the left of the row, inside the window", async () => {
+    vi.useFakeTimers();
+    await show(<div dir="rtl"><div className="thread-row"><RowPreview title="Fix the flaky test" age="3h" when="today" place="fetcher" /></div></div>);
+    const row = host.querySelector<HTMLElement>(".thread-row")!;
+    row.getBoundingClientRect = () => ({ left: 700, right: 1000, top: 40 }) as DOMRect;
+    await act(async () => { row.dispatchEvent(new MouseEvent("mouseenter")); vi.advanceTimersByTime(PREVIEW_DELAY); });
+    const card = document.querySelector<HTMLElement>(".row-preview")!;
+    expect(card.style.left).toBe("");
+    expect(card.style.right).toBe(`${window.innerWidth - 700 + 8}px`);
+    expect(card.getAttribute("dir")).toBe("rtl");
+  });
+});
+
 describe("the sidebar's lists", () => {
   it("draws rows while the chats are read, then the chats, and folds Projects", async () => {
     let answer: (list: unknown) => void = noop;

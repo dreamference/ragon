@@ -179,7 +179,7 @@ export const PREVIEW_DELAY = 400;
  */
 export function RowPreview(props: { title: string; age: string; when: string; place: string; summary?: string | null }) {
   const mark = useRef<HTMLSpanElement>(null);
-  const [at, setAt] = useState<{ left: number; top: number } | null>(null);
+  const [at, setAt] = useState<{ left?: number; right?: number; top: number } | null>(null);
   useEffect(() => {
     const row = mark.current?.parentElement;
     if (!row) return;
@@ -187,7 +187,9 @@ export function RowPreview(props: { title: string; age: string; when: string; pl
     const enter = () => {
       timer = setTimeout(() => {
         const box = row.getBoundingClientRect();
-        setAt({ left: box.right + 8, top: Math.max(8, Math.min(box.top, window.innerHeight - 120)) });
+        const top = Math.max(8, Math.min(box.top, window.innerHeight - 120));
+        // Right to left the list is at the window's right edge, so the card opens to the left of the row.
+        setAt(row.closest("[dir]")?.getAttribute("dir") === "rtl" ? { right: window.innerWidth - box.left + 8, top } : { left: box.right + 8, top });
       }, PREVIEW_DELAY);
     };
     const leave = () => { clearTimeout(timer); setAt(null); };
@@ -204,7 +206,7 @@ export function RowPreview(props: { title: string; age: string; when: string; pl
   return (
     <span ref={mark} hidden>
       {at ? createPortal(
-        <div className="row-preview" role="tooltip" style={at}>
+        <div className="row-preview" role="tooltip" dir={at.right === undefined ? undefined : "rtl"} style={at}>
           <div className="row-preview-title"><strong>{props.title}</strong><span title={props.when}>{props.age}</span></div>
           <div className="row-preview-place"><Icon name="folder" size={14} />{props.place}</div>
           {props.summary ? <p>{props.summary}</p> : null}
