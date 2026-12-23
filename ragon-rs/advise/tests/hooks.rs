@@ -690,6 +690,179 @@ fn a_tool_that_succeeds_starts_no_search_for_an_older_failure() {
     assert!(stub.requests().iter().any(|request| request.body.contains("FAILED on line 7")));
 }
 
+/// A call of code mode: the shell command inside it has an id of its own and no call record.
+fn cell(id: &str, cmd: &str) -> String {
+    json!({"type": "response_item", "payload": {"type": "custom_tool_call", "name": "exec", "call_id": id,
+        "input": format!("text((await tools.exec_command({{cmd:{}}})).output)", json!(cmd))}})
+    .to_string()
+}
+fn cell_output(id: &str, text: &str) -> String {
+    json!({"type": "response_item", "payload": {"type": "custom_tool_call_output", "call_id": id,
+        "output": [{"type": "input_text", "text": "Script completed\nWall time 0.1 seconds\nOutput:\n"}, {"type": "input_text", "text": text}]}})
+    .to_string()
+}
+/// The record of a command's end, as Codex writes it for the shell command `cmd`.
+fn finished(id: &str, cmd: &str, code: i64) -> Value {
+    json!({"type": "event_msg", "payload": {"type": "item_completed", "item": {"type": "CommandExecution", "id": id,
+        "command": ["/bin/bash", "-lc", cmd], "source": "unified_exec_startup", "status": if code == 0 { "completed" } else { "failed" },
+        "aggregated_output": "FAILED", "exit_code": code}}})
+}
+/// The first answer to a call whose command outlives its wait.
+fn running(id: &str) -> String {
+    json!({"type": "response_item", "payload": {"type": "function_call_output", "call_id": id,
+        "output": "Wall time: 10.0 seconds\nProcess running with session ID 7\nOutput:\nlast run: Process exited with code 0\n"}})
+    .to_string()
+}
+fn poll(id: &str) -> String {
+    json!({"type": "response_item", "payload": {"type": "function_call", "name": "write_stdin", "call_id": id,
+        "arguments": "{\"session_id\":7,\"chars\":\"\"}"}})
+    .to_string()
+}
+
+enum Step {
+    /// Codex writes this line to the transcript.
+    Line(String),
+    /// Codex runs the PostToolUse hook for the call with this id.
+    Hook(String),
+}
+use Step::{Hook, Line};
+
+/// Plays a session with the node offline; returns the ids at whose hook the node was searched for.
+fn searched_at(name: &str, steps: Vec<Step>) -> Vec<String> {
+    let stub = Stub::start(Mode::Normal, vec![]);
+    let b = session_box(&stub);
+    let mut unknown = b.env.clone();
+    unknown.url = None;
+    let path = b.dir.join("rollout.jsonl");
+    let mut lines = vec![user("make the parser handle empty input")];
+    let mut searched = Vec::new();
+    for step in steps {
+        match step {
+            Line(line) => lines.push(line),
+            Hook(id) => {
+                std::fs::write(&path, lines.join("\n")).unwrap();
+                let searches = AtomicUsize::new(0);
+                let find = |_: &mut Env| {
+                    searches.fetch_add(1, Ordering::SeqCst);
+                };
+                let input = json!({"session_id": "s1", "transcript_path": path, "cwd": b.dir, "hook_event_name": "PostToolUse",
+                    "tool_name": "Bash", "tool_use_id": id, "tool_input": {"command": "cargo test"}, "tool_response": "FAILED"});
+                let said = run_hook_finding(Event::PostToolUse, &input.to_string(), &unknown, &find, &|_, _| String::new());
+                assert_eq!(said, None, "{name}: {id}");
+                searched.extend(std::iter::repeat_n(id, searches.into_inner()));
+            }
+        }
+    }
+    searched
+}
+
+/// Every order in which Codex writes a shell call: the third failure of one command is searched for at
+/// its own hook, once, and nothing else is.
+#[test]
+fn three_failures_of_one_command_start_one_search_however_codex_records_them() {
+    let test = "cargo test";
+    let line = |value: Value| Line(value.to_string());
+    let hook = |id: &str| Hook(id.to_string());
+    // Afterwards a command that passes and a read that succeeds.
+    let after = || {
+        let read = json!({"type": "response_item", "payload": {"type": "function_call", "name": "read_page", "call_id": "read", "arguments": "{}"}});
+        vec![Line(call("ls", "ls")), line(finished("ls", "ls", 0)), hook("ls"), Line(output("ls", 0, "src")), line(read), hook("read")]
+    };
+    let mut direct = Vec::new();
+    let mut nested = Vec::new();
+    let mut polled = Vec::new();
+    let mut polled_nested = Vec::new();
+    for n in 1..=3 {
+        let (id, inner) = (format!("c{n}"), format!("exec-{n}"));
+        direct.extend([Line(call(&id, test)), line(finished(&id, test, 1)), Hook(id.clone()), Line(output(&id, 1, "FAILED"))]);
+        nested.extend([Line(cell(&id, test)), line(finished(&inner, test, 1)), Hook(inner.clone()), Line(cell_output(&id, "FAILED"))]);
+        // The command ends during a poll: the hook runs for the call that started it.
+        let wait = format!("w{n}");
+        polled.extend([Line(call(&id, test)), Line(running(&id)), Line(poll(&wait)), line(finished(&id, test, 1)), Hook(id), Line(output(&wait, 1, "FAILED"))]);
+        let (first, second) = (format!("a{n}"), format!("b{n}"));
+        polled_nested.extend([Line(cell(&first, test)), Line(cell_output(&first, "session 7")), Line(cell(&second, "poll")), line(finished(&inner, test, 1)), Hook(inner), Line(cell_output(&second, "FAILED"))]);
+    }
+    // Two failures, then the third ends after the call of a later command was written.
+    let two = |ids: [&str; 2]| ids.map(|id| [Line(call(id, test)), line(finished(id, test, 1)), hook(id), Line(output(id, 1, "FAILED"))]).into_iter().flatten().collect::<Vec<_>>();
+    let mut overlapping = two(["c1", "c2"]);
+    overlapping.extend([Line(call("c3", test)), Line(call("other", "cargo fmt")), line(finished("c3", test, 1)), hook("c3"), Line(output("c3", 1, "FAILED"))]);
+    overlapping.extend([line(finished("other", "cargo fmt", 0)), hook("other"), Line(output("other", 0, ""))]);
+    let mut same_later = two(["c1", "c2"]);
+    same_later.extend([Line(call("c3", test)), Line(call("later", test)), line(finished("c3", test, 1)), hook("c3")]);
+    // All three run at once and all have ended before the first hook reads; the first call ends last.
+    let mut at_once: Vec<Step> = ["c3", "c1", "c2"].map(|id| Line(call(id, test))).into();
+    at_once.extend(["c1", "c2", "c3"].map(|id| line(finished(id, test, 1))));
+    at_once.extend(["c1", "c2", "c3"].map(hook));
+    let mut at_once_nested = vec![Line(cell("all", test))];
+    at_once_nested.extend(["exec-1", "exec-2", "exec-3"].map(|id| line(finished(id, test, 1))));
+    at_once_nested.extend(["exec-3", "exec-1", "exec-2"].map(hook));
+
+    for (name, mut steps, expected) in [
+        ("direct", direct, "c3"),
+        ("nested", nested, "exec-3"),
+        ("polled", polled, "c3"),
+        ("polled in code mode", polled_nested, "exec-3"),
+        ("overlapping another command", overlapping, "c3"),
+        ("overlapping the same command", same_later, "c3"),
+        ("at once", at_once, "c3"),
+        ("at once in code mode", at_once_nested, "exec-3"),
+    ] {
+        steps.extend(after());
+        assert_eq!(searched_at(name, steps), [expected], "{name}");
+    }
+}
+
+/// Without a sound record of the command's own end nothing says that it failed: no search, no word.
+#[test]
+fn a_record_that_is_missing_late_or_not_the_agents_failure_starts_no_search() {
+    let test = "cargo test";
+    let third = |record: Option<Value>, late: bool| {
+        let mut steps = Vec::new();
+        for n in 1..=2 {
+            let (id, inner) = (format!("c{n}"), format!("exec-{n}"));
+            steps.extend([Line(cell(&id, test)), Line(finished(&inner, test, 1).to_string()), Hook(inner), Line(cell_output(&id, "FAILED"))]);
+        }
+        steps.push(Line(cell("c3", test)));
+        let record = record.map(|value| Line(value.to_string()));
+        if late {
+            steps.push(Hook("exec-3".into()));
+            steps.extend(record);
+        } else {
+            steps.extend(record);
+            steps.push(Hook("exec-3".into()));
+        }
+        steps.extend([Line(cell_output("c3", "FAILED")), Line(call("ls", "ls")), Line(finished("ls", "ls", 0).to_string()), Hook("ls".into())]);
+        steps
+    };
+    let sound = || finished("exec-3", test, 1);
+    let with = |key: &str, value: Value| {
+        let mut record = sound();
+        record["payload"]["item"][key] = value;
+        record
+    };
+    assert_eq!(searched_at("sound", third(Some(sound()), false)), ["exec-3"]);
+    assert!(searched_at("missing", third(None, false)).is_empty());
+    assert!(searched_at("late", third(Some(sound()), true)).is_empty());
+    for (key, value) in [
+        ("type", json!("command_execution")),
+        ("id", json!("exec-9")),
+        ("id", json!(3)),
+        ("exit_code", json!("1")),
+        ("exit_code", Value::Null),
+        ("exit_code", json!(0)),
+        ("command", Value::Null),
+        ("command", json!([])),
+        ("command", json!([1, 2])),
+        ("command", json!("cargo test")),
+        // The user's own `!` command, and one that was not allowed to run.
+        ("source", json!("user_shell")),
+        ("status", json!("declined")),
+    ] {
+        let name = format!("{key} {value}");
+        assert!(searched_at(&name, third(Some(with(key, value)), false)).is_empty(), "{name}");
+    }
+}
+
 /// With the time limit on, the user is told that the advisor did not answer, node or no node.
 #[test]
 fn a_search_that_finds_no_node_is_still_reported_with_the_time_limit_on() {

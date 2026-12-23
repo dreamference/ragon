@@ -638,6 +638,46 @@ mod tests {
         assert_eq!(resolve::recall(home.path()), None);
     }
 
+    /// A Stop hook in which the user put a statement of their own around the launcher's call is theirs,
+    /// switched on or off; the launcher's own is still replaced, wherever Windows was installed, and removed.
+    #[test]
+    fn on_windows_a_hook_the_user_added_a_statement_to_stays_as_it_is() {
+        let config = Path::new(r"C:\Ragon Home\config.toml");
+        let exe = Path::new(r"C:\Apps\ragon.exe");
+        let register = |text: &str, on: bool| {
+            let entries = if on { entries() } else { Vec::new() };
+            with_advisor_hooks(text, config, exe, &entries, true, true).unwrap()
+        };
+        let commands = |text: &str| -> Vec<String> {
+            let parsed: toml::Table = text.parse().unwrap();
+            let groups = parsed.get("hooks").and_then(|hooks| hooks.get("Stop")).and_then(toml::Value::as_array).cloned().unwrap_or_default();
+            groups.iter().map(|group| group["hooks"][0]["command"].as_str().unwrap().to_string()).collect()
+        };
+        let genuine = commands(&register("", true)).remove(0);
+        let at = genuine.find(r"\System32").unwrap();
+        let elsewhere = format!(r"D:\WinNT{}", &genuine[at..]);
+        let file = |command: &str| format!("[[hooks.Stop]]\n\n[[hooks.Stop.hooks]]\ntype = \"command\"\ncommand = {}\ntimeout = 5\n", serde_json::json!(command));
+        for theirs in [
+            format!("Write-Output 'advisor audit'; {genuine}"),
+            format!("& {genuine}"),
+            format!(r"D:\tools\log.exe & {genuine}"),
+            format!(" {genuine}"),
+            format!("{genuine}; Write-Output done"),
+            format!(r"C:\my tools{}", &genuine[at..]),
+            format!(r"tools{}", &genuine[at..]),
+        ] {
+            let before = file(&theirs);
+            assert_eq!(commands(&register(&before, false)), [theirs.as_str()], "off");
+            let on = register(&before, true);
+            assert_eq!(commands(&on), [theirs.as_str(), genuine.as_str()], "on");
+            assert_eq!(commands(&register(&on, false)), [theirs.as_str()], "off again");
+        }
+        for ours in [&genuine, &elsewhere] {
+            assert_eq!(commands(&register(&file(ours), true)), [genuine.as_str()]);
+            assert!(commands(&register(&file(ours), false)).is_empty());
+        }
+    }
+
     #[test]
     fn on_windows_the_advisor_hooks_are_encoded_and_replace_the_quoted_ones_in_place() {
         let config = Path::new(r"C:\Ragon Home\config.toml");
