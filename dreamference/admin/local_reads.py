@@ -793,16 +793,11 @@ class AdminLocalReads:
         if not AdminAccounts().owns_primary():
             return cls._refused("Placement rules live on the primary node only.", code="ownership")
         settings = GateSettings()
-        settings.adopt_legacy()
+        settings.set_aside_legacy()
         stored_doc = _read_json_dict(settings.gate_dir / PLACEMENT_RUNTIME_FILE)
         capacities = cls._placement_capacities(stored_doc)
-        raw_rules = stored_doc.get("rules")
         try:
-            # What the gate applies: `placement.json`'s rules, then Admin's over them.
-            rules: Mapping[str, Any] = {
-                **(raw_rules if isinstance(raw_rules, Mapping) else {}),
-                **settings.rules(),
-            }
+            rules: Mapping[str, Any] = settings.applied_rules()
         except ValueError as err:
             return cls._refused(str(err), code="inputs")
         node_ids = list(cls.known_node_ids())
@@ -841,10 +836,12 @@ class AdminLocalReads:
                     "drained": False,
                 }
             )
-        return {
-            "summary": f"{len(nodes_out)} placement rule(s)",
-            "fields": {"nodes": nodes_out, "recent": [], "items": nodes_out},
-        }
+        summary = f"{len(nodes_out)} placement rule(s)"
+        fields: dict[str, Any] = {"nodes": nodes_out, "recent": [], "items": nodes_out}
+        note = settings.set_aside_note(PLACEMENT_RUNTIME_FILE)
+        if note:
+            summary, fields["setAside"] = f"{summary}. {note}", note
+        return {"summary": summary, "fields": fields}
 
     @classmethod
     def choices(cls, list_name: str) -> list[str]:

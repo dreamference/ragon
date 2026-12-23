@@ -30,6 +30,7 @@ from dreamference.config.file_lock import FileLock
 from dreamference.node.node_api_route import NodeApiRoute
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_pairing import NodePairing
+from dreamference.vllm_server.model_gate_placement import MAINTENANCE_FILE, PLACEMENT_FILE
 from dreamference.vllm_server.model_gate_settings import GateSettings
 
 Handler = Callable[[Mapping[str, Any]], dict[str, Any]]
@@ -143,10 +144,20 @@ class AdminClusterIndexActions:
 
     @staticmethod
     def _gate_settings() -> GateSettings:
-        """The settings the gate reads, with an older release's values taken over first."""
+        """The settings the gate reads, with an older release's files set aside first."""
         settings = GateSettings()
-        settings.adopt_legacy()
+        settings.set_aside_legacy()
         return settings
+
+    @staticmethod
+    def _told(settings: GateSettings, name: str, reply: dict[str, Any]) -> dict[str, Any]:
+        """The reply, saying once what an upgrade set aside for this file."""
+        note = settings.set_aside_note(name)
+        if note:
+            reply["summary"] = f"{reply['summary']} {note}"
+            reply["fields"]["setAside"] = note
+            settings.acknowledge_set_aside(name)
+        return reply
 
     @classmethod
     def _pause_marker(cls) -> Path:
@@ -511,11 +522,14 @@ class AdminClusterIndexActions:
             return cls._refused("A node can be reserved for a user or a group, not both.")
         try:
             settings = cls._gate_settings()
-            settings.set_rule(target_node, accepts, res_user, res_group)
-            if not accepts or res_user or res_group:
-                settings.start_placement(NodeIdentity.read() or target_node)
+            settings.set_rule(target_node, accepts, res_user, res_group, NodeIdentity.read())
+            applied = settings.applied_rules().get(target_node, {})
         except (OSError, ValueError) as err:
             return cls._refused(str(err))
+        # Clearing Admin's rule can leave one of `placement.json`: report what the gate applies.
+        accepts = applied.get("accepts", accepts)
+        res_user = applied.get("reservedUser", res_user)
+        res_group = applied.get("reservedGroup", res_group)
         reserved_for = (
             {"kind": "user", "name": res_user}
             if res_user
@@ -523,18 +537,22 @@ class AdminClusterIndexActions:
             if res_group
             else None
         )
-        return {
-            "ok": True,
-            "summary": f"Placement rule updated for {target_node}.",
-            "fields": {
-                "node": target_node,
-                "accepts": accepts,
-                "reservedUser": res_user,
-                "reservedGroup": res_group,
-                "reservedFor": reserved_for,
-                "changed": True,
+        return cls._told(
+            settings,
+            PLACEMENT_FILE,
+            {
+                "ok": True,
+                "summary": f"Placement rule updated for {target_node}.",
+                "fields": {
+                    "node": target_node,
+                    "accepts": accepts,
+                    "reservedUser": res_user,
+                    "reservedGroup": res_group,
+                    "reservedFor": reserved_for,
+                    "changed": True,
+                },
             },
-        }
+        )
 
     @staticmethod
     def _parse_duration_seconds(raw: object) -> int | None:
@@ -567,34 +585,44 @@ class AdminClusterIndexActions:
             "expiresAt": expires_at,
         }
         try:
-            cls._gate_settings().set_maintenance(payload)
+            settings = cls._gate_settings()
+            settings.set_maintenance(payload)
         except OSError as err:
             return cls._refused(f"Maintenance mode was not saved: {err}")
-        return {
-            "ok": True,
-            "summary": f"Maintenance mode enabled: {message}",
-            "fields": {
-                "active": True,
-                "message": message,
-                "countdownSeconds": seconds or None,
-                "expiresAt": expires_at,
-                "changed": True,
+        return cls._told(
+            settings,
+            MAINTENANCE_FILE,
+            {
+                "ok": True,
+                "summary": f"Maintenance mode enabled: {message}",
+                "fields": {
+                    "active": True,
+                    "message": message,
+                    "countdownSeconds": seconds or None,
+                    "expiresAt": expires_at,
+                    "changed": True,
+                },
             },
-        }
+        )
 
     @classmethod
     def maintenance_off(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
         """`maintenance.off`: clears maintenance mode so new sessions can attach again."""
         del inputs
         try:
-            existed = cls._gate_settings().clear_maintenance()
+            settings = cls._gate_settings()
+            existed = settings.clear_maintenance()
         except OSError as err:
             return cls._refused(f"Maintenance mode was not turned off: {err}")
-        return {
-            "ok": True,
-            "summary": "Maintenance mode turned off.",
-            "fields": {"active": False, "changed": existed},
-        }
+        return cls._told(
+            settings,
+            MAINTENANCE_FILE,
+            {
+                "ok": True,
+                "summary": "Maintenance mode turned off.",
+                "fields": {"active": False, "changed": existed},
+            },
+        )
 
     # ---- fleet.run --------------------------------------------------------------------------
 
@@ -816,9 +844,8 @@ class AdminClusterIndexActions:
         )
         user_cap = payload.get("userCap")
         settings = cls._gate_settings()
-        settings.replace(rules, caps, user_cap if type(user_cap) is int and user_cap >= 1 else None)
-        if any(not r["accepts"] or r["reservedUser"] or r["reservedGroup"] for r in rules.values()):
-            settings.start_placement(NodeIdentity.read() or "primary")
+        user_cap = user_cap if type(user_cap) is int and user_cap >= 1 else None
+        settings.replace(rules, caps, user_cap, NodeIdentity.read() or "primary")
 
     @classmethod
     def _apply_accounts(cls, payload: object) -> None:

@@ -288,7 +288,7 @@ class ModelGate:
             bool: Whether the container started.
         """
         GATE_DIR.mkdir(parents=True, exist_ok=True)
-        GateSettings(GATE_DIR).adopt_legacy()
+        GateSettings(GATE_DIR).set_aside_legacy()
         shutil.copyfile(SERVICE_SOURCE, GATE_DIR / SERVICE_COPY)
         for source in (
             ADAPTERS_SOURCE,
