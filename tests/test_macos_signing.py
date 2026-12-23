@@ -585,8 +585,8 @@ def test_the_unsigned_preview_proves_the_assessment_refuses_it() -> None:
 
 
 # A dmg that is a folder, marks kept in files, and a macOS whose `open` starts nothing from an app
-# that carries the mark and is not notarised (NOTARISED=1). PLAIN_STATUS is how the app ends when it
-# runs; OPEN_WORKS=0 is an app that `open` does not start at all.
+# that carries the mark and is not notarised and waits on its dialog. PLAIN_STATUS is how the app ends
+# when it runs; OPEN_WORKS=0 is an app that `open` does not start at all.
 _DOWNLOAD_STUBS = {
     "hdiutil": '[[ "$1" == attach ]] || exit 0\nfor last; do :; done\n'
     'while [[ "$1" != -mountpoint ]]; do shift; done\ncp -R "$last"/. "$2"/\n',
@@ -599,9 +599,10 @@ _DOWNLOAD_STUBS = {
     "codesign": "exit 0\n",
     "spctl": '[[ "${SPCTL:-$NOTARISED}" == 1 ]] && { echo "$5: accepted"; exit 0; }\n'
     'echo "$5: rejected"; exit 3\n',
-    "open": '[[ -e "$STATE/marked" && "$BLOCKS" == 1 && "$NOTARISED" != 1 ]] && exit 0\n'
+    "open": '[[ -e "$STATE/marked" && "$BLOCKS" == 1 && "$NOTARISED" != 1 ]] && exec sleep 90 > /dev/null 2>&1\n'
     '[[ "$OPEN_WORKS" == 1 ]] || exit 0\n'
     'sleep 20 > /dev/null 2>&1 &\necho $! > "$STATE/running"\n',
+    "killall": "exit 0\n",
     # The look for what `open` started is answered from the state, so no other test's process is
     # found or stopped; every other look is the real one.
     "pgrep": '[[ "$2" == Ragon.app/Contents/MacOS/Ragon ]] || exec /usr/bin/pgrep "$@"\n'
