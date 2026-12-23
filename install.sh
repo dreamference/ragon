@@ -1183,7 +1183,9 @@ if [ "$NODE_ROOT" = 1 ] && command -v apt-get >/dev/null 2>&1; then
         say "📦 System updates available: $COUNT package(s), $FW_COUNT firmware update(s)."
         if [ -n "$NVIDIA_UPGRADES" ]; then say "   NVIDIA (DGX, CUDA, driver): $NVIDIA_UPGRADES"; fi
         if [ "$FW_COUNT" -gt 0 ]; then printf '%s\n' "$FIRMWARE" | sed 's/^/   firmware: /'; fi
-        if have_terminal; then
+        if [ -f /dev/stdout ]; then
+            say "   System updates skipped because output goes to a file."
+        elif have_terminal; then
             printf '❓ Install them after Ragon (a reboot is needed afterwards; this script never reboots)? [y/N] '
             answer=""
             if [ -t 0 ]; then read -r answer || true; else read -r answer < /dev/tty || true; fi
@@ -1727,8 +1729,8 @@ if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
         fi
         say ""
         install_door || door=$?
-        # 3: another machine has the name (FRONTDOOR OP20). Ask for another one, if somebody is there.
-        while [ "$door" = 3 ] && [ "$joins" != 1 ] && have_terminal; do
+        # 3: another machine has the name (FRONTDOOR OP20). Ask only when the question can be seen.
+        while [ "$door" = 3 ] && [ "$joins" != 1 ] && [ ! -f /dev/stdout ] && have_terminal; do
             printf '   Another name for this cluster, for example office (Enter if this machine joins the one that has it): '
             name=""
             if [ -t 0 ]; then read -r name || true; else read -r name < /dev/tty || true; fi
