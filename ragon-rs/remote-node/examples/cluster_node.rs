@@ -1,23 +1,32 @@
-//! A node without Python, for tests/test_cluster_certificates.py: `cluster_node <home> <what>`.
+//! A node without Python, for tests/test_cluster_certificates.py and tests/test_node_report.py:
+//! `cluster_node <home> <what>`.
 //!
 //! - `authorize`: pins the primary whose pairing key is on standard input, as `ragon node authorize`;
 //! - `certificate-read`, `certificate-install`: what `ragon node serve-job` answers;
-//! - `port`: the node port on loopback; prints its number, then one line for each connection.
+//! - `port`: the node port on loopback; prints its number, then one line for each connection;
+//! - `doors <model port> <link port> <engine port> <version> <build>`: both ports of the node as
+//!   its service holds them. A caller from 127.0.0.2 stands for another machine.
 
 use std::io::{Read, Write};
-use std::net::TcpListener;
+use std::net::{IpAddr, Ipv4Addr, TcpListener};
 use std::path::Path;
+use std::time::Duration;
 
 use ragon_remote_node::cluster_certificate::{ClusterNode, directory};
 use ragon_remote_node::cluster_port::NodePort;
+use ragon_remote_node::link_report::Identity;
+use ragon_remote_node::node_doors::{NodeDoors, Ports};
 use ragon_remote_node::primary_pin;
+
+const ANOTHER_MACHINE: IpAddr = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2));
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let [home, what] = &args[..] else { panic!("cluster_node <home> <what>") };
+    let [home, what, rest @ ..] = &args[..] else { panic!("cluster_node <home> <what>") };
     let home = Path::new(home);
     let id = std::fs::read_to_string(home.join(".config").join("dreamference").join("node-id")).ok().map(|text| text.trim().to_string());
     match what.as_str() {
+        "doors" => doors(home, id, rest),
         "port" => port(&NodePort::new(&directory(home))),
         "authorize" => {
             let mut key = String::new();
@@ -31,6 +40,24 @@ fn main() {
             let node = ClusterNode::new(home, id);
             std::process::exit(node.serve(operation, &mut std::io::stdin(), &mut std::io::stdout(), &mut std::io::stderr()));
         }
+    }
+}
+
+fn doors(home: &Path, node_id: Option<String>, rest: &[String]) {
+    let [model, link, engine, version, build] = rest else { panic!("doors <model> <link> <engine> <version> <build>") };
+    let number = |text: &String| text.parse().expect("a port");
+    let ports = Ports {
+        address: IpAddr::from([127, 0, 0, 1]),
+        link: number(link),
+        engine: number(engine),
+        own: |peer, _| peer != ANOTHER_MACHINE,
+        ..Ports::of(number(model))
+    };
+    let identity = Identity { node_id, version: version.clone(), build: Some(build.clone()) };
+    let mut doors = NodeDoors::new(home, ports, identity, Box::new(|line| println!("{line}")));
+    loop {
+        doors.follow(true);
+        std::thread::sleep(Duration::from_millis(200));
     }
 }
 
