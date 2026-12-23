@@ -5078,7 +5078,9 @@ class DreamferenceCLIController:
         """Handles stdlib-only `night status --json` without full parser setup."""
         if raw_argv[:2] == [_ARG_NIGHT, _ARG_STATUS] and _ARG_JSON_FLAG in raw_argv[2:]:
             status_parser = argparse.ArgumentParser(prog="ragon-admin night status")
-            status_parser.add_argument(_ARG_JSON_FLAG, action="store_true")
+            status_parser.add_argument(
+                _ARG_JSON_FLAG, action="store_true", help="Emit JSON output"
+            )
             if status_parser.parse_args(raw_argv[2:]).json:
                 import json
 
