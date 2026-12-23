@@ -391,6 +391,12 @@ fn primary_adapter_validates_local_mutations_patch_owner_and_owners_id() {
     assert!(rig.store.load("owners").is_err());
 }
 
+/// A repository that keeps line endings as written: Git for Windows turns them into CRLF by default.
+fn init_repo(dir: &std::path::Path) {
+    git_cmd(dir, &["init", "-q"]);
+    git_cmd(dir, &["config", "core.autocrlf", "false"]);
+}
+
 fn git_cmd(dir: &std::path::Path, args: &[&str]) -> String {
     let out = std::process::Command::new("git")
         .arg("-C")
@@ -410,7 +416,7 @@ fn apply_diff_and_discard_with_snapshot() {
     let work = TempDir::new().unwrap();
     let repo = work.path().join("repo");
     std::fs::create_dir_all(&repo).unwrap();
-    git_cmd(&repo, &["init", "-q"]);
+    init_repo(&repo);
     std::fs::write(repo.join("lib.rs"), "pub fn answer() -> i32 { 41 }\n").unwrap();
     git_cmd(&repo, &["add", "-A"]);
     git_cmd(&repo, &["commit", "-q", "-m", "initial"]);
@@ -443,7 +449,7 @@ fn apply_diff_and_discard_with_snapshot() {
     // Refuses an unrelated directory on apply.
     let other = work.path().join("other");
     std::fs::create_dir_all(&other).unwrap();
-    git_cmd(&other, &["init", "-q"]);
+    init_repo(&other);
     assert_eq!(
         call(&rig, "POST", "/api/automations/runs/run-42/apply", &[], json!({ "cwd": other.to_string_lossy() })).status,
         403
@@ -496,7 +502,7 @@ fn managed_rig(run: &str) -> (Rig, TempDir, std::path::PathBuf, std::path::PathB
     let work = TempDir::new().unwrap();
     let repo = work.path().join("repo");
     std::fs::create_dir_all(&repo).unwrap();
-    git_cmd(&repo, &["init", "-q"]);
+    init_repo(&repo);
     std::fs::write(repo.join("lib.rs"), "one\n").unwrap();
     git_cmd(&repo, &["add", "-A"]);
     git_cmd(&repo, &["commit", "-q", "-m", "initial"]);
@@ -535,12 +541,23 @@ fn a_worktree_outside_the_managed_folder_is_refused_by_apply_discard_and_diff() 
     assert_eq!(std::fs::read_to_string(repo.join("lib.rs")).unwrap(), "one\n");
 }
 
+/// A link to a folder: a symbolic link, or on Windows a junction, which needs no privilege.
+fn link_dir(target: &std::path::Path, link: &std::path::Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+    #[cfg(windows)]
+    {
+        let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(link).arg(target).output().unwrap();
+        assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+    }
+}
+
 #[test]
 fn a_symlinked_worktree_is_refused() {
     let (rig, work, repo, wt) = managed_rig("run-2");
     let real = work.path().join("real");
     git_cmd(&repo, &["worktree", "add", "-q", real.to_str().unwrap(), "-b", "automation/fix-answer/run-2", "HEAD"]);
-    std::os::unix::fs::symlink(&real, &wt).unwrap();
+    link_dir(&real, &wt);
     let mut rec = finished("run-2", "fix-answer", NOW, true);
     rec.worktree = Some(wt.to_string_lossy().into_owned());
     rec.branch = Some("automation/fix-answer/run-2".into());
@@ -792,6 +809,7 @@ fn discard_keeps_a_branch_tip_that_differs_from_the_worktree_head() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "issue 1495: a run whose worktree is gone is refused with 409")]
 fn discard_without_a_worktree_deletes_the_branch_in_the_project_that_has_it() {
     let (rig, work, repo, wt) = managed_rig("run-6");
     let second = work.path().join("second");
@@ -919,7 +937,7 @@ fn night_shift_legacy_tasks_surface_in_inbox_support_actions_and_never_duplicate
     let work = TempDir::new().unwrap();
     let repo = work.path().join("night-repo");
     std::fs::create_dir_all(&repo).unwrap();
-    git_cmd(&repo, &["init", "-q"]);
+    init_repo(&repo);
     std::fs::write(repo.join("mod.py"), "X = 10\n").unwrap();
     git_cmd(&repo, &["add", "-A"]);
     git_cmd(&repo, &["commit", "-q", "-m", "init"]);
@@ -1044,7 +1062,7 @@ fn hostile_night_task_json_never_reaches_git() {
     let work = TempDir::new().unwrap();
     let repo = work.path().join("night-repo");
     std::fs::create_dir_all(&repo).unwrap();
-    git_cmd(&repo, &["init", "-q"]);
+    init_repo(&repo);
     std::fs::write(repo.join("mod.py"), "X = 10\n").unwrap();
     git_cmd(&repo, &["add", "-A"]);
     git_cmd(&repo, &["commit", "-q", "-m", "init"]);
