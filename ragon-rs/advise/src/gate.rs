@@ -31,18 +31,24 @@ pub enum Consult {
     Verdict,
 }
 
-/// The command that just ran fails for the third time since it last passed or was consulted
+/// The command whose hook this is fails for the third time since it last passed or was consulted
 /// about; after a consult, one more failure asks for the second round; after the second, the user is
-/// told. Only the last item is looked at: the hook runs after each tool call.
-pub fn stuck(items: &[Item], state: &State) -> Option<Consult> {
-    let last = items.last()?;
+/// told. `ended` holds the commands that had ended when it did, in that order, itself last: counted that
+/// way, commands that run at the same time each see a different number of failures, and one of them asks.
+pub fn stuck(items: &[Item], ended: &[usize], state: &State) -> Option<Consult> {
+    let own = *ended.last()?;
+    let last = items.get(own)?;
     if !last.failed() {
         return None;
     }
     let key = last.key()?;
     let entry = state.commands.get(&crate::store::slot(&key)).cloned().unwrap_or_default();
+    if own < entry.at {
+        // It was started before the last consult, so it says nothing about the advice.
+        return None;
+    }
     let mut failures = 0;
-    for item in items.iter().skip(entry.at) {
+    for item in ended.iter().filter(|index| **index >= entry.at).filter_map(|index| items.get(*index)) {
         if item.key().as_deref() == Some(key.as_str()) {
             match item.exit_code() {
                 Some(0) => failures = 0,

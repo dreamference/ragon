@@ -1281,7 +1281,7 @@ fn short_context_tight_budget_retains_the_evidence_or_returns_an_error() {
     use ragon_advise::packet::{SHORT_RETRY, SHORT_SYSTEM_PROMPT, short};
     use ragon_advise::rollout::parse;
 
-    let items = parse(&[user("界"), assistant("Read."), call("t", "test"), output("t", 0, "ok")].join("\n"));
+    let items = parse(&[user("界"), assistant("Read."), call("t", "test"), output("t", 0, "ok")].join("\n")).items;
     let empty = short(&items, "").unwrap();
     let question = "q".repeat(4096 - SHORT_SYSTEM_PROMPT.len() - SHORT_RETRY.len() - empty.len());
     let exact = short(&items, &question).unwrap();

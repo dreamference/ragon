@@ -438,7 +438,8 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
         }
         Err(rollout::ReadError::Unavailable) => return None,
     };
-    let items = rollout::parse(&rollout_text);
+    let rollout = rollout::parse(&rollout_text);
+    let items = &rollout.items;
     let mut state = store.load(&session).unwrap_or_else(|| State { head: git_head(&cwd), ..State::default() });
     let initial = state.clone();
 
@@ -453,13 +454,15 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
     }
 
     // Codex runs this hook after every tool. Only the event of the failed command itself is about the
-    // failure: a tool that succeeds after it neither searches for the node nor asks.
-    let own_command = matches!(items.last(), Some(Item::Command { id, .. }) if data["tool_use_id"].as_str() == Some(id.as_str()));
+    // failure: a tool that succeeds after it neither searches for the node nor asks. The command need not
+    // be the newest: the next call may be written before this one ends.
+    let own_command = data["tool_use_id"].as_str().and_then(|id| rollout.command(id));
+    let ended = own_command.and_then(|index| rollout.ended_by(index)).unwrap_or_default();
 
     let captured_diff = std::cell::OnceCell::new();
     let diff = || captured_diff.get_or_init(|| git_diff(&cwd, &state.head));
     let (kind, consult_kind, round, question, event_name) = match event {
-        Event::PostToolUse => match gate::stuck(&items, &state).filter(|_| own_command) {
+        Event::PostToolUse => match gate::stuck(items, ended, &state) {
             Some(Consult::Stuck { key, round, prior }) => {
                 let question = packet::stuck_question(&key, prior.as_deref(), env.short_context);
                 ("stuck", Consult::Stuck { key, round, prior }, round, question, "PostToolUse")
@@ -484,7 +487,7 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
             let current = diff();
             let changed = current.hash != state.diff_hash && !current.text.is_empty();
             let active = data["stop_hook_active"].as_bool().unwrap_or(false);
-            match gate::verdict(&items, &state, active, changed) {
+            match gate::verdict(items, &state, active, changed) {
                 Ok(c) => ("verdict", c, 1, packet::QUESTION_VERDICT.to_string(), "Stop"),
                 Err(reason) => {
                     // A turn that is not reviewed is not logged as a skip: nothing was asked.
@@ -512,8 +515,8 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
     }
     let env = &found;
     let current_diff = diff();
-    let (result, millis) = consult_packet(env, &items, &question, || packet::build(&Inputs {
-        items: &items, ledger: &ledger(&rollout_text, &cwd), diff: &current_diff.text, question: &question, cap_chars: env.cap_chars,
+    let (result, millis) = consult_packet(env, items, &question, || packet::build(&Inputs {
+        items, ledger: &ledger(&rollout_text, &cwd), diff: &current_diff.text, question: &question, cap_chars: env.cap_chars,
     }));
 
     // The consult counts as asked even when it failed: the same gate does not fire again at once.
@@ -527,7 +530,7 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
             failure.notice(env).map(|message| json!({"systemMessage": message}).to_string())
         }
         Ok(mut answer) => {
-            related(&mut answer, &items, &current_diff.text);
+            related(&mut answer, items, &current_diff.text);
             let advice = answer.render();
             store.record_call(&session, kind, round, "answered", millis);
             match consult_kind {
@@ -541,7 +544,7 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
                     Some(context_output(event_name, &framed(&advice)))
                 }
                 Consult::Verdict if answer.verdict == Verdict::Revise && !advice.is_empty() => {
-                    state.blocked_turns.push(rollout::turn_start(&items));
+                    state.blocked_turns.push(rollout::turn_start(items));
                     Some(json!({"decision": "block", "reason": framed(&advice)}).to_string())
                 }
                 _ => {
