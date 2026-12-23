@@ -116,10 +116,17 @@ def _drive(stack, case: str) -> dict:  # noqa: F811
     return seen
 
 
-def test_a_shell_command_runs_on_the_node_and_is_refused_when_airgapped(project, stack) -> None:  # noqa: F811
+def test_a_shell_command_runs_on_the_node_and_is_refused_when_airgapped(
+    project,
+    stack,  # noqa: F811
+    tmp_path,
+) -> None:
     (project / "fixture-713.txt").write_text("the words of fixture 713\n")
-    seen = _drive(stack, "shell")
-    assert "the words of fixture 713" in seen["output"]
+    assert "the words of fixture 713" in _drive(stack, "shell")["output"]
+    # The user takes the network away on their node, as docs/index.md says.
+    env = dict(os.environ, HOME=str(tmp_path / "home"))
+    subprocess.run([RAGON, "airgapped", "default", "on"], env=env, check=True, timeout=60)
+    seen = _drive(stack, "shell-airgapped")
     assert "airgapped is on" in seen["refusal"]
     # The refused command never ran, and the user keeps what they typed.
     assert seen["kept"] == "!touch ran-while-airgapped"

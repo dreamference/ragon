@@ -1,5 +1,5 @@
 // Drives the shipped Work composer in a real browser. Usage: node work_composer_driver.js
-// Env: BASE, USER, PASSWORD, CASE (shell | plan). Signs in, opens the node's one Work thread, types
+// Env: BASE, USER, PASSWORD, CASE (shell | shell-airgapped | plan). Signs in, opens the node's one Work thread, types
 // as a user does, and prints one JSON object with what the page showed.
 const { chromium } = require("playwright");
 const env = process.env;
@@ -53,9 +53,7 @@ const env = process.env;
       const ran = page.locator(".item.command.user-shell", { hasText: "the words of" });
       await ran.waitFor();
       out.output = await ran.innerText();
-      await say("/airgapped default on");
-      await page.getByRole("dialog").waitFor();
-      await page.keyboard.press("Escape");
+    } else if (env.CASE === "shell-airgapped") {
       await say("!touch ran-while-airgapped");
       const refusal = page.locator(".notice", { hasText: "airgapped" }).last();
       await refusal.waitFor();
