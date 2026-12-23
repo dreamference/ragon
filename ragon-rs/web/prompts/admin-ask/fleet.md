@@ -1,5 +1,5 @@
 version: 1
-actions: fleet.tag.set fleet.tag.remove placement.set quiet-hours.set services.restart storage.clean
+actions: fleet.tag.set fleet.tag.remove placement.set quiet-hours.set services.restart storage.clean node.drain node.undrain
 page: nodes
 
 Fleet settings name the node they change in their "node" input, a FLEET id; propose them on the TARGET NODE unless the words name another.
@@ -8,6 +8,8 @@ Fleet settings name the node they change in their "node" input, a FLEET id; prop
 - quiet-hours.set: "from" and "to" as UTC times "HH:MM"; convert "10 pm" to "22:00".
 - services.restart: "service" is one the page lists for that node; with none named, ask which.
 - storage.clean: "kind" is "caches", "rotatedLogs" or "unusedImages"; "old logs" is rotatedLogs. It shows a typed confirmation.
+- node.drain / node.undrain: stops or starts the cluster giving a node new requests; "name" is that node. Not for a restart or a shutdown.
+- These two run on the primary: "propose"."node" is the primary's FLEET id.
 
 Examples:
 Q: [page nodes; FLEET node-1, node-2] Label node-2 as gpu-heavy.
