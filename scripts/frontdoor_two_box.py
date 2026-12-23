@@ -467,6 +467,12 @@ class Suite:
         if any(turn.ended.is_set() for turn in held):
             raise NotAsAskedError("not shown: an answer that takes a seat ended by itself")
 
+    @staticmethod
+    def still_waits(*waiters: Turn) -> None:
+        """Looks right before a seat is freed: the place may have been told as the request ran."""
+        if any(turn.heard.is_set() for turn in waiters):
+            raise NotAsAskedError("a request ran although all seats were taken")
+
     # -- the scenarios -------------------------------------------------------------------------------
 
     def node_dies_before_the_first_token(self) -> None:
@@ -519,6 +525,7 @@ class Suite:
         with self.full() as (held, more):
             waited = self.must_wait(more, held, "all seats were taken")
             self.still_held(held)
+            self.still_waits(more)
             held[0].leave()
             self.until("an answer once a seat is free", more.began.is_set)
         self.proven(waited)
@@ -533,10 +540,12 @@ class Suite:
             self.has_position(second, 2)
             self.has_position(first, 1)
             self.still_held(held)
+            self.still_waits(first, second)
             held[0].leave()
             self.until("an answer once a seat is free", first.began.is_set)
             self.has_position(first, None)
             self.has_position(second, 1)
+            self.still_waits(second)
             first.leave()
             self.until("the second answer once a seat is free", second.began.is_set)
             self.has_position(second, None)
@@ -616,6 +625,11 @@ class Suite:
             link.sock.settimeout(limit)
             link.request(method, path, json.dumps(asked) if method == POST else None, headers)
             return link.getresponse().status
+        except ssl.SSLCertVerificationError as error:
+            # Nothing was asked: an old `direct_ca` says nothing about what the node would answer.
+            raise NotAsAskedError(
+                f"the certificate of a node fails the check against `direct_ca`: {method} {path}"
+            ) from error
         except TimeoutError as error:
             if link.sock is None:
                 return 0

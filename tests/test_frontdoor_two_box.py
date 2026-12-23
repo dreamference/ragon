@@ -12,6 +12,7 @@ import os
 import re
 import shutil
 import socket
+import ssl
 import subprocess
 import sys
 import threading
@@ -365,6 +366,7 @@ class Waiting:
         self.key, self.session = key, object()
         self.began = threading.Event()
         self.began.set()
+        self.heard = getattr(self, "heard", None) or threading.Event()
 
     def leave(self):
         pass
@@ -493,6 +495,105 @@ class Late(Told):
 def test_late_headers_alone_do_not_show_that_a_request_waited(name):
     row = suite.run_scenario(Late(), name)
     assert (row["result"], row.get("issue")) == ("expected-fail", 1112), row
+
+
+class Early(Told):
+    """A door that says a request waits, and lets it run while it says so."""
+
+    def __init__(self, lookup, waiter):
+        super().__init__(*places(1, 2, 1, None, 1, None))
+        self.lookup, self.waiter, self.asked, self.waiters = lookup, waiter, 0, []
+
+    @contextlib.contextmanager
+    def full(self):
+        self.waiters = [Waiting()]
+        yield [Waiting()], self.waiters[0]
+
+    def hold(self, key):
+        self.waiters.append(Waiting(key))
+        return self.waiters[-1]
+
+    def must_wait(self, *_):
+        self.answer_lookup()
+        return True
+
+    def get(self, *_):
+        self.answer_lookup()
+        return super().get()
+
+    def answer_lookup(self):
+        self.asked += 1
+        if self.asked == self.lookup:
+            self.waiters[self.waiter].heard.set()
+
+
+# The lookups of `queue-position`: two of them are the watch of each waiter, so the seventh is the
+# second waiter's position after the first one got a seat.
+@pytest.mark.parametrize(
+    ("name", "lookup", "waiter"),
+    [
+        ("queue-when-all-seats-are-taken", 1, 0),
+        ("queue-position", 1, 0),
+        ("queue-position", 5, 1),
+        ("queue-position", 7, 1),
+    ],
+)
+def test_a_waiter_that_runs_before_a_seat_is_free_is_red(name, lookup, waiter):
+    row = suite.run_scenario(Early(lookup, waiter), name)
+    assert row["result"] == "fail", row
+    assert "a request ran although all seats were taken" in row["detail"], row
+
+
+@pytest.fixture
+def self_signed(tmp_path):
+    def make(name):
+        key, cert = tmp_path / f"{name}.key", tmp_path / f"{name}.pem"
+        command = ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2"]
+        command += ["-subj", "/CN=node", "-addext", "subjectAltName=IP:127.0.0.1"]
+        command += ["-keyout", str(key), "-out", str(cert)]
+        subprocess.run(command, check=True, capture_output=True)
+        return key, cert
+
+    return make
+
+
+@pytest.mark.parametrize(("trusted", "result"), [("node", "expected-fail"), ("old", "fail")])
+def test_a_certificate_that_fails_its_check_is_no_refusal(self_signed, trusted, result):
+    """The node answers clients; with an outdated `direct_ca` the probe never gets that far."""
+
+    class Open(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):
+            self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            self.send_response(200)
+            self.end_headers()
+
+        do_POST = do_GET  # noqa: N815 - the server's name for it
+
+    certificates = {name: self_signed(name) for name in ("node", "old")}
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Open)
+    server.handle_error = lambda *_: None
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    key, cert = certificates["node"]
+    context.load_cert_chain(cert, key)
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    node = {
+        "direct": f"https://127.0.0.1:{server.server_port}",
+        "direct_ca": str(certificates[trusted][1]),
+    }
+    asked = Told()
+    asked.cluster = type("Cluster", (), {"nodes": {"n": node}, "keys": ["k"], "limit_s": 5})
+    asked.takes_requests = lambda _: True
+    try:
+        row = suite.run_scenario(asked, "node-takes-the-primary-only")
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert row["result"] == result, row
+    assert "127.0.0.1" not in row["detail"], row
 
 
 @pytest.mark.parametrize(
