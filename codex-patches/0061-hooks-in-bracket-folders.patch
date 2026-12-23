@@ -1,9 +1,8 @@
 diff --git a/codex-rs/hooks/src/engine/command_runner.rs b/codex-rs/hooks/src/engine/command_runner.rs
 --- a/codex-rs/hooks/src/engine/command_runner.rs
 +++ b/codex-rs/hooks/src/engine/command_runner.rs
-@@ -219,2 +219,5 @@
+@@ -219,2 +219,4 @@
  
-+    // Ragon: Windows PowerShell does not start in a folder with [x] in its name.
 +    let line = crate::RAGON_LINE.get().and_then(|at| at(&runtime.shell.program, command_line, cwd));
 +    let command_line = line.as_deref().unwrap_or(command_line);
      let mut command = build_command(&runtime.shell, command_line, &runtime.environment, env);
