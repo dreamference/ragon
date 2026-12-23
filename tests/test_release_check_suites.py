@@ -191,6 +191,12 @@ def test_main_runs_each_suite_and_its_exit_follows_the_verdicts(
     assert code == 1 and "FAIL (1 failed" in out
 
 
+def test_an_expected_failure_is_not_a_pass(tmp_path: Path, monkeypatch, capsys) -> None:
+    body = "import pytest\n\n@pytest.mark.xfail(reason='known')\ndef test_a():\n    assert False\n"
+    code, out = _suite_run(tmp_path, monkeypatch, body, capsys)
+    assert code == 1 and "FAIL (1 of 1 tests skipped)" in out
+
+
 def test_only_refuses_names_that_are_not_suites(capsys) -> None:
     known = rcs.SUITES[0].name
     assert rcs.main(["--only", known, "typo"]) == 2
