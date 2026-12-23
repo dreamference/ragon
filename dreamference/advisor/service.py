@@ -2,13 +2,19 @@
 
 import subprocess
 from collections.abc import Callable
+from pathlib import Path
+from typing import Final
 
 from dreamference.advisor.env import AdvisorEnv
 from dreamference.advisor.link import LinkMeasure
 from dreamference.advisor.model_hash_error import ModelHashError
-from dreamference.advisor.state import AdvisorState
+from dreamference.advisor.state import PEER_RE, AdvisorState
 from dreamference.advisor.store import ModelStore
 from dreamference.advisor.system import TEXT_TARGET
+
+WINDOWS_DISABLED: Final = "Enable [features] advisor_windows_pair for Windows Advisor Preview."
+_STOP: Final = "stop"
+WITHOUT_ADVICE: Final = "Sessions can continue without advice."
 
 OFF_HINT = "ragon-admin advisor text-only off"
 
@@ -28,12 +34,32 @@ class AdvisorService:
         self.say = say
         self.store = ModelStore(env.root, env.manifest_sha256)
 
-    def setup(self, half: int, peer: str, keep_desktop: bool = False) -> int:
+    def setup(
+        self,
+        half: int,
+        peer: str,
+        keep_desktop: bool = False,
+        *,
+        service_executable: Path | None = None,
+    ) -> int:
         """Measures the link, fetches this half, switches to text-only, loads the engine.
 
+        Args:
+            half: The local model stage.
+            peer: The other stage's node name.
+            keep_desktop: Keep the desktop loaded on Linux.
+            service_executable: The provisioned Windows SCM-aware stage host for a new installation.
+
         Returns:
-            int: 0 on success, 1 when a step failed (nothing was switched before the failing step).
+            0 on success, or 1 when a step failed.
         """
+        state = AdvisorState.read(self.env.root)
+        if self.env.windows:
+            try:
+                self._windows_setup_executable(half, peer, service_executable)
+            except (OSError, ValueError) as error:
+                self.say(f"❌ {error} {WITHOUT_ADVICE}")
+                return 1
         reading = self.env.probe.measure(peer)
         refusal = LinkMeasure.refusal(reading)
         if refusal:
@@ -47,17 +73,75 @@ class AdvisorService:
             return 1
         what = f"fetched {len(fetched)} file(s)" if fetched else "already here, hashes match"
         self.say(f"Model half {half}: {what}.")
-        state = AdvisorState.read(self.env.root)
         state.half, state.peer, state.link = half, peer, link
-        if keep_desktop:
-            self.say("The desktop stays loaded; the Advisor has less memory to work with.")
+        if self.env.windows:
+            if self._start_windows_setup(state, service_executable, half, peer):
+                return 1
         else:
-            self._text_only(state, on=True)
-        self.env.engine.load(self.store.dir, half)
+            if keep_desktop:
+                self.say("The desktop stays loaded; the Advisor has less memory to work with.")
+            else:
+                self._text_only(state, on=True)
+            self.env.engine.load(self.store.dir, half)
         state.installed = True
         state.write(self.env.root)
         self.say(f"✅ Advisor is set up (half {half}, link {link}).")
         self.say(PREVIEW_NOTE)
+        return 0
+
+    def _windows_setup_executable(
+        self, half: int, peer: str, executable: Path | None
+    ) -> Path | None:
+        manager = self.env.windows_service
+        if not self.env.windows_pair_enabled or manager is None:
+            raise ValueError(WINDOWS_DISABLED)
+        if not PEER_RE.fullmatch(peer):
+            raise ValueError("Invalid Advisor peer name.")
+        if manager.exists():
+            if manager.configuration() != (half, peer, self.store.dir.resolve()):
+                raise ValueError(
+                    "Remove the current Advisor stage before changing its half, peer, or model directory."
+                )
+            return None
+        if executable is None:
+            raise ValueError("Supply the provisioned Advisor stage host with --service-executable.")
+        return executable
+
+    def _start_windows_setup(
+        self, state: AdvisorState, executable: Path | None, half: int, peer: str
+    ) -> int:
+        manager = self.env.windows_service
+        assert manager is not None
+        try:
+            # Fetching can take a while. Check the registration again before changing it.
+            install = self._windows_setup_executable(half, peer, executable)
+            if install is not None:
+                manager.install(install, self.store.dir, half, peer)
+            manager.grant_model_access(self.store.dir.resolve())
+            state.installed = True
+            state.write(self.env.root)
+        except (OSError, ValueError) as error:
+            self.say(f"❌ {error} {WITHOUT_ADVICE}")
+            return 1
+        return self.windows_control("start")
+
+    def windows_control(self, operation: str) -> int:
+        """Run a local Windows service action, allowing stop with the preview disabled."""
+        manager = self.env.windows_service
+        if manager is None or (operation != _STOP and not self.env.windows_pair_enabled):
+            self.say(f"{WINDOWS_DISABLED} {WITHOUT_ADVICE}")
+            return 1
+        state = AdvisorState.read(self.env.root)
+        actions = {"start": manager.start, _STOP: manager.stop, "restart": manager.restart}
+        try:
+            if not manager.exists() or (operation != _STOP and not state.installed):
+                self.say(f"Set up the Windows Advisor stage first. {WITHOUT_ADVICE}")
+                return 1
+            actions[operation]()
+        except OSError as error:
+            self.say(f"❌ {error} {WITHOUT_ADVICE}")
+            return 1
+        self.say(f"Windows Advisor stage: {operation} complete.")
         return 0
 
     def _text_only(self, state: AdvisorState, on: bool) -> None:
@@ -90,6 +174,9 @@ class AdvisorService:
 
     def text_only(self, on: bool) -> int:
         """Switches the box to text-only (`on`) or back; records what it changed."""
+        if self.env.windows:
+            self.say("The Advisor text-only setting is available on systemd hosts.")
+            return 1
         state = AdvisorState.read(self.env.root)
         self._text_only(state, on=on)
         state.write(self.env.root)
@@ -98,13 +185,10 @@ class AdvisorService:
     def status(self) -> int:
         """Prints the state. 0 healthy, 1 set up but not answering, 3 not set up."""
         state = AdvisorState.read(self.env.root)
+        if self.env.windows:
+            return self._windows_status(state)
         if not state.installed:
-            self.say(
-                "Advisor (Preview): not set up. Run: ragon-admin advisor setup --half {0,1} --peer NAME"
-            )
-            if self.store.present():
-                self.say("model: present (kept from an earlier setup)")
-            return 3
+            return self._not_set_up()
         healthy = self.env.engine.healthy()
         try:
             text_only: bool | None = self.env.system.default_target() == TEXT_TARGET
@@ -120,11 +204,41 @@ class AdvisorService:
         )
         return 0 if healthy else 1
 
+    def _not_set_up(self) -> int:
+        self.say(
+            "Advisor (Preview): not set up. Run: ragon-admin advisor setup --half {0,1} --peer NAME"
+        )
+        if self.store.present():
+            self.say("model: present (kept from an earlier setup)")
+        return 3
+
+    def _windows_status(self, state: AdvisorState) -> int:
+        manager = self.env.windows_service
+        assert manager is not None
+        try:
+            if not manager.exists():
+                return self._not_set_up()
+            healthy = manager.healthy()
+        except OSError as error:
+            self.say(f"❌ {error} {WITHOUT_ADVICE}")
+            return 1
+        if state.installed:
+            self.say(f"Advisor (Preview): stage {state.half}, peer {state.peer}, link {state.link}")
+        self.say(f"Windows service: {'running' if healthy else 'unavailable'}.")
+        if not healthy:
+            self.say(WITHOUT_ADVICE)
+        return 0 if healthy else 1
+
     def remove(self, purge: bool = False) -> int:
         """Unloads the engine, undoes the switch it made, keeps the model unless `purge`."""
         state = AdvisorState.read(self.env.root)
-        self.env.engine.unload()
-        if state.previous_target:
+        if self.env.windows:
+            manager = self.env.windows_service
+            assert manager is not None
+            manager.uninstall(self.store.dir.resolve())
+        else:
+            self.env.engine.unload()
+        if not self.env.windows and state.previous_target:
             self._text_only(state, on=False)
         state.installed = False
         state.half = None

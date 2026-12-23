@@ -19,6 +19,7 @@ import {
   type Found,
 } from "./node";
 import { diffPathKey, DiffDocuments, DiffSession, nativeDiffsEnabled, OPEN_DIFF_COMMAND, UNDO_TURN_COMMAND } from "./diff";
+import { ApprovalSession, registerApprovals } from "./approvals";
 import { devContainersEnabled, offerInstall, placement } from "./container";
 import { FAILED, PolicyFilter, isRefusal } from "./policy";
 import { startContextSocket, type IpcEditorApi } from "./ipc";
@@ -63,6 +64,13 @@ interface WebviewSurface {
 }
 
 const activeSessions = new Set<vscode.Disposable>();
+const waitingSessions = new Set<ApprovalSession>();
+
+/** Shows the diff title bar's Accept and Decline only while a file change waits for an answer. */
+function approvalsWaiting(): void {
+  void vscode.commands.executeCommand(
+    "setContext", "ragon.approvalPending", [...waitingSessions].some((session) => session.waiting));
+}
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -160,12 +168,23 @@ function attachSurface(
   const diffs = documents && cwd && isEditorRoot()
     ? new DiffSession(cwd, isEditorRoot, (thread) => filter.placeOf(thread), documents)
     : null;
-  if (diffs) documents?.sessions.add(diffs);
+  // The guard for unsaved edits holds also where no native diff can be shown.
+  const approvals = documents
+    ? new ApprovalSession((thread) => filter.placeOf(thread), (answer) => server.send(answer), documents, () => {
+        approvalsWaiting();
+      })
+    : null;
+  if (approvals) waitingSessions.add(approvals);
+  if (diffs) {
+    diffs.approvals = approvals;
+    documents?.sessions.add(diffs);
+  }
   const server = new AppServer(
     {
       message: (payload) => {
         ensureAuthWatch();
         diffs?.receive(payload);
+        approvals?.receive(payload);
         post({ channel: "work://message", payload });
       },
       protocolError: (line) => post({ channel: "work://protocol-error", payload: line }),
@@ -173,9 +192,13 @@ function attachSurface(
         ensureAuthWatch();
         post({ channel: "work://stderr", payload: line });
       },
-      replaced: () => diffs?.reset(),
+      replaced: () => {
+        diffs?.reset();
+        approvals?.reset();
+      },
       exit: (code) => {
         diffs?.reset();
+        approvals?.reset();
         post({ channel: "work://exit", payload: code });
       },
     },
@@ -269,6 +292,13 @@ function attachSurface(
     return started;
   }
 
+  /** One protocol frame of the panel. The first answer to a request wins: nothing waits between check and write. */
+  async function sendFromPanel(message: unknown): Promise<void> {
+    approvals?.checkPanel(message);
+    await server.send(message);
+    approvals?.sentPanel(message);
+  }
+
   async function dispatchMessage(message: unknown): Promise<unknown> {
     if (isAccountMessage(message)) {
       const answer = await gate.handle(message);
@@ -324,7 +354,7 @@ function attachSurface(
           if (!Object.hasOwn(message, "message") || Object.keys(message).some((key) => key !== "type" && key !== "message")) {
             throw new Error("work/send carries only type and message");
           }
-          await server.send(message.message);
+          await sendFromPanel(message.message);
           ensureAuthWatch();
           return null;
         }
@@ -334,7 +364,7 @@ function attachSurface(
         }
       }
     }
-    await server.send(message);
+    await sendFromPanel(message);
     ensureAuthWatch();
     return null;
   }
@@ -375,6 +405,10 @@ function attachSurface(
         documents?.sessions.delete(diffs);
         diffs.reset();
       }
+      if (approvals) {
+        approvals.reset();
+        waitingSessions.delete(approvals);
+      }
       server.stop();
       messageSub?.dispose();
       disposeSub?.dispose();
@@ -394,6 +428,7 @@ export function activate(context: vscode.ExtensionContext, options: ExtensionOpt
     void setContext(true);
     context.subscriptions.push(
       documents,
+      ...registerApprovals(documents),
       vscode.commands.registerCommand(OPEN_DIFF_COMMAND, () => documents.open(documents.sessions)),
       vscode.commands.registerCommand(UNDO_TURN_COMMAND, async () => {
         const choices = [...documents.sessions].flatMap((session) => {

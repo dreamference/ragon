@@ -59,6 +59,62 @@ pub fn load(dir: &Path) -> io::Result<Option<Arc<rustls::ServerConfig>>> {
     Ok(Some(Arc::new(config)))
 }
 
+/// A separate TLS identity for the desktop, selected by its SNI. Other TLS clients
+/// keep the node certificate (or still have no HTTPS service when there is none).
+pub const DESKTOP_TLS_NAME: &str = "ragon-desktop.localhost";
+
+#[derive(Debug)]
+struct DesktopCertificate {
+    desktop: Arc<rustls::sign::CertifiedKey>,
+    node: Option<Arc<dyn rustls::server::ResolvesServerCert>>,
+}
+
+impl rustls::server::ResolvesServerCert for DesktopCertificate {
+    fn resolve(&self, hello: rustls::server::ClientHello<'_>) -> Option<Arc<rustls::sign::CertifiedKey>> {
+        if hello.server_name() == Some(DESKTOP_TLS_NAME) {
+            Some(self.desktop.clone())
+        } else {
+            self.node.as_ref()?.resolve(hello)
+        }
+    }
+}
+
+/// Creates a fresh identity each time web starts. Only the certificate is published
+/// in the user's private server record; its private key stays in this process.
+pub fn with_desktop_identity(
+    node: Option<Arc<rustls::ServerConfig>>,
+) -> io::Result<(Arc<rustls::ServerConfig>, String)> {
+    let invalid = |err: &dyn std::fmt::Display| io::Error::other(err.to_string());
+    let identity = rcgen::generate_simple_self_signed(vec![DESKTOP_TLS_NAME.to_owned()]).map_err(|err| invalid(&err))?;
+    let provider = rustls::crypto::aws_lc_rs::default_provider();
+    let desktop = rustls::sign::CertifiedKey::from_der(
+        vec![identity.cert.der().clone()],
+        rustls::pki_types::PrivatePkcs8KeyDer::from(identity.signing_key.serialize_der()).into(),
+        &provider,
+    ).map_err(|err| invalid(&err))?;
+    let resolver = Arc::new(DesktopCertificate {
+        desktop: Arc::new(desktop),
+        node: node.as_ref().map(|config| config.cert_resolver.clone()),
+    });
+    let config = match node {
+        Some(config) => {
+            let mut config = (*config).clone();
+            config.cert_resolver = resolver;
+            config
+        }
+        None => {
+            let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
+                .with_safe_default_protocol_versions()
+                .map_err(|err| invalid(&err))?
+                .with_no_client_auth()
+                .with_cert_resolver(resolver);
+            config.alpn_protocols = vec![b"http/1.1".to_vec()];
+            config
+        }
+    };
+    Ok((Arc::new(config), identity.cert.pem()))
+}
+
 /// A connection the server reads: plain HTTP or HTTPS.
 pub enum Io {
     Plain(TcpStream),

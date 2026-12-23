@@ -26,6 +26,7 @@ from dreamference.audit import (
 )
 from dreamference.audit.egress_audit import ADMIN_BIN_NAME, IMAGE_PROMPT
 from dreamference.audit.egress_verdict import FAIL, PASS, TRACE_FAILED
+from dreamference.config.ports import WATCHDOG_STATUS_PORT
 
 FIXTURES = os.fspath(Path(__file__).resolve().parent / "fixtures" / "egress")
 ALLOWED = EgressAudit.allowed_ports("http://localhost:8000")
@@ -109,6 +110,17 @@ def test_the_channels_the_patches_closed_fail_the_verdict_by_name():
     )
     # A leak is a failure whether or not the session answered.
     assert EgressAudit.judge(trace, ALLOWED, replied=False).status == FAIL
+
+
+def test_the_watchdog_page_has_one_port_that_no_session_may_reach():
+    page = (Path(__file__).resolve().parents[1] / "ragon-rs/watchdog/src/status.rs").read_text(
+        encoding="utf-8"
+    )
+    assert f"pub const PORT: u16 = {WATCHDOG_STATUS_PORT};" in page
+    for session in ("exec", "app", "web"):
+        assert WATCHDOG_STATUS_PORT not in EgressAudit.allowed_ports(
+            "http://localhost:8000", session
+        )
 
 
 def test_a_real_lookup_and_connect_are_read_from_a_recording():

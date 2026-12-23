@@ -53,6 +53,12 @@ test("SSH switch on resolves concrete aliases and remembers enable and remove", 
     await navigation(page).getByRole("button", { name: "General", exact: true }).click();
     await connections(page);
     await expect(ssh.getByText("No OpenSSH aliases.")).toBeVisible();
+    // A removed host is offered again, and comes back not enabled.
+    await ssh.getByRole("button", { name: "Show fixture-project again", exact: true }).click();
+    await expect(aliases).toHaveText(["fixture-project"]);
+    await expect(row).toContainText("fixture@project.example.invalid · Port 2222");
+    await expect(row.getByRole("button", { name: "Enable", exact: true })).toBeEnabled();
+    expect(readPrefs(home).sshConnections).toEqual({});
     expect(fs.readFileSync(path.join(home, ".ssh", "config"), "utf8")).toBe(sshConfig);
     expect(fs.readFileSync(path.join(home, ".ssh", "config.d", "projects"), "utf8"))
       .toBe("Host fixture-project\n    HostName project.example.invalid\n");

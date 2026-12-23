@@ -35,6 +35,19 @@ export function unseen(tasks: bridge.NightTask[], seen: string | null, read: rea
 /** The attempt counts the Queue form offers (`--best-of`); the launcher takes any count of 1 or more. */
 export const BEST_OF = [1, 2, 3, 4, 5];
 
+/** The page's picture: a clock at ten past ten in colours of its own. */
+function ClockFace() {
+  return (
+    <svg className="clock-face" width={54} height={54} viewBox="0 0 54 54" fill="none" strokeLinecap="round">
+      <circle className="clock-rim" cx="27" cy="27" r="25" />
+      <circle className="clock-dial" cx="27" cy="27" r="19.5" />
+      <path className="clock-marks" d="M27 11v2.5M43 27h-2.5M27 43v-2.5M11 27h2.5" strokeWidth="2" />
+      <path className="clock-hands" d="M19 20.5 27 27l9-6.5" strokeWidth="3" strokeLinejoin="round" />
+      <circle className="clock-pin" cx="27" cy="27" r="2.2" />
+    </svg>
+  );
+}
+
 export function ScheduledView(props: {
   /** `seen`: when everything was last marked read; `onSeen` is Mark all as read (DESKTOP §16 B41). */
   projects: string[]; defaultProject: string | null; seen: string | null; onSeen: (at: string) => void; onClose: () => void; notice: (error: unknown) => void;
@@ -90,6 +103,8 @@ export function ScheduledView(props: {
   const waiting = data?.tasks.filter((entry) => !FINISHED.includes(entry.status)) ?? [];
   const name = (folder: string) => folder.split(/[\\/]/).filter(Boolean).pop() ?? folder;
   const unread = finished.filter((entry) => isUnread(entry, props.seen, props.read ?? [])).length;
+  /** Which of the upcoming tasks the sidebar lists. */
+  const [shownTasks, setShownTasks] = useState<"all" | "queued" | "repeating">("all");
   const openThread = props.onOpenThread ? (threadId: string) => { props.onClose(); props.onOpenThread?.(threadId); } : undefined;
 
   const create = () => {
@@ -193,21 +208,29 @@ export function ScheduledView(props: {
     ...(repeating ?? []).map((entry) => ({ id: entry.id, task: entry.task, line: `${name(entry.repo)} · ${cadenceWords(entry)}`, repeats: true })),
   ];
 
+  const listed = upcoming.filter((entry) => shownTasks === "all" || entry.repeats === (shownTasks === "repeating"));
+
   return (
     <>
       <PageSide host={props.sidebar} title="Scheduled">
         <button className="nav-row" onClick={() => compose()}><Icon name="plus" />New task</button>
-        <h3 className="section-label">Upcoming</h3>
-        {data !== null && upcoming.length === 0 ? <p className="empty no-projects">Nothing is queued</p> : null}
-        {upcoming.map((entry) => (
+        <div className="page-side-head">
+          <h3 className="section-label">Upcoming</h3>
+          <select aria-label="Filter upcoming tasks" value={shownTasks} onChange={(event) => setShownTasks(event.target.value as typeof shownTasks)}>
+            <option value="all">All</option>
+            <option value="queued">Queued</option>
+            <option value="repeating">Repeating</option>
+          </select>
+        </div>
+        {data !== null && repeating !== null && listed.length === 0 ? <p className="empty no-projects">{upcoming.length === 0 ? "Nothing is queued" : "No task of this kind"}</p> : null}
+        {listed.map((entry) => (
           <PageSideEntry key={`${entry.repeats}-${entry.id}`} icon={entry.repeats ? "refresh" : "clock"} name={entry.task.split("\n")[0]} line={entry.line}
             onClick={() => document.getElementById(`night-row-${entry.id}`)?.scrollIntoView({ block: "center" })} />
         ))}
       </PageSide>
       <section className="page scheduled-page" aria-label="Scheduled">
-        <button className="icon page-close" aria-label="Close" onClick={props.onClose}><Icon name="x" size={16} /></button>
         <div className="page-hero">
-          <span className="page-hero-icon" aria-hidden="true"><Icon name="clock" size={36} /></span>
+          <span className="page-hero-icon" aria-hidden="true"><ClockFace /></span>
           <h2>Schedule a task</h2>
           <p title="Each task has its own worktree and branch; nothing is merged or pushed.">Night Shift works through your tasks at night.</p>
           <div className="page-hero-actions">
@@ -220,7 +243,7 @@ export function ScheduledView(props: {
         <div className="template-grid" role="list" aria-label="Templates">
           {NIGHT_TEMPLATES.map((entry) => (
             <button key={entry.id} role="listitem" className="template-card" onClick={() => compose(entry)}>
-              <span className="template-icon" aria-hidden="true"><Icon name={entry.icon} size={36} /></span>
+              <span className={`template-icon template-${entry.icon}`} aria-hidden="true"><Icon name={entry.icon} size={36} /></span>
               <span className="template-title">{entry.title}</span>
               <span className="template-text">{entry.description}</span>
             </button>

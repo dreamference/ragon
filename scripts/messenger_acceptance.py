@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """The live acceptance of one messenger adapter (spec DREAMFERENCE_RAGON_MESSENGERS_KAKAO_WECHAT §11.2).
 
-    scripts/messenger_acceptance.py --kakao|--wechat [--out DIR] [--ragon PATH]
-    scripts/messenger_acceptance.py --kakao|--wechat --stand-in
+    scripts/messenger_acceptance.py --kakao|--wechat|--wecom [--out DIR] [--ragon PATH]
+    scripts/messenger_acceptance.py --kakao|--wechat|--wecom --stand-in
 
 A tester runs it on a node with the phone in hand. It prints each step before it runs, so a run
 needs no one else: send "ping" and read "pong"; make the agent ask for one approval and approve it;
@@ -54,6 +54,12 @@ ADAPTERS: dict[str, dict[str, str]] = {
         "approve": 'reply "YES" (or the code shown)',
         "decline": 'reply "NO" (or "NO" and the code shown)',
         "test": "wechat_ilink",
+    },
+    "wecom": {
+        "name": "WeCom",
+        "approve": 'reply "YES" (or the code shown)',
+        "decline": 'reply "NO" (or "NO" and the code shown)',
+        "test": "wecom",
     },
 }
 
@@ -140,7 +146,7 @@ def steps_for(adapter: str) -> list[Step]:
     facts = ADAPTERS[adapter]
     name = facts["name"]
     # Kakao removes a closed approval. The phone receives the turn's own output,
-    # in the chat's language. WeChat also forwards the terminal outcome.
+    # in the chat's language. WeChat and WeCom also forward the terminal outcome.
     kakao = adapter == "kakao"
     return [
         Step(

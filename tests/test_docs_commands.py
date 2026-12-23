@@ -5,13 +5,23 @@ import re
 from pathlib import Path
 from typing import Final
 
+import pytest
+
 from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
+from dreamference.node.node_settings import NODE_PAIRING_V2, NodeSettings
 from dreamference.vllm_server.model_gate_compat import SANITIZED_PATHS
 
 ROOT: Final[Path] = Path(__file__).resolve().parent.parent
 COMMAND: Final[re.Pattern[str]] = re.compile(
     r"(?<!unrelated to `)ragon-admin ([a-z][a-z0-9-]*)(?: ([a-z][a-z0-9-]*))?(?![\w./-])"
 )
+
+
+@pytest.fixture(autouse=True)
+def _pairing_by_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The docs also describe the commands that exist only with this switch on."""
+    features = {**NodeSettings.features(), NODE_PAIRING_V2: True}
+    monkeypatch.setattr(NodeSettings, "features", lambda: features)
 
 
 def _choices(parser: argparse.ArgumentParser) -> dict[str, argparse.ArgumentParser] | None:

@@ -295,8 +295,9 @@ jobs:
         run: |
           work="/private/tmp/ragon-node-jobs-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           rm -rf "$work" && mkdir -p "$work"
-          # The supervisor and the crate it takes by path (../node-package).
-          cp -R ragon-rs/supervisor ragon-rs/node-package "$work/"
+          # The supervisor, the crates it takes by path (../node-package, ../log) and the tables
+          # ../log reads at build time (../vectors).
+          cp -R ragon-rs/supervisor ragon-rs/node-package ragon-rs/log ragon-rs/vectors "$work/"
           code=0
           (cd "$work/supervisor" && CARGO_TARGET_DIR="$work/target" cargo test --release) || code=$?
           rm -rf "$work"

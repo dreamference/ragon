@@ -1,6 +1,8 @@
 import json
+import os
 import subprocess
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from pathlib import Path
@@ -1069,15 +1071,62 @@ def test_primary_cli_refreshes_expired_access_for_list_and_approve(
     assert sum("event=node_pairing_approved " in line for line in audit) == 1
 
 
-def test_primary_cli_does_not_refresh_while_auth_is_locked(service, pairing_cli, tmp_path):
+def test_primary_cli_names_the_lock_that_another_process_keeps(
+    service, pairing_cli, tmp_path, monkeypatch, capsys
+):
+    from dreamference.node import node_pairing_admin
+
+    monkeypatch.setattr(node_pairing_admin, "LOCK_WAIT_S", 0.2)
+    use_session, run, calls = pairing_cli
+    use_session(*_expired_session(service, "cli-admin", admin=True))
+    auth_file = tmp_path / "ragon-home" / "auth.json"
+    before = auth_file.read_bytes()
+    lock = auth_file.with_suffix(".json.lock")
+    lock.touch()
+
+    assert run() == 1
+    refused = capsys.readouterr().err
+    assert str(lock) in refused
+    assert "admin session" not in refused
+    assert lock.is_file()
+    assert auth_file.read_bytes() == before
+    assert calls == [("GET", PAIRING_REQUESTS_PATH, None)]
+
+
+def test_primary_cli_clears_the_lock_of_a_crashed_process(service, pairing_cli, tmp_path, capsys):
     use_session, run, calls = pairing_cli
     use_session(*_expired_session(service, "cli-admin", admin=True))
     lock = tmp_path / "ragon-home" / "auth.json.lock"
     lock.touch()
+    crashed = time.time() - 31
+    os.utime(lock, (crashed, crashed))
 
-    assert run() == 1
-    assert lock.is_file()
-    assert calls == [("GET", PAIRING_REQUESTS_PATH, None)]
+    assert run() == 0
+    assert "No pending node pairing requests." in capsys.readouterr().out
+    assert not lock.exists()
+    assert len(calls) == 3
+
+
+def test_primary_cli_waits_and_uses_the_token_that_another_process_renewed(
+    service, pairing_cli, tmp_path, monkeypatch, capsys
+):
+    from dreamference.node import node_pairing_admin
+
+    use_session, run, calls = pairing_cli
+    current = _signin(service, "cli-admin")
+    use_session(*_expired_session(service, "cli-earlier", admin=True))
+    lock = tmp_path / "ragon-home" / "auth.json.lock"
+    lock.touch()
+
+    def renewed_meanwhile(_seconds):
+        use_session(current)
+        lock.unlink()
+
+    monkeypatch.setattr(node_pairing_admin.time, "sleep", renewed_meanwhile)
+    assert run() == 0
+    assert "No pending node pairing requests." in capsys.readouterr().out
+    assert calls == [("GET", PAIRING_REQUESTS_PATH, None)] * 2
+    assert not lock.exists()
 
 
 @pytest.mark.parametrize("admin", [True, False], ids=["revoked-admin", "live-non-admin"])

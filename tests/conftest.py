@@ -2139,6 +2139,49 @@ def _installed_binary(program) -> str:
 MODEL_SERVER_PORTS: tuple = (8000, 18000)
 
 
+# The sign-in tests against the real accounts service (tests/test_web_signin_real.py) must also reach
+# the node from an address that is not loopback: the web server limits wrong passwords there and
+# never on loopback. A test marked `own_lan_address` may connect to the one port of a server it
+# started, at an address of this machine's own interfaces; no such packet leaves the machine.
+OWN_LAN_ADDRESS_MARK: str = "own_lan_address"
+
+_OWN_LAN_ENDPOINTS: set[tuple[str, int]] = set()
+
+
+def own_lan_address() -> str | None:
+    """An IPv4 address of this machine that is not loopback, read from its interfaces (Linux)."""
+    import socket
+
+    try:
+        import fcntl
+    except ImportError:
+        return None
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        for _, name in socket.if_nameindex():
+            try:
+                answer = fcntl.ioctl(probe, 0x8915, name.encode().ljust(256, b"\0"))  # SIOCGIFADDR
+            except OSError:
+                continue  # an interface without an IPv4 address
+            found = socket.inet_ntoa(answer[20:24])
+            if not ipaddress.ip_address(found).is_loopback:
+                return found
+    return None
+
+
+@contextlib.contextmanager
+def reach_own_lan_address(request, port: int) -> Iterator[None]:
+    """Let this marked test connect to its own server's port at `own_lan_address()`."""
+    assert request.node.get_closest_marker(OWN_LAN_ADDRESS_MARK), "mark the test own_lan_address"
+    assert port not in MODEL_SERVER_PORTS
+    host = own_lan_address()
+    assert host, "this machine has no address besides loopback"
+    _OWN_LAN_ENDPOINTS.add((host, port))
+    try:
+        yield
+    finally:
+        _OWN_LAN_ENDPOINTS.discard((host, port))
+
+
 @pytest.fixture(autouse=True)
 def _no_release_download(monkeypatch):
     def refused(cls, *args, **kwargs):
@@ -2150,6 +2193,19 @@ def _no_release_download(monkeypatch):
     monkeypatch.setattr(ReleaseAssetDownloader, "ensure", classmethod(lambda cls, model_key: True))
     monkeypatch.setattr(ReleaseAssetDownloader, "download", classmethod(refused))
     monkeypatch.setattr(ReleaseAssetDownloader, "_fetch", classmethod(refused))
+
+
+def _registered_endpoint(request, ip, port) -> bool:
+    """A server the marked test itself started: the throwaway overlay's, or one at this machine's address."""
+    if (str(ip), port) in _OWN_LAN_ENDPOINTS:
+        return True
+    lease = _active_overlay_lease(request)
+    return (
+        lease is not None
+        and _overlay_live_enabled(request)
+        and ip == ipaddress.ip_address(lease.management_endpoint[0])
+        and port == lease.management_endpoint[1]
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -2176,14 +2232,8 @@ def _no_model_server(monkeypatch, request):
                 ip = ipaddress.ip_address(address[0].split("%")[0])
             except ValueError:
                 return  # a name: socket.connect gets resolved addresses, so this is not a connect
-            lease = _active_overlay_lease(request)
-            if (
-                lease is not None
-                and _overlay_live_enabled(request)
-                and ip == ipaddress.ip_address(lease.management_endpoint[0])
-                and port == lease.management_endpoint[1]
-            ):
-                return  # the active throwaway overlay's registered management endpoint
+            if _registered_endpoint(request, ip, port):
+                return
             if not (ip.is_loopback or ip.is_unspecified):
                 raise AssertionError(
                     f"a test tried to connect to {address!r}, off this machine; "

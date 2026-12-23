@@ -130,6 +130,7 @@ export class SshConnections {
       if (!source) return [];
       const chosen = (alias: string): unknown => (Object.hasOwn(choices, alias) ? choices[alias] : undefined);
       const aliases = source.aliases.filter((alias) => chosen(alias) !== "removed");
+      const removed = source.aliases.filter((alias) => chosen(alias) === "removed");
       const connections: SshConnection[] = [];
       for (let start = 0; start < aliases.length; start += 8) {
         connections.push(...await Promise.all(aliases.slice(start, start + 8).map(async (alias) => ({
@@ -138,17 +139,20 @@ export class SshConnections {
           endpoint: await resolve(source.root, alias),
         }))));
       }
-      return connections;
+      // Named only, so Settings can offer them again: OpenSSH is not asked about a removed host.
+      return [...connections, ...removed.map((alias) => ({ alias, enabled: false, removed: true as const, endpoint: null }))];
     } finally {
       await rm(folder, { recursive: true, force: true });
     }
   }
 
-  update(alias: string, choice: "enabled" | "removed"): void {
-    if (typeof alias !== "string" || !ALIAS.test(alias) || !["enabled", "removed"].includes(choice)) {
+  /** Enables a host, takes it off the list, or (`listed`) puts a removed one back, not enabled. */
+  update(alias: string, choice: "enabled" | "removed" | "listed"): void {
+    if (typeof alias !== "string" || !ALIAS.test(alias) || !["enabled", "removed", "listed"].includes(choice)) {
       throw new Error("Invalid SSH connection choice.");
     }
     const choices = this.prefs.read().sshConnections as Record<string, unknown>;
-    this.prefs.write({ sshConnections: { ...choices, [alias]: choice } });
+    const { [alias]: _, ...others } = choices;
+    this.prefs.write({ sshConnections: choice === "listed" ? others : { ...choices, [alias]: choice } });
   }
 }

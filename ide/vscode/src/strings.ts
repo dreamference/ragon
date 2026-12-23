@@ -48,6 +48,15 @@ export const NATIVE_STRINGS = {
   nativeUndoEditor: "could not open the file in an editor",
   nativeUndoDirty: "editor has unsaved changes",
   nativeUndoAutoSave: "Auto Save is on",
+  approvalDirty: (file: string) => `Save or revert ${file} first`,
+  approvalGone: "This diff has no change waiting for an answer, or the change is no longer as shown. Answer in the Ragon panel.",
+  approvalWhole: "Accept the whole request?",
+  approvalAccept: "Accept",
+  approvalAlso: (files: string[]) => `It also changes files this diff does not show: ${files.join(", ")}`,
+  approvalGrant: (folder: string) => `It also allows writing in ${folder} for the rest of the session.`,
+  dirtyLanded: (files: string[]) => `Ragon changed ${files.join(", ")} on disk. Your unsaved edits are still in the editor; saving them replaces that change.`,
+  dirtyCompare: "Compare",
+  dirtyCompareTitle: (file: string) => `${file} (on disk ↔ your unsaved edits)`,
 } as const;
 
 
