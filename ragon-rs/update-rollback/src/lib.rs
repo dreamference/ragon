@@ -7,8 +7,8 @@
 //! [`Host`].
 //!
 //! The launcher reads the record: `ragon update --rollback` answers from it, and `ragon update` asks
-//! [`before_update`] first. [`Engine::adopt`] creates the first record, and no installed program calls it
-//! yet. Without a record an update works as it did before and a rollback is refused.
+//! [`before_update`] first. [`Engine::adopt`] creates the first record; only the set-up command
+//! ([`set_up`]) calls it. Without a record an update works as it did before and a rollback is refused.
 
 mod adopt;
 pub mod cli;
@@ -19,7 +19,7 @@ mod outside;
 mod platform;
 mod record;
 
-pub use adopt::Adopt;
+pub use adopt::{Adopt, set_up};
 pub use engine::{Engine, NOT_SET_UP, OFF, Outcome, Plan, Update, WATCHDOG_WINDOW_S};
 pub use files::{Change, Launch, Manifest, Model, atomic_write, build};
 pub use outside::{UpdateLock, before_update};
@@ -100,6 +100,10 @@ pub trait Host {
     /// Every service starts through its guarded entry, boot recovery is enabled, and no container
     /// restarts on its own (§7). An error refuses before the first hold.
     fn guards(&self) -> Result<()>;
+    /// Everything that [`Engine::adopt`] and its undo need is there, and this user may use it. Asked
+    /// before the first write: a set-up that cannot be undone would leave its record behind, and a
+    /// record stops every update.
+    fn can_set_up(&self) -> Result<()>;
     /// Make every service start through its guarded entry, enable the boot job and give the containers
     /// in scope the restart policy `no`; or, with `on` false, put back what was there. Repeatable.
     fn guard_starts(&mut self, on: bool) -> Result<()>;
