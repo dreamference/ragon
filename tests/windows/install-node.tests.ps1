@@ -153,7 +153,10 @@ function Test-SshConsent {
                 @{ Name = "a line added inside the block"; From = $NodeSshdEnd; To = "    AllowUsers admin`r`n$NodeSshdEnd" },
                 @{ Name = "a value changed inside the block"; From = "PermitTTY no"; To = "PermitTTY yes" },
                 @{ Name = "a block whose end marker is gone"; From = $NodeSshdEnd; To = "# mine now" },
-                @{ Name = "a block whose begin marker is gone"; From = $NodeSshdBegin; To = "# mine now" })) {
+                @{ Name = "a block whose begin marker is gone"; From = $NodeSshdBegin; To = "# mine now" },
+                @{ Name = "a block with text behind its begin marker"; From = $NodeSshdBegin; To = "$NodeSshdBegin mine now" },
+                @{ Name = "a block with text behind its end marker"; From = $NodeSshdEnd; To = "$NodeSshdEnd mine now" },
+                @{ Name = "a block turned into the installer's other text"; From = "    DisableForwarding yes`r`n"; To = "" })) {
             [IO.File]::WriteAllText($Config, $Original)
             $State.Status = "Stopped"
             $State.Startup = "Manual"
@@ -179,6 +182,21 @@ function Test-SshConsent {
         Remove-NodeSshConsent $Record $Control
         Check "undo removes the unchanged block and keeps the edits around it" ([IO.File]::ReadAllText($Config)) "# before`n$Original# after`n"
         Check "and reports no conflict" ($Events -join ",") "console,read,restart"
+
+        # The receipt names the one block that was installed. Cut short before that, it names both
+        # texts, and undo leaves the block rather than guess.
+        $Prior = Get-NodeSshConsent $Enabled $Config $Sshd $Control
+        Invoke-NodeSshConsent $Prior $Config $Sshd $Record $Control $false
+        $Receipt = Get-Content -LiteralPath $Record -Raw | ConvertFrom-Json
+        Check "the receipt names the installed block alone" "$(@($Receipt.Blocks).Count) $([IO.File]::ReadAllText($Config).Contains(@($Receipt.Blocks)[0]))" "1 True"
+        $Receipt.Blocks = @((Get-NodeSshdBlockText $NodeJobAccount $true), (Get-NodeSshdBlockText $NodeJobAccount $false))
+        [IO.File]::WriteAllText($Record, ($Receipt | ConvertTo-Json -Compress))
+        $Live = [IO.File]::ReadAllText($Config)
+        $Events.Clear()
+        Remove-NodeSshConsent $Record $Control
+        Check "undo with an unclear receipt keeps the block" ([IO.File]::ReadAllText($Config)) $Live
+        Check "and says what to remove" (@($Events | Where-Object { $_ -like "tell *$Config*cut short*$NodeSshdBegin*$NodeSshdEnd*" }).Count) 1
+        Check "and restarts nothing" "$($Events -contains 'restart') $(Test-Path $Record)" "False False"
 
         # A file without a line end at its end is the same bytes again.
         [IO.File]::WriteAllText($Config, "Port 22")
