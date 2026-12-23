@@ -17,6 +17,9 @@ pub const MOVED_FILE: &str = "moved";
 /// `ended` asks here how the next export reads the air gap, and a waiting `run` answers beside it.
 pub const ASKED_FILE: &str = "air-gap-asked";
 pub const ANSWER_FILE: &str = "air-gap-answer.json";
+/// Why the air gap was refused as not confirmed. While it is there nothing is exported, also not after a
+/// restart; the next export's own "on" or the admin's "off" removes it.
+pub const NOT_CONFIRMED_FILE: &str = "air-gap-not-confirmed";
 /// Locked by the process that may connect, for as long as it may. The system lets go when it ends.
 const RUNNING_FILE: &str = "running.lock";
 
@@ -32,6 +35,15 @@ pub fn running(dir: &Path) -> io::Result<std::fs::File> {
 /// Whether an export that may connect runs now.
 pub fn is_running(dir: &Path) -> bool {
     dir.join(RUNNING_FILE).exists() && running(dir).is_ok_and(|lock| lock.try_lock().is_err())
+}
+
+/// What [`NOT_CONFIRMED_FILE`] says, if it is there.
+pub fn not_confirmed(dir: &Path) -> Option<String> {
+    match fs::read_to_string(dir.join(NOT_CONFIRMED_FILE)) {
+        Ok(why) => Some(why),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(_) => Some("the note about it cannot be read".into()),
+    }
 }
 
 const MAX_BYTES: u64 = 256 * 1024;
