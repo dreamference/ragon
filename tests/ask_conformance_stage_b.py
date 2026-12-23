@@ -10,7 +10,6 @@ undone by the node reset command or by the next row's `stage`.
 from __future__ import annotations
 
 import contextlib
-import json
 from pathlib import Path
 from typing import Any
 
@@ -20,7 +19,6 @@ from dreamference.accounts.accounts_error import AccountsError
 from dreamference.accounts.accounts_store import AccountsStore
 from dreamference.admin.accounts import AdminAccounts
 from dreamference.admin.backups import AdminBackups
-from dreamference.admin.runner import ADMIN_STATE_REL, BACKUP_STATUS_FILE
 
 # The selected row: the seed made the group and the removed account, and the driver focuses the
 # row's control on the page (`ask_conformance.STEPS`), so the box is told which row is meant.
@@ -118,8 +116,7 @@ def model_fault(case: dict[str, Any]) -> str | None:
 def _backup(home: Path, text: list[str]) -> None:
     """The last backup failed with `text`, or no staged one is left.
 
-    `backup.status` gets it from the node's backup code; the dashboard reads its own status file
-    (`AdminRunner._read_backup_summary`), which nothing on a fresh node writes.
+    `backup.status` and the dashboard both read it from the node's backup code.
     """
     backups = AdminBackups(home)
     state = backups._state()
@@ -127,16 +124,8 @@ def _backup(home: Path, text: list[str]) -> None:
     if isinstance(last, dict) and last.get("staged") == PREFIX:
         del state["last"]
         backups._save_state(state)
-    summary = home / ADMIN_STATE_REL / BACKUP_STATUS_FILE
-    with contextlib.suppress(OSError, ValueError):
-        if json.loads(summary.read_text(encoding="utf-8")).get("staged") == PREFIX:
-            summary.unlink()
     if text:
         backups._record(False, "; ".join(text), staged=PREFIX)
-        when = backups._state()["last"]["at"]
-        dashboard = {"state": "failed", "when": when, "detail": "; ".join(text), "staged": PREFIX}
-        summary.parent.mkdir(parents=True, exist_ok=True)
-        summary.write_text(json.dumps(dashboard), encoding="utf-8")
 
 
 def _member(home: Path, values: dict[str, Any], text: str) -> dict[str, str]:
