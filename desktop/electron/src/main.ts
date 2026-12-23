@@ -23,7 +23,8 @@ import { CHANNEL_CHUNK_ACK, CHANNEL_FOR_VIEW, CHANNEL_FROM_VIEW, FAILED, Reassem
 import { advise, advisorStatus } from "./advisor";
 import { airgapped, airgappedLevel, countsAsOn, setDefault } from "./airgapped";
 import { serve } from "./app-protocol";
-import { auditPreview, type WorkTarget } from "./args";
+import { auditPreview, linkTarget, type WorkTarget } from "./args";
+import { AutomationReports } from "./automation-reports";
 import {
   AUDIT_INSTALL_OBSERVERS_SCRIPT,
   AUDIT_READ_SNAPSHOT_SCRIPT,
@@ -44,7 +45,7 @@ import * as handoff from "./handoff";
 import * as prs from "./prs";
 import { changedLines } from "./repolines";
 import { runRagon } from "./account";
-import { automationsRequest, closeLocalWebSession, localWebSession } from "./automations";
+import { automationsRequest, closeLocalWebSession, localWebSession, scheduledViewEnabled } from "./automations";
 import { boardFile, readBoards } from "./board";
 import { Prefs } from "./prefs";
 import { McpSignin, MCP_SIGNIN_BLOCKED } from "./mcp-signin";
@@ -585,6 +586,17 @@ export async function main(options: MainOptions): Promise<void> {
   installTray(path.join(__dirname, "..", "..", "icons"), { ...actions, quickQuestion: toggleQuick });
   syncNight();
   setInterval(syncNight, 120_000).unref();
+  if (options.audit === null) {
+    const reports = new AutomationReports({
+      enabled: () => scheduledViewEnabled(codexHome()),
+      read: async (route) => {
+        const home = codexHome();
+        return home ? automationsRequest(home, app.getPath("home"), "GET", route, undefined, renewSignIn) : {};
+      },
+      show: (report) => notify(windows(), { title: report.title, body: report.body, always: true }, () => showView("work", linkTarget(`ragon://automations/${report.run_id}`))),
+    });
+    setInterval(() => void reports.look(), 30_000).unref();
+  }
 
   // The one channel from the page.
   const fromView = new Reassembler();
@@ -941,7 +953,7 @@ export function createMessageHandler({
       case "work/start": {
         const started = server.start();
         syncHost?.start();
-        return started;
+        return started.started ? started : { ...started, approve_for_me: await server.approvalReviewStatus() };
       }
       case "remote-sessions":
         return isControllerAction(message) ? remoteSessions.handle(own.webContents.id, message) : server.remoteSessions(message);

@@ -17,6 +17,8 @@ import {
   patchTomlPreservingFormat,
   setStoreLockOptionsForTests,
   validateRrule,
+  scheduledViewEnabled,
+  WEB_NEEDED,
 } from "./automations";
 import { MONITOR_PATH, maxMonitorBytes, monitorChip } from "./monitor";
 
@@ -198,6 +200,121 @@ describe("desktop automations bridge", () => {
     } finally {
       closeLocalWebSession();
       await new Promise<void>((resolve) => server.close(() => resolve()));
+      cleanup();
+    }
+  });
+
+  /** A `ragon web` the app can sign in to; `answer` serves everything after the sign-in. */
+  async function signedInWeb(codexHome: string, answer: (req: http.IncomingMessage, body: string) => { status: number; body: unknown } | null) {
+    const webDir = privateWebDir(codexHome);
+    fs.writeFileSync(path.join(webDir, "token"), "owner-token\n");
+    const seen: string[] = [];
+    const server = https.createServer(identity, (req, res) => {
+      if (req.url?.startsWith("/login")) {
+        res.writeHead(200, { "Set-Cookie": "ragon_app_session=t; HttpOnly" });
+        return void res.write("{}\n");
+      }
+      let body = "";
+      req.on("data", (chunk) => (body += chunk));
+      req.on("end", () => {
+        seen.push(`${req.method} ${req.url} ${body}`.trim());
+        const reply = answer(req, body);
+        if (!reply) return void req.socket.destroy();
+        res.writeHead(reply.status, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(reply.body));
+      });
+    });
+    await listen(server, webDir, identity.cert);
+    const close = async () => {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    };
+    return { seen, close };
+  }
+  const RUN_ROUTES: Array<[string, string]> = [
+    ["GET", "/api/automations/runs"],
+    ["GET", "/api/automations/runs?archived=false"],
+    ["GET", "/api/automations/reports?after=17&desktop=1"],
+    ["GET", "/api/automations/runs/run-1/diff"],
+    ["POST", "/api/automations/runs/run-1/read"],
+    ["POST", "/api/automations/runs/run-1/archive"],
+    ["POST", "/api/automations/runs/run-1/pin"],
+    ["POST", "/api/automations/runs/run-1/apply"],
+    ["POST", "/api/automations/runs/run-1/discard"],
+    ["POST", "/api/automations/daily/run"],
+    ["POST", "/api/automations/owners/node%20b/entries"],
+    ["PATCH", "/api/automations/owners/node-b/entries/daily"],
+    ["DELETE", "/api/automations/owners/node-b/entries/daily"],
+    ["POST", "/api/automations/owners/node-b/entries/daily/run"],
+  ];
+
+  it.skipIf(!hasOpenSsl)("asks ragon web for runs and their actions with scheduled_view on, and refuses every such route with it off", async () => {
+    const { home, codexHome, cleanup } = tempHome();
+    const web = await signedInWeb(codexHome, () => ({ status: 200, body: { ok: true } }));
+    try {
+      for (const config of [null, "", "[features]\nscheduled_view = false\n", '[features]\nscheduled_view = "true"\n', "[features\n"]) {
+        if (config !== null) fs.writeFileSync(path.join(codexHome, "config.toml"), config);
+        expect(scheduledViewEnabled(codexHome)).toBe(false);
+        for (const [method, route] of RUN_ROUTES) {
+          await expect(automationsRequest(codexHome, home, method, route, {})).rejects.toThrow(/disallowed automations route/);
+        }
+      }
+      expect(scheduledViewEnabled(null)).toBe(false);
+      expect(web.seen).toEqual([]);
+      fs.writeFileSync(path.join(codexHome, "config.toml"), "[features]\nscheduled_view = true\n");
+      for (const [method, route] of RUN_ROUTES) {
+        expect(await automationsRequest(codexHome, home, method, route, method === "GET" ? undefined : {})).toEqual({ ok: true });
+      }
+      expect(web.seen).toEqual(RUN_ROUTES.map(([method, route]) => `${method} ${route}${method === "GET" ? "" : " {}"}`));
+    } finally {
+      closeLocalWebSession();
+      await web.close();
+      cleanup();
+    }
+  });
+
+  it("refuses other routes with scheduled_view on", async () => {
+    const { home, codexHome, cleanup } = tempHome();
+    fs.writeFileSync(path.join(codexHome, "config.toml"), "[features]\nscheduled_view = true\n");
+    try {
+      for (const [method, route] of [
+        ["GET", "/api/automations/reports?after=17"],
+        ["GET", "/api/automations/runs?after=1&x=2"],
+        ["POST", "/api/automations/runs/run-1/delete"],
+        ["POST", "/api/automations/runs/../../sessions/apply"],
+        ["POST", "/api/automations/runs/run"],
+        ["POST", "/api/automations/owners/../entries"],
+        ["POST", "/api/automations/owners/%2E%2E/entries"],
+        ["POST", "/api/automations/owners/a%2Fb/entries"],
+        ["DELETE", "/api/automations/owners/node-b/entries"],
+        ["PUT", "/api/automations"],
+      ]) {
+        await expect(automationsRequest(codexHome, home, method, route, {})).rejects.toThrow(/automations (route|method)/);
+      }
+    } finally {
+      cleanup();
+    }
+  });
+
+  it.skipIf(!hasOpenSsl)("never answers a run's action from the local store", async () => {
+    const { home, codexHome, cleanup } = tempHome();
+    fs.writeFileSync(path.join(codexHome, "config.toml"), "[features]\nscheduled_view = true\n");
+    try {
+      // No ragon web: the automations are read from the folder, the runs are not.
+      expect(await automationsRequest(codexHome, home, "GET", "/api/automations")).toMatchObject({ automations: [] });
+      await expect(automationsRequest(codexHome, home, "GET", "/api/automations/runs")).rejects.toThrow(WEB_NEEDED);
+      await expect(automationsRequest(codexHome, home, "POST", "/api/automations/runs/run-1/discard", {})).rejects.toThrow(WEB_NEEDED);
+      // A scheduler that is paused says so in its own words; a dropped connection is an error, never a retry.
+      const web = await signedInWeb(codexHome, (req) => (req.method === "POST" ? { status: 503, body: { error: "dispatch is paused" } } : null));
+      try {
+        await expect(automationsRequest(codexHome, home, "POST", "/api/automations/daily/run", {})).rejects.toThrow("dispatch is paused");
+        await expect(automationsRequest(codexHome, home, "GET", "/api/automations/runs/run-1/diff")).rejects.toThrow(/socket hang up|ECONNRESET/);
+        expect(web.seen).toHaveLength(2);
+      } finally {
+        closeLocalWebSession();
+        await web.close();
+      }
+    } finally {
       cleanup();
     }
   });

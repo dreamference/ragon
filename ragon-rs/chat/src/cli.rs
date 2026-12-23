@@ -847,6 +847,14 @@ pub async fn serve_with_dirs(
     if accounts {
         let codex_home = web_home;
         hub = hub.with_owner_account(Box::new(move || ragon_web_server::telegram_app::home_account(&codex_home)));
+        let pairing_state = state_for_users.clone();
+        hub = hub.with_node_pairing(Box::new(move |key, body| {
+            let port = ragon_web_server::cli::running_port(&pairing_state);
+            Box::pin(async move {
+                let route = ragon_web_server::account::PAIRING_MESSENGER_PATH;
+                ragon_web_server::ask_client::web_json(port, &format!("Bearer {key}"), route, Some(&body)).await
+            })
+        }));
         hub = hub.with_user_links(Box::new(move |key| {
             let (handle, commands) = AgentHandle::channel();
             let target = WebTarget { state: state_for_users.clone(), ragon: ragon_for_users.clone(), key: Some(key.to_string()) };

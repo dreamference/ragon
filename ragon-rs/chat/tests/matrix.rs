@@ -29,6 +29,7 @@ struct Stand {
     calls: Arc<Mutex<Vec<(String, String, Value)>>>,
     syncs: Arc<Mutex<VecDeque<Value>>>,
     events: Arc<Mutex<u32>>,
+    pairing_members: Arc<Mutex<Value>>,
 }
 
 impl Stand {
@@ -72,6 +73,8 @@ async fn handle(State(stand): State<Stand>, method: Method, uri: Uri, body: Byte
                 json!({ "next_batch": "idle" })
             }
         }
+    } else if path.ends_with("/joined_members") {
+        stand.pairing_members.lock().unwrap().clone()
     } else if path.ends_with("/createRoom") {
         json!({ "room_id": "!dm:node.tail.ts.net" })
     } else if path.contains("/send/") {
@@ -387,4 +390,51 @@ async fn without_accounts_the_allowed_list_alone_admits_a_sender() {
     syncer.handle(&config, &message("!bob:x", BOB, "without accounts"), false).await;
     assert_eq!(inbound.try_recv().unwrap(), Inbound::Text { chat: "matrix:!bob:x".into(), text: "without accounts".into() });
     let _ = stand;
+}
+
+#[tokio::test]
+async fn node_pairing_requires_the_bound_private_room_and_accepts_a_check_mark_with_selector() {
+    let (stand, root) = stand_in().await;
+    let (dir, config) = setup("node-pair-reaction", &root);
+    let (hub, mut inbound) = mpsc::unbounded_channel();
+    let (syncer, renderer) = ragon_chat::matrix::pair_for_tests(MatrixApi::new(&root, "bot-token"), dir.clone(), BOT, hub);
+    let chat = "matrix:!dm:x".to_string();
+    let id = "f0410123456789abcdef".to_string();
+    let crowded = json!({ "joined": { (BOT): {}, (OWNER): {}, "@guest:x": {} } });
+    *stand.pairing_members.lock().unwrap() = crowded.clone();
+    let prompt = Outbound::NodePairApproval {
+        chat: chat.clone(), identity: OWNER.into(), id: id.clone(), text: "Compare 123 456".into(),
+    };
+    renderer.render(prompt.clone()).await;
+    assert!(stand.calls("PUT", "/send/").is_empty());
+
+    let private = json!({ "joined": { (BOT): {}, (OWNER): {} } });
+    *stand.pairing_members.lock().unwrap() = private.clone();
+    renderer.render(prompt).await;
+    let sent = stand.calls("PUT", "/send/m.room.message/");
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].1["body"], "Compare 123 456\n\nReact ✅ to approve.");
+
+    let reaction = |sender: &str, key: &str| json!({
+        "rooms": { "join": { "!dm:x": { "timeline": { "events": [{
+            "type": "m.reaction", "sender": sender,
+            "content": { "m.relates_to": { "rel_type": "m.annotation", "event_id": "$e1", "key": key } }
+        }] } } } }
+    });
+    syncer.handle(&config, &reaction("@guest:x", "✅"), false).await;
+    syncer.handle(&config, &reaction(OWNER, "👍"), false).await;
+    *stand.pairing_members.lock().unwrap() = crowded;
+    syncer.handle(&config, &reaction(OWNER, "✅"), false).await;
+    assert!(inbound.try_recv().is_err());
+
+    *stand.pairing_members.lock().unwrap() = private;
+    let check = reaction(OWNER, "✅\u{fe0f}");
+    syncer.handle(&config, &check, false).await;
+    assert_eq!(inbound.try_recv().unwrap(), Inbound::NodePairAnswer {
+        chat: chat.clone(), identity: OWNER.into(), approval: id.clone(), choice: 0,
+    });
+    renderer.render(Outbound::ApprovalClosed { chat, id, outcome: "Approved.".into() }).await;
+    syncer.handle(&config, &check, false).await;
+    assert!(inbound.try_recv().is_err());
+    std::fs::remove_dir_all(dir).unwrap();
 }

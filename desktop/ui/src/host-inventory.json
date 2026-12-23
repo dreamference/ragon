@@ -597,6 +597,13 @@
    "note": "web-only (chat repos, phone, resume, git bar): ide takes the non-web branch; hiding the view is the ide view row's"
   },
   {
+   "file": "automations.ts",
+   "in": "scheduledViewOn",
+   "text": "return host !== \"ide\" && (config?.features as Record<string, unknown> | undefined)?.scheduled_view =",
+   "decision": "keep",
+   "note": "Scheduled automations are managed in the app and in ragon web, not in the editor"
+  },
+  {
    "file": "bridge.ts",
    "in": "host",
    "text": "return window.ragonWindowType === \"electron\" || window.ragonWindowType === \"ide\" ? window.ragonWindo",
