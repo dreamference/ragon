@@ -1183,6 +1183,7 @@
 /desktop/electron/e2e/real-app-init.e2e.ts       @dreamference/desktop
 /desktop/electron/e2e/real-app-delete.e2e.ts @dreamference/desktop
 /desktop/electron/e2e/real-app-side-chat.e2e.ts @dreamference/desktop
+/desktop/electron/e2e/real-app-steer-access.e2e.ts @dreamference/desktop
 /desktop/electron/e2e/real-app-queue-goal.e2e.ts @dreamference/desktop
 /desktop/electron/e2e/admin-primary.py           @dreamference/desktop
 /.github/workflows/tracker-reference.yml        @dreamference/release
