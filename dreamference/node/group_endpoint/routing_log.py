@@ -34,6 +34,7 @@ LIMIT_BYTES: Final[int] = 16 << 20
 WAITING: Final[int] = 1000
 FILE_MODE: Final[int] = 0o600
 CLOSE_S: Final[float] = 2.0
+TIME_FORMAT: Final[str] = "%Y-%m-%dT%H:%M:%SZ"
 
 
 class RoutingLog:
@@ -68,7 +69,7 @@ class RoutingLog:
         """
         usage = (tap or {}).get("usage") or {}
         record = {
-            "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "time": time.strftime(TIME_FORMAT, time.gmtime()),
             "user": None if asked.user.startswith(ANONYMOUS) else asked.user,
             "session": asked.session,
             "node": result.node_id or None,
@@ -122,6 +123,29 @@ class RoutingLog:
             if row is not None and start <= row[0] <= end:
                 found[row[:2]] += row[2]
         return found
+
+    @staticmethod
+    def since(state_dir: Path) -> str | None:
+        """The time of the oldest line that is left, once lines may have been dropped.
+
+        Args:
+            state_dir: The gate's state.
+
+        Returns:
+            str | None: `YYYY-MM-DDTHH:MM:SSZ`; None while the log was never rotated and is whole.
+
+        Raises:
+            OSError: When a file is there and cannot be read.
+        """
+        path = state_dir / RUNTIME_DIR / FILE_NAME
+        if not Path(f"{path}.1").exists():
+            return None
+        for line in RoutingLog._lines_of(path):
+            with contextlib.suppress(ValueError, RecursionError, TypeError, KeyError):
+                return time.strftime(
+                    TIME_FORMAT, time.strptime(json.loads(line)["time"], TIME_FORMAT)
+                )
+        return None
 
     @staticmethod
     def _lines_of(path: Path) -> Iterator[bytes]:

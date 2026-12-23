@@ -324,7 +324,9 @@ class AdminAccounts:
         """Return primary-held counts for the selected period and grouping.
 
         The tokens of requests that went through the FrontDoor come from its routing log: nothing
-        else on the primary counts them, and the store's `usage` table has none of them.
+        else on the primary counts them, and the store's `usage` table has none of them. That log
+        drops its oldest lines: when the period starts before what is left, `since` is the time
+        from which its tokens are counted.
         """
         from dreamference.accounts.usage import BY_GROUP, BY_USER, UsageCounters
         from dreamference.node.group_endpoint.routing_log import RoutingLog
@@ -334,6 +336,7 @@ class AdminAccounts:
         start, end = str(inputs.get("from") or ""), str(inputs.get("to") or "")
         try:
             routed = RoutingLog.tokens(self.home / GATE_DIR_REL, start, end)
+            since = RoutingLog.since(self.home / GATE_DIR_REL)
         except OSError as error:
             raise AccountsError(TEXT["no_routing_log"]) from error
         groups = AccountsGroups(self.groups_path).user_groups() if by == BY_GROUP else {}
@@ -353,10 +356,10 @@ class AdminAccounts:
                 routed,
             )
         ]
-        return {
-            "summary": json.dumps({"rows": rows}, separators=(",", ":")),
-            "fields": {"rows": rows},
-        }
+        fields: dict[str, Any] = {"rows": rows}
+        if since is not None and f"{start}T00:00:00Z" < since:
+            fields["since"] = since
+        return {"summary": json.dumps(fields, separators=(",", ":")), "fields": fields}
 
     def _invites_list(self, db: sqlite3.Connection) -> dict[str, Any]:
         invites = self._read_invites(db)

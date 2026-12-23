@@ -82,6 +82,9 @@ def test_the_tokens_of_a_period_are_read_from_both_files(tmp_path):
         ("2026-12-01", "u1"): 8,
         ("2026-12-31", "u2"): 0,
     }
+    assert RoutingLog.since(tmp_path) == "2026-11-30T10:00:00Z"
+    path.with_name(FILE_NAME + ".1").unlink()
+    assert RoutingLog.since(tmp_path) is None, "a log that was never rotated is whole"
     path.unlink()
     path.mkdir()
     with pytest.raises(OSError):

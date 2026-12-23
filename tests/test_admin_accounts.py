@@ -14,7 +14,7 @@ from dreamference.accounts.accounts_store import AccountsStore
 from dreamference.accounts.lifecycle import AccountLifecycle
 from dreamference.admin.accounts import AdminAccounts
 from dreamference.admin.runner import AdminRunner
-from dreamference.node.group_endpoint.routing_log import FILE_NAME, RUNTIME_DIR
+from dreamference.node.group_endpoint.routing_log import FILE_NAME, RUNTIME_DIR, RoutingLog
 from dreamference.vllm_server.model_gate_settings import GATE_DIR_REL
 
 
@@ -410,3 +410,36 @@ def test_usage_says_so_when_the_routing_log_cannot_be_read(
     finally:
         log.rmdir()
     assert answer["ok"] is False and "routing log" in answer["summary"]
+
+
+def test_usage_names_the_time_from_which_a_rotated_log_counts(
+    primary_env: PrimaryAccountsEnv,
+) -> None:
+    """The log was rotated twice inside the day: the total is partial, and the answer says so."""
+    state = primary_env.home / GATE_DIR_REL
+    folder = state / RUNTIME_DIR
+    folder.mkdir(parents=True)
+
+    def period(first: str) -> dict[str, Any]:
+        inputs = {"from": first, "to": "2026-12-16", "by": "user"}
+        answer = primary_env.run("node.user.usage", inputs)
+        assert json.loads(answer["summary"]) == answer["fields"]
+        return answer["fields"]
+
+    log = RoutingLog(state, limit=400)
+    try:
+        for hour in range(8, 16):
+            row = {"time": f"2026-12-15T{hour:02}:00:00Z", "user": primary_env.ana_id}
+            log._append(json.dumps({**row, "tokens_in": 3, "tokens_out": 1}).encode() + b"\n")
+            if hour == 8:
+                assert "since" not in period("2026-12-15"), "nothing was dropped yet"
+        kept = [line for name in sorted(folder.iterdir()) for line in name.read_text().splitlines()]
+        assert len(kept) < 8, "the first lines are gone"
+        partial, later = period("2026-12-15"), period("2026-12-16")
+    finally:
+        for each in folder.iterdir():
+            each.unlink()
+        folder.rmdir()
+    assert partial["rows"][0]["tokens"] == 4 * len(kept)
+    assert partial["since"] == f"2026-12-15T{16 - len(kept):02}:00:00Z"
+    assert "since" not in later, "the log still has all of that period"
