@@ -9,6 +9,8 @@ curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/instal
 curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role node
 ```
 
+On a new Mac the installer first asks **Is this the first Ragon machine here?** Press Enter for a first machine. **Add to my cluster** lists the [primaries](connect.md) on your network and prints the command to run on the one you choose. The desktop app asks the same at its first start if the installer could not.
+
 Then run `ragon` on another computer on your network; it finds the Mac. To use a Mac only as a client, leave out `--role node`.
 
 !!! warning "Use a Mac node on a trusted network only"
