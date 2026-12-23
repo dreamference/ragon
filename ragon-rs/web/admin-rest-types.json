@@ -935,6 +935,79 @@
         "nextPageToken"
       ]
     },
+    "PairingRequest": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "nodeId": {
+          "type": "string"
+        },
+        "code": {
+          "type": "string",
+          "description": "The comparison code the secondary shows."
+        },
+        "expires": {
+          "type": "integer",
+          "description": "When the request ends, in Unix seconds."
+        }
+      },
+      "required": [
+        "id",
+        "nodeId",
+        "code",
+        "expires"
+      ]
+    },
+    "PairingRequests": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/components/schemas/PairingRequest"
+          }
+        },
+        "nextPageToken": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "overflow": {
+          "type": "boolean",
+          "description": "Requests were refused because the queue was full."
+        }
+      },
+      "required": [
+        "items",
+        "nextPageToken",
+        "overflow"
+      ]
+    },
+    "PairingApproval": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "approved"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "status"
+      ]
+    },
     "Switch": {
       "type": "object",
       "properties": {

@@ -1950,5 +1950,15 @@
   "admin.shell.en.serverResidentSessions": "Phiên trong bộ nhớ",
   "admin.shell.en.serverActiveRequests": "Yêu cầu đang xử lý",
   "admin.power.powerText.onTheNode": "Máy chủ web không thể khởi động lại hoặc tắt máy. Hãy gõ lệnh trong cửa sổ dòng lệnh trên {node}; trước đó hãy chờ các tác vụ đang chạy kết thúc.",
-  "admin.placement.placementText.admin.placement.setAside": "Các quy tắc nút do phiên bản cũ lưu đã được để riêng và không được áp dụng."
+  "admin.placement.placementText.admin.placement.setAside": "Các quy tắc nút do phiên bản cũ lưu đã được để riêng và không được áp dụng.",
+  "admin.nodes.pairingText.title": "Yêu cầu ghép đôi nút",
+  "admin.nodes.pairingText.check": "Trước khi phê duyệt, hãy kiểm tra mã có khớp với mã trên nút phụ không.",
+  "admin.nodes.pairingText.none": "Không có yêu cầu nào đang chờ.",
+  "admin.nodes.pairingText.approve": "Phê duyệt",
+  "admin.nodes.pairingText.approveNode": "Phê duyệt {node}",
+  "admin.nodes.pairingText.refresh": "Làm mới yêu cầu",
+  "admin.nodes.pairingText.approved": "Đã phê duyệt nút. Biên nhận kiểm toán {receipt}.",
+  "admin.nodes.pairingText.stale": "Yêu cầu này đã hết hạn hoặc đã được phê duyệt.",
+  "admin.nodes.pairingText.denied": "Phiên quản trị của bạn không thể phê duyệt yêu cầu này.",
+  "admin.nodes.pairingText.failed": "Không thể cập nhật yêu cầu ghép đôi. Hãy làm mới yêu cầu để kiểm tra trạng thái."
 }

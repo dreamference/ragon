@@ -1950,5 +1950,15 @@
   "admin.shell.en.serverResidentSessions": "మెమొరీలో ఉన్న సెషన్లు",
   "admin.shell.en.serverActiveRequests": "చురుకైన అభ్యర్థనలు",
   "admin.power.powerText.onTheNode": "వెబ్ సర్వర్ యంత్రాన్ని రీస్టార్ట్ చేయలేదు లేదా ఆపలేదు. {node}లోని టెర్మినల్‌లో కమాండ్ టైప్ చేయండి; ముందుగా నడుస్తున్న పనులు పూర్తయ్యే వరకు వేచి ఉండండి.",
-  "admin.placement.placementText.admin.placement.setAside": "పాత వెర్షన్ సేవ్ చేసిన నోడ్ నియమాలు పక్కన పెట్టబడ్డాయి, అవి వర్తించవు."
+  "admin.placement.placementText.admin.placement.setAside": "పాత వెర్షన్ సేవ్ చేసిన నోడ్ నియమాలు పక్కన పెట్టబడ్డాయి, అవి వర్తించవు.",
+  "admin.nodes.pairingText.title": "నోడ్ జత చేసే అభ్యర్థనలు",
+  "admin.nodes.pairingText.check": "ఆమోదించే ముందు కోడ్ సెకండరీలోని కోడ్‌తో సరిపోలుతుందో చూడండి.",
+  "admin.nodes.pairingText.none": "పెండింగ్ అభ్యర్థనలు లేవు.",
+  "admin.nodes.pairingText.approve": "ఆమోదించండి",
+  "admin.nodes.pairingText.approveNode": "{node} ను ఆమోదించండి",
+  "admin.nodes.pairingText.refresh": "అభ్యర్థనలను రిఫ్రెష్ చేయండి",
+  "admin.nodes.pairingText.approved": "నోడ్ ఆమోదించబడింది. ఆడిట్ రసీదు {receipt}.",
+  "admin.nodes.pairingText.stale": "ఈ అభ్యర్థన గడువు ముగిసింది లేదా ఇప్పటికే ఆమోదించబడింది.",
+  "admin.nodes.pairingText.denied": "మీ అధికారి సెషన్ ఈ అభ్యర్థనను ఆమోదించలేకపోయింది.",
+  "admin.nodes.pairingText.failed": "జత చేసే అభ్యర్థనను నవీకరించలేకపోయాం. స్థితిని చూడటానికి అభ్యర్థనలను రిఫ్రెష్ చేయండి."
 }

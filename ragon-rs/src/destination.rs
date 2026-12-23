@@ -93,6 +93,10 @@ impl Network {
 
     fn current(path: &Path) -> Result<Option<Self>> {
         #[cfg(test)]
+        if tests::NO_VPN.with(std::cell::Cell::get) {
+            return Ok(None);
+        }
+        #[cfg(test)]
         if let Some(network) = tests::FAKE_NETWORK.with(|value| value.borrow().clone()) {
             return Self::remember_at(path, Some(network));
         }
@@ -487,6 +491,13 @@ pub(crate) fn require_direct(url: &str, home: &Path) -> Result<CheckedRoute> {
     }
 }
 
+/// This thread's test sees a computer without a VPN: the host's own program can take longer than
+/// its 2-second limit on a busy test host, and every node check then fails closed.
+#[cfg(all(test, target_os = "linux", target_env = "gnu"))]
+pub(crate) fn without_vpn() {
+    tests::NO_VPN.with(|slot| slot.set(true));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -512,6 +523,7 @@ mod tests {
     }
 
     thread_local! {
+        pub(super) static NO_VPN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         pub(super) static FAKE_ADDRESS: std::cell::Cell<Option<IpAddr>> = const { std::cell::Cell::new(None) };
         pub(super) static FAKE_NETWORK: std::cell::RefCell<Option<Network>> = const { std::cell::RefCell::new(None) };
     }

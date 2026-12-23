@@ -84,6 +84,30 @@ describe("the forwarder checks in the main process", () => {
     });
   });
 
+  it("reads the primary's pairing queue on v1 and sends only the request ID to approve", async () => {
+    const { seen, forwarder } = recorder();
+    const id = "a".repeat(32);
+    await forwarder.forward({ type: "admin/v1/pairingRequests", node: NODE });
+    await forwarder.forward({ type: "admin/v1/approvePairing", node: NODE, id });
+    expect(seen).toHaveLength(2);
+    expect(seen[0]).toMatchObject({
+      url: `https://primary.example:3100/api/admin/v1/nodes/${NODE}/pairing-requests`, method: "GET", ca: CA, body: null,
+    });
+    expect(seen[1]).toMatchObject({
+      url: `https://primary.example:3100/api/admin/v1/nodes/${NODE}/pairing-requests/${id}:approve`, method: "POST", ca: CA,
+      body: "{}", headers: { Origin: "app://-", Authorization: `Bearer ${TARGET.token}` },
+    });
+    await expect(forwarder.forward({ type: "admin/v1/approvePairing", node: NODE, id, code: "ABCD" })).rejects.toBeInstanceOf(AdminRefusal);
+    await expect(forwarder.forward({ type: "admin/v1/approvePairing", node: NODE })).rejects.toBeInstanceOf(AdminRefusal);
+    expect(seen).toHaveLength(2);
+  });
+
+  it("passes the pairing refusal of a primary to the page as its status", async () => {
+    const off = { error: { code: "unknown_url" } };
+    const { forwarder } = recorder(404, JSON.stringify(off));
+    await expect(forwarder.forward({ type: "admin/v1/pairingRequests", node: NODE })).resolves.toEqual({ status: 404, body: off });
+  });
+
   it("sends a GET message's fields in the query", async () => {
     const { seen, forwarder } = recorder();
     await forwarder.forward({ type: "admin/audit", days: 7 });

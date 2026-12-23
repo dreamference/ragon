@@ -1950,5 +1950,15 @@
   "admin.shell.en.serverResidentSessions": "मेमोरी में मौजूद सत्र",
   "admin.shell.en.serverActiveRequests": "सक्रिय अनुरोध",
   "admin.power.powerText.onTheNode": "वेब सर्वर किसी मशीन को रीस्टार्ट या बंद नहीं कर सकता। {node} के टर्मिनल में कमांड टाइप करें; पहले चल रहे काम पूरे होने दें।",
-  "admin.placement.placementText.admin.placement.setAside": "पुराने संस्करण द्वारा सहेजे गए नोड नियम अलग रख दिए गए हैं और लागू नहीं हैं।"
+  "admin.placement.placementText.admin.placement.setAside": "पुराने संस्करण द्वारा सहेजे गए नोड नियम अलग रख दिए गए हैं और लागू नहीं हैं।",
+  "admin.nodes.pairingText.title": "नोड जोड़ने के अनुरोध",
+  "admin.nodes.pairingText.check": "स्वीकृत करने से पहले जाँचें कि कोड द्वितीयक पर दिखे कोड से मेल खाता है।",
+  "admin.nodes.pairingText.none": "कोई लंबित अनुरोध नहीं।",
+  "admin.nodes.pairingText.approve": "स्वीकृत करें",
+  "admin.nodes.pairingText.approveNode": "{node} स्वीकृत करें",
+  "admin.nodes.pairingText.refresh": "अनुरोध रीफ़्रेश करें",
+  "admin.nodes.pairingText.approved": "नोड स्वीकृत हुआ। ऑडिट रसीद {receipt}।",
+  "admin.nodes.pairingText.stale": "इस अनुरोध की समय-सीमा समाप्त हो गई या यह पहले ही स्वीकृत हो चुका है।",
+  "admin.nodes.pairingText.denied": "आपका प्रशासनिक सत्र इस अनुरोध को स्वीकृत नहीं कर सका।",
+  "admin.nodes.pairingText.failed": "जोड़ने का अनुरोध अपडेट नहीं हो सका। स्थिति देखने के लिए अनुरोध रीफ़्रेश करें।"
 }

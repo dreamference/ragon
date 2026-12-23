@@ -579,6 +579,11 @@ def test_the_e2e_step_leaves_no_spec_a_reason_to_skip_but_the_gate_fixtures() ->
     assert 'xvfb-run -a "$fixture_python" e2e/admin-primary.py "$app_dir/Ragon"' in packaged["run"]
     assert "playwright test -c e2e/playwright.config.ts admin-entry" in packaged["run"]
     assert "grep -Eq '^ +1 passed'" in packaged["run"]
+    # The project goes in without its runtime dependencies: the embedding stack has no place in this job.
+    assert [line for line in packaged["run"].splitlines() if "pip install" in line] == [
+        '"$fixture_python" -m pip install --no-deps ../..',
+        "\"$fixture_python\" -m pip install 'argon2-cffi>=23.1.0' 'cryptography>=42.0'",
+    ]
     # Every spec that skips on an env var is fed here, required in its own step, or exempt above.
     skipping = {
         path.stem.removesuffix(".e2e")
@@ -839,3 +844,82 @@ def test_post_draft_open_vsx_dispatch_verifies_run_release_state_and_signed_sums
         tmp_path / "bad", "0.9.11", "42", trusted_run, published, tamper_vsix=True
     )
     assert bad.returncode != 0
+
+
+# Import names of setup.py's runtime dependencies, keyed by distribution name.
+RUNTIME_IMPORTS: Final = {
+    "pyyaml": "yaml",
+    "toml": "toml",
+    "rich": "rich",
+    "requests": "requests",
+    "sentence-transformers": "sentence_transformers",
+    "sqlite-vec": "sqlite_vec",
+    "tensorizer": "tensorizer",
+    "einops": "einops",
+    "Pillow": "PIL",
+    "beautifulsoup4": "bs4",
+    "safetensors": "safetensors",
+    "argon2-cffi": "argon2",
+    "cryptography": "cryptography",
+}
+ADMIN_FIXTURE_PROBE: Final = """
+import importlib.abc, io, json, runpy, sys
+from pathlib import Path
+
+blocked = set(sys.argv[2].split(","))
+
+class Missing(importlib.abc.MetaPathFinder):
+    def find_spec(self, name, path=None, target=None):
+        if name.partition(".")[0] in blocked:
+            raise ModuleNotFoundError("not installed in the Admin fixture: " + name, name=name)
+
+sys.meta_path.insert(0, Missing())
+fixture = runpy.run_path(sys.argv[1])
+fixture["seed"](Path.home())
+from dreamference.accounts.accounts_service import AccountsService
+from dreamference.admin import catalogue
+from dreamference.admin.runner import AdminRunner
+from dreamference.vllm_server.model_gate import ModelGate
+from dreamference.vllm_server.model_gate_service import ModelGateService
+from dreamference.vllm_server.model_gate_tls import ModelGateTls
+
+ModelGateTls.ensure(names=["localhost"])
+ModelGate.node_info()
+replies = io.StringIO()
+reads = [a for a in catalogue.load_catalogue()["actions"] if AdminRunner._is_read_worker_request({"action": a})]
+assert reads
+AdminRunner.run_read_worker(io.StringIO("".join(json.dumps({"action": a}) + "\\n" for a in reads)), replies)
+assert len(replies.getvalue().splitlines()) == len(reads) + 1, replies.getvalue()
+assert "not installed in the Admin fixture" not in replies.getvalue(), replies.getvalue()
+"""
+
+
+@pytest.mark.skipif(
+    sys.platform != "linux", reason="the release runs the packaged Admin fixture on Linux"
+)
+def test_packaged_admin_fixture_runs_with_only_the_packages_its_step_installs(
+    tmp_path: Path,
+) -> None:
+    run = next(
+        step["run"]
+        for step in workflow("release-build.yml")["jobs"]["desktop"]["steps"]
+        if step.get("name") == "Packaged Admin against a disposable web primary"
+    )
+    installed = set(re.findall(r"'([A-Za-z0-9_-]+)>=", run))
+    blocked = sorted(module for name, module in RUNTIME_IMPORTS.items() if name not in installed)
+    fixture = ROOT / "desktop" / "electron" / "e2e" / "admin-primary.py"
+    env = {
+        "PATH": os.environ["PATH"],
+        "HOME": str(tmp_path),
+        "PYTHONPATH": str(ROOT),
+        "DREAMFERENCE_ACCOUNTS_ENABLED": "1",
+    }
+    result = subprocess.run(
+        [sys.executable, "-c", ADMIN_FIXTURE_PROBE, str(fixture), ",".join(blocked)],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stderr[-4000:]

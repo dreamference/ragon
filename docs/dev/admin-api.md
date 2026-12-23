@@ -284,7 +284,7 @@ Risk is the class before any `when` rule raises it. Inputs show the field kinds 
 
 The calls above are the catalogue actions. The v1 REST interface (`/api/admin/v1`, described by
 `reference/admin-rest-v1.openapi.json` and served at `GET /api/admin/v1/openapi.json`) has
-51 more operations that are not catalogue actions: the session, access, account, assistant and
+53 more operations that are not catalogue actions: the session, access, account, assistant and
 operation resources. The rows name the operation ID used in the description. "Credential" says
 whether the call needs one; a no is open to an unsigned caller.
 
@@ -300,6 +300,8 @@ whether the call needs one; a no is open to an unsigned caller.
 | `GET /nodes/{nodeId}/regular-keys` | `regularKeys` | yes | the model keys of the node, without their secrets |
 | `GET /nodes/{nodeId}/forge/admin-link` | `forgeAdminLink` | yes | a one-time link into the forge admin |
 | `GET /nodes/{nodeId}/feedback` | `feedback` | yes | feedback sent from the node |
+| `GET /nodes/{nodeId}/pairing-requests` | `pairingRequests` | yes | secondaries that ask to join, with their comparison codes; 404 while `[features] node_pairing_v2` is off |
+| `POST /nodes/{nodeId}/pairing-requests/{id}:approve` | `approvePairing` | yes | approve one of them; an expired or decided request answers 404 `approval_refused` |
 | `GET /nodes/{nodeId}/operations` | `operations` | yes | the operations of the node, newest first |
 | `GET /nodes/{nodeId}/operations/{id}` | `getOperation` | yes | one operation: `state`, `result`, `error` |
 | `POST /nodes/{nodeId}/operations/{id}:cancel` | `cancelOperation` | yes | ask a cancellable operation to stop |

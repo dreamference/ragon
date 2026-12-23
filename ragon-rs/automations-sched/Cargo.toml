@@ -23,6 +23,7 @@ name = "ragon-automations-serve"
 path = "src/main.rs"
 
 [dependencies]
+toml_edit = "0.24.0"
 iana-time-zone = "0.1.64"
 ragon-automations = { path = "../automations" }
 ragon-safegit = { path = "../safegit" }
@@ -36,3 +37,6 @@ libc = "0.2.182"
 
 [dev-dependencies]
 tempfile = "3.23.0"
+
+[target.'cfg(windows)'.dependencies]
+ragon-supervisor = { path = "../supervisor" }

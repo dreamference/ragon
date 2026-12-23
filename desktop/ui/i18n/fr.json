@@ -1950,5 +1950,15 @@
   "admin.shell.en.serverResidentSessions": "Sessions en mémoire",
   "admin.shell.en.serverActiveRequests": "Requêtes actives",
   "admin.power.powerText.onTheNode": "Le serveur web ne peut ni redémarrer ni éteindre une machine. Saisissez la commande dans un terminal sur {node} ; attendez d’abord la fin des tâches en cours.",
-  "admin.placement.placementText.admin.placement.setAside": "Les règles de nœuds enregistrées par une version antérieure ont été mises de côté et ne sont pas appliquées."
+  "admin.placement.placementText.admin.placement.setAside": "Les règles de nœuds enregistrées par une version antérieure ont été mises de côté et ne sont pas appliquées.",
+  "admin.nodes.pairingText.title": "Demandes d’appairage de nœuds",
+  "admin.nodes.pairingText.check": "Avant d’approuver, vérifiez que le code correspond à celui du nœud secondaire.",
+  "admin.nodes.pairingText.none": "Aucune demande en attente.",
+  "admin.nodes.pairingText.approve": "Approuver",
+  "admin.nodes.pairingText.approveNode": "Approuver {node}",
+  "admin.nodes.pairingText.refresh": "Actualiser les demandes",
+  "admin.nodes.pairingText.approved": "Nœud approuvé. Reçu d’audit {receipt}.",
+  "admin.nodes.pairingText.stale": "Cette demande a expiré ou a déjà été approuvée.",
+  "admin.nodes.pairingText.denied": "Votre session administrateur n’a pas pu approuver cette demande.",
+  "admin.nodes.pairingText.failed": "La demande d’appairage n’a pas pu être mise à jour. Actualisez les demandes pour vérifier son état."
 }

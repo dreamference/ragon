@@ -862,11 +862,9 @@ impl Api {
     }
 
     /// The branch the Night task recorded for itself (`result.branch`), if the record is a Night one.
+    /// `ragon-admin night archive` moves the task's file, not its branch, so the archive counts too.
     fn night_task_branch(&self, record: &RunRecord) -> Option<String> {
-        let task_id = record.night_task_id.as_deref()?;
-        validate_automation_id(task_id).ok()?;
-        let path = self.store.codex_home().join("night/tasks").join(format!("{task_id}.json"));
-        let parsed = serde_json::from_str::<Value>(&std::fs::read_to_string(path).ok()?).ok()?;
+        let (parsed, _) = self.read_night_task_json(record.night_task_id.as_deref()?, true)?;
         parsed.get("result")?.get("branch")?.as_str().filter(|s| is_night_branch(s)).map(str::to_owned)
     }
 
@@ -1133,7 +1131,14 @@ impl Api {
             .as_deref()
             .filter(|p| p.is_dir())
             .and_then(main_worktree_of)
-            .or_else(|| roots.into_iter().next());
+            .or_else(|| {
+                // Without a worktree, the project that has the branch: the automation may have several.
+                let branch_ref = record.branch.as_deref().map(|branch| format!("refs/heads/{branch}"));
+                let holder = branch_ref.and_then(|branch_ref| {
+                    roots.iter().find(|root| git_ok(root, &["rev-parse", "--verify", "--quiet", &branch_ref])).cloned()
+                });
+                holder.or_else(|| roots.into_iter().next())
+            });
 
         let snapshot_ref_name = format!("{SNAPSHOTS_REF_PREFIX}/{}", record.run_id);
         let mut snapshot_sha: Option<String> = None;

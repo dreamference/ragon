@@ -1950,5 +1950,15 @@
   "admin.shell.en.serverResidentSessions": "Session wey dey memory",
   "admin.shell.en.serverActiveRequests": "Request wey dey run now",
   "admin.power.powerText.onTheNode": "Web server no fit restart or off machine. Type the command for terminal wey dey {node}; first wait make the jobs wey dey run finish.",
-  "admin.placement.placementText.admin.placement.setAside": "Node rules wey old version save don dey put for one side and dem no dey work."
+  "admin.placement.placementText.admin.placement.setAside": "Node rules wey old version save don dey put for one side and dem no dey work.",
+  "admin.nodes.pairingText.title": "Nodes wey wan pair",
+  "admin.nodes.pairingText.check": "Before you approve, check say the code match the one wey dey the secondary.",
+  "admin.nodes.pairingText.none": "No request dey wait.",
+  "admin.nodes.pairingText.approve": "Gree am",
+  "admin.nodes.pairingText.approveNode": "Approve {node} now",
+  "admin.nodes.pairingText.refresh": "Refresh the requests",
+  "admin.nodes.pairingText.approved": "Node don get approval. Audit receipt na {receipt}.",
+  "admin.nodes.pairingText.stale": "Dis request don expire or e don get approval before.",
+  "admin.nodes.pairingText.denied": "Your admin session no fit approve dis request.",
+  "admin.nodes.pairingText.failed": "We no fit update the pairing request. Refresh the requests make you see how e dey."
 }
