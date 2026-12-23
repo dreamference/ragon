@@ -55,8 +55,6 @@ MODELS_PATH: Final[str] = "/v1/models"
 METRICS_PATH: Final[str] = "/metrics"
 # The engine's journal of dropped histories: `{"boot", "first", "last", "dropped": [[number, key]]}`.
 HISTORIES_PATH: Final[str] = "/histories"
-# More than an engine drops while the primary asks, far fewer than its journal keeps (about 4096).
-RECENT_DROPS: Final[int] = 256
 KEY: Final[re.Pattern[str]] = re.compile(r"[0-9a-f]{64}")
 METRIC: Final[re.Pattern[str]] = re.compile(r"^([a-z_]+:[a-z_]+)(?:\{.*\})? ([0-9.eE+-]+)$", re.M)
 RUNNING: Final[tuple[str, ...]] = ("sglang:num_running_reqs", "vllm:num_requests_running")
@@ -167,8 +165,8 @@ class ModelGateReport:
             self.epoch = secrets.token_hex(8)
             self.has_journal = True
         self.has_served = self.has_served or bool(listed)
-        text = metrics[1].decode("utf-8", "replace") if metrics[0] == HTTP_OK else None
-        facts = self.facts(listed, text)
+        text = metrics[1].decode("utf-8", "replace") if metrics[0] == HTTP_OK else ""
+        facts = self.facts(listed, text.strip() or None)
         answer: dict[str, Any] = load.load_snapshot(facts)
         answer["histories"] = self.histories(journal, seen) if listed else None
         return answer
@@ -245,7 +243,6 @@ class ModelGateReport:
         except (ValueError, KeyError, TypeError, IndexError):
             return None
         if epoch != boot or not first - 1 <= after <= last:
-            behind = max(first - 1, last - RECENT_DROPS)
-            return {"epoch": boot, "last": behind, "all": True, "dropped": []}
+            return {"epoch": boot, "last": last, "all": True, "dropped": []}
         named = [key for at, key in drops if after < at <= last and KEY.fullmatch(key)]
         return {"epoch": boot, "last": last, "all": False, "dropped": named}
