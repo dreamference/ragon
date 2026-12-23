@@ -1276,7 +1276,7 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
         // The internet sign-in in front of this server's router; 401 everywhere when it cannot be built.
         let front = crate::public_front::front(server.clone(), &environment.home).unwrap_or_else(|reason| {
             eprintln!("The public sign-in is not served: {reason}");
-            crate::public_wiring::Front::deny()
+            crate::public_wiring::Front::deny().while_primary(server.clone())
         });
         match crate::public_wiring::start(
             &environment.home,
