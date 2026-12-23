@@ -177,6 +177,29 @@ sentinels against raw and decoded outputs, as specified by O-C. O-A1 exercises
 test-only reference parsers and the existing typed size projection in Python and Rust.
 Subsequent producers exercise the same file through their production entry points.
 
+### 2.3 Instruments and the Admin view (O-D1)
+
+The names of the measurements, their kinds, units and permitted dimensions are one list in
+[instrument.rs](../ragon-rs/log/src/telemetry/instrument.rs). The view, the node monitor and the exporter take
+them from there, so a sample is mapped once. The node monitor keeps its samples in its own database and
+answers `ragon-node-monitor instruments --days N`; they are not copied into the trace store. Queue depth, the
+engine's mean time to the first token and memory pressure are sampled only while telemetry is on.
+
+**First word.** The service that takes a turn in writes one event in its root span when the first piece of
+the answer's text arrives: the operation of that span, `severity` `info`, `duration_ns` from the send to
+that moment, and no `outcome`. The desktop app and `ragon web` write it. The engine's first token is the
+same event of `engine.request`; until an engine writes it the view says "not recorded", and the monitor's
+mean per interval is shown as a chart, never as the value of a trace. Queue wait is the duration of
+`gate.route`. A terminal turn has no first word event yet.
+
+**View.** `GET /api/admin/v1/nodes/{nodeId}/traces?days=1..14` and `/traces/{id}` read the primary's store for
+a signed-in administrator. While `[features] telemetry` is off, for an admin key, for another node and for an
+unknown trace they answer as a path that does not exist, and Admin has no Traces page. A span whose parent is
+not in the store is drawn below a missing step, which was not recorded, was sampled away or is still
+running. The page shows the counters of the writer by reason. The view's answer to one store is the shared
+vector [trace-view.json](../ragon-rs/vectors/logging/trace-view.json), read by the crate, the web server and
+the page's tests.
+
 ## 3. Build and acceptance
 
 | Step | Work and test | Depends on | Box |
