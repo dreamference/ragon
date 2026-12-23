@@ -54,11 +54,13 @@ MAGIC: Final[tuple[tuple[bytes, str], ...]] = (
     (b"GIF89a", "image/gif"),
 )
 # IPv6 addresses that carry an IPv4 one: a translator or a tunnel would take them to that address.
+# The last network is the old site-local one, which Python counts as global.
 NAT64: Final[ipaddress.IPv6Network] = ipaddress.IPv6Network("64:ff9b::/96")
-CARRIERS: Final[tuple[ipaddress.IPv6Network, ...]] = (
+NOT_PUBLIC: Final[tuple[ipaddress.IPv6Network, ...]] = (
     ipaddress.IPv6Network("64:ff9b:1::/48"),
     ipaddress.IPv6Network("2001::/32"),
     ipaddress.IPv6Network("2002::/16"),
+    ipaddress.IPv6Network("fec0::/10"),
 )
 
 AIRGAPPED: Final[str] = (
@@ -192,7 +194,7 @@ class ModelGateClaudeImages:
         """Whether an address is on the open internet, and not on this machine's networks."""
         address = ipaddress.ip_address(text.partition("%")[0])
         if isinstance(address, ipaddress.IPv6Address):
-            if any(address in network for network in CARRIERS):
+            if any(address in network for network in NOT_PUBLIC):
                 return False
             if address in NAT64:
                 address = ipaddress.IPv4Address(int(address) & 0xFFFFFFFF)
