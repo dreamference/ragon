@@ -224,6 +224,32 @@ def test_message_parts_the_model_cannot_read_are_named(gate):
     assert note == "ignored=messages.input_audio,messages.file,messages.audio"
 
 
+def test_a_refusal_beside_content_is_kept_and_named(gate):
+    """Both texts reach the model (CL-57); content the model cannot read leaves the refusal alone."""
+
+    def replayed(content, refusal="I will not."):
+        said = {"role": "assistant", "content": content, "refusal": refusal}
+        sent, note, _ = gate.chat(messages=[*USER, said, *USER])
+        assert sent["messages"][0] == sent["messages"][2] == USER[0]
+        assert "refusal" not in sent["messages"][1]
+        return sent["messages"][1]["content"], note
+
+    part = {"type": "text", "text": "Half of it."}
+    refused = {"type": "text", "text": "I will not."}
+    named = "mapped=messages.refusal"
+    assert replayed("Half of it.") == ("Half of it.\n\nI will not.", named)
+    assert replayed([part]) == ([part, refused], named)
+    assert replayed([{"type": "refusal", "refusal": "No."}]) == (
+        [{"type": "text", "text": "No."}, refused],
+        named,
+    )
+    assert replayed([{"type": "file", "file": {}}]) == ("I will not.", "ignored=messages.file")
+    # Nothing was refused: no note. A refusal that is no text cannot be passed on.
+    assert replayed("All.", None) == replayed("All.", "") == ("All.", None)
+    assert replayed({"a": 1}) == ({"a": 1}, "ignored=messages.refusal")  # the engine's to refuse
+    assert replayed("All.", {"a": 1}) == ("All.", "ignored=messages.refusal")
+
+
 def test_input_items_the_node_cannot_read_are_named(gate):
     text = {"type": "input_text", "text": "a"}
     picture = {"type": "input_image", "image_url": "data:image/png;base64,AA=="}

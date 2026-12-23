@@ -207,9 +207,24 @@ class OpenaiPlan:
                 message["content"] = self.parts(message["content"], where)
             if message.pop("audio", None) is not None:
                 self.notes.ignore(f"{where}.audio")
-            refusal = message.pop("refusal", None)
-            if isinstance(refusal, str) and not message.get("content"):
-                message["content"] = refusal
+            refusal = message.pop(REFUSAL, None)
+            if refusal:
+                self.refused(message, refusal, where)
+
+    def refused(self, message: dict[str, Any], refusal: object, where: str) -> None:
+        """Puts a message's refusal into its content, after what is there."""
+        content = message.get("content")
+        if not isinstance(refusal, str) or not isinstance(content or "", (str, list)):
+            self.notes.ignore(f"{where}.{REFUSAL}")
+            return
+        if not content:
+            message["content"] = refusal
+            return
+        self.notes.map(f"{where}.{REFUSAL}")
+        if isinstance(content, str):
+            message["content"] = f"{content}\n\n{refusal}"
+        else:
+            content += self.parts([{"type": REFUSAL, REFUSAL: refusal}], where)
 
     def parts(self, parts: list[Any], where: str) -> list[Any]:
         """The parts of one content list; a refusal is its text."""
