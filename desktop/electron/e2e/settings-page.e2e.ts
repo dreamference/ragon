@@ -183,6 +183,51 @@ test("personal instructions ask on every Escape and keep the draft when declined
   }
 });
 
+for (const { section, button, title } of [
+  { section: "Personalization", button: "Edit the personal instructions", title: "Personal instructions" },
+  { section: "Voice", button: "Manage the words", title: "Words to spell as written" },
+]) {
+  test(`${title} asks on Escape after clicking the note`, async () => {
+    const { page, close } = await open();
+    try {
+      await page.keyboard.press("ControlOrMeta+,");
+      const nav = page.getByRole("navigation", { name: "Settings pages" });
+      await nav.getByRole("button", { name: section }).click();
+      await page.getByRole("button", { name: button }).click();
+      const dialog = page.getByRole("dialog", { name: title });
+      const text = dialog.getByRole("textbox");
+      await text.fill("Unsaved text");
+
+      const questions: string[] = [];
+      page.on("dialog", async (prompt) => {
+        questions.push(prompt.message());
+        await prompt.dismiss();
+      });
+      await dialog.locator(".dialog-note").click();
+      // Some Chromium builds leave focus on the modal after the click.
+      await page.evaluate(() => {
+        if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+      });
+      expect(await page.evaluate(() => document.activeElement === document.body)).toBe(true);
+      await page.keyboard.press("Escape");
+      await expect.poll(() => questions, { message: "Escape with focus on the page must ask about the draft" })
+        .toEqual(["Close without saving what you wrote?"]);
+      await expect(text).toHaveValue("Unsaved text");
+      // Dispatch the renderer event an input method delivers while composing.
+      await text.focus();
+      await text.dispatchEvent("keydown", { key: "Escape", isComposing: true });
+      expect(questions).toHaveLength(1);
+      await expect(text).toHaveValue("Unsaved text");
+      await dialog.getByRole("button", { name: "Save" }).click();
+      await expect(dialog).toHaveCount(0);
+      await page.getByRole("button", { name: button }).click();
+      await expect(text).toHaveValue("Unsaved text");
+    } finally {
+      await close();
+    }
+  });
+}
+
 test("the dictation dictionary can reopen after a native dialog close", async () => {
   const { page, close } = await open();
   try {

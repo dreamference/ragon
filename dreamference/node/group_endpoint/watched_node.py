@@ -27,6 +27,7 @@ class WatchedNode:
         changed: Its last report named others, so it is held out until it is tested again.
         wake: Set to check it now.
         task: What checks it.
+        error: Why it last failed, and when, in seconds since 1970; None when it never did.
     """
 
     node_id: str
@@ -42,3 +43,4 @@ class WatchedNode:
     changed: bool = False
     wake: asyncio.Event = field(default_factory=asyncio.Event)
     task: asyncio.Task[None] | None = None
+    error: tuple[str, float] | None = None

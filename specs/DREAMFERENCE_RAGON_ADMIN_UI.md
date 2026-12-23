@@ -679,6 +679,8 @@ These areas have no `ragon-admin` command today. Each row of §15 that builds an
 | `alerts.set` | per kind of RQ-20.1: `dashboard` or `dashboard and phone`; `quietFrom text?`, `quietTo text?` (phone quiet hours) | the stored choice (RQ-20.2) | change | — | — | — | 1 |
 | `fleet.tag.set`, `fleet.tag.remove` | `node pick:node.list`, `tag name` | the node's tags (RQ-38.2) | change | — | — | — | 1 |
 | `fleet.run` | `action` (a catalogue action marked for fleets), its inputs, `tag name?` or `nodes` (list of `pick:node.list`) | one line per node (RQ-38.3) | that of the action | yes | that of the action | that of the action | 1 |
+| `fleet.nodes` | — | the Nodes page: state, version, seats, sessions and last error per node, the caps (FRONTDOOR R54, R55; `contracts/admin-api/nodes-page.json`) | read | — | — | — | 1 |
+| `fleet.cap.set`, `fleet.user-cap.set` | `node pick:node.list` (the first only), `cap int:1..1024?` | the stored cap; without `cap` the measured one or the default again | change | — | — | — | 1 |
 | `placement.show` | — | per node: accepts sessions, reserved for, drained, and why recent tasks went where (RQ-46.1, RQ-46.2) | read | — | — | — | 1 |
 | `placement.set` | `node pick:node.list`, `accepts bool`, `reservedFor` (a group of `pick:node.group.list` or a `username`, optional) | the stored rule | change | — | — | — | 1 |
 | `maintenance.on` | `message text`, `countdown duration?` | no new sessions; running ones finish or see the countdown (RQ-47.1, RQ-47.2) | risky | — | — | — | 1 |

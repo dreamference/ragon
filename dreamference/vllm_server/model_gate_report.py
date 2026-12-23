@@ -27,6 +27,10 @@ that holds it refuses the request, which the primary then sends elsewhere, and t
 that is served here. The primary cannot know its name, and which node answers is the primary's
 choice, so any other name is replaced.
 
+While `[features] claude_api` is on, the answer also names the group's signing keys of the thinking
+blocks that this node holds, `thinking_keys`. A primary that has others sends them with its next
+question in the header `ragon-thinking-keys` (RAGON_CLAUDE_API CL-27).
+
 A history is named by the key the primary sent with the request (`prompt_cache_key`), and by
 nothing else. A key that is not of the primary's form came from a client of this node and is left out.
 
@@ -47,14 +51,17 @@ from typing import Any, Final
 try:
     cluster_tls = importlib.import_module("dreamference.node.cluster_tls")
     load = importlib.import_module("dreamference.node.group_endpoint.load")
+    claude_keys = importlib.import_module("dreamference.vllm_server.model_gate_claude_keys")
 except ImportError:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     cluster_tls = importlib.import_module("cluster_tls")
     load = importlib.import_module("load")
+    claude_keys = importlib.import_module("model_gate_claude_keys")
 
 POST: Final[str] = "POST"
 REPORT_PATH: Final[str] = "/ragon/v1/load"
 SEEN_HEADER: Final[bytes] = b"ragon-histories-seen"
+KEYS_HEADER: Final[bytes] = b"ragon-thinking-keys"
 # What this node serves, written by `ModelGate.write_served` when the model server starts.
 SERVED_FILE: Final[str] = "served.json"
 NODE_FILE: Final[str] = "node.json"
@@ -115,6 +122,10 @@ class ModelGateReport:
         try:
             while True:
                 await self.follow()
+                # A primary asks its nodes from its first model request on. Those that get its
+                # signing keys must not wait for one: their clients may never ask the primary.
+                if self.gate.nodes is not None and self.gate.claude_api():
+                    self.gate.nodes.active()
                 await asyncio.sleep(FOLLOW_S)
         finally:
             self.close()
@@ -124,6 +135,7 @@ class ModelGateReport:
         names = (cluster_tls.NODE_FILE, cluster_tls.TRUST_FILE)
         if not all((self.folder / name).is_file() for name in names):
             self.close()
+            claude_keys.ThinkingKeys.leave(self.state_dir)
             return
         if self.server is not None:
             return
@@ -168,8 +180,14 @@ class ModelGateReport:
                     error = {"error": {"message": "Not found.", "code": "not_found"}}
                     await self.gate.respond(writer, HTTP_NOT_FOUND, "Not Found", error)
                     return
-                seen = dict(request[2]).get(SEEN_HEADER, b"").decode("latin-1")
-                await self.gate.respond(writer, HTTP_OK, "OK", await self.report(seen))
+                headers = dict(request[2])
+                keys = self.gate.thinking_keys()
+                if keys is not None and KEYS_HEADER in headers:
+                    keys.adopt(headers[KEYS_HEADER].decode("latin-1"))
+                answer = await self.report(headers.get(SEEN_HEADER, b"").decode("latin-1"))
+                if keys is not None:
+                    answer["thinking_keys"] = keys.held()
+                await self.gate.respond(writer, HTTP_OK, "OK", answer)
         except (OSError, ValueError, TimeoutError, EOFError, asyncio.LimitOverrunError):
             pass  # the caller left, or said nothing: it asks again
         finally:

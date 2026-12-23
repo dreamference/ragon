@@ -527,6 +527,11 @@ class NodeServe:
         if operation in ADMIN_COMMANDS and not arguments:
             return cls.run_admin(ADMIN_COMMANDS[operation])
         if operation == INFO_OPERATION and not arguments:
+            if key_tag:
+                # The primary checks its new key with this request: only now is the node paired.
+                from dreamference.node.node_admin_runtime import NodeAdminRuntime
+
+                NodeAdminRuntime.end_waiting()
             _say(json.dumps(cls.info()))
             return 0
         if operation == SET_MODEL_OPERATION and len(arguments) == 1:
