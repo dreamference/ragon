@@ -717,6 +717,7 @@
 /dreamference/node/kept_model_gate.py            @dreamference/nodes
 /tests/test_cluster_door.py                      @dreamference/nodes
 /tests/test_door_api_keys.py                    @dreamference/nodes
+/tests/test_node_primary_ports.py                @dreamference/nodes
 /tests/test_node_report.py                       @dreamference/nodes
 /tests/test_node_states.py                       @dreamference/nodes
 /tests/test_group_endpoint_forward.py            @dreamference/nodes
