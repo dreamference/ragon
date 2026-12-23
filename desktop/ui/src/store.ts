@@ -40,10 +40,14 @@ export interface TurnView {
   progress?: Record<string, string[]>;
   advisor?: AdvisorEntry[];
   advisorInterrupted?: boolean;
+  /** The advisor's hook runs that ended and did not start again: a preview that arrives late is not shown. */
+  advisorEnded?: string[];
 }
 
+/** One consult's answer, or its preview. Every Stop consult of a turn has the same hook run id. */
 export interface AdvisorEntry {
   id: string;
+  startedAt?: bigint;
   text: string;
   complete: boolean;
 }
@@ -195,6 +199,7 @@ export function mergedTurns(snapshot: TurnView[], known: TurnView[]): TurnView[]
       checklist: turn.checklist ?? before.checklist ?? null,
       advisor: before.advisor?.filter((entry) => entry.complete || turn.status === "inProgress"),
       advisorInterrupted: before.advisorInterrupted,
+      advisorEnded: before.advisorEnded,
     };
   });
   const inSnapshot = new Set(snapshot.map((turn) => turn.id));
@@ -387,18 +392,23 @@ function onNotification(state: WorkState, notification: ServerNotification): Wor
     case "error":
       return onError(state, notification.params);
     case "hook/started": {
-      const { threadId, run } = notification.params;
-      return isAdvisorHook(run.statusMessage) ? { ...state, advisorRuns: { ...state.advisorRuns, [run.id]: threadId } } : state;
+      const { threadId, turnId, run } = notification.params;
+      if (!isAdvisorHook(run.statusMessage)) return state;
+      const started = withThread(state, threadId, (view) => view.activeTurnId !== null && view.activeTurnId === turnId
+        ? withTurn(view, turnId, (turn) => ({ ...turn, advisorEnded: turn.advisorEnded?.filter((id) => id !== run.id) })) : view);
+      return { ...started, advisorRuns: { ...started.advisorRuns, [run.id]: threadId } };
     }
     case "hook/completed": {
       const { threadId, turnId, run } = notification.params;
       const answer = run.entries.find((entry) => (entry.kind === "context" || entry.kind === "feedback") && entry.text.startsWith(ADVISOR_FINDING));
       if (turnId && (answer || isAdvisorHook(run.statusMessage))) {
         state = withThread(state, threadId, (view) => view.activeTurnId === turnId ? withTurn(view, turnId, (turn) => {
-          const advisor = turn.advisor?.filter((entry) => entry.id !== run.id) ?? [];
+          // Only this run's own preview goes; an answer an earlier run of the hook gave stays.
+          const advisor = turn.advisor?.filter((entry) => entry.id !== run.id || entry.complete) ?? [];
           const text = answer?.text.slice(ADVISOR_FINDING.length).trim();
-          if (text && !turn.advisorInterrupted) advisor.push({ id: run.id, text, complete: true });
-          return { ...turn, advisor };
+          const repeated = advisor.some((entry) => entry.id === run.id && entry.startedAt === run.startedAt && entry.text === text);
+          if (text && !turn.advisorInterrupted && !repeated) advisor.push({ id: run.id, startedAt: run.startedAt, text, complete: true });
+          return { ...turn, advisor, advisorEnded: [...(turn.advisorEnded ?? []).filter((id) => id !== run.id), run.id] };
         }) : view);
       }
       // A hook's warning or error is said to the user (a snapshot hook that could not keep the
@@ -559,8 +569,8 @@ export function reduce(state: WorkState, action: Action): WorkState {
       const { threadId, turnId, runId, text } = action.progress;
       if (!text.trim()) return state;
       return withThread(state, threadId, (view) => view.activeTurnId === turnId ? withTurn(view, turnId, (turn) => {
-        if (turn.advisorInterrupted || turn.advisor?.some((entry) => entry.id === runId && entry.complete)) return turn;
-        const advisor = turn.advisor?.filter((entry) => entry.id !== runId) ?? [];
+        if (turn.advisorInterrupted || turn.advisorEnded?.includes(runId)) return turn;
+        const advisor = turn.advisor?.filter((entry) => entry.id !== runId || entry.complete) ?? [];
         return { ...turn, advisor: [...advisor, { id: runId, text, complete: false }] };
       }) : view);
     }

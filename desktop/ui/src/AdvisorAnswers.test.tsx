@@ -132,6 +132,18 @@ async function start(surface: "web" | "desktop") {
       });
       notify({ method: "turn/completed", params: { threadId, turn: { ...turn, status: "completed" } } });
     },
+    // The advisor's Stop hook, which has the same run id each time it runs in a turn.
+    hook: (method: "hook/started" | "hook/completed", startedAt: number, text?: string) => notify({
+      method,
+      params: {
+        threadId, turnId,
+        run: { id: runId, startedAt, statusMessage: "Advisor on fixture is reviewing (up to 1 min)", entries: text ? [{
+          kind: "feedback", text: "Advisor finding about your task. Check it against the code; you may reject it.\n" + text,
+        }] : [] },
+      },
+    }),
+    end: () => notify({ method: "turn/completed", params: { threadId, turn: { ...turn, status: "completed" } } }),
+    answers: () => [...panel.querySelectorAll(".advisor-answer-text")].map((node) => node.textContent),
     answer: () => panel.querySelector(".advisor-answer-text")?.textContent,
   };
 }
@@ -198,5 +210,37 @@ describe.each(["web", "desktop"] as const)("%s advisor", (surface) => {
     expect(fixture.answer()).toBeUndefined();
     act(() => fixture.finish());
     expect(fixture.answer()).toBe(completeText);
+  });
+
+  it("keeps the answer when the turn stops a second time and the advisor has nothing to add", async () => {
+    const fixture = await start(surface);
+    act(() => fixture.hook("hook/started", 10));
+    act(() => fixture.partial("Revise: the empty"));
+    act(() => fixture.hook("hook/completed", 10, "Revise: the empty case fails."));
+    expect(fixture.answers()).toEqual(["Revise: the empty case fails."]);
+    act(() => fixture.hook("hook/started", 20));
+    act(() => fixture.partial("Looks"));
+    act(() => fixture.hook("hook/completed", 20));
+    expect(fixture.answers()).toEqual(["Revise: the empty case fails."]);
+    act(() => fixture.partial("late preview of the second run"));
+    expect(fixture.answers()).toEqual(["Revise: the empty case fails."]);
+    act(() => fixture.end());
+    expect(fixture.answers()).toEqual(["Revise: the empty case fails."]);
+  });
+
+  it("shows a second consult's preview and answer beside the first", async () => {
+    const fixture = await start(surface);
+    act(() => fixture.hook("hook/started", 10));
+    act(() => fixture.hook("hook/completed", 10, "First finding."));
+    act(() => fixture.partial("late preview of the first run"));
+    expect(fixture.answers()).toEqual(["First finding."]);
+    act(() => fixture.hook("hook/started", 20));
+    act(() => fixture.partial("Second"));
+    act(() => fixture.partial("Second fin"));
+    expect(fixture.answers()).toEqual(["First finding.", "Second fin"]);
+    act(() => fixture.hook("hook/completed", 21, "Second finding."));
+    expect(fixture.answers()).toEqual(["First finding.", "Second finding."]);
+    act(() => fixture.hook("hook/completed", 21, "Second finding."));
+    expect(fixture.answers()).toEqual(["First finding.", "Second finding."]);
   });
 });
