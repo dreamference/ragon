@@ -380,3 +380,34 @@ def test_an_approval_that_ran_out_is_taken_back_and_a_new_request_is_offered(wor
     code, text = command.end()
     assert code == 0 and "That request expired." in text, text
     _assert_unchanged(world)
+
+
+@pytest.mark.parametrize("record_kept", [True, False], ids=["same-request", "fresh-request"])
+def test_a_reply_lost_until_the_grant_ran_out_still_ends_in_one_membership(world, record_kept):
+    command = _request(world)
+    command.code()
+    complete = world.service.pairing.complete
+
+    def commit_then_lose_the_reply(fields):
+        answer = complete(fields)
+        command.process.send_signal(signal.SIGKILL)
+        command.process.wait(timeout=30)
+        return answer
+
+    world.service.pairing.complete = commit_then_lose_the_reply
+    world.approve()
+    command.end()
+    world.service.pairing.complete = complete
+    assert world.members() == [NODE_ID] and world.follows() is None
+    world.clock[0] += GRANT_TTL_S + PENDING_TTL_S
+    if record_kept:
+        command = Command(world)
+    else:
+        for name in world.left_over():
+            (world.home / ".config/dreamference" / name).unlink()
+        command = _request(world)
+        command.code()
+        world.approve()
+    code, text = command.end()
+    assert code == 0 and MEMBER in text, text
+    _assert_one_member(world)
