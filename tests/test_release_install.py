@@ -2461,6 +2461,27 @@ def test_help_from_the_file_prints_its_header(tmp_path):
     assert result.stdout.splitlines() == comment
 
 
+def test_the_installer_keeps_to_the_bash_a_mac_has():
+    """A Mac ships bash 3.2, where newer syntax fails only when its line runs (ragon-tracker#1394)."""
+    newer = {
+        "a descriptor bash picks, 4.1": r"\{[A-Za-z_]\w*\}[<>]",
+        "an associative array or a name reference, 4.0 and 4.3": r"\b(declare|local|typeset) -\w*[An]",
+        "mapfile, readarray or coproc, 4.0": r"\b(mapfile|readarray|coproc)\b",
+        "a case-changing expansion, 4.0": r"\$\{\w+(\[[^]]*\])?(\^|,)",
+        "&>> or |&, 4.0": r"&>>|\|&",
+        "wait -n, 4.3": r"\bwait -n\b",
+        "a time from printf, 4.2": r"printf .*%\([^)]*\)T",
+    }
+    found = [
+        f"install.sh:{number}: {what}: {line.strip()}"
+        for number, line in enumerate(INSTALL_SH.read_text(encoding="utf-8").splitlines(), 1)
+        if not line.lstrip().startswith("#")
+        for what, pattern in newer.items()
+        if re.search(pattern, line)
+    ]
+    assert found == []
+
+
 def test_the_docker_group_note_names_sg_only_when_the_model_used_it(tmp_path, release_server):
     # With --no-model nothing runs through `sg docker`, yet the note said this script had used it.
     result = run_install(
