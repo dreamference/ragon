@@ -35,7 +35,6 @@ export const catalogueText = localized({
     "node.id": "Show node ID",
     "node.enable": "Enable node membership",
     "node.disable": "Disable node membership",
-    "node.join-code": "Create a node join code",
     "node.add": "Add a node",
     "node.remove": "Remove node",
     "node.set": "Set node options",

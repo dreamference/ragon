@@ -664,7 +664,6 @@ def test_actions_that_print_a_generated_secret_are_on_the_secret_output_list():
     from dreamference.admin.runner import SECRET_OUTPUT
 
     printed_secrets = {
-        "node.join-code",
         "node.user.invite",
         "node.user.key",
         "node.user.reset",

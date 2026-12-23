@@ -2390,7 +2390,7 @@ mod tests {
         let lists = AdminLists::new();
         let mint = |name: &str| catalogue.vet_inputs("admin.key.mint", &serde_json::json!({"name": "monitor", "actions": [name], "expires": "1d"}), &lists);
         for name in [
-            "fleet.run", "node.user.invite", "node.user.key", "node.join-code", "remote.code", "signal.pair-code", "chat.pair-code",
+            "fleet.run", "node.user.invite", "node.user.key", "remote.code", "signal.pair-code", "chat.pair-code",
             "chat.telegram.pair", "admin.key.list", "backup.destination", "host.root-helper.install", "node.power-cycle",
             "fleet.export",
         ] {
