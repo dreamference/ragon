@@ -155,7 +155,8 @@ def _alternatives(synopsis: str, prefix: list[str]) -> dict[str, list[str]]:
     """The synopsis split into its alternatives, keyed by the word each starts with, prefix cut.
 
     A family usage ("ragon web start [--lan] | stop | open [--no-browser | --print-url]") lists
-    every subcommand on one line, separated by `|` outside brackets, or on its own line.
+    every subcommand on one line, separated by `|` outside brackets, or on its own line. A word can
+    start several ("telegram serve [--port <port>] | telegram setup").
     """
     parts: list[str] = []
     for line in synopsis.splitlines():
@@ -219,11 +220,8 @@ def _usage_gaps(binary: str, path: list[str], argv: list[str]) -> list[str]:
         word = path[depth]
         shown = f"ragon {' '.join(path[:depth])}"
         if word in alternatives or word in listed:
-            # Of the forms that start with this word, the one the rest of the command fits best.
-            scope = min(
-                alternatives.get(word, [""]),
-                key=lambda form: len(_extra_gaps(_tail(form), path[depth + 1 :])),
-            )
+            named = alternatives.get(word, [])
+            scope = " ".join(named)
             child_help = usage(binary, path[: depth + 1]) or ""
             deeper = _synopsis(child_help)
             if deeper and deeper != syn:
@@ -231,11 +229,13 @@ def _usage_gaps(binary: str, path: list[str], argv: list[str]) -> list[str]:
                 syn, depth, listed = deeper, depth + 1, _listed(text)
                 scope = f"{syn} {_options(text, 'Options:')}"
                 continue
-            if word in alternatives:
-                gaps += [
-                    f"the usage for `{shown} {word}` {g}"
-                    for g in _extra_gaps(_tail(scope), path[depth + 1 :])
-                ]
+            if named:
+                rest = path[depth + 1 :]
+                extra = [_extra_gaps(_tail(one), rest) for one in named]
+                gaps += [f"the usage for `{shown} {word}` {g}" for g in min(extra, key=len)]
+                # The flags are those of the alternatives the words fit, not of their neighbours.
+                fits = [one for one, bad in zip(named, extra, strict=True) if not bad]
+                scope = " ".join(fits or named)
             elif depth + 1 < len(path):
                 return [f"the usage for `{shown} {word}` has no `{path[depth + 1]}` command"]
             scope += " " + _options(child_help or text, f"{word.capitalize()} options:")
@@ -245,7 +245,7 @@ def _usage_gaps(binary: str, path: list[str], argv: list[str]) -> list[str]:
         if _takes_args(syn):
             # A placeholder positional (`[TARGET]`, `<COMMAND>`): the word is its argument.
             break
-        scope = next((forms[0] for forms in alternatives.values()), syn)
+        scope = next(iter(alternatives.values()), [syn])[0]
         tail = (
             _tail(scope)
             if alternatives
@@ -437,6 +437,24 @@ def test_clap_style_usage_lists_and_placeholders_are_read(monkeypatch: pytest.Mo
     bad = refusals("ragon", commands)
     assert sorted(b.split(":")[1] for b in bad) == ["10", "11", "2", "7"], bad
     assert refusals("ragon", [("a.md", 8, ["docs", "reindex", "--bogus"])]), "flag"
+
+
+def test_a_word_can_start_several_alternatives(monkeypatch: pytest.MonkeyPatch) -> None:
+    """As `ragon chat telegram --help` answers: every messenger's commands, spelled out in one line."""
+    chat = (
+        "Usage: ragon chat start | stop | telegram serve [--port <port>] | telegram setup"
+        " | telegram remove <id> | kakao setup"
+    )
+    monkeypatch.setattr(sys.modules[__name__], "usage", lambda _binary, _words: chat)
+    commands = [
+        ("a.md", 1, ["chat", "telegram", "setup"]),
+        ("a.md", 2, ["chat", "telegram", "serve", "--port", "1"]),
+        ("a.md", 3, ["chat", "telegram", "setup", "--port", "1"]),
+        ("a.md", 4, ["chat", "telegram", "nonexistent"]),
+        ("a.md", 5, ["chat", "kakao", "serve"]),
+        ("a.md", 6, ["chat", "telegram", "remove", "7"]),
+    ]
+    assert [item.split(":")[1] for item in refusals("ragon", commands)] == ["3", "4", "5"]
 
 
 def test_remote_help_lists_commands_after_prose(monkeypatch: pytest.MonkeyPatch) -> None:
