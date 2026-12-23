@@ -992,6 +992,20 @@ jobs:
           test -x "$RAGON_MESSENGER_BIN"
           RAGON_RELEASE_GATE=1 python -m pytest -q -rs tests/test_messenger_round_trip.py 2>&1 | tee "$RUNNER_TEMP/messenger-round-trip.log"
           grep -q '^2 passed in ' "$RUNNER_TEMP/messenger-round-trip.log" || { echo "::error::not both messenger cases passed"; exit 1; }
+      # Tracker #1230: a phone starts turns and answers approvals on another machine, through the real hub,
+      # sync agent and app-server. Without a built ragon the test returns ok having run nothing; the
+      # release gate turns that into a failure, and a filter that matches no test fails on the count.
+      - name: Live sync against the built ragon
+        run: |
+          set -o pipefail
+          export RAGON_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
+          test -x "$RAGON_BIN"
+          cd "$HOME/.cache/dreamference/ragon-codex/src/codex-rs"
+          RAGON_RELEASE_GATE=1 CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target" \
+          CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \
+            ~/.cargo/bin/cargo test --release -p ragon-sync --test live \
+            real_app_server::live_host_and_real_app_server_with_mock_model_stream_turns_and_answer_approvals -- --exact --nocapture 2>&1 | tee "$RUNNER_TEMP/live-sync.log"
+          grep -q '^test result: ok\. 1 passed;' "$RUNNER_TEMP/live-sync.log" || { echo "::error::the live sync test did not run"; exit 1; }
       # The six crates the export excludes from its workspace (each declares its own `[workspace]`),
       # tested by their own manifests in the export: the two automations binaries carry the contract
       # environment the export wrote to their `.cargo/config.toml`.
