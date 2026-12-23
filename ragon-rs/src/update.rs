@@ -532,6 +532,20 @@ pub fn desktop_app_asset<'a>(names: impl IntoIterator<Item = &'a str>, os: &str,
         .map(str::to_string)
 }
 
+/// The version in the name of a desktop installer that [`desktop_app_asset`] takes for macOS or
+/// Windows: `0.9.10.1` for `Ragon-0.9.10.1-arm64-preview.dmg`.
+pub fn desktop_app_version(name: &str) -> Option<&str> {
+    let name = match name.strip_prefix("Ragon-Setup-") {
+        Some(rest) => rest.strip_suffix(".exe")?,
+        None => {
+            let rest = name.strip_prefix("Ragon-")?.strip_suffix(".dmg")?;
+            rest.strip_suffix("-preview").unwrap_or(rest)
+        }
+    };
+    let version = name.strip_suffix("-arm64").or_else(|| name.strip_suffix("-x64"))?;
+    (!version.is_empty()).then_some(version)
+}
+
 /// Runs a tool and fails with its last line of output when it fails.
 pub(crate) fn run_tool(program: &str, args: &[&OsStr]) -> anyhow::Result<()> {
     let output = std::process::Command::new(program)
@@ -667,7 +681,7 @@ pub(crate) fn install_app_from_setup(setup: &Path) -> anyhow::Result<()> {
 /// The installers' record of the desktop app, when this is a Mac or Windows and the app is still
 /// where it says. A record whose app is gone (removed by the user) is deleted, so the app is not
 /// brought back.
-fn installed_app(install_dir: &Path) -> Option<(PathBuf, AppRecord)> {
+pub(crate) fn installed_app(install_dir: &Path) -> Option<(PathBuf, AppRecord)> {
     if !(cfg!(target_os = "macos") || cfg!(windows) || cfg!(target_os = "linux")) {
         return None;
     }
@@ -2303,6 +2317,19 @@ mod tests {
         .into_bytes();
         let signature = sign(&all, key, release_signature::RELEASE_NAMESPACE);
         (per_target, all, signature)
+    }
+
+    #[test]
+    fn the_version_is_read_from_a_desktop_installers_name() {
+        for (name, version) in [
+            ("Ragon-0.9.10.1-arm64-preview.dmg", Some("0.9.10.1")),
+            ("Ragon-0.9.12-x64.dmg", Some("0.9.12")),
+            ("Ragon-Setup-0.9.12-rc.1-arm64.exe", Some("0.9.12-rc.1")),
+            ("Ragon-arm64.dmg", None),
+            ("ragon_0.9.12_arm64.deb", None),
+        ] {
+            assert_eq!(desktop_app_version(name), version, "{name}");
+        }
     }
 
     #[test]
