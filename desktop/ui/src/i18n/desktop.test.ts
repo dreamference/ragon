@@ -5,11 +5,13 @@ import { desktopMessages } from "./desktopMessages";
 import { placeholders } from "./placeholders";
 
 const sameWord: Partial<Record<string, string[]>> = {
-  fr: ["questions", "appearance", "message", "documentation", "services"],
-  de: ["status"],
-  es: ["groupGeneral"],
-  id: ["status", "model", "folder"],
-  tr: ["model"],
+  fr: ["questions", "appearance", "message", "documentation", "services", "keyPlaceTerminal"],
+  de: ["status", "keyPlaceTerminal"],
+  es: ["groupGeneral", "keyPlaceTerminal"],
+  id: ["status", "model", "folder", "keyPlaceTerminal", "keyPlaceFile", "editKey", "editThisKey"],
+  pt: ["keyPlaceTerminal"],
+  tr: ["model", "keyPlaceTerminal"],
+  vi: ["keyPlaceTerminal"],
 };
 
 describe("desktop languages", () => {
