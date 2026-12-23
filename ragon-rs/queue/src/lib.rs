@@ -55,6 +55,15 @@ fn queue_url(gate: Option<&str>, base_url: &str) -> Option<String> {
     (base_url.trim_end_matches('/').strip_suffix("/v1")? == gate).then(|| format!("{gate}/{PATH}"))
 }
 
+/// What a failed question says: None when the primary has no queue for this user, empty when it could
+/// not tell now, as while it restarts (a 503). Only the first ends the questions.
+fn no_answer(error: &TransportError) -> Option<Vec<u8>> {
+    match error {
+        TransportError::Http { status, .. } if matches!(status.as_u16(), 401 | 403 | 404) => None,
+        _ => Some(Vec::new()),
+    }
+}
+
 /// The line for the primary's answer; None when the request does not wait.
 fn line(answer: &[u8]) -> Option<String> {
     let place = serde_json::from_slice::<serde_json::Value>(answer).ok()?.get("position")?.as_u64()?;
@@ -105,8 +114,7 @@ impl Asking {
         let Ok(request) = self.auth.apply_auth(request).await else { return Some(Vec::new()) };
         match self.transport.execute(request).await {
             Ok(answer) => Some(answer.body.to_vec()),
-            Err(TransportError::Http { .. }) => None,
-            Err(_) => Some(Vec::new()),
+            Err(error) => no_answer(&error),
         }
     }
 
@@ -224,6 +232,22 @@ mod tests {
         let ask = || std::future::pending::<Option<Vec<u8>>>();
         watched(tokio::time::sleep(Duration::from_secs(3)), ask, |_, _| panic!("nothing is known")).await;
         assert_eq!(began.elapsed().as_secs(), 3);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_fault_of_the_primary_does_not_end_the_questions() {
+        let http = |status: u16| {
+            let status = http::StatusCode::from_u16(status).unwrap();
+            no_answer(&TransportError::Http { status, url: None, headers: None, body: None, retry_after: None })
+        };
+        for passing in [429, 500, 502, 503, 504] {
+            let (told, _) = told(12, vec![place("2"), http(passing), place("1")]).await;
+            assert_eq!(told[..2], [number(2), number(1)], "after a {passing}");
+        }
+        for no_queue in [401, 403, 404] {
+            assert_eq!(told(60, vec![http(no_queue), place("1")]).await, (vec![], 1), "after a {no_queue}");
+        }
+        assert_eq!(no_answer(&TransportError::Timeout), Some(Vec::new()));
     }
 
     #[test]
