@@ -92,6 +92,17 @@ describe("every Settings group is the one card", () => {
     expect([...main().querySelectorAll("h4")].map((h) => h.textContent)).toEqual(["Memory", "Custom instructions"]);
   });
 
+  it("the archived chats are in a card, also when there are none, and what cannot be undone is one short button (tracker #964)", async () => {
+    await show("archived", { listArchived: async () => [] });
+    expect(main().querySelector(".setting-rows > .empty")?.textContent).toBe("No archived chats.");
+    await show("archived", { listArchived: async () => [{ id: "t1", name: "Old plan", cwd: "/work/site", updatedAt: 1 }] as never });
+    expect(main().querySelector(".setting-rows > table.archived")?.textContent).toContain("Old plan");
+    await show("personalization");
+    const wipe = main().querySelector(".setting-control > .danger-button");
+    expect([wipe?.textContent, wipe?.getAttribute("aria-label")]).toEqual(["Delete", "Delete the memories"]);
+    expect(wipe?.querySelector("svg path")).not.toBeNull();
+  });
+
   it("with memories off the three switches under it wait", async () => {
     await show("personalization", { readConfig: async () => ({}) });
     expect(box("Memories")?.disabled).toBe(false);

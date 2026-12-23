@@ -8,7 +8,7 @@
 .tab .tab-label { overflow: hidden; text-overflow: ellipsis; }
 .review-body { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 .review-tools { display: flex; align-items: center; gap: 6px; padding: 0 10px 6px 14px; }
-.review-tools select { font-size: 12px; padding: 3px 6px; border-radius: var(--radius-sm); }
+.review-tools select { font-size: 12px; padding-block: 3px; padding-inline-start: 6px; border-radius: var(--radius-sm); }
 .file-tree { width: 240px; flex: none; display: flex; flex-direction: column; border-right: 1px solid var(--line); background: var(--panel); min-height: 0; }
 .tree-head { display: flex; align-items: center; gap: 4px; padding: 4px 6px 4px 12px; font-size: 12px; font-weight: 500; color: var(--muted); }
 .tree-root { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

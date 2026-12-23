@@ -1,7 +1,7 @@
 /* Worktrees, hand-off, local environments and the bottom panel (DESKTOP_PARITY §2.6). */
 .new-thread-options { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; max-width: calc(var(--column) + 32px); width: 100%; margin: 0 auto; padding: 0 22px 2px; font-size: 13px; color: var(--muted); }
 .new-thread-options label { display: inline-flex; align-items: center; gap: 6px; }
-.new-thread-options select { font-size: 12px; padding: 2px 6px; border-radius: var(--radius-sm); max-width: 220px; }
+.new-thread-options select { font-size: 12px; padding-inline-start: 10px; max-width: 220px; }
 .segmented { display: inline-flex; padding: 2px; border-radius: var(--radius-pill); background: var(--hover); }
 .segmented button { border: none; background: none; padding: 3px 12px; border-radius: var(--radius-pill); font-size: 12px; color: var(--muted); display: inline-flex; align-items: center; gap: 4px; }
 .segmented button.selected { background: var(--raised); color: var(--text); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08); }
