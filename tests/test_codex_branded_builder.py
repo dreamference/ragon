@@ -606,6 +606,10 @@ def test_the_patches_stay_small():
     assert sizes.pop("0055-ragon-shared-realtime.patch") <= 5_699
     # 0056 tells ragon-rs/src/turn_trace.rs when a traced turn starts and ends (1,337 bytes).
     assert sizes.pop("0056-turn-trace.patch") <= 1_337
+    # Tracker #389: 0058 withholds the managed network proxy from every command started while
+    # air-gapped (shell snapshot, sandbox transform, Linux helper, Windows elevated sandbox and
+    # `codex sandbox`). Its allowance is its own size and gives the rest no extra room.
+    assert sizes.pop("0058-airgapped-managed-network.patch") <= 10_175
     assert sum(sizes.values()) - sign_in_growth < 132_500
 
 
