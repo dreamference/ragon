@@ -75,9 +75,9 @@ NODE_WAKE: Final[re.Pattern[str]] = re.compile(
     r'\{sa_family=AF_INET, sin_port=htons\((\d+)\), sin_addr=inet_addr\("127\.0\.0\.1"\)\}'
 )
 OWN_SOCKET: Final[str] = "getsockname"
+# The socket's own address is in its label, so a call another thread's line interrupted counts too.
 OWN_LOOPBACK_UDP: Final[re.Pattern[str]] = re.compile(
-    r"getsockname\(\d+<UDP:\[[^>]*\]>, "
-    r'\{sa_family=AF_INET, sin_port=htons\((\d+)\), sin_addr=inet_addr\("127\.0\.0\.1"\)\}'
+    r"getsockname\(\d+<UDP:\[127\.0\.0\.1:(\d+)\]>, "
 )
 FORBIDDEN_FETCHERS: Final[frozenset[str]] = frozenset({"curl", "wget", "nc", "ncat"})
 
