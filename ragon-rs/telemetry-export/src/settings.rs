@@ -238,6 +238,7 @@ pub fn default_dir() -> Option<PathBuf> {
 /// Writes a private file whole or not at all.
 pub fn replace(dir: &Path, name: &str, text: &str) -> io::Result<()> {
     make_private_dir(dir)?;
+    private(dir)?;
     let fresh = dir.join(format!("{name}.{}.new", std::process::id()));
     let _ = fs::remove_file(&fresh);
     let mut options = fs::OpenOptions::new();
@@ -245,8 +246,9 @@ pub fn replace(dir: &Path, name: &str, text: &str) -> io::Result<()> {
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     let mut file = options.open(&fresh)?;
-    let written = file
-        .write_all(text.as_bytes())
+    // Before the token is in it.
+    let written = private(&fresh)
+        .and_then(|()| file.write_all(text.as_bytes()))
         .and_then(|()| file.sync_all())
         .and_then(|()| fs::rename(&fresh, dir.join(name)));
     if written.is_err() {
@@ -276,13 +278,13 @@ fn private(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// The folder's access list, set when it was made, holds for the files in it.
-#[cfg(not(unix))]
+/// By the access list in force: what the folder above hands down may let others in.
+#[cfg(windows)]
 fn private(path: &Path) -> io::Result<()> {
     if fs::symlink_metadata(path)?.file_type().is_symlink() {
         return Err(io::Error::other("they are a link"));
     }
-    Ok(())
+    ragon_log::telemetry::only_this_account(path)
 }
 
 #[cfg(test)]
@@ -364,11 +366,15 @@ mod tests {
         assert_eq!(Settings::read(&dir), Err("no collector is set".into()));
         let mut settings = Settings::from_json(GOOD).unwrap();
         settings.write(&dir).unwrap();
-        assert!(Settings::read(&dir).unwrap_err().contains("set the collector again"));
+        assert!(
+            Settings::read(&dir)
+                .unwrap_err()
+                .contains("set the collector again")
+        );
         settings.approval = "1".into();
         settings.approved = vec!["192.0.2.7".parse().unwrap(), "2001:db8::7".parse().unwrap()];
         settings.write(&dir).unwrap();
-        assert_eq!(Settings::read(&dir), Ok(settings));
+        assert_eq!(Settings::read(&dir), Ok(settings.clone()));
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
         #[cfg(unix)]
         {
@@ -381,6 +387,25 @@ mod tests {
             mode(&dir.join(FILE), 0o600);
             mode(&dir, 0o755);
             assert!(Settings::read(&dir).unwrap_err().contains("not private"));
+        }
+        #[cfg(windows)]
+        {
+            // Everybody may read what is in the folder.
+            let open = std::process::Command::new("icacls")
+                .arg(&dir)
+                .args(["/grant", "*S-1-1-0:(OI)(CI)R"])
+                .output()
+                .unwrap();
+            assert!(open.status.success());
+            let before = fs::read(dir.join(FILE)).unwrap();
+            assert!(Settings::read(&dir).unwrap_err().contains("other accounts"));
+            settings.token = "another-token-0123456789".into();
+            assert!(
+                settings.write(&dir).is_err(),
+                "the token was saved in an open folder"
+            );
+            assert_eq!(fs::read(dir.join(FILE)).unwrap(), before);
+            assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
         }
     }
 }
