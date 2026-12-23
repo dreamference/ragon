@@ -1251,3 +1251,5 @@
 /desktop/ui/src/ide/addresses.ts                 @dreamference/desktop
 /desktop/ui/src/ide/addresses.test.ts            @dreamference/desktop
 /desktop/ui/src/AppEditor.test.tsx               @dreamference/desktop
+/codex-patches/0053-ragon-implicit-daemon.patch @dreamference/agent
+/tests/test_remote_implicit_daemon.py          @dreamference/agent
