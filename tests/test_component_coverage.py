@@ -468,6 +468,22 @@ def test_recorded_mutation_scores_are_per_component():
     }
 
 
+def test_the_recorded_mutation_runs_score_each_security_component():
+    """`tests/coverage/mutation_security.json`: real runs, unlike the synthetic sample."""
+    recorded = ROOT / "tests/coverage/mutation_security.json"
+    output = subprocess.check_output([*TABLE, "--mutation-json", recorded, "--json"], text=True)
+    rows = {row["id"]: row["mutation"] for row in json.loads(output)["components"]}
+    for name, scope in (
+        ("py:sandbox", "full"),
+        ("rust:ragon-airgapped", "full"),
+        ("rust:ragon-launcher:update", "sample"),
+        ("ts:desktop-ui:signin", "full"),
+    ):
+        assert rows[name]["scope"] == scope
+        assert rows[name]["killed"] > 0
+        assert 0 < rows[name]["score"] < 1, name
+
+
 def test_mutation_only_distinguishes_empty_from_missing(tmp_path):
     data = json.loads(MUTATION_REPORT.read_text())
     record = data["components"][0]
