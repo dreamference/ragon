@@ -23,7 +23,9 @@ from pathlib import Path
 import pytest
 
 from dreamference.accounts import AccountsJwt, AccountsOauth, AccountsService, AccountsStore
+from dreamference.admin.backups import AdminBackups
 from dreamference.admin.jobs import STATE_RUNNING, AdminJobs
+from dreamference.forge.forge_settings import ForgeSettings
 from tests.test_accounts_page_browser import (
     GATE,
     NODE,
@@ -233,3 +235,21 @@ def test_reboot_and_shut_down_are_refused_while_a_job_runs_and_forced_they_ask_f
         "path": f"/api/admin/v1/nodes/{NODE_ID}/membership:{verb}",
         "force": True,
     }
+
+
+def test_the_backups_forge_and_sidecars_panes_show_what_the_node_holds(node):
+    schedule = {"every": "day", "at": "03:17"}
+    AdminBackups()._save_state(
+        {"destination": "this-node", "schedule": schedule, "since": "2026-12-01T00:00:00+00:00"}
+    )
+    ForgeSettings.update_state(role="mirror", record_name="attic-7")
+    repositories = ForgeSettings.data_dir() / "git"
+    repositories.mkdir(parents=True)
+    (repositories / "pack").write_bytes(b"x" * 7_300_000)
+    (node.config / "config.toml").write_text('ragon_airgapped = "on"\n')
+
+    seen = node.drive("panes")
+    assert "Destination: this-node" in seen["Backups"] and "03:17" in seen["Backups"]
+    assert "Role Read-only mirror of attic-7" in seen["Forge"]
+    assert "Repositories 7.3 MB" in seen["Forge"]
+    assert "Node config file Air-gapped (on)" in seen["Sidecars"]
