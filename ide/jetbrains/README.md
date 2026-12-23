@@ -14,8 +14,8 @@ through the same `Policy` as `ragon web` on every message both ways; a refused m
 and comes back as a line with `__ragonFailed`. There is no fallback: a `ragon` without that command makes
 the child exit and the window says it is not connected. The conformance cases
 `ragon-rs/web/vectors/outgoing.json` and `account.json` run through the bridge's own stdin-to-child path in
-the Rust tests (`cargo test -p ragon-web-server ide_bridge`, in the export). The shared context vectors
-(IX4b) will be read from `ide/vscode/test/vectors/context.json`.
+the Rust tests (`cargo test -p ragon-web-server ide_bridge`, in the export). The editor context (IX4b)
+is rendered by the core and held to the VS Code extension's vectors, `ide/vscode/test/vectors/context.json`.
 
 ## Build and test
 
@@ -76,3 +76,9 @@ The feature is off by default. Run `ragon ide-bridge --features` to see the user
 the bridge reads. With the feature enabled, send a turn from the Ragon tool window to review
 changes, answer approvals and undo a turn's file changes. File approvals apply through the
 app-server. Undo uses an IDE write command and skips files it cannot restore safely.
+
+## Editor context
+
+With the same setting on, each message carries the active file, the selection, the open tabs and
+the errors and warnings the IDE shows. The line above the message box says what will be sent.
+Clear "Editor context" to send only the text you type; the plugin then reads nothing from the editor.

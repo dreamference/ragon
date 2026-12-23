@@ -477,8 +477,12 @@ def test_a_full_release_still_needs_every_windows_asset(tmp_path, weekly):
 def test_ragon_update_refuses_a_latest_answer_that_is_a_pre_release():
     """The Rust unit test is `a_pre_release_or_a_draft_is_never_offered_as_an_update`; this pins the call."""
     source = (ROOT / "ragon-rs" / "src" / "update.rs").read_text(encoding="utf-8")
-    fetch = source.index('format!("{}repos/{repo}/releases/latest", api_base())')
-    guard = source.index("if !offered_as_update(&release)", fetch)
+    # Only the end-to-end tests' own source may offer one; the updater people run never does.
+    github = source[source.index("fn github() -> Self {") :].split("\n    }\n", 1)[0]
+    assert "api: api_base()" in github and "offer_prerelease: false" in github
+    assert "update_release_from(ReleaseSource::github())" in source
+    fetch = source.index('format!("{}repos/{repo}/releases/latest", source.api)')
+    guard = source.index("if !source.offer_prerelease && !offered_as_update(&release)", fetch)
     use = source.index("let latest = tag.trim_start_matches('v');", fetch)
     assert fetch < guard < use
 

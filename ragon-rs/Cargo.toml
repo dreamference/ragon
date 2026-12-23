@@ -202,3 +202,8 @@ harness = false
 [[test]]
 name = "node_update_command_host"
 harness = false
+
+# A Mac node's swap and rollback with a daemon that really runs (this test executable again).
+[[test]]
+name = "mac_node_update_daemon"
+harness = false

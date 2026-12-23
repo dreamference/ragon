@@ -82,4 +82,22 @@ describe("interrupting a turn", () => {
       id: 1, method: "turn/interrupt", params: { threadId: "t1", turnId: "u1" },
     });
   });
+
+  it("reports a refusal only when the turn itself was not stopped", async () => {
+    const send = vi.fn<Transport["send"]>().mockResolvedValue(undefined);
+    const client = new RpcClient({ send });
+    const refused = vi.fn();
+
+    const cleaning = client.interruptTurn("t1", "u1", refused);
+    client.receive({ id: 1, result: {} });
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+    client.receive({ id: 2, error: { code: -1, message: "cannot close" } });
+    await expect(cleaning).rejects.toThrow("cannot close");
+    expect(refused).not.toHaveBeenCalled();
+
+    const stopping = client.interruptTurn("t1", "u1", refused);
+    client.receive({ id: 3, error: { code: -1, message: "no active turn" } });
+    await expect(stopping).rejects.toThrow("no active turn");
+    expect(refused).toHaveBeenCalledOnce();
+  });
 });
