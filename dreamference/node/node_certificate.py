@@ -46,6 +46,7 @@ ALERT_DAYS: Final[int] = 30
 TOO_OLD: Final[str] = "it did not answer the certificate request (offline, or an older release)"
 REMOVED: Final[str] = "it is being removed, or is not paired any more"
 PENDING: Final[str] = "sent; the daily run confirms that the node holds it"
+NODE_SAYS: Final[tuple[str, ...]] = ("🔒", "🔓", "⚠️")  # how a line for the person begins
 NO_TIMER: Final[str] = (
     "The daily renewal of the certificates is not running; "
     "start it with: ragon-admin node certificates --renew"
@@ -75,7 +76,11 @@ class NodeCertificate:
         if not cls.is_primary():
             return ""
         from dreamference.node.cluster_certificate_timer import ClusterCertificateTimer
+        from dreamference.node.old_way_nodes import OldWayNodes
 
+        # The renewal gives a certificate to every node that has none, so first of all the ones
+        # that an older release paired are set aside.
+        OldWayNodes.mark()
         if ClusterCertificateTimer.install():
             return ""
         sys.stderr.write(f"⚠️  {NO_TIMER}\n")
@@ -272,9 +277,15 @@ class NodeCertificate:
     ) -> subprocess.CompletedProcess[str]:
         token = cls.signed(record, PURPOSE, NodeCertificateReceiver.digest(certificate, trust))
         body = json.dumps({"token": token, "certificate": certificate, "trust": trust})
-        return NodePairing.run(
+        answer = NodePairing.run(
             record, INSTALL_OPERATION, input_text=body + "\n", timeout=NODE_TIMEOUT_S
         )
+        if answer.returncode == 0:
+            # What changed there (R58) is said here too, where the person is.
+            for line in (answer.stderr or "").splitlines():
+                if line.startswith(NODE_SAYS) and line.isprintable():
+                    sys.stderr.write(f"{record['name']}: {line}\n")
+        return answer
 
     @classmethod
     def _send(cls, record: dict[str, Any], certificate: str, trust: str) -> None:
@@ -356,15 +367,22 @@ class NodeCertificate:
             a node could not be reached and its certificate ends within `ALERT_DAYS` or it is
             not known to have the latest revocations.
         """
+        from dreamference.node.old_way_nodes import OldWayNodes
+
         try:
+            # Again here: an upgrade that was cut off may have marked none of them.
+            OldWayNodes.mark()
             latest = NodeCertificateReceiver.parse_trust(cls.ensure_primary())[1]
             current = NodeCertificateReceiver.list_number(latest)
         except FAILURES as error:
             return [f"primary: {error}"]
+
         alerts = []
         for record in NodePairing.paired():
             if not NodePairing.is_member(str(record["node"])):
                 continue  # removed since this run began, or its removal was cut off
+            if OldWayNodes.waits(record):
+                continue
             before = cls._noted(str(record["node"]))
             problem = cls.ensure(record, replace=replace)
             end, number = before["not_after"], before["list_number"]
@@ -380,7 +398,15 @@ class NodeCertificate:
     @classmethod
     def nodes(cls) -> list[NodeCertificateRecord]:
         """Returns the last known state of each paired node's certificate, asking no node."""
-        return [cls._noted(str(record["node"])) for record in NodePairing.paired()]
+        from dreamference.node.old_way_nodes import WAITS, OldWayNodes
+
+        found = []
+        for record in NodePairing.paired():
+            row = cls._noted(str(record["node"]))
+            if OldWayNodes.waits(record):
+                row["problem"] = WAITS.format(name=record["name"])
+            found.append(row)
+        return found
 
     @classmethod
     def _noted(cls, node_id: str) -> NodeCertificateRecord:

@@ -1043,6 +1043,7 @@ ASK_CHOOSE="Choose 1 or 2 [1]: "
 GROW_NOTE="Add another machine to go faster"
 
 INSTALL_KIND="first"   # first, or join: a node of a primary that is already there
+UNFINISHED=""          # a file that is there while the first install of a node on Linux is unfinished
 NEW_MACHINE=0          # 1: Ragon was not set up here before, and nobody else is setting it up
 NODE_CONFIG="$HOME/.config/dreamference"
 # There from the answer "Add to my cluster" until this machine is paired, or is the first one after all.
@@ -1580,6 +1581,10 @@ if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
     if [ -x "$VENV_DIR/bin/ragon-admin" ]; then
         existing_admin=1
     fi
+    # An install of this release that stopped halfway leaves `ragon-admin` too, but no earlier set-up.
+    UNFINISHED="$VENV_DIR/first-install-unfinished"
+    set_up_before="$existing_admin"
+    if [ -e "$UNFINISHED" ]; then set_up_before=0; fi
     if [ ! -x "$VENV_DIR/bin/python" ]; then
         say "🐍 Creating $VENV_DIR ..."
         if ! python3 -m venv "$VENV_DIR" > "$WORK/venv.log" 2>&1; then
@@ -1599,6 +1604,7 @@ if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
             step done "python3-venv installed (this system's python3 lacked it)"
         fi
     fi
+    if [ "$existing_admin" = 0 ]; then : > "$UNFINISHED"; fi
     say "📦 Installing ragon-admin and what it depends on (about 6 GB with PyTorch; a few minutes) ..."
     pip_index=()
     if [ -n "$FROM" ] && [ -d "$FROM/wheelhouse" ]; then
@@ -1710,6 +1716,14 @@ if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
     # machine's own model server and never looks for another one on the network
     # (specs/DREAMFERENCE_RAGON_NODE.md §6.1, §9).
     admin node id > /dev/null || true
+    # A machine that was set up before: the one with the accounts is the primary, one that follows a
+    # primary works as before and opens no door (4), any other is a primary with no nodes (R56, R57).
+    # One that joins or waits for its primary was set up by this release: nothing to take over.
+    upgraded=0 role=0
+    if [ "$set_up_before" = 1 ] && [ "${RAGON_JOINS_CLUSTER:-0}" != 1 ] && [ "$INSTALL_KIND" != join ]; then
+        upgraded=1
+        admin node upgrade || role=$?
+    fi
 
     # The door: the web page, sign-in and the models at https://ragon.local (port 443, which only
     # root can open: a system socket, handed to a service of this user). What the command prints is
@@ -1723,6 +1737,10 @@ if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
     }
     open_door() {
         local door=0 joins="${RAGON_JOINS_CLUSTER:-0}" name hint
+        if [ "$role" = 4 ]; then
+            step off "the cluster's door: not opened on this machine"
+            return 0
+        fi
         if [ "$NODE_ROOT" != 1 ]; then
             step off "the cluster's door: --no-host-setup (\`ragon-admin node door --install\` opens it)"
             return 0
@@ -2080,6 +2098,8 @@ if [ "$ROLE" = "node" ]; then
         say "  🔌 Power: for the node to return after a power loss, set \"Restore on AC power loss\" / \"Power on after power failure\" in the PC's firmware; Ragon cannot set it."
     fi
     say ""
+    if [ "${upgraded:-0}" = 1 ]; then admin node upgrade --notice || true; fi
+    if [ "$FAILED" = 0 ] && [ -n "$UNFINISHED" ]; then rm -f "$UNFINISHED"; fi
     if [ "$FAILED" = 1 ]; then
         say "⚠️  Not everything succeeded: the lines with ❌ say what to run. Log: $LOG"
     elif [ "$INSTALL_KIND" = join ] && [ "$PAIRED" = 1 ]; then

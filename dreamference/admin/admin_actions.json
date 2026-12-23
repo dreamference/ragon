@@ -798,6 +798,17 @@
       "cuts": false,
       "wave": 1
     },
+    "node.upgrade": {
+      "inputs": {
+        "name": "pick:node.list"
+      },
+      "risk": "change",
+      "long": true,
+      "root": "none",
+      "network": false,
+      "cuts": false,
+      "wave": 1
+    },
     "node.service-key.rotate": {
       "inputs": {},
       "risk": "danger",

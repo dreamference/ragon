@@ -143,3 +143,20 @@ def test_the_engine_checkout_stays_out_of_the_shared_work_tree_and_is_removed():
     assert last["if"] == "${{ always() }}"
     assert "Remove-Item -Recurse -Force -ErrorAction SilentlyContinue engine-pin" in last["run"]
     assert last["run"].rstrip().endswith("exit 0")
+
+
+def test_the_supervisor_drills_run_as_an_administrator_and_exist():
+    """Tracker #285 and #287: ignored drills are run by name, and a name that matches nothing passes."""
+    data = yaml.safe_load(
+        (ROOT / ".github" / "workflows" / "windows.yml").read_text(encoding="utf-8")
+    )
+    drills = data["jobs"]["supervisor-drills"]
+    # The self-hosted runner is no administrator, so never the runner a variable names.
+    assert drills["runs-on"] == "windows-latest" and "if" not in drills
+    run = drills["steps"][-1]["run"]
+    named = re.findall(r"\b(?:registered::)?(a_\w+)", run)
+    assert len(named) == 3
+    source = (ROOT / "ragon-rs" / "supervisor" / "tests" / "drills.rs").read_text(encoding="utf-8")
+    for name in named:
+        assert f"fn {name}()" in source
+    assert "--include-ignored" in run and 'grep -q "^test result: ok. 1 passed"' in run
