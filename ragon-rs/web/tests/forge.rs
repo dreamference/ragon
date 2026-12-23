@@ -15,6 +15,7 @@ use axum::http::HeaderMap;
 use axum::http::Request;
 use axum::http::StatusCode;
 use axum::http::header;
+use axum::response::AppendHeaders;
 use axum::response::IntoResponse;
 use axum::response::Response;
 use axum::routing::any;
@@ -77,11 +78,12 @@ async fn stand_in(State(seen): State<Shared>, request: axum::extract::Request) -
     if path == "/user/oauth2/ragon" {
         return (
             StatusCode::FOUND,
-            [
+            // A plain array keeps only the last of two headers with one name.
+            AppendHeaders([
                 (header::LOCATION, "https://accounts.example/oauth/authorize?state=fixture"),
                 (header::SET_COOKIE, "session=oauth-pending; Domain=forge.example; Path=/forge; HttpOnly; SameSite=Lax"),
                 (header::SET_COOKIE, "_csrf=forge-csrf; Path=/forge; Secure"),
-            ],
+            ]),
         ).into_response();
     }
     if path == "/user/oauth2/ragon/callback" {
