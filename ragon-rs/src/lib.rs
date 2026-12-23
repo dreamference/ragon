@@ -639,6 +639,14 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     {
         println!("{line}");
     }
+    if let Some(index) = subcommand
+        && user_args[index] == "doctor"
+        && !user_args.iter().any(|arg| arg == "--json")
+        && std::env::var_os(UPSTREAM_TESTS_ENV).is_none()
+        && let Some(line) = update_rollback::doctor_line()
+    {
+        println!("{line}");
+    }
     // `app` is Ragon's desktop window, not OpenAI's app (see app.rs); it never reaches Codex.
     if let Some(index) = subcommand
         && user_args[index] == "app"

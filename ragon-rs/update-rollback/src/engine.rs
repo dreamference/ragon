@@ -191,8 +191,8 @@ impl<H: Host + ?Sized> Engine<'_, H> {
         Ok(target)
     }
 
-    /// For the watchdog: which update is installed, and whether a rollback may be asked for. Reads the
-    /// record only.
+    /// For the watchdog: which update is installed, and whether a rollback may be asked for. For a person
+    /// also what the last boot found open. Reads the record and that report only.
     pub(crate) fn status(&self) -> serde_json::Value {
         let record = match Record::read(self.layout) {
             Ok(None) => return serde_json::json!({ "state": "none" }),
@@ -204,6 +204,7 @@ impl<H: Host + ?Sized> Engine<'_, H> {
             "update": record.installed.number(),
             "activated": record.activated,
             "untried": self.enabled && record.previous.is_some() && record.watchdog.is_none(),
+            "open": crate::open_paths(self.layout),
         })
     }
 
@@ -343,6 +344,19 @@ impl<H: Host + ?Sized> Engine<'_, H> {
         result
     }
 
+    /// Whether every old path is still closed. What is open is written down too: this runs at a boot, and
+    /// nobody reads its output.
+    fn report_open_paths(&self) -> Result<()> {
+        let report = self.layout.open_report();
+        let Err(why) = self.host.fenced(self.layout) else {
+            return files::forget(&report);
+        };
+        match files::atomic_write(&report, why.as_bytes()) {
+            Ok(()) => Err(why),
+            Err(error) => Err(format!("{why}; {}", files::at(&report, error))),
+        }
+    }
+
     fn resume_from(&mut self, mut record: Record) -> Result<Outcome> {
         let interrupted = "it was interrupted";
         match record.state {
@@ -350,7 +364,7 @@ impl<H: Host + ?Sized> Engine<'_, H> {
                 self.host.open();
                 self.clean_up(&mut record);
                 // Last: no service depends on the old paths any more, so an open one is only reported.
-                self.host.fenced(self.layout)?;
+                self.report_open_paths()?;
                 Ok(Outcome::Nothing)
             }
             State::Adopting => self.finish_adoption(record),

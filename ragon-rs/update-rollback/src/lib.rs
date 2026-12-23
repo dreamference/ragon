@@ -34,7 +34,7 @@ pub use adopt::{Adopt, set_up};
 pub use engine::{Engine, NOT_SET_UP, OFF, Outcome, Plan, Stage, Update, WATCHDOG_WINDOW_S};
 pub use files::{Change, Launch, Manifest, Model, atomic_write, build};
 pub use os::only_administrators_write;
-pub use outside::{UpdateLock, before_update, ignored, is_set_up};
+pub use outside::{UpdateLock, before_update, ignored, is_set_up, open_paths};
 pub use platform::{Folders, Installed};
 pub use record::{
     Attempt, Entry, FORMAT, Generation, Operation, Record, State, entry, hand_over, program,
@@ -88,6 +88,11 @@ impl Layout {
 
     pub fn record(&self) -> PathBuf {
         self.state.join(RECORD)
+    }
+
+    /// What the last check at a boot found open after the set-up; no file when all was closed.
+    pub fn open_report(&self) -> PathBuf {
+        self.state.join("open-paths")
     }
 
     fn lock(&self) -> PathBuf {

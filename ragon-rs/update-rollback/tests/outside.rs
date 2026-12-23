@@ -117,6 +117,44 @@ fn a_folder_or_a_record_that_a_user_can_write_is_ignored() {
     assert_eq!(why, Some("the record".into()));
 }
 
+/// Tracker #1327: a sandbox on Linux is a user namespace, where root's folders show the overflow owner.
+/// The test runs itself again in such a namespace.
+#[cfg(target_os = "linux")]
+#[test]
+fn what_root_owns_counts_inside_a_user_namespace() {
+    use std::process::Command;
+    const INSIDE: &str = "RAGON_TEST_INSIDE_A_USER_NAMESPACE";
+    let name = "what_root_owns_counts_inside_a_user_namespace";
+    if let Some(users) = std::env::var_os(INSIDE) {
+        let bin = fs::canonicalize("/usr/bin").unwrap();
+        assert_eq!(only_administrators_write(&bin), Ok(()));
+        // With no user mapped, the folder of the test looks like root's too: the kernel tells no more.
+        if users == "own" {
+            let own = tempfile::tempdir_in("/var/tmp").unwrap();
+            assert!(only_administrators_write(own.path()).is_err());
+        }
+        return;
+    }
+    let inside = |users: &str, arguments: &[&str]| {
+        Command::new("unshare")
+            .args(arguments)
+            .arg(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture"])
+            .env(INSIDE, users)
+            .output()
+            .unwrap()
+    };
+    let done = inside("none", &["--user"]);
+    assert!(done.status.success(), "{done:?}");
+    // Ubuntu may allow a namespace and forbid to map a user into it.
+    let mapped = ["--user", "--map-current-user"];
+    let allowed = Command::new("unshare").args(mapped).arg("true").status();
+    if allowed.is_ok_and(|status| status.success()) {
+        let done = inside("own", &mapped);
+        assert!(done.status.success(), "{done:?}");
+    }
+}
+
 /// The same with the access lists of the real `C:\ProgramData`, where every user may add a folder.
 #[cfg(windows)]
 #[test]
