@@ -880,10 +880,13 @@ class ModelGate:
             revision: The pinned revision; None when the recipe pins none.
         """
         from dreamference import __version__
+        from dreamference.hardware.seat_caps import SeatCaps
 
         GATE_DIR.mkdir(parents=True, exist_ok=True)
         build = f"{model}@{revision}" if revision else model
-        cls._write(GATE_DIR / SERVED_FILE, {"version": __version__, "build": build})
+        # The gate runs without this package, so it gets this machine's cap here.
+        served = {"version": __version__, "build": build, "seats": SeatCaps.here()}
+        cls._write(GATE_DIR / SERVED_FILE, served)
 
     @classmethod
     def write_remote_session_features(cls) -> None:

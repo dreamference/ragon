@@ -20,6 +20,7 @@ import pytest
 
 from dreamference import __version__
 from dreamference.accounts.accounts_store import AccountsStore
+from dreamference.hardware import seat_caps
 from dreamference.node.cluster_tls import ClusterTls
 from dreamference.node.group_endpoint.node_report_error import (
     NOT_A_REPORT,
@@ -262,6 +263,18 @@ def test_a_node_reports_itself_and_the_history_it_dropped(rig):
     assert rig.read().dropped == {KEYS[1]}  # after "all", only what was dropped since
     assert rig.turn(KEYS[3]) == HOME
     assert rig.turn(KEYS[1]) == LEAST_LOADED
+
+
+def test_a_node_offers_no_more_seats_than_its_tier_has(rig, monkeypatch):
+    """The engine here runs 8 at once; its machine's cap, from the one table, counts when lower."""
+    monkeypatch.setattr(model_gate, "GATE_DIR", rig.folder)
+    monkeypatch.setenv("DREAMFERENCE_PLATFORM", "gb10")
+    for cap, seats in ((5, 5), (20, 8)):
+        monkeypatch.setattr(seat_caps, "SEAT_CAPS", {"gb10": cap})
+        ModelGate.write_served("org/model", "abc123")
+        assert rig.read().cap == seats
+    (rig.folder / "served.json").write_text('{"version": "1", "build": "m"}')
+    assert rig.read().cap == 8, "an earlier start named no cap"
 
 
 def test_the_table_loses_the_dropped_session_and_no_other(rig):
