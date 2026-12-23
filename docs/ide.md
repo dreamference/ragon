@@ -1,6 +1,6 @@
 # Ragon in VS Code
 
-Use Ragon in your editor to start chats, review changes and respond to approvals beside your code.
+Use Ragon in your editor to start chats, review changes and respond to approvals beside your code. For IntelliJ IDEA, PyCharm and similar editors, see [Ragon in JetBrains editors](ide-jetbrains.md).
 
 ## Install and open Ragon
 

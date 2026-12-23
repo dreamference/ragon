@@ -11,7 +11,7 @@ Here is what is being worked on and not ready to use yet. Nothing here has a pro
 
 - **VS Code**: the [extension](../ide.md) in the Visual Studio Code Marketplace, Open VSX and release
   downloads.
-- **JetBrains editors**: a plugin.
+- **JetBrains editors**: a [plugin](../ide-jetbrains.md), switched off by default.
 - **Other AI clients**: connecting client apps made for other AI services to your own node.
 - **Remote sessions**: following and controlling a session from another device.
 - **Easier pairing** of a new node.
