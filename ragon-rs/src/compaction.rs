@@ -34,6 +34,7 @@ use toml_edit::ArrayOfTables;
 use toml_edit::DocumentMut;
 use toml_edit::Item;
 use toml_edit::Table;
+use toml_edit::TableLike;
 use toml_edit::value;
 
 use crate::ServedModel;
@@ -510,7 +511,7 @@ fn registered_program(command: &str, hook: &SessionHook, windows: bool) -> Optio
 /// Takes the trust and on/off entries of the removed group `removed` out of `[hooks.state]` and moves
 /// those of the groups after it to their new position. Codex finds an entry by the group's position,
 /// so without this the user's own hook would no longer run.
-fn close_state_gap(state: &mut Table, prefix: &str, removed: usize) {
+fn close_state_gap(state: &mut dyn TableLike, prefix: &str, removed: usize) {
     let mut entries: Vec<(usize, String, String)> = state
         .iter()
         .filter_map(|(key, _)| {
@@ -624,7 +625,7 @@ pub fn with_session_hook(existing: &str, config_path: &Path, command: &str, hook
     }
     let prefix = format!("{}:{}:", config_path.display(), hook.event_label());
     if let Some(removed) = found.filter(|_| !enabled)
-        && let Some(state) = hooks.get_mut("state").and_then(Item::as_table_mut)
+        && let Some(state) = hooks.get_mut("state").and_then(Item::as_table_like_mut)
     {
         close_state_gap(state, &prefix, removed);
     }
@@ -635,7 +636,7 @@ pub fn with_session_hook(existing: &str, config_path: &Path, command: &str, hook
     let own_key = position.map(|position| format!("{prefix}{position}:0"));
     // Off, for a handler the user switched off: Codex keeps that beside the hash.
     let mut enablement = None;
-    if let Some(state) = hooks.get_mut("state").and_then(Item::as_table_mut) {
+    if let Some(state) = hooks.get_mut("state").and_then(Item::as_table_like_mut) {
         let mut stale: Vec<String> = state
             .iter()
             .filter(|(key, entry)| {
@@ -664,6 +665,9 @@ pub fn with_session_hook(existing: &str, config_path: &Path, command: &str, hook
         let state = hooks["state"].or_insert(Item::Table(Table::new()));
         if let Some(state) = state.as_table_mut() {
             state.set_implicit(true);
+        }
+        // `state = { … }` is as good to Codex as a table of its own: the entry is written in that form.
+        if let Some(state) = state.as_table_like_mut() {
             let hash = hook_hash_for(command, hook);
             let unchanged = state.get(&own_key).is_some_and(|entry| {
                 entry.get("trusted_hash").and_then(Item::as_str) == Some(hash.as_str())
@@ -677,7 +681,7 @@ pub fn with_session_hook(existing: &str, config_path: &Path, command: &str, hook
                 state.insert(&own_key, Item::Table(entry));
             }
         }
-    } else if hooks.get("state").and_then(Item::as_table).is_some_and(Table::is_empty) {
+    } else if hooks.get("state").and_then(Item::as_table_like).is_some_and(TableLike::is_empty) {
         hooks.remove("state");
     }
     if hooks.is_empty() {
@@ -1108,6 +1112,51 @@ mod tests {
         assert_eq!(entry(&with_ledger_hook(&on, path, "/new/ragon ledger", true).unwrap())[key].get("enabled"), None);
         let left = format!("[hooks.state.\"{key}\"]\nenabled = false\ntrusted_hash = \"sha256:theirs\"\n");
         assert_eq!(entry(&with_ledger_hook(&left, path, "/opt/ragon ledger", true).unwrap())[key].get("enabled"), None);
+    }
+
+    /// `[hooks]` with `state = { … }` holds the same entries as tables of their own: ours is written,
+    /// kept and removed there, and the user's hook behind it keeps its trust under its new key.
+    #[test]
+    fn an_inline_state_is_kept_up_like_a_table() {
+        let path = Path::new("/h/config.toml");
+        let (first, second) = ("/h/config.toml:session_start:0:0", "/h/config.toml:session_start:1:0");
+        // The user's own group, as Codex hashes it.
+        let theirs = SessionHook { matcher: "startup", timeout: 600, status_message: "", context_limit: None, ..LEDGER_HOOK };
+        let their_hash = hook_hash_for("echo hi", &theirs);
+        let group = "\n[[hooks.SessionStart]]\nmatcher = \"startup\"\n\n[[hooks.SessionStart.hooks]]\ntype = \"command\"\ncommand = \"echo hi\"\n";
+        let state_of = |text: &str| text.parse::<toml::Table>().unwrap()["hooks"]["state"].as_table().unwrap().clone();
+
+        // Theirs alone, trusted: ours is added with its trust, in the same form.
+        let inline = |key: &str| format!("[hooks]\nstate = {{ \"{key}\" = {{ trusted_hash = \"{their_hash}\" }} }}\n");
+        let added = with_ledger_hook(&format!("{}{group}", inline(first)), path, "/opt/ragon ledger", true).unwrap();
+        let state = state_of(&added);
+        assert_eq!(state.len(), 2, "{added}");
+        assert_eq!(state[first]["trusted_hash"].as_str(), Some(their_hash.as_str()));
+        assert_eq!(state[second]["trusted_hash"].as_str(), Some(hook_hash("/opt/ragon ledger").as_str()));
+        assert!(added.contains("state = {"), "{added}");
+        assert_eq!(with_ledger_hook(&added, path, "/opt/ragon ledger", true).unwrap(), added);
+
+        // Ours before theirs, off by the user's choice: a moved launcher keeps that, and once ours goes
+        // the user's group is found under its new place with its own hash.
+        let ours = with_ledger_hook("", path, "/old/ragon ledger", true).unwrap();
+        let ours = ours.split("[hooks.state.").next().unwrap();
+        let both = format!(
+            "[hooks]\nstate = {{ \"{first}\" = {{ enabled = false, trusted_hash = \"{}\" }}, \"{second}\" = {{ trusted_hash = \"{their_hash}\" }} }}\n\n{ours}{group}",
+            hook_hash("/old/ragon ledger")
+        );
+        let moved = with_ledger_hook(&both, path, "/new/ragon ledger", true).unwrap();
+        let state = state_of(&moved);
+        assert_eq!(state[first]["trusted_hash"].as_str(), Some(hook_hash("/new/ragon ledger").as_str()), "{moved}");
+        assert_eq!(state[first]["enabled"].as_bool(), Some(false));
+        assert_eq!(state[second]["trusted_hash"].as_str(), Some(their_hash.as_str()));
+        let off = with_ledger_hook(&moved, path, "/new/ragon ledger", false).unwrap();
+        let parsed: toml::Table = off.parse().unwrap();
+        assert_eq!(parsed["hooks"]["SessionStart"].as_array().map(Vec::len), Some(1));
+        assert_eq!(parsed["hooks"]["SessionStart"][0]["hooks"][0]["command"].as_str(), Some("echo hi"));
+        let state = state_of(&off);
+        assert_eq!(state.len(), 1, "{off}");
+        assert_eq!(state[first]["trusted_hash"].as_str(), Some(their_hash.as_str()));
+        assert_eq!(state[first].get("enabled"), None);
     }
 
     #[test]
