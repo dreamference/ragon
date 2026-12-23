@@ -141,6 +141,39 @@ fn a_reader_that_stays_stops_the_writes_and_not_the_cap() {
 }
 
 #[test]
+fn a_reader_that_stays_while_rows_expire_does_not_let_the_log_pass_its_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut history = History::with_limits(dir.path(), SMALL).unwrap();
+    history.conn.busy_timeout(Duration::ZERO).unwrap();
+    for n in 0..3_000 {
+        let at = T0 + n * 20;
+        history.record(at, &rows(at, 6), LARGE).unwrap();
+    }
+    let reader = Connection::open(dir.path().join(FILE)).unwrap();
+    reader.execute_batch("BEGIN").unwrap();
+    let count = "SELECT COUNT(*) FROM rounds";
+    let count = |conn: &Connection| conn.query_row(count, [], |row| row.get::<_, i64>(0));
+    assert_eq!(count(&reader).unwrap(), 18_000);
+    let log = dir.path().join(format!("{FILE}-wal"));
+    let mut refused = 0;
+    // Each save finds one more round that is too old.
+    for n in 1..3_000 {
+        let at = T0 + KEEP_SECS + n * 20;
+        if let Err(error) = history.record(at, &rows(at, 6), LARGE) {
+            assert_eq!(error.kind(), io::ErrorKind::ResourceBusy);
+            refused += 1;
+        }
+        let log = std::fs::metadata(&log).unwrap().len();
+        assert!(log <= SMALL.log, "{log} after {n} saves");
+    }
+    assert!(refused > 0);
+    reader.execute_batch("COMMIT").unwrap();
+    let at = T0 + KEEP_SECS + 3_000 * 20;
+    history.record(at, &rows(at, 6), LARGE).unwrap();
+    assert!(history.horizon("node-0").unwrap().unwrap() >= at - KEEP_SECS);
+}
+
+#[test]
 fn when_the_other_files_grow_the_history_gives_its_room_back() {
     let dir = tempfile::tempdir().unwrap();
     let mut history = History::with_limits(dir.path(), SMALL).unwrap();
