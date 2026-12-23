@@ -9,9 +9,8 @@ diff --git a/codex-rs/hooks/src/engine/command_runner.rs b/codex-rs/hooks/src/en
 diff --git a/codex-rs/hooks/src/lib.rs b/codex-rs/hooks/src/lib.rs
 --- a/codex-rs/hooks/src/lib.rs
 +++ b/codex-rs/hooks/src/lib.rs
-@@ -24,2 +24,5 @@
+@@ -24,2 +24,4 @@
  pub static RAGON_DIRECT: std::sync::OnceLock<RagonDirect> = std::sync::OnceLock::new();
-+type RagonLine = fn(&str, &str, &std::path::Path) -> Option<String>;
 +/// Ragon: the line this shell runs in this folder instead of a hook's own, or None.
-+pub static RAGON_LINE: std::sync::OnceLock<RagonLine> = std::sync::OnceLock::new();
++pub static RAGON_LINE: std::sync::OnceLock<fn(&str, &str, &std::path::Path) -> Option<String>> = std::sync::OnceLock::new();
  
