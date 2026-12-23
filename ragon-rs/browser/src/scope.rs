@@ -214,7 +214,7 @@ impl TargetScope {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn open_for_framing_tests() -> Self {
         Self {
             open: true,
@@ -250,7 +250,7 @@ impl TargetScope {
         self.sessions.contains_key(session_id)
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn own_session(&mut self, session: &str, target: &str) {
         self.sessions.insert(session.to_owned(), target.to_owned());
     }

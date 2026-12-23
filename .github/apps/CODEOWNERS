@@ -298,6 +298,10 @@
 /ragon-rs/browser/src/snapshot.rs                @dreamference/agent
 /ragon-rs/browser/src/terminal_history.rs        @dreamference/agent
 /ragon-rs/browser/src/turn.rs                    @dreamference/agent
+/ragon-rs/browser/tests/browser_serve.rs         @dreamference/agent
+/ragon-rs/browser/src/windows_files.rs           @dreamference/agent
+/ragon-rs/browser/src/windows_policy.rs          @dreamference/agent
+/ragon-rs/browser/tests/real_windows_attach.rs   @dreamference/agent
 /ragon-rs/src/browser_turns.rs                   @dreamference/agent
 /ragon-rs/tests/browser_lifecycle.rs             @dreamference/agent
 /ragon-rs/tests/node_update_command_host.rs      @dreamference/nodes
@@ -421,6 +425,7 @@
 # Desktop
 /desktop/electron/e2e/mcp-oauth.ts               @dreamference/desktop
 /desktop/electron/e2e/mcp-signin.e2e.ts          @dreamference/desktop
+/desktop/electron/e2e/pet-picture-edit.e2e.ts     @dreamference/desktop
 /desktop/electron/src/mcp-signin.ts             @dreamference/desktop
 /desktop/                                       @dreamference/desktop
 /desktop/ui/src/styles/                         @dreamference/desktop

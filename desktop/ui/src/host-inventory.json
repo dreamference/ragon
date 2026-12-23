@@ -19,6 +19,9 @@
   "app/home": {
    "ide": "none"
   },
+  "app/menu": {
+   "ide": "none"
+  },
   "app/quit": {
    "ide": "none"
   },

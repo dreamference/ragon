@@ -15,7 +15,7 @@ export const CANVAS: Record<Theme, string> = { light: "#ffffff", dark: "#212121"
 /** The minimise, maximise and close symbols the title bar overlay paints (Linux and Windows). */
 export const SYMBOLS: Record<Theme, string> = { light: "#1f1f1f", dark: "#ececec" };
 
-/** The overlay's height: the page's header bar (`.bar`, 36 px). */
+/** The overlay's height: the page's title row (TitleRow.tsx), and a pop-out's header bar (`.bar`), 36 px. */
 export const OVERLAY_HEIGHT = 36;
 
 const ARGUMENT = "--ragon-theme=";

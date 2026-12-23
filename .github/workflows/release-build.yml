@@ -411,6 +411,9 @@ jobs:
           # The air-gap (audit row 108) and Automations (tracker #27) tests against the real launcher must
           # run here, never skip; the flag is for these two files, the rest keeps its own skips.
           RAGON_REQUIRE_REAL=1 npx vitest run src/airgapped.real.test.ts src/automations.real.test.ts
+          # The handoff between two computers against the app-server of the ragon this build made
+          # (tracker #1042): a missing binary fails here, never skips.
+          RAGON_REQUIRE_REAL=1 RAGON_APP_SERVER="$RAGON_REAL_BIN" npx vitest run src/handoff.appserver.test.ts
           npm run make
           # Again, now that the bundles exist, inside the packaged app.asar: no credential string in the
           # preload or Work's page.

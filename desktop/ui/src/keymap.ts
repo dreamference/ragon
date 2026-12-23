@@ -30,6 +30,11 @@ const BY_ID = new Map(KEYMAP.map((action) => [action.id, action]));
 // tests, says "Node.js/…" on every platform, so the tests read the table one way unless they ask.
 let mac = typeof navigator !== "undefined" && /Macintosh|Mac OS X/.test(navigator.userAgent ?? "");
 
+/** Whether this is a Mac: its keys, and a menu bar of its own. */
+export function macKeys(): boolean {
+  return mac;
+}
+
 /** Sets whether the keys are a Mac's (the window decides at start; tests set both). */
 export function setMacKeys(value: boolean): void {
   mac = value;

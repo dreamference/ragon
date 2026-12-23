@@ -70,7 +70,7 @@ import { WindowHub, type WindowKind } from "./windows";
 import { TerminalMirror } from "./terminal-mirror";
 import { WindowSession, cascade, follow } from "./window-state";
 import * as worktree from "./worktree";
-import { installMenu, installTray, type MenuCommand, keepAwake, notify, showContextMenu, updateTray } from "./shell";
+import { installMenu, installTray, type MenuCommand, keepAwake, notify, showAppMenu, showContextMenu, updateTray } from "./shell";
 import { Notices } from "./notices";
 import { SyncHost } from "./sync-host";
 import { transcribe } from "./voice";
@@ -948,6 +948,9 @@ export async function main(options: MainOptions): Promise<void> {
         await previews.recheck().catch(() => {});
         return lines;
       }
+      case "app/menu":
+        showAppMenu(own, message);
+        return null;
       case "context-menu":
         showContextMenu(own, message);
         return null;
@@ -1307,7 +1310,6 @@ export async function main(options: MainOptions): Promise<void> {
       case "dialog/open-image": {
         const chosen = await dialog.showOpenDialog(own, { title: "A picture for the pet", properties: ["openFile"], filters: [{ name: "Pictures", extensions: ["png", "gif", "webp", "svg", "jpg", "jpeg"] }] });
         const picked = chosen.canceled ? null : chosen.filePaths[0] ?? null;
-        if (picked) pickedFolders.set(own, picked);
         return picked;
       }
       case "project/knowledge-list":

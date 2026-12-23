@@ -4,6 +4,7 @@
 
 import { useState } from "react";
 
+import { PickerCheck } from "./ComposerView";
 import { Icon } from "./icons";
 
 export interface StartProject {
@@ -72,34 +73,35 @@ export function StartRow(props: {
       <span className="picker-anchor">
         <button className="chip project-chip" aria-haspopup="menu" aria-expanded={menu === "project"} aria-label={projectChipName(props.project, props.folder)}
           onClick={() => (menu === "project" ? close() : setMenu("project"))}>
-          <Icon name="folderTree" size={12} /><span className="chip-label">{projectChipName(props.project, props.folder)}</span><Icon name="chevronDown" size={12} />
+          <Icon name="folderTree" size={16} /><span className="chip-label">{projectChipName(props.project, props.folder)}</span><Icon name="chevronDown" size={12} />
         </button>
         {menu === "project" ? (
           <div className="picker project-menu" role="menu" aria-label="Projects" onKeyDown={(event) => event.key === "Escape" && close()}>
             <input type="search" role="searchbox" autoFocus aria-label="Search projects" placeholder="Search projects" value={query} onChange={(event) => setQuery(event.target.value)} />
-            {shown.length === 0 ? <p className="empty small">{props.projects.length === 0 ? "No projects yet." : "Nothing matches."}</p> : null}
+            {shown.length === 0 ? <p className="empty none-found">{props.projects.length === 0 ? "No projects found" : "Nothing matches."}</p> : null}
             {shown.map((project) => (
               <button key={project.id} role="menuitemradio" aria-checked={project.id === props.project?.id} onClick={() => { close(); props.onChoose(project.id); }}>
-                <span className="picker-name">{project.name}</span>
+                <Icon name="folderTree" /><span className="picker-name">{project.name}</span><PickerCheck on={project.id === props.project?.id} />
               </button>
             ))}
             {props.onNewTaskInFolder ? (
-              <button role="menuitem" onClick={() => { close(); props.onNewTaskInFolder?.(); }}><Icon name="folder" size={12} /> New task in a folder…</button>
+              <button role="menuitem" onClick={() => { close(); props.onNewTaskInFolder?.(); }}><Icon name="folder" />New task in a folder…</button>
             ) : null}
-            <button role="menuitem" onClick={() => { close(); props.onNewProject(); }}><Icon name="plus" size={12} /> New project</button>
+            <button role="menuitem" onClick={() => { close(); props.onNewProject(); }}><Icon name="plus" />New project</button>
           </div>
         ) : null}
       </span>
       <span className="picker-anchor">
         <button className="chip location-chip" aria-haspopup="menu" aria-expanded={menu === "location"} onClick={() => { if (menu === "location") close(); else { setMenu("location"); props.onLocation(); } }}>
-          <Icon name={props.mode === "worktree" ? "gitFork" : "monitor"} size={12} /><span className="chip-label">{locationLabel(props.mode ?? "local")}</span><Icon name="chevronDown" size={12} />
+          <Icon name={props.mode === "worktree" ? "gitFork" : "monitor"} size={16} /><span className="chip-label">{locationLabel(props.mode ?? "local")}</span><Icon name="chevronDown" size={12} />
         </button>
         {menu === "location" ? (
           <div className="picker location-menu" role="menu" aria-label="Work in" onKeyDown={(event) => event.key === "Escape" && close()}>
             <h3>Work in</h3>
             {locationRows({ worktree: props.mode !== null, nodes: props.nodes }).map((row) => (
               <button key={row.id} role="menuitemradio" aria-checked={row.id === (props.mode ?? "local")}
-                onClick={() => { close(); if (row.id.startsWith("node:")) props.onNode(row.id.slice(5)); else props.onMode(row.id as "local" | "worktree"); }}>{row.label}</button>
+                onClick={() => { close(); if (row.id.startsWith("node:")) props.onNode(row.id.slice(5)); else props.onMode(row.id as "local" | "worktree"); }}>
+                <Icon name={row.id === "worktree" ? "gitFork" : row.id === "local" ? "monitor" : "globe"} />{row.label}<PickerCheck on={row.id === (props.mode ?? "local")} /></button>
             ))}
           </div>
         ) : null}
