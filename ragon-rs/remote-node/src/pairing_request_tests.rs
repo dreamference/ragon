@@ -294,7 +294,7 @@ fn an_approved_request_makes_this_node_a_member() {
         assert!(said.contains(words), "{words}: {said}");
     }
     assert_eq!(machine.steps(), ["stage", "promote"], "the key counts in full only once the primary confirmed");
-    assert_eq!(Pin::read(&primary_pin::path(&machine.home)).unwrap().primary, PRIMARY);
+    assert_eq!(Pin::read(&primary_pin::path(&machine.home)).unwrap().unwrap().primary, PRIMARY);
     assert_eq!(machine.saved(), None);
     let receipt = "a".repeat(64);
     let sent = table.sent("/complete").remove(0);
@@ -332,7 +332,7 @@ fn a_node_whose_service_did_not_take_the_certificate_is_no_member_yet() {
         assert!(machine.saved().is_some(), "the next run looks again");
     };
     unfinished(finish(vec![prepare("approved"), ("/complete", ok(200, completed))]));
-    assert_eq!(Pin::read(&primary_pin::path(&state)).unwrap().primary, PRIMARY);
+    assert_eq!(Pin::read(&primary_pin::path(&state)).unwrap().unwrap().primary, PRIMARY);
     // Run again: the primary answers that it is done, or has forgotten the request.
     unfinished(finish(vec![prepare("completed")]));
     let (code, said) = over();

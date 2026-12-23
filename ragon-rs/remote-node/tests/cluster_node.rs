@@ -653,6 +653,160 @@ fn the_ports_follow_the_pairing() {
     assert_eq!(doors.engine_port(), None);
 }
 
+/// What a service may find where its pin belongs: a damaged file, no text, no file at all. One that
+/// may not be read is [`a_node_whose_files_are_another_accounts_stays_closed`].
+fn damage(pin: &Path, how: &str) {
+    match how {
+        "half" => fs::write(pin, "Primary-Node: ").unwrap(),
+        "empty" => fs::write(pin, "").unwrap(),
+        "bytes" => fs::write(pin, [0xff, 0xfe, 0]).unwrap(),
+        _ => {
+            fs::remove_file(pin).unwrap();
+            fs::create_dir(pin).unwrap();
+        }
+    }
+}
+
+const DAMAGES: [&str; 4] = ["half", "empty", "bytes", "folder"];
+const MODELS: &str = "GET /v1/models HTTP/1.1\r\nConnection: close\r\n\r\n";
+
+#[test]
+fn a_node_whose_pin_cannot_be_read_stays_closed_and_says_why() {
+    for how in DAMAGES {
+        let (home, _primary, _authority) = paired(&format!("damaged-{how}"));
+        let (engine, pin) = (Engine::new(), primary_pin::path(&home.0));
+        let (tell, told) = std::sync::mpsc::channel();
+        let ports = Ports { address: IpAddr::from([127, 0, 0, 1]), model: free_port(), link: free_port(), engine: engine.port, own: |_, _| false, silence: SILENCE };
+        let identity = Identity { node_id: Some(NODE.into()), version: "1".into(), build: None };
+        let mut doors = NodeDoors::new(&home.0, ports, identity, Box::new(move |line| tell.send(line.to_string()).unwrap()));
+        damage(&pin, how);
+        assert_eq!(doors.engine_port(), Some(engine.port), "{how}: the engine stays on loopback");
+        for _ in 0..3 {
+            doors.follow(true);
+        }
+        assert!(plain(ports.model, MODELS).unwrap().starts_with("HTTP/1.1 403 "), "{how}: another machine is refused");
+        let said: Vec<String> = told.try_iter().filter(|line| line.contains(pin.to_str().unwrap())).collect();
+        assert_eq!(said.len(), 1, "{how}: said once: {said:?}");
+
+        // Without a certificate no node is closed, whatever its pin (R57); without a pin it follows nobody.
+        let node = directory(&home.0).join("node.pem");
+        fs::rename(&node, home.0.join("aside")).unwrap();
+        assert_eq!(doors.engine_port(), None, "{how}");
+        fs::rename(home.0.join("aside"), &node).unwrap();
+        if how == "folder" { fs::remove_dir(&pin).unwrap() } else { fs::remove_file(&pin).unwrap() }
+        assert_eq!(doors.engine_port(), None, "{how}");
+    }
+}
+
+/// The service was registered again under another account: its own folders are closed to it. A test
+/// that runs as root reads them all the same, and finds the node closed too.
+#[cfg(unix)]
+#[test]
+fn a_node_whose_files_are_another_accounts_stays_closed() {
+    use std::os::unix::fs::PermissionsExt;
+    let (home, _primary, _authority) = paired("no-access");
+    let (doors, _ports) = doors(&home.0, 1, |_, _| false);
+    let pin = primary_pin::path(&home.0);
+    let mode = |path: &Path, mode| fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    let files = NodeFiles::Own(home.0.clone(), Some(NODE.into()));
+    mode(&pin, 0);
+    assert_eq!(doors.engine_port(), Some(1), "the pin");
+    let folders = [pin.parent().unwrap().to_path_buf(), directory(&home.0)];
+    folders.iter().for_each(|folder| mode(folder, 0));
+    let (port, follows) = (doors.engine_port(), files.follows());
+    folders.iter().for_each(|folder| mode(folder, 0o700));
+    assert_eq!(port, Some(1), "the folders of the pin and of the certificate");
+    assert!(follows.unwrap().is_some(), "no other primary may take it for a node that follows nobody");
+}
+
+#[test]
+fn a_pin_that_cannot_be_read_is_not_replaced() {
+    for how in DAMAGES {
+        let (home, _primary, _authority) = paired(&format!("kept-{how}"));
+        let (pin, held) = (primary_pin::path(&home.0), files(&home.0));
+        damage(&pin, how);
+        let said = keep(&pin, &Primary::new().pairing_key(OTHER, NODE)).unwrap_err();
+        assert!(said.contains(pin.to_str().unwrap()), "{how}: it names what to delete: {said}");
+        assert!(pin.exists() && files(&home.0) == held, "{how}");
+        assert_eq!(NodeFiles::Own(home.0.clone(), None).follows(), Ok(Some(String::new())), "{how}");
+    }
+}
+
+/// The key that waits for an answer. The requests made with one key differ: each is signed anew.
+fn pending(home: &Path) -> String {
+    fs::read_to_string(directory(home).join("node.key")).unwrap()
+}
+
+#[test]
+fn the_former_primarys_certificate_goes_before_another_one_is_pinned() {
+    let (home, first, authority) = paired("change");
+    let (pin, node) = (primary_pin::path(&home.0), directory(&home.0).join("node.pem"));
+    request(&home.0);
+    let former = pending(&home.0);
+    // The same primary again, also over a pin from before the id was kept: nothing goes.
+    let held = files(&home.0);
+    keep(&pin, &first.pairing_key(PRIMARY, NODE)).unwrap();
+    let text = fs::read_to_string(&pin).unwrap();
+    fs::write(&pin, text.split_once('\n').unwrap().1).unwrap();
+    keep(&pin, &first.pairing_key(PRIMARY, NODE)).unwrap();
+    assert_eq!(files(&home.0), held);
+
+    let (engine, trust, own) = (Engine::new(), authority.trust(1, &[]), authority.caller(7));
+    let (mut doors, ports) = doors(&home.0, engine.port, |_, _| false);
+    assert!(ask(ports.link, &trust, &own, LOAD).starts_with("HTTP/1.1 200 "));
+    // As the refusal of another primary asks for.
+    fs::remove_file(&pin).unwrap();
+    doors.follow(false);
+    assert_eq!(plain(ports.link, LOAD), None, "whoever is followed no longer is let in no longer");
+
+    // The certificate cannot be deleted: then nobody is pinned beside it.
+    let (certificate, second) = (fs::read(&node).unwrap(), Primary::new());
+    fs::remove_file(&node).unwrap();
+    fs::create_dir_all(node.join("x")).unwrap();
+    assert!(keep(&pin, &second.pairing_key(OTHER, NODE)).unwrap_err().contains("node.pem"));
+    assert!(!pin.exists());
+    fs::remove_dir_all(&node).unwrap();
+    fs::write(&node, certificate).unwrap();
+
+    keep(&pin, &second.pairing_key(OTHER, NODE)).unwrap();
+    assert_eq!(files(&home.0).iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["trust.pem"], "the list outlives a change, as on Linux");
+    assert_eq!(NodeFiles::Own(home.0.clone(), None).certified(), Ok(false), "no member until the new certificate comes");
+    request(&home.0);
+    assert_ne!(pending(&home.0), former, "a key of its own for the new primary");
+}
+
+/// `ragon node request`: the node asks for a certificate, then pins, then installs the answer.
+#[test]
+fn a_node_that_asks_another_primary_makes_a_new_key_and_keeps_it_for_the_answer() {
+    let (home, _first, _authority) = paired("ask-other");
+    request(&home.0);
+    let (former, second, authority) = (pending(&home.0), Primary::new(), Authority::new());
+    let pin = primary_pin::path(&home.0);
+    fs::remove_file(&pin).unwrap();
+    let files = NodeFiles::Own(home.0.clone(), Some(NODE.into()));
+    let asked = files.certificate_request().unwrap();
+    let key = pending(&home.0);
+    assert_ne!(key, former);
+    assert_eq!(files.certified(), Ok(false), "a former primary's certificate");
+    files.certificate_request().unwrap();
+    assert_eq!(pending(&home.0), key, "asked again after a cut-off run");
+    files.keep(&second.pairing_key(OTHER, NODE), || Ok(())).unwrap();
+    let certificate = authority.node(&asked, NODE, 1, 40);
+    files.install_paired(&certificate, &authority.trust(1, &[])).unwrap();
+    assert_eq!(files.certified(), Ok(true));
+}
+
+#[test]
+fn an_answer_of_the_former_primary_that_waited_is_not_installed() {
+    let (home, first, authority) = paired("late");
+    let renewed = authority.node(&request(&home.0), NODE, 2, 40);
+    let package = first.package(NODE, &renewed, &authority.trust(2, &[]));
+    let (at, pin) = (home.0.clone(), primary_pin::path(&home.0));
+    let lock = directory(&home.0).with_extension("lock");
+    let said = behind_the_lock(&lock, move || serve(&at, INSTALL_OPERATION, &package), || fs::remove_file(&pin).unwrap());
+    assert!(said.unwrap_err().contains("follows no primary"));
+}
+
 /// A node whose service has an account of its own, as an installed Mac node: the paired account's
 /// home, the service's folder, and the way from the one to the other.
 #[cfg(unix)]
@@ -683,7 +837,7 @@ impl Installed {
     }
 
     fn pin(&self) -> Option<primary_pin::Pin> {
-        primary_pin::Pin::read(&primary_pin::path(&self.state.0))
+        primary_pin::Pin::read(&primary_pin::path(&self.state.0)).unwrap()
     }
 }
 
@@ -831,6 +985,27 @@ fn an_earlier_pairing_never_replaces_the_services_pin() {
 
 #[cfg(unix)]
 #[test]
+fn an_earlier_pairing_meets_neither_a_damaged_pin_nor_a_former_certificate() {
+    let node = Installed::new("service-former", administers);
+    let (earlier, primary, _authority) = paired("former-home");
+    let pin = primary_pin::path(&node.state.0);
+    node.service.keep(&primary.pairing_key(PRIMARY, NODE), || Ok(())).unwrap();
+    fs::write(&pin, "not a pin").unwrap();
+    assert!(node.service.take_over(&earlier.0).unwrap_err().contains(pin.to_str().unwrap()));
+    assert_eq!(left_behind(&earlier.0), ["pin", "node.pem"]);
+
+    // The service has a former primary's certificate, and the account none.
+    fs::remove_file(&pin).unwrap();
+    let folder = directory(&node.state.0);
+    fs::create_dir_all(&folder).unwrap();
+    fs::rename(directory(&earlier.0).join("node.pem"), folder.join("node.pem")).unwrap();
+    assert_eq!(node.service.take_over(&earlier.0), Ok(String::new()));
+    assert_eq!(node.pin().unwrap().primary, PRIMARY);
+    assert!(!folder.join("node.pem").exists());
+}
+
+#[cfg(unix)]
+#[test]
 fn an_earlier_pairing_that_the_service_does_not_take_stays() {
     // A service that is not running, and an account that may not ask.
     let off = Folder::new("take-off");
@@ -844,7 +1019,7 @@ fn an_earlier_pairing_that_the_service_does_not_take_stays() {
     // A pin from before the id was kept: the node is added again.
     let (nameless, _primary, _authority) = paired("take-nameless");
     let pin = primary_pin::path(&nameless.0);
-    fs::write(&pin, primary_pin::Pin::read(&pin).unwrap().pem).unwrap();
+    fs::write(&pin, primary_pin::Pin::read(&pin).unwrap().unwrap().pem).unwrap();
     assert_eq!(node.service.take_over(&nameless.0), Ok(String::new()));
     assert!(node.pin().is_none() && pin.exists());
     // No key of a primary.

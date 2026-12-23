@@ -226,9 +226,10 @@ impl NodeKeeper {
     }
 }
 
-/// The id of the primary the pin at `pin` names, empty for a pin that names none; None without a pin.
+/// The id of the primary the pin at `pin` names, empty for a pin that names none or cannot be read;
+/// None without a pin.
 fn follows(pin: &Path) -> Option<String> {
-    pin.exists().then(|| Pin::read(pin).map(|pin| pin.primary).unwrap_or_default())
+    Pin::read(pin).map_or_else(|_| Some(String::new()), |pin| pin.map(|pin| pin.primary))
 }
 
 /// The accounts (SIDs) that may ask this process, the service, beside SYSTEM and the administrators:

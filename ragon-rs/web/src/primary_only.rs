@@ -32,7 +32,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use axum::body::Body;
@@ -41,8 +41,7 @@ use axum::http::{HeaderValue, Method, Request, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::Response;
 use ragon_remote_node::node_account::InstalledNode;
-use ragon_remote_node::primary_only::certified;
-use ragon_remote_node::primary_pin::{self, Pin};
+use ragon_remote_node::primary_only::{self, certified};
 use serde_json::{Value, json};
 
 use crate::node_sidecars;
@@ -70,13 +69,26 @@ pub fn role(home: &Path) -> Role {
     service_primary().map_or_else(|| settings_role(home), Role::Secondary)
 }
 
-/// The primary's id (empty in a pin from before the id was kept) when the service that started this
-/// server keeps a pin and a certificate; asked for at each request.
+/// The primary's id (empty in a pin from before the id was kept, or one that cannot be read) when the
+/// service that started this server keeps a pin and a certificate; asked for at each request.
 fn service_primary() -> Option<String> {
     static FOLDER: OnceLock<Option<PathBuf>> = OnceLock::new();
     let folder = FOLDER.get_or_init(service_folder).as_ref()?;
-    let pin = Pin::read(&primary_pin::path(folder))?;
-    certified(folder).then_some(pin.primary)
+    let primary = primary_only::primary(folder)?;
+    say_unread(primary.as_ref().err());
+    Some(primary.unwrap_or_default())
+}
+
+/// Tells the log why the pin cannot be read, once for each reason.
+fn say_unread(reason: Option<&String>) {
+    static SAID: Mutex<Option<String>> = Mutex::new(None);
+    let mut said = SAID.lock().unwrap_or_else(PoisonError::into_inner);
+    if said.as_ref() != reason {
+        if let Some(reason) = reason {
+            eprintln!("This machine is a node of a cluster, but {reason}. This server stays closed to other machines.");
+        }
+        *said = reason.cloned();
+    }
 }
 
 /// The state folder of the service that started this server; None for a server that no supervisor

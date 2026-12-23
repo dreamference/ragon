@@ -196,6 +196,23 @@ impl ClusterNode {
         self.request()
     }
 
+    /// Deletes what a former primary gave this node, which follows nobody now. A key alone stays: a
+    /// pairing makes it for its own request before it pins its primary.
+    ///
+    /// # Errors
+    /// The certificate could not be deleted.
+    pub(crate) fn forget_former(&self) -> Result<(), String> {
+        let _lock = self.lock()?;
+        self.remove_former()
+    }
+
+    fn remove_former(&self) -> Result<(), String> {
+        match fs::symlink_metadata(self.folder.join(NODE_FILE)) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            _ => self.remove(),
+        }
+    }
+
     /// Installs the certificate a primary answered a pairing with. The caller had this answer from
     /// the primary itself, over the connection verified under its CA; what the certificate and the
     /// trust must be is checked here as for every other install.
@@ -238,6 +255,9 @@ impl ClusterNode {
 
     /// This node's certificate request; one pending key is kept until it is answered.
     fn request(&self) -> Result<String, String> {
+        if Pin::read(&self.pin) == Ok(None) {
+            self.remove_former()?; // The next primary gets a key of its own.
+        }
         let key = match self.pending_key() {
             Some(key) => key,
             None => {
@@ -265,8 +285,9 @@ impl ClusterNode {
         let sent = json::parse(&text)?;
         let field = |name: &str| sent.get(name).and_then(Value::as_str).ok_or("malformed request");
         let (token, certificate, trust) = (field("token")?, field("certificate")?, field("trust")?);
-        self.authorised(token, certificate, trust)?;
+        // Asked under the lock: a pin that is replaced meanwhile takes this certificate along.
         let _lock = self.lock()?;
+        self.authorised(token, certificate, trust)?;
         self.install(certificate, trust)?;
         primary_pin::mark_withdrawn(&self.pin, certificate.is_empty() && trust.is_empty())
     }
@@ -294,7 +315,7 @@ impl ClusterNode {
 
     /// Checks that the one primary this node follows signed exactly this answer, for this node.
     fn authorised(&self, token: &str, certificate: &str, trust: &str) -> Result<(), String> {
-        let pin = Pin::read(&self.pin).ok_or(NO_PRIMARY)?;
+        let pin = Pin::read(&self.pin)?.ok_or(NO_PRIMARY)?;
         let claims = pin.claims(token).unwrap_or(Value::Null);
         let says = |name: &str, wanted: &str| claims.get(name).and_then(Value::as_str) == Some(wanted);
         let signed = says("iss", ISSUER)
@@ -347,9 +368,10 @@ impl ClusterNode {
     }
 
     /// Deletes this node's certificate and keys. The trust stays, as on Linux: it is no secret, and
-    /// its revocation list may not be replaced by an older one at the next pairing.
+    /// its revocation list may not be replaced by an older one at the next pairing. The key goes
+    /// first: while the certificate is here, a removal that was cut off is done again.
     fn remove(&self) -> Result<(), String> {
-        for name in [NODE_FILE, PENDING_KEY] {
+        for name in [PENDING_KEY, NODE_FILE] {
             match fs::remove_file(self.folder.join(name)) {
                 Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(format!("could not delete {name}: {error}")),
                 _ => {}

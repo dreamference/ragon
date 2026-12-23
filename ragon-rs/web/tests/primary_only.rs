@@ -484,6 +484,17 @@ fn a_node_that_its_service_paired_is_closed_too() {
         assert!(page.status == 503 && page.body.contains("node-7c1e0c7a"), "{}", page.body);
     };
     closed(&node);
+    // A pin that is there and cannot be read keeps the server closed, and the log says why.
+    let whole = std::fs::read(&pin).unwrap();
+    for damaged in [&b"Primary-Node: "[..], b"\xff\xfe"] {
+        std::fs::write(&pin, damaged).unwrap();
+        for (method, path) in [("GET", "/"), ("GET", "/api/threads"), ("POST", "/login")] {
+            assert_eq!(request(node.port, method, path).status, 403, "{method} {path}");
+        }
+    }
+    assert!(node.output().contains(pin.to_str().unwrap()), "{}", node.output());
+    std::fs::write(&pin, whole).unwrap();
+    closed(&node);
     // The primary removed the node.
     std::fs::remove_file(folder.join(NODE_FILE)).unwrap();
     open(&node);
