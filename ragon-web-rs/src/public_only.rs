@@ -55,11 +55,12 @@ fn public_v6(ip: Ipv6Addr) -> bool {
         && (s[0] != 0x2002 || public_v4(embedded(s[1], s[2])))
 }
 
-/// One of this machine's own addresses and how many of its leading bits name the network it is on.
+/// One of this machine's own addresses and how many of its leading bits name the network it is on;
+/// None when the system did not say.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Network {
     address: IpAddr,
-    prefix: u32,
+    prefix: Option<u32>,
 }
 
 impl Network {
@@ -72,7 +73,7 @@ impl Network {
             (IpAddr::V6(own), IpAddr::V6(ip)) => (own.to_bits() ^ ip.to_bits(), 128),
             _ => return false,
         };
-        differ.leading_zeros() >= self.prefix.min(width)
+        differ.leading_zeros() >= self.prefix.unwrap_or(0).min(width)
     }
 }
 
@@ -112,16 +113,17 @@ fn own_networks() -> std::io::Result<Vec<Network>> {
         let far = entry.ifa_dstaddr;
         let (own, mask) = unsafe { (ip_of(entry.ifa_addr), mask_of(entry)) };
         if let Some(address) = own {
-            // Without a mask only the address itself is known to be this machine's.
-            let prefix = mask.unwrap_or(128);
-            found.push(Network { address, prefix });
+            found.push(Network {
+                address,
+                prefix: mask,
+            });
         }
         if entry.ifa_flags & libc::IFF_POINTOPOINT as libc::c_uint != 0
             && let Some(address) = unsafe { ip_of(far) }
         {
             found.push(Network {
                 address,
-                prefix: 128,
+                prefix: Some(128),
             });
         }
         next = entry.ifa_next;
@@ -196,7 +198,9 @@ fn denied(why: &str) -> std::io::Error {
 /// Checks that every address is public and none is this machine's or on one of its networks. When
 /// those cannot be told, no address passes.
 fn check_public(found: &[SocketAddr], own: std::io::Result<Vec<Network>>) -> std::io::Result<()> {
-    let own = own.ok().filter(|own| !own.is_empty());
+    // One network whose size is unknown is enough: an address beside it could be on it.
+    let known = |own: &Vec<Network>| !own.is_empty() && own.iter().all(|one| one.prefix.is_some());
+    let own = own.ok().filter(known);
     let own = own.ok_or_else(|| denied(OWN_UNKNOWN))?;
     let public = |address: &SocketAddr| {
         is_public(address.ip())
@@ -223,7 +227,11 @@ impl Domains {
     fn permit(&self, host: &str) -> bool {
         let host = host.trim_end_matches('.').to_ascii_lowercase();
         let covers = |entry: &String| {
-            let domain = entry.to_ascii_lowercase();
+            // A slash alone is no path: `docs.example/` is the host, as the gate reads it too.
+            let domain = entry
+                .strip_suffix('/')
+                .unwrap_or(entry)
+                .to_ascii_lowercase();
             host.strip_suffix(domain.as_str())
                 .is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
         };
@@ -387,8 +395,10 @@ mod tests {
     }
 
     fn network(address: &str, prefix: u32) -> Network {
-        let address = address.parse().unwrap();
-        Network { address, prefix }
+        Network {
+            address: address.parse().unwrap(),
+            prefix: Some(prefix),
+        }
     }
 
     fn check(ip: &str, own: &[Network]) -> std::io::Result<()> {
@@ -434,7 +444,17 @@ mod tests {
     #[test]
     fn nothing_is_public_while_the_own_networks_are_unknown() {
         let public: Vec<SocketAddr> = vec!["1.1.1.1:80".parse().unwrap()];
-        for own in [Err(std::io::Error::other("no list")), Ok(Vec::new())] {
+        // An interface without its mask, beside others that have theirs.
+        let bare = Network {
+            address: "93.184.215.14".parse().unwrap(),
+            prefix: None,
+        };
+        for own in [
+            Err(std::io::Error::other("no list")),
+            Ok(Vec::new()),
+            Ok(vec![bare]),
+            Ok(vec![network("127.0.0.1", 8), bare]),
+        ] {
             let error = check_public(&public, own).unwrap_err();
             assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
             assert_eq!(error.to_string(), OWN_UNKNOWN);
@@ -454,7 +474,8 @@ mod tests {
         if let Ok(used) = used {
             assert!(own.iter().any(|one| one.address == used.ip()), "{own:?}");
         }
-        assert!(own.iter().all(|one| one.prefix > 0), "{own:?}");
+        let sized = |one: &Network| one.prefix.is_some_and(|prefix| prefix > 0);
+        assert!(own.iter().all(sized), "{own:?}");
     }
 
     #[test]
@@ -492,12 +513,12 @@ mod tests {
     fn a_domain_covers_itself_and_its_subdomains() {
         let list = |entries: &[&str]| entries.iter().map(|one| one.to_string()).collect();
         let allowed = Domains {
-            allowed: list(&["Docs.example", "other.example/part"]),
+            allowed: list(&["Docs.example", "other.example/part", "slash.example/"]),
             blocked: Vec::new(),
         };
         let blocked = Domains {
             allowed: Vec::new(),
-            blocked: list(&["docs.example", "other.example/part"]),
+            blocked: list(&["docs.example", "other.example/part", "slash.example/"]),
         };
         for (host, covered) in [
             ("docs.example", true),
@@ -506,6 +527,8 @@ mod tests {
             ("mydocs.example", false),
             ("docs.example.evil.test", false),
             ("other.example", false),
+            ("slash.example", true),
+            ("a.slash.example", true),
         ] {
             assert_eq!(allowed.permit(host), covered, "{host}");
             assert_eq!(blocked.permit(host), !covered, "{host}");

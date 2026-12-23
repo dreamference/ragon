@@ -448,6 +448,13 @@ mod tests {
                 "other.example",
                 Some(Refused::NotAllowed),
             ),
+            // A host with a slash is the same rule.
+            (only(&["docs.example/"]), "www.docs.example", None),
+            (
+                not(&["other.example/"]),
+                "other.example",
+                Some(Refused::NotAllowed),
+            ),
         ] {
             let (net, seen) = internet(vec![
                 ("docs.example", "93.184.215.14"),
