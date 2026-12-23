@@ -469,6 +469,9 @@ Paths below are relative to `/api/admin/v1/nodes/{nodeId}/`. Each ID is also the
 | `fleet.tag.set` | `POST fleet-tags:set` | node pick:node.list, tag name | Outcome |
 | `fleet.tag.remove` | `POST fleet-tags:remove` | node pick:node.list, tag name | Outcome |
 | `fleet.run` | `POST fleet:run` | action action:fleet, inputs inputs, tag name?, nodes list:pick:node.list? | Operation |
+| `fleet.nodes` | `GET fleet/nodes` | — | Report |
+| `fleet.cap.set` | `POST fleet-caps:set` | node pick:node.list, cap int:1..1024? | Outcome |
+| `fleet.user-cap.set` | `POST fleet-user-cap:set` | cap int:1..1024? | Outcome |
 | `placement.show` | `GET placement/show` | — | Report |
 | `placement.set` | `POST placement:set` | node pick:node.list, accepts bool, reservedGroup pick:node.group.list?, reservedUser username? | Outcome |
 | `maintenance.on` | `POST maintenance:on` | message text, countdown duration:1d? | Outcome |

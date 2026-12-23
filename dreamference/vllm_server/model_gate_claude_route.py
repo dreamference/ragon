@@ -236,7 +236,7 @@ class ModelGateClaudeRoute:
         """Refuses what a run stops: a hold on this machine does not stop the others."""
         nodes = self.gate.nodes
         if call.method == POST and call.path == claude.MESSAGES_PATH and nodes is not None:
-            call.for_nodes = nodes.active()
+            call.for_nodes = nodes.has_nodes()
         if not call.for_nodes:
             self.check_run(call, call.state)
 
@@ -253,7 +253,7 @@ class ModelGateClaudeRoute:
         Also when the last node left after that.
         """
         nodes = self.gate.nodes
-        if call.for_nodes or (nodes is not None and nodes.active()):
+        if call.for_nodes or (nodes is not None and nodes.has_nodes()):
             state = self.gate.state(self.gate.state_dir)
             self.check_run(call, state)
             self.check_maintenance(call, state)
@@ -611,6 +611,9 @@ class ModelGateClaudeRoute:
                 async with nodes.opened(asked) as answer:
                     yield answer
                 return
+            # The headers as the own engine gets them: they name the session as a node's would.
+            _, _, headers = self.gate.parse_head(wire.partition(b"\r\n\r\n")[0] + b"\r\n\r\n")
+            nodes.goes_direct((POST, CHAT_PATH, headers), call.subject, call.peer)
         self.check_own(call)
         with contextlib.nullcontext() if nodes is None else nodes.seat(POST, CHAT_PATH):
             reader, writer = await asyncio.wait_for(
