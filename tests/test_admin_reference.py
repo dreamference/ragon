@@ -3,11 +3,13 @@
 import importlib.util
 import os
 import pathlib
+import sys
 
 ROOT = str(pathlib.Path(__file__).resolve().parent.parent)
 
 
-def test_docs_admin_reference_matches_the_cli():
+def test_docs_admin_reference_matches_the_cli(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "linux")  # the page describes a Linux node
     spec = importlib.util.spec_from_file_location(
         "gen_admin_reference", os.fspath(pathlib.Path(ROOT, "scripts", "gen_admin_reference.py"))
     )

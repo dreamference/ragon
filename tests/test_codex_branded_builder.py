@@ -987,6 +987,7 @@ def test_the_build_compiles_the_exported_copy_not_the_submodule(tmp_path):
 def test_on_linux_a_build_without_the_delegate_binary_is_not_current(tmp_path, monkeypatch):
     monkeypatch.setattr(builder_module, "INSTALL_DIR", str(tmp_path))
     monkeypatch.setattr(builder_module, "EXE_SUFFIX", "")
+    monkeypatch.setattr(builder_module, "BUILDS_RESCUE", False)
     monkeypatch.setattr(builder_module, "BUILDS_SIGNAL", False)
     monkeypatch.setattr(builder_module, "BUILDS_DELEGATE", True)
     monkeypatch.setattr(builder_module, "BUILDS_MONITOR", False)
@@ -1011,6 +1012,7 @@ def test_on_linux_a_build_without_the_delegate_binary_is_not_current(tmp_path, m
 def test_on_linux_a_build_without_the_monitor_binary_is_not_current(tmp_path, monkeypatch):
     monkeypatch.setattr(builder_module, "INSTALL_DIR", str(tmp_path))
     monkeypatch.setattr(builder_module, "EXE_SUFFIX", "")
+    monkeypatch.setattr(builder_module, "BUILDS_RESCUE", False)
     monkeypatch.setattr(builder_module, "BUILDS_SIGNAL", False)
     monkeypatch.setattr(builder_module, "BUILDS_DELEGATE", False)
     monkeypatch.setattr(builder_module, "BUILDS_MONITOR", True)
@@ -1035,6 +1037,7 @@ def test_on_linux_a_build_without_the_monitor_binary_is_not_current(tmp_path, mo
 def test_on_linux_a_build_without_the_automations_runner_is_not_current(tmp_path, monkeypatch):
     monkeypatch.setattr(builder_module, "INSTALL_DIR", str(tmp_path))
     monkeypatch.setattr(builder_module, "EXE_SUFFIX", "")
+    monkeypatch.setattr(builder_module, "BUILDS_RESCUE", False)
     monkeypatch.setattr(builder_module, "BUILDS_SIGNAL", False)
     monkeypatch.setattr(builder_module, "BUILDS_DELEGATE", False)
     monkeypatch.setattr(builder_module, "BUILDS_MONITOR", False)
@@ -1059,6 +1062,7 @@ def test_on_linux_a_build_without_the_automations_runner_is_not_current(tmp_path
 def test_on_linux_a_build_without_the_automations_cli_is_not_current(tmp_path, monkeypatch):
     monkeypatch.setattr(builder_module, "INSTALL_DIR", str(tmp_path))
     monkeypatch.setattr(builder_module, "EXE_SUFFIX", "")
+    monkeypatch.setattr(builder_module, "BUILDS_RESCUE", False)
     monkeypatch.setattr(builder_module, "BUILDS_SIGNAL", False)
     monkeypatch.setattr(builder_module, "BUILDS_DELEGATE", False)
     monkeypatch.setattr(builder_module, "BUILDS_MONITOR", False)
@@ -1090,6 +1094,7 @@ def test_the_delegate_binary_is_installed_beside_ragon_and_linked_onto_path():
 def test_on_linux_a_build_without_the_signal_bridge_is_not_current(tmp_path, monkeypatch):
     monkeypatch.setattr(builder_module, "INSTALL_DIR", str(tmp_path))
     monkeypatch.setattr(builder_module, "EXE_SUFFIX", "")
+    monkeypatch.setattr(builder_module, "BUILDS_RESCUE", False)
     monkeypatch.setattr(builder_module, "BUILDS_SIGNAL", True)
     monkeypatch.setattr(builder_module, "BUILDS_DELEGATE", False)
     monkeypatch.setattr(builder_module, "BUILDS_MONITOR", False)
@@ -2056,6 +2061,7 @@ def test_the_build_key_changes_when_a_launcher_file_is_renamed(tmp_path, monkeyp
 def _installed_ragon(tmp_path, monkeypatch, key="k"):
     """`ragon` and its code-mode host installed under a stamp for `key`, nothing else required."""
     monkeypatch.setattr(builder_module, "INSTALL_DIR", str(tmp_path))
+    monkeypatch.setattr(builder_module, "BUILDS_RESCUE", False)
     monkeypatch.setattr(builder_module, "BUILDS_SIGNAL", False)
     monkeypatch.setattr(builder_module, "BUILDS_DELEGATE", False)
     monkeypatch.setattr(builder_module, "BUILDS_MONITOR", False)
@@ -2303,6 +2309,7 @@ def _codex_build(tmp_path, monkeypatch, **steps):
     result = {**defaults, **steps}
     monkeypatch.setattr(builder_module, "BUILD_CACHE_DIR", str(tmp_path / "cache"))
     monkeypatch.setattr(builder_module, "INSTALL_DIR", str(tmp_path / "install"))
+    monkeypatch.setattr(builder_module, "BUILDS_RESCUE", False)
     monkeypatch.setattr(builder_module, "BUILDS_SIGNAL", True)
     monkeypatch.setattr(builder_module, "BUILDS_DELEGATE", True)
     monkeypatch.setattr(builder_module, "BUILDS_MONITOR", True)

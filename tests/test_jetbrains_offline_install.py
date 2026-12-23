@@ -125,7 +125,9 @@ def test_verification_failures_leave_plugins_untouched(installer, bundle, defect
 def test_unsafe_or_conflicting_paths_are_refused(installer, bundle, name):
     plugin, _, _, plugins = bundle
     with zipfile.ZipFile(plugin, "a") as archive:
-        archive.writestr(name, b"data")
+        member = zipfile.ZipInfo("name")
+        member.filename = name  # Windows would write its own separator as "/"
+        archive.writestr(member, b"data")
     assert run_install(installer, bundle) == 1
     assert list(plugins.iterdir()) == []
 
@@ -256,7 +258,7 @@ def test_refuses_linked_ragon_directory(installer, bundle, capsys):
     assert run_install(installer, bundle) == 1
     assert link.name in capsys.readouterr().err
     assert list(plugins.iterdir()) == [link]
-    assert link.readlink() == original
+    assert link.is_symlink() and link.samefile(original)
     assert (original / "lib/plugin.jar").is_file()
 
 

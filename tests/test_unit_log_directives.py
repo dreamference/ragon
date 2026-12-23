@@ -1,6 +1,7 @@
 """Every service unit Ragon writes carries the logging directives of LOGGING §3.3."""
 
 import re
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -149,7 +150,8 @@ def _check(name: str, text: str) -> None:
             assert re.search(f"^{line}$", body, re.MULTILINE), f"{name}: missing {line}"
 
 
-def test_every_python_unit_text_carries_the_log_directives():
+def test_every_python_unit_text_carries_the_log_directives(monkeypatch):
+    monkeypatch.setattr(sys, "executable", "/usr/bin/python3")  # a unit never names a Windows path
     units = _python_units()
     assert len(units) >= 10
     serviced = 0
