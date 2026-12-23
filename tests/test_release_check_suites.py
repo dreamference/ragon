@@ -1,5 +1,7 @@
 """The release check's env-gated suites fail when unarmed or skipped (fake-tests audit rows 48-49)."""
 
+import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -121,6 +123,19 @@ def test_live_image_refusals_are_by_design_but_any_other_skip_fails(tmp_path: Pa
     assert rcs.junit_counts(path, sidecars.allowed_skips)[1] == 1
     assert rcs.junit_counts(path)[1] == 2
     assert "RAGON_SIDECAR_LIVE_SEARCH_OK" in sidecars.needs
+
+
+def test_the_sidecars_suite_asks_for_the_switches_its_files_read() -> None:
+    sidecars = next(s for s in rcs.SUITES if s.name == "sidecars")
+    files = [*sidecars.targets, "tests/sidecar_conformance.py"]
+    source = "".join((ROOT / name).read_text(encoding="utf-8") for name in files)
+    read = set(re.findall(r"""environ(?:\.get\(|\[)\s*["'](RAGON_\w+)""", source))
+    cases = (ROOT / "tests" / "data" / "sidecar_conformance" / "cases.json").read_text("utf-8")
+    read.add(json.loads(cases)["web"]["env"])
+    # Where a run keeps its search pacing, and its name: both have a default.
+    optional = {"RAGON_SIDECAR_PACER_STATE", "RAGON_SIDECAR_RUN_ID"}
+    assert optional < read
+    assert set(sidecars.needs) == read - optional
 
 
 def _fake_binary(tmp_path: Path, printed: str) -> str:

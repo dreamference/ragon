@@ -17,12 +17,14 @@ from __future__ import annotations
 
 import contextlib
 import io
+import itertools
 import json
 import os
 import re
 import tempfile
 import threading
 import time
+import warnings
 import wave
 from email import policy
 from email.parser import BytesParser
@@ -30,6 +32,7 @@ from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any, ClassVar
+from unittest import mock
 from urllib.parse import parse_qs, urlsplit
 
 DATA = Path(__file__).parent / "data" / "sidecar_conformance" / "cases.json"
@@ -709,8 +712,9 @@ class StandInPlatform:
 class LivePlatform:
     """A real node's sidecars on their real loopback ports (`RAGON_SIDECAR_LIVE=<platform>`)."""
 
-    def __init__(self, name: str, image_token=None, pids=None) -> None:
+    def __init__(self, name: str, image_token=None, pids=None, home=None) -> None:
         self.name = name
+        self.home = home
         self.token = os.environ.get("RAGON_IMAGE_SECRET") if image_token is None else image_token
         self.pids = pids
         self.data = load()
@@ -725,19 +729,28 @@ class LivePlatform:
         return SpeechSidecar.status_lines()[0]
 
     def service_allowance(self):
+        """What the model server's start sets aside; with `home`, on the node of that home.
+
+        conftest.py gives every test an empty home, where no forge was ever set up.
+        """
         from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
 
-        return dict(VLLMServerManager.side_service_allowance())
+        home = {} if self.home is None else dict.fromkeys(("HOME", "USERPROFILE"), str(self.home))
+        with mock.patch.dict(os.environ, home):
+            return dict(VLLMServerManager.side_service_allowance())
 
     def headers(self, case):
         return image_headers(case, self.token)
 
-    def listening(self, sidecar, process=None):
-        """Inspect the configured listener process for each role, including unexpected ports."""
-        if process is None:
-            from psutil import Process
+    def listening(self, sidecar, process=None, system=None):
+        """Inspect the configured listener process for each role, including unexpected ports.
 
-            process = Process
+        The sockets of another user's process are closed to the node's user; `_published` then
+        reads those of Docker's port proxies from what every user may see.
+        """
+        import psutil
+
+        process = process or psutil.Process
         pids = self.pids
         if pids is None:
             config = os.environ.get("RAGON_SIDECAR_PIDS", "")
@@ -750,14 +763,53 @@ class LivePlatform:
             or any(type(pid) is not int or pid <= 0 for pid in pids.values())
         ):
             raise ValueError("invalid sidecar process map")
-        sockets = [
-            (c.laddr.ip, c.laddr.port)
-            for c in process(pids[sidecar]).net_connections(kind="tcp")
-            if c.status == "LISTEN"
-        ]
+        try:
+            sockets = [
+                (c.laddr.ip, c.laddr.port)
+                for c in process(pids[sidecar]).net_connections(kind="tcp")
+                if c.status == "LISTEN"
+            ]
+        except psutil.AccessDenied:
+            sockets = self._published(pids[sidecar], system or psutil)
         if self.data["sidecars"][sidecar]["port"] not in {port for _, port in sockets}:
             raise ValueError("configured process does not own the sidecar listener")
         return sockets
+
+    @staticmethod
+    def _published(pid: int, system) -> list[tuple[str, int]]:
+        """The listening sockets of the container whose port proxy is `pid`, as any user sees them.
+
+        A port proxy's command line names the one address it publishes and the container it serves;
+        the kernel's listing says what really listens on those ports. All ports of the container
+        count, so one published too widely is found. A socket whose owner cannot be told is named
+        in a warning; when `pid` is no port proxy, the scan fails and names them.
+        """
+        proxies = {}
+        for found in system.process_iter(["cmdline"]):
+            words = found.info["cmdline"] or [""]
+            if Path(words[0]).name == "docker-proxy":
+                options = dict(itertools.pairwise(words))
+                proxies[found.pid] = (options["-container-ip"], int(options["-host-port"]))
+        listeners = [
+            ((c.laddr.ip, c.laddr.port), c.pid)
+            for c in system.net_connections(kind="tcp")
+            if c.status == "LISTEN"
+        ]
+        published = {port for _, port in proxies.values()}
+        unowned = sorted(
+            {at for at, owner in listeners if owner is None and at[1] not in published}
+        )
+        named = ", ".join(f"{address} port {port}" for address, port in unowned) or "none"
+        if pid not in proxies:
+            raise ValueError(
+                f"process {pid} is another user's and no Docker port proxy, so its sockets cannot "
+                f"be read; listening sockets whose owner cannot be told: {named}"
+            )
+        if unowned:
+            warnings.warn(f"listening sockets whose owner cannot be told: {named}", stacklevel=2)
+        container = proxies[pid][0]
+        ports = {port for address, port in proxies.values() if address == container}
+        return [at for at, _ in listeners if at[1] in ports]
 
 
 # Live searches reach public engines (rule I4 PACING): at most one request per engine every 10 s,
