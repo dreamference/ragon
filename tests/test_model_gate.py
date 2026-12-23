@@ -676,6 +676,7 @@ def test_the_service_runs_on_its_own_as_the_container_runs_it(tmp_path):
         "model_gate_guard.py",
         "model_gate_tls.py",
         "model_gate_listener.py",
+        "model_gate_door.py",
         "model_gate_auth.py",
         "model_gate_compat.py",
         "model_gate_placement.py",

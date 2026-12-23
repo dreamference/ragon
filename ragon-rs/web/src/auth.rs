@@ -567,6 +567,15 @@ fn revoke_devices_where(
 #[derive(Clone, Debug)]
 pub struct Addresses {
     pub hosts: BTreeSet<String>,
+    /// The names of the primary's door, port 443: no port, and HTTPS only.
+    door: std::sync::OnceLock<Door>,
+}
+
+#[derive(Clone, Debug)]
+struct Door {
+    names: BTreeSet<String>,
+    /// The home folder, and what reads the cluster's name of now below it (door.rs).
+    cluster: (PathBuf, fn(&Path) -> String),
 }
 
 impl Addresses {
@@ -578,7 +587,7 @@ impl Addresses {
             let name = if name.contains(':') && !name.starts_with('[') { format!("[{name}]") } else { name.clone() };
             hosts.insert(format!("{}:{port}", name.to_ascii_lowercase()));
         }
-        Addresses { hosts }
+        Addresses { hosts, door: std::sync::OnceLock::new() }
     }
 
     /// Also the names an HTTPS front on the user's overlay forwards here, as browsers send them
@@ -588,15 +597,35 @@ impl Addresses {
         self
     }
 
+    /// Also the names clients use at the primary's door (door.rs), and loopback there.
+    /// The cluster's own name is not among `names`: an admin may change it while this runs.
+    pub fn open_door(&self, cluster: (PathBuf, fn(&Path) -> String), names: &[String]) {
+        let own = ["127.0.0.1", "localhost", "[::1]"].iter().map(|name| (*name).to_string());
+        let given = names.iter().map(|name| {
+            let name = name.trim().to_ascii_lowercase();
+            if name.contains(':') && !name.starts_with('[') { format!("[{name}]") } else { name }
+        });
+        let names = own.chain(given).filter(|name| !name.is_empty()).collect();
+        let _ = self.door.set(Door { names, cluster });
+    }
+
+    fn door_ok(&self, host: &str) -> bool {
+        let name = host.strip_suffix(":443").unwrap_or(host);
+        self.door.get().is_some_and(|door| door.names.contains(name) || (door.cluster.1)(&door.cluster.0) == name)
+    }
+
     /// Whether a `Host` header names this server.
     pub fn host_ok(&self, host: Option<&str>) -> bool {
-        host.is_some_and(|host| self.hosts.contains(&host.trim().to_ascii_lowercase()))
+        host.map(|host| host.trim().to_ascii_lowercase()).is_some_and(|host| self.hosts.contains(&host) || self.door_ok(&host))
     }
 
     /// Whether an `Origin` header is one of this server's own.
     pub fn origin_ok(&self, origin: Option<&str>) -> bool {
         let Some(origin) = origin else { return false };
         let origin = origin.trim().to_ascii_lowercase();
+        if origin.strip_prefix("https://").is_some_and(|host| self.door_ok(host)) {
+            return true;
+        }
         origin.strip_prefix("http://").or_else(|| origin.strip_prefix("https://")).is_some_and(|host| self.hosts.contains(host))
     }
 }
@@ -684,6 +713,40 @@ mod tests {
         std::thread::sleep(Duration::from_millis(1100));
         assert!(!take_code(&dir, "old456"), "an expired code is refused");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `ClusterName.set` writes the file; the page that runs takes the new name and drops the old.
+    #[cfg(unix)]
+    #[test]
+    fn a_changed_cluster_name_counts_at_once() {
+        let home = tempfile::tempdir().unwrap();
+        let settings = home.path().join(".config/dreamference/node-advertise.json");
+        std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        let addresses = Addresses::new(3100, &[]);
+        addresses.open_door((home.path().to_path_buf(), crate::door::cluster_host), &["boxa.local".to_string()]);
+        for (written, other) in [("ragon", "office"), ("office", "ragon")] {
+            std::fs::write(&settings, serde_json::json!({ "cluster_name": written }).to_string()).unwrap();
+            for (name, taken) in [(written, true), ("boxa", true), (other, false)] {
+                assert_eq!(addresses.host_ok(Some(&format!("{name}.local"))), taken, "{name} while {written}");
+                assert_eq!(addresses.origin_ok(Some(&format!("https://{name}.local"))), taken, "{name} while {written}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_doors_names_are_this_servers_over_https_and_only_once_it_is_open() {
+        let addresses = Addresses::new(3100, &[]);
+        assert!(!addresses.host_ok(Some("ragon.local")));
+        addresses.open_door((PathBuf::new(), |_| "ragon.local".to_string()), &["192.168.1.2".to_string(), "fd00::5".to_string()]);
+        for host in ["Ragon.local", "ragon.local:443", "192.168.1.2", "[fd00::5]", "localhost"] {
+            assert!(addresses.host_ok(Some(host)), "{host}");
+            assert!(addresses.origin_ok(Some(&format!("https://{host}"))), "{host}");
+            assert!(!addresses.origin_ok(Some(&format!("http://{host}"))), "{host}: another port's plain page");
+        }
+        for host in ["evil.example", "ragon.local:3100", "192.168.1.3", ""] {
+            assert!(!addresses.host_ok(Some(host)), "{host}");
+        }
+        assert!(addresses.host_ok(Some("127.0.0.1:3100")) && addresses.origin_ok(Some("http://127.0.0.1:3100")));
     }
 
     #[cfg(unix)]

@@ -18004,6 +18004,38 @@
    "action": null
   },
   {
+   "path": "node door",
+   "help": "Show the cluster's door: its name, port 443 and the old model port",
+   "options": [
+    {
+     "name": "--install",
+     "dest": "install",
+     "help": "(On the primary) open the door; asks for sudo once, and restarts one it finds"
+    },
+    {
+     "name": "--remove",
+     "dest": "remove",
+     "help": "Close the door and free port 443; asks for sudo"
+    },
+    {
+     "name": "--close-model-port",
+     "dest": "close_model_port",
+     "help": "(On the primary) answer other machines at the door only, once every client uses it"
+    },
+    {
+     "name": "--name",
+     "dest": "name",
+     "help": "(On the primary) give the cluster this name, for example office, and open the door"
+    },
+    {
+     "name": "--yes",
+     "dest": "yes",
+     "help": "Never wait for a password"
+    }
+   ],
+   "action": null
+  },
+  {
    "path": "node job-exec",
    "help": "(Run inside a job's systemd unit) carry out one job",
    "options": [
