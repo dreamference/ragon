@@ -85,6 +85,9 @@ impl Script {
     }
 }
 impl Transport for Script {
+    fn service(&self) -> Result<String, String> {
+        Ok("https://names.test:443".into())
+    }
     fn post(&self, path: &str, _body: &str) -> Result<(u16, String), String> {
         self.paths.borrow_mut().push(path.to_string());
         self.answers.borrow_mut().pop().expect("an unexpected extra call")

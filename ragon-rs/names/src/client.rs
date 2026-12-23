@@ -23,6 +23,8 @@ pub const AIRGAPPED_REFUSAL: &str =
 pub const PUBLIC_NOTICE: &str = "Names are public: certificate transparency logs list every issued certificate, so anyone can see this name.";
 
 pub trait Transport {
+    /// The service's address as a record keeps it (see [`http::service_address`]).
+    fn service(&self) -> Result<String, String>;
     fn post(&self, path: &str, body: &str) -> Result<(u16, String), String>;
 }
 
@@ -31,6 +33,9 @@ pub struct HttpTransport {
 }
 
 impl Transport for HttpTransport {
+    fn service(&self) -> Result<String, String> {
+        http::service_address(&self.base)
+    }
     fn post(&self, path: &str, body: &str) -> Result<(u16, String), String> {
         http::post(&self.base, path, body)
     }
@@ -43,6 +48,9 @@ pub struct TlsTransport {
 }
 
 impl Transport for TlsTransport {
+    fn service(&self) -> Result<String, String> {
+        http::service_address(&self.base)
+    }
     fn post(&self, path: &str, body: &str) -> Result<(u16, String), String> {
         http::post_with(&self.base, path, body, Some(&self.config))
     }
@@ -52,6 +60,21 @@ impl Transport for TlsTransport {
 pub struct Held {
     pub name: String,
     pub address: String,
+    /// The service that holds the name, or was sent the claim. A record without it says nothing
+    /// about where the name is, so no answer but a success may drop it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service: Option<String>,
+}
+
+impl Held {
+    /// Refuses a command for another service than the record's: that one's "no such name" would
+    /// drop the only record of a name that is still published.
+    fn check_service(&self, service: &str) -> Result<(), String> {
+        match self.service.as_deref() {
+            Some(s) if s != service => Err(format!("the name {} belongs to the service {s}, not {service}; run the command with that service", self.name)),
+            _ => Ok(()),
+        }
+    }
 }
 
 pub struct NodeNames<'a> {
@@ -141,15 +164,16 @@ impl NodeNames<'_> {
         let name = name.to_ascii_lowercase();
         rules::check_name(&name).map_err(|e| e.message().to_string())?;
         rules::check_address(address)?;
+        let service = self.transport.service()?;
         let _lock = self.lock()?;
         let pending = self.pending_path();
         if let Some(h) = self.read_state(&self.held_path())? {
             return Err(format!("this node already holds the name {}; release it first", h.name));
         }
-        let candidate = Held { name: name.clone(), address: address.to_string() };
+        let candidate = Held { name: name.clone(), address: address.to_string(), service: Some(service) };
         let previous = self.read_state(&pending)?;
         if previous.as_ref().is_some_and(|p| p != &candidate) {
-            let p = previous.map(|p| format!("{} at {}", p.name, p.address)).unwrap_or_default();
+            let p = previous.map(|p| format!("{} at {}, service {}", p.name, p.address, p.service.as_deref().unwrap_or("not recorded"))).unwrap_or_default();
             return Err(format!("retry the pending claim ({p}) before claiming another name, or give it up with `name release`"));
         }
         notice(PUBLIC_NOTICE)?;
@@ -192,8 +216,10 @@ impl NodeNames<'_> {
     pub fn update(&self, address: &str, now: u64) -> Result<String, String> {
         self.guard()?;
         rules::check_address(address)?;
+        let service = self.transport.service()?;
         let _lock = self.lock()?;
         let held = self.read_state(&self.held_path())?.ok_or("this node holds no name")?;
+        held.check_service(&service)?;
         let key = self.load_key()?;
         let req = UpdateRequest {
             name: held.name.clone(),
@@ -202,7 +228,7 @@ impl NodeNames<'_> {
             signature: wire::sign(&key, "update", &held.name, address, now),
         };
         self.call("/v1/update", serde_json::to_string(&req).map_err(|e| e.to_string())?)?;
-        write_private(&self.held_path(), serde_json::to_string(&Held { name: held.name.clone(), address: address.to_string() }).unwrap().as_bytes())?;
+        write_private(&self.held_path(), serde_json::to_string(&Held { name: held.name.clone(), address: address.to_string(), service: Some(service) }).unwrap().as_bytes())?;
         Ok(format!("Updated {} to {address}.", held.name))
     }
 
@@ -210,6 +236,7 @@ impl NodeNames<'_> {
     /// taken that one, so it is asked to release it before the claim is forgotten here.
     pub fn release(&self, now: u64) -> Result<String, String> {
         self.guard()?;
+        let service = self.transport.service()?;
         let _lock = self.lock()?;
         let mut path = self.held_path();
         let mut state = self.read_state(&path)?;
@@ -219,6 +246,7 @@ impl NodeNames<'_> {
             state = self.read_state(&path)?;
         }
         let held = state.ok_or("this node holds no name")?;
+        held.check_service(&service)?;
         let key = self.load_key()?;
         let req = ReleaseRequest {
             name: held.name.clone(),
@@ -229,9 +257,12 @@ impl NodeNames<'_> {
         // A name the service no longer has (expired, or its store was lost) must not pin the hold, nor
         // may a pending claim for a name that another key holds.
         let error = serde_json::from_str::<serde_json::Value>(&text).map_or(serde_json::Value::Null, |v| v["error"].clone());
-        let not_ours = (status == 404 && error == "unknown") || (pending && status == 403 && error == "bad_signature");
+        let not_ours = held.service.is_some() && ((status == 404 && error == "unknown") || (pending && status == 403 && error == "bad_signature"));
         if !not_ours {
-            Self::answer(status, &text)?;
+            Self::answer(status, &text).map_err(|e| match held.service {
+                Some(_) => e,
+                None => format!("{e}. The record {} does not say which service has the name, so it is kept: run the command with the service it was claimed at, or remove the file if no service has the name", path.display()),
+            })?;
         }
         std::fs::remove_file(path).map_err(|e| e.to_string())?;
         Ok(if pending { format!("Gave up the pending claim for {}.", held.name) } else { format!("Released {}.", held.name) })
