@@ -365,7 +365,8 @@
       "account/signOut": {},
       "account/adminState": {},
       "account/adminSignIn": {
-        "password": "secret"
+        "password": "secret",
+        "binding": "text"
       }
     }
   },

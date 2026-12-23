@@ -3,7 +3,7 @@
 // for what the main process sends — the Codex app's shape, so this page could also run in a
 // browser against another transport. Nothing else in the UI touches Electron.
 
-import type { AccountState, AdminSignInAnswer, AdminWants, CompanyStartAnswer, FormMode, SignInAnswer } from "./account";
+import type { AccountState, AdminSignInAnswer, AdminState, CompanyStartAnswer, FormMode, SignInAnswer } from "./account";
 import { chatRepos, checkoutThreadForCwd, getActiveChatRepoCwd, isChatRepoCwd } from "./repos";
 import type { Transport } from "./rpc";
 import type { TerminalSession } from "./terminal";
@@ -799,8 +799,8 @@ export const account = {
   signIn: (mode: FormMode, username: string, password: string) => send<SignInAnswer>({ type: "account/signIn", mode, username, password }),
   signOut: () => send<{ ok: boolean; message: string | null }>({ type: "account/signOut" }),
   /** What Admin lacks to open (its grant is kept in memory only), and the account's password for it. */
-  adminState: () => send<{ wants: AdminWants }>({ type: "account/adminState" }),
-  adminSignIn: (password: string) => send<AdminSignInAnswer>({ type: "account/adminSignIn", password }),
+  adminState: () => send<AdminState>({ type: "account/adminState" }),
+  adminSignIn: (password: string, binding: string) => send<AdminSignInAnswer>({ type: "account/adminSignIn", password, binding }),
   /** The company-account sign-in: the code to compare, with the page already opened in the system browser. */
   companyStart: () => send<CompanyStartAnswer>({ type: "account/companyStart" }),
   companyCancel: () => send<{ ok: boolean }>({ type: "account/companyCancel" }),
