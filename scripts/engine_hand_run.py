@@ -43,8 +43,9 @@ OUTPUT_BYTES = 10_000_000
 # The words of CTest's JUnit report: a passed test is "run".
 CTEST_PASSED, CTEST_FAILED = "run", "fail"
 # Everything CTest writes into that report, by element. Anything else could hide a result from the check.
+SUITE = "testsuite"
 REPORT = {
-    "testsuite": {"testcase"},
+    SUITE: {"testcase"},
     "testcase": {"properties", "failure", "skipped", "system-out"},
     "properties": {"property"},
 }
@@ -163,7 +164,7 @@ def judge(case: ET.Element, expected: list[str]) -> str | None:
 
 def foreign(root: ET.Element) -> str | None:
     """What a report holds that CTest does not write there, or None."""
-    if root.tag != "testsuite":
+    if root.tag != SUITE:
         return f"it starts with {root.tag}"
     for parent in root.iter():
         for child in parent:
