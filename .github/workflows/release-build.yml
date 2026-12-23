@@ -1272,6 +1272,8 @@ jobs:
           RAGON_E2E_BIN="$bin/ragon" RAGON_RELEASE_GATE=1 python -m pytest tests/test_stale_model_e2e.py -q -rs
           # `/usage` typed in the terminal UI shows what a stand-in model server counted.
           RAGON_RELEASE_GATE=1 python -m pytest tests/test_ragon_slash_commands.py -k usage_shows_the_tokens -q -rs
+          # `/apps` lists the three apps, and one switched off there is gone from the next session's request.
+          RAGON_RELEASE_GATE=1 python -m pytest tests/test_ragon_apps_slash.py -q -rs
       - name: Test web sign-in in all browser engines
         timeout-minutes: 20
         run: |
