@@ -20,6 +20,7 @@
   "dreamference/node/node_provisioner.py",
   "dreamference/node/node_remote.py",
   "dreamference/node/node_remove.py",
+  "dreamference/node/removed_nodes.py",
   "ragon-rs/node-monitor/src/health_pull.rs",
   "ragon-rs/src/night_send.rs",
   "ragon-rs/src/node_model_transfer.rs",
@@ -137,7 +138,10 @@
     "model-have",
     "model-receive",
     "adapter-receive",
-    "first-model"
+    "first-model",
+    "cluster-leave",
+    "certificate-install",
+    "unpair"
    ],
    "node.disable": "local",
    "node.door": "local",
@@ -191,6 +195,7 @@
    "node.remove": [
     "wipe",
     "certificate-install",
+    "cluster-leave",
     "unpair"
    ],
    "node.run": [
@@ -405,10 +410,25 @@
     "node push",
     "node provision",
     "node certificates",
-    "node remove"
+    "node remove",
+    "node check"
    ],
    "actions": [],
    "note": "Primary-signed, on standard input; empty, it deletes the certificate of a node that is detached. Stays on the pairing's SSH, so an expired certificate can be replaced.",
+   "served_by": [
+    "python"
+   ]
+  },
+  {
+   "verb": "cluster-leave",
+   "class": "peer",
+   "scope": "admin",
+   "cli": [
+    "node remove",
+    "node check"
+   ],
+   "actions": [],
+   "note": "Primary-signed, on standard input: a removed node deletes the cluster's secrets and this pairing. Stays on the pairing's SSH: the node's certificate is revoked by then.",
    "served_by": [
     "python"
    ]
@@ -911,7 +931,8 @@
    "class": "peer",
    "scope": "admin",
    "cli": [
-    "node remove"
+    "node remove",
+    "node check"
    ],
    "actions": [],
    "note": "Revokes the sender's own access; with the API also revokes the node key.",
@@ -999,8 +1020,10 @@
    "dreamference/node/node_remote.py::NodeRemote.start": 1,
    "dreamference/node/node_remote.py::NodeRemote.stop": 1,
    "dreamference/node/node_remove.py::NodeRemove._confirm_wipe": 1,
+   "dreamference/node/removed_nodes.py::RemovedNodes._ask": 1,
+   "dreamference/node/removed_nodes.py::RemovedNodes._ask_to_leave": 1,
    "dreamference/node/node_certificate.py::NodeCertificate._read": 1,
-   "dreamference/node/node_certificate.py::NodeCertificate._send": 1
+   "dreamference/node/node_certificate.py::NodeCertificate._install": 1
   }
  }
 }
