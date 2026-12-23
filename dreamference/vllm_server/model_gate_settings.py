@@ -245,8 +245,12 @@ class GateSettings:
         """What an old file asked for; None when it asked for nothing."""
         if name == MAINTENANCE_FILE:
             expires = data.get("expiresAt")
-            timed = isinstance(expires, int | float) and not isinstance(expires, bool)
-            if data.get("active") is not True or (timed and time.time() >= float(expires)):
+            over = (
+                isinstance(expires, int | float)
+                and not isinstance(expires, bool)
+                and time.time() >= expires
+            )
+            if data.get("active") is not True or over:
                 return None
             return (
                 f"Set aside, not applied: a maintenance drain saved by an older release "
