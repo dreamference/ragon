@@ -2070,6 +2070,7 @@
   "admin.nodes.tableText.capRange": "Introduzca un número entero de 1 a {seats}, o déjelo vacío.",
   "admin.nodes.tableText.userCap": "Sesiones por usuario",
   "admin.nodes.tableText.userCapHint": "Máximo de sesiones que un usuario puede ejecutar a la vez, en todos los nodos juntos. Vacío: {cap}.",
+  "admin.nodes.tableText.userCapNone": "Ahora no hay límite, porque el clúster no tiene nodos. Con el primer nodo es {cap}, salvo que guarde otro número.",
   "admin.nodes.tableText.saved": "Guardado.",
   "admin.nodes.tableText.notSaved": "El cambio no se guardó.",
   "admin.nodes.tableText.secretsLeft": "{node} se quitó, pero los secretos del clúster siguen en él. Enciéndalo y conéctelo para que el primario pueda borrarlos."

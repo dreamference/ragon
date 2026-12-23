@@ -2070,6 +2070,7 @@
   "admin.nodes.tableText.capRange": "1 ते {seats} मधील पूर्ण संख्या लिहा, किंवा रिकामे सोडा.",
   "admin.nodes.tableText.userCap": "प्रति वापरकर्ता सत्रे",
   "admin.nodes.tableText.userCapHint": "एक वापरकर्ता सर्व नोड मिळून एकाच वेळी जास्तीत जास्त इतकी सत्रे चालवू शकतो. रिकामे: {cap}.",
+  "admin.nodes.tableText.userCapNone": "क्लस्टरमध्ये नोड नसल्यामुळे सध्या मर्यादा नाही. पहिल्या नोडसह ती {cap} असेल, जोपर्यंत तुम्ही दुसरी संख्या जतन करत नाही.",
   "admin.nodes.tableText.saved": "जतन केले.",
   "admin.nodes.tableText.notSaved": "बदल जतन झाला नाही.",
   "admin.nodes.tableText.secretsLeft": "{node} काढला आहे, पण क्लस्टरची गुपिते अजून त्यावर आहेत. प्राथमिकला ती हटवता यावीत म्हणून तो सुरू करून जोडा."

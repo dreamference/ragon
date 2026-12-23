@@ -2070,6 +2070,7 @@
   "admin.nodes.tableText.capRange": "1 से {seats} तक की पूर्ण संख्या लिखें, या खाली छोड़ें।",
   "admin.nodes.tableText.userCap": "प्रति उपयोगकर्ता सेशन",
   "admin.nodes.tableText.userCapHint": "एक उपयोगकर्ता सभी नोड मिलाकर एक साथ अधिकतम इतने सेशन चला सकता है। खाली: {cap}।",
+  "admin.nodes.tableText.userCapNone": "क्लस्टर में कोई नोड नहीं है, इसलिए अभी कोई सीमा नहीं है। पहले नोड के साथ यह {cap} होगी, जब तक आप कोई दूसरी संख्या सहेजते नहीं।",
   "admin.nodes.tableText.saved": "सहेजा गया।",
   "admin.nodes.tableText.notSaved": "बदलाव सहेजा नहीं गया।",
   "admin.nodes.tableText.secretsLeft": "{node} हटा दिया गया, लेकिन क्लस्टर के गोपनीय डेटा अब भी उस पर हैं। उसे चालू करके जोड़ें, ताकि प्राइमरी उन्हें मिटा सके।"

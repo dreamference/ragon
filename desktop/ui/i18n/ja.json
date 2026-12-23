@@ -2070,6 +2070,7 @@
   "admin.nodes.tableText.capRange": "1 から {seats} までの整数を入力するか、空欄にしてください。",
   "admin.nodes.tableText.userCap": "ユーザーあたりのセッション数",
   "admin.nodes.tableText.userCapHint": "1 人のユーザーが全ノード合計で同時に実行できる最大セッション数。空欄: {cap}。",
+  "admin.nodes.tableText.userCapNone": "クラスターにノードがないため、現在は上限がありません。最初のノードが加わると、別の数値を保存しないかぎり {cap} になります。",
   "admin.nodes.tableText.saved": "保存しました。",
   "admin.nodes.tableText.notSaved": "変更は保存されませんでした。",
   "admin.nodes.tableText.secretsLeft": "{node} は削除されましたが、クラスターの機密情報がまだ残っています。プライマリが削除できるように、電源を入れて接続してください。"

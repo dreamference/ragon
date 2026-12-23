@@ -2070,6 +2070,7 @@
   "admin.nodes.tableText.capRange": "أدخل عددًا صحيحًا من 1 إلى {seats}، أو اتركه فارغًا.",
   "admin.nodes.tableText.userCap": "الجلسات لكل مستخدم",
   "admin.nodes.tableText.userCapHint": "أقصى عدد من الجلسات يمكن لمستخدم واحد تشغيلها في الوقت نفسه على جميع العُقد معًا. فارغ: {cap}.",
+  "admin.nodes.tableText.userCapNone": "لا يوجد حد الآن، لأن المجموعة ليس فيها عقد. ومع أول عقدة يصبح {cap}، ما لم تحفظ رقمًا آخر.",
   "admin.nodes.tableText.saved": "تم الحفظ.",
   "admin.nodes.tableText.notSaved": "لم يُحفظ التغيير.",
   "admin.nodes.tableText.secretsLeft": "أُزيلت {node}، لكن أسرار المجموعة ما زالت عليها. شغِّلها وصِلها بالشبكة لتتمكن العُقدة الأساسية من حذفها."

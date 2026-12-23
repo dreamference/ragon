@@ -2073,6 +2073,7 @@
   "admin.nodes.tableText.capRange": "Enter a whole number from 1 to {seats}, or leave it empty.",
   "admin.nodes.tableText.userCap": "Sessions per user",
   "admin.nodes.tableText.userCapHint": "The most sessions one user can run at the same time, on all nodes together. Empty: {cap}.",
+  "admin.nodes.tableText.userCapNone": "There is no cap now, because the cluster has no nodes. With its first node it is {cap}, unless you save another number.",
   "admin.nodes.tableText.saved": "Saved.",
   "admin.nodes.tableText.notSaved": "The change was not saved.",
   "admin.nodes.tableText.secretsLeft": "{node} was removed, but the cluster's secrets are still on it. Switch it on and connect it, so that the primary can delete them.",

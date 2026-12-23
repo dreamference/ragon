@@ -2070,6 +2070,7 @@
   "admin.nodes.tableText.capRange": "Nhập một số nguyên từ 1 đến {seats}, hoặc để trống.",
   "admin.nodes.tableText.userCap": "Số phiên mỗi người dùng",
   "admin.nodes.tableText.userCapHint": "Số phiên tối đa một người dùng có thể chạy cùng lúc, tính trên tất cả các nút. Để trống: {cap}.",
+  "admin.nodes.tableText.userCapNone": "Hiện không có giới hạn, vì cụm không có nút nào. Khi có nút đầu tiên, giới hạn là {cap}, trừ khi bạn lưu số khác.",
   "admin.nodes.tableText.saved": "Đã lưu.",
   "admin.nodes.tableText.notSaved": "Thay đổi chưa được lưu.",
   "admin.nodes.tableText.secretsLeft": "{node} đã bị gỡ, nhưng các bí mật của cụm vẫn còn trên đó. Hãy bật và kết nối nút để nút chính có thể xóa chúng."

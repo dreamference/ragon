@@ -1919,20 +1919,23 @@
   {
     "page": "nodes",
     "id": "fleet.cap.set",
-    "kind": "control",
+    "kind": "action",
+    "action": "fleet.cap.set",
     "perNode": false,
     "perRow": true
   },
   {
     "page": "nodes",
     "id": "fleet.nodes",
-    "kind": "control",
+    "kind": "action",
+    "action": "fleet.nodes",
     "perNode": false
   },
   {
     "page": "nodes",
     "id": "fleet.user-cap.set",
-    "kind": "control",
+    "kind": "action",
+    "action": "fleet.user-cap.set",
     "perNode": false
   },
   {
