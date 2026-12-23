@@ -8,7 +8,6 @@ import os
 import secrets
 import shlex
 import shutil
-import socket
 import subprocess
 import sys
 import time
@@ -31,7 +30,6 @@ from dreamference.accounts.accounts_thread_move import AccountsThreadMove
 from dreamference.accounts.accounts_unlocks import AccountsUnlocks
 from dreamference.accounts.accounts_usage import AccountsUsage
 from dreamference.accounts.refresh_rotation import RefreshRotation
-from dreamference.config.ports import DEFAULT_MODEL_PORT
 
 CMD_LOG: Final[str] = "log"
 CREATION_REFUSED_CLI: Final[str] = (
@@ -572,12 +570,20 @@ class AccountsAdmin:
 
     @classmethod
     def _snippets(cls, key: str) -> str:
-        node = f"https://{socket.gethostname()}.local:{DEFAULT_MODEL_PORT}"
+        from dreamference.node.cluster_door_setup import ClusterDoorSetup
+        from dreamference.vllm_server.model_gate_service import CA_PATH
+
+        node = ClusterDoorSetup.client_address()
         return (
             f"✅ Key (shown once): {key}\n\n"
             f'model_provider = "ragon"\n[model_providers.ragon]\nname = "Ragon"\n'
             f'base_url = "{node}/v1"\nwire_api = "responses"\nenv_key = "OPENAI_API_KEY"\n\n'
-            f"export OPENAI_BASE_URL={node}/v1\nexport OPENAI_API_KEY={key}"
+            f"export OPENAI_BASE_URL={node}/v1\nexport OPENAI_API_KEY={key}\n\n"
+            "# On the computer that uses the key, so that it trusts this address:\n"
+            f"curl -fsSk {node}{CA_PATH} -o ragon-ca.pem\n"
+            'export SSL_CERT_FILE="$PWD/ragon-ca.pem"\n'
+            'export REQUESTS_CA_BUNDLE="$PWD/ragon-ca.pem"\n'
+            'export NODE_EXTRA_CA_CERTS="$PWD/ragon-ca.pem"'
         )
 
     @classmethod

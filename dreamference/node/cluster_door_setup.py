@@ -23,10 +23,11 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Final
 
+from dreamference.config.ports import DEFAULT_MODEL_PORT
 from dreamference.config.unit_log_directives import UnitLogDirectives
 from dreamference.node.avahi_bus import AvahiBus
 from dreamference.node.cluster_door import ClusterDoor
-from dreamference.node.cluster_name import ClusterName
+from dreamference.node.cluster_name import DOMAIN, ClusterName
 from dreamference.node.cluster_name_publisher import PUBLISHED, TAKEN, ClusterNamePublisher
 from dreamference.node.cluster_tls import TRUST_FILE, ClusterTls, ClusterTlsError
 from dreamference.node.kept_model_gate import KeptModelGate
@@ -491,6 +492,17 @@ class ClusterDoorSetup:
     def state(cls, unit: str) -> str:
         """Returns `active`, `failed`, `inactive` or what else systemd says of a unit."""
         return (cls.systemctl("is-active", unit).stdout or "").strip()
+
+    @classmethod
+    def client_address(cls) -> str:
+        """Returns where other computers reach this machine's API, without `/v1` (R14).
+
+        That is the cluster's name while the door listens. A machine without a door, such as a Mac
+        or one not prepared yet, still serves clients on its model port.
+        """
+        if ClusterDoor.open_here() and cls.state(SOCKET_UNIT) == ACTIVE:
+            return f"https://{ClusterName.host()}"
+        return f"https://{socket.gethostname()}{DOMAIN}:{DEFAULT_MODEL_PORT}"
 
     @staticmethod
     def _say(text: str) -> None:
