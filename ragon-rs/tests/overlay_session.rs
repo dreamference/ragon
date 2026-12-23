@@ -475,7 +475,10 @@ async fn a_node_that_gives_no_info_is_not_accused_of_squatting() {
     // §16.5: "no answer" and "busy" are not the proof's failure.
     let gate = ca("gate");
     let home = home("silent", Some((NODE, &gate)));
-    let closed = TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap();
+    // Bound but never listening: connections are refused, and no test that runs beside this one can get the port.
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let closed = socket.local_addr().unwrap();
     let refused = auth::prove_overlay(&resolves_to(closed), OVERLAY, closed.port(), &home, NODE).await.unwrap_err();
     assert!(matches!(refused, OverlayProof::NoAnswer(_)), "{refused:?}");
 }
