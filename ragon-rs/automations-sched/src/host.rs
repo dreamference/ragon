@@ -1032,8 +1032,8 @@ fn check_live_thread_admission(
 }
 
 /// Canonicalises the longest existing ancestor of `path` and re-appends the missing tail, so a
-/// rollout that is not on disk yet still compares under a symlinked home (macOS `/tmp`, `/var`).
-fn canonicalize_existing_prefix(path: &Path) -> PathBuf {
+/// path that is not on disk (any more) still compares under a symlinked home (macOS `/tmp`, `/var`).
+pub(crate) fn canonicalize_existing_prefix(path: &Path) -> PathBuf {
     for ancestor in path.ancestors() {
         if let Ok(real) = ancestor.canonicalize() {
             return match path.strip_prefix(ancestor) {
