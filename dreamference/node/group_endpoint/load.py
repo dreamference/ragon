@@ -14,7 +14,7 @@ NIGHT: Final[str] = "night"
 STATES: Final[tuple[str, ...]] = ("ok", "loading", "unhealthy")
 PASSTHROUGH_LISTS: Final[tuple[str, ...]] = ("models", "adapters")
 # What the node is and runs; None where it does not know. `build` names the model's repository and
-# revision; `marks_every_s` is how often the engine marks a streamed request before its first token.
+# revision; `marks_every_s` is the longest the engine promises to let a streamed answer be silent.
 IDENTITY: Final[tuple[str, ...]] = (
     "engine",
     "platform",

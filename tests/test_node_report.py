@@ -50,6 +50,7 @@ class Engine:
 
     def __init__(self, journal=True):
         self.journal, self.loading, self.hang = journal, False, False
+        self.owner = "ragon-engine"
         self.server = None
         self.port = 0
         self.start()
@@ -95,7 +96,7 @@ class Engine:
         self.held.append(key)
 
     def answer(self, path):
-        model = {"id": "m", "owned_by": "ragon-engine", "max_model_len": 65536}
+        model = {"id": "m", "owned_by": self.owner, "max_model_len": 65536}
         if path == "/v1/models":
             adapter = {**model, "id": "m+a", "parent": "m"}
             return json.dumps({"data": [] if self.loading else [model, adapter]})
@@ -215,6 +216,12 @@ def _raw(port, request, context=None):
         return b""
 
 
+def test_no_engine_promises_progress_marks(rig):
+    """ragon-serve too: it is silent while it writes a tool call, so no stall limit may apply."""
+    for rig.engine.owner in ("ragon-engine", "sglang", "vllm"):
+        assert rig.read().marks_every_s is None
+
+
 def test_a_node_reports_itself_and_the_history_it_dropped(rig):
     for key in KEYS[:3]:  # the third needs the room of the first, which has been idle longest
         rig.turn(key)
@@ -222,7 +229,6 @@ def test_a_node_reports_itself_and_the_history_it_dropped(rig):
     assert (report.state, report.version, report.hold) == ("ok", __version__, None)
     assert (report.node_id, report.build) == (NODE, "org/model@abc123")
     assert (report.running, report.queued, report.cap, report.max_length) == (1, 3, 8, 65536)
-    assert report.marks_every_s == 15.0
     assert report.dropped is None  # the first report the primary reads says nothing of before
 
     assert rig.turn(KEYS[3]) == LEAST_LOADED

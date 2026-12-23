@@ -24,8 +24,8 @@ class NodeReport:
         queued: Requests that wait in its engine.
         cap: How many it runs at once.
         max_length: The longest request in tokens.
-        marks_every_s: How often it marks a streamed request that has no token yet; None when it
-            is not known to send marks.
+        marks_every_s: The longest its engine lets a streamed answer be silent, from the request to
+            the end, before it sends a progress mark; None when it does not promise that.
         dropped: The keys of the histories it dropped since the last report the primary read;
             None when it dropped all of them.
         seen: What to acknowledge with the next question. Empty when the node said nothing about

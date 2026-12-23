@@ -56,10 +56,6 @@ RUNNING: Final[tuple[str, ...]] = ("sglang:num_running_reqs", "vllm:num_requests
 QUEUED: Final[tuple[str, ...]] = ("sglang:num_queue_reqs", "vllm:num_requests_waiting")
 # A request needs a session, and at most `batch` of them run at once.
 SEATS: Final[tuple[str, ...]] = ("ragon:sessions", "ragon:batch")
-RAGON_ENGINE: Final[str] = "ragon-engine"
-# How often ragon-serve marks a streamed request that has no token yet (`--keepalive-seconds`,
-# which no recipe changes). Other engines are not known to send any mark.
-RAGON_MARKS_S: Final[float] = 15.0
 # The primary waits 2 s for a check (OP41), so an engine that hangs is reported before that.
 ENGINE_S: Final[float] = 1.5
 REQUEST_S: Final[float] = 10.0
@@ -199,7 +195,6 @@ class ModelGateReport:
                 counts[name] = counts.get(name, 0) + int(float(value))
         seats = [counts[name] for name in SEATS if name in counts]
         base = [row for row in listed if not row.get("parent")]
-        engine = base[0].get("owned_by") if base else None
         closed = self.gate.state(str(self.state_dir), now)["state"] == CLOSED
         run = (self.gate.read_json(self.state_dir / RUN_FILE) or {}) if closed else None
         return {
@@ -214,12 +209,14 @@ class ModelGateReport:
             "operator_drain": self.gate.placement.check_maintenance() is not None,
             "models": [row["id"] for row in base],
             "adapters": [row["id"] for row in listed if row.get("parent")],
-            "engine": engine,
+            "engine": base[0].get("owned_by") if base else None,
             "max_context": base[0].get("max_model_len") if base else None,
             "node_id": node.get("node_id"),
             "version": served.get("version"),
             "build": served.get("build"),
-            "marks_every_s": RAGON_MARKS_S if engine == RAGON_ENGINE else None,
+            # No engine promises it yet. ragon-serve stops its marks at the first token, and is then
+            # silent while it writes a tool call (tracker #1170).
+            "marks_every_s": None,
         }
 
     def histories(self, journal: list[tuple[int, bytes]], seen: str) -> dict[str, Any] | None:
