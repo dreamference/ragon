@@ -13,6 +13,7 @@ use std::process::{Child, Command, Output, Stdio};
 
 const NODE: &str = "ai.dreamference.ragon-node";
 const SEARCH: &str = "ai.dreamference.ragon-search";
+const JOB: &str = "ai.dreamference.ragon-rescue";
 
 struct Mac {
     root: tempfile::TempDir,
@@ -99,6 +100,7 @@ impl Mac {
         Machine {
             trusted: |_| Ok(()),
             entries: vec![self.base().join("daemons"), self.base().join("agents")],
+            tool: launchctl,
             ..Machine::new(&self.folders, &self.place)
         }
     }
@@ -189,6 +191,17 @@ impl Mac {
 
     fn start(&self, label: &str) -> Output {
         self.command(label).output().unwrap()
+    }
+}
+
+/// What macOS answers when nothing of ours is switched off.
+fn launchctl(args: &[&str]) -> Result<String> {
+    match args {
+        ["enable", "system/ai.dreamference.ragon-rescue"] => Ok(String::new()),
+        ["print-disabled", "system"] => Ok(format!(
+            "disabled services = {{\n\t\"com.example.other\" => disabled\n\t\"{JOB}\" => enabled\n}}\n"
+        )),
+        _ => Err(format!("launchctl {args:?}")),
     }
 }
 
@@ -304,9 +317,117 @@ fn the_undo_puts_back_exactly_what_was_there() {
     mac.machine().guard_starts(true).unwrap();
     fs::remove_file(mac.definition(SEARCH)).unwrap();
     mac.define(NODE, &["/usr/bin/true"]);
-    let now = mac.definitions();
+    let mut now = mac.definitions();
+    now.remove(&mac.definition(JOB));
     mac.machine().guard_starts(false).unwrap();
     assert_eq!(mac.definitions(), now);
+}
+
+#[test]
+fn a_boot_job_that_would_not_run_is_found() {
+    fn off(_: &[&str]) -> Result<String> {
+        Ok(format!("\t\"{JOB}\" => disabled\n"))
+    }
+    let mac = Mac::new();
+    mac.record(State::Stable);
+    mac.machine().guard_starts(true).unwrap();
+    mac.machine().guards().unwrap();
+    let file = mac.definition(JOB);
+    let text = fs::read_to_string(&file).unwrap();
+    let rescue = mac.folders.rescue();
+    let args = format!(
+        "<string>{}</string>\n\t\t<string>--resume</string>",
+        rescue.display()
+    );
+    assert!(
+        text.contains(&args) && text.contains("<key>RunAtLoad</key>\n\t<true/>"),
+        "{text}"
+    );
+    if cfg!(target_os = "macos") {
+        let lint = Command::new("/usr/bin/plutil")
+            .arg("-lint")
+            .arg(&file)
+            .output()
+            .unwrap();
+        assert!(lint.status.success());
+    }
+
+    let switched_off = Machine {
+        tool: off,
+        ..mac.machine()
+    };
+    assert!(
+        switched_off
+            .guards()
+            .unwrap_err()
+            .contains("is switched off")
+    );
+    fs::write(&file, text.replace("--resume", "--status")).unwrap();
+    assert!(mac.machine().guards().unwrap_err().contains("was changed"));
+    fs::remove_file(&file).unwrap();
+    assert!(
+        mac.machine()
+            .guards()
+            .unwrap_err()
+            .contains("cannot be read")
+    );
+    mac.machine().guard_starts(true).unwrap();
+    mac.machine().guards().unwrap();
+    let program = fs::read(&rescue).unwrap();
+    fs::remove_file(&rescue).unwrap();
+    assert!(
+        mac.machine()
+            .guards()
+            .unwrap_err()
+            .contains("nothing would run at boot")
+    );
+    fs::write(&rescue, program).unwrap();
+
+    // Another installation of this machine still needs it.
+    let other = mac.folders.state.join("502");
+    fs::create_dir(&other).unwrap();
+    fs::copy(mac.layout().record(), other.join("record.json")).unwrap();
+    mac.machine().guard_starts(false).unwrap();
+    assert!(file.exists());
+    fs::remove_dir_all(other).unwrap();
+    mac.machine().guard_starts(false).unwrap();
+    assert!(!file.exists());
+}
+
+/// What the boot job does with the real parts. Closing the old paths needs root, so here they are open,
+/// as if somebody had opened them before the restart.
+#[cfg(target_os = "macos")]
+#[test]
+fn only_a_restart_ends_the_set_up_and_open_old_paths_undo_it() {
+    let mac = Mac::new();
+    let before = mac.definitions();
+    mac.record(State::Adopting);
+    mac.machine().guard_starts(true).unwrap();
+    let guarded = mac.definitions();
+    let resume = |boot: String| {
+        let path = mac.layout().record();
+        let mut record: Record = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        record.boot = Some(boot);
+        atomic_write(&path, &serde_json::to_vec(&record).unwrap()).unwrap();
+        let engine = &mut Engine {
+            layout: &mac.layout(),
+            host: &mut mac.machine(),
+            enabled: true,
+        };
+        engine.resume().unwrap()
+    };
+    let now = mac.machine().boot().unwrap();
+    assert!(matches!(resume(now), Outcome::Restart));
+    assert_eq!(mac.definitions(), guarded);
+    // The machine has restarted. While the job is withheld, the guards start the old version.
+    let old = mac.start(SEARCH);
+    assert_eq!(printed(&old), (Some(0), "old search".into()));
+    match resume("the boot before".into()) {
+        Outcome::Returned(why) => assert!(why.contains("can still be changed"), "{why}"),
+        _ => panic!("the set-up was finished with open paths"),
+    }
+    assert_eq!(mac.definitions(), before);
+    assert!(!mac.layout().record().exists());
 }
 
 #[test]
