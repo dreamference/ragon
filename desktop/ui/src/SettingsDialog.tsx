@@ -7,7 +7,9 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 
+import { commandText, noteText } from "./i18n/commandText";
 import { DesktopLanguageSetting, desktopLabel, useDesktopText } from "./i18n/desktop";
+import type { DesktopMessage } from "./i18n/desktopMessages";
 import type { AdminLocale } from "./i18n";
 import * as bridge from "./bridge";
 import { Icon, RagonMark, type IconName } from "./icons";
@@ -109,11 +111,14 @@ const PAGES: { id: SettingsPage; label: string; group: Group; desktopOnly?: bool
   { id: "archived", label: "Archived chats", group: "Archived" },
 ];
 
+/** The shortcuts page's name; the English message is the Help menu's, with a capital S. */
+const shortcutsTitle = (locale: AdminLocale | null): string => (locale && locale !== "en" ? desktopLabel("keyboardShortcuts", locale) : "Keyboard shortcuts");
+
 /** The pages a search leaves (R17): the label or a word of the page contains the query; groups with none are dropped. */
 export function settingsNavigation(query: string, desktop: boolean, locale: AdminLocale | null = null, reviewSettings = false): { group: Group; pages: typeof PAGES }[] {
   const q = query.trim().toLowerCase();
   const pages = PAGES.map(page => page.id === "appearance" && locale
-    ? { ...page, label: desktopLabel("appearance", locale) } : page).filter((page) => (!page.desktopOnly || desktop) && (!page.reviewSettings || reviewSettings) && (!q || `${page.label} ${page.words ?? ""}`.toLowerCase().includes(q)));
+    ? { ...page, label: desktopLabel("appearance", locale) } : page.id === "shortcuts" ? { ...page, label: shortcutsTitle(locale) } : page).filter((page) => (!page.desktopOnly || desktop) && (!page.reviewSettings || reviewSettings) && (!q || `${page.label} ${page.words ?? ""}`.toLowerCase().includes(q)));
   return GROUPS.map((group) => ({ group, pages: pages.filter((page) => page.group === group) })).filter((entry) => entry.pages.length);
 }
 
@@ -325,6 +330,9 @@ function Documents({ notice }: { notice: (error: unknown) => void }) {
   );
 }
 
+/** Where a shortcut works when not everywhere, as its row names it. */
+const KEY_PLACE = { terminal: "keyPlaceTerminal", composer: "keyPlaceComposer", approval: "keyPlaceApproval", file: "keyPlaceFile", preview: "keyPlacePreview" } as const satisfies Record<Exclude<KeyAction["context"], "global">, DesktopMessage>;
+
 /** Keyboard shortcuts: the table of §2.19, each binding changeable, a change refused when it clashes in its context. */
 /** The keys of `action` after one chip changes: `index` null adds one, a chord replaces the chip at `index`, null removes it (R34). */
 export function changedKeys(keys: string[], index: number | null, chord: string | null): string[] {
@@ -334,16 +342,17 @@ export function changedKeys(keys: string[], index: number | null, chord: string 
 }
 
 function Shortcuts({ prefs, onChange }: SettingsProps) {
+  const { locale, text } = useDesktopText();
   const [query, setQuery] = useState("");
   const [byKeys, setByKeys] = useState(false);
   const [recordingSearch, setRecordingSearch] = useState(false);
   const [recording, setRecording] = useState<{ id: string; index: number | null } | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
-  const actions = useMemo(() => KEYMAP.map((action) => ({ ...action, keys: (prefs.keyOverrides[action.id] as string[] | undefined) ?? action.keys })), [prefs.keyOverrides]);
+  const actions = useMemo(() => KEYMAP.map((action) => ({ ...action, keys: (prefs.keyOverrides[action.id] as string[] | undefined) ?? action.keys, words: commandText(action, locale) })), [prefs.keyOverrides, locale]);
   const shown = actions.filter((action) => {
     const q = query.trim().toLowerCase();
     if (!q) return true;
-    return byKeys ? action.keys.some((key) => key.toLowerCase() === q) : `${action.label} ${action.group}`.toLowerCase().includes(q);
+    return byKeys ? action.keys.some((key) => key.toLowerCase() === q) : `${action.words.label} ${action.words.group}`.toLowerCase().includes(q);
   });
 
   const store = (action: KeyAction, keys: string[]) => {
@@ -351,7 +360,10 @@ function Shortcuts({ prefs, onChange }: SettingsProps) {
     const trial = KEYMAP.map((entry) => ({ ...entry, keys: (next[entry.id] as string[] | undefined) ?? entry.keys }));
     const clash = conflicts(trial);
     if (clash.length) {
-      setProblem(`${keys[keys.length - 1]} is taken: ${clash[0]}`);
+      const chord = keys[keys.length - 1];
+      // English names the clash as the keymap's rule does, by the ids; another language names the other action.
+      const other = locale && locale !== "en" ? trial.find((entry) => entry.id !== action.id && entry.context === action.context && entry.keys.some((key) => key.toLowerCase() === chord?.toLowerCase())) : undefined;
+      setProblem(text("keyTaken").replace("{key}", () => chord).replace("{action}", () => (other ? commandText(other, locale).label : clash[0])));
       return false;
     }
     setProblem(null);
@@ -376,14 +388,14 @@ function Shortcuts({ prefs, onChange }: SettingsProps) {
 
   return (
     <>
-      <h3>Keyboard shortcuts</h3>
+      <h3>{shortcutsTitle(locale)}</h3>
       <div className="shortcut-search">
         <div className="settings-search shortcut-find">
           <Icon name="search" size={16} />
-          <input type="search" value={query} placeholder="Search shortcuts" aria-label="Search shortcuts"
+          <input type="search" value={query} placeholder={text("searchShortcuts")} aria-label={text("searchShortcuts")}
             onChange={(event) => { setQuery(event.target.value); setByKeys(false); }} />
         {recordingSearch
-          ? <button className="recording" autoFocus aria-label="Record keys" aria-pressed="true" onBlur={() => setRecordingSearch(false)} onKeyDown={(event) => {
+          ? <button className="recording" autoFocus aria-label={text("recordKeys")} aria-pressed="true" onBlur={() => setRecordingSearch(false)} onKeyDown={(event) => {
             event.preventDefault();
             event.stopPropagation();
             if (event.key === "Escape" && !event.ctrlKey && !event.altKey && !event.shiftKey) return setRecordingSearch(false);
@@ -392,37 +404,37 @@ function Shortcuts({ prefs, onChange }: SettingsProps) {
             setQuery(chord);
             setByKeys(true);
             setRecordingSearch(false);
-          }}>Press the keys…</button>
-          : <button className="icon" aria-label="Record keys" title="Search by pressing the keys" aria-pressed="false" onClick={() => setRecordingSearch(true)}><Icon name="keyboard" size={16} /></button>}
+          }}>{text("pressKeys")}</button>
+          : <button className="icon" aria-label={text("recordKeys")} title={text("searchByKeys")} aria-pressed="false" onClick={() => setRecordingSearch(true)}><Icon name="keyboard" size={16} /></button>}
         </div>
-        {Object.keys(prefs.keyOverrides).length ? <button className="link-button" onClick={() => onChange({ keyOverrides: {} })}>Reset all</button> : null}
+        {Object.keys(prefs.keyOverrides).length ? <button className="link-button" onClick={() => onChange({ keyOverrides: {} })}>{text("resetAllKeys")}</button> : null}
       </div>
       {problem ? <div className="notice">{problem}</div> : null}
-      {shown.length ? null : <p className="empty small">No shortcut matches.</p>}
-      {[...new Set(shown.map((action) => action.group))].map((group) => (
+      {shown.length ? null : <p className="empty small">{text("noShortcutMatches")}</p>}
+      {[...new Set(shown.map((action) => action.words.group))].map((group) => (
         <fieldset key={group} className="setting-card" aria-label={group}>
           <h4 className="setting-card-title">{group}</h4>
           <div className="setting-rows table-card">
             <table className="shortcut-table">
               <tbody>
-                {shown.filter((action) => action.group === group).map((action) => {
+                {shown.filter((action) => action.words.group === group).map((action) => {
                   const start = (index: number | null) => { setProblem(null); setRecording({ id: action.id, index }); };
                   const recorder = (index: number | null) => (
-                    <button key="recorder" className="recording" autoFocus onKeyDown={(event) => record(action, index, event)} onBlur={() => setRecording(null)}>Press the new keys…</button>
+                    <button key="recorder" className="recording" autoFocus onKeyDown={(event) => record(action, index, event)} onBlur={() => setRecording(null)}>{text("pressNewKeys")}</button>
                   );
                   const adding = recording?.id === action.id && recording.index === null;
                   // The row's own buttons stand on its first line, before the bin of that line's key.
                   const own = (
                     <>
-                      {prefs.keyOverrides[action.id] ? <button className="icon" aria-label="Reset" title="Back to the keys it came with" onClick={() => reset(action.id)}><Icon name="undo" size={16} /></button> : null}
-                      <button className="icon" aria-label={action.keys.length ? "Add a key" : "Set a key"} title={action.keys.length ? "Add a key" : "Set a key"} onClick={() => start(null)}><Icon name="plus" size={16} /></button>
+                      {prefs.keyOverrides[action.id] ? <button className="icon" aria-label={text("resetKeys")} title={text("resetKeysHint")} onClick={() => reset(action.id)}><Icon name="undo" size={16} /></button> : null}
+                      <button className="icon" aria-label={text(action.keys.length ? "addKey" : "setKey")} title={text(action.keys.length ? "addKey" : "setKey")} onClick={() => start(null)}><Icon name="plus" size={16} /></button>
                     </>
                   );
                   return (
                     <tr key={action.id} className={action.status === "planned" ? "planned" : ""}>
                       <td>
-                        <span className="setting-title">{action.label}{action.status === "planned" ? <span className="planned-note"> (not yet in this build)</span> : null}{action.context !== "global" ? <span className="planned-note"> — {action.context}</span> : null}</span>
-                        <span className="setting-note">{action.note}</span>
+                        <span className="setting-title">{action.words.label}{action.status === "planned" ? <span className="planned-note"> (not yet in this build)</span> : null}{action.context !== "global" ? <span className="planned-note"> — {text(KEY_PLACE[action.context])}</span> : null}</span>
+                        <span className="setting-note">{noteText(action, locale)}</span>
                       </td>
                       <td className="shortcut-keys">
                         {action.keys.map((key, index) => (
@@ -430,17 +442,17 @@ function Shortcuts({ prefs, onChange }: SettingsProps) {
                             {recording?.id === action.id && recording.index === index ? recorder(index) : (
                               <>
                                 <span className="key-chip"><kbd>{keyLabel(key, action.context)}</kbd></span>
-                                <button className="icon" aria-label="Edit" title={`Edit ${keyLabel(key, action.context)}`} onClick={() => start(index)}><Icon name="pencil" size={16} /></button>
+                                <button className="icon" aria-label={text("editKey")} title={text("editThisKey").replace("{key}", () => keyLabel(key, action.context))} onClick={() => start(index)}><Icon name="pencil" size={16} /></button>
                               </>
                             )}
                             <span className="key-tools">
                               {index === 0 ? own : null}
-                              <button className="icon" aria-label="Delete" title={`Delete ${keyLabel(key, action.context)}`} onClick={() => store(action, changedKeys(action.keys, index, null))}><Icon name="trash" size={16} /></button>
+                              <button className="icon" aria-label={text("deleteKey")} title={text("deleteThisKey").replace("{key}", () => keyLabel(key, action.context))} onClick={() => store(action, changedKeys(action.keys, index, null))}><Icon name="trash" size={16} /></button>
                             </span>
                           </div>
                         ))}
                         {adding ? <div className="key-line">{recorder(null)}</div>
-                          : action.keys.length ? null : <div className="key-line"><span className="key-chip planned-note">No key</span><span className="key-tools">{own}</span></div>}
+                          : action.keys.length ? null : <div className="key-line"><span className="key-chip planned-note">{text("noKey")}</span><span className="key-tools">{own}</span></div>}
                       </td>
                     </tr>
                   );

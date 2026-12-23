@@ -154,12 +154,13 @@ export function installMenu(actions: ShellActions): void {
 
 let menuActions: ShellActions | null = null;
 
-/** A page's language: the application menu is drawn again when it changed. */
+/** A page's language: the application menu and the tray are drawn again when it changed. */
 export function setMenuLanguage(locale: unknown): void {
   const next = typeof locale === "string" ? locale : null;
   if (next === menuLocale) return;
   menuLocale = next;
   if (menuActions) installMenu(menuActions);
+  updateTray(trayCounts);
 }
 
 /**
@@ -203,38 +204,47 @@ export function installTray(iconsDir: string, actions: ShellActions): void {
   if (process.platform === "darwin") icon = icon.resize({ height: 18 });
   tray = new Tray(icon);
   trayActions = actions;
-  updateTray({ working: 0, waiting: 0 });
+  updateTray(trayCounts);
 }
 
+interface TrayCounts { working: number; waiting: number; night?: number }
+
 let trayActions: ShellActions | null = null;
+/** The counts the tray shows now, to draw it again when the language changes. */
+let trayCounts: TrayCounts = { working: 0, waiting: 0 };
 
 /**
  * What the tray says about the threads: how many work and how many wait for the user (DESKTOP §16 B20),
- * and how many of Night Shift's results are unread (B41). Pure.
+ * and how many of Night Shift's results are unread (B41). Pure. The translations put the number after a
+ * colon, so one text is right for every number.
  */
-export function trayStatus(counts: { working: number; waiting: number; night?: number }): string | null {
+export function trayStatus(counts: TrayCounts, locale: string | null = null): string | null {
+  const { word } = menuWords(locale);
+  const { waiting, working, night } = counts;
   const parts = [
-    counts.waiting ? `${counts.waiting} waiting for you` : "",
-    counts.working ? `${counts.working} working` : "",
-    counts.night ? `${counts.night} night ${counts.night === 1 ? "result" : "results"} unread` : "",
+    waiting ? word(`${waiting} waiting for you`, "trayWaiting").replace("{n}", String(waiting)) : "",
+    working ? word(`${working} working`, "trayWorking").replace("{n}", String(working)) : "",
+    night ? word(`${night} night ${night === 1 ? "result" : "results"} unread`, "trayNight").replace("{n}", String(night)) : "",
   ].filter(Boolean);
   return parts.length ? parts.join(", ") : null;
 }
 
-/** The tray's tooltip and menu, with the threads' counts at their top. */
-export function updateTray(counts: { working: number; waiting: number; night?: number }): void {
+/** The tray's tooltip and menu in the chosen language, with the threads' counts at their top. Ask and Work are names. */
+export function updateTray(counts: TrayCounts): void {
+  trayCounts = counts;
   const actions = trayActions;
   if (!tray || tray.isDestroyed() || !actions) return;
-  const status = trayStatus(counts);
+  const { word, role } = menuWords(menuLocale);
+  const status = trayStatus(counts, menuLocale);
   tray.setToolTip(status ? `Ragon: ${status}` : "Ragon");
   tray.setContextMenu(
     Menu.buildFromTemplate([
       ...(status ? [{ label: status, enabled: false }, { type: "separator" } as const] : []),
       { label: "Ask", click: () => actions.openAsk() },
       { label: "Work", click: () => actions.openWork() },
-      ...(actions.quickQuestion ? [{ label: "New question…", click: () => actions.quickQuestion?.() }] : []),
+      ...(actions.quickQuestion ? [{ label: `${word("New question", "newQuestion")}…`, click: () => actions.quickQuestion?.() }] : []),
       { type: "separator" },
-      { role: "quit" },
+      role("quit", "quit"),
     ]),
   );
 }

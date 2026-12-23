@@ -608,6 +608,36 @@ test.describe("packaged desktop languages", () => {
     await expect(refused).toContainText("o isolamento da rede está ligado, e o Acesso total executa comandos sem a proteção que lhes retira a rede");
   });
 
+  /** Every word of the Keyboard shortcuts page: its text, and the names and hints of its buttons. */
+  async function shortcutsPage(page: DrivenApp["page"], name: string) {
+    const row = page.locator(".settings-nav").getByRole("button", { name, exact: true });
+    await expect(row).toBeVisible();
+    await row.click();
+    const main = page.locator("main.settings-page");
+    await expect(main.locator("h3")).toHaveText(name);
+    return main.evaluate((body) => (body as HTMLElement).innerText + [...body.querySelectorAll("[title], [aria-label], [placeholder]")]
+      .map((node) => ["title", "aria-label", "placeholder"].map((attribute) => `\n${node.getAttribute(attribute) ?? ""}`).join("")).join(""));
+  }
+
+  test("translates Settings › Keyboard shortcuts with its search and its refusal", async () => {
+    const { page } = await start(true);
+    await page.evaluate(() => localStorage.setItem("ragon.language", "pt"));
+    await page.reload();
+    await expect(page.locator(".new-question")).toHaveText("Nova pergunta");
+    await page.locator(".avatar-button").click();
+    await page.locator(".avatar-menu").getByRole("menuitem").first().click();
+    const shown = await shortcutsPage(page, "Atalhos de teclado");
+    for (const words of ["Mostra ou oculta a lista de conversas.", "Limpar o terminal — terminal", "Pesquisar atalhos", "Gravar teclas", "Adicionar uma tecla"]) expect(shown).toContain(words);
+    expect(shown).not.toMatch(/\b(Search|Record|Reset|Edit|Delete|Shows|Opens|Moves|Copies|Goes|chat|composer|approval|preview)\b/);
+    const main = page.locator("main.settings-page");
+    await main.getByRole("searchbox", { name: "Pesquisar atalhos" }).fill("barra lateral");
+    await expect(main.locator(".setting-title")).toHaveText(["Mostrar ou ocultar a barra lateral"]);
+    await main.getByRole("button", { name: "Adicionar uma tecla" }).click();
+    await expect(main.locator(".key-line .recording")).toHaveText("Pressione as novas teclas…");
+    await page.keyboard.press("ControlOrMeta+Shift+KeyV");
+    await expect(main.locator(".notice")).toHaveText(/^\S+ já está em uso: Ditar$/);
+  });
+
   test("keeps English and hides the picker with the switch omitted", async () => {
     const running = await start(false);
     const { page } = running;
@@ -619,6 +649,8 @@ test.describe("packaged desktop languages", () => {
     // The page is drawn, and none of its lists (the two fonts have one each) offers a language.
     await expect(page.locator(".settings-page select").first()).toBeVisible();
     await expect(languagePicker(page)).toHaveCount(0);
+    const shortcuts = await shortcutsPage(page, "Keyboard shortcuts");
+    for (const words of ["Toggle sidebar", "Shows or hides the list of chats.", "Clear terminal — terminal", "Search shortcuts", "Record keys"]) expect(shortcuts).toContain(words);
     const work = await openWork(running);
     await expect(work.locator(".new-thread-button")).toHaveText("New chat");
   });
