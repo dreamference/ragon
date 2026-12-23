@@ -29,33 +29,47 @@ pub enum TurnOwner {
 /// Who owns this exact turn, from the run records alone: only the runner can tell whether its message
 /// opened a turn or joined one (specs/DREAMFERENCE_RAGON_AUTOMATIONS.md §5).
 pub fn turn_owner(codex_home: &std::path::Path, thread_id: &str, turn_id: &str) -> TurnOwner {
-    use ragon_automations::RunState;
-
     if thread_id.is_empty() || turn_id.is_empty() {
         return TurnOwner::Person;
     }
-    let store = ragon_automations::AutomationStore::new(codex_home);
     let mut owner = TurnOwner::Person;
+    for run in heartbeat_runs(&ragon_automations::AutomationStore::new(codex_home), thread_id) {
+        match run.turn_id.as_deref() {
+            Some(turn) if turn == turn_id => return TurnOwner::Heartbeat,
+            None if !run.person_turns.iter().any(|turn| turn == turn_id) => owner = TurnOwner::Undecided,
+            _ => {}
+        }
+    }
+    owner
+}
+
+/// Claims this turn for the person in every run that has not said yet which turn is its own, so that
+/// none of them answers in it later. Ask [`turn_owner`] afterwards: a run may have been faster, and a
+/// claim that could not be written leaves the turn undecided.
+pub fn claim_turn_for_person(codex_home: &std::path::Path, thread_id: &str, turn_id: &str) {
+    let store = ragon_automations::AutomationStore::new(codex_home);
+    for run in heartbeat_runs(&store, thread_id).iter().filter(|run| run.turn_id.is_none()) {
+        let _ = store.claim_turn_for_person(&run.automation_id, &run.run_id, turn_id);
+    }
+}
+
+/// The heartbeat runs in flight that are, or may still be, in this chat.
+fn heartbeat_runs(store: &ragon_automations::AutomationStore, thread_id: &str) -> Vec<ragon_automations::RunRecord> {
+    use ragon_automations::RunState;
+
+    let mut runs = Vec::new();
     for item in store.list().unwrap_or_default() {
         if !item.file.as_ref().is_some_and(|file| {
             file.kind == ragon_automations::AutomationKind::Heartbeat && file.target_thread_id.as_deref() == Some(thread_id)
         }) {
             continue;
         }
-        for run in store.list_runs(Some(&item.id), None).unwrap_or_default() {
-            if !matches!(run.state, RunState::Starting | RunState::Running | RunState::NeedsApproval)
-                || run.thread_id.as_deref().is_some_and(|t| t != thread_id)
-            {
-                continue;
-            }
-            match run.turn_id.as_deref() {
-                Some(turn) if turn == turn_id => return TurnOwner::Heartbeat,
-                Some(_) => {}
-                None => owner = TurnOwner::Undecided,
-            }
-        }
+        runs.extend(store.list_runs(Some(&item.id), None).unwrap_or_default().into_iter().filter(|run| {
+            matches!(run.state, RunState::Starting | RunState::Running | RunState::NeedsApproval)
+                && run.thread_id.as_deref().is_none_or(|t| t == thread_id)
+        }));
     }
-    owner
+    runs
 }
 
 /// Pauses every active local heartbeat automation bound to `thread_id` while keeping its file on

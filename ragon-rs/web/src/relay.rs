@@ -19,7 +19,6 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicI64;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
@@ -189,17 +188,22 @@ fn turn_owner(server: &Server, thread: &str, turn: &str) -> TurnOwner {
     ragon_automations_sched::turn_owner(&server.config.codex_home, thread, turn)
 }
 
-/// Whether the turn is a heartbeat's, once its run says so. A run that does not say it in time leaves
-/// the turn to the person.
-async fn is_heartbeat_turn(server: &Server, thread: &str, turn: &str) -> bool {
+/// Whether the turn is a heartbeat's, once its run says so. When a run does not say it in time, the
+/// turn is claimed for the person in its record, so the runner cannot answer in it later. Until one of
+/// the two is written the turn counts as the heartbeat's; `wanted` says how long to go on asking.
+async fn is_heartbeat_turn(server: &Server, thread: &str, turn: &str, wanted: impl Fn() -> bool) -> bool {
     let deadline = tokio::time::Instant::now() + OWNER_WAIT;
     loop {
         match turn_owner(server, thread, turn) {
             TurnOwner::Heartbeat => return true,
             TurnOwner::Person => return false,
-            TurnOwner::Undecided if tokio::time::Instant::now() >= deadline => return false,
-            TurnOwner::Undecided => tokio::time::sleep(Duration::from_millis(100)).await,
+            TurnOwner::Undecided if !wanted() => return true,
+            TurnOwner::Undecided => {}
         }
+        if tokio::time::Instant::now() >= deadline {
+            ragon_automations_sched::claim_turn_for_person(&server.config.codex_home, thread, turn);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
 
@@ -226,7 +230,8 @@ pub fn receive(
     // The tab may close meanwhile; a kept request does not hold its connection open.
     let (out, upstream_tx) = (out.downgrade(), upstream_tx.downgrade());
     tokio::spawn(async move {
-        let heartbeats = is_heartbeat_turn(&server, &thread, &turn).await;
+        let wanted = || shared.held.lock().unwrap_or_else(|p| p.into_inner()).contains_key(&key);
+        let heartbeats = is_heartbeat_turn(&server, &thread, &turn, wanted).await;
         let waiting = shared.held.lock().unwrap_or_else(|p| p.into_inner()).remove(&key).is_some();
         if let (true, false, Some(out), Some(upstream_tx)) = (waiting, heartbeats, out.upgrade(), upstream_tx.upgrade()) {
             deliver(&server, &shared, &out, tab, &text, &upstream_tx);
@@ -746,7 +751,9 @@ impl Tab {
     async fn interrupt_running_turns(&self) {
         let Some(tx) = &self.upstream_tx else { return };
         let running: Vec<(String, String)> = self.shared.running_turns.lock().unwrap_or_else(|p| p.into_inner()).drain().collect();
-        let scheduled = futures::future::join_all(running.iter().map(|(thread, turn)| is_heartbeat_turn(&self.server, thread, turn))).await;
+        let asked = tokio::time::Instant::now();
+        let wanted = || asked.elapsed() < OWNER_WAIT * 2;
+        let scheduled = futures::future::join_all(running.iter().map(|(thread, turn)| is_heartbeat_turn(&self.server, thread, turn, wanted))).await;
         let running: Vec<_> = running.into_iter().zip(scheduled).filter_map(|(turn, scheduled)| (!scheduled).then_some(turn)).collect();
         if running.is_empty() {
             return;
@@ -1303,6 +1310,7 @@ fn plain_path(path: String) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::AtomicBool;
 
     fn phone_test_server(tag: &str) -> Arc<Server> {
         let dir = std::env::temp_dir().join(format!("ragon-relay-{tag}-{}", std::process::id()));
