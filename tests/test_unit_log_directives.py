@@ -36,6 +36,7 @@ RUST_UNIT_FILES = {
     "ragon-rs/remote-node/src/box_deploy.rs": "relay",
     "ragon-rs/signal/src/unit.rs": "signal",
     "ragon-rs/sync/src/cli.rs": "sync",
+    "ragon-rs/watchdog/src/service.rs": "primary-watchdog",
     "ragon-rs/web/src/cli.rs": "web",
     "ragon-rs/chat/src/cli.rs": "chat",
 }
