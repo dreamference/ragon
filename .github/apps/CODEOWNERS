@@ -29,6 +29,7 @@
 /docs/nodes/remote-sessions.md                  @dreamference/docs
 /docs/apps/messengers/groups.md                 @dreamference/docs
 /docs/dev/desk-view-upstream.md                  @dreamference/docs
+/docs/dev/release-gate-7.md                      @dreamference/docs
 /docs/dev/amd-linux-node.md                      @dreamference/docs
 /docs/dev/advisor.md                               @dreamference/docs
 /docs/dev/admin-api-remote.md                    @dreamference/docs
@@ -371,6 +372,7 @@
 /tests/test_settings_page_browser.py             @dreamference/web
 /ragon-web-rs/                                   @dreamference/web
 /ragon-rs/search-service/                        @dreamference/web
+/ragon-rs/search-service/src/cli.rs              @dreamference/web
 /ragon-rs/search-service/src/engines/general/    @dreamference/web
 /ragon-rs/search-service/src/engines/general/refusal_replay.rs @dreamference/web
 /ragon-rs/search-service/tests/fixtures/wikipedia/ @dreamference/web
@@ -1137,6 +1139,8 @@
 /tests/test_accounts_signin_browser.py  @dreamference/nodes @dreamference/security
 /tests/test_admin_support_bundle_browser.py  @dreamference/quality
 /tests/admin_bundle_driver.js  @dreamference/quality
+/tests/test_admin_developer_browser.py  @dreamference/quality
+/tests/admin_developer_driver.js  @dreamference/quality
 /tests/test_accounts_signin_company_browser.py  @dreamference/nodes @dreamference/security
 /tests/signin_page_driver.js  @dreamference/nodes @dreamference/security
 /tests/test_hooks_rehearsal_helpers.py       @dreamference/quality
@@ -1262,3 +1266,6 @@
 /desktop/ui/src/ide/addresses.ts                 @dreamference/desktop
 /desktop/ui/src/ide/addresses.test.ts            @dreamference/desktop
 /desktop/ui/src/AppEditor.test.tsx               @dreamference/desktop
+/ragon-rs/web/examples/sidecar_conformance.rs     @dreamference/web
+/tests/sidecar_conformance_live.py               @dreamference/quality
+/tests/sidecar_conformance_controls.py           @dreamference/quality

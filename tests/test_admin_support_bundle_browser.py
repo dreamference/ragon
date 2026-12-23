@@ -9,6 +9,7 @@ Gated like tests/test_accounts_page_browser.py (RAGON_E2E_RAGON, RAGON_E2E_PLAYW
 RAGON_E2E_REQUIRE=1).
 """
 
+import contextlib
 import json
 import os
 import shlex
@@ -68,8 +69,12 @@ def _script(path: Path, text: str) -> Path:
     return path
 
 
-@pytest.fixture
-def node(tmp_path):
+@contextlib.contextmanager
+def admin_node(tmp_path, repo=REPO, commands=None):
+    """Serve a signed-in node whose `ragon-admin` runs `repo`; yields its base URL, HOME and logs.
+
+    `commands` maps names to scripts that stand in for programs on the node's PATH.
+    """
     assert GATE, (
         "RAGON_E2E_REQUIRE=1 but RAGON_E2E_RAGON / RAGON_E2E_PLAYWRIGHT_DIR / node are not usable"
     )
@@ -98,12 +103,15 @@ def node(tmp_path):
     admin = _script(
         home / ".local" / "bin" / "ragon-admin",
         "#!/bin/sh\n"
-        f"PYTHONPATH={shlex.quote(str(REPO))} exec {shlex.quote(sys.executable)} "
+        # `python -c` imports from the current folder first.
+        f"cd {shlex.quote(str(repo))} && PYTHONPATH={shlex.quote(str(repo))} exec {shlex.quote(sys.executable)} "
         "-c 'from dreamference.cli import main; main()' \"$@\"\n",
     )
     fakes = tmp_path / "fakes"
     fakes.mkdir()
     _script(fakes / "systemctl", SYSTEMCTL.format(admin=admin, state=fakes))
+    for name, text in (commands or {}).items():
+        _script(fakes / name, text)
 
     port = _free_port()
     env = dict(
@@ -140,11 +148,19 @@ def node(tmp_path):
             break
         except OSError:
             time.sleep(0.3)
-    yield {"base": base, "jobs": logs / "admin-jobs", "save": tmp_path / "downloaded.tar.gz"}
-    web.terminate()
-    web.wait(timeout=20)
-    service.shutdown()
-    log.close()
+    try:
+        yield {"base": base, "home": home, "jobs": logs / "admin-jobs"}
+    finally:
+        web.terminate()
+        web.wait(timeout=20)
+        service.shutdown()
+        log.close()
+
+
+@pytest.fixture
+def node(tmp_path):
+    with admin_node(tmp_path) as served:
+        yield {**served, "save": tmp_path / "downloaded.tar.gz"}
 
 
 def _drive(node, **extra):
