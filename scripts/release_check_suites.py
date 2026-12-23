@@ -15,8 +15,11 @@ from the environment of the real node it runs on), runs the suite, and fails whe
 Candidate: RAGON_CANDIDATE_VERSION names the release under test; the binaries RAGON_CONFORM_RAGON,
 RAGON_T9_BINARY and RAGON_E2E_RAGON must print it from `--version` (the workflow unpacks them from the build's artifacts).
 
-Arming (all on the node): RAGON_CONFORM_RAGON, RAGON_T9_BINARY, RAGON_E2E_RAGON and RAGON_TEST_MAKENSIS name built
-files; RAGON_SIDECAR_LIVE names the platform (RAGON_SIDECAR_LIVE_SEARCH_OK=1 permits its searches), RAGON_SIDECAR_WEB_URL and RAGON_SIDECAR_FORGE_SSH the
+Arming (all on the node; .github/scripts/release_check_machine.sh sets a machine up): RAGON_CONFORM_RAGON,
+RAGON_T9_BINARY, RAGON_E2E_RAGON and RAGON_TEST_MAKENSIS name built files; RAGON_CONFORM_CODEX names the unmodified
+Codex of the pinned release, the reference remote-conform compares with, and RAGON_CONFORM_HERMETIC_PRIMARY=1 says
+the machine is a primary of its own that sees no other node (without the two, most of remote-conform skips);
+RAGON_SIDECAR_LIVE names the platform (RAGON_SIDECAR_LIVE_SEARCH_OK=1 permits its searches), RAGON_SIDECAR_WEB_URL and RAGON_SIDECAR_FORGE_SSH the
 live node's web port and forge ssh port; RAGON_IMAGE_SECRET is the node's image-search credential,
 RAGON_SIDECAR_ON_NODE=1 says the run is on that node, and
 RAGON_SIDECAR_PIDS maps each sidecar to its listener's PID (tests/data/sidecar_conformance/README.md).
@@ -55,7 +58,11 @@ class Suite:
 LIVE_IMAGE_SKIP = "its cases run on fixture upstreams only"
 
 SUITES: tuple[Suite, ...] = (
-    Suite("remote-conform", ("tests/test_remote_conform_t*.py",), needs=("RAGON_CONFORM_RAGON",)),
+    Suite(
+        "remote-conform",
+        ("tests/test_remote_conform_t*.py",),
+        needs=("RAGON_CONFORM_RAGON", "RAGON_CONFORM_CODEX", "RAGON_CONFORM_HERMETIC_PRIMARY"),
+    ),
     Suite(
         "sidecars",
         ("tests/test_sidecar_conformance.py", "tests/test_sidecar_conformance_web.py"),
@@ -93,12 +100,21 @@ SUITES: tuple[Suite, ...] = (
 )
 
 
+FILE_SWITCHES = (
+    "RAGON_CONFORM_RAGON",
+    "RAGON_CONFORM_CODEX",
+    "RAGON_T9_BINARY",
+    "RAGON_TEST_MAKENSIS",
+    "RAGON_E2E_RAGON",
+)
+
+
 def unarmed(suite: Suite, environ: dict[str, str]) -> list[str]:
     """The switches the node did not provide (a named file must also exist)."""
     missing = []
     for key in suite.needs:
         value = environ.get(key, "")
-        file_switch = key in ("RAGON_CONFORM_RAGON", "RAGON_T9_BINARY", "RAGON_TEST_MAKENSIS", "RAGON_E2E_RAGON")
+        file_switch = key in FILE_SWITCHES
         if not value or (file_switch and not Path(value).is_file()):
             missing.append(key)
     return missing

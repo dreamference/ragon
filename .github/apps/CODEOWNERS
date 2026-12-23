@@ -863,6 +863,9 @@
 /tests/test_move_primary_helpers.py            @dreamference/quality
 /scripts/release_check_suites.py              @dreamference/release
 /.github/workflows/release-check-suites.yml   @dreamference/release
+/.github/scripts/release_check_admin_verdict.py @dreamference/release
+/.github/scripts/release_check_machine.sh     @dreamference/release
+/.github/scripts/release_check_primary.py     @dreamference/release
 /tests/test_release_check_suites.py          @dreamference/release
 /scripts/node_gate_probes/G12.sh             @dreamference/nodes
 /tests/test_sync_cli_lifecycle.py               @dreamference/quality

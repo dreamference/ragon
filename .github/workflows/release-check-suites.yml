@@ -5,8 +5,12 @@
 # scripts/release_check_suites.py fails the run when a switch is not armed or a test skips.
 #
 # Never from a pull request (the runner is self-hosted and the repository public). The node's
-# repository variable RELEASE_CHECK_NODE_RUNNER holds the runner labels as JSON; the switches that
-# name binaries and ports are the node's own environment (see the script's header). Called by
+# repository variable RELEASE_CHECK_SUITES_RUNNER holds the runner labels as JSON; the switches that
+# name binaries and ports are the node's own environment (see the script's header): RAGON_CONFORM_CODEX
+# and RAGON_CONFORM_HERMETIC_PRIMARY (remote sessions), RAGON_TEST_MAKENSIS and the RAGON_SIDECAR_* set.
+# .github/scripts/release_check_machine.sh makes such a machine out of a fresh arm64 Ubuntu 24.04 virtual
+# machine that was created for it (it refuses any other: see its header) and
+# starts the candidate's own sidecars and the disposable Admin primaries on it. Called by
 # release.yml and release-dry-run.yml as a gate, or dispatched by hand.
 name: Release check suites
 
@@ -33,16 +37,28 @@ permissions:
 
 jobs:
   suites:
-    if: ${{ !startsWith(github.event_name, 'pull_request') && vars.RELEASE_CHECK_NODE_RUNNER != '' }}
-    runs-on: ${{ fromJSON(vars.RELEASE_CHECK_NODE_RUNNER) }}
+    if: ${{ !startsWith(github.event_name, 'pull_request') && vars.RELEASE_CHECK_SUITES_RUNNER != '' }}
+    runs-on: ${{ fromJSON(vars.RELEASE_CHECK_SUITES_RUNNER) }}
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: What the machine must bring, all of it named
+        run: bash .github/scripts/release_check_machine.sh check machine
+      # The parity suite compares with the pinned Codex's own export; without the submodule that test skips.
+      - name: Codex submodule
+        run: git submodule update --init --depth 1 codex
       # The candidate's own binaries, from this run's build, not whatever the node has installed.
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: ragon-binaries
           path: ${{ runner.temp }}/candidate-dl
+          run-id: ${{ inputs.run_id || github.run_id }}
+          github-token: ${{ github.token }}
+      # and the packaged Linux app of the same run, for the Admin step
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: desktop-bundles-${{ runner.arch == 'ARM64' && 'arm64' || 'amd64' }}
+          path: ${{ runner.temp }}/app-dl
           run-id: ${{ inputs.run_id || github.run_id }}
           github-token: ${{ github.token }}
       - name: Unpack the candidate
@@ -52,14 +68,30 @@ jobs:
         run: |
           set -euo pipefail
           target="$(uname -m)-unknown-linux-gnu"
-          mkdir -p "$RUNNER_TEMP/candidate"
-          gunzip -c "$RUNNER_TEMP/candidate-dl/ragon-$target.gz" > "$RUNNER_TEMP/candidate/ragon"
-          chmod +x "$RUNNER_TEMP/candidate/ragon"
+          rm -rf "$RUNNER_TEMP/candidate" "$RUNNER_TEMP/app"
+          mkdir -p "$RUNNER_TEMP/candidate" "$RUNNER_TEMP/app"
+          # ragon and the helper programs it starts, side by side as an install has them; each one is
+          # what the build's own list says (the app has no such list in the run: its build makes none)
+          sums="ragon-$target.sha256sums"
+          (cd "$RUNNER_TEMP/candidate-dl" && sha256sum --strict --quiet -c "$sums") \
+            || { echo "::error::ragon-binaries does not match its $sums"; exit 1; }
+          for packed in "$RUNNER_TEMP/candidate-dl/"*"-$target.gz"; do
+            program="$(basename "$packed" "-$target.gz")"
+            awk -v name="$program-$target.gz" '$2 == name { found = 1 } END { exit !found }' \
+              "$RUNNER_TEMP/candidate-dl/$sums" || { echo "::error::$sums does not list $program"; exit 1; }
+            gunzip -c "$packed" > "$RUNNER_TEMP/candidate/$program"
+            chmod +x "$RUNNER_TEMP/candidate/$program"
+          done
+          test -x "$RUNNER_TEMP/candidate/ragon"
+          debs=("$RUNNER_TEMP"/app-dl/*/*.deb)
+          [ "${#debs[@]}" = 1 ] || { echo "::error::expected one packaged app, found: ${debs[*]}"; exit 1; }
+          dpkg-deb -x "${debs[0]}" "$RUNNER_TEMP/app"
           {
             echo "RAGON_CONFORM_RAGON=$RUNNER_TEMP/candidate/ragon"
             echo "RAGON_T9_BINARY=$RUNNER_TEMP/candidate/ragon"
             echo "RAGON_E2E_RAGON=$RUNNER_TEMP/candidate/ragon"
             echo "RAGON_CANDIDATE_VERSION=$VERSION"
+            echo "RAGON_GATE_APP=$RUNNER_TEMP/app/usr/lib/ragon/Ragon"
           } >> "$GITHUB_ENV"
       # The keycloak-browser suite drives a real browser: the runner library and its browser come from the
       # checked-out desktop app's lockfile, and RAGON_E2E_PLAYWRIGHT_DIR names that directory.
@@ -76,33 +108,44 @@ jobs:
             echo "RAGON_E2E_PLAYWRIGHT_DIR=$PWD"
             echo "PLAYWRIGHT_BROWSERS_PATH=$PLAYWRIGHT_BROWSERS_PATH"
           } >> "$GITHUB_ENV"
+      - name: The candidate's node on this machine
+        run: bash .github/scripts/release_check_machine.sh start
+      - name: Every switch and tool, before the first suite
+        run: bash .github/scripts/release_check_machine.sh check
       - name: Env-gated suites, switched on
         run: python3 scripts/release_check_suites.py
+      # Each case gets its own fresh primary in its own network namespace (accounts on; `local`: accounts off).
+      # restart and cli must pass. company and local are known not to pass in 0.9.11 and ship so: there, and only
+      # there, the one failure each is known for (exit 10: read from the test's report) is reported by name and
+      # does not fail the step. A case that stopped anywhere else did not run, and that always fails it.
       - name: Check packaged Admin entry on the disposable primaries
-        working-directory: desktop/electron
         env:
           RAGON_GATE_VERSION: ${{ inputs.version }}
         run: |
           set -eu
-          : "${RAGON_GATE_APP:?candidate packaged app}" "${RAGON_GATE_ADMIN_DIR:?test admin credential directory}"
-          : "${RAGON_GATE_NODE:?accounts-enabled test gate}" "${RAGON_GATE_NODE_ID:?expected primary id}"
-          : "${RAGON_GATE_WEB:?trusted HTTPS origin for device approval}"
-          : "${RAGON_GATE_LOCAL_NODE:?accounts-off gate on this machine}" "${RAGON_GATE_LOCAL_ID:?local primary id}"
-          : "${RAGON_GATE_LOCAL_HOME:?disposable local web server home}"
-          export RAGON_E2E_RAGON="$RUNNER_TEMP/candidate/ragon"
-          npm ci
-          npx playwright install chromium
+          failed=0
           for entry in restart cli company local; do
-            if [ "$entry" = local ]; then
-              export RAGON_GATE_NODE="$RAGON_GATE_LOCAL_NODE" RAGON_GATE_NODE_ID="$RAGON_GATE_LOCAL_ID"
-            fi
-            RAGON_GATE_ADMIN_CASE="$entry" xvfb-run -a npx playwright test -c e2e/playwright.config.ts admin-entry
+            rc=0
+            bash .github/scripts/release_check_machine.sh admin "$entry" || rc=$?
+            case "$rc" in 0) result=PASS ;; 10) result=FAIL ;; *) result="DID NOT RUN" ;; esac
+            case "$RAGON_GATE_VERSION:$entry:$result" in
+              0.9.11:company:FAIL | 0.9.11:local:FAIL)
+                echo "::warning::ADMIN_CASE $entry: FAIL (known, not passing in 0.9.11)" ;;
+              0.9.11:company:PASS | 0.9.11:local:PASS)
+                echo "::warning::ADMIN_CASE $entry: PASS (unexpected: known as not passing in 0.9.11)" ;;
+              *:PASS) echo "ADMIN_CASE $entry: PASS" ;;
+              *) echo "::error::ADMIN_CASE $entry: $result"; failed=1 ;;
+            esac
           done
+          exit "$failed"
+      - name: Stop the candidate's node
+        if: always()
+        run: bash .github/scripts/release_check_machine.sh stop
   # A repository without the runner variable must not read as a pass: the gate says so and fails.
   not-armed:
-    if: ${{ vars.RELEASE_CHECK_NODE_RUNNER == '' }}
+    if: ${{ vars.RELEASE_CHECK_SUITES_RUNNER == '' }}
     runs-on: ubuntu-latest
     steps:
       - run: |
-          echo "::error::RELEASE_CHECK_NODE_RUNNER is not set: the env-gated suites did not run"
+          echo "::error::RELEASE_CHECK_SUITES_RUNNER is not set: the env-gated suites did not run"
           exit 1

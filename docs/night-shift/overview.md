@@ -34,6 +34,8 @@ Night Shift never starts or loads the model server.
 
 Night Shift shares one scheduler and **Scheduled** inbox with `ragon automations`: recurring tasks use RFC 5545 `RRULE` rules, and Night Shift tasks run as the `night` automation kind inside the overnight window. Existing Night Shift timers and `night every` templates keep working; convert them into scheduled automations when ready (and revert with `--undo` if needed):
 
+In this release, scheduled automations run on Linux only: on Mac and Windows the desktop app saves an automation, but it does not run. A fix is planned for 0.9.12.
+
 ```bash
 ragon-admin night migrate
 ragon-admin night migrate --undo
