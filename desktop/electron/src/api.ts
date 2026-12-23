@@ -173,7 +173,7 @@ export type FromView =
   | { type: "node/use"; choice: string }
   /** Settings › Connections › SSH: local discovery and desktop-only choices. */
   | { type: "ssh/list" }
-  | { type: "ssh/update"; alias: string; choice: "enabled" | "removed" }
+  | { type: "ssh/update"; alias: string; choice: "enabled" | "removed" | "listed" }
   /** Settings › Notifications, Connections: read-only status of the messenger bridges or the paired devices (nodes.ts). */
   | { type: "status/text"; kind: "messengers" | "devices" }
   /** Quit and start again, so the agent's server resolves the node chosen (Settings › Node). */

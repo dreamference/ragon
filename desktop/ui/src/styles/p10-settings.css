@@ -68,6 +68,10 @@ input[type="checkbox"].switch:focus-visible { outline: 2px solid var(--accent); 
 .shortcut-search { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; font-size: 13px; }
 .shortcut-search input[type="search"] { flex: 1; }
 .shortcut-table tr.planned td:first-child { color: var(--muted); }
+/* Hosts taken off the SSH list, each with its way back. */
+.ssh-removed { list-style: none; margin: 0; padding: 4px 16px 8px; border-top: 1px solid var(--line); color: var(--muted); }
+.ssh-removed li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 4px 0; }
+.ssh-removed span { min-width: 0; overflow-wrap: anywhere; }
 .shortcut-group th { text-align: left; padding: 12px 6px 4px; font-size: 12px; font-weight: 500; color: var(--muted); }
 .planned-note { color: var(--faint); font-size: 12px; }
 .shortcut-actions { text-align: right; white-space: nowrap; }
