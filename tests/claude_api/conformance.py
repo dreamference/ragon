@@ -279,6 +279,10 @@ class Conformance:
         """A connection to the gate."""
         return http.client.HTTPConnection("127.0.0.1", self.gate.port, timeout=20)
 
+    def signed(self, headers: dict[str, str]) -> dict[str, str]:
+        """The headers as this gate gets them; a run on a node puts that node's key in."""
+        return headers
+
     def send(
         self, method: str, path: str, body: Any, headers: dict[str, str]
     ) -> tuple[int, dict[str, str], Any]:
@@ -509,7 +513,7 @@ class Conformance:
     def too_large(self) -> tuple[int, dict[str, Any]]:
         """The answer to a body over the API's limit, which is announced and never sent."""
         head = b"POST /v1/messages HTTP/1.1\r\nHost: x\r\nExpect: 100-continue\r\n"
-        head += "".join(f"{name}: {value}\r\n" for name, value in KEY.items()).encode()
+        head += "".join(f"{name}: {value}\r\n" for name, value in self.signed(KEY).items()).encode()
         with contextlib.closing(self.client()) as client:
             client.connect()
             client.sock.sendall(head + b"Content-Length: 33554433\r\n\r\n")
