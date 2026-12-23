@@ -64,7 +64,11 @@ session and the folders of the turn and the air gap was off there from the turn'
 record was made. The web service and the launcher set it; records of messengers, the desktop app and
 the gate stay local until they do. Setting the collector looks its name up once and stores the
 addresses as approved: an answer with any other address ends the export until the collector is set
-again. Admin reports the air gap as on after the next exporter has answered that it reads it as on.
+again. A file created, removed or renamed in the folder of the project's policy file during a turn keeps
+that turn local too: a policy may have come and gone. Admin reports the air gap as on after the next
+exporter has answered that it reads it as on. A refusal is written down beside the collector's settings:
+until an exporter gives that answer or the admin sets the air gap off, Admin says "not confirmed",
+nothing is exported, and the supervisor starts an exporter only to answer a new request.
 
 | Field | Type and scope |
 |---|---|

@@ -33,18 +33,32 @@ fn ended_with(program: &Path, home: &Path) -> Result<(), String> {
     run(program, home, "ended", None).map(|_| ())
 }
 
-/// Whether an export that may connect runs now, for `airgap.status`.
-pub fn runs(home: &Path) -> bool {
-    runs_with(&program(), home)
+/// The admin set the air gap off again: a refusal of [`ended`] holds the export no more.
+pub fn lifted(home: &Path) -> Result<(), String> {
+    lifted_with(&program(), home)
 }
 
-fn runs_with(program: &Path, home: &Path) -> bool {
-    let state = |text: String| serde_json::from_str::<Value>(&text).ok();
-    program.is_file()
-        && run(program, home, "status", None)
-            .ok()
-            .and_then(state)
-            .is_some_and(|state| state["running"] == true)
+fn lifted_with(program: &Path, home: &Path) -> Result<(), String> {
+    if !program.is_file() {
+        return Ok(());
+    }
+    run(program, home, "lifted", None).map(|_| ())
+}
+
+/// Why an air gap that is set to on is not confirmed, for `airgap.status`: the last refusal of [`ended`],
+/// or an export that runs all the same.
+pub fn not_confirmed(home: &Path) -> Option<String> {
+    not_confirmed_with(&program(), home)
+}
+
+fn not_confirmed_with(program: &Path, home: &Path) -> Option<String> {
+    if !program.is_file() {
+        return None;
+    }
+    let state = run(program, home, "status", None).ok()?;
+    let state: Value = serde_json::from_str(&state).ok()?;
+    let runs = || (state["running"] == true).then_some("an environment value keeps the export on");
+    state["not_confirmed"].as_str().or_else(runs).map(str::to_string)
 }
 
 fn program() -> PathBuf {
@@ -204,13 +218,21 @@ mod tests {
     }
 
     #[test]
-    fn an_export_runs_when_the_program_says_so() {
+    fn the_air_gap_is_not_confirmed_when_the_program_says_so() {
         let home = tempfile::tempdir().unwrap();
-        assert!(!runs_with(&home.path().join("nothing"), home.path()));
-        for running in [true, false] {
-            let program = stand_in(home.path(), &format!("echo '{{\"running\":{running}}}'"));
-            assert_eq!(runs_with(&program, home.path()), running);
+        assert_eq!(not_confirmed_with(&home.path().join("nothing"), home.path()), None);
+        let environment = "an environment value keeps the export on";
+        for (state, why) in [
+            (r#"{"running":true,"not_confirmed":null}"#, Some(environment)),
+            (r#"{"running":false,"not_confirmed":"nobody answered"}"#, Some("nobody answered")),
+            (r#"{"running":false,"not_confirmed":null}"#, None),
+        ] {
+            let program = stand_in(home.path(), &format!("echo '{state}'"));
+            assert_eq!(not_confirmed_with(&program, home.path()).as_deref(), why);
         }
+        let program = stand_in(home.path(), "exit 0");
+        assert_eq!(lifted_with(&program, home.path()), Ok(()));
+        assert_eq!(std::fs::read_to_string(home.path().join("word")).unwrap(), "lifted");
     }
 
     #[test]

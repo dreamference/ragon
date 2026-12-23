@@ -72,8 +72,9 @@ impl Files {
         self.network_allowed().ok()?;
         Some(match ragon_airgapped::resolve(&[]).source {
             Source::Environment => format!(
-                "the environment variable {} says off where the telemetry export runs, and it \
-                 overrides this setting; remove it there and restart Ragon",
+                "an environment value keeps the export on: {} says off where the telemetry export \
+                 runs, and it overrides this setting; remove it there, restart Ragon and set the \
+                 air gap to on again",
                 ragon_airgapped::ENV_VAR
             ),
             _ => "the telemetry export still reads the air gap as off".into(),
@@ -118,6 +119,9 @@ impl Policy for Files {
         self.switched_on()?;
         self.network_allowed()?;
         let settings = Settings::read(&self.dir).map_err(Closed::Off)?;
+        if let Some(why) = settings::not_confirmed(&self.dir) {
+            return Err(Closed::Held(format!("the air gap is not confirmed: {why}")));
+        }
         match std::fs::read_to_string(self.dir.join(settings::MOVED_FILE)) {
             Ok(approval) if approval != settings.approval => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}

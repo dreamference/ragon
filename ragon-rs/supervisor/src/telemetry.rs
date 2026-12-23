@@ -118,6 +118,11 @@ impl Lifecycle {
             }
             return;
         }
+        if telemetry_export::waits_for_the_admin(dir) {
+            self.exporter = None;
+            tell(&mut self.export_said, "held: the air gap is not confirmed".into());
+            return;
+        }
         if self.exporter.as_mut().is_some_and(Exporter::running) {
             return;
         }
@@ -282,6 +287,35 @@ mod tests {
         b.tick();
         assert!(!alive(running.trim()) && b.lifecycle.running());
         assert_eq!(b.said.borrow().last().unwrap(), "telemetry export: off");
+    }
+
+    /// #1562: an exporter that is started again with the value that overrides the air gap would send.
+    #[cfg(unix)]
+    #[test]
+    fn while_the_air_gap_is_not_confirmed_an_exporter_starts_only_to_be_asked() {
+        let mut b = Bench::new("unconf");
+        stand_in(&mut b);
+        let pid = b.home.join("pid");
+        let settings = b.home.join("telemetry-export");
+        std::fs::create_dir(&settings).unwrap();
+        std::fs::write(settings.join("settings.json"), "{}").unwrap();
+        std::fs::write(settings.join("air-gap-not-confirmed"), "an environment value").unwrap();
+        b.config("[features]\ntelemetry = true\ntelemetry_export = true\n");
+        b.tick();
+        b.tick();
+        assert!(b.lifecycle.exporter.is_none() && !pid.exists());
+
+        // The admin sets the air gap on again: somebody has to answer, and leaves after it.
+        std::fs::write(settings.join("air-gap-asked"), "1").unwrap();
+        b.tick();
+        wait_for(|| pid.exists());
+        std::fs::remove_file(settings.join("air-gap-asked")).unwrap();
+        b.tick();
+        assert!(b.lifecycle.exporter.is_none());
+
+        std::fs::remove_file(settings.join("air-gap-not-confirmed")).unwrap();
+        b.tick();
+        assert!(b.lifecycle.exporter.is_some());
     }
 
     #[test]
