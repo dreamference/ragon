@@ -18,7 +18,8 @@ import os
 import queue
 import threading
 import time
-from collections.abc import Mapping
+from collections import Counter
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Any, Final
 
@@ -95,6 +96,51 @@ class RoutingLog:
         with contextlib.suppress(queue.Full):  # a stuck disk: what waits is lost with the process
             self._lines.put_nowait(None)
             writer.join(CLOSE_S)
+
+    @staticmethod
+    def tokens(state_dir: Path, start: str, end: str) -> Counter[tuple[str, str]]:
+        """Tokens in and out per day and account, of the days `start` to `end` (UTC, included).
+
+        Only what the two files still hold is counted. Requests without an account, and lines that
+        do not read, are left out.
+
+        Args:
+            state_dir: The gate's state.
+            start: The first day, `YYYY-MM-DD`.
+            end: The last day, `YYYY-MM-DD`.
+
+        Returns:
+            Counter: The sum for each (day, account's subject); a request without a count is in it
+            with 0.
+
+        Raises:
+            OSError: When a file is there and cannot be read.
+        """
+        found: Counter[tuple[str, str]] = Counter()
+        for line in RoutingLog._lines_of(state_dir / RUNTIME_DIR / FILE_NAME):
+            row = RoutingLog._used(line)
+            if row is not None and start <= row[0] <= end:
+                found[row[:2]] += row[2]
+        return found
+
+    @staticmethod
+    def _lines_of(path: Path) -> Iterator[bytes]:
+        """The lines of the file before `path` and of `path`, as far as they exist."""
+        for part in (Path(f"{path}.1"), path):
+            with contextlib.suppress(FileNotFoundError), part.open("rb") as lines:
+                yield from lines
+
+    @staticmethod
+    def _used(line: bytes) -> tuple[str, str, int] | None:
+        """The day, account and tokens of a line; None without an account or when it is damaged."""
+        try:
+            row = json.loads(line)
+        except (ValueError, RecursionError):
+            return None
+        if not isinstance(row, dict) or not isinstance(row.get("user"), str):
+            return None
+        counts = (row.get("tokens_in"), row.get("tokens_out"))
+        return str(row.get("time"))[:10], row["user"], sum(n for n in counts if type(n) is int)
 
     @staticmethod
     def _count(usage: Mapping[str, Any], *names: str) -> int | None:

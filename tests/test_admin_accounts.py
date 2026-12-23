@@ -14,6 +14,8 @@ from dreamference.accounts.accounts_store import AccountsStore
 from dreamference.accounts.lifecycle import AccountLifecycle
 from dreamference.admin.accounts import AdminAccounts
 from dreamference.admin.runner import AdminRunner
+from dreamference.node.group_endpoint.routing_log import FILE_NAME, RUNTIME_DIR
+from dreamference.vllm_server.model_gate_settings import GATE_DIR_REL
 
 
 class PrimaryAccountsEnv:
@@ -394,3 +396,17 @@ def test_usage_period_returns_per_account_totals(primary_env: PrimaryAccountsEnv
             "keys": 0,
         },
     ]
+
+
+def test_usage_says_so_when_the_routing_log_cannot_be_read(
+    primary_env: PrimaryAccountsEnv,
+) -> None:
+    """A log that is there and does not read is an error, never a report without its tokens."""
+    log = primary_env.home / GATE_DIR_REL / RUNTIME_DIR / FILE_NAME
+    log.mkdir(parents=True)
+    try:
+        period = {"from": "2026-12-15", "to": "2026-12-16", "by": "user"}
+        answer = primary_env.run("node.user.usage", period)
+    finally:
+        log.rmdir()
+    assert answer["ok"] is False and "routing log" in answer["summary"]

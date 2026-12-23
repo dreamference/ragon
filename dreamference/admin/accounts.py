@@ -88,6 +88,7 @@ _KEY_LABEL_UNSAFE: Final[re.Pattern[str]] = re.compile(
 _UNIT_SECONDS: Final[dict[str, int]] = {"s": 1, "m": 60, "h": 3600, "d": 86400}
 
 TEXT: Final[dict[str, str]] = {
+    "no_routing_log": "The FrontDoor's routing log cannot be read, so the usage is not known.",
     "unavailable": "The primary accounts store is unavailable.",
     "step_up": "This action needs the admin's password (step-up).",
     "no_password": "Set a password for your account first.",
@@ -320,10 +321,21 @@ class AdminAccounts:
         return route()
 
     def _usage(self, store: AccountsStore, inputs: Mapping[str, Any]) -> dict[str, Any]:
-        """Return primary-held counts for the selected period and grouping."""
+        """Return primary-held counts for the selected period and grouping.
+
+        The tokens of requests that went through the FrontDoor come from its routing log: nothing
+        else on the primary counts them, and the store's `usage` table has none of them.
+        """
         from dreamference.accounts.usage import BY_GROUP, BY_USER, UsageCounters
+        from dreamference.node.group_endpoint.routing_log import RoutingLog
+        from dreamference.vllm_server.model_gate_settings import GATE_DIR_REL
 
         by = str(inputs.get("by") or BY_USER)
+        start, end = str(inputs.get("from") or ""), str(inputs.get("to") or "")
+        try:
+            routed = RoutingLog.tokens(self.home / GATE_DIR_REL, start, end)
+        except OSError as error:
+            raise AccountsError(TEXT["no_routing_log"]) from error
         groups = AccountsGroups(self.groups_path).user_groups() if by == BY_GROUP else {}
         rows = [
             {
@@ -334,10 +346,11 @@ class AdminAccounts:
                 "keys": row["api_keys"],
             }
             for row in UsageCounters(store).report(
-                str(inputs.get("from") or ""),
-                str(inputs.get("to") or ""),
+                start,
+                end,
                 by,
                 groups,
+                routed,
             )
         ]
         return {
