@@ -216,6 +216,24 @@ def test_a_container_that_could_not_be_removed_keeps_the_claim_past_the_next_pas
     assert primary.record(task_id)["diff"] == DIFF
 
 
+def test_a_relay_folder_stays_until_its_container_is_confirmed_gone(primary):
+    """A container that may still run has the folder mounted; its way out ends at once."""
+    task_id = primary.send()
+    assert primary.consumer.tick()["started"] == 1
+    for mark in ("stays", "no-rm"):
+        (primary.folder / mark).touch()
+    assert AdminRunner.execute_job(primary.units.pop()) == 0
+    for _ in range(2):  # right after the worker, and after the next pass
+        relays = list(primary.spaces.glob(f".relay-ragon-task-{task_id}.*"))
+        assert len(relays) == 1, "the relay's folder went before its container"
+        with pytest.raises(ConnectionRefusedError):
+            send_unix(relays[0] / worker.SOCKET_NAME, b"x")
+        primary.consumer.tick()
+    (primary.folder / "no-rm").unlink()
+    primary.consumer.tick()
+    assert primary.containers() == [] and list(primary.spaces.iterdir()) == []
+
+
 def test_a_runtime_that_is_missing_confirms_nothing(primary, monkeypatch):
     task_id = primary.send()
     assert primary.consumer.tick()["started"] == 1
@@ -434,6 +452,58 @@ def test_a_worker_killed_while_it_waits_for_room_loses_no_result(primary, monkey
     assert (ended["status"], ended["diff"]) == ("completed", DIFF)
 
 
+def unreadable(patch, name, how):
+    """A disk that cannot open, or cannot read, the files whose path ends in `name`."""
+    real = os.open
+
+    def fail(path, flags, *given, **named):
+        if str(path).endswith(name) and not flags & (os.O_WRONLY | os.O_RDWR):
+            if how == "open":
+                raise OSError(errno.EIO, os.strerror(errno.EIO))
+            flags |= os.O_WRONLY  # it opens, and every read of it fails
+        return real(path, flags, *given, **named)
+
+    patch.setattr(os, "open", fail)
+
+
+@pytest.mark.parametrize("how", ["open", "read"])
+@pytest.mark.parametrize("name", [".result", ".json"])
+def test_a_held_result_or_its_claim_that_cannot_be_read_once_is_not_given_up(
+    primary, monkeypatch, name, how
+):
+    task_id = primary.send()
+    assert primary.consumer.tick()["started"] == 1
+    with monkeypatch.context() as patch:
+        patch.setattr(cjc, "HANDOVER_LIMIT_S", 0.0)
+        patch.setattr(cjc, "persist_report", lambda *_a, **_k: False)
+        assert AdminRunner.execute_job(primary.units.pop()) == 1
+    held = primary.state / CLAIMS_DIR / f"{task_id}.result"
+    before = held.read_bytes()
+    with monkeypatch.context() as patch:
+        unreadable(patch, task_id + name, how)
+        primary.consumer.tick()
+    assert held.is_file() and held.read_bytes() == before, "the held result was given up"
+    assert (primary.spaces / task_id / "work").is_dir()
+    assert len(TaskClaims(primary.state).all()) == 1
+    assert primary.record(task_id)["status"] == "in_progress"
+    primary.consumer.tick()
+    ended = primary.record(task_id)
+    assert (ended["status"], ended["diff"], ended["error"]) == ("completed", DIFF, None)
+    assert not (primary.spaces / task_id).exists() and TaskClaims(primary.state).all() == []
+
+
+@pytest.mark.parametrize("how", ["open", "read"])
+def test_a_stored_report_that_cannot_be_read_once_is_kept(primary, monkeypatch, how):
+    task_id = primary.send()
+    assert primary.consumer.tick()["started"] == 1
+    assert AdminRunner.execute_job(primary.units.pop()) == 0
+    with monkeypatch.context() as patch:
+        unreadable(patch, f"{task_id}.json", how)
+        primary.consumer.tick()
+    assert (primary.state / cjc.REPORTS_DIR / f"{task_id}.json").is_file()
+    assert primary.record(task_id)["diff"] == DIFF
+
+
 def test_a_result_that_could_not_even_be_written_keeps_its_checkout(primary, monkeypatch):
     task_id = primary.send()
     assert primary.consumer.tick()["started"] == 1
@@ -471,6 +541,61 @@ def test_a_diff_too_large_for_its_report_is_kept_as_a_file_and_the_unit_says_fai
         primary.consumer.tick()
     assert not (primary.spaces / task_id).exists() and TaskClaims(primary.state).all() == []
     primary.consumer.clock = lambda: time.time() + cjc.REPORT_KEEP_S + 60
+    primary.consumer.tick()
+    assert not kept.exists()
+
+
+DAY_S = 86400.0
+
+
+def test_a_large_diff_outlives_a_late_hand_over_and_stays_seven_days_from_then(
+    primary, monkeypatch
+):
+    task_id = primary.send()
+    (primary.folder / "diff").write_text(LONG_DIFF)
+    assert primary.consumer.tick()["started"] == 1
+    began, days = time.time(), [0.0]
+    primary.consumer.clock = primary.tasks.clock = lambda: began + days[0] * DAY_S
+    with monkeypatch.context() as patch:
+        patch.setattr(cjc, "HANDOVER_LIMIT_S", 0.0)
+        patch.setattr(cjc, "persist_report", lambda *_a, **_k: False)
+        assert AdminRunner.execute_job(primary.units.pop()) == 1
+        days[0] = 8.0
+        primary.consumer.tick()
+    kept = primary.state / "cloud-diffs" / f"{task_id}.diff"
+    assert kept.is_file(), "the diff went before the user was told of it"
+    primary.consumer.tick()  # stored, for the gate to take
+    days[0] = 9.0
+    ended = primary.record(task_id)  # now the user can see it
+    assert ended["status"] == "failed" and f"cloud-diffs/{task_id}.diff" in ended["error"]
+    days[0] = 15.9
+    primary.consumer.tick()
+    assert kept.read_text() == LONG_DIFF
+    days[0] = 16.1
+    primary.consumer.tick()
+    assert not kept.exists()
+
+
+@pytest.mark.parametrize("taken_by", ["gate", "another primary"])
+def test_a_large_diff_stays_when_its_report_is_taken_after_the_machine_was_off(primary, taken_by):
+    """No pass ran while the report waited, and none before it was taken."""
+    task_id = primary.send()
+    (primary.folder / "diff").write_text(LONG_DIFF)
+    assert primary.consumer.tick()["started"] == 1
+    assert AdminRunner.execute_job(primary.units.pop()) == 1
+    began, days = time.time(), [6.9]
+    primary.consumer.clock = primary.tasks.clock = lambda: began + days[0] * DAY_S
+    if taken_by == "gate":
+        assert primary.record(task_id)["status"] == "failed"
+    else:
+        primary.consumer.sender = lambda *_given: 200
+        primary.consumer.tick()
+        assert not (primary.state / cjc.REPORTS_DIR / f"{task_id}.json").exists()
+    kept = primary.state / "cloud-diffs" / f"{task_id}.diff"
+    for days[0] in (7.1, 13.8):
+        primary.consumer.tick()
+        assert kept.is_file(), "the diff went before its seven days"
+    days[0] = 14.0
     primary.consumer.tick()
     assert not kept.exists()
 
