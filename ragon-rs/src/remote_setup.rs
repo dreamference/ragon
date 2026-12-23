@@ -281,7 +281,7 @@ pub(super) fn run(args: &SetupArgs) -> Result<(), Failure> {
             start_sidecar(&state, STATE_SIDECAR).map_err(|e| fail(1, format!("The overlay watcher did not start: {e}")))?;
             println!("✅ Remote access is up. This node is {label} in the overlay.");
             println!("   To enrol a laptop: on the node's LAN, run `ragon node remote code` here,");
-            println!("   then `ragon node remote join --code <the 8 digits>` on the laptop.");
+            println!("   then `ragon node remote join --code <the full pairing code>` on the laptop.");
             Ok(())
         }
         PeerOutcome::Pending(expected) => Err(fail(

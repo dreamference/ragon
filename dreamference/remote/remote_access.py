@@ -546,7 +546,7 @@ class RemoteAccess:
         cls._advertise(label)
         print(f"✅ Remote access is up. This node is {label} in the overlay.")
         print("   To enrol a laptop: on the node's LAN, run `ragon-admin remote code` here,")
-        print("   then `ragon node remote join --code <the 8 digits>` on the laptop.")
+        print("   then `ragon node remote join --code <the full pairing code>` on the laptop.")
         return True
 
     @classmethod
@@ -1480,14 +1480,15 @@ class RemoteAccess:
             print("Remote access is not set up (ragon-admin remote setup <box's DNS name>).")
             return 3
         code = RemoteEnrolment.new_code()
-        print(
-            f"🔢 Code: {code[:4]} {code[4:]}   (valid {CODE_MINUTES} minutes, for one client, on this LAN)"
-        )
-        print(f"   On the client, on this LAN:  ragon node remote join --code {code}")
-        print(f"   Waiting on port {ENROL_PORT}… (Ctrl-C withdraws it)")
         try:
+            tls, pin = RemoteEnrolment.pairing_tls()
+            print(
+                f"🔢 Code: {code}.{pin}   (valid {CODE_MINUTES} minutes, for one client, on this LAN)"
+            )
+            print(f"   On the client, on this LAN:  ragon node remote join --code {code}.{pin}")
+            print(f"   Waiting on port {ENROL_PORT}… (Ctrl-C withdraws it)", flush=True)
             outcome = RemoteEnrolment.serve(
-                code, lambda client: cls.bundle(record, token, node_id, client)
+                code, lambda client: cls.bundle(record, token, node_id, client), tls=tls
             )
         except OSError as error:
             print(f"❌ Could not listen on port {ENROL_PORT}: {error}")

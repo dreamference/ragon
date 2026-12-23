@@ -100,9 +100,12 @@ ragon-delegate = { path = "delegate" }
 rand = { workspace = true }
 # The sign-in screen Codex's onboarding shows (src/auth/screen.rs, patch 0038).
 ratatui = { workspace = true }
+# Protected LAN pairing uses an ephemeral TLS certificate (src/remote_enrol.rs).
+rcgen = { workspace = true }
 # The guards' rules on commands and last messages (src/guard.rs).
 regex-lite = { workspace = true }
 reqwest = { workspace = true, features = ["blocking", "json", "rustls-tls-native-roots"] }
+rustls = { workspace = true }
 semver = { workspace = true }
 # The Metal recipes file (src/metal_recipe.rs).
 serde = { workspace = true, features = ["derive"] }
@@ -208,8 +211,6 @@ codex-state = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 # tests/overlay_session.rs: a fake node, a squatter and a relay on loopback, under test CAs.
-rcgen = { workspace = true }
-rustls = { workspace = true }
 tokio-rustls = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
 zip = { workspace = true }

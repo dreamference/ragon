@@ -1,4 +1,4 @@
-//! `ragon node remote join --code <8 digits>`: enrolling this machine in its node's overlay, on the
+//! `ragon node remote join --code <pairing code>`: enrolling this machine in its node's overlay, on the
 //! node's LAN (specs/DREAMFERENCE_RAGON_REMOTE_ACCESS.md §4.1).
 //!
 //! The node prints a code with `ragon node remote code` and waits. This command finds the node by a
@@ -14,7 +14,8 @@
 //! 3. runs `netbird up` with the management URL and the one-time setup key from the bundle;
 //! 4. remembers the node's overlay name in `node.json`, never an address.
 //!
-//! The exchange (the node's half is `dreamference/remote/remote_enrolment.py`):
+//! Protected pairing verifies the certificate from the code before this exchange over TLS.
+//! The node's Python listener uses the same format over HTTPS:
 //!
 //! ```text
 //! POST /ragon/enrol  {"nonce": n, "proof": HMAC(code, "ragon-enrol-client|" + n), "client": host}
@@ -71,7 +72,7 @@ const CLIENT_ARCHIVES: [(&str, &str, &str); 6] = [
 pub const WINTUN_URL: &str = "https://www.wintun.net/builds/wintun-0.14.1.zip";
 pub const WINTUN_SHA256: &str = "07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51";
 
-const USAGE: &str = "Usage: ragon node remote join --code <8 digits> [--node <name>]\n\
+const USAGE: &str = "Usage: ragon node remote join --code <pairing code> [--node <name>]\n\
        ragon node remote watch --listen <loopback-address:port>\n\
        ragon node remote join --bundle-file <file>\n\
        ragon node remote reset-pin [--node <id>]   (forget a node's pins and remove its CA entry from the system store)\n\
@@ -1741,10 +1742,10 @@ impl Request {
         }
         while let Some(arg) = rest.next() {
             match arg.as_str() {
-                "--code" => code = rest.next().and_then(|value| parse_code(value)),
+                "--code" => code = rest.next().and_then(|value| enrol_server::parse_pairing_code(value)),
                 "--node" => node = rest.next().cloned(),
                 other => match other.strip_prefix("--code=") {
-                    Some(value) => code = parse_code(value),
+                    Some(value) => code = enrol_server::parse_pairing_code(value),
                     None => return Request::Usage,
                 },
             }
@@ -1786,7 +1787,7 @@ pub fn choose(adverts: &[Advert], named: Option<&str>, remembered: Option<&Node>
     let main: Vec<&Advert> = adverts.iter().filter(|advert| advert.main).collect();
     match main.as_slice() {
         [only] => Ok((*only).clone()),
-        _ => Err("Several nodes answered; name one: ragon node remote join --code <digits> --node <name>".to_string()),
+        _ => Err("Several nodes answered; name one: ragon node remote join --code <pairing code> --node <name>".to_string()),
     }
 }
 
@@ -1928,23 +1929,23 @@ fn lan_enrolment_address(address: &std::net::IpAddr) -> bool {
 }
 
 async fn join(code: &str, named: Option<&str>) -> Result<Vec<String>, String> {
+    let (code, pin) = enrol_server::pairing_parts(code)
+        .ok_or("Copy the full pairing code from the node, including its certificate pin.")?;
     let adverts = MdnsBrowser.browse(None);
     let advert = choose(&adverts, named, ragon_node_locator::remembered().as_ref())?;
     let mut addresses = advert.addresses.iter().filter_map(|s| s.parse::<std::net::IpAddr>().ok())
         .map(|ip| ip.to_canonical()).filter(lan_enrolment_address);
     let address = addresses.clone().find(std::net::IpAddr::is_ipv4).or_else(|| addresses.next())
-        .ok_or("the node advertised no LAN address for enrolment")?.to_string();
+        .ok_or("the node advertised no LAN address for enrolment")?;
     let nonce = hex(&rand::random::<[u8; 16]>());
     let client_name = hostname();
-    let url = format!("http://{}:{ENROL_PORT}{ENROL_PATH}", ragon_node_locator::url_host(&address));
-    let local = crate::proxy::direct_client_builder(Duration::from_secs(20))
-        .redirect(reqwest::redirect::Policy::none()).build().map_err(|e| e.to_string())?;
+    let (local, url) = enrol_server::pairing_client((address, ENROL_PORT).into(), pin)?;
     let response = local
         .post(&url)
-        .json(&serde_json::json!({"nonce": nonce, "proof": client_proof(code, &nonce), "client": client_name}))
+        .json(&serde_json::json!({"nonce": nonce, "proof": client_proof(&code, &nonce), "client": client_name}))
         .send()
         .await
-        .map_err(|_| format!("Node {} is not waiting for a code: on the Windows node run `ragon node remote code`, or on a Linux node run `ragon-admin remote code`.", advert.node.name))?;
+        .map_err(|_| format!("Could not verify or reach the pairing listener on {}. Get a fresh full code from the node.", advert.node.name))?;
     let status = response.status();
     let answer: serde_json::Value = response.json().await.unwrap_or_default();
     if status.as_u16() == 401 {
@@ -1957,7 +1958,7 @@ async fn join(code: &str, named: Option<&str>) -> Result<Vec<String>, String> {
             answer.get("error").and_then(|value| value.as_str()).unwrap_or("no reason given")
         ));
     }
-    let bundle = verify(code, &nonce, &answer, &advert.node.node)?;
+    let bundle = verify(&code, &nonce, &answer, &advert.node.node)?;
     println!("✅ Node {} sent its bundle; its overlay name is {}.", advert.node.name, bundle.overlay_name);
 
     let home = ragon_node_locator::codex_home().ok_or("could not resolve CODEX_HOME")?;
@@ -2789,17 +2790,16 @@ mod tests {
     }
 
     #[test]
-    fn the_command_line_wants_join_and_eight_digits() {
+    fn the_command_line_requires_the_full_pairing_code() {
         let args = |line: &str| line.split(' ').map(str::to_string).collect::<Vec<_>>();
-        assert_eq!(Request::from_args(&args("join --code 12345678")), Request::Join { code: "12345678".into(), node: None });
+        let pin = "A".repeat(43);
         assert_eq!(
-            Request::from_args(&args("join --code=1234-5678 --node gx10")),
-            Request::Join { code: "12345678".into(), node: Some("gx10".into()) }
+            Request::from_args(&args(&format!("join --code=1234-5678.{pin} --node fixture"))),
+            Request::Join { code: format!("12345678.{pin}"), node: Some("fixture".into()) }
         );
-        for bad in ["join", "join --code 1234567", "join --code abcdefgh", "leave --code 12345678", "join --code 12345678 --x"] {
+        for bad in ["join", "join --code 12345678", "join --code 12345678.bad", "leave --code 12345678"] {
             assert_eq!(Request::from_args(&args(bad)), Request::Usage, "{bad}");
         }
-        assert_eq!(parse_code("1234 5678").as_deref(), Some("12345678"));
     }
 
     #[test]
@@ -3395,9 +3395,10 @@ mod tests {
         assert_eq!(Request::from_args(&args(&["join", "--code"])), Request::Usage, "a flag with no value");
         assert_eq!(Request::from_args(&args(&["join", "--code", "1234"])), Request::Usage, "four digits");
         assert_eq!(Request::from_args(&args(&["join", "--code", "12345678", "--bogus"])), Request::Usage);
+        let pin = "A".repeat(43);
         assert_eq!(
-            Request::from_args(&args(&["join", "--code=1234-5678", "--node"])),
-            Request::Join { code: "12345678".into(), node: None },
+            Request::from_args(&args(&["join", &format!("--code=1234-5678.{pin}"), "--node"])),
+            Request::Join { code: format!("12345678.{pin}"), node: None },
             "a --node with no value leaves the node unnamed"
         );
     }
@@ -3911,7 +3912,7 @@ mod tests {
         }
     }
 
-    /// The answer a Python node sent over HTTP (`tests/test_remote_enrolment_wire.py` makes the file
+    /// The answer a Python node sent over HTTPS (`tests/test_remote_enrolment_wire.py` makes the file
     /// with a real CA and checks its proof with an independent HMAC): this client must accept it.
     #[test]
     fn python_nodes_enrolment_answer_verifies() {
