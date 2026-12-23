@@ -142,6 +142,16 @@ jobs:
     outputs:
       skip_release_notes: ${{ steps.release-notes.outputs.skip_release_notes }}
     steps:
+      # The release check suites test the packaged app of this run whenever the agent is built.
+      - name: Check that the inputs fit together
+        env:
+          BUILD_RAGON: ${{ inputs.build_ragon }}
+          BUILD_DESKTOP: ${{ inputs.build_desktop }}
+        run: |
+          if [[ "$BUILD_RAGON" == "true" && "$BUILD_DESKTOP" != "true" ]]; then
+            echo "::error::build_ragon needs build_desktop: the release check suites test the packaged app of the same run"
+            exit 1
+          fi
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0

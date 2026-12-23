@@ -104,6 +104,35 @@ def test_the_release_keeps_only_its_own_jobs_and_calls_the_shared_build() -> Non
         assert passed[name] == f"${{{{ inputs.{name} }}}}", name
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="runs a step of an Ubuntu job")
+def test_a_release_that_builds_the_agent_without_the_desktop_app_is_refused_first() -> None:
+    # The release check suites always download the packaged app when the agent is built.
+    jobs = workflow("release.yml")["jobs"]
+    step = jobs["validate"]["steps"][0]
+    assert step["env"] == {
+        "BUILD_RAGON": "${{ inputs.build_ragon }}",
+        "BUILD_DESKTOP": "${{ inputs.build_desktop }}",
+    }
+    for name in ("build", "suites", "release"):
+        assert "validate" in jobs[name]["needs"]
+    for ragon, desktop, code in (
+        ("true", "true", 0),
+        ("false", "false", 0),
+        ("false", "true", 0),
+        ("true", "false", 1),
+    ):
+        done = subprocess.run(
+            ["bash", "-e", "-c", step["run"]],
+            env={"PATH": "/usr/bin:/bin", "BUILD_RAGON": ragon, "BUILD_DESKTOP": desktop},
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=60,
+        )
+        assert done.returncode == code, (ragon, desktop)
+        assert done.stdout.count("::error::") == code
+
+
 def test_the_extension_reaches_open_vsx_only_after_a_published_release() -> None:
     # Row I11 of specs/DREAMFERENCE_RAGON_IDE_EXTENSION.md: the upload runs after `release`, never
     # for a draft or a pre-release, and from the run's own .vsix; the shared build never asks for it.
