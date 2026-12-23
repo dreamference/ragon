@@ -871,9 +871,10 @@ async fn pair_against_a_node_without_accounts_names_the_bridge_pairing() {
     #[cfg(target_os = "linux")]
     assert_eq!(commands::PAIR_NO_ACCOUNTS, ragon_signal::setup::PAIR_NO_ACCOUNTS, "what `ragon signal setup` reads as accounts off");
     assert!(!home.join("chat/primary.json").exists(), "nothing is written for the bridge");
-    let closed = TcpListener::bind("127.0.0.1:0").unwrap();
+    // Bound but never listening: connections are refused, and no test that runs beside this one can get the port.
+    let closed = tokio::net::TcpSocket::new_v4().unwrap();
+    closed.bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let gate = format!("http://{}", closed.local_addr().unwrap());
-    drop(closed);
     let (code, out) = pair(&["telegram"], &Stub { gate, seen: Arc::new(Mutex::new(Vec::new())) }, &home).await;
     assert_eq!((code, out.trim()), (1, "Not signed in. Run ragon login, then ragon pair telegram."));
 }
@@ -908,9 +909,10 @@ async fn status_json_draws_the_desktop_account_window() {
 /// reachable" from it instead of failing.
 #[test]
 async fn status_json_of_an_unreachable_gate_is_still_a_document() {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let stub = Stub { gate: format!("http://{}", listener.local_addr().unwrap()), seen: Arc::new(Mutex::new(Vec::new())) };
-    drop(listener);
+    // Bound but never listening: connections are refused, and no test that runs beside this one can get the port.
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let stub = Stub { gate: format!("http://{}", socket.local_addr().unwrap()), seen: Arc::new(Mutex::new(Vec::new())) };
     let home = tempdir("status-json-down");
     let (outcome, out) = run("login", &["status", "--json"], &stub, &home, "").await;
     assert_eq!(outcome.code, 0, "{out}");
