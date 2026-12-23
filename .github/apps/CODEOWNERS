@@ -1320,6 +1320,8 @@
 /tests/client_smokes/                            @dreamference/nodes @dreamference/models
 /tests/claude_sessions/                          @dreamference/nodes @dreamference/models
 /tests/test_gate_claude_sessions.py              @dreamference/nodes @dreamference/models
+/tests/claude_api/                               @dreamference/nodes @dreamference/models
+/tests/test_claude_conformance.py                @dreamference/nodes @dreamference/models
 /ragon-rs/signal/tests/migrate_command.rs         @dreamference/messengers
 /scripts/qa/web_browser_e2e_panes_drive.mjs     @dreamference/quality
 /scripts/qa/web_browser_e2e_redeem.py           @dreamference/quality
