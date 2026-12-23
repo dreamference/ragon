@@ -74,6 +74,29 @@ def test_the_first_screen_reads_as_the_product_sentence_in_every_language() -> N
     assert not wrong, wrong
 
 
+# Words of the informal address. The two requests in the demo are what a person tells Ragon.
+INFORMAL = {
+    "de": r"\b(du|dich|dir|dein(e[mnrs]?)?)\b"
+    r"|(^|[.:;] )(Aktiviere|Bitte|Frage|Führe|Nutze|Öffne|Prüfe|Schalte|Sende|Starte|Stelle|Wähle)\b",
+    "es": r"\b(tú|tus?|te|ti|contigo|tuy[oa]s?|puedes|usas)\b"
+    r"|(^|[.:;] )(Abre|Activa|Busca|Comprueba|Ejecuta [4<]|Elige|Haz|Pide|Pon|Revisa|Selecciona|Usa(?! el ragon))\b",
+}
+ASKED_OF_RAGON = {"hero-demo.test_prompt", "hero-demo.night_prompt"}
+
+
+@pytest.mark.parametrize("language", sorted(INFORMAL))
+def test_the_page_addresses_its_reader_formally_throughout(language: str) -> None:
+    """The approved headline says "Ihnen" and "usted": the texts below it do not change to "du"."""
+    found = [
+        f"{key}: {text}"
+        for file in sorted((WEBSITE / "i18n" / "next").glob(f"*/{language}.json"))
+        for key, text in json.loads(file.read_text(encoding="utf-8")).items()
+        if key not in ASKED_OF_RAGON and re.search(INFORMAL[language], text, re.IGNORECASE)
+    ]
+
+    assert found == []
+
+
 def test_hero_headline_h1_uses_the_title_key_and_is_the_only_h1() -> None:
     html = HERO_HTML.read_text(encoding="utf-8")
     assert html.count("<h1>") == 1

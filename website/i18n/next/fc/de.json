@@ -1,6 +1,6 @@
 {
   "fc.heading": "Läuft es auf meinem Rechner?",
-  "fc.lead": "Neu in 0.9.10: eine Zeile pro Chipfamilie und Speichergröße aus den Fit-Card-Messungen (32K-Token-Lesen und 400-Token-Schreiben) samt schreibgeschütztem Prüfbefehl; die am 6. Dezember 2026 gemessenen Standardgeschwindigkeiten von 0.9.10 stehen unten in der Benchmark-Tabelle. Physische 32-GB-Rechner werden mit klarer GiB-Meldung abgelehnt. Diese Seite liest nichts aus deinem Browser und sendet nichts.",
+  "fc.lead": "Neu in 0.9.10: eine Zeile pro Chipfamilie und Speichergröße aus den Fit-Card-Messungen (32K-Token-Lesen und 400-Token-Schreiben) samt schreibgeschütztem Prüfbefehl; die am 6. Dezember 2026 gemessenen Standardgeschwindigkeiten von 0.9.10 stehen unten in der Benchmark-Tabelle. Physische 32-GB-Rechner werden mit klarer GiB-Meldung abgelehnt. Diese Seite liest nichts aus Ihrem Browser und sendet nichts.",
   "fc.cmd.availability": "Diese Befehle funktionieren, sobald die neueste veröffentlichte Version fit.sh und fit.ps1 zum Download anbietet.",
   "fc.cmd.unix_label": "macOS und Linux",
   "fc.cmd.windows_label": "Windows über PowerShell",
@@ -41,5 +41,5 @@
   "fc.next_node": "Installieren Sie den Knoten per install.sh --role node (unter Windows, install.ps1 -Role node).",
   "fc.next_client": "Installieren Sie den Client per install.sh (oder install.ps1 unter Windows) und verbinden Sie ihn mit einem Knoten im Netzwerk.",
   "fc.next_free_disk": "Geben Sie vor der Knoteninstallation noch rund {disk_short_gb} GB Speicherplatz frei.",
-  "fc.cmd.install_note": "Diese Befehle prüfen nur deinen Rechner und installieren nichts. Zum Installieren nimm den Befehl auf der Installationsseite:"
+  "fc.cmd.install_note": "Diese Befehle prüfen nur Ihren Rechner und installieren nichts. Zum Installieren nehmen Sie den Befehl auf der Installationsseite:"
 }
