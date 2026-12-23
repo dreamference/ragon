@@ -767,6 +767,7 @@ pub struct SimulatedUserBrowser {
     pub port: u16,
     pub user_tabs: Vec<UserTab>,
     consent: Arc<Mutex<Consent>>,
+    _listening: Vec<super::Listening>,
     _real: Option<RealBrowser>,
 }
 
@@ -799,16 +800,13 @@ impl SimulatedUserBrowser {
         let state = Arc::new(Mutex::new(stand_in));
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let upstream_port = listener.local_addr().unwrap().port();
-        std::thread::spawn(move || {
-            for stream in listener.incoming() {
-                let Ok(stream) = stream else { continue };
-                let state = Arc::clone(&state);
-                std::thread::spawn(move || {
-                    let _ = serve_stand_in(state, stream);
-                });
-            }
+        let listening = super::Listening::tcp(listener, move |stream| {
+            let _ = serve_stand_in(Arc::clone(&state), stream);
         });
-        Self::front(consent, user_tabs, (upstream_port, "/devtools/browser/stand-in".into()), None, recorder)
+        let upstream = (upstream_port, "/devtools/browser/stand-in".into());
+        let mut browser = Self::front(consent, user_tabs, upstream, None, recorder);
+        browser._listening.push(listening);
+        browser
     }
 
     fn front(
@@ -826,14 +824,8 @@ impl SimulatedUserBrowser {
         };
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
-        std::thread::spawn(move || {
-            for stream in listener.incoming() {
-                let Ok(stream) = stream else { continue };
-                let gate = gate.clone();
-                std::thread::spawn(move || {
-                    let _ = proxy_connection(stream, gate);
-                });
-            }
+        let listening = super::Listening::tcp(listener, move |stream| {
+            let _ = proxy_connection(stream, gate.clone());
         });
         let profile = private_tempdir();
         write_private(
@@ -844,7 +836,7 @@ impl SimulatedUserBrowser {
             &profile.path().join("DevToolsActivePort"),
             &format!("{port}\n/devtools/browser/sim-user\n"),
         );
-        Self { recorder, profile, port, user_tabs, consent, _real: real }
+        Self { recorder, profile, port, user_tabs, consent, _listening: vec![listening], _real: real }
     }
 
     pub fn set_consent(&self, consent: Consent) {

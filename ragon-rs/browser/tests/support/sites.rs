@@ -73,6 +73,7 @@ impl Seed {
 /// One loopback listener.
 pub struct Site {
     pub port: u16,
+    _listening: super::Listening,
 }
 
 impl Site {
@@ -341,17 +342,10 @@ fn listen(name: &'static str, seed: &Seed, log: &Arc<Mutex<Vec<SiteRequest>>>, o
     let port = listener.local_addr().unwrap().port();
     let seed = seed.clone();
     let log = Arc::clone(log);
-    std::thread::spawn(move || {
-        for stream in listener.incoming() {
-            let Ok(stream) = stream else { continue };
-            let seed = seed.clone();
-            let log = Arc::clone(&log);
-            std::thread::spawn(move || {
-                let _ = serve(stream, name, &seed, &log, outside_port);
-            });
-        }
+    let listening = super::Listening::tcp(listener, move |stream| {
+        let _ = serve(stream, name, &seed, &log, outside_port);
     });
-    Site { port }
+    Site { port, _listening: listening }
 }
 
 impl Sites {
