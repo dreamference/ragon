@@ -1234,3 +1234,6 @@
 /ragon-rs/signal/tests/migrate_command.rs         @dreamference/messengers
 /desktop/electron/src/remote-sessions.ts          @dreamference/desktop
 /desktop/ui/src/RemoteSessions.tsx                @dreamference/desktop
+/desktop/ui/vite.ide.config.ts                   @dreamference/desktop
+/desktop/ui/src/ide/absent.tsx                   @dreamference/desktop
+/desktop/ui/src/AppEditor.test.tsx               @dreamference/desktop

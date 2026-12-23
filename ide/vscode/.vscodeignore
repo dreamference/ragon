@@ -5,6 +5,12 @@
 !dist/ipc.js
 !dist/context.js
 !package.json
+!media/fonts/atkinson-hyperlegible-latin-400-normal.woff2
+!media/fonts/atkinson-hyperlegible-latin-700-normal.woff2
+!media/fonts/inter-latin-ext-wght-normal.woff2
+!media/fonts/inter-latin-wght-normal.woff2
+!media/fonts/jetbrains-mono-latin-ext-wght-normal.woff2
+!media/fonts/jetbrains-mono-latin-wght-normal.woff2
 !media/icon.svg
 !media/main.css
 !media/main.js

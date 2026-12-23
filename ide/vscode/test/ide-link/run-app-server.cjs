@@ -71,43 +71,18 @@ try {
   const userHome = path.join(root, "user-home");
   const runtimeDir = path.join(root, "runtime");
   const editorDir = path.join(root, "editor");
-  const panelMedia = path.join(root, "panel-media");
   fs.mkdirSync(workspace, { recursive: true });
   fs.mkdirSync(home, { recursive: true });
   fs.mkdirSync(path.join(userHome, ".config"), { recursive: true });
   fs.mkdirSync(path.join(userHome, ".local", "share"), { recursive: true });
   fs.mkdirSync(runtimeDir, { recursive: true, mode: 0o700 });
   fs.mkdirSync(path.join(editorDir, "User"), { recursive: true });
-  fs.mkdirSync(panelMedia, { recursive: true });
 
   // Point the machine-scoped ragon.executable setting at the built launcher under test.
   fs.writeFileSync(
     path.join(editorDir, "User", "settings.json"),
     JSON.stringify({ "ragon.executable": tui }, null, 2),
   );
-
-  // Bundle the real desktop/ui bridge + RpcClient + store webview client into scratch media.
-  const esbuildBin = path.join(
-    extRoot,
-    "node_modules",
-    ".bin",
-    process.platform === "win32" ? "esbuild.cmd" : "esbuild",
-  );
-  const panelBundle = path.join(panelMedia, "panel-client.js");
-  const bundled = spawnSync(
-    esbuildBin,
-    [
-      path.join(__dirname, "panel-client.ts"),
-      "--bundle",
-      "--platform=browser",
-      "--format=iife",
-      "--target=es2022",
-      "--outfile=" + panelBundle,
-    ],
-    { cwd: extRoot, stdio: "inherit", shell: process.platform === "win32" },
-  );
-  if (bundled.error) throw bundled.error;
-  if (bundled.status !== 0) throw new Error("esbuild failed for panel-client.ts");
 
   const env = {
     ...process.env,
@@ -118,7 +93,8 @@ try {
     XDG_RUNTIME_DIR: runtimeDir,
     CODEX_HOME: home,
     RAGON_IE8_TUI: tui,
-    RAGON_IDE_LINK_PANEL_BUNDLE: panelBundle,
+    RAGON_IDE_LINK_PROFILE: editorDir,
+    RAGON_IDE_LINK_NODE: process.execPath,
   };
   delete env.ELECTRON_RUN_AS_NODE;
   delete env.DREAMFERENCE_RAGON_AIRGAPPED;
@@ -126,7 +102,7 @@ try {
   delete env.DREAMFERENCE_VLLM_HOST;
 
   const result = spawnSync(editor, [
-    "--no-sandbox",
+    "--no-sandbox", "--remote-debugging-port=0",
     "--disable-extensions", "--disable-workspace-trust", "--disable-updates", "--disable-telemetry",
     "--skip-welcome", "--skip-release-notes", "--disable-gpu",
     "--user-data-dir", editorDir, "--extensions-dir", path.join(root, "extensions"),
@@ -143,6 +119,7 @@ try {
   if (result.status !== 0 || marker !== "IE-8+APP-SERVER") {
     throw new Error(`IE-8/app-server suite failed (status=${result.status}, marker=${JSON.stringify(marker)})`);
   }
+  console.log("IE-8+APP-SERVER passed: production panel, launcher air-gap and disconnect");
 } finally {
   fs.rmSync(root, { force: true, recursive: true, maxRetries: 5, retryDelay: 200 });
 }

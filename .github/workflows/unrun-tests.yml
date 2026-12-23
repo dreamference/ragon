@@ -143,6 +143,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/vscode"
           tar -xzf "$RUNNER_TEMP/vscode.tar.gz" -C "$RUNNER_TEMP/vscode" --strip-components=1
           npm ci --ignore-scripts
+          npm ci --ignore-scripts --prefix ../../desktop/ui
           RAGON_VSCODE_BIN="$RUNNER_TEMP/vscode/code" xvfb-run -a npm run test:ide-link:app-server
 
   # b-ide-01 (no issue yet): the VS Code extension's suites that need no ragon; the cases that do
