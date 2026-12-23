@@ -447,6 +447,12 @@ pub(crate) async fn run(argv: &[String], environment: Environment) -> i32 {
     })
 }
 
+/// `/folder` as a path that is absolute on this system: Windows wants a drive before it.
+#[cfg(test)]
+pub(crate) fn absolute(word: &str) -> String {
+    if cfg!(windows) && word.starts_with('/') { format!("C:{word}") } else { word.to_string() }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -885,7 +891,7 @@ mod tests {
     }
 
     fn words(list: &[&str]) -> Vec<String> {
-        list.iter().map(|s| s.to_string()).collect()
+        list.iter().map(|word| absolute(word)).collect()
     }
 
     #[test]
@@ -901,10 +907,10 @@ mod tests {
     #[test]
     fn the_node_arguments_name_a_service_a_port_and_absolute_folders() {
         let ok = Args::parse(&words(&["serve", "--matrix-node", "bridge", "8448", "/d", "/s"])).unwrap();
-        assert_eq!((ok.health, ok.data.clone(), ok.state.clone()), (8448, PathBuf::from("/d"), PathBuf::from("/s/sidecars-state.json")));
+        assert_eq!((ok.health, ok.data.clone(), ok.state.clone()), (8448, absolute("/d").into(), absolute("/s/sidecars-state.json").into()));
         let home = Args::parse(&words(&["serve", "--matrix-node", "homeserver", "1", "/d", "/s", "/bin/hs"])).unwrap();
         assert_eq!(home.health, 1);
-        assert!(matches!(home.service, Service::Homeserver(ref p) if p == Path::new("/bin/hs")));
+        assert!(matches!(home.service, Service::Homeserver(ref p) if *p == PathBuf::from(absolute("/bin/hs"))));
         let err = |list: &[&str]| Args::parse(&words(list)).err();
         assert_eq!(err(&["serve", "--matrix-node", "bridge", "8448", "/d"]), Some("Missing Matrix node arguments"));
         assert_eq!(err(&[]), Some("Missing Matrix node arguments"));
