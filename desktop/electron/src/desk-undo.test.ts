@@ -19,7 +19,7 @@ function fakeRagon(stdout: string, code = 0, stderr = "", listed = '[{"id":1,"ki
   fs.mkdirSync(path.join(dir, "w"));
   const log = path.join(dir, "log");
   const ragon = path.join(dir, "ragon");
-  fs.writeFileSync(ragon, `#!/bin/sh\nprintf '%s\\n' "$@" > '${log}'\nprintf 'HOME=%s\\nPWD=%s\\n' "$CODEX_HOME" "$PWD" >> '${log}'\ncase \" $* \" in *\" --list \"*) printf '%s' '${listed}';; *) printf '%s' '${stdout}';; esac\nprintf '%s' '${stderr}' >&2\nexit ${code}\n`, { mode: 0o755 });
+  fs.writeFileSync(ragon, `#!/bin/sh\nprintf '%s\\n' "$@" > '${log}'\nprintf 'HOME=%s\\nPWD=%s\\n' "$CODEX_HOME" "$PWD" >> '${log}'\ncase \" $* \" in *\" --list \"*) printf '%s' '${listed}'; exit 0;; *) printf '%s' '${stdout}';; esac\nprintf '%s' '${stderr}' >&2\nexit ${code}\n`, { mode: 0o755 });
   return { ragon, log, dir };
 }
 
@@ -111,14 +111,28 @@ describe.skipIf(process.platform === "win32")("running ragon desk undo", () => {
     fs.mkdirSync(work);
     seed(path.join(fake.dir, "ch"), work);
     await undo(fake.ragon, work, "t", "change", HOME, envOf(fake));
-    expect(fs.readFileSync(fake.log, "utf8")).toContain("--change\n3\n");
+    expect(fs.readFileSync(fake.log, "utf8")).toContain("--latest-for-task\nt\n");
   });
-  it("restores a before-undo snapshot by id so a second press brings the change back", async () => {
+  it("brings back what the last undo of a change undid, and nothing else", async () => {
+    const back = (listed: string) => {
+      const fake = fakeRagon('{"restored":{"id":2},"saved_present":{"id":3}}', 0, "", listed);
+      seed(path.join(fake.dir, "ch"), path.join(fake.dir, "w"));
+      return { fake, result: undo(fake.ragon, path.join(fake.dir, "w"), "t", "back", HOME, envOf(fake)) };
+    };
+    const undone = '{"id":2,"kind":"before_undo","task_id":"t","created_at":5,"stepped_to":1}';
+    const { fake, result } = back(`[${undone}]`);
+    expect(await result).toEqual({ restored: 2, savedPresent: 3 });
+    expect(fs.readFileSync(fake.log, "utf8")).toContain("--change\n2\n");
+    for (const newer of ['{"id":3,"kind":"before_change","task_id":"t","created_at":6}', '{"id":3,"kind":"before_undo","task_id":"other","created_at":6,"stepped_to":2}']) {
+      await expect(back(`[${undone},${newer}]`).result).rejects.toThrow("There is nothing to bring back");
+    }
+  });
+  it("lets the task-scoped restore choose the snapshot after a whole-task undo", async () => {
     const fake = fakeRagon('{"restored":{"id":2},"saved_present":{"id":3}}', 0, "", '[{"id":2,"kind":"before_undo","task_id":"t","created_at":5}]');
     seed(path.join(fake.dir, "ch"), path.join(fake.dir, "w"));
     await undo(fake.ragon, path.join(fake.dir, "w"), "t", "change", HOME, envOf(fake));
     const lines = fs.readFileSync(fake.log, "utf8").trim().split("\n");
-    expect(lines.slice(0, 7)).toEqual(["desk", "undo", "-C", fs.realpathSync(path.join(fake.dir, "w")), "--change", "2", "--json"]);
+    expect(lines.slice(0, 7)).toEqual(["desk", "undo", "-C", fs.realpathSync(path.join(fake.dir, "w")), "--latest-for-task", "t", "--json"]);
   });
   it("refuses Undo when a different task took the latest snapshot", async () => {
     const fake = fakeRagon("{}", 0, "", '[{"id":1,"kind":"before_change","task_id":"t","task_start":true},{"id":2,"kind":"before_change","task_id":"other","task_start":true}]');
@@ -134,9 +148,15 @@ describe.skipIf(process.platform === "win32")("running ragon desk undo", () => {
     await expect(undo(none.ragon, path.join(none.dir, "w"), "t", "task", HOME, envOf(none))).rejects.toThrow("There is nothing to undo yet");
   });
   it("passes the program's own sentence on when it fails", async () => {
-    const fake = fakeRagon("", 1, "the folder is not a task folder\nmore", '[{"id":1,"kind":"before_change","task_id":"t","created_at":5}]');
+    const fake = fakeRagon("", 1, "the folder is not a task folder\nmore", '[{"id":1,"kind":"before_change","task_id":"t","created_at":5,"task_start":true}]');
     seed(path.join(fake.dir, "ch"), path.join(fake.dir, "w"));
     await expect(undo(fake.ragon, path.join(fake.dir, "w"), "t", "task", HOME, envOf(fake))).rejects.toThrow("the folder is not a task folder");
+  });
+  it("reports when the current folder already matches the available undo state", async () => {
+    const message = "There is no saved change to undo.";
+    const fake = fakeRagon("", 1, message, '[{"id":2,"kind":"before_change","task_id":"t","created_at":5}]');
+    seed(path.join(fake.dir, "ch"), path.join(fake.dir, "w"));
+    await expect(undo(fake.ragon, path.join(fake.dir, "w"), "t", "change", HOME, envOf(fake))).rejects.toThrow(message);
   });
   it("says so when the folder is gone", async () => {
     const fake = fakeRagon("[]");

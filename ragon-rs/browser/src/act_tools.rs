@@ -420,7 +420,8 @@ impl<A: ActionGate> ActDispatcher<A> {
             session_id,
             pre_url,
             backend_id,
-            single_line,
+            sanitized,
+            rich_text,
             docs_fingerprint,
             action_url,
             planned,
@@ -453,8 +454,8 @@ impl<A: ActionGate> ActDispatcher<A> {
             if submit && inspection.submit_scope_has_filled_secret(ctrl.form_scope) {
                 return ToolOutput::error(SECRET_SUBMIT_REFUSAL);
             }
-            let single_line = ctrl.is_single_line_input();
-            let sanitized_text = sanitize_text_for_input(text, single_line);
+            let sanitized_text = ctrl.sanitize_typed_text(text);
+            let rich_text = ctrl.is_rich_text_editor();
             let typed = submit.then_some((backend_id, sanitized_text.as_str()));
             let (action_url, target) = if submit {
                 let Some(target) = inspection.build_enter_target(ctrl, typed) else {
@@ -477,7 +478,8 @@ impl<A: ActionGate> ActDispatcher<A> {
                 session_id,
                 pre_url,
                 backend_id,
-                single_line,
+                sanitized_text,
+                rich_text,
                 inspection.documents,
                 action_url,
                 planned,
@@ -500,7 +502,6 @@ impl<A: ActionGate> ActDispatcher<A> {
 
         {
             let mut session = read_dispatcher.session().lock().unwrap();
-            let sanitized = sanitize_text_for_input(text, single_line);
             if submit {
                 let current = match inspect_active_page(&mut session, &session_id, &[backend_id]) {
                     Ok(inspection) => inspection,
@@ -531,9 +532,13 @@ impl<A: ActionGate> ActDispatcher<A> {
             } else if let Err(err) = verify_same_documents(&mut session, &docs_fingerprint) {
                 return ToolOutput::error(err.to_string());
             }
-            if let Err(err) =
-                focus_clear_and_insert_text(&mut session, &session_id, backend_id, &sanitized)
-            {
+            if let Err(err) = focus_clear_and_insert_text(
+                &mut session,
+                &session_id,
+                backend_id,
+                &sanitized,
+                rich_text,
+            ) {
                 return ToolOutput::error(err.to_string());
             }
             if submit {
@@ -562,8 +567,8 @@ impl<A: ActionGate> ActDispatcher<A> {
                     .enter_recipient()
                     .filter(|ctrl| ctrl.backend_node_id == backend_id)
                     .filter(|ctrl| {
-                        ctrl.verified_enter_text(&mut session, &session_id).as_deref()
-                            == Ok(sanitized.as_str())
+                        ctrl.verified_enter_text(&mut session, &session_id)
+                            .is_ok_and(|held| ctrl.holds_typed_text(&held, &sanitized))
                     })
                     .and_then(|ctrl| post_type.build_enter_target(ctrl, Some((backend_id, &sanitized))));
                 let approved = matches!(&planned, PlannedAction::Type { target, .. }
@@ -1506,6 +1511,38 @@ impl ControlInfo {
         self.tag == "input"
     }
 
+    /// An element whose markup the page edits, unlike a native `<input>` or `<textarea>`.
+    fn is_rich_text_editor(&self) -> bool {
+        !matches!(self.tag.as_str(), "input" | "textarea")
+    }
+
+    /// The text as this control will hold it, so that the prompt shows what is sent.
+    fn sanitize_typed_text(&self, text: &str) -> String {
+        let text = sanitize_text_for_input(text, self.is_single_line_input());
+        if self.tag == "input"
+            && self.input_type_lower() == "email"
+            && self.attributes.contains_key("multiple")
+        {
+            // The browser strips the white space around each address of the list.
+            return text
+                .split(',')
+                .map(|address| address.trim_matches([' ', '\t', '\n', '\r', '\x0c']))
+                .collect::<Vec<_>>()
+                .join(",");
+        }
+        text
+    }
+
+    /// Whether the control holds the typed text. An editor that collapses white space keeps a
+    /// space as a no-break space, as it does for a person's typing; nothing else may differ.
+    fn holds_typed_text(&self, held: &str, typed: &str) -> bool {
+        held == typed
+            || self.is_rich_text_editor()
+                && held.chars().count() == typed.chars().count()
+                && held.chars().zip(typed.chars())
+                    .all(|(held, typed)| held == typed || held == '\u{a0}' && typed == ' ')
+    }
+
     fn validate_typeable(&self) -> Result<(), String> {
         if self.is_disabled() {
             return Err("target field is disabled".to_owned());
@@ -1695,7 +1732,15 @@ impl ControlInfo {
             return native_input_value(session, session_id, self.backend_node_id)
                 .ok_or(ENTER_INPUT_VALUE_REFUSAL);
         }
-        self.enter_text().map(str::to_owned).ok_or(if self.is_contenteditable_attr() {
+        let held = self.enter_text().map(str::to_owned).or_else(|| {
+            // The DOM domain leaves out text nodes of white space alone, such as the line breaks
+            // of an editor that keeps white space. The snapshot has them.
+            self.contenteditable_text.as_ref()?;
+            let snapshot = capture_dom_snapshot(session, session_id)?;
+            snapshot_editor_text(&snapshot, self.backend_node_id)
+                .filter(|text| *text == self.ax_value.as_deref().unwrap_or_default())
+        });
+        held.ok_or(if self.is_contenteditable_attr() {
             ENTER_EDITOR_TEXT_REFUSAL
         } else {
             ENTER_INPUT_VALUE_REFUSAL
@@ -2305,17 +2350,54 @@ fn inspect_active_page(
     })
 }
 
+fn capture_dom_snapshot(session: &mut BrowserSession, session_id: &str) -> Option<Value> {
+    session.send_command(
+        "DOMSnapshot.captureSnapshot",
+        json!({"computedStyles": []}),
+        Some(session_id),
+    ).ok()
+}
+
+/// `editable_dom_text` of an editor in the top-level document of a DOM snapshot.
+fn snapshot_editor_text(snapshot: &Value, backend_id: u32) -> Option<String> {
+    let nodes = &snapshot["documents"][0]["nodes"];
+    let string = |index: &Value| {
+        usize::try_from(index.as_i64()?).ok().and_then(|index| snapshot["strings"][index].as_str())
+    };
+    let editor = nodes["backendNodeId"].as_array()?.iter()
+        .position(|id| id.as_u64() == Some(u64::from(backend_id)))?;
+    // A parent comes before its children, so its descendants are the run that follows it.
+    let parents = nodes["parentIndex"].as_array()?;
+    let end = (editor + 1..parents.len())
+        .find(|&index| parents[index].as_u64().is_none_or(|parent| parent < editor as u64))
+        .unwrap_or(parents.len());
+    let mut children = vec![Vec::new(); end - editor];
+    for index in (editor + 1..end).rev() {
+        let mut inner = std::mem::take(&mut children[index - editor]);
+        inner.reverse();
+        let attributes: Vec<&str> =
+            nodes["attributes"][index].as_array()?.iter().map(string).collect::<Option<_>>()?;
+        let parent = usize::try_from(parents[index].as_u64()?).ok()?;
+        children[parent - editor].push(json!({
+            "nodeType": nodes["nodeType"][index],
+            "localName": string(&nodes["nodeName"][index])?.to_ascii_lowercase(),
+            "nodeValue": string(&nodes["nodeValue"][index]),
+            "attributes": attributes,
+            "children": inner,
+        }));
+    }
+    let mut inner = std::mem::take(&mut children[0]);
+    inner.reverse();
+    editable_dom_text(&json!({"children": inner}))
+}
+
 /// Get one input's live value from the top-level document of the owned session.
 fn native_input_value(
     session: &mut BrowserSession,
     session_id: &str,
     backend_id: u32,
 ) -> Option<String> {
-    let snapshot = session.send_command(
-        "DOMSnapshot.captureSnapshot",
-        json!({"computedStyles": []}),
-        Some(session_id),
-    ).ok()?;
+    let snapshot = capture_dom_snapshot(session, session_id)?;
     let nodes = &snapshot["documents"][0]["nodes"];
     let index = nodes["backendNodeId"].as_array()?.iter()
         .position(|id| id.as_u64() == Some(u64::from(backend_id)))?;
@@ -3004,6 +3086,7 @@ fn focus_clear_and_insert_text(
     session_id: &str,
     backend_node_id: u32,
     text: &str,
+    rich_text: bool,
 ) -> io::Result<()> {
     session.send_command(
         "DOM.scrollIntoViewIfNeeded",
@@ -3039,16 +3122,69 @@ fn focus_clear_and_insert_text(
     )?;
     let backspace = ParsedKey::parse("Backspace").expect("Backspace is valid");
     dispatch_parsed_key(session, session_id, &backspace)?;
+    if !rich_text {
+        return insert_text(session, session_id, text);
+    }
+    // One insertion of several lines makes a block per line, and an empty block reads as two
+    // line breaks. An editor that collapses white space also drops a second space inside one
+    // insertion. So insert as a person types: a line break between lines, and a run of spaces
+    // at the start of its own insertion, where the browser keeps it visible.
+    for (index, line) in text.split('\n').enumerate() {
+        if index > 0 {
+            insert_line_break(session, session_id)?;
+        }
+        for piece in split_before_space_runs(line.strip_suffix('\r').unwrap_or(line)) {
+            insert_text(session, session_id, piece)?;
+        }
+    }
+    Ok(())
+}
+
+fn insert_text(session: &mut BrowserSession, session_id: &str, text: &str) -> io::Result<()> {
     if !text.is_empty() {
         session.send_command("Input.insertText", json!({"text": text}), Some(session_id))?;
     }
     Ok(())
 }
 
+/// Blink's line-break command on a key that is not Enter, which a chat would take as "send".
+fn insert_line_break(session: &mut BrowserSession, session_id: &str) -> io::Result<()> {
+    session.send_command(
+        "Input.dispatchKeyEvent",
+        json!({
+            "type": "rawKeyDown",
+            "key": "Unidentified",
+            "commands": ["insertLineBreak"],
+        }),
+        Some(session_id),
+    )?;
+    session.send_command(
+        "Input.dispatchKeyEvent",
+        json!({"type": "keyUp", "key": "Unidentified"}),
+        Some(session_id),
+    )?;
+    Ok(())
+}
+
+/// Cut `line` before each run of two or more spaces: `a  b` is `a` and `  b`.
+fn split_before_space_runs(line: &str) -> Vec<&str> {
+    let mut pieces = Vec::new();
+    let mut start = 0;
+    for (at, _) in line.match_indices("  ") {
+        if at > start && !line[..at].ends_with(' ') {
+            pieces.push(&line[start..at]);
+            start = at;
+        }
+    }
+    pieces.push(&line[start..]);
+    pieces
+}
+
 enum FillOperation {
     Text {
         backend_node_id: u32,
         text: String,
+        rich_text: bool,
     },
     Toggle {
         backend_node_id: u32,
@@ -3094,7 +3230,8 @@ fn plan_fill_operation(
     ctrl.validate_typeable()?;
     Ok(FillOperation::Text {
         backend_node_id: ctrl.backend_node_id,
-        text: sanitize_text_for_input(value, ctrl.is_single_line_input()),
+        text: ctrl.sanitize_typed_text(value),
+        rich_text: ctrl.is_rich_text_editor(),
     })
 }
 
@@ -3117,7 +3254,8 @@ fn execute_fill_operation(
         FillOperation::Text {
             backend_node_id,
             text,
-        } => focus_clear_and_insert_text(session, session_id, backend_node_id, &text),
+            rich_text,
+        } => focus_clear_and_insert_text(session, session_id, backend_node_id, &text, rich_text),
         FillOperation::Toggle {
             backend_node_id,
             should_click,
@@ -4471,6 +4609,12 @@ pub(crate) mod tests {
                                 && let Some(fid) = focused
                             {
                                 page.field_values.insert(fid, String::new());
+                            }
+                        } else if params["commands"] == json!(["insertLineBreak"]) {
+                            if let Some(page) = self.current_page.as_mut()
+                                && let Some(fid) = focused
+                            {
+                                page.field_values.entry(fid).or_default().push('\n');
                             }
                         } else if (key == "Home" || key == "ArrowDown")
                             && let Some(fid) = focused
@@ -7247,6 +7391,57 @@ pub(crate) mod tests {
         assert_eq!(editable_dom_text(&changed).as_deref(), Some("line one\n\nline two"));
         changed["children"][0]["children"][0]["attributes"] = json!(["contenteditable", "false"]);
         assert_eq!(editable_dom_text(&changed), None);
+    }
+
+    #[test]
+    fn an_editors_text_in_a_snapshot_keeps_the_white_space_nodes() {
+        // <body><div id=30>a<LF><LF><p hidden?>b<br></p></div>after</body>
+        let snapshot = |attributes: Value| {
+            json!({
+                "strings": ["BODY", "DIV", "#text", "P", "BR", "a", "\n", "b", "after", "hidden", ""],
+                "documents": [{"nodes": {
+                    "parentIndex": [-1, 0, 1, 1, 1, 1, 5, 5, 0],
+                    "nodeType": [1, 1, 3, 3, 3, 1, 3, 1, 3],
+                    "nodeName": [0, 1, 2, 2, 2, 3, 2, 4, 2],
+                    "nodeValue": [-1, -1, 5, 6, 6, -1, 7, -1, 8],
+                    "backendNodeId": [29, 30, 31, 32, 33, 34, 35, 36, 37],
+                    "attributes": [[], [], [], [], [], attributes, [], [], []],
+                }}],
+            })
+        };
+        let plain = snapshot(json!([]));
+        assert_eq!(snapshot_editor_text(&plain, 30).as_deref(), Some("a\n\n\n\nb\n"));
+        assert_eq!(snapshot_editor_text(&plain, 34).as_deref(), Some("b\n"));
+        assert_eq!(snapshot_editor_text(&plain, 99), None);
+        assert_eq!(snapshot_editor_text(&snapshot(json!([9, 10])), 30), None, "hidden text");
+        assert_eq!(snapshot_editor_text(&json!({}), 30), None);
+    }
+
+    #[test]
+    fn typed_text_differs_from_the_held_text_only_by_the_editors_own_no_break_spaces() {
+        let scope = FormScopeId::Unformed(1);
+        let editor = control(30, "div", &[("contenteditable", "")], "Message", None, scope);
+        assert!(editor.holds_typed_text("a\u{a0} b", "a  b"));
+        for (held, typed) in [
+            ("a b", "a  b"),
+            ("a  b", "a\u{a0} b"),
+            ("a\u{a0}b", "a\nb"),
+            ("one\n\n\ntwo", "one\n\ntwo"),
+            ("a\u{a0} b ", "a  b"),
+        ] {
+            assert!(!editor.holds_typed_text(held, typed), "{held:?} for {typed:?}");
+        }
+        let area = control(30, "textarea", &[], "Message", None, scope);
+        assert!(!area.holds_typed_text("a\u{a0} b", "a  b"), "a native field changes no space");
+        for (line, pieces) in [
+            ("", vec![""]),
+            ("a b", vec!["a b"]),
+            ("  a", vec!["  a"]),
+            ("a  b   c", vec!["a", "  b", "   c"]),
+            ("a    b ", vec!["a", "    b "]),
+        ] {
+            assert_eq!(split_before_space_runs(line), pieces);
+        }
     }
 
     #[test]

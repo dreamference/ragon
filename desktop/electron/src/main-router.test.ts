@@ -174,7 +174,7 @@ function fixture() {
   const adminForwarder = new AdminForwarder(async () => adminTarget, adminTransport, async () => fixtureCa);
   const accountIpc = {
     server, session, ragon: () => findRagon(null), locale: () => "en",
-    companyLogin: new CompanyLogin(desktop.openExternal),
+    companyLogin: new CompanyLogin(desktop.openExternal), stopServer: () => server.stop(),
   };
   const nodes = new Nodes();
   const hub = new WindowHub();
@@ -480,6 +480,11 @@ const cases = {
   "account/replacePassword": () => [{ username: "fixture", password: "fixture-only", newPassword: "fixture-next" }, value(expect.objectContaining({ ok: false }))],
   "account/signIn": () => [{ mode: "signIn", username: "fixture", password: "fixture-only" }, value(expect.objectContaining({ ok: false }))],
   "account/signOut": () => [{}, value(expect.objectContaining({ ok: false }))],
+  "account/trustPrimary": ({ home }) => {
+    const certificate = "a".repeat(64);
+    stubRagon(home, [["login", "--reset-pin", "--certificate", certificate], ""]);
+    return [{ certificate }, value({ ok: true, message: null })];
+  },
   "remote-sessions": () => [{ action: "devices" }, value({ on: false })],
   "account/companyStart": () => [{}, value(expect.objectContaining({ ok: false }))],
   "account/companyCancel": () => [{}, value({ ok: true })],

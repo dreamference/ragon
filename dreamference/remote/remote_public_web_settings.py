@@ -9,10 +9,10 @@ The service consumes it before binding.
 import os
 import stat
 import tempfile
-import tomllib
 from pathlib import Path
 from typing import BinaryIO, Final
 
+from dreamference import toml_reader
 from dreamference.remote.remote_public_route_error import PublicRouteError
 from dreamference.remote.remote_public_web_store import valid_name
 
@@ -25,6 +25,17 @@ READY: Final[bytes] = b"1"
 SETTINGS_FILE: Final[str] = "~/.config/dreamference/web-public.toml"
 FILE_MODE: Final[int] = 0o600
 MAX_BYTES: Final[int] = 4096
+
+
+def replace_private_file(path: Path, text: str) -> None:
+    """Replaces `path` (a link in its place included) by one rename with an owner-only file."""
+    handle, temporary = tempfile.mkstemp(dir=path.parent, prefix=".web-public-")
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as stream:
+            stream.write(text)
+        Path(temporary).replace(path)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
 
 
 class PublicWebSettings:
@@ -68,12 +79,11 @@ class PublicWebSettings:
                 f"cannot check the public restart permission ({error})"
             ) from error
 
-    def read(self) -> tuple[str, bool] | None:
-        """`(name, staging)` when the page is on; None when it is off or there is no file.
+    def _record(self) -> dict[str, object] | None:
+        """The file's keys; None when there is no file.
 
         Raises:
-            PublicRouteError: The file is there but is not a small plain file of ours that parses; the
-                caller treats the page as off and says why (the Rust side does the same).
+            PublicRouteError: The file is there but is not a small plain file of ours that parses.
         """
         try:
             flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
@@ -88,11 +98,51 @@ class PublicWebSettings:
                 raw = stream.read(MAX_BYTES + 1)
             if len(raw) > MAX_BYTES:
                 raise PublicRouteError("settings file exceeds its limit")
-            data = tomllib.loads(raw.decode("utf-8"))
+            return toml_reader.loads(raw.decode("utf-8"))
         except FileNotFoundError:
             return None
         except (OSError, ValueError) as error:
             raise PublicRouteError(f"{self.path}: cannot be read ({error})") from error
+
+    def recorded_on(self) -> bool:
+        """Whether the file says on, whatever the restart permission says; an unusable file counts."""
+        try:
+            return (self._record() or {}).get("enabled") is True
+        except PublicRouteError:
+            return True
+
+    def recorded_name(self) -> str | None:
+        """The name in the file, also of a page that is off; None when there is none to read."""
+        try:
+            name = (self._record() or {}).get("name")
+        except PublicRouteError:
+            return None
+        return name if isinstance(name, str) and valid_name(name) else None
+
+    def turn_off(self) -> None:
+        """Records the page as off; keeps the name when it can be read, else removes the file.
+
+        A running web server that holds its start permission does not block this.
+        """
+        if not self.recorded_on():
+            return
+        name = self.recorded_name()
+        if name is None:
+            self.path.unlink(missing_ok=True)
+            return
+        staging = (self._record() or {}).get("staging") is True
+        self.write(name, staging=staging, enabled=False, live_responder=True)
+
+    def read(self) -> tuple[str, bool] | None:
+        """`(name, staging)` when the page is on; None when it is off or there is no file.
+
+        Raises:
+            PublicRouteError: The file is there but is not a small plain file of ours that parses; the
+                caller treats the page as off and says why (the Rust side does the same).
+        """
+        data = self._record()
+        if data is None:
+            return None
         name, staging = data.get("name"), data.get("staging", False)
         if data.get("enabled") is not True:
             return None

@@ -62,6 +62,12 @@ on:
 permissions:
   contents: read
 
+# One push run per branch at a time; the newest waits. A manual run and a call from the release
+# (which sees the caller's name and ref) have their own group, so no push can replace them.
+concurrency:
+  group: windows-${{ github.workflow == 'Windows' && github.event_name != 'workflow_dispatch' && github.ref || github.run_id }}
+  cancel-in-progress: false
+
 jobs:
   # The small crates and the two standalone ones: minutes, so their failures show long before the
   # Codex build finishes.

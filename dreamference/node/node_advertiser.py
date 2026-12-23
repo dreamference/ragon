@@ -120,19 +120,24 @@ class NodeAdvertiser:
         before = NodeSettings.load()
         NodeSettings.save(advertise=True, web=not no_web)
         port = cls.model_port()
+        state = "ready" if cls.model_answers(port) else "stopped"
+        auth_primary = NodeSettings.auth_primary()
+        role, cluster = NodeServiceFile.place(NodeServiceFile.read(), state, auth_primary)
         text = NodeServiceFile.render(
             port=port,
             node_id=node_id,
             version=cls.version(),
-            state="ready" if cls.model_answers(port) else "stopped",
+            state=state,
             web_port=WEB_PORT if cls.ragon_web_available() and not no_web else None,
             search_port=cls.search_port(),
             main=cls.serves_main_model(),
             advisor=cls.serves_advisor_model(),
             remote=cls.remote_name(),
-            auth_primary=NodeSettings.auth_primary(),
+            auth_primary=auth_primary,
             platform=platform,
             display_name=NodeSettings.display_name(),
+            role=role,
+            cluster=cluster,
         )
         # The advertisement first, the binds only once it is in place: a node whose web UI is on
         # the LAN but which nobody can find is the worst of both states.

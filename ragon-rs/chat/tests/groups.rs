@@ -64,6 +64,25 @@ impl Rig {
         assert!(Groups::apply(&self.dir, &Change::SetFolder { chat: GROUP, folder: &folder }).unwrap());
         folder.path
     }
+    async fn ask(&mut self, id: u64, kind: &str, mut params: Value) {
+        params["threadId"] = json!("th1");
+        self.hub.on_event(json!({ "id": id, "method": format!("item/{kind}/requestApproval"), "params": params })).await;
+    }
+    async fn item(&mut self, method: &str, item: Value) {
+        self.hub.on_event(json!({ "method": method, "params": { "threadId": "th1", "turnId": "tu1", "item": item } })).await;
+    }
+    /// The approvals shown since the last look, as (nonce, text).
+    fn approvals(&mut self) -> Vec<(String, String)> {
+        self.shown().into_iter().filter_map(|out| if let Outbound::Approval { chat, id, text, .. } = out { assert_eq!(chat, GROUP); Some((id, text)) } else { None }).collect()
+    }
+    async fn press(&mut self, sender: &str, approval: &str, choice: usize) {
+        self.hub.on_inbound(Inbound::GroupAnswer { chat: GROUP.into(), sender: sender.into(), approval: approval.into(), choice }).await;
+    }
+    /// What the agent was answered so far, as (request, decision or whole answer).
+    async fn answered(&self) -> Vec<(Value, Value)> {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        self.responses.lock().unwrap().iter().map(|(id, result)| (id.clone(), result.get("decision").unwrap_or(result).clone())).collect()
+    }
     async fn say(&mut self, sender: &str, tagged: bool, text: &str) {
         let message = Inbound::Group { chat: GROUP.into(), sender: sender.into(), tagged, text: text.into() };
         self.hub.on_inbound(message).await;
@@ -102,7 +121,7 @@ fn rig_tweaked(tag: &str, accounts: bool, airgapped: bool, tweak: impl FnOnce(&m
         let mut threads = 0;
         while let Some(command) = commands.recv().await {
             match command {
-                AgentCommand::Request { method, params, reply } => {
+                AgentCommand::Request { method, params, reply, .. } => {
                     log.lock().unwrap().push((method.clone(), params.clone()));
                     let result = match method.as_str() {
                         "thread/start" | "thread/resume" if params["cwd"].as_str().is_some_and(|cwd| cwd.ends_with("gone")) => {
@@ -616,6 +635,12 @@ async fn a_long_group_message_is_cut_before_the_model() {
     assert_eq!(rig.texts("turn/start")[0].chars().count(), 8000);
 }
 
+fn owner_binding(dir: &std::path::Path) {
+    let mut bindings = Bindings::default();
+    bindings.bind("telegram", "1", Binding { username: "owner".into(), key: "k".into(), chat: "telegram:1".into() });
+    bindings.save(dir).unwrap();
+}
+
 #[tokio::test]
 async fn a_members_task_runs_in_the_groups_folder_and_never_carries_over_to_another() {
     let mut rig = rig("folder", false);
@@ -680,6 +705,173 @@ async fn a_folder_that_is_gone_starts_nothing_and_says_what_the_owner_does() {
     assert!(rig.params("turn/start").is_empty());
     let shown = rig.shown();
     assert!(matches!(shown.as_slice(), [Outbound::Notice { text, .. }] if text.contains("group folder set")), "{shown:?}");
+}
+
+#[tokio::test]
+async fn a_stranger_cannot_approve_and_is_told_once_who_can_then_a_named_member_does() {
+    let mut rig = rig("gr7", false);
+    rig.allow(&["42"]);
+    let folder = rig.set_folder("one");
+    rig.say("42", true, "run the tests").await;
+    rig.ask(5, "commandExecution", json!({ "command": "cargo test", "cwd": folder })).await;
+    let (approval, text) = rig.approvals().remove(0);
+    assert!(text.contains("cargo test") && text.contains("In: the group's folder") && text.contains("Only the owner or a named member can answer this."), "{text}");
+    assert!(!text.contains(&folder), "the group is not told where the folder is: {text}");
+    // The stranger presses Approve, then replies yes: neither counts, and the line comes once.
+    rig.press("99", &approval, 0).await;
+    rig.say("99", true, "yes").await;
+    rig.press("99", &approval, 0).await;
+    let shown = rig.shown();
+    assert!(matches!(shown.as_slice(), [Outbound::Notice { text, .. }] if text == ragon_chat::hub::WHO_MAY_APPROVE), "{shown:?}");
+    // Nor does an answer that names no sender.
+    rig.hub.on_inbound(Inbound::Answer { chat: GROUP.into(), approval: approval.clone(), choice: 0 }).await;
+    assert!(rig.answered().await.is_empty());
+    assert_eq!(rig.texts("turn/start"), ["run the tests"], "a stranger's yes is not a message either");
+    rig.press("42", &approval, 0).await;
+    rig.press("42", &approval, 1).await;
+    assert_eq!(rig.answered().await, vec![(json!(5), json!("accept"))]);
+    let log = std::fs::read_to_string(rig.dir.join("group-admin.log")).unwrap();
+    assert_eq!(log.lines().filter(|line| line.contains("\"approval\"") && line.contains("\"99\"")).count(), 1, "{log}");
+}
+
+#[tokio::test]
+async fn a_typed_answer_counts_for_who_is_a_member_now_and_never_guesses_between_two() {
+    let mut rig = rig("typed", false);
+    rig.allow(&["42", "43"]);
+    rig.set_folder("one");
+    rig.say("42", true, "go").await;
+    rig.ask(8, "commandExecution", json!({ "command": "ls" })).await;
+    assert!(Groups::apply(&rig.dir, &Change::RemoveMember { chat: GROUP, user: "43" }).unwrap());
+    rig.say("43", true, "yes").await;
+    assert!(rig.answered().await.is_empty(), "removed at once");
+    rig.ask(9, "commandExecution", json!({ "command": "rm x" })).await;
+    let approvals = rig.approvals();
+    rig.say("42", true, "yes").await;
+    assert!(rig.answered().await.is_empty(), "two are open: a word names neither");
+    assert!(rig.shown().iter().any(|out| matches!(out, Outbound::Notice { text, .. } if text.contains("press the button"))));
+    rig.press("42", &approvals[1].0, 1).await;
+    rig.say("42", true, "yes").await;
+    assert_eq!(rig.answered().await, vec![(json!(9), json!("decline")), (json!(8), json!("accept"))]);
+}
+
+#[tokio::test]
+async fn only_the_owner_widens_what_a_groups_task_may_do() {
+    let mut rig = rig("perms", false);
+    rig.allow(&["42"]);
+    owner_binding(&rig.dir);
+    let folder = rig.set_folder("one");
+    rig.say("42", true, "go").await;
+    let asked = json!({ "network": { "enabled": true }, "fileSystem": { "write": [format!("{folder}/out")] } });
+    rig.ask(3, "permissions", json!({ "permissions": asked })).await;
+    rig.ask(4, "commandExecution", json!({ "networkApprovalContext": { "host": "example.com", "protocol": "https" } })).await;
+    let approvals = rig.approvals();
+    assert!(approvals.iter().all(|(_, text)| text.contains("Only the owner can answer this.")), "{approvals:?}");
+    assert!(approvals[1].1.contains("To reach: example.com"));
+    for (approval, _) in &approvals {
+        rig.press("42", approval, 0).await;
+    }
+    assert!(rig.answered().await.is_empty(), "a named member cannot widen the sandbox");
+    for (approval, _) in &approvals {
+        rig.press("1", approval, 0).await;
+    }
+    assert_eq!(rig.answered().await, vec![(json!(3), json!({ "permissions": asked, "scope": "turn" })), (json!(4), json!("accept"))]);
+}
+
+#[tokio::test]
+async fn what_reaches_outside_the_groups_folder_is_declined_and_never_shown() {
+    let mut rig = rig("stray", false);
+    rig.allow(&["42"]);
+    let folder = rig.set_folder("one");
+    let sibling = format!("{folder}X");
+    std::fs::create_dir_all(&sibling).unwrap();
+    rig.say("42", true, "go").await;
+    let change = |path: String| json!({ "type": "fileChange", "id": "f", "status": "inProgress", "changes": [{ "path": path, "kind": { "type": "update", "move_path": null }, "diff": "" }] });
+    let mut declined = 0;
+    for params in [json!({ "command": "ls", "cwd": sibling }), json!({ "command": "ls", "cwd": format!("{folder}/../oneX") }), json!({ "command": "ls", "additionalPermissions": { "fileSystem": { "read": [sibling] } } })] {
+        rig.ask(10, "commandExecution", params).await;
+        declined += 1;
+    }
+    rig.ask(11, "fileChange", json!({ "itemId": "unknown" })).await;
+    rig.ask(12, "permissions", json!({ "permissions": { "fileSystem": { "write": ["~/.ssh"] } } })).await;
+    rig.ask(16, "permissions", json!({ "permissions": { "fileSystem": { "entries": [{ "path": { "type": "special", "value": { "kind": "root" } }, "access": "write" }] } } })).await;
+    declined += 1;
+    rig.item("item/started", change(format!("{sibling}/a"))).await;
+    rig.ask(13, "fileChange", json!({ "itemId": "f" })).await;
+    let mut moved = change(format!("{folder}/a"));
+    moved["changes"][0]["kind"]["move_path"] = json!(format!("{sibling}/a"));
+    rig.item("item/started", moved).await;
+    rig.ask(14, "fileChange", json!({ "itemId": "f" })).await;
+    declined += 4;
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&sibling, format!("{folder}/link")).unwrap();
+        rig.item("item/started", change(format!("{folder}/link/new/a"))).await;
+        rig.ask(15, "fileChange", json!({ "itemId": "f" })).await;
+        declined += 1;
+    }
+    assert!(rig.approvals().is_empty());
+    assert_eq!(rig.answered().await.len(), declined, "every one declined");
+    rig.item("item/started", change(format!("{folder}/src/a.rs"))).await;
+    rig.ask(20, "fileChange", json!({ "itemId": "f", "grantRoot": folder })).await;
+    let approvals = rig.approvals();
+    assert!(approvals.len() == 1 && approvals[0].1.contains("Files: ") && !approvals[0].1.contains(&folder), "{approvals:?}");
+}
+
+#[tokio::test]
+async fn an_open_request_closes_when_the_group_loses_its_folder() {
+    let mut rig = rig("lost", true);
+    rig.allow(&["42"]);
+    rig.set_folder("one");
+    rig.say("42", true, "go").await;
+    rig.ask(6, "commandExecution", json!({ "command": "ls" })).await;
+    let (approval, _) = rig.approvals().remove(0);
+    assert!(Groups::apply(&rig.dir, &Change::Disallow { chat: GROUP }).unwrap());
+    rig.press("42", &approval, 0).await;
+    rig.hub.on_inbound(Inbound::Answer { chat: GROUP.into(), approval: approval.clone(), choice: 0 }).await;
+    assert!(rig.answered().await.is_empty());
+    rig.hub.on_tick();
+    assert_eq!(rig.answered().await, vec![(json!(6), json!("decline"))]);
+}
+
+#[tokio::test]
+async fn an_approval_is_not_answered_from_another_group() {
+    let mut rig = rig("cross", false);
+    rig.allow(&["42"]);
+    let folder = rig.set_folder("one");
+    let other = "telegram:-200";
+    assert!(Groups::apply(&rig.dir, &Change::Allow { chat: other, name: "Other" }).unwrap());
+    assert!(Groups::apply(&rig.dir, &Change::AddMember { chat: other, user: "42" }).unwrap());
+    assert!(Groups::apply(&rig.dir, &Change::SetFolder { chat: other, folder: &Folder { repo: "fixture/one".into(), path: folder } }).unwrap());
+    rig.say("42", true, "go").await;
+    rig.ask(4, "commandExecution", json!({ "command": "ls" })).await;
+    let (approval, _) = rig.approvals().remove(0);
+    rig.hub.on_inbound(Inbound::GroupAnswer { chat: other.into(), sender: "42".into(), approval, choice: 0 }).await;
+    assert!(rig.answered().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_groups_task_shows_its_changes_in_the_group_and_offers_no_file() {
+    let mut rig = rig("diff", false);
+    rig.allow(&["42"]);
+    let folder = rig.set_folder("one");
+    rig.say("42", true, "fix the typo").await;
+    let changes = json!([{ "path": format!("{folder}/a.rs"), "diff": "-teh\n+the\n```" }, { "path": format!("{folder}X/b"), "diff": "+secret" }]);
+    rig.item("item/completed", json!({ "type": "fileChange", "id": "f1", "status": "completed", "changes": changes })).await;
+    rig.item("item/completed", json!({ "type": "fileChange", "id": "f2", "status": "declined", "changes": [{ "path": format!("{folder}/no"), "diff": "+never" }] })).await;
+    rig.finish("th1", "Fixed a.rs.").await;
+    let shown = rig.shown();
+    let [Outbound::Message { markdown: answer, .. }, Outbound::Message { markdown: diff, .. }] = shown.as_slice() else { panic!("{shown:?}") };
+    assert_eq!(answer, "Fixed a.rs.");
+    assert!(diff.contains("--- a.rs\n-teh\n+the") && diff.contains("1 of them outside the group's folder"), "{diff}");
+    assert!(!diff.contains(&folder) && !diff.contains("secret") && !diff.contains("never"), "{diff}");
+    assert_eq!(diff.matches("```").count(), 2, "a change cannot close its own fence");
+    // Over the caps the changes are named, not shown.
+    rig.say("42", true, "more").await;
+    let many: Vec<Value> = (0..33).map(|n| json!({ "path": format!("{folder}/{n}"), "diff": "+x" })).collect();
+    rig.item("item/completed", json!({ "type": "fileChange", "id": "f3", "status": "completed", "changes": many })).await;
+    rig.finish("th1", "").await;
+    let shown = rig.shown();
+    assert!(matches!(shown.as_slice(), [Outbound::Message { markdown, .. }] if markdown.contains("more files than fit")), "{shown:?}");
 }
 
 #[tokio::test]

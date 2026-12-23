@@ -10,9 +10,17 @@ on:
 permissions:
   contents: read
 
+# One push run per branch at a time; the newest waits. A manual run has its own group.
+concurrency:
+  group: engine-ctest-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   select:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
     outputs:
       run: ${{ steps.paths.outputs.run }}
     steps:
@@ -21,9 +29,20 @@ jobs:
           fetch-depth: 0
           sparse-checkout: .github/workflows
           persist-credentials: false
+      # A push may have replaced a waiting run whose changes nobody tested, so compare with the last
+      # push that passed on this branch, not with the previous one. With none, the tests run.
+      - id: green
+        if: ${{ github.event_name == 'push' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/engine-ctest.yml/runs" \
+                  -f branch="$GITHUB_REF_NAME" -f event=push -f status=success -F per_page=1 \
+                  --jq '.workflow_runs[0].head_sha // ""') || sha=""
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
       - id: paths
         env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          BASE: ${{ github.event.pull_request.base.sha || steps.green.outputs.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           paths=(ragon-engine dreamference/hardware/model_matrix_registry.py .gitmodules

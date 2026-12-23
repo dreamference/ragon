@@ -656,7 +656,10 @@ jobs:
           [[ -s notes.md ]] && flags+=(--notes-file notes.md)
           printf 'Uploading %s\n' "${files[@]}"
           gh release create "$TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" "${flags[@]}"
+      # The release is out by now. A package channel that refuses a write leaves its step red in the
+      # log, never the release: the jobs below need this one to succeed.
       - name: Publish Homebrew formula
+        continue-on-error: true
         if: ${{ github.repository == 'dreamference/ragon' && !inputs.draft && !inputs.prerelease && !contains(inputs.version, '-') }}
         env:
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
@@ -664,6 +667,7 @@ jobs:
         # SHA256SUMS was signed and verified above, then uploaded with the release assets.
         run: bash source/scripts/publish_homebrew.sh "$VERSION" SHA256SUMS
       - name: Publish Scoop manifest
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.SCOOP_BUCKET_TOKEN }}
           RELEASE_READ_TOKEN: ${{ github.token }}

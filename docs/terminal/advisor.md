@@ -25,12 +25,20 @@ To see which advisor node is found and at what level, run `ragon advise --status
 
 ## When a session asks on its own
 
-When a session starts and one of your [paired nodes](../nodes/connect.md) serves the advisor, the session asks it without being told to, and a line at the start names the node. This happens at two moments:
+When one of your [paired nodes](../nodes/connect.md) serves the advisor, a session asks it without being told to, and a line at the start names the node. Ragon looks for the node in the background, so a session never waits for the search, and an advisor you have just paired is asked from the next session on. A session asks at two moments:
 
 - The same command has failed three times. If it still fails after the advice, the session asks once more and then tells you what was tried.
 - The session is about to stop, files have changed, and a test ran or the last message reads as finished. The advisor can send the session back to work once.
 
-The environment variable `RAGON_ADVISOR_LEVEL` changes this. Set it before you start `ragon`:
+To change this for every session, set the level in `~/.config/dreamference/config.toml`. With several advisor nodes, `node` names the one to ask:
+
+```toml
+[advisor]
+level = "verdict"
+node = "spark-2"
+```
+
+For one session, set the environment variable `RAGON_ADVISOR_LEVEL` before you start `ragon`; it wins over the file. The levels are:
 
 | Value | What the session does |
 | --- | --- |
@@ -46,7 +54,7 @@ A consultation you ask for sends your question and the folder's uncommitted chan
 
 A consultation the session starts sends more: your messages in the session, its steps with the output of its commands, a summary of the session, and the changes in the folder since the session's first steps, commits included. Long parts are cut short.
 
-The changes are the file contents as they stand in the diff, so anything secret in them is sent too, and so is anything secret in a message or a command's output. Commit, stash or remove what the advisor should not see before you ask, and set `RAGON_ADVISOR_LEVEL` to `off` for a session that should send nothing on its own.
+The changes are the file contents as they stand in the diff, so anything secret in them is sent too, and so is anything secret in a message or a command's output. Commit, stash or remove what the advisor should not see before you ask, and set the level to `off`, or `RAGON_ADVISOR_LEVEL` to `off` for one session, when nothing should be sent on its own.
 
 The advisor node is one of your own machines. Air gap limits a consultation to the paired node on your network. If the advisor cannot be reached, you get the reason and no advice.
 

@@ -984,8 +984,8 @@
   "admin.storage.storageText.kinds.logs": "लॉग",
   "admin.storage.storageText.kinds.indexes": "इंडेक्स",
   "admin.storage.storageText.cleanLabels.caches": "कैश साफ़ करें",
-  "admin.storage.storageText.cleanLabels.rotated logs": "रोटेटेड लॉग साफ़ करें",
-  "admin.storage.storageText.cleanLabels.unused images": "अपयुक्त इमेज हटाएँ",
+  "admin.storage.storageText.cleanLabels.rotatedLogs": "रोटेटेड लॉग साफ़ करें",
+  "admin.storage.storageText.cleanLabels.unusedImages": "अपयुक्त इमेज हटाएँ",
   "admin.storage.storageText.usageTitle": "प्रकार के अनुसार डीस्क उपयोग",
   "admin.storage.storageText.total": "उपयोग में",
   "admin.storage.storageText.free": "खाली",
@@ -1960,5 +1960,6 @@
   "admin.nodes.pairingText.approved": "नोड स्वीकृत हुआ। ऑडिट रसीद {receipt}।",
   "admin.nodes.pairingText.stale": "इस अनुरोध की समय-सीमा समाप्त हो गई या यह पहले ही स्वीकृत हो चुका है।",
   "admin.nodes.pairingText.denied": "आपका प्रशासनिक सत्र इस अनुरोध को स्वीकृत नहीं कर सका।",
+  "admin.nodes.pairingText.unread": "जोड़ने के अनुरोध पढ़े नहीं जा सके। फिर से कोशिश करने के लिए अनुरोध रीफ़्रेश करें।",
   "admin.nodes.pairingText.failed": "जोड़ने का अनुरोध अपडेट नहीं हो सका। स्थिति देखने के लिए अनुरोध रीफ़्रेश करें।"
 }

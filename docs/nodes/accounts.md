@@ -28,6 +28,9 @@ The sign-in screen has four choices:
 | Sign in with a device code | the machine has no keyboard to hand: you approve a one-time code from another device |
 | Provide your own API key | you hold an `sk-ragon-` key (see [API keys](#api-keys)) |
 
+With `node_pairing_v2 = true` under `[features]` in `~/.config/dreamference/config.toml` (off by default),
+a computer that is not a node skips these choices and opens the username and password form directly.
+
 A username is 1 to 32 letters, digits, `.`, `_` or `-`. A password cannot be empty: creating an
 account or changing a password with an empty one is refused, in the terminal as well. An account that
 still has an empty password from an older version cannot sign in with it any more; its next sign-in,
@@ -149,8 +152,19 @@ stored sign-in.
 ## Trusting the node's certificate
 
 The node serves HTTPS with a certificate from its own authority. `ragon` pins that authority the
-first time it meets the node (the file is `~/.ragon/nodes/<node id>/ca.pem`) and refuses a node
-that later presents a certificate from another one. The installers and the pairing step also add
+first time it meets the node (the file is `~/.ragon/nodes/<node id>/ca.pem`), without a question.
+The terminal, the desktop app and the editor extension on your computer share it. A certificate
+renewed by the same authority changes nothing.
+
+If the primary was replaced or set up again, its authority is another one. `ragon` then stops and
+asks once whether to trust the new one; the app and the extension ask in their window. Without a
+terminal, for example in a script, it stops and names the command that says yes:
+
+```bash
+ragon login --reset-pin
+```
+
+The installers and the pairing step also add
 the authority to your own trust store, so a browser shows no warning. For other tools, the mint's
 last lines print the certificate path and the variables to set:
 

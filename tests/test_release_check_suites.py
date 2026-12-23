@@ -2,6 +2,7 @@
 
 import hashlib
 import os
+import re
 import subprocess
 import sys
 import tarfile
@@ -459,3 +460,35 @@ def test_the_workflow_arms_the_suites_with_a_checked_codex_of_the_pinned_tag(
     key, _, path = written.strip().partition("=")
     suite = next(s for s in rcs.SUITES if s.name == "plugin-mirror")
     assert suite.needs == (key,) and rcs.unarmed(suite, {key: path}) == []
+
+
+def test_the_workflow_fetches_every_submodule_a_suite_reads_before_it_runs_the_suites() -> None:
+    declared = {name for suite in rcs.SUITES for name in suite.submodules}
+    assert "codex" in declared
+    path = ROOT / ".github" / "workflows" / "release-check-suites.yml"
+    runs = [
+        step.get("run", "") for step in yaml.safe_load(path.read_text())["jobs"]["suites"]["steps"]
+    ]
+    suites = next(n for n, run in enumerate(runs) if "release_check_suites.py" in run)
+    for name in declared:
+        fetch = re.compile(rf"^git submodule update --init (?:--depth 1 )?(?:\S+ )*{name}\b", re.M)
+        assert any(fetch.search(run) for run in runs[:suites]), f"{name} is never fetched"
+
+
+def test_a_suite_whose_file_reads_the_codex_sources_declares_the_submodule() -> None:
+    reads = re.compile(r'"codex" / "codex-rs"|codex/codex-rs|`codex` submodule')
+    for suite in rcs.SUITES:
+        files = [path for target in suite.targets for path in ROOT.glob(target)]
+        if any(reads.search(path.read_text(encoding="utf-8")) for path in files):
+            assert "codex" in suite.submodules, suite.name
+
+
+def test_a_suite_does_not_start_without_its_submodule(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    suite = rcs.Suite("probe", ("tests/none.py",), submodules=("codex",))
+    monkeypatch.setattr(rcs, "ROOT", tmp_path)
+    (tmp_path / "codex").mkdir()  # what a checkout without submodules leaves
+    assert "submodule not fetched: codex" in (rcs.run(suite, {}) or "")
+    (tmp_path / "codex" / "codex-rs").mkdir()
+    assert rcs.run(suite, {}) == "no test files matched"

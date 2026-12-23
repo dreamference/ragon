@@ -265,6 +265,8 @@ async fn a_chat_message_reaches_the_agent_through_ragon_web_an_approval_comes_ba
     let (frame, reply) = next_frame(&mut app_server).await;
     assert_eq!(frame["method"], "initialize");
     assert_eq!(frame["params"]["clientInfo"]["name"], "ragon-chat");
+    // The app-server refuses a thread with window tools to a client that does not declare this.
+    assert_eq!(frame["params"]["capabilities"]["experimentalApi"], true);
     reply.send(json!({ "id": frame["id"], "result": {} })).unwrap();
     let (frame, _) = next_frame(&mut app_server).await;
     assert_eq!(frame["method"], "initialized");
@@ -349,7 +351,7 @@ async fn a_chat_message_reaches_the_agent_through_ragon_web_an_approval_comes_ba
 }
 
 /// A group's task through the real `ragon web`: its policy starts the work in the checkout it made
-/// for the group, and starts nothing in any other folder.
+/// for the group, passes the named member's approval, and starts nothing in any other folder.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_groups_task_starts_only_in_the_checkout_ragon_web_made_for_it() {
     use ragon_chat::groups::{Change, Folder, Groups};
@@ -441,6 +443,19 @@ async fn a_groups_task_starts_only_in_the_checkout_ragon_web_made_for_it() {
     let (frame, reply) = next_frame(&mut app_server).await;
     assert_eq!(frame["method"], "turn/start");
     reply.send(json!({ "id": frame["id"], "result": { "turn": { "id": "turn-1" } } })).unwrap();
+    let params = json!({ "threadId": "thr-1", "turnId": "turn-1", "itemId": "i", "startedAtMs": 0, "command": "make", "cwd": checkout });
+    reply.send(json!({ "id": 900, "method": "item/commandExecution/requestApproval", "params": params })).unwrap();
+    let approval = match next_out(&mut out).await {
+        Outbound::Approval { chat, id, .. } if chat == group => id,
+        other => panic!("expected an approval, got {other:?}"),
+    };
+    for sender in ["99", "43"] {
+        inbound.send(Inbound::GroupAnswer { chat: group.into(), sender: sender.into(), approval: approval.clone(), choice: 0 }).unwrap();
+    }
+    let (frame, _) = next_frame(&mut app_server).await;
+    assert_eq!(frame, json!({ "id": 900, "result": { "decision": "accept" } }));
+    assert!(matches!(next_out(&mut out).await, Outbound::Notice { text, .. } if text == ragon_chat::hub::WHO_MAY_APPROVE));
+    assert!(matches!(next_out(&mut out).await, Outbound::ApprovalClosed { .. }));
     reply.send(json!({ "method": "turn/completed", "params": { "threadId": "thr-1", "turn": { "id": "turn-1", "status": "completed" } } })).unwrap();
     assert!(matches!(next_out(&mut out).await, Outbound::TurnEnded { .. }));
 
@@ -973,4 +988,132 @@ async fn another_accounts_binding_key_gets_403_at_the_socket_and_the_chat_is_tol
 
     let _ = stop.send(());
     serving.await.unwrap().unwrap();
+}
+
+/// The spans the real writer stored, once there are `n`.
+async fn stored_spans(dir: &Path, n: usize) -> Vec<Value> {
+    let mut found = Vec::new();
+    for _ in 0..250 {
+        found.clear();
+        for entry in std::fs::read_dir(dir.join("traces")).into_iter().flatten().flatten() {
+            if entry.path().extension().is_some_and(|e| e == "jsonl") {
+                let text = std::fs::read_to_string(entry.path()).unwrap();
+                found.extend(text.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()));
+            }
+        }
+        if found.len() >= n {
+            return found;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("the writer stored {found:?}, not {n} spans");
+}
+
+/// A Telegram and a Matrix message through the hub, the link and the real `ragon web` to a stand-in
+/// app-server, with `[features] telemetry` as given. Returns the `trace` of each turn's request.
+async fn two_messenger_turns(scratch: &Scratch, on: bool) -> Vec<Value> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let codex_home = scratch.dir.join("home");
+    let state_dir = auth::state_dir(&codex_home);
+    let web = Config {
+        launch: Launch { ragon: fake_ragon(&scratch.dir), env: Vec::new(), log: state_dir.join("app-server.log") },
+        ..Config::for_test(&scratch.dir, codex_home.clone(), port)
+    };
+    let mut app_server = fake_app_server(&web.socket).await;
+    let server = Server::new(web).unwrap();
+    std::fs::write(codex_home.join("config.toml"), format!("[features]\ntelemetry = {on}\n")).unwrap();
+    std::fs::write(state_dir.join("server.json"), json!({ "port": port }).to_string()).unwrap();
+    server.telemetry.set_dir(scratch.dir.join("t"));
+    tokio::spawn(server::serve(server.clone(), vec![listener], std::future::pending()));
+    let channels = ragon_chat::agent::channels(Some(codex_home.join("config.toml")));
+    for channel in channels.iter() {
+        channel.set_dir(scratch.dir.join("t"));
+    }
+    let (agent, commands) = AgentHandle::channel();
+    let (events_tx, events) = mpsc::unbounded_channel();
+    tokio::spawn(ragon_chat::agent::run_link_traced(WebTarget { state: state_dir, ragon: None, key: None }, commands, events_tx, channels));
+    let mut hub = Hub::new(HubConfig::new(scratch.dir.join("chat")), agent, Box::new(|| false));
+    let (out_tx, _out) = mpsc::unbounded_channel();
+    hub.add_adapter("telegram", out_tx.clone());
+    hub.add_adapter("matrix", out_tx);
+    let (inbound, inbound_rx) = mpsc::unbounded_channel();
+    tokio::spawn(hub.run(inbound_rx, events));
+
+    let mut traces = Vec::new();
+    let mut threads = 0;
+    let mut sent = false;
+    while traces.len() < 2 {
+        let (frame, reply) = next_frame(&mut app_server).await;
+        let result = match frame["method"].as_str().unwrap_or_default() {
+            "initialized" => {
+                // As in the first test: the hub takes the link's `connected` before a message.
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                Value::Null
+            }
+            "thread/start" => {
+                // How long the thread took to open is part of the accepted message's span alone.
+                tokio::time::sleep(Duration::from_millis(120)).await;
+                threads += 1;
+                json!({ "thread": { "id": format!("thr-{threads}") } })
+            }
+            "turn/start" => json!({ "turn": { "id": format!("turn-{threads}") } }),
+            _ => json!({}),
+        };
+        if !result.is_null() {
+            reply.send(json!({ "id": frame["id"], "result": result })).unwrap();
+        }
+        if frame["method"] == "turn/start" {
+            assert_eq!(frame["params"]["input"][0]["text"], "Sentinel words");
+            assert_eq!(frame.get("traceparent"), None);
+            traces.push(frame.get("trace").cloned().unwrap_or_default());
+            let status = if threads == 1 { "completed" } else { "interrupted" };
+            reply.send(json!({ "method": "turn/completed", "params": { "threadId": format!("thr-{threads}"), "turn": { "id": format!("turn-{threads}"), "status": status } } })).unwrap();
+        }
+        if frame["method"] == "initialized" && !sent {
+            sent = true;
+            inbound.send(Inbound::Text { chat: "telegram:7".into(), text: "Sentinel words".into() }).unwrap();
+            inbound.send(Inbound::Text { chat: "matrix:!room:node".into(), text: "Sentinel words".into() }).unwrap();
+        }
+    }
+    if on {
+        stored_spans(&scratch.dir.join("t"), 6).await;
+    } else {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    traces
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_messengers_message_is_one_trace_from_its_acceptance_to_the_web_services_turn() {
+    let scratch = scratch("trace-on");
+    let dir = scratch.dir.join("t");
+    let _writer = ragon_log::telemetry::Writer::start(true, &dir).unwrap();
+    let traces = two_messenger_turns(&scratch, true).await;
+    let spans = stored_spans(&dir, 6).await;
+    assert_eq!(spans.len(), 6, "{spans:?}");
+    for (trace, (component, end)) in traces.iter().zip([("chat", "ok"), ("matrix", "cancelled")]) {
+        let header = ragon_log::telemetry::TraceContext::parse(trace["traceparent"].as_str().unwrap()).unwrap();
+        let of = |operation: &str| spans.iter().find(|s| s["trace_id"] == header.trace_id() && s["operation"] == operation).unwrap_or_else(|| panic!("no {operation} in {spans:?}"));
+        let (accept, forward, turn) = (of("messenger.accept"), of("messenger.forward"), of("web.turn"));
+        assert_eq!((accept["component"].as_str(), forward["component"].as_str(), turn["component"].as_str()), (Some(component), Some(component), Some("web")));
+        assert_eq!(accept.get("parent_span_id"), None);
+        assert_eq!(forward["parent_span_id"], accept["span_id"]);
+        assert_eq!(turn["parent_span_id"], forward["span_id"]);
+        assert_eq!(turn["span_id"], header.span_id());
+        assert_eq!((accept["outcome"].as_str(), forward["outcome"].as_str(), turn["outcome"].as_str()), (Some(end), Some("ok"), Some("ok")));
+        assert!(accept["duration_ns"].as_u64().unwrap() >= 120_000_000 + forward["duration_ns"].as_u64().unwrap(), "{spans:?}");
+        // Outcome and duration, no size and no text.
+        assert!(accept.get("bytes").is_none() && accept.get("count").is_none(), "{accept}");
+    }
+    assert_ne!(traces[0], traces[1]);
+    let text = format!("{spans:?}");
+    assert!(!text.contains("Sentinel") && !text.contains("telegram") && !text.contains("room"), "{text}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn with_telemetry_off_a_messengers_message_carries_and_leaves_nothing() {
+    let scratch = scratch("trace-off");
+    assert_eq!(two_messenger_turns(&scratch, false).await, [Value::Null, Value::Null]);
+    assert!(!scratch.dir.join("t").exists());
 }

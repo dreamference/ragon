@@ -54,6 +54,8 @@ export interface Started {
   started: boolean;
   /** The folder Ask threads' scratch folders live in (`$CODEX_HOME/ask`), when the host knows it. */
   ask_root?: string | null;
+  /** The host traces turns on this machine (`[features] telemetry`): it is told how long the page held one. */
+  telemetry?: boolean;
 }
 
 /**
@@ -268,8 +270,12 @@ export function listenRemoteSession(listener: (event: RemoteSessionEvent) => voi
 export const adminMessage = (message: { type: string }) =>
   send<{ status: number; body: unknown; retryAfter?: number }>(message);
 
+/** Whether the host said it traces turns; until then, and while it does not, no message says how long it was held. */
+let tracing = false;
+
 export const bridgeTransport: Transport = {
-  send: (message: object) => send<void>({ type: "work/send", message }),
+  send: (message: object, waitedMs?: number) =>
+    send<void>({ type: "work/send", message, ...(tracing && (message as { method?: unknown }).method === "turn/start" ? { waited_ms: waitedMs } : {}) }),
 };
 
 export const sshProject = {
@@ -288,7 +294,11 @@ export const sshProject = {
   },
 };
 
-export const startServer = () => send<Started>({ type: "work/start" });
+export const startServer = async (): Promise<Started> => {
+  const started = await send<Started>({ type: "work/start" });
+  tracing = started?.telemetry === true;
+  return started;
+};
 export const stopServer = () => send<void>({ type: "work/stop" });
 export const workTarget = () => send<LinkTarget | null>({ type: "work/target" });
 export const advisorStatus = (cwd: string | null, thread: string | null) => send<AdvisorStatus>({ type: "work/advisor-status", cwd, thread });
@@ -579,6 +589,8 @@ export interface DeskUndoRecord {
   task_id: string;
   kind: "before_change" | "before_undo";
   task_start?: boolean;
+  /** Set on the state an "Undo this change" saved: the snapshot it went back to. */
+  stepped_to?: number;
 }
 
 /**
@@ -590,6 +602,7 @@ export const deskUndo = {
   list: (dir: string) => send<DeskUndoRecord[]>({ type: "desk/undo-list", dir }),
   change: (dir: string) => send<{ restored: number; savedPresent: number | null }>({ type: "desk/undo", dir, target: "change" }),
   task: (dir: string) => send<{ restored: number; savedPresent: number | null }>({ type: "desk/undo", dir, target: "task" }),
+  back: (dir: string) => send<{ restored: number; savedPresent: number | null }>({ type: "desk/undo", dir, target: "back" }),
 };
 
 /**
@@ -956,6 +969,8 @@ export const account = {
   replacePassword: (username: string, password: string, newPassword: string) =>
     send<SignInAnswer>({ type: "account/replacePassword", username, password, newPassword }),
   signOut: () => send<{ ok: boolean; message: string | null }>({ type: "account/signOut" }),
+  /** Trusts the primary that replaced the remembered one; the host then stops the server, which holds the old certificate. */
+  trustPrimary: (certificate: string) => send<{ ok: boolean; message: string | null }>({ type: "account/trustPrimary", certificate }),
   /** The company-account sign-in: the code to compare, with the page already opened in the system browser. */
   companyStart: () => send<CompanyStartAnswer>({ type: "account/companyStart" }),
   companyCancel: () => send<{ ok: boolean }>({ type: "account/companyCancel" }),

@@ -72,6 +72,14 @@ impl ValidatedUrl {
         }
     }
 
+    /// Why a target that is not [`Self::allowed_when_airgapped`] is refused.
+    pub(crate) fn airgapped_message(&self) -> String {
+        format!(
+            "airgapped mode is on: only loopback, file:, and about:blank are allowed (refused {})",
+            self.frame_origin()
+        )
+    }
+
     pub fn allowed_when_airgapped(&self) -> bool {
         matches!(
             self,
@@ -104,6 +112,11 @@ pub fn validate_navigation_url(raw: &str) -> io::Result<ValidatedUrl> {
         )
     })?;
     match parsed.scheme() {
+        // `file://host/share` names another computer: the system, not the browser, would connect.
+        "file" if parsed.host_str().is_some_and(|host| host != "localhost") => Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "refused file URL with a remote host",
+        )),
         "file" => Ok(ValidatedUrl::File { url: parsed.into() }),
         "http" | "https" => {
             if !parsed.username().is_empty() || parsed.password().is_some() {
@@ -1185,10 +1198,7 @@ impl OriginGate {
         {
             return OriginVerdict::Deny {
                 reason: OriginDenyReason::Airgapped,
-                message: format!(
-                    "airgapped mode is on: only loopback, file:, and about:blank are allowed (refused {})",
-                    target.frame_origin()
-                ),
+                message: target.airgapped_message(),
             };
         }
 
@@ -1703,6 +1713,18 @@ mod tests {
                 verdict,
                 OriginVerdict::Allow(AllowSource::Elicited(OriginLifetime::Once))
             );
+        }
+    }
+
+    #[test]
+    fn a_file_url_that_names_another_computer_is_refused() {
+        for raw in ["file://evil.example/share/a.html", "file://10.0.0.5/a.html", "file://[::1]/a.html"] {
+            let error = validate_navigation_url(raw).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::PermissionDenied, "{raw}");
+        }
+        for raw in ["file:///tmp/a.html", "file://localhost/tmp/a.html", "file://LOCALHOST/tmp/a.html"] {
+            let target = validate_navigation_url(raw).unwrap();
+            assert_eq!(target, ValidatedUrl::File { url: "file:///tmp/a.html".to_owned() }, "{raw}");
         }
     }
 

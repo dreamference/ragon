@@ -380,7 +380,7 @@ The server adds its own, which are **to be verified by the audit** (§9.3, sessi
 - DNS prefetch and secure DNS by the browser itself;
 - sign-in and sync, and translation.
 
-QUIC is off, and WebRTC is limited to proxied routes (`--force-webrtc-ip-handling-policy=disable_non_proxied_udp`). There is no telemetry of any kind.
+QUIC is off, and WebRTC is limited to proxied routes (`--webrtc-ip-handling-policy=disable_non_proxied_udp` and the preference `webrtc.ip_handling_policy`; the `--force-` spelling, which only content_shell and Electron read, does nothing in Chromium by itself). `--disable-crashpad-for-testing` is not used: with it Chromium 1243 and 1259 crash every page process at its start, so no page loads. There is no telemetry of any kind.
 
 ### 9.2 `/airgapped on`
 
@@ -391,6 +391,15 @@ QUIC is off, and WebRTC is limited to proxied routes (`--force-webrtc-ip-handlin
   2. host-resolver rules map every name except `localhost` to "not found", so nothing is resolved;
   3. the proxy is set to a refusing local address with loopback bypassed, so a request that escaped interception still cannot connect.
 - Turning airgapped on while the clean browser runs restarts it with these settings.
+
+**As built (BU23-b).** With `features.browser_airgap_layers` off (the default), on macOS, or with a config that cannot be read, airgapped on leaves **no browser**: every tool is refused and the clean browser is killed within 200 ms. With the switch on, on Linux:
+- layers 2 and 3 hold the browser. They are start-up switches, so a browser is contained from its launch to its end; the kill switch ends one that is not, even while it starts, and lets only a contained one start. A contained browser that cannot start is an error, never a normal browser.
+- **layer 1 is not built.** Pausing every request of every page and worker needs an answer from the server for each, and the server reads the browser's events only during a tool call: pages would stand still between calls. The address given to `browser_open` is still checked before anything is asked of the browser, in every conversation of the server, since they share one browser.
+- link-local addresses (`169.254.0.0/16`, `fe80::/10`) are held by layer 2 alone: Chromium never sends them to a proxy.
+- of the loopback range only `127.0.0.1`, `::1` and `localhost` load.
+- a call during which the browser was moved into or out of the air gap is answered with that, not with what the page said. A session that used the user's own browser stays in the clean one afterwards.
+- WebRTC still asks the system for a route to a public address (a UDP `connect`, which sends nothing); the audit counts it as a route lookup.
+- the user's Firefox (the extension route) stays refused.
 
 ### 9.3 The egress audit sees the browser
 

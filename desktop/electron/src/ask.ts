@@ -110,6 +110,32 @@ export function linkThread(root: string, threadId: string, folder: string): void
   else fs.symlinkSync(path.basename(folder), link);
 }
 
+/**
+ * Whether the launcher left its note that browser use is off only in the user's settings, so one
+ * thread may switch it on: `$CODEX_HOME/browser/switchable.json`, a regular file (never a link).
+ */
+export function browserSwitchableIn(home: string, pid: number | undefined): boolean {
+  if (pid === undefined) return false;
+  const dir = path.join(home, "browser");
+  const marker = path.join(dir, "switchable.json");
+  try {
+    if (!fs.lstatSync(dir).isDirectory() || !fs.lstatSync(marker).isFile()) return false;
+    const fd = fs.openSync(marker, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+    try {
+      if (!fs.fstatSync(fd).isFile()) return false;
+      const buffer = Buffer.alloc(128);
+      const size = fs.readSync(fd, buffer);
+      if (size === buffer.length) return false;
+      const note = JSON.parse(buffer.toString("utf8", 0, size)) as { pid?: number; switchable?: boolean } | null;
+      return note?.pid === pid && note.switchable === true;
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return false;
+  }
+}
+
 /** The policy's view of the Ask folders while one message is vetted, with the prompt composed beforehand. */
 export class MessagePrompts implements PromptSource {
   /** The folder a vetted `thread/start` created, if it created one. */
@@ -122,11 +148,22 @@ export class MessagePrompts implements PromptSource {
     private readonly airgapped = false,
     /** The desk PATH for a folder, asked of the launcher before the message was vetted (desk-path.ts). */
     private readonly deskPaths: ReadonlyMap<string, string> = new Map(),
+    /** The launcher's note says browser use is off only in the user's settings (`browserSwitchable`). */
+    private readonly browserOffBySettings = false,
   ) {}
 
   /** The PATH of a thread in `cwd` when the launcher said it is a desk folder; the window's view choice was part of that question. */
   deskShellPath(cwd: string, _view: "files" | "code" | null): string | null {
     return this.deskPaths.get(cwd) ?? null;
+  }
+
+  /**
+   * `@Browser` may switch browser use on for one thread (BROWSER_USE §10.3) only when the launcher
+   * said that the user's own settings have it off, and the air gap is not `on`; a managed
+   * requirement or a flag never leaves the note.
+   */
+  browserSwitchable(): boolean {
+    return this.browserOffBySettings && !this.airgapped;
   }
 
   composed(name: string): string {

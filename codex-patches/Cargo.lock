@@ -12943,6 +12943,7 @@ dependencies = [
 name = "ragon-apps"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "ragon-airgapped",
  "ragon-node-locator",
  "serde_json",
@@ -13011,7 +13012,9 @@ dependencies = [
  "png",
  "qrcodegen",
  "ragon-airgapped",
+ "ragon-log",
  "ragon-node-locator",
+ "ragon-signal",
  "ragon-web-server",
  "rand 0.9.3",
  "rcgen",
@@ -13051,6 +13054,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
+ "toml 0.9.11+spec-1.1.0",
 ]
 
 [[package]]
@@ -13091,6 +13095,7 @@ dependencies = [
  "codex-core",
  "codex-exec-server",
  "codex-extension-api",
+ "codex-features",
  "codex-http-client",
  "codex-login",
  "codex-mcp-extension",
@@ -13282,6 +13287,7 @@ dependencies = [
  "libc",
  "pgp",
  "qrcodegen",
+ "ragon-log",
  "rand 0.9.3",
  "serde_json",
  "sha2 0.10.9",
@@ -13358,6 +13364,7 @@ dependencies = [
  "libc",
  "qrcodegen",
  "ragon-airgapped",
+ "ragon-apps",
  "ragon-automations-sched",
  "ragon-log",
  "ragon-node-monitor",

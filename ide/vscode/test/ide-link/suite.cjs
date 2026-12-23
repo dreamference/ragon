@@ -122,6 +122,14 @@ async function checkInstalledContext(extension, workspace, filename, selected) {
     "VS Code loaded the extension installed from the VSIX");
   await extension.activate();
   assert.ok(extension.isActive, "the packaged entry point activated");
+  // The manifest shows these to the user; the entry point must answer each one. The commands of the
+  // switched-off native diffs exist only with their switch.
+  const { commands, menus } = extension.packageJSON.contributes;
+  const gated = new Set(menus.commandPalette.filter(item => item.when).map(item => item.command));
+  const promised = commands.map(item => item.command).filter(command => !gated.has(command));
+  assert.ok(promised.includes("ragon.openInTab"), "the manifest offers the panel as an editor tab");
+  const registered = new Set(await vscode.commands.getCommands(true));
+  assert.deepEqual(promised.filter(command => !registered.has(command)), [], "contributed commands nobody registered");
   const { defaultSocketPath, encodeFrame, FrameDecoder } = require(path.join(extension.extensionPath, "dist/ipc.js"));
   const endpoint = defaultSocketPath();
   // Activation starts the listener asynchronously. Wait for the Unix socket before sending a frame.

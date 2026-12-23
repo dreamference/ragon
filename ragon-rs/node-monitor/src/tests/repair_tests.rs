@@ -845,6 +845,45 @@ fn in_quiet_hours_only_a_failed_repair_is_told_and_the_rest_afterwards_in_one_me
 }
 
 #[test]
+fn the_morning_summary_is_one_message_for_repairs_and_the_other_nodes_health() {
+    use crate::health_rules::{Finding, Health, Topic};
+    use crate::health_state::{Incident, NodeState};
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::new(&[ServiceKey::Web]);
+    let ledger = Ledger::new(dir.path());
+    let record = ledger.observe(fake.now.get(), &fake).unwrap();
+    let mut store = Store::open(&dir.path().join("monitor.sqlite")).unwrap();
+    let finding = Finding::new(Health::Degraded, Topic::Disk, "disk:/", "filling");
+    let state = NodeState {
+        health: Health::Degraded,
+        since: 1,
+        stale: false,
+        reason: finding.reason.clone(),
+        next_step: String::new(),
+        others: Vec::new(),
+        not_evaluated: Vec::new(),
+        incident: Some(Incident {
+            opened: 1,
+            urgent: finding.urgent(),
+            finding,
+            healthy_since: None,
+            ended: None,
+        }),
+    };
+    let now = fake.now.get();
+    let states = [("node-b", &state)];
+    store.save_health_states(now, states.into_iter()).unwrap();
+    for (quiet, told) in [(true, vec![]), (false, vec![2]), (false, vec![2])] {
+        store
+            .tell_repairs(now, "node-a", quiet, record.incidents())
+            .unwrap();
+        let batch = Store::read_notices(&dir.path().join("monitor.sqlite"), 0).unwrap();
+        let sizes: Vec<usize> = batch.notices.iter().map(|n| n.events.len()).collect();
+        assert_eq!(sizes, told);
+    }
+}
+
+#[test]
 fn the_quiet_hours_are_the_ones_of_the_alert_settings() {
     let at = |hour: i64, minute: i64| 20_000 * 86_400 + hour * 3600 + minute * 60;
     let host = |text: &str| {

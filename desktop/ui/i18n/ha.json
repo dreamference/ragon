@@ -984,8 +984,8 @@
   "admin.storage.storageText.kinds.logs": "Rarraye",
   "admin.storage.storageText.kinds.indexes": "Madaidaicin inda ake adana bayani",
   "admin.storage.storageText.cleanLabels.caches": "Gargama caches",
-  "admin.storage.storageText.cleanLabels.rotated logs": "Gargama rarraye da aka juya",
-  "admin.storage.storageText.cleanLabels.unused images": "Share images mara amfani",
+  "admin.storage.storageText.cleanLabels.rotatedLogs": "Gargama rarraye da aka juya",
+  "admin.storage.storageText.cleanLabels.unusedImages": "Share images mara amfani",
   "admin.storage.storageText.usageTitle": "Amfani da disk bisa nau'i",
   "admin.storage.storageText.total": "A amfani",
   "admin.storage.storageText.free": "Ɓasa",
@@ -1960,5 +1960,6 @@
   "admin.nodes.pairingText.approved": "An amince da node. Rasidin bincike {receipt}.",
   "admin.nodes.pairingText.stale": "Wannan buƙatar ta ƙare ko an riga an amince da ita.",
   "admin.nodes.pairingText.denied": "Zaman Gudanarwarka bai iya amincewa da wannan buƙatar ba.",
+  "admin.nodes.pairingText.unread": "Ba a iya karanta buƙatun haɗawa ba. Sabunta buƙatu don sake gwadawa.",
   "admin.nodes.pairingText.failed": "Ba a iya sabunta buƙatar haɗawa ba. Sabunta buƙatu don duba matsayinta."
 }

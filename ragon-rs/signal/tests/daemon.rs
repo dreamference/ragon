@@ -225,7 +225,11 @@ async fn fake_ragon_web_keeping(
                     let inner = &message["message"];
                     let id = inner["id"].clone();
                     match inner["method"].as_str() {
-                        Some("initialize") => socket.send(event(json!({ "id": id, "result": {} }))).await.unwrap(),
+                        Some("initialize") => {
+                            // The app-server refuses a thread with window tools to a client without it.
+                            assert_eq!(inner["params"]["capabilities"]["experimentalApi"], true);
+                            socket.send(event(json!({ "id": id, "result": {} }))).await.unwrap()
+                        }
                         Some("thread/start") => socket.send(event(json!({ "id": id, "result": { "thread": { "id": "th-1" } } }))).await.unwrap(),
                         Some("turn/start") => {
                             let pause = pause_turn.take();

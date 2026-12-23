@@ -1,9 +1,11 @@
 """One request on one connection to a node: mutual TLS, HTTP/1.1, and every failure by its name."""
 
 import asyncio
+import re
 import socket
 import ssl
-from collections.abc import AsyncIterator, Awaitable
+import time
+from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Final
 
 from dreamference.node.cluster_tls import ClusterTls
@@ -24,6 +26,10 @@ CHUNKED: Final[str] = "chunked"
 CONTENT_LENGTH: Final[str] = "content-length"
 HEAD_END: Final[bytes] = b"\r\n\r\n"
 FIRST_FINAL_STATUS: Final[int] = 200
+# Plain digits only: `int` also takes a sign, a "_" and the digits of other scripts.
+STATUS: Final[re.Pattern[str]] = re.compile(r"[1-9][0-9]{2}")
+DECIMAL: Final[re.Pattern[str]] = re.compile(r"[0-9]{1,18}")
+HEXADECIMAL: Final[re.Pattern[str]] = re.compile(r"[0-9a-fA-F]{1,15}")
 # The kernel asks a silent node's machine whether it is still there. A machine without power is
 # found in about 25 s, and a long prompt is never cut, because a living machine answers.
 PROBES: Final[tuple[tuple[str, int], ...]] = (
@@ -38,13 +44,20 @@ PROBES: Final[tuple[tuple[str, int], ...]] = (
 class NodeLink:
     """A connection that serves one request and is then dropped."""
 
-    def __init__(self, node: ForwardNode, context: ssl.SSLContext | None, stall_s: float) -> None:
+    def __init__(
+        self,
+        node: ForwardNode,
+        context: ssl.SSLContext | None,
+        stall_s: float,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
         """Prepare a connection without opening it.
 
         Args:
             node: The node.
             context: The primary's TLS context; None only for a local node.
             stall_s: How long the upload of the request may stand still.
+            clock: Seconds source that never goes back.
         """
         self._node = node
         self._context = context
@@ -54,8 +67,18 @@ class NodeLink:
         self._headers: dict[str, str] = {}
         # How long a read may wait; None for ever. The caller changes it as the answer goes on.
         self.limit: float | None = None
+        self._clock = clock
+        # Since when the node owes the next piece of the answer, a token or a mark.
+        self._owed = clock()
+        # The client still takes the last piece, so nothing is read and the node owes nothing.
+        self._held = False
         # Whether HTTP itself says where the body ends.
         self.framed = True
+
+    @property
+    def quiet_s(self) -> float:
+        """How long the node has brought nothing while the primary waited for it."""
+        return 0.0 if self._held else self._clock() - self._owed
 
     async def open(self, connect_s: float) -> None:
         """Connect and shake hands.
@@ -109,7 +132,7 @@ class NodeLink:
             head = await self._guard(reader.readuntil(HEAD_END), self.limit)
             first, *lines = head.decode("latin-1").rstrip("\r\n").split("\r\n")
             parts = first.split(" ")
-            if len(parts) < len(("HTTP/1.1", "200")) or not parts[1].isdigit():
+            if len(parts) < len(("HTTP/1.1", "200")) or not STATUS.fullmatch(parts[1]):
                 raise NodeFailedError(NODE_ERROR)
             status = int(parts[1])
         pairs = (line.partition(":") for line in lines)
@@ -126,13 +149,17 @@ class NodeLink:
             async for piece in self._chunks():
                 yield piece
         elif CONTENT_LENGTH in self._headers:
-            async for piece in self._exactly(self._number(self._headers[CONTENT_LENGTH], 10)):
+            async for piece in self._exactly(
+                self._number(self._headers[CONTENT_LENGTH], DECIMAL, 10)
+            ):
                 yield piece
         else:
             self.framed = False
             reader, _ = self._open_streams()
             while piece := await self._guard(reader.read(BUFFER), self.limit):
+                self._held = True
                 yield piece
+                self._owed, self._held = self._clock(), False
             if self._dropped:
                 raise NodeFailedError(LOST)
 
@@ -140,7 +167,7 @@ class NodeLink:
         reader, _ = self._open_streams()
         while True:
             line = await self._guard(reader.readuntil(b"\r\n"), self.limit)
-            size = self._number(line.split(b";", 1)[0].decode("latin-1"), 16)
+            size = self._number(line.split(b";", 1)[0].decode("latin-1"), HEXADECIMAL, 16)
             if size == 0:
                 return
             async for piece in self._exactly(size):
@@ -154,14 +181,16 @@ class NodeLink:
             if not piece:
                 raise NodeFailedError(LOST)
             size -= len(piece)
+            self._held = True
             yield piece
+            self._owed, self._held = self._clock(), False
 
     @staticmethod
-    def _number(text: str, base: int) -> int:
-        try:
-            return int(text.strip(), base)
-        except ValueError as error:
-            raise NodeFailedError(NODE_ERROR) from error
+    def _number(text: str, form: re.Pattern[str], base: int) -> int:
+        digits = text.strip(" \t\r\n")
+        if not form.fullmatch(digits):
+            raise NodeFailedError(NODE_ERROR)
+        return int(digits, base)
 
     def drop(self) -> None:
         """Close the connection now, without a farewell: the node sees it and stops generating."""

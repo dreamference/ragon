@@ -134,6 +134,20 @@ class NodeBrowser:
         return 2 if parsed.is_link_local else 1
 
     @classmethod
+    def title(cls, entry: dict[str, str]) -> str:
+        """Args: entry: A machine from `browse`.
+
+        Returns:
+            str: Its cluster's name with its own, as clients list it; its own when it has none.
+        """
+        from dreamference.node.cluster_name import LABEL
+
+        cluster, name = entry.get("cluster", ""), entry.get("name", "?")
+        if not LABEL.fullmatch(cluster) or cluster == name.lower():
+            return name
+        return f"{cluster} ({name})"
+
+    @classmethod
     def unprovisioned(cls, match: str | None = None, timeout: int = 6) -> list[dict[str, str]]:
         """Finds machines `node provision` could set up.
 

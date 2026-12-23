@@ -3,7 +3,7 @@ import type { AdminTransport, Request, Result, StepUpRequired } from "../../tran
 export const usageKinds = ["models", "caches", "logs", "indexes", "sessions"] as const;
 export type UsageKind = typeof usageKinds[number];
 /** The only kinds `storage.clean` is ever asked for (RQ-34.2): user data is never a choice. */
-export const cleanKinds = ["caches", "rotated logs", "unused images"] as const;
+export const cleanKinds = ["caches", "rotatedLogs", "unusedImages"] as const;
 export type CleanKind = typeof cleanKinds[number];
 export interface Usage { kinds: Record<UsageKind, number>; freeBytes: number; totalBytes: number }
 export type Warning = "none" | "near" | "low";

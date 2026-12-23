@@ -13,7 +13,11 @@ pub mod fleet_config;
 pub mod gate;
 pub mod gpu;
 pub mod health;
+pub mod health_history;
+pub mod health_identity;
 pub mod health_pull;
+pub mod health_rules;
+pub mod health_state;
 pub mod host;
 pub mod liveness;
 pub mod memory;
@@ -27,6 +31,7 @@ pub mod psi_trigger;
 pub mod repair;
 pub mod repair_run;
 #[cfg(test)]
+#[path = "tests/repair_tests.rs"]
 mod repair_tests;
 pub mod sampler;
 pub mod server;

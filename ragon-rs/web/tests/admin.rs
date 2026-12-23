@@ -1110,6 +1110,34 @@ async fn a_request_dropped_mid_run_gives_the_node_lock_back() {
     assert_eq!(next.0, StatusCode::OK, "{}", next.1);
 }
 
+/// RQ-30.2 (tracker #1233): the holder's lock stops a reboot, a forced one passes, and the holder keeps its lock.
+#[tokio::test]
+async fn a_forced_reboot_or_shutdown_passes_the_change_lock_and_leaves_it_held() {
+    let env = env("t22-force", true, &[]).await;
+    *env.answer.lock().unwrap() = RunAnswer::Started { job: "aaaaaaaaaaaaaaaa".into(), member: false };
+    assert_eq!(send(&env, &Spec::post("run", run_body(N1, "chat.stop", json!({}), 1))).await.0, StatusCode::ACCEPTED);
+    let power = |action: &str, force: bool, nonce: u32| {
+        let mut body = run_body(N1, action, json!({ "name": N1, "force": force }), nonce);
+        body["stepUp"] = json!("good");
+        Spec::post("run", body)
+    };
+    for (action, nonce) in [("node.reboot", 2), ("node.shutdown", 4)] {
+        let before = runs(&env);
+        let (status, body) = send(&env, &power(action, false, nonce)).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert!(json_of(&body)["error"].as_str().unwrap().contains("ana is running chat.stop"), "{body}");
+        assert_eq!(runs(&env), before);
+        *env.answer.lock().unwrap() = RunAnswer::Started { job: "bbbbbbbbbbbbbbbb".into(), member: false };
+        let (status, body) = send(&env, &power(action, true, nonce + 1)).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        assert_eq!(runs(&env), before + 1);
+        // The machine may refuse: the first job still holds the node, also once the power job ended.
+        env.server.admin.finished(N1, "bbbbbbbbbbbbbbbb");
+        let (status, body) = send(&env, &Spec::post("run", run_body(N1, "chat.start", json!({}), 10 + nonce))).await;
+        assert_eq!((status, json_of(&body)["holder"]["action"].as_str()), (StatusCode::CONFLICT, Some("chat.stop")), "{body}");
+    }
+}
+
 #[tokio::test]
 async fn a_second_changing_action_on_a_node_is_refused_with_the_holders_name() {
     let env = env("t22", true, &[]).await;

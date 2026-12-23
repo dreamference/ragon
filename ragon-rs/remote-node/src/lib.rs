@@ -44,6 +44,13 @@
 //! - [`peer`] and [`watch`]: the node's own peer as the `netbird` sidecar reports it, with the
 //!   overlay address in its status detail (the Matrix bridge needs it).
 //!
+//! Beside remote access, the node's half of the cluster's certificates (FRONTDOOR R35, R39), which a
+//! node with no Python needs too and which uses the same crates:
+//!
+//! - [`primary_pin`]: the one primary this node follows, pinned at pairing.
+//! - [`cluster_certificate`]: the key, the request, and the checked and installed answer.
+//! - [`cluster_port`]: the TLS of the node port, which accepts that primary only.
+//!
 //! What stays as it is: NetBird itself (0.80.0, unpatched, scripts/build_netbird_server.sh), the
 //! box (a Linux machine, deployed over SSH as today), the enrolment protocol (already in Rust on
 //! the client side, ragon-rs/src/remote_join.rs) and every name, port and file of the spec.
@@ -53,12 +60,15 @@
 
 pub mod box_deploy;
 pub mod ca;
+pub mod cluster_certificate;
+pub mod cluster_port;
 pub mod confine;
 pub mod control_plane;
 pub mod inventory;
 pub mod management;
 pub mod paths;
 pub mod peer;
+pub mod primary_pin;
 pub mod public_cert;
 pub mod public_cert_task;
 pub mod setup;

@@ -1,5 +1,5 @@
 use crate::files::{self, Change, Launch, Manifest};
-use crate::record::{Generation, Operation, Record, State, check_id};
+use crate::record::{Attempt, Generation, Operation, Record, State, check_id};
 use crate::{Host, Layout, Result};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -7,6 +7,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 pub(crate) const OFF: &str = "Update rollback is off ([features] update_rollback), so no previous version is kept. Nothing was changed.";
 pub(crate) const NOT_SET_UP: &str = "Update rollback is not set up on this machine, and this version cannot set it up yet. Nothing was changed.";
+
+/// The watchdog may go back until this many seconds after an update, and in the last one still.
+pub const WATCHDOG_WINDOW_S: u64 = 1800;
 
 /// Runs updates and rollbacks of one installation.
 pub struct Engine<'a, H: Host> {
@@ -40,6 +43,10 @@ pub struct Plan {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
+    /// Rollback is prepared; the restart of the machine is missing.
+    Restart,
+    /// Rollback is set up.
+    Adopted,
     /// Nothing was unfinished.
     Nothing,
     /// The target is installed.
@@ -105,6 +112,22 @@ impl<H: Host> Engine<'_, H> {
         Ok(target)
     }
 
+    /// For the watchdog: which update is installed, and whether a rollback may be asked for. Reads the
+    /// record only.
+    pub(crate) fn status(&self) -> serde_json::Value {
+        let record = match Record::read(self.layout) {
+            Ok(None) => return serde_json::json!({ "state": "none" }),
+            Ok(Some(record)) => record,
+            Err(_) => return serde_json::json!({ "state": State::Repair }),
+        };
+        serde_json::json!({
+            "state": record.state,
+            "update": record.installed.number(),
+            "activated": record.activated,
+            "untried": self.enabled && record.previous.is_some() && record.watchdog.is_none(),
+        })
+    }
+
     /// What a rollback would do, or why none is possible. Changes nothing.
     pub fn plan(&self) -> Result<Plan> {
         if !self.enabled {
@@ -143,7 +166,69 @@ impl<H: Host> Engine<'_, H> {
                 "the installed version changed since the question; nothing was changed".into(),
             );
         }
+        let record = self.stable()?;
+        self.start_rollback(record, now, asked_by)
+    }
+
+    /// Go back one version for the watchdog (§5, W6 of its spec). `update` is the
+    /// [`Generation::number`] of the installed version that never started. Every way in which this ends
+    /// without the previous version also alerts.
+    pub fn rollback_for_watchdog(&mut self, update: u64) -> Result<Outcome> {
+        let result = self.try_for_watchdog(update);
+        self.alert_unless_done(&result);
+        result
+    }
+
+    fn try_for_watchdog(&mut self, update: u64) -> Result<Outcome> {
+        let _locks = self.lock()?;
+        let plan = self.plan()?;
         let mut record = self.stable()?;
+        let refuse = |why: &str| Err(format!("{why}. Nothing was changed."));
+        if record.installed.number() != Some(update) {
+            return refuse("The installed version is not the one that failed");
+        }
+        if record.watchdog.is_some() {
+            return refuse("The one automatic rollback of this update was tried already");
+        }
+        // The installed version starts again if the rollback fails.
+        let installed = files::manifest(self.layout, &record.installed)?;
+        if plan.model_loads || self.host.model_loads(&installed.launch) {
+            return refuse("An automatic rollback would load the model");
+        }
+        if self.host.healthy() {
+            return refuse("The installed version is healthy");
+        }
+        let at = match self.in_window(record.activated, record.activated) {
+            Ok(at) => at,
+            Err(why) => return refuse(&why),
+        };
+        record.watchdog = Some(Attempt { at, running: true });
+        self.start_rollback(record, plan, "watchdog")
+    }
+
+    /// The present time, if it is known, not before `earliest`, and inside the watchdog's window.
+    fn in_window(&self, activated: u64, earliest: u64) -> Result<u64> {
+        let now = self
+            .host
+            .now()
+            .filter(|now| activated != 0 && *now >= earliest)
+            .ok_or("The time since the update is not known")?;
+        if now - activated > WATCHDOG_WINDOW_S {
+            return Err("The time for an automatic rollback is over".into());
+        }
+        Ok(now)
+    }
+
+    fn alert_unless_done(&mut self, result: &Result<Outcome>) {
+        match result {
+            Ok(Outcome::Returned(why)) | Err(why) => self.host.alert(&format!(
+                "no automatic return to the previous version: {why}"
+            )),
+            Ok(_) => {}
+        }
+    }
+
+    fn start_rollback(&mut self, mut record: Record, now: Plan, asked_by: &str) -> Result<Outcome> {
         self.clean_up(&mut record);
         record.was_healthy = self.host.healthy();
         self.claim(
@@ -164,19 +249,33 @@ impl<H: Host> Engine<'_, H> {
     /// Finish or reverse what was interrupted.
     pub fn resume(&mut self) -> Result<Outcome> {
         let _locks = self.lock()?;
-        let mut record = match Record::read(self.layout) {
+        let record = match Record::read(self.layout) {
             Ok(record) => record.ok_or(NOT_SET_UP)?,
             Err(why) => {
                 self.host.alert(&why);
                 return Err(why);
             }
         };
+        let for_watchdog = record.watchdog.is_some_and(|attempt| attempt.running);
+        let result = self.resume_from(record);
+        if for_watchdog {
+            self.alert_unless_done(&result);
+        }
+        result
+    }
+
+    fn resume_from(&mut self, mut record: Record) -> Result<Outcome> {
         let interrupted = "it was interrupted";
         match record.state {
             State::Stable => {
                 self.host.open();
                 self.clean_up(&mut record);
                 Ok(Outcome::Nothing)
+            }
+            State::Adopting => self.finish_adoption(record),
+            State::Leaving => {
+                let why = record.result.clone();
+                self.leave(record, &why)
             }
             State::Repair => Err(format!("the installation needs repair: {}", record.result)),
             State::Claimed => {
@@ -189,6 +288,12 @@ impl<H: Host> Engine<'_, H> {
             State::Held | State::Checking => {
                 if record.returning || record.operation == Some(Operation::Update) {
                     return self.go_back(record, interrupted);
+                }
+                if unconfirmed(&record) {
+                    return self.go_back(
+                        record,
+                        "it was interrupted before it was known to be in time",
+                    );
                 }
                 let target = target(&record);
                 if let Err(why) = self.check(&target) {
@@ -213,6 +318,13 @@ impl<H: Host> Engine<'_, H> {
         let target = target(&record);
         record.state = State::Held;
         self.write(&record)?;
+        if let Some(attempt) = record.watchdog.filter(|_| unconfirmed(&record)) {
+            // A time inside the record is older than the record. Only a clock read after the write
+            // shows that the record was on the disk in time, and nothing has been stopped yet.
+            if let Err(why) = self.in_window(record.activated, attempt.at) {
+                return Err(self.abandon(record, &why));
+            }
+        }
         if let Err(why) = self.host.hold() {
             self.host.open();
             return Err(self.abandon(record, &why));
@@ -279,7 +391,8 @@ impl<H: Host> Engine<'_, H> {
         } else {
             record.leftovers.push(old.id);
         }
-        record.activated = seconds();
+        record.activated = self.host.now().unwrap_or(0);
+        record.watchdog = None;
         record.result = if unhealthy.is_some() {
             "unhealthy"
         } else {
@@ -406,7 +519,7 @@ impl<H: Host> Engine<'_, H> {
         self.write(record)
     }
 
-    fn write(&mut self, record: &Record) -> Result<()> {
+    pub(crate) fn write(&mut self, record: &Record) -> Result<()> {
         let bytes = serde_json::to_vec_pretty(record).map_err(|error| error.to_string())?;
         let path = self.layout.record();
         files::with_room(&self.layout.reserve(), || {
@@ -421,7 +534,7 @@ impl<H: Host> Engine<'_, H> {
     }
 
     /// Best effort: what cannot be deleted stays listed and is tried again by the next operation.
-    fn clean_up(&mut self, record: &mut Record) {
+    pub(crate) fn clean_up(&mut self, record: &mut Record) {
         let _ = std::fs::remove_file(self.layout.reserve());
         let kept = |id: &str| {
             record.installed.id == id || record.previous.as_ref().is_some_and(|old| old.id == id)
@@ -454,6 +567,10 @@ impl<H: Host> Engine<'_, H> {
         if Record::read(self.layout).is_ok_and(|record| record.is_none()) {
             return Err(if self.enabled { NOT_SET_UP } else { OFF }.into());
         }
+        self.locks()
+    }
+
+    pub(crate) fn locks(&self) -> Result<[files::Lock; 2]> {
         Ok([
             files::lock(&self.layout.lock())?,
             files::lock(&self.layout.install_lock)?,
@@ -465,6 +582,9 @@ impl<H: Host> Engine<'_, H> {
         match record.state {
             State::Stable => Ok(record),
             State::Repair => Err(format!("the installation needs repair: {}", record.result)),
+            State::Adopting | State::Leaving => {
+                Err("update rollback is being set up; restart this machine to finish that".into())
+            }
             _ => Err("an update or rollback is unfinished; run ragon-rescue --resume".into()),
         }
     }
@@ -513,7 +633,12 @@ impl<H: Host> Engine<'_, H> {
 
     /// §4: every volume the operation writes to has room for the new generation, the saved copies
     /// and the preallocated part.
-    fn guard_space(&self, generation: u64, changed: &[PathBuf], builds: bool) -> Result<()> {
+    pub(crate) fn guard_space(
+        &self,
+        generation: u64,
+        changed: &[PathBuf],
+        builds: bool,
+    ) -> Result<()> {
         let copies: u64 = changed
             .iter()
             .filter_map(|path| std::fs::metadata(path).ok())
@@ -553,7 +678,17 @@ fn target(record: &Record) -> Generation {
         .expect("Record::read and claim give every unfinished operation a target")
 }
 
+/// The watchdog's rollback is held, and no later record shows that this was in time.
+fn unconfirmed(record: &Record) -> bool {
+    record.state == State::Held
+        && record.retries == 0
+        && record.watchdog.is_some_and(|attempt| attempt.running)
+}
+
 fn settle(record: &mut Record) {
+    if let Some(attempt) = &mut record.watchdog {
+        attempt.running = false;
+    }
     record.state = State::Stable;
     record.operation = None;
     record.target = None;

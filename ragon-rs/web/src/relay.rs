@@ -28,6 +28,8 @@ use axum::extract::ws::Message;
 use axum::extract::ws::WebSocket;
 use futures::SinkExt;
 use futures::StreamExt;
+use ragon_log::telemetry::TraceContext;
+use ragon_log::telemetry::TurnTraces;
 use serde_json::Value;
 use serde_json::json;
 use tokio::sync::mpsc;
@@ -46,6 +48,9 @@ use crate::server::Server;
 
 /// Base of request ID range reserved for ragon web internal requests (steer, interrupt).
 pub const INTERNAL_REQUEST_ID_BASE: i64 = 9_000_000_000;
+
+/// A page that says it held a turn longer than this is not believed.
+const WAITED_MAX_MS: f64 = 10.0 * 60.0 * 1000.0;
 
 static NEXT_INTERNAL_ID: AtomicI64 = AtomicI64::new(INTERNAL_REQUEST_ID_BASE);
 static NEXT_SHARED_TAB_ID: AtomicU64 = AtomicU64::new(1_000_000);
@@ -99,6 +104,9 @@ pub struct Shared {
     /// checkout, by request id: answered, the checkout's `app_threads` list is updated in
     /// `$CODEX_HOME/chat-repos/index.json`.
     pub repo_openers: Mutex<HashMap<String, PathBuf>>,
+    /// Thread openers of desk threads from a phone (desk_phone.rs), by request id: answered, the
+    /// thread is recorded with the chosen folder the policy wrote as its `cwd`.
+    pub desk_openers: Mutex<HashMap<String, PathBuf>>,
     /// The folder each thread works in, as the server named it (`thread_place`).
     pub places: Mutex<HashMap<String, PathBuf>>,
     /// Turn starters by request id, so failed turn/start responses can record a busy notice.
@@ -107,6 +115,8 @@ pub struct Shared {
     /// `turn/completed`), whether the tab started it or only follows the thread: interrupted when an
     /// internet session's tab closes because the session is gone.
     pub running_turns: Mutex<HashMap<String, String>>,
+    /// The traces of the turns this tab sent; `None` while telemetry is off (OBSERVABILITY O2).
+    pub traces: Mutex<Option<TurnTraces>>,
     /// Whether this tab is a phone bridge's (a `signal-*` device). Only a bridge may hear a phone
     /// thread's `automation_update`: it asks the phone for YES before it answers.
     pub bridge: bool,
@@ -119,6 +129,15 @@ impl Default for Shared {
 }
 
 impl Shared {
+    fn track_desk_opener(&self, id: String, folder: PathBuf) -> Result<(), String> {
+        let mut opening = self.desk_openers.lock().unwrap_or_else(|p| p.into_inner());
+        if opening.len() >= 128 || opening.contains_key(&id) {
+            return Err("Too many pending desk requests or a duplicate request ID.".into());
+        }
+        opening.insert(id, folder);
+        Ok(())
+    }
+
     pub fn for_tab(tab_id: u64) -> Self {
         Self {
             tab_id,
@@ -127,10 +146,19 @@ impl Shared {
             openers: Mutex::new(HashMap::new()),
             answer_threads: Mutex::default(),
             repo_openers: Mutex::new(HashMap::new()),
+            desk_openers: Mutex::new(HashMap::new()),
             places: Mutex::new(HashMap::new()),
             turn_start_threads: Mutex::new(HashMap::new()),
             running_turns: Mutex::new(HashMap::new()),
+            traces: Mutex::new(None),
             bridge: false,
+        }
+    }
+
+    /// Tells the traces of this tab's turns what happened, if there are any.
+    fn trace(&self, happened: impl FnOnce(&mut TurnTraces)) {
+        if let Some(traces) = self.traces.lock().unwrap_or_else(|p| p.into_inner()).as_mut() {
+            happened(traces);
         }
     }
 
@@ -368,7 +396,13 @@ impl Tab {
         let kind = message.get("type").and_then(Value::as_str).unwrap_or_default().to_string();
         match kind.as_str() {
             "work/start" => self.start().await,
-            "work/send" => self.send(message.get("message").cloned().unwrap_or(Value::Null)).await.map(|()| Value::Null),
+            "work/send" => {
+                // A trace beside the message counts only from a phone bridge: a program that signed in
+                // for this account. A page's is not read, whoever it names.
+                let parent = message.get("traceparent").filter(|_| self.bridge).and_then(Value::as_str).and_then(TraceContext::parse);
+                let waited_ms = message.get("waited_ms").and_then(Value::as_f64);
+                self.send(message.get("message").cloned().unwrap_or(Value::Null), waited_ms, parent).await.map(|()| Value::Null)
+            }
             "work/stop" => {
                 self.close(true).await;
                 Ok(Value::Null)
@@ -396,6 +430,7 @@ impl Tab {
                 task.abort();
             }
             self.upstream_tx = None;
+            self.shared.desk_openers.lock().unwrap_or_else(|p| p.into_inner()).clear();
             self.reader = None;
         }
     }
@@ -403,9 +438,11 @@ impl Tab {
     async fn start(&mut self) -> Result<Value, String> {
         self.drop_finished();
         if self.upstream_tx.is_some() {
-            return Ok(json!({ "served_model": self.server.served_model(), "slower_mode": self.server.slower_mode(), "started": false, "ask_root": self.ask_root() }));
+            return Ok(self.started(false));
         }
         let (upstream, started) = self.server.app_server.connect().await?;
+        *self.shared.traces.lock().unwrap_or_else(|p| p.into_inner()) =
+            self.server.telemetry.turns("web.submit", "web.turn");
         let (mut sink, mut stream) = upstream.split();
         let (upstream_tx, mut upstream_rx) = mpsc::unbounded_channel::<UpstreamMessage>();
         let upstream_writer = tokio::spawn(async move {
@@ -465,10 +502,19 @@ impl Tab {
             shared.answer_threads.lock().unwrap_or_else(|p| p.into_inner()).clear();
             shared.openers.lock().unwrap_or_else(|p| p.into_inner()).clear();
             shared.internal_ids.lock().unwrap_or_else(|p| p.into_inner()).clear();
+            shared.trace(TurnTraces::disconnected);
             server.forget_tab(tab);
             let _ = out.send(event("work://exit", Value::Null));
         }));
-        Ok(json!({ "served_model": self.server.served_model(), "slower_mode": self.server.slower_mode(), "started": started, "ask_root": self.ask_root() }))
+        Ok(self.started(started))
+    }
+
+    /// The answer to `work/start`. `telemetry` is there only while this tab's turns are traced: the
+    /// page then says how long it held each.
+    fn started(&self, started: bool) -> Value {
+        let mut answer = json!({ "served_model": self.server.served_model(), "slower_mode": self.server.slower_mode(), "started": started, "ask_root": self.ask_root() });
+        self.shared.trace(|_| answer["telemetry"] = json!(true));
+        answer
     }
 
     /// Where Ask threads' folders are, as the server will name their `cwd` (canonical), so the UI
@@ -479,12 +525,16 @@ impl Tab {
         plain_path(root.canonicalize().unwrap_or(root).to_string_lossy().into_owned())
     }
 
-    async fn send(&mut self, message: Value) -> Result<(), String> {
+    async fn send(&mut self, message: Value, waited_ms: Option<f64>, parent: Option<TraceContext>) -> Result<(), String> {
         self.drop_finished();
         let Some(upstream_tx) = self.upstream_tx.as_ref() else {
             return Err("the agent's server is not running".to_string());
         };
         let message = watch_message(self.watch, message)?;
+        if message.get("method").is_some() && let Some(id) = message.get("id")
+            && self.shared.desk_openers.lock().unwrap_or_else(|p| p.into_inner()).contains_key(&id.to_string()) {
+            return Err("A desk request with this ID is already pending.".into());
+        }
         let policy = &self.server.policy;
         // A named prompt's text is read before vetting: composing it may take a moment.
         let named = message
@@ -492,7 +542,7 @@ impl Tab {
             .and_then(Value::as_str)
             .filter(|method| policy.prompt_openers.contains(*method))
             .and_then(|_| message.get("params")?.get(&policy.prompt_field)?.as_str())
-            .filter(|name| *name != "default" && policy.named_prompts.contains(*name))
+            .filter(|name| *name != "default" && (policy.named_prompts.contains(*name) || policy.desk_prompts.contains(*name)))
             .map(str::to_string);
         let ask_root = self.server.ask_root();
         let compose_cwd = message
@@ -502,9 +552,12 @@ impl Tab {
             .filter(|cwd| crate::chat_repos::repo_checkout(&self.server.config.codex_home, cwd).is_some())
             .unwrap_or_else(|| ask_root.clone());
         let is_repo_prompt = named.as_ref().is_some_and(|name| policy.repo_prompts.contains(name));
+        let is_desk_prompt = named.as_ref().is_some_and(|name| policy.desk_prompts.contains(name));
         let composed = match named {
             Some(name) => {
-                let text = crate::prompts::composed(&self.server.config.launch, &name, &compose_cwd).await?;
+                // A desk thread reads the text of the prompt for Work from a phone.
+                let source = if is_desk_prompt { crate::desk_phone::PROMPT_TEXT } else { name.as_str() };
+                let text = crate::prompts::composed(&self.server.config.launch, source, &compose_cwd).await?;
                 Some((name, text))
             }
             None => None,
@@ -541,7 +594,7 @@ impl Tab {
             prompts.owned_thread = message.pointer("/params/threadId").and_then(Value::as_str)
                 .filter(|id| owned.contains_key(*id)).map(str::to_owned);
         }
-        let vetted = {
+        let mut vetted = {
             let mut pending = self.shared.pending.lock().unwrap_or_else(|p| p.into_inner());
             policy.vet_outgoing(&message, &mut pending, &prompts)?
         };
@@ -565,7 +618,13 @@ impl Tab {
         if opener
             && let (Some(id), Some(cwd)) = (vetted.get("id"), vetted.get("params").and_then(|p| p.get("cwd")).and_then(Value::as_str))
         {
-            if ask::is_folder(&ask_root, std::path::Path::new(cwd)) {
+            let desk_fork = if method == Some("thread/fork") {
+                let parent = vetted.pointer("/params/threadId").and_then(Value::as_str).unwrap_or_default();
+                crate::desk_phone::recorded_folder(&self.server.config.codex_home, parent).map_err(|e| e.to_string())?
+            } else { None };
+            if is_desk_prompt || desk_fork.is_some() {
+                self.shared.track_desk_opener(id.to_string(), desk_fork.unwrap_or_else(|| PathBuf::from(cwd)))?;
+            } else if ask::is_folder(&ask_root, std::path::Path::new(cwd)) {
                 self.shared.openers.lock().unwrap_or_else(|p| p.into_inner()).insert(id.to_string(), PathBuf::from(cwd));
             } else if is_repo_prompt || is_repo_fork {
                 self.shared.repo_openers.lock().unwrap_or_else(|p| p.into_inner()).insert(id.to_string(), PathBuf::from(cwd));
@@ -584,9 +643,17 @@ impl Tab {
                 }
             }
         }
-        upstream_tx
-            .send(UpstreamMessage::Text(vetted.to_string().into()))
-            .map_err(|err| format!("could not reach the agent's server: {err}"))
+        // A duration, because a phone's clock is not this machine's.
+        let waited = waited_ms.filter(|ms| (0.0..=WAITED_MAX_MS).contains(ms)).unwrap_or_default();
+        self.shared.trace(|traces| {
+            if let Some(turn) = traces.begin(&vetted, Duration::from_secs_f64(waited / 1000.0), parent) {
+                vetted["trace"] = json!({ "traceparent": turn.header() });
+            }
+        });
+        upstream_tx.send(UpstreamMessage::Text(vetted.to_string().into())).map_err(|err| {
+            self.shared.trace(|traces| traces.unsent(&vetted["id"]));
+            format!("could not reach the agent's server: {err}")
+        })
     }
 
     /// Closes this tab's connection; the server itself goes on for other tabs and other clients.
@@ -624,6 +691,8 @@ impl Tab {
             self.shared.answer_threads.lock().unwrap_or_else(|p| p.into_inner()).clear();
             self.shared.openers.lock().unwrap_or_else(|p| p.into_inner()).clear();
             self.shared.internal_ids.lock().unwrap_or_else(|p| p.into_inner()).clear();
+            self.shared.desk_openers.lock().unwrap_or_else(|p| p.into_inner()).clear();
+            self.shared.trace(TurnTraces::disconnected);
             self.server.forget_tab(self.id);
             if announce {
                 let _ = self.out.send(event("work://exit", Value::Null));
@@ -984,6 +1053,17 @@ pub fn deliver(
     if take_internal_id(shared, &value) || server.login.take_login_answer(&value) {
         return;
     }
+    if matches!(kind, Incoming::Response) {
+        let key = value["id"].to_string();
+        let folder = shared.desk_openers.lock().unwrap_or_else(|p| p.into_inner()).remove(&key);
+        if let Some(folder) = folder && value.get("error").is_none() {
+            let id = value.pointer("/result/thread/id").and_then(Value::as_str).unwrap_or_default();
+            if let Err(error) = crate::desk_phone::record_thread(&server.config.codex_home, id, &folder) {
+                let _ = out.send(event("work://message", json!({"id":value["id"], "error":{"code":-32603,"message":format!("Could not record desk thread: {error}")}})));
+                return;
+            }
+        }
+    }
     if let Some((thread, cwd)) = thread_place(&value) {
         shared.places.lock().unwrap_or_else(|p| p.into_inner()).insert(thread.clone(), PathBuf::from(&cwd));
         server.chat_repos.record_thread_place(&thread, PathBuf::from(cwd));
@@ -1038,10 +1118,12 @@ pub fn deliver(
             {
                 shared.answer_threads.lock().unwrap_or_else(|p| p.into_inner()).remove(id);
             }
+            shared.trace(|traces| traces.notification(&method, value.get("params")));
             server.observe_busy(tab, &method, value.get("params"));
             handle_notification_repo_limits(server, shared, &method, value.get("params"), upstream_tx);
         }
         Incoming::Response => {
+            shared.trace(|traces| traces.response(&value));
             let key = value.get("id").map(Value::to_string).unwrap_or_default();
             let folder = shared.openers.lock().unwrap_or_else(|p| p.into_inner()).remove(&key);
             if let Some(folder) = folder
@@ -1159,6 +1241,19 @@ mod tests {
         assert_eq!(plain("/home/u/.ragon/ask"), "/home/u/.ragon/ask");
         // No drive letter (a volume GUID): the prefix is part of the path.
         assert_eq!(plain(r"\\?\Volume{0}\ask"), r"\\?\Volume{0}\ask");
+    }
+
+    #[test]
+    fn pending_desk_openers_refuse_duplicates_and_overflow() {
+        let shared = Shared::default();
+        for n in 0..128 {
+            shared.track_desk_opener(n.to_string(), PathBuf::from("chosen")).unwrap();
+            assert!(shared.track_desk_opener(n.to_string(), PathBuf::from("replacement")).is_err());
+        }
+        assert!(shared.track_desk_opener("extra".into(), PathBuf::from("chosen")).is_err());
+        let openers = shared.desk_openers.lock().unwrap();
+        assert_eq!(openers.len(), 128);
+        assert!(openers.values().all(|p| p == std::path::Path::new("chosen")));
     }
 
     #[test]

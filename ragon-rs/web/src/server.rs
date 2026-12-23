@@ -151,6 +151,8 @@ pub struct Server {
     /// The node monitor's last result (monitor_status.rs).
     pub monitor: crate::monitor_status::Cache,
     pub public_certificate: std::sync::OnceLock<(PathBuf, String)>,
+    /// The way to the telemetry writer, while `[features] telemetry` is on.
+    pub telemetry: ragon_log::telemetry::Channel,
     #[cfg(target_os = "linux")]
     monitor_notice_reads: Arc<tokio::sync::Semaphore>,
     /// The browser sign-in and the app-server's tokens (web_login.rs).
@@ -162,6 +164,9 @@ pub struct Server {
     /// The folder of the node's CA, set by `serve` when it serves TLS: `/ragon/v1/ca.pem` answers
     /// from it (a Windows node has no gate on port 8000 that would, node_tls.rs).
     node_ca_dir: std::sync::OnceLock<PathBuf>,
+    /// The primary's door (door.rs), taken by `serve_with`.
+    #[cfg(unix)]
+    door: std::sync::Mutex<Option<tokio::net::UnixListener>>,
     /// Set by `serve` under a node's supervisor: its folder (`RAGON_NODE_DIR`), whose state file names
     /// the sidecars' ports and states at each request (node_sidecars.rs).
     node_dir: std::sync::OnceLock<PathBuf>,
@@ -239,12 +244,15 @@ impl Server {
             forge: crate::forge::ForgeProxy::new(),
             monitor: Default::default(),
             public_certificate: Default::default(),
+            telemetry: ragon_log::telemetry::Channel::new("web", Some(config.codex_home.join("config.toml"))),
             #[cfg(target_os = "linux")]
             monitor_notice_reads: Arc::new(tokio::sync::Semaphore::new(4)),
             login: Arc::new(crate::web_login::Login::new(&config.accounts_addr)),
             admin: crate::admin::Admin::new(),
             automations: crate::automations::Routes::default(),
             node_ca_dir: std::sync::OnceLock::new(),
+            #[cfg(unix)]
+            door: std::sync::Mutex::new(None),
             node_dir: std::sync::OnceLock::new(),
             cloud_notices_file: std::sync::OnceLock::new(),
             config,
@@ -273,6 +281,14 @@ impl Server {
             Some(dir) => Some(crate::node_sidecars::forge_password_file(dir)),
             None => crate::forge::password_file(self.config.user_config.as_deref()),
         }
+    }
+
+    /// Also serves the clients of the primary's door, under `names` and the cluster's name, which is
+    /// read below `home` (door.rs).
+    #[cfg(unix)]
+    pub fn open_door(&self, listener: tokio::net::UnixListener, home: &std::path::Path, names: &[String]) {
+        self.addresses.open_door((home.to_path_buf(), crate::door::cluster_host), names);
+        *self.door.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(listener);
     }
 
     /// Names the folder of the node's CA, whose certificate `/ragon/v1/ca.pem` then serves.
@@ -969,7 +985,7 @@ async fn guard(State(server): State<Arc<Server>>, mut request: Request, next: Ne
     // `/api/sync/pair` answers 404 while the hub is off, and pairs an agent only with a code.
     // Nothing here hands a browser a way in but the account sign-in (`/api/auth/login`): `/login`
     // mints only a phone bridge's session, which opens no page of the UI below, and the desktop
-    // app's, which opens `app_call`'s routes alone.
+    // app's, which opens the routes of `app_call` and `app_run_call` alone.
     let public = matches!(
         path,
         "/login" | "/pair.css" | "/ragon-app-icon.png" | "/signin" | "/signin.js" | "/device" | "/codex/device" | "/oauth/authorize" | "/api/auth/login" | "/api/auth/refresh" | "/api/auth/device" | "/api/auth/authorize" | "/api/auth/session" | "/api/sync/pair" | "/api/telegram/launch-pair" | "/ragon/v1/ca.pem"
@@ -978,7 +994,9 @@ async fn guard(State(server): State<Arc<Server>>, mut request: Request, next: Ne
     // A person's browser gets the UI only with an account sign-in. A bridge's session or a Signal
     // bridge's device cookie is a program's credential: it keeps its routes, never a page.
     let peer = request.extensions().get::<axum::extract::ConnectInfo<std::net::SocketAddr>>().map(|info| info.0.ip());
-    let app = app_call(request.method(), path) && server.app_session(peer, headers).await;
+    let app_route = app_call(request.method(), path)
+        || (app_run_call(request.method(), path) && crate::app_session::scheduled_view_on(&server.config.codex_home));
+    let app = app_route && server.app_session(peer, headers).await;
     let refused = !public
         && !app
         && (!server.authenticated(path, headers) || (ui_page(path) && server.machine_credential_only(headers)));
@@ -1145,8 +1163,9 @@ fn bridge_automations_route(method: &Method, path: &str) -> bool {
     }
 }
 
-/// Everything the desktop app's session opens (desktop/electron/src/automations.ts
+/// What the desktop app's session always opens (desktop/electron/src/automations.ts
 /// `allowedRoute`, monitor.ts): the automations list and its edits, and the node monitor's state.
+/// With `[features] scheduled_view` on it opens [`app_run_call`]'s routes as well.
 fn app_call(method: &Method, path: &str) -> bool {
     match path {
         "/api/automations" => matches!(*method, Method::GET | Method::POST),
@@ -1155,6 +1174,26 @@ fn app_call(method: &Method, path: &str) -> bool {
             matches!(*method, Method::PATCH | Method::DELETE)
                 && path.strip_prefix("/api/automations/").is_some_and(valid_bridge_automation_id)
         }
+    }
+}
+
+/// What the desktop app's session opens besides while `[features] scheduled_view` is on
+/// (desktop/electron/src/automations.ts `WEB_ROUTES`): the runs, their reports, marks, diff, Apply
+/// and Discard, "Run now", and the automations of a paired machine.
+fn app_run_call(method: &Method, path: &str) -> bool {
+    let Some(rest) = path.strip_prefix("/api/automations/") else { return false };
+    let parts: Vec<&str> = rest.split('/').collect();
+    match (method, parts.as_slice()) {
+        (&Method::GET, ["runs" | "reports"]) => true,
+        (&Method::GET, ["runs", run, "diff"]) => valid_bridge_automation_id(run),
+        (&Method::POST, ["runs", run, "read" | "archive" | "pin" | "apply" | "discard"]) => valid_bridge_automation_id(run),
+        (&Method::POST, [id, "run"]) => *id != "owners" && valid_bridge_automation_id(id),
+        (&Method::POST, ["owners", segment, "entries"]) => crate::automations::valid_owner_segment(segment),
+        (&Method::PATCH | &Method::DELETE, ["owners", segment, "entries", id])
+        | (&Method::POST, ["owners", segment, "entries", id, "run"]) => {
+            crate::automations::valid_owner_segment(segment) && valid_bridge_automation_id(id)
+        }
+        _ => false,
     }
 }
 
@@ -1486,7 +1525,8 @@ async fn forge_status(State(server): State<Arc<Server>>, headers: HeaderMap) -> 
     json_response(StatusCode::OK, json!({ "available": available, "control": control, "path": "/forge/" }))
 }
 
-/// `/forge/`: account browsers use their own Forgejo session. Local control uses the owner session.
+/// `/forge/`: the node's forge, signed in as its owner. An account browser that signed in on the
+/// forge's own page keeps that Forgejo session instead.
 async fn forge_proxy(State(server): State<Arc<Server>>, request: Request) -> Response {
     let git = crate::forge::is_git(request.uri().path());
     if !git && !crate::forge::may_sign_in(&server.config.state_dir, server.owner_session(request.headers()), request.headers()) {
@@ -1764,6 +1804,11 @@ async fn airgapped(State(server): State<Arc<Server>>, Query(query): Query<HashMa
     if !ask::valid_thread_id(thread) {
         return json_response(StatusCode::BAD_REQUEST, json!({ "error": "not a thread id" }));
     }
+    let settings = crate::chat_settings::ChatSettings::load_from(server.config.user_config.as_deref());
+    let desk = crate::desk_phone::checked_thread(&server.config.codex_home, thread, settings.desk_folder.as_deref().filter(|_| settings.desk_work), server.config.user_config.as_deref());
+    if desk.is_err() {
+        return json_response(StatusCode::OK, json!({"level":"on", "thread":thread}));
+    }
     let folder = ask::folder_of(&server.ask_root(), thread).or_else(|| crate::chat_repos::repo_thread_cwd(&server.config.codex_home, thread).map(PathBuf::from));
     let on = thread_airgapped_on(Some(thread), folder.as_deref()) || user_airgap_level().level == ragon_airgapped::Level::On;
     json_response(StatusCode::OK, json!({ "level": if on { "on" } else { "off" }, "thread": thread }))
@@ -1827,11 +1872,24 @@ async fn chat_settings(State(server): State<Arc<Server>>) -> Response {
 /// bridge to offer back (ask_files.rs).
 async fn ask_files(State(server): State<Arc<Server>>, Query(query): Query<HashMap<String, String>>) -> Response {
     let thread = query.get("thread").map(String::as_str).unwrap_or_default();
+    let since = query.get("since").and_then(|s| crate::ascii_uint::<u64>(s)).unwrap_or(0);
+    if let Some(folder) = desk_thread_folder(&server, thread) {
+        // A desk thread's files leave the machine only with the air gap off for it as well.
+        if crate::desk_phone::sealed(Some(thread), &folder) {
+            return json_response(StatusCode::FORBIDDEN, json!({ "error": "The air gap is on, so no file is sent off this machine." }));
+        }
+        return json_response(StatusCode::OK, json!({ "files": crate::desk_phone::changed_since(&folder, since) }));
+    }
     let Some(folder) = ask::folder_of(&server.ask_root(), thread) else {
         return json_response(StatusCode::NOT_FOUND, json!({ "error": "not an Ask thread" }));
     };
-    let since = query.get("since").and_then(|s| crate::ascii_uint::<u64>(s)).unwrap_or(0);
     json_response(StatusCode::OK, json!({ "files": crate::ask_files::changed_since(&folder, since) }))
+}
+
+/// The folder of a desk thread from a phone, while it is still the folder the user chose (desk_phone.rs).
+fn desk_thread_folder(server: &Server, thread: &str) -> Option<PathBuf> {
+    let settings = crate::chat_settings::ChatSettings::load_from(server.config.user_config.as_deref());
+    crate::desk_phone::folder_of(&server.config.codex_home, thread, settings.desk_folder.as_deref().filter(|_| settings.desk_work), server.config.user_config.as_deref())
 }
 
 /// One file of an Ask thread's folder (`?thread=<id>&name=<relative name>`), never at a user-level
@@ -1841,10 +1899,22 @@ async fn ask_file(State(server): State<Arc<Server>>, Query(query): Query<HashMap
         return json_response(StatusCode::FORBIDDEN, json!({ "error": "The air gap is on, so no file is sent off this machine." }));
     }
     let thread = query.get("thread").map(String::as_str).unwrap_or_default();
+    let name = query.get("name").map(String::as_str).unwrap_or_default();
+    if let Some(folder) = desk_thread_folder(&server, thread) {
+        if crate::desk_phone::sealed(Some(thread), &folder) {
+            return json_response(StatusCode::FORBIDDEN, json!({ "error": "The air gap is on, so no file is sent off this machine." }));
+        }
+        // DW2's send check, run on the blocking pool: it opens and reads the file once.
+        let name = name.to_string();
+        return match tokio::task::spawn_blocking(move || crate::desk_phone::file_of(&folder, &name)).await {
+            Ok(Ok(bytes)) => ([(header::CONTENT_TYPE, "application/octet-stream")], bytes).into_response(),
+            Ok(Err(error)) => json_response(StatusCode::NOT_FOUND, json!({ "error": error })),
+            Err(_) => json_response(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": "the file could not be read" })),
+        };
+    }
     let Some(folder) = ask::folder_of(&server.ask_root(), thread) else {
         return json_response(StatusCode::NOT_FOUND, json!({ "error": "not an Ask thread" }));
     };
-    let name = query.get("name").map(String::as_str).unwrap_or_default();
     let Some(path) = crate::ask_files::file_in(&folder, name) else {
         return json_response(StatusCode::NOT_FOUND, json!({ "error": "no such file in the thread's folder" }));
     };
@@ -2634,6 +2704,18 @@ pub async fn serve_with(
             }
         }
     }
+    #[cfg(unix)]
+    if let Some(listener) = server.door.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
+        let mut stopped = stop.subscribe();
+        let stopped = async move {
+            let _ = stopped.recv().await;
+        };
+        let app = router(server.clone())
+            .layer(axum::middleware::map_request(crate::tls::peer_as_socket_addr))
+            .into_make_service_with_connect_info::<crate::tls::Peer>();
+        let listener = crate::door::DoorListener::new(listener);
+        tasks.push(tokio::spawn(async move { axum::serve(listener, app).with_graceful_shutdown(stopped).await }));
+    }
     // Full Access ends within one interval of the node taking it away, not at the thread's next turn.
     let mut stopped = stop.subscribe();
     let sweeper = server.clone();
@@ -2721,6 +2803,62 @@ mod tests {
         ];
         for response in responses {
             assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        }
+    }
+
+    #[tokio::test]
+    async fn mini_app_check_finds_the_bot_that_telegram_setup_stored() {
+        const HOME: &str = "RAGON_TEST_MINI_APP_HOME";
+        const TOKEN: &str = "RAGON_TEST_MINI_APP_TOKEN";
+        const NAME: &str = "server::tests::mini_app_check_finds_the_bot_that_telegram_setup_stored";
+        if let (Some(home), Some(token)) = (std::env::var_os(HOME), std::env::var_os(TOKEN)) {
+            let home = PathBuf::from(home);
+            let server = Server::new(Config::for_test(&home, home.join(".ragon"), 3100)).unwrap();
+            let app = Router::new().route("/api/telegram/check", post(telegram_check)).with_state(server);
+            let reason = || async {
+                let request = axum::http::Request::post("/api/telegram/check").body(axum::body::Body::from("{}")).unwrap();
+                let response = tower::ServiceExt::oneshot(app.clone(), request).await.unwrap();
+                let body = axum::body::to_bytes(response.into_body(), 1024).await.unwrap();
+                serde_json::from_slice::<serde_json::Value>(&body).unwrap()["reason"].clone()
+            };
+            assert_eq!(reason().await, crate::telegram_app::Refusal::BadSignature.reason());
+            std::fs::remove_file(token).unwrap();
+            assert_eq!(reason().await, crate::telegram_app::Refusal::NoBot.reason());
+            return;
+        }
+
+        // What Admin's setup writes (tests/test_admin_x14_2.py holds it to this file), and the token in
+        // the user's own secret store, where an earlier setup may have left it.
+        let mut cases: serde_json::Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/telegram_setup_files.json")).unwrap();
+        cases["home store"] = json!({
+            "home/.ragon/chat/telegram.json": r#"{"consented":1,"users":[]}"#,
+            "home/.config/dreamference/secrets/telegram-bot-token": "9:fixture",
+        });
+        for case in ["user", "supervised", "home store"] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut token = None;
+            for (name, text) in cases[case].as_object().unwrap() {
+                let path = dir.path().join(name);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(&path, text.as_str().unwrap()).unwrap();
+                if name.ends_with("telegram-bot-token") {
+                    token = Some(path);
+                }
+            }
+            let home = dir.path().join("home");
+            std::fs::create_dir_all(&home).unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", NAME])
+                .env(HOME, &home)
+                .env(TOKEN, token.unwrap())
+                .env("HOME", &home)
+                .env("USERPROFILE", &home)
+                .env(crate::node_sidecars::NODE_DIR_VAR, dir.path().join("node"))
+                .output()
+                .unwrap();
+            assert!(output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                "{case}: {}", String::from_utf8_lossy(&output.stdout));
         }
     }
 

@@ -32,12 +32,12 @@ import sys
 import tempfile
 import threading
 import time
-import tomllib
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, Final
 
+from dreamference import toml_reader
 from dreamference.admin.backup_error import BackupError
 from dreamference.config.file_lock import FileLock
 from dreamference.config.unit_log_directives import UnitLogDirectives
@@ -668,8 +668,8 @@ class AdminBackups:
 
     def _accounts_enabled(self) -> bool:
         try:
-            data = tomllib.loads(self.settings_path.read_text(encoding="utf-8"))
-        except (OSError, tomllib.TOMLDecodeError):
+            data = toml_reader.loads(self.settings_path.read_text(encoding="utf-8"))
+        except (OSError, toml_reader.TOMLDecodeError):
             return True
         accounts = data.get("accounts")
         if isinstance(accounts, dict) and isinstance(accounts.get("enabled"), bool):
@@ -739,8 +739,8 @@ class AdminBackups:
     def roots(self) -> list[Path]:
         """The roots of mounted shares: ``[admin] backup_roots`` of the settings file."""
         try:
-            data = tomllib.loads(self.settings_path.read_text(encoding="utf-8"))
-        except (OSError, tomllib.TOMLDecodeError):
+            data = toml_reader.loads(self.settings_path.read_text(encoding="utf-8"))
+        except (OSError, toml_reader.TOMLDecodeError):
             return []
         raw = data.get("admin", {}).get("backup_roots", [])
         if not isinstance(raw, list):

@@ -174,6 +174,25 @@ pub(super) struct Scan {
     pub(super) oversized: Vec<OversizedFile>,
 }
 
+impl Scan {
+    /// Whether restoring `record` would add or remove an empty folder. One that differs only by a
+    /// file too large to store does not count: no restore can change it.
+    pub(super) fn folders_differ(&self, record: &SnapshotRecord) -> Result<bool, UndoError> {
+        for dir in &record.empty_dirs {
+            let rel = RelPath::from_bytes(dir.as_bytes())?;
+            let there = self.protected_dirs.contains(&rel)
+                || self.seen.get(&rel).is_some_and(|s| s.kind() == FileType::Directory);
+            if !there {
+                return Ok(true);
+            }
+        }
+        Ok(self.empty_dirs.iter().any(|dir| {
+            !record.empty_dirs.contains(dir)
+                && !record.oversized.iter().any(|o| super::path_has_dir_prefix(&o.path, dir))
+        }))
+    }
+}
+
 fn stamp(dir: &File, name: &OsStr) -> Result<Option<Stamp>, UndoError> {
     match statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) {
         Ok(s) => Ok(Some(s.into())),
@@ -548,7 +567,7 @@ impl Workspace {
         target: &SnapshotRecord,
         mut scan: Scan,
         max: u64,
-    ) -> Result<Vec<String>, UndoError> {
+    ) -> Result<(Vec<String>, bool), UndoError> {
         let files = git_store::read_snapshot_tree(store, target.id)?;
         let mut dirs = BTreeSet::new();
         for rel in files.keys() {
@@ -697,7 +716,7 @@ impl Workspace {
                         )
                         .peekable();
                     if planned.peek().is_none() {
-                        return Ok(());
+                        return Ok(false);
                     }
                     for rel in planned {
                         mutation.require_parent(rel)?;
@@ -743,14 +762,14 @@ impl Workspace {
                         verify(&vp.dir, leaf(&rel), None)?;
                         temp.install_verified(&mutation, self, &vp)?;
                     }
-                    Ok::<_, UndoError>(())
+                    Ok::<_, UndoError>(true)
                 })
                 .join()
         })
         .unwrap_or_else(|_| Err(changed()));
-        private.finish(result)?;
+        let changed = private.finish(result)?;
         self.verify_root()?;
-        Ok(kept)
+        Ok((kept, changed))
     }
 }
 

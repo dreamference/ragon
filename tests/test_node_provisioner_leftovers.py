@@ -346,6 +346,8 @@ def test_prepare_fails_and_succeeds(prov, monkeypatch):
     assert prov.results[NODE]["host_check"] == "pass"
     assert prov._step_prepare(NODE, _Session(code=1, sudo_code=0)) is True
     assert prov.results[NODE]["host_check"] == "fail"
+    # `node prepare`'s "the cluster's name is taken": the node follows nobody until it is paired.
+    assert prov._step_prepare(NODE, _Session(sudo_code=3)) is True
 
 
 def test_advertise_options_and_failure(prov):

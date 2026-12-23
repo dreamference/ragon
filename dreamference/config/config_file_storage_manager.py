@@ -9,11 +9,12 @@ import importlib
 import json
 import os
 import sys
-import tomllib
 from collections.abc import Iterable
 from pathlib import Path
 from types import ModuleType
 from typing import Any, Final
+
+from dreamference import toml_reader
 
 # A config file with this suffix is read and written as TOML.
 TOML_SUFFIX: Final[str] = ".toml"
@@ -61,15 +62,15 @@ class ConfigFileStorageManager:
 
     @staticmethod
     def _load_toml(text: str) -> dict[str, Any]:
-        """Reads TOML text: with tomllib, and with the older `toml` package only for text it refuses.
+        """Reads TOML text: TOML 1.1, and the older `toml` package only for text that is not.
 
-        tomllib reads every valid TOML file, as the Rust readers do; the older `toml` package refuses
+        `toml_reader` reads every valid TOML file, as the Rust readers do; the older `toml` package refuses
         some (a mixed-type array anywhere) and misreads others (an escaped quoted key, a string that
         starts with escaped quotes), so it is only the fallback.
         """
         try:
-            return tomllib.loads(text)
-        except tomllib.TOMLDecodeError:
+            return toml_reader.loads(text)
+        except toml_reader.TOMLDecodeError:
             if (toml := optional_module("toml")) is None:
                 raise
             return toml.loads(text)
@@ -78,7 +79,7 @@ class ConfigFileStorageManager:
     def parse_config_file(cls, path: Path) -> dict[str, Any]:
         """Parses a configuration file, raising when it cannot.
 
-        TOML goes through `tomllib` (TOML 1.0, what the Rust launcher's parser and the other Python
+        TOML goes through `toml_reader` (TOML 1.1, what the Rust launcher's parser and the other Python
         readers of the file accept), and a leading byte order mark is skipped: the `toml` package
         (TOML 0.5) refused both a mark and a mixed array, and the whole file then read as empty.
 

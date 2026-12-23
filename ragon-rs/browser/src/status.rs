@@ -60,7 +60,8 @@ struct Family {
     linux_executables: &'static [&'static str],
     /// The bundle in `/Applications` on macOS.
     mac_app: &'static str,
-    /// A snap or flatpak browser: its profile lives inside its confinement.
+    /// A snap or flatpak browser: its profile lives inside its confinement, so a session that
+    /// finds its endpoint closed uses the clean browser with the reason "confined browser".
     confined: bool,
 }
 
@@ -152,6 +153,8 @@ pub struct Inputs {
     pub managed_setting: BrowserSetting,
     /// `/airgapped on` (read through the fail-closed reader).
     pub airgapped: bool,
+    /// Whether the clean browser can run without a network then (`features.browser_airgap_layers`).
+    pub contains_when_airgapped: bool,
     /// The runner marked this run unattended (`unattended.rs`): the clean browser, whatever else
     /// is true, a turn channel or a terminal included.
     pub unattended: bool,
@@ -311,9 +314,9 @@ fn probe(inputs: &Inputs, name: &str, relative: &str) -> Option<BrowserReport> {
         .is_some_and(|major| major < MINIMUM_MAJOR_VERSION);
     let (attachable, reason) = if too_old {
         (false, Some("version too old".to_owned()))
-    } else if family.confined {
-        (false, Some("confined browser".to_owned()))
     } else {
+        // A snap or flatpak browser is judged by its files like any other, because a session tries
+        // it like any other; only connecting tells whether its confinement lets Ragon in.
         match &check {
             Ok(_) | Err(AttachReason::NotRunning) => (true, None),
             // Installed but never run: no profile yet, so the consent cannot be on.
@@ -403,7 +406,9 @@ pub fn build(inputs: &Inputs) -> Report {
         .or(usable)
         .or_else(|| browsers.first());
 
-    let selection = if inputs.airgapped {
+    let selection = if inputs.airgapped && inputs.contains_when_airgapped && !inputs.unattended {
+        clean_selection(crate::choice::AIRGAPPED_REASON, setting != BrowserSetting::Clean)
+    } else if inputs.airgapped && !inputs.contains_when_airgapped {
         // `choose_runtime` starts no browser at all then, the clean one included.
         off_selection()
     } else if inputs.unattended {
@@ -463,7 +468,7 @@ fn no_browser_reason(inputs: &Inputs, browsers: &[BrowserReport]) -> String {
         .filter_map(|browser| browser.reason.as_deref())
         .collect();
     // The most useful reason first: a browser the person can fix with one switch.
-    for wanted in ["consent switch off", "version too old", "confined browser"] {
+    for wanted in ["consent switch off", "version too old"] {
         if reasons.contains(&wanted) {
             return wanted.to_owned();
         }
@@ -577,6 +582,11 @@ impl Report {
                 "  {} {version}: {state} [{}]\n",
                 browser.name, browser.profile
             ));
+            if browser.confined && browser.attachable {
+                out.push_str(
+                    "    a snap or flatpak browser: if its confinement keeps the connection closed, the session uses the clean browser\n",
+                );
+            }
             if browser.reason.as_deref() == Some("consent switch off") {
                 out.push_str(&format!(
                     "    to switch it on, open {} in {} and turn on \"Allow remote debugging for this browser instance\"\n",
@@ -635,6 +645,7 @@ pub fn live_inputs(test_attach: bool) -> std::io::Result<Inputs> {
         user_setting,
         managed_setting,
         airgapped,
+        contains_when_airgapped: crate::clean::can_contain(&codex_home),
         unattended: crate::unattended::is_on(var),
         node,
         screen,
@@ -780,6 +791,7 @@ mod tests {
                 user_setting: BrowserSetting::User,
                 managed_setting: BrowserSetting::User,
                 airgapped: false,
+                contains_when_airgapped: false,
                 unattended: false,
                 node: false,
                 screen: true,
@@ -880,21 +892,31 @@ mod tests {
     }
 
     #[test]
-    fn a_snap_or_flatpak_browser_is_confined() {
+    fn a_snap_or_flatpak_browser_is_judged_by_its_files_as_a_session_does() {
         for (relative, name) in [
             ("snap/chromium/common/chromium", "Chromium (snap)"),
             (".var/app/org.chromium.Chromium/config/chromium", "Chromium (flatpak)"),
             (".var/app/com.google.Chrome/config/google-chrome", "Google Chrome (flatpak)"),
         ] {
+            for port in [Some(PORT_FILE), None] {
+                let fixture = Fixture::new();
+                fixture.profile(relative, Some(true), port, Some("150.0.1.1"));
+                let report = build(&fixture.inputs(Os::Linux));
+                let found = only(&report);
+                assert_eq!(found.name, name);
+                assert!(found.confined && found.attachable);
+                assert_eq!(found.running, port.is_some());
+                assert_eq!(found.reason, None);
+                assert_eq!(report.selection.kind, "own");
+                assert_eq!(report.selection.browser.as_deref(), Some(name));
+                assert!(report.to_text().contains("if its confinement keeps the connection closed"));
+            }
             let fixture = Fixture::new();
-            fixture.profile(relative, Some(true), Some(PORT_FILE), Some("150.0.1.1"));
+            fixture.profile(relative, Some(false), Some(PORT_FILE), Some("150.0.1.1"));
             let report = build(&fixture.inputs(Os::Linux));
-            let found = only(&report);
-            assert_eq!(found.name, name);
-            assert!(found.confined && !found.attachable);
-            assert_eq!(found.reason.as_deref(), Some("confined browser"));
-            assert_eq!(report.selection.reason.as_deref(), Some("confined browser"));
-            assert!(report.selection.notice.as_deref().unwrap().contains("confined browser;"));
+            assert_eq!(only(&report).reason.as_deref(), Some("consent switch off"));
+            assert_eq!(report.selection.reason.as_deref(), Some("consent switch off"));
+            assert!(!report.to_text().contains("if its confinement"));
         }
     }
 
@@ -981,6 +1003,22 @@ mod tests {
         assert!(text.contains("/airgapped: on"));
         assert!(text.contains("next session: no browser: it is off while airgapped mode is on"));
         assert!(!text.contains("its own clean browser"));
+    }
+
+    #[test]
+    fn airgapped_with_containment_means_the_clean_browser_with_its_reason() {
+        let fixture = Fixture::new();
+        fixture.profile(".config/google-chrome", Some(true), Some(PORT_FILE), Some("146.0.1.1"));
+        let mut inputs = fixture.inputs(Os::Linux);
+        inputs.contains_when_airgapped = true;
+        assert_eq!(build(&inputs).selection.kind, "own", "the air gap is off");
+        inputs.airgapped = true;
+        let selection = build(&inputs).selection;
+        assert_eq!(selection.kind, "clean");
+        assert_eq!(selection.reason.as_deref(), Some("airgapped"));
+        assert!(selection.notice.unwrap().contains("its own clean browser: airgapped"));
+        inputs.unattended = true;
+        assert_eq!(build(&inputs).selection.notice.as_deref(), Some(UNATTENDED_NOTICE));
     }
 
     #[test]

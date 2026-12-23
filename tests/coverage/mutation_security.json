@@ -1,0 +1,10 @@
+{
+  "schema": "coverage-run/1",
+  "run_id": "security-38a2f672e2",
+  "components": [
+    {"id": "py:sandbox", "mutation": {"tool": "mutmut", "scope": "full", "killed": 115, "survived": 19, "timeout": 0, "mutants": 134}},
+    {"id": "rust:ragon-airgapped", "mutation": {"tool": "cargo-mutants", "scope": "full", "killed": 284, "survived": 14, "timeout": 2, "mutants": 324}},
+    {"id": "rust:ragon-launcher:update", "mutation": {"tool": "cargo-mutants", "scope": "sample", "killed": 14, "survived": 15, "timeout": 8, "mutants": 40}},
+    {"id": "ts:desktop-ui:signin", "mutation": {"tool": "stryker", "scope": "full", "killed": 358, "survived": 825, "timeout": 0, "mutants": 1183}}
+  ]
+}

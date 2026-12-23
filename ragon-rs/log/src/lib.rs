@@ -3,6 +3,7 @@
 //! writer (§7.4), the sampler (§7.5) and file rotation (§6). Python writes the same lines through
 //! `dreamference/config/log_line_formatter.py` and `log_redactor.py`; both read `ragon-rs/vectors/`.
 
+mod content;
 mod format;
 mod level;
 mod redact;
@@ -12,6 +13,7 @@ pub mod telemetry;
 mod time;
 mod writer;
 
+pub use content::{ContentFree, content_free, output_line};
 pub use format::{Field, Formatter, Kind, MAX_LINE, Value, key, message, quote, render};
 pub use level::Level;
 pub use redact::{ADDR, Env, Redactor, SECRET, SECRETS_TXT, secret_like};

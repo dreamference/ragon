@@ -1,7 +1,7 @@
 //! ADV-T1, ADV-T2 and ADV-T3 of specs/DREAMFERENCE_RAGON_ADVISOR_NODE.md, against the stub advisor,
 //! plus the gate rules (rulings 74, 78), the packet order, fail-open and the local call record.
 use ragon_advise::stub::{Mode, Stub};
-use ragon_advise::{Env, Event, run_hook};
+use ragon_advise::{Env, Event, run_hook, run_hook_finding};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -570,6 +570,30 @@ fn advisor_effort_survives_schema_retry_and_automatic_review() {
     ragon_advise::ask(&b.env, "Which flag prints the version?", &b.dir).unwrap();
     hook(&b, Event::Stop, &turn_lines(), false);
     assert_eq!(sent_efforts(&stub), ["low", "low", "high"]);
+}
+
+#[test]
+fn the_node_is_looked_for_only_when_a_consult_is_due_and_then_asked() {
+    let stub = Stub::start(Mode::Normal, vec![]);
+    let b = session_box(&stub);
+    let mut unknown = b.env.clone();
+    unknown.url = None;
+    let searches = AtomicUsize::new(0);
+    let find = |env: &mut Env| {
+        searches.fetch_add(1, Ordering::SeqCst);
+        env.url = Some(stub.url());
+    };
+    let path = b.dir.join("rollout.jsonl");
+    let input = json!({"session_id": "s1", "transcript_path": path, "cwd": b.dir}).to_string();
+    for (failures, expected) in [(1, 0), (2, 0), (3, 1)] {
+        std::fs::write(&path, failing_rollout(failures).join("\n")).unwrap();
+        run_hook_finding(Event::PostToolUse, &input, &unknown, &find, &|_, _| String::new());
+        assert_eq!((searches.load(Ordering::SeqCst), stub.completions()), (expected, expected), "after {failures} failures");
+    }
+    unknown.level = ragon_advise::hook::Level::Off;
+    std::fs::write(&path, failing_rollout(4).join("\n")).unwrap();
+    assert_eq!(run_hook_finding(Event::PostToolUse, &input, &unknown, &find, &|_, _| String::new()), None);
+    assert_eq!(searches.load(Ordering::SeqCst), 1);
 }
 
 #[test]

@@ -12,6 +12,7 @@ import time
 from collections.abc import Callable
 from typing import Final
 
+from dreamference.config.log_content_guard import LogContentGuard
 from dreamference.config.log_field import LogField
 from dreamference.config.log_level_spec import LogLevelSpec
 from dreamference.config.log_line_formatter import LogLineFormatter
@@ -55,6 +56,7 @@ class LogWriter:
         sink: LogSink,
         redactor: LogRedactor,
         default: str = "info",
+        content_free: bool = False,
     ) -> None:
         """Choose the component, its level and its sink; may be called again.
 
@@ -64,7 +66,11 @@ class LogWriter:
             sink: Where lines go.
             redactor: The process's redactor.
             default: The level when the spec names none.
+            content_free: Lines hold no text from outside, checked again in front of the sink.
         """
+        if content_free and not isinstance(sink, LogContentGuard):
+            sink = LogContentGuard(component, sink, self.clock)
+        redactor.content_free = content_free
         level = spec.overrides.get(component) or spec.default or default
         self.component = component
         self.limit = LEVELS.index(level) if level in LEVELS else (-1 if level == "off" else 2)
@@ -160,7 +166,7 @@ class LogWriter:
         for level, message, site, numbers in self.sampler.roll(second):
             fields: list[LogField] = []
             if site:
-                fields.append(LogField("quoted", "site", site))
+                fields.append(LogField("site", "site", site))
             fields.extend(LogField("count", key, value) for key, value in numbers.items())
             self._write(epoch, level, message, tuple(fields))
 
