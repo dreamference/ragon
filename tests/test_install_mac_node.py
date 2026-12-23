@@ -522,7 +522,12 @@ def test_dry_run_is_for_a_mac_node_only(tmp_path, release_server):
     assert result.returncode == 1 and "Nothing was installed." in result.stderr
 
 
-def installed(tmp_path, release_server, *args, release=None, terminal_input=None, **env):
+def installed(
+    tmp_path, release_server, *args, release=None, terminal_input=None, kind="1\n", **env
+):
+    # A Mac that was not set up before is asked first what it is; `kind` answers.
+    if terminal_input is not None and not (tmp_path / "mac/lib/engine").exists():
+        terminal_input = kind + terminal_input
     release = release if release is not None else mac_release()
     env = prepare(tmp_path, **env)
     return run_install(
@@ -1014,6 +1019,7 @@ def test_mac_remote_login_preserves_state(tmp_path, release_server, remote_login
     state, calls = remote_login
     if switch is not None:
         write_pairing_switch(tmp_path, switch)
+    set_up_before(tmp_path)
     state.write_text(f"{prior}\n")
     result = installed(tmp_path, release_server, "--no-model", *args, terminal_input=answer)
     assert result.returncode == 0, result.stdout + result.stderr
@@ -1126,6 +1132,13 @@ fi
 """
 
 
+def set_up_before(home):
+    """An earlier install's engine: this Mac is not asked what it is."""
+    engine = home / "mac/lib/engine-0.9.9"
+    engine.mkdir(parents=True)
+    (home / "mac/lib/engine").symlink_to(engine.name)
+
+
 def pairing_calls(home):
     calls = (home / "launcher-calls").read_text().splitlines()
     return [call for call in calls if call.startswith(("node request", "answered"))]
@@ -1138,6 +1151,7 @@ def test_mac_node_install_offers_the_pairing_request_on_the_terminal(
     state, _ = remote_login
     state.write_text("on\n")
     write_pairing_switch(tmp_path, "true")
+    set_up_before(tmp_path)
     result = installed(
         tmp_path,
         release_server,
@@ -1171,6 +1185,7 @@ def test_mac_node_install_asks_for_no_pairing(
     state.write_text(f"{remote}\n")
     if switch is not None:
         write_pairing_switch(tmp_path, switch)
+    set_up_before(tmp_path)
     result = installed(
         tmp_path,
         release_server,
@@ -1182,3 +1197,175 @@ def test_mac_node_install_asks_for_no_pairing(
     assert pairing_calls(tmp_path) == []
     assert ("then run `ragon node request`" in result.stdout) == (remote != "on")
     assert "Request pairing" not in result.stdout
+
+
+WORDS = json.loads((REPO_ROOT / "contracts/install-question.json").read_text(encoding="utf-8"))
+# Stands in for `ragon node request --join`; with 0 it keeps the primary's key, as a paired Mac does.
+JOIN_LAUNCHER = b"""#!/bin/bash
+echo "$*" >> "$HOME/launcher-calls"
+if [ "$1 $2" = "node request" ]; then
+    [ -t 0 ] && [ -t 1 ] || exit 1
+    echo "Comparison code: ABCD-EFGH-JKMN-PQRS"
+    [ "${FAKE_REQUEST_EXIT:-0}" = 0 ] && echo key > "$HOME/.config/dreamference/primary-jwt.pub.pem"
+    exit "${FAKE_REQUEST_EXIT:-0}"
+fi
+"""
+REQUEST = "node request --join --switched-on"
+BY_HAND = "run `ragon node request --switched-on` here"
+
+
+def saved(home, name):
+    file = home / ".config/dreamference" / name
+    return file.read_text() if file.exists() else None
+
+
+def join(home, server, answers, **extra):
+    """Runs the install at a terminal; a Mac that is asked what it is gets "Add to my cluster"."""
+    release = mac_release(launcher=JOIN_LAUNCHER)
+    kind = "" if saved(home, "joins-cluster") is not None else "2\n"
+    return installed(
+        home, server, "--no-model", release=release, kind=kind, terminal_input=answers, **extra
+    )
+
+
+def test_a_mac_is_asked_in_the_words_of_every_installer(tmp_path, release_server):
+    """FRONTDOOR R2, OP25: a first Mac works alone, as before, and is told that it does."""
+    release = mac_release(launcher=JOIN_LAUNCHER)
+    write_pairing_switch(tmp_path, "true")
+    result = installed(tmp_path, release_server, "--no-model", release=release, terminal_input="")
+    assert result.returncode == 0, result.stdout + result.stderr
+    for key in ("question", "first", "alone_note", "join", "join_note"):
+        assert WORDS[key] in result.stdout, key
+    # Not true of a Mac: it keeps no accounts for others, and no machine can be added to it.
+    assert WORDS["first_note"] not in result.stdout and WORDS["grow_note"] not in result.stdout
+    assert pairing_calls(tmp_path) == []
+    assert (saved(tmp_path, "install-kind"), saved(tmp_path, "joins-cluster")) == ("first\n", None)
+
+
+@pytest.mark.parametrize(
+    ("code", "kind", "said"),
+    [
+        ("0", "join\n", "✅ added to the cluster"),
+        ("4", "first\n", "🎉 Done."),
+        ("1", "join\n", BY_HAND),
+        ("130", "join\n", BY_HAND),
+    ],
+)
+def test_a_mac_added_to_a_cluster_asks_a_primary(
+    tmp_path, release_server, remote_login, code, kind, said
+):
+    result = join(tmp_path, release_server, "y\n", FAKE_REQUEST_EXIT=code)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert pairing_calls(tmp_path) == [REQUEST]
+    assert said in result.stdout
+    assert ("✅ added to the cluster" in result.stdout) == (code == "0")
+    # The last line agrees with the steps above it.
+    assert ("This machine works for its primary now" in result.stdout) == (code == "0")
+    assert ("works alone until it is added" in result.stdout) == (code in ("1", "130"))
+    assert saved(tmp_path, "install-kind") == kind
+    # Kept until it is paired, or the first machine after all.
+    assert (saved(tmp_path, "joins-cluster") is None) == (code in ("0", "4"))
+    # The answer stood for the switch: no setting was written, and the code is in no log.
+    assert saved(tmp_path, "config.toml") is None
+    logs = [path for path in tmp_path.rglob("*.log") if path.is_file()]
+    assert logs and not any("Comparison code" in path.read_text(errors="replace") for path in logs)
+
+
+def test_a_mac_without_remote_login_goes_on_with_the_join_once_it_is_on(
+    tmp_path, release_server, remote_login
+):
+    state, _ = remote_login
+    result = join(tmp_path, release_server, "n\n", FAKE_REQUEST_EXIT="1")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "then run `ragon node request --switched-on` here" in result.stdout
+    assert pairing_calls(tmp_path) == [REQUEST] and saved(tmp_path, "joins-cluster") is not None
+    state.write_text("on\n")
+    # Nobody to ask: it stays as answered, with a command that works.
+    release = mac_release(launcher=JOIN_LAUNCHER)
+    unattended = installed(tmp_path, release_server, "--no-model", release=release)
+    assert unattended.returncode == 0, unattended.stdout + unattended.stderr
+    assert BY_HAND in unattended.stdout and pairing_calls(tmp_path) == [REQUEST]
+    again = join(tmp_path, release_server, "")
+    assert WORDS["question"] not in again.stdout and "Going on with" in again.stdout
+    assert pairing_calls(tmp_path) == [REQUEST] * 2 and saved(tmp_path, "joins-cluster") is None
+
+
+@pytest.mark.parametrize("resumed", [False, True])
+def test_a_mac_with_no_primary_around_can_be_the_first_machine_without_remote_login(
+    tmp_path, release_server, remote_login, resumed
+):
+    if resumed:
+        join(tmp_path, release_server, "n\n", FAKE_REQUEST_EXIT="1")
+        assert saved(tmp_path, "joins-cluster") is not None
+    result = join(tmp_path, release_server, "n\n", FAKE_REQUEST_EXIT="4")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert ("Going on with" in result.stdout) == resumed
+    assert pairing_calls(tmp_path)[-1:] == [REQUEST]
+    assert (saved(tmp_path, "install-kind"), saved(tmp_path, "joins-cluster")) == ("first\n", None)
+    # Nothing is left to do, and nobody is asked again.
+    assert "👉 not paired yet" not in result.stdout and "🎉 Done." in result.stdout
+    calls = pairing_calls(tmp_path)
+    again = installed(
+        tmp_path,
+        release_server,
+        "--no-model",
+        release=mac_release(launcher=JOIN_LAUNCHER),
+        terminal_input="",
+    )
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert WORDS["question"] not in again.stdout and "Going on with" not in again.stdout
+    assert pairing_calls(tmp_path) == calls
+
+
+@pytest.mark.parametrize(
+    "stop_before",
+    [
+        'REQUIRED="ragon codex-code-mode-host"',
+        "    # The role account runs the daemon",
+        "    # Offer this only once the node can be used",
+        '    case "$request" in\n        0) ',
+    ],
+    ids=["before downloads", "after engine", "before request", "after request"],
+)
+def test_a_stopped_add_to_my_cluster_goes_on_on_a_mac(
+    tmp_path, release_server, remote_login, stop_before
+):
+    """It never turns into a first machine, and a Mac that was paired is not paired again."""
+    state, _ = remote_login
+    state.write_text("on\n")
+    installer = base.KEYS["installer"]
+    whole = installer.read_text()
+    assert whole.count(stop_before) == 1
+    installer.write_text(whole.replace(stop_before, "kill -9 $$\n" + stop_before))
+    stopped = join(tmp_path, release_server, "")
+    assert stopped.returncode != 0 and saved(tmp_path, "joins-cluster") is not None
+    installer.write_text(whole)
+    again = join(tmp_path, release_server, "")
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert WORDS["question"] not in again.stdout
+    assert pairing_calls(tmp_path) == [REQUEST]
+    assert saved(tmp_path, "joins-cluster") is None
+
+
+def test_the_way_out_of_a_join_that_a_mac_names_works(tmp_path, release_server, remote_login):
+    join(tmp_path, release_server, "n\n", FAKE_REQUEST_EXIT="1")
+    again = join(tmp_path, release_server, "n\n", FAKE_REQUEST_EXIT="1")
+    calls = pairing_calls(tmp_path)
+    (named,) = re.findall(r"works alone: rm (\S+)\)", again.stdout)
+    Path(named).unlink()
+    release = mac_release(launcher=JOIN_LAUNCHER)
+    alone = installed(tmp_path, release_server, "--no-model", release=release, terminal_input="")
+    assert alone.returncode == 0, alone.stdout + alone.stderr
+    assert "Going on with" not in alone.stdout and WORDS["question"] not in alone.stdout
+    assert pairing_calls(tmp_path) == calls
+
+
+def test_a_mac_is_asked_once_and_never_without_a_terminal(tmp_path, release_server):
+    unattended = installed(tmp_path, release_server, "--no-model")
+    assert unattended.returncode == 0, unattended.stdout + unattended.stderr
+    assert WORDS["question"] not in unattended.stdout
+    # Not answered: the desktop app asks at its first start.
+    assert saved(tmp_path, "install-kind") is None
+    again = installed(tmp_path, release_server, "--no-model", terminal_input="2\n")
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert WORDS["question"] not in again.stdout and saved(tmp_path, "install-kind") is None

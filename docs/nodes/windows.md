@@ -9,6 +9,8 @@ irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 -
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -Role node
 ```
 
+On a new PC the installer first asks **Is this the first Ragon machine here?** Press Enter for a first machine. **Add to my cluster** offers to switch SSH on, lists the [primaries](connect.md) on your network and asks the one you choose to take this PC in; its admin [approves](connect.md#pairing-by-request). If there is no primary on the network, it offers to make this the first machine instead, with or without SSH. If the install stops before that, run it again: it goes on with your answer. If the installer could not ask, the desktop app does at its first start, and shows the command to run on the primary. It asks again at each start until the primary has added this PC or you choose **First machine**.
+
 ## Supported hardware and system
 
 | Item | Requirement |

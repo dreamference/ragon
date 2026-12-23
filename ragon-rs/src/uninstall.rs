@@ -651,7 +651,7 @@ mod platform {
             let config = home.join(".config/dreamference");
             node_files.push(bin.join(crate::update::DESTINATION_LOCK_FILE));
             // `node disable` writes this file even when the node was never advertised.
-            node_files.extend([config.join("node-id"), config.join("node-advertise.json")]);
+            node_files.extend(["node-id", "node-advertise.json", "joins-cluster"].map(|name| config.join(name)));
             if let Some(dir) = &install_dir {
                 // Owned by ragon-admin code setup and docs setup. Keep other lib and models entries.
                 node_trees.push(dir.join("indexers"));
@@ -1356,6 +1356,7 @@ mod tests {
         std::fs::set_permissions(venv_bin.join("ragon-admin"), std::fs::Permissions::from_mode(0o755)).unwrap();
         symlink(venv_bin.join("ragon-admin"), home.join(".local/bin/ragon-admin")).unwrap();
         std::fs::write(home.join(".config/dreamference/node-id"), "node-1\n").unwrap();
+        std::fs::write(home.join(".config/dreamference/joins-cluster"), "").unwrap();
         std::fs::write(home.join(".cache/dreamference/models/weights.bin"), "w").unwrap();
         std::fs::write(home.join(".ragon/config.toml"), "c").unwrap();
         (home, bin)
